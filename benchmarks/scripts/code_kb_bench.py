@@ -18,7 +18,7 @@ approximation of natural-language lookup; the grep baseline is a crude proxy; on
 import argparse, json, os, random, re, shutil, statistics, subprocess, sys, tempfile, time
 from pathlib import Path
 
-DOC = re.compile(r"((?:[ \t]*///[^\n]*\n)+)[ \t]*(?:#\[[^\n]*\]\s*)*(?:pub(?:\([a-z]+\))?\s+)?(?:async\s+)?(?:const\s+)?(?:unsafe\s+)?fn\s+([a-zA-Z_][a-zA-Z0-9_]*)")
+DOC = re.compile(r"((?:[ \t]*///[^\n]*\n)+)[ \t]*(?:#\[[^\]\n]*\]\s*)*(?:pub(?:\([a-z]+\))?\s+)?(?:async\s+)?(?:const\s+)?(?:unsafe\s+)?fn\s+([a-zA-Z_][a-zA-Z0-9_]*)")
 STOP = set("the a an of to in is it and or for on with as by be this that from at are was when which if not no its into than then can will a".split())
 
 
