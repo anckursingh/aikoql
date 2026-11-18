@@ -717,29 +717,31 @@ fn main() {
         _ => {
             #[cfg(feature = "embedding-candle")]
             {
-                let candle_dir = model_store_dir(model_dir_flag.as_deref()).join(
-                    aikoql_semantic::provider::model_slug(
-                        aikoql_semantic::provider::DEFAULT_MODEL_ID,
-                    ),
-                );
-                // Model identity is explicit: a non-default --embedding-model
-                // names a candle model that isn't installed, so we reject it
-                // instead of silently swapping in all-MiniLM-L6-v2.
-                if !embedding_model.is_empty() && embedding_model != "all-MiniLM-L6-v2" {
-                    set_semantic_status(
-                        "unavailable",
-                        format!(
-                            "model '{embedding_model}' is not installed — run `aikoql model install {embedding_model}`, or omit --embedding-model for the bundled all-MiniLM-L6-v2"
-                        ),
-                    );
-                    None
+                use aikoql_semantic::provider::{model_slug, DEFAULT_MODEL_ID};
+                // The model is the user's choice: any installed local model, by id.
+                // None given = the bundled default. It is never swapped for another.
+                let wanted = if embedding_model.is_empty() {
+                    DEFAULT_MODEL_ID
                 } else {
+                    embedding_model.as_str()
+                };
+                let is_default =
+                    wanted == DEFAULT_MODEL_ID || wanted == model_slug(DEFAULT_MODEL_ID);
+                let candle_dir =
+                    model_store_dir(model_dir_flag.as_deref()).join(model_slug(wanted));
+                {
                     use aikoql_semantic::provider::{CandleEmbedding, DEFAULT_MODEL_ID};
                     // the one opt-in exception to PRR-3 ([embedding].auto_install /
                     // AIKOQL_MODEL_AUTO_INSTALL): a missing default model is
                     // downloaded once, at start
                     let auto_install = model_auto_install;
                     let loaded = CandleEmbedding::from_local(&candle_dir).or_else(|e| {
+                        if !is_default {
+                            return Err(format!(
+                                "embedding model {wanted} could not be loaded from {} ({e}) — run `aikoql model install {wanted}`",
+                                candle_dir.display()
+                            ));
+                        }
                         if !auto_install {
                             return Err(format!(
                                 "{e} — run `aikoql model install` to install all-MiniLM-L6-v2 into {}, \

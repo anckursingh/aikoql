@@ -45,24 +45,57 @@ pub(crate) fn tool_compile_context(k: &Kernel, args: &J, db_path: &str) -> Resul
     // do (ingest alone writes them). Skip the embed otherwise: a scalar-CPU
     // forward pass (~seconds) inside the caller's socket budget is pure
     // waste (device-eval: embed ran, scored nothing, client timed out).
-    let semantic_possible = KOID::from_hex(hex)
+    let snapshot = KOID::from_hex(hex)
         .ok()
-        .and_then(|koid| k.get(KnowledgeContext::from(subject_of(args)), &koid).ok())
-        .and_then(|ko| match ko.properties.get("entity_embeddings") {
-            Some(Value::Text(t)) if !t.is_empty() => Some(()),
-            _ => None,
-        })
-        .is_some();
-    let (semantic, semantic_ran) = if semantic_possible {
-        match k.embed_text(task, None) {
-            Ok(task_emb) if !task_emb.is_empty() => match semantic_scores(k, args, &task_emb) {
-                Some(scores) => (Some(scores), true),
-                None => (None, false),
-            },
-            _ => (None, false),
-        }
+        .and_then(|koid| k.get(KnowledgeContext::from(subject_of(args)), &koid).ok());
+    let semantic_possible = snapshot.as_ref().is_some_and(|ko| {
+        matches!(ko.properties.get("entity_embeddings"), Some(Value::Text(t)) if !t.is_empty())
+    });
+    // The model that made this index's embeddings (absent on indexes from before it was recorded).
+    let recorded_model =
+        snapshot
+            .as_ref()
+            .and_then(|ko| match ko.properties.get("embedding_model") {
+                Some(Value::Text(t)) => Some(t.clone()),
+                _ => None,
+            });
+    // Why the answer is keyword-only, when it is: never leave the caller guessing.
+    let (semantic, semantic_ran, semantic_note) = if !semantic_possible {
+        (
+            None,
+            false,
+            Some(
+                "this index has no embeddings (it was ingested without an embedding model)"
+                    .to_string(),
+            ),
+        )
+    } else if let Err(why) =
+        semantic_compatibility(recorded_model.as_deref(), k.embedding_identity().as_deref())
+    {
+        (None, false, Some(why))
     } else {
-        (None, false)
+        match embed_task(k, task) {
+            Ok(task_emb) if !task_emb.is_empty() => match semantic_scores(k, args, &task_emb) {
+                Some(scores) => (Some(scores), true, None),
+                None => (
+                    None,
+                    false,
+                    Some("the index's stored embeddings could not be read".to_string()),
+                ),
+            },
+            Ok(_) => (
+                None,
+                false,
+                Some("the embedding model returned an empty vector".to_string()),
+            ),
+            Err(e) => (
+                None,
+                false,
+                Some(format!(
+                    "keyword-only: the task could not be embedded ({e})"
+                )),
+            ),
+        }
     };
 
     // Compile context package — cached per (task, budget, knowledge hash,
@@ -118,6 +151,9 @@ pub(crate) fn tool_compile_context(k: &Kernel, args: &J, db_path: &str) -> Resul
         "semantic": semantic_ran,
         "experiences": experience_json,
     });
+    if let Some(note) = semantic_note {
+        out["semantic_note"] = serde_json::Value::String(note);
+    }
     // the structured package is about three times the size of the markdown and an
     // agent reading the markdown does not need it: `include_package: false` leaves it out
     if args
@@ -169,6 +205,35 @@ pub(crate) fn semantic_scores(
         .unwrap()
         .insert(hex.to_string(), arc.clone());
     Some(score_map(arc, task_emb))
+}
+
+/// An index is scored only with the model that made its embeddings: another
+/// model of the same size gives plausible-looking, meaningless similarities.
+/// An unrecorded or unknown identity (older index, provider that cannot say) is allowed.
+fn semantic_compatibility(recorded: Option<&str>, served: Option<&str>) -> Result<(), String> {
+    match (recorded.filter(|r| !r.is_empty()), served.filter(|s| !s.is_empty())) {
+        (Some(r), Some(s)) if r != s => Err(format!(
+            "keyword-only: this index was embedded with {r} but the server embeds questions with {s}; \
+             serve with {r}, or re-ingest with {s}"
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// Embed the task, retrying briefly while the model is busy with another
+/// request: a query that races one should wait a moment, not lose its ranking.
+fn embed_task(k: &Kernel, task: &str) -> Result<Vec<f32>, aikoql_kernel::KError> {
+    let mut wait = 50;
+    for _ in 0..4 {
+        match k.embed_text(task, None) {
+            Err(aikoql_kernel::KError::Retryable(_)) => {
+                std::thread::sleep(std::time::Duration::from_millis(wait));
+                wait *= 2;
+            }
+            other => return other,
+        }
+    }
+    k.embed_text(task, None)
 }
 
 pub(crate) fn score_map(map: Arc<EmbeddingMap>, task_emb: &[f32]) -> HashMap<String, f32> {
@@ -747,4 +812,30 @@ pub(crate) fn tool_save_ontology(k: &Kernel, args: &J) -> Result<J, String> {
         "source": "manual",
         "namespace": def.namespace,
     }))
+}
+
+#[cfg(test)]
+mod embedding_identity_tests {
+    use super::semantic_compatibility;
+
+    #[test]
+    fn an_index_from_another_model_is_not_scored_with_this_one() {
+        // Same dimension, different model: the cosines would be noise.
+        let e = semantic_compatibility(Some("a/model-one"), Some("b/model-two")).unwrap_err();
+        assert!(
+            e.contains("a/model-one") && e.contains("b/model-two"),
+            "{e}"
+        );
+        assert!(e.contains("re-ingest"), "says how to fix it: {e}");
+    }
+
+    #[test]
+    fn matching_unknown_or_unrecorded_identities_are_compatible() {
+        assert!(semantic_compatibility(Some("m"), Some("m")).is_ok());
+        // an index from before identities were recorded, or a provider that cannot say:
+        assert!(semantic_compatibility(None, Some("m")).is_ok());
+        assert!(semantic_compatibility(Some("m"), None).is_ok());
+        assert!(semantic_compatibility(Some(""), Some("m")).is_ok());
+        assert!(semantic_compatibility(Some("m"), Some("")).is_ok());
+    }
 }

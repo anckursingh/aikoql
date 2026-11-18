@@ -97,13 +97,145 @@ fn evidence_source_label(src: &aikoql_ingestion::EvidenceSource) -> String {
         }
     }
 }
+/// Which embedding model an ingest uses. The user's choice (flags, then the
+/// `AIKOQL_EMBEDDING_*` variables `serve` also reads) or, when none, the
+/// installed default. The engine never substitutes another model for it.
+#[derive(Default, Debug, Clone, PartialEq)]
+pub(crate) struct EmbedChoice {
+    /// `None` = a local (candle) model; `Some("http")` = an OpenAI-compatible or Ollama endpoint.
+    pub provider: Option<String>,
+    pub base_url: String,
+    pub model: String,
+    pub api_key: Option<String>,
+}
+
+impl EmbedChoice {
+    pub(crate) fn resolve(
+        provider: Option<String>,
+        base_url: Option<String>,
+        model: Option<String>,
+    ) -> Result<Self, String> {
+        Self::resolve_with(
+            &|k| std::env::var(k).ok().filter(|v| !v.is_empty()),
+            provider,
+            base_url,
+            model,
+        )
+    }
+
+    pub(crate) fn resolve_with(
+        env: &dyn Fn(&str) -> Option<String>,
+        provider: Option<String>,
+        base_url: Option<String>,
+        model: Option<String>,
+    ) -> Result<Self, String> {
+        let provider = match provider
+            .or_else(|| env("AIKOQL_EMBEDDING_PROVIDER"))
+            .as_deref()
+        {
+            None | Some("candle") => None,
+            Some("http" | "ollama" | "openai") => Some("http".to_string()),
+            Some(other) => {
+                return Err(format!(
+                "embedding provider \"{other}\" unknown — use \"candle\", \"http\", or \"ollama\""
+            ))
+            }
+        };
+        Ok(EmbedChoice {
+            provider,
+            base_url: base_url
+                .or_else(|| env("AIKOQL_EMBEDDING_BASE_URL"))
+                .unwrap_or_default(),
+            model: model
+                .or_else(|| env("AIKOQL_EMBEDDING_MODEL"))
+                .unwrap_or_default(),
+            // a secret: from the environment only, never from argv
+            api_key: env("AIKOQL_EMBEDDING_API_KEY"),
+        })
+    }
+}
+
+/// Build the embedder the user chose, and its identity. `Ok(None)` only when
+/// they chose nothing and the default is not installed (keyword-only ingest).
+/// PRR-3: never downloads — a local model must be installed already.
+#[allow(clippy::type_complexity)]
+pub(crate) fn build_embedder(
+    choice: &EmbedChoice,
+    model_dir: Option<&str>,
+) -> Result<Option<(Arc<dyn EmbeddingProvider>, String)>, String> {
+    if choice.provider.as_deref() == Some("http") {
+        #[cfg(feature = "embedding-openai")]
+        {
+            let url = if choice.base_url.is_empty() {
+                "http://localhost:11434"
+            } else {
+                &choice.base_url
+            };
+            let model = if choice.model.is_empty() {
+                "nomic-embed-text"
+            } else {
+                &choice.model
+            };
+            let p = aikoql_semantic::provider::OpenAiEmbeddingProvider::new(
+                url,
+                model,
+                choice.api_key.as_deref(),
+            );
+            let id = p.identity();
+            return Ok(Some((Arc::new(p), id)));
+        }
+        #[cfg(not(feature = "embedding-openai"))]
+        return Err("this build has no http embedding provider".to_string());
+    }
+    #[cfg(feature = "embedding-candle")]
+    {
+        use aikoql_semantic::provider::{model_slug, CandleEmbedding, DEFAULT_MODEL_ID};
+        let wanted = if choice.model.is_empty() {
+            DEFAULT_MODEL_ID
+        } else {
+            choice.model.as_str()
+        };
+        let is_default = wanted == DEFAULT_MODEL_ID || wanted == model_slug(DEFAULT_MODEL_ID);
+        let dir = crate::model_store_dir(model_dir).join(model_slug(wanted));
+        match CandleEmbedding::from_local(&dir) {
+            Ok(p) => {
+                let id = p.identity();
+                Ok(Some((Arc::new(p), id)))
+            }
+            Err(e) if is_default => {
+                eprintln!(
+                    "Embedding model unavailable ({e}) — run `aikoql model install` to install all-MiniLM-L6-v2 into {}; semantic recall disabled for this ingest",
+                    dir.display()
+                );
+                Ok(None)
+            }
+            Err(e) => Err(format!(
+                "embedding model {wanted} is not installed in {} ({e}) — run `aikoql model install {wanted}`",
+                dir.display()
+            )),
+        }
+    }
+    #[cfg(not(feature = "embedding-candle"))]
+    Ok(None)
+}
+
 pub(crate) fn run_ingest_dir(
     path: &str,
     db_path: &str,
     parallel: bool,
     incremental: bool,
     model_dir: Option<&str>,
+    choice: &EmbedChoice,
 ) {
+    // The user's embedding model is resolved first: a model that was asked for
+    // and is not there is an error before any work, never a quiet downgrade.
+    let embedder = match build_embedder(choice, model_dir) {
+        Ok(e) => e,
+        Err(msg) => {
+            eprintln!("Error: {msg}");
+            std::process::exit(2);
+        }
+    };
     // Idempotency keys embed the path verbatim — normalize separators so
     // `E:\x` and `E:/x` update the same KOs instead of duplicating them
     // (every KO here keys on this string; Windows APIs accept both forms).
@@ -162,29 +294,24 @@ pub(crate) fn run_ingest_dir(
     // resolution bug") that share no keywords with entity names. Stored as a
     // second property on the snapshot KO — ir_json stays lean for its other
     // consumers. PRR-3: never downloads — loads the installed local model.
-    #[cfg(feature = "embedding-candle")]
-    let embedder = {
-        let candle_dir = crate::model_store_dir(model_dir).join(
-            aikoql_semantic::provider::model_slug(aikoql_semantic::provider::DEFAULT_MODEL_ID),
-        );
-        match aikoql_semantic::provider::CandleEmbedding::from_local(&candle_dir) {
-            Ok(p) => Some(Arc::new(p)),
-            Err(e) => {
-                eprintln!(
-                    "Embedding model unavailable ({e}) — run `aikoql model install` to install all-MiniLM-L6-v2 into {}; semantic recall disabled for this ingest",
-                    candle_dir.display()
-                );
-                None
-            }
-        }
-    };
-    #[cfg(not(feature = "embedding-candle"))]
-    let embedder: Option<Arc<dyn EmbeddingProvider>> = None;
 
     let mut entity_embeddings: HashMap<String, Vec<f32>> = HashMap::new();
-    if let Some(p) = embedder {
+    let embedding_identity = embedder.as_ref().map(|(_, id)| id.clone());
+    if let Some((p, _)) = embedder {
         let t0 = Instant::now();
         let (mut ok, mut skip) = (0usize, 0usize);
+        // What each Rust function does, in words (see `rust_entity_context`).
+        let mut context: HashMap<String, String> = HashMap::new();
+        let mut parsed: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        for ent in &result.ir.entities {
+            if let Some(doc) = ent.evidence.document_id.as_deref() {
+                if doc.ends_with(".rs") && parsed.insert(doc) {
+                    for (name, text) in aikoql_ingestion::rust_entity_context(doc) {
+                        context.insert(format!("{doc}::{name}"), text);
+                    }
+                }
+            }
+        }
         for ent in &result.ir.entities {
             let mention: String = ent
                 .mentions
@@ -192,7 +319,21 @@ pub(crate) fn run_ingest_dir(
                 .map(|m| m.chars().take(256).collect())
                 // justified: entity without mentions → empty mention text
                 .unwrap_or_default();
-            let text = format!("{} {}", aikoql_ingestion::spoken_name(&ent.name), mention);
+            let extra = context
+                .get(&format!(
+                    "{}::{}",
+                    // justified: no provenance → empty document id
+                    ent.evidence.document_id.as_deref().unwrap_or_default(),
+                    ent.name
+                ))
+                .map(String::as_str)
+                .unwrap_or_default();
+            let text = format!(
+                "{} {} {}",
+                aikoql_ingestion::spoken_name(&ent.name),
+                mention,
+                extra
+            );
             match p.embed(&text, None) {
                 Ok(v) if !v.is_empty() => {
                     let key = format!(
@@ -653,7 +794,11 @@ pub(crate) fn run_ingest_dir(
         eprintln!("serialize entity_embeddings: {}", e);
         std::process::exit(1);
     });
-    let props = snapshot_manifest_props(&result.ir, path, ir_json, emb_json);
+    let mut props = snapshot_manifest_props(&result.ir, path, ir_json, emb_json);
+    // Which model made these embeddings: a query is only scored with the same one.
+    if let Some(id) = embedding_identity.filter(|i| !i.is_empty()) {
+        props.insert("embedding_model".into(), Value::Text(id));
+    }
 
     // Same exact-once-replay trap as entity KOs: without resolving the key,
     // a re-ingest would keep the stale ir_json/entity_embeddings forever.
@@ -799,5 +944,52 @@ pub(crate) fn entity_type_name(hint: Option<&str>) -> String {
             }
         }
         _ => "aikoql:entity".into(),
+    }
+}
+
+#[cfg(test)]
+mod embed_choice_tests {
+    use super::EmbedChoice;
+
+    fn no_env(_: &str) -> Option<String> {
+        None
+    }
+
+    #[test]
+    fn no_choice_means_the_installed_default() {
+        let c = EmbedChoice::resolve_with(&no_env, None, None, None).unwrap();
+        assert_eq!(c, EmbedChoice::default());
+        assert!(c.provider.is_none() && c.model.is_empty());
+    }
+
+    #[test]
+    fn flags_win_over_the_environment_and_aliases_are_accepted() {
+        let env = |k: &str| match k {
+            "AIKOQL_EMBEDDING_PROVIDER" => Some("candle".to_string()),
+            "AIKOQL_EMBEDDING_MODEL" => Some("env/model".to_string()),
+            "AIKOQL_EMBEDDING_API_KEY" => Some("secret".to_string()),
+            _ => None,
+        };
+        let c = EmbedChoice::resolve_with(
+            &env,
+            Some("ollama".into()),
+            Some("http://box:11434".into()),
+            Some("bge-m3".into()),
+        )
+        .unwrap();
+        assert_eq!(c.provider.as_deref(), Some("http"));
+        assert_eq!(c.base_url, "http://box:11434");
+        assert_eq!(c.model, "bge-m3");
+        // the key comes from the environment only, never from argv
+        assert_eq!(c.api_key.as_deref(), Some("secret"));
+        // the environment alone is honoured too
+        let c = EmbedChoice::resolve_with(&env, None, None, None).unwrap();
+        assert_eq!((c.provider, c.model.as_str()), (None, "env/model"));
+    }
+
+    #[test]
+    fn an_unknown_provider_is_refused() {
+        let e = EmbedChoice::resolve_with(&no_env, Some("gemini".into()), None, None).unwrap_err();
+        assert!(e.contains("gemini") && e.contains("candle"), "{e}");
     }
 }

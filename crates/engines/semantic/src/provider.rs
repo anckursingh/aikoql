@@ -123,6 +123,10 @@ impl OpenAiEmbeddingProvider {
 
 #[cfg(feature = "embedding-openai")]
 impl EmbeddingProvider for OpenAiEmbeddingProvider {
+    fn identity(&self) -> String {
+        format!("http:{}|{}", self.base_url, self.model)
+    }
+
     fn embed(&self, text: &str, model: Option<&str>) -> KResult<Vec<f32>> {
         let body = serde_json::json!({
             "model": model.unwrap_or(&self.model),
@@ -169,6 +173,8 @@ pub struct CandleEmbedding {
     // and must never park.
     park_at: Option<usize>,
     park_count: std::sync::atomic::AtomicUsize,
+    /// The model id recorded in the install's manifest (empty if unknown).
+    identity: String,
 }
 
 /// Model id of the bundled offline embedding model (PRR-3).
@@ -218,6 +224,16 @@ fn sha256_hex(path: &std::path::Path) -> KResult<String> {
 
 /// R6 (review round 3): install-time integrity record — model id, embedding
 /// dimension (from config.json `hidden_size`), and sha256 per model file.
+/// The model id an install's manifest records; empty if there is no readable manifest.
+#[cfg(feature = "embedding-candle")]
+fn manifest_model_id(dir: &std::path::Path) -> String {
+    std::fs::read_to_string(dir.join("manifest.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        .and_then(|m| m.get("model_id").and_then(|v| v.as_str()).map(String::from))
+        .unwrap_or_default()
+}
+
 #[cfg(feature = "embedding-candle")]
 fn write_manifest(dir: &std::path::Path, model_id: &str) -> KResult<()> {
     let config_raw = std::fs::read_to_string(dir.join("config.json"))
@@ -317,11 +333,13 @@ impl CandleEmbedding {
     /// remediation message instead of loading silently.
     pub fn from_local(dir: &std::path::Path) -> KResult<Self> {
         verify_install(dir)?;
-        Self::from_files(
+        let mut p = Self::from_files(
             &dir.join("config.json"),
             &dir.join("tokenizer.json"),
             &dir.join("model.safetensors"),
-        )
+        )?;
+        p.identity = manifest_model_id(dir);
+        Ok(p)
     }
 
     /// Install a model into the local store (`store/<slug>/`). Returns the
@@ -401,6 +419,7 @@ impl CandleEmbedding {
             device,
             park_at: None,
             park_count: std::sync::atomic::AtomicUsize::new(0),
+            identity: String::new(),
         })
     }
 }
@@ -418,6 +437,10 @@ impl CandleEmbedding {
 
 #[cfg(feature = "embedding-candle")]
 impl EmbeddingProvider for CandleEmbedding {
+    fn identity(&self) -> String {
+        self.identity.clone()
+    }
+
     fn embed(&self, text: &str, model: Option<&str>) -> KResult<Vec<f32>> {
         // Candle provider ignores model override — we only have one loaded.
         let _ = model;
@@ -599,6 +622,23 @@ mod tests {
         let p = std::env::temp_dir().join(format!("aikoql-semantic-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&p);
         p
+    }
+
+    #[test]
+    #[cfg(feature = "embedding-candle")]
+    fn an_installed_model_reports_the_id_its_manifest_records() {
+        let dir = temp_install_dir("identity");
+        write_fake_install(&dir, 384);
+        assert_eq!(manifest_model_id(&dir), "test-model");
+        assert_eq!(manifest_model_id(&dir.join("nowhere")), "");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[cfg(feature = "embedding-openai")]
+    fn a_remote_endpoint_names_itself_by_url_and_model() {
+        let p = OpenAiEmbeddingProvider::new("http://localhost:11434/", "nomic-embed-text", None);
+        assert_eq!(p.identity(), "http:http://localhost:11434|nomic-embed-text");
     }
 
     #[test]

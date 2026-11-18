@@ -1371,6 +1371,14 @@ impl Kernel {
         self
     }
 
+    /// The configured embedding model's identity, when the provider can name it.
+    pub fn embedding_identity(&self) -> Option<String> {
+        self.embedding_provider
+            .as_ref()
+            .map(|p| p.identity())
+            .filter(|i| !i.is_empty())
+    }
+
     /// Embed query text using the configured provider.  Returns
     /// `UnsupportedOperation` when no provider is wired.
     pub fn embed_text(&self, text: &str, model: Option<&str>) -> KResult<Vec<f32>> {

@@ -61,7 +61,7 @@ pub(crate) fn print_usage() {
         "  --ha-lease PATH|s3://BUCKET/KEY|k8s://NS/NAME --ha-node ID [--ha-ttl-ms MS]  Automatic failover on a shared lease\n",
         "  --embedding-provider P  Embedding provider: \"candle\" (default), \"http\", or \"ollama\"\n",
         "  --embedding-base-url U  OpenAI-compatible base URL (default: http://localhost:11434)\n",
-        "  --embedding-model M     Model name (default: nomic-embed-text)\n",
+        "  --embedding-model M     Model id: a local model installed with `model install` (default: sentence-transformers/all-MiniLM-L6-v2), or with the http provider an endpoint model (default: nomic-embed-text)\n",
         "  --embedding-api-key K   API key for remote endpoints (omit for Ollama)\n",
         "  --model-dir DIR         Local embedding model store (default: ~/.aikoql/models)\n",
         "  --config PATH           TOML config file (auto: ./aikoql.toml, then /etc/aikoql/aikoql.toml)\n",
@@ -407,7 +407,7 @@ pub(crate) fn dispatch(args: &[String], subcmd: Option<&str>, subcmd_idx: Option
         Some("ingest-dir") => {
             let Some(idx) = subcmd_idx else {
                 eprintln!(
-                    "Usage: aikoql ingest-dir [PATH] [DB] [--parallel] [--incremental] [--model-dir DIR]"
+                    "Usage: aikoql ingest-dir [PATH] [DB] [--parallel] [--incremental] [--model-dir DIR]\n         [--embedding-model ID] [--embedding-provider candle|http|ollama] [--embedding-base-url URL]"
                 );
                 std::process::exit(2);
             };
@@ -416,6 +416,11 @@ pub(crate) fn dispatch(args: &[String], subcmd: Option<&str>, subcmd_idx: Option
             let mut parallel = false;
             let mut incremental = false;
             let mut model_dir: Option<String> = None;
+            let (mut emb_provider, mut emb_url, mut emb_model): (
+                Option<String>,
+                Option<String>,
+                Option<String>,
+            ) = (None, None, None);
             let tail_args: Vec<&str> = args.iter().skip(idx + 2).map(String::as_str).collect();
             let mut ti = 0;
             while ti < tail_args.len() {
@@ -436,10 +441,39 @@ pub(crate) fn dispatch(args: &[String], subcmd: Option<&str>, subcmd_idx: Option
                         }
                         ti += 2;
                     }
+                    flag @ ("--embedding-provider"
+                    | "--embedding-base-url"
+                    | "--embedding-model") => {
+                        let Some(v) = tail_args.get(ti + 1).map(|s| s.to_string()) else {
+                            eprintln!("{flag} requires a value");
+                            std::process::exit(2);
+                        };
+                        match flag {
+                            "--embedding-provider" => emb_provider = Some(v),
+                            "--embedding-base-url" => emb_url = Some(v),
+                            _ => emb_model = Some(v),
+                        }
+                        ti += 2;
+                    }
                     _ => ti += 1,
                 }
             }
-            run_ingest_dir(path, db, parallel, incremental, model_dir.as_deref());
+            let choice = match crate::ingest::EmbedChoice::resolve(emb_provider, emb_url, emb_model)
+            {
+                Ok(c) => c,
+                Err(msg) => {
+                    eprintln!("Error: {msg}");
+                    std::process::exit(2);
+                }
+            };
+            run_ingest_dir(
+                path,
+                db,
+                parallel,
+                incremental,
+                model_dir.as_deref(),
+                &choice,
+            );
             true
         }
         Some("model") => {

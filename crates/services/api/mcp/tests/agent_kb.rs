@@ -134,6 +134,10 @@ fn what_ingest_dir_stores_is_readable_by_the_agents_session() {
         .as_str()
         .unwrap_or_else(|| panic!("{r}"));
     assert!(md.contains("decide"), "the answer names the function: {md}");
+    // No model was installed: the answer must say it is keyword-only, and why.
+    assert_eq!(r["semantic"], false, "{r}");
+    let note = r["semantic_note"].as_str().unwrap_or_default();
+    assert!(note.contains("embedding"), "a reason is given: {r}");
     drop(m);
     let _ = std::fs::remove_dir_all(d);
 }
@@ -192,6 +196,44 @@ fn the_ingest_hint_names_a_command_that_exists() {
         text.contains("\"token_budget\": 2000"),
         "the hint names the tool's default budget: {text}"
     );
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[test]
+fn a_model_the_user_asks_for_but_has_not_installed_is_an_error_not_a_silent_fallback() {
+    let d = scratch("choose-missing");
+    let out = Command::new(BIN)
+        .args(["ingest-dir"])
+        .arg(d.join("src"))
+        .arg(d.join("kb"))
+        .arg("--model-dir")
+        .arg(d.join("models"))
+        .args(["--embedding-model", "someorg/my-model"])
+        .output()
+        .unwrap();
+    let all = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        !out.status.success(),
+        "must not quietly index without it: {all}"
+    );
+    assert!(
+        all.contains("model install someorg/my-model"),
+        "says how to install it: {all}"
+    );
+    // and nothing half-written was left behind as if it had worked
+    assert!(!d.join("kb").exists(), "no index for a refused ingest");
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[test]
+fn ingest_without_a_chosen_model_still_works_keyword_only_when_none_is_installed() {
+    let d = scratch("choose-default");
+    let (koid, _db) = ingest(&d); // empty model dir: the default is not installed
+    assert!(!koid.is_empty());
     let _ = std::fs::remove_dir_all(d);
 }
 
