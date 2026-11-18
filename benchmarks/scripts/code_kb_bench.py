@@ -119,34 +119,35 @@ def run_config(name, a, root, questions, work):
            "embedded": f"{emb.group(1)}/{emb.group(2)}" if emb else "none", "embed_s": float(emb.group(3)) if emb else 0.0}
     if not koid:
         res["error"] = "ingest produced no KOID: " + out[-600:]
-        return res
+        return [res]
     m = Mcp(a.binary, kb, model_dir)
-    lat, hits, ranks, mdbytes, gbytes, ghits = [], 0, [], [], [], 0
-    for q in questions:
-        s = time.perf_counter()
-        md = m.context(koid, q["question"], a.budget, not a.no_ingest_identity)
-        lat.append((time.perf_counter() - s) * 1000)
-        mdbytes.append(len(md))
-        bullets = [l for l in md.splitlines() if l.startswith("- **")]
-        rank = next((i + 1 for i, l in enumerate(bullets) if re.search(r"\b" + re.escape(q["name"]) + r"\b", l)), None)
-        if rank:
-            hits += 1
-            ranks.append(rank)
-        gb, gh = grep_baseline(root, q, a.subdir)
-        gbytes.append(gb)
-        ghits += gh
+    rows = []
+    for budget in a.budgets:
+        lat, hits, ranks, mdbytes, gbytes, ghits = [], 0, [], [], [], 0
+        for q in questions:
+            s = time.perf_counter()
+            md = m.context(koid, q["question"], budget, not a.no_ingest_identity)
+            lat.append((time.perf_counter() - s) * 1000)
+            mdbytes.append(len(md))
+            bullets = [l for l in md.splitlines() if l.startswith("- **")]
+            rank = next((i + 1 for i, l in enumerate(bullets) if re.search(r"\b" + re.escape(q["name"]) + r"\b", l)), None)
+            if rank:
+                hits += 1
+                ranks.append(rank)
+            gb, gh = grep_baseline(root, q, a.subdir)
+            gbytes.append(gb)
+            ghits += gh
+        warm = lat[1:] or lat
+        n = len(questions)
+        rows.append({**res, "budget": budget, "server_start_ms": round(m.start_ms), "first_query_ms": round(lat[0]),
+            "warm_median_ms": round(statistics.median(warm)), "warm_p95_ms": round(sorted(warm)[int(0.95 * (len(warm) - 1))]),
+            "warm_max_ms": round(max(warm)), "questions": n,
+            "hit_rate": round(hits / n, 3), "mrr": round(sum(1 / r for r in ranks) / n, 3),
+            "hit_at_3": round(sum(1 for r in ranks if r <= 3) / n, 3),
+            "answer_tokens_median": toks(int(statistics.median(mdbytes))),
+            "grep_tokens_median": toks(int(statistics.median(gbytes))), "grep_found_file": round(ghits / n, 3)})
     m.close()
-    warm = lat[1:] or lat
-    n = len(questions)
-    res.update({
-        "server_start_ms": round(m.start_ms), "first_query_ms": round(lat[0]),
-        "warm_median_ms": round(statistics.median(warm)), "warm_p95_ms": round(sorted(warm)[int(0.95 * (len(warm) - 1))]),
-        "warm_max_ms": round(max(warm)), "questions": n,
-        "hit_rate": round(hits / n, 3), "mrr": round(sum(1 / r for r in ranks) / n, 3),
-        "hit_at_3": round(sum(1 for r in ranks if r <= 3) / n, 3),
-        "answer_tokens_median": toks(int(statistics.median(mdbytes))),
-        "grep_tokens_median": toks(int(statistics.median(gbytes))), "grep_found_file": round(ghits / n, 3)})
-    return res
+    return rows
 
 
 def main():
@@ -156,19 +157,24 @@ def main():
     ap.add_argument("--subdir", default="crates")
     ap.add_argument("--n", type=int, default=40)
     ap.add_argument("--seed", type=int, default=1)
-    ap.add_argument("--budget", type=int, default=800)
+    ap.add_argument("--budget", default="800", help="token budget, or a comma list for a curve (one ingest)")
+    ap.add_argument("--questions-file", help="JSON list of {name, file, question} instead of generated questions; file is relative to --repo")
     ap.add_argument("--configs", default="embed,noembed")
     ap.add_argument("--json")
     ap.add_argument("--keep", action="store_true")
     ap.add_argument("--no-ingest-identity", action="store_true", help="the server is 0.5.2 or newer")
     a = ap.parse_args()
     root = Path(a.repo)
-    qs = build_questions(root / a.subdir, a.n, a.seed)
-    qs = [{**q, "file": str(Path(a.subdir) / q["file"])} for q in qs]
+    a.budgets = [int(b) for b in a.budget.split(",")]
+    if a.questions_file:
+        qs = json.loads(Path(a.questions_file).read_text())
+    else:
+        qs = build_questions(root / a.subdir, a.n, a.seed)
+        qs = [{**q, "file": str(Path(a.subdir) / q["file"])} for q in qs]
     work = Path(tempfile.mkdtemp(prefix="code-kb-bench-"))
     version = subprocess.run([a.binary, "--version"], capture_output=True, text=True).stdout.strip()
-    results = [run_config(c, a, root, qs, work) for c in a.configs.split(",")]
-    meta = {"binary": version, "repo": str(root), "subdir": a.subdir, "questions": len(qs), "seed": a.seed, "budget_tokens": a.budget,
+    results = [r for c in a.configs.split(",") for r in run_config(c, a, root, qs, work)]
+    meta = {"binary": version, "repo": str(root), "subdir": a.subdir, "questions": len(qs), "seed": a.seed, "budgets": a.budgets, "questions_source": a.questions_file or "generated",
             "token_estimate": "bytes/4", "machine": os.uname().machine + " " + os.uname().sysname, "date": time.strftime("%Y-%m-%d")}
     print(json.dumps({"meta": meta, "results": results}, indent=2))
     if a.json:

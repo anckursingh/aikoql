@@ -1,0 +1,317 @@
+{
+  "meta": {
+    "binary": "aikoql 0.5.2",
+    "repo": "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb",
+    "subdir": "crates",
+    "questions": 40,
+    "seed": 1,
+    "budgets": [
+      800,
+      2000
+    ],
+    "questions_source": "generated",
+    "token_estimate": "bytes/4",
+    "machine": "arm64 Darwin",
+    "date": "2026-11-18"
+  },
+  "results": [
+    {
+      "config": "embed",
+      "ingest_s": 464.59,
+      "koid": "01a1efd3d2600000000000000000a9c9",
+      "disk_mb": 178.6,
+      "entities": 13099,
+      "files": 746,
+      "relationships": 18837,
+      "embedded": "13099/13099",
+      "embed_s": 378.4215415,
+      "budget": 800,
+      "server_start_ms": 501,
+      "first_query_ms": 594,
+      "warm_median_ms": 390,
+      "warm_p95_ms": 704,
+      "warm_max_ms": 927,
+      "questions": 40,
+      "hit_rate": 0.925,
+      "mrr": 0.871,
+      "hit_at_3": 0.925,
+      "answer_tokens_median": 730,
+      "grep_tokens_median": 35302,
+      "grep_found_file": 1.0
+    },
+    {
+      "config": "embed",
+      "ingest_s": 464.59,
+      "koid": "01a1efd3d2600000000000000000a9c9",
+      "disk_mb": 178.6,
+      "entities": 13099,
+      "files": 746,
+      "relationships": 18837,
+      "embedded": "13099/13099",
+      "embed_s": 378.4215415,
+      "budget": 2000,
+      "server_start_ms": 501,
+      "first_query_ms": 441,
+      "warm_median_ms": 383,
+      "warm_p95_ms": 772,
+      "warm_max_ms": 932,
+      "questions": 40,
+      "hit_rate": 0.95,
+      "mrr": 0.872,
+      "hit_at_3": 0.925,
+      "answer_tokens_median": 1791,
+      "grep_tokens_median": 35302,
+      "grep_found_file": 1.0
+    },
+    {
+      "config": "noembed",
+      "ingest_s": 88.44,
+      "koid": "01a1efd61de70000000000000000a9c9",
+      "disk_mb": 61.6,
+      "entities": 13099,
+      "files": 746,
+      "relationships": 18837,
+      "embedded": "none",
+      "embed_s": 0.0,
+      "budget": 800,
+      "server_start_ms": 223,
+      "first_query_ms": 382,
+      "warm_median_ms": 318,
+      "warm_p95_ms": 624,
+      "warm_max_ms": 831,
+      "questions": 40,
+      "hit_rate": 0.775,
+      "mrr": 0.636,
+      "hit_at_3": 0.7,
+      "answer_tokens_median": 728,
+      "grep_tokens_median": 35302,
+      "grep_found_file": 1.0
+    },
+    {
+      "config": "noembed",
+      "ingest_s": 88.44,
+      "koid": "01a1efd61de70000000000000000a9c9",
+      "disk_mb": 61.6,
+      "entities": 13099,
+      "files": 746,
+      "relationships": 18837,
+      "embedded": "none",
+      "embed_s": 0.0,
+      "budget": 2000,
+      "server_start_ms": 223,
+      "first_query_ms": 355,
+      "warm_median_ms": 324,
+      "warm_p95_ms": 638,
+      "warm_max_ms": 847,
+      "questions": 40,
+      "hit_rate": 0.875,
+      "mrr": 0.643,
+      "hit_at_3": 0.7,
+      "answer_tokens_median": 1780,
+      "grep_tokens_median": 35302,
+      "grep_found_file": 1.0
+    }
+  ],
+  "questions": [
+    {
+      "name": "a_verbatim_quote_from_a_passage_grounds_the_claim",
+      "file": "crates/services/api/mcp/src/chat/grounding.rs",
+      "question": "Document facts passages one line statements must equal whole never pass"
+    },
+    {
+      "name": "active_ontology_for",
+      "file": "crates/services/api/mcp/src/http.rs",
+      "question": "same selection within one scope None untenanted global ontologies Some tenant own"
+    },
+    {
+      "name": "assertion_snapshot",
+      "file": "crates/kernel/src/transaction/kernel/ops.rs",
+      "question": "Per Conflict KO authority evidence timestamp scope contradiction time adversarial observations truths requirement conflict record carries what each side claimed why"
+    },
+    {
+      "name": "authorize_parts",
+      "file": "crates/kernel/src/security/auth.rs",
+      "question": "same decision KO P5 M16 slim read carries exactly these fields tenant koid security type name without full object"
+    },
+    {
+      "name": "auto_proposals_from_stale",
+      "file": "crates/ingestion/src/reconciliation_workflow.rs",
+      "question": "Generate reconcile report entities"
+    },
+    {
+      "name": "base64_encode",
+      "file": "crates/providers/neo4j/src/lib.rs",
+      "question": "pub so connector certification harness build seed requests same auth encoding provider uses"
+    },
+    {
+      "name": "build_minimal_pdf",
+      "file": "crates/ingestion/src/lib.rs",
+      "question": "one page given image XObjects name dict content content stream bytes"
+    },
+    {
+      "name": "caught_up",
+      "file": "crates/services/api/mcp/src/ha.rs",
+      "question": "standby leads only log holds every write lease holder had lease names final seq so standby behind must lead would lose acknowledged writes"
+    },
+    {
+      "name": "compile_context_is_a_read",
+      "file": "crates/services/api/mcp/src/authz.rs",
+      "question": "MEM VIEWER follow up only reads package cache process so viewer mcp token may call"
+    },
+    {
+      "name": "conform",
+      "file": "crates/kernel/src/knowledge/ontology.rs",
+      "question": "Rename physical properties canonical ontology names per MappingEntry"
+    },
+    {
+      "name": "constraint_capabilities",
+      "file": "crates/kernel/src/storage/store.rs",
+      "question": "Native support declared backend"
+    },
+    {
+      "name": "discovery_subject",
+      "file": "crates/services/api/mcp/src/tools/agent_knowledge.rs",
+      "question": "reads elevated reader but tenant scope still confines kernel R9 rule denies scoped every other tenant rows untenanted ones even admin role"
+    },
+    {
+      "name": "drain_listener",
+      "file": "crates/services/api/mcp/src/transport.rs",
+      "question": "P5 M11 shared MCP native listeners cancel flight queries actively close every registered socket wait handlers exit bounded request timeout deadline"
+    },
+    {
+      "name": "infer_uniqueness",
+      "file": "crates/kernel/src/lifecycle/constraint.rs",
+      "question": "Detect duplicate values emit UNIQUE candidate confidence"
+    },
+    {
+      "name": "jaccard",
+      "file": "crates/kernel/src/knowledge/scoring.rs",
+      "question": "similarity between two token sets"
+    },
+    {
+      "name": "load_block",
+      "file": "crates/storage/aikoql-v2/src/segment.rs",
+      "question": "next hold range keys first one key end stops scan seek decode position reset prefix scratch entry chain starts fresh first entry v2 restart entries carry shared"
+    },
+    {
+      "name": "model_slug",
+      "file": "crates/engines/semantic/src/provider.rs",
+      "question": "Local store directory name id last path segment"
+    },
+    {
+      "name": "native_request",
+      "file": "crates/sdk/rust/src/client.rs",
+      "question": "transport one call initialize maps AUTH frame tools call unwraps name arguments anything else EXECUTE method tool"
+    },
+    {
+      "name": "ocr_page_image",
+      "file": "crates/ingestion/src/ocr.rs",
+      "question": "Run Tesseract single simple confidence"
+    },
+    {
+      "name": "open_when_free",
+      "file": "crates/services/api/mcp/src/replication.rs",
+      "question": "db dir once whoever held stopped leader threads has let go"
+    },
+    {
+      "name": "outbound",
+      "file": "crates/kernel/src/relationship/mod.rs",
+      "question": "Return edges koid optionally filtered rel type"
+    },
+    {
+      "name": "parse_similarity_options",
+      "file": "crates/compiler/src/parser/parser.rs",
+      "question": "optional SCORE BM25 USING EMBEDDING after SIMILAR"
+    },
+    {
+      "name": "plain_authority",
+      "file": "crates/services/api/mcp/src/oauth.rs",
+      "question": "host port nothing else userinfo stray characters"
+    },
+    {
+      "name": "python_docstring",
+      "file": "crates/ingestion/src/code_tree_sitter.rs",
+      "question": "First statement body block bare string literal"
+    },
+    {
+      "name": "query",
+      "file": "crates/providers/clickhouse/src/lib.rs",
+      "question": "Run one read only statement params become param name parameters bound name Type placeholders sql"
+    },
+    {
+      "name": "rebuild_heap",
+      "file": "crates/storage/aikoql-v2/src/cache.rs",
+      "question": "Rebuilds live entries linear heapify itself one map scan evict path"
+    },
+    {
+      "name": "redact_secrets",
+      "file": "crates/services/api/mcp/src/imports.rs",
+      "question": "Replace every occurrence each secret REDACTED longest first so overlapping mask fully"
+    },
+    {
+      "name": "request",
+      "file": "crates/sdk/rust/src/client.rs",
+      "question": "Sends one JSON RPC returns result frame skipping pushed notifications id correlation"
+    },
+    {
+      "name": "retire",
+      "file": "crates/storage/aikoql-v2/src/placement/handles.rs",
+      "question": "Drop every trace replica handle anyone still holding fails closed location"
+    },
+    {
+      "name": "source_matches",
+      "file": "crates/ingestion/src/reconcile.rs",
+      "question": "Match entity evidence against changed file path"
+    },
+    {
+      "name": "spoken_name",
+      "file": "crates/ingestion/src/context.rs",
+      "question": "entity lowercase words tool remember tool remember"
+    },
+    {
+      "name": "stale_entities_and_relations_are_suppressed",
+      "file": "crates/ingestion/src/context.rs",
+      "question": "same boundary superseded entity edge whose endpoint superseded leaves package"
+    },
+    {
+      "name": "stand_by",
+      "file": "crates/services/api/mcp/src/ha.rs",
+      "question": "serving standby standby reads follow holder node open fenced engine"
+    },
+    {
+      "name": "studio_page_div_tags_balance_and_every_panel_is_a_top_level_sibling",
+      "file": "crates/services/api/mcp/src/studio.rs",
+      "question": "merge once left unclosed nesting Admin inside hidden one control silently stopped working"
+    },
+    {
+      "name": "tools_list_for",
+      "file": "crates/services/api/mcp/src/tool_registry.rs",
+      "question": "session everything under full profile under core CORE session enabled groups more"
+    },
+    {
+      "name": "txn_body_fingerprint",
+      "file": "crates/kernel/src/transaction/kernel/txn.rs",
+      "question": "P5 M20 P0 retry identity id staged"
+    },
+    {
+      "name": "valid_at",
+      "file": "crates/kernel/src/knowledge/kom.rs",
+      "question": "True millis falls inside validity interval"
+    },
+    {
+      "name": "validate_manifest",
+      "file": "crates/storage/aikoql-v2/src/format.rs",
+      "question": "P4 M3 invariants TDD STOR structural checks plus filesystem cross check every named segment file present recorded size"
+    },
+    {
+      "name": "validate_successor",
+      "file": "crates/kernel/src/transaction/kernel/ops.rs",
+      "question": "supersession must exist readable actor still current superseded contradicted invalidated"
+    },
+    {
+      "name": "wait_compactor_idle",
+      "file": "crates/storage/aikoql-v2/src/db.rs",
+      "question": "P3 M8 block until drains every kicked merge has finished failed write path backpressure would block"
+    }
+  ]
+}
