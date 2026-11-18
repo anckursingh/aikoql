@@ -113,13 +113,23 @@ def _(c):
     ok, d = s.tool("memory_store", name="alice-deploy-env",
                    description="Alice's preferred deployment environment",
                    content="Alice's preferred deployment environment is AWS.",
-                   type="user", memory_dir=str(HERE / "memdir"))
+                   type="user")  # the server's configured memory directory, as an agent uses it
     if not ok:
         return "FAIL", d
-    ok, d = s.tool("memory_search", query="deployment environment",
-                   memory_dir=str(HERE / "memdir"))
+    ok, d = s.tool("memory_search", query="deployment environment")
     t = json.dumps(d).lower()
     return ("PASS" if ok and "aws" in t else "FAIL"), t[:300]
+
+
+@check("C7", "AUTH-003", "a network session cannot name a memory directory outside the server's")
+def _(c):
+    # 0.5.1 security fix: over TCP the server's own directories bound what a caller may name.
+    ok, d = c["a"].tool("memory_store", name="escape", description="escape",
+                        content="should never be written", type="user",
+                        memory_dir=str(HERE / "outside-the-server-memory-dir"))
+    t = json.dumps(d).lower()
+    refused = (not ok) and "outside" in t
+    return ("PASS" if refused and not (HERE / "outside-the-server-memory-dir").exists() else "FAIL"), t[:300]
 
 
 @check("C1", "CHAT-MEM-005", "ephemeral statement expires (TTL)")
@@ -477,7 +487,7 @@ def main():
             shutil.rmtree(side, ignore_errors=True)
         else:
             side.unlink(missing_ok=True)
-    shutil.rmtree(HERE / "memdir", ignore_errors=True)
+    shutil.rmtree(HERE / "outside-the-server-memory-dir", ignore_errors=True)
     shutil.rmtree(HERE / "memory", ignore_errors=True)
     LOG.write_text("")
     ctx = {"srv": Server(DB, TOKENS, LOG)}
