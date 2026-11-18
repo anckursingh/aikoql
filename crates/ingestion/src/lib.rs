@@ -236,7 +236,9 @@ pub use markdown::{
 // Phase A2: Code-to-Knowledge Compiler
 mod code;
 mod code_tree_sitter;
-pub use code::{compile_rust_file, compile_rust_source};
+pub use code::{
+    compile_rust_file, compile_rust_source, rust_entity_context, rust_entity_context_from_source,
+};
 pub use code_tree_sitter::{
     compile_java_file, compile_java_source, compile_python_file, compile_python_source,
     compile_ts_file, compile_ts_source,
