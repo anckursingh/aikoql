@@ -731,4 +731,12 @@ fn two_agents_in_one_tenant_keep_their_memories_apart() {
         !alice_reads.to_string().contains("forged-by-bob"),
         "bob wrote into alice's agent memory: {alice_reads}"
     );
+    // The server's default memory dir is relative to its working directory:
+    // a test must never leave it in the source tree.
+    assert!(
+        !std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("memory")
+            .exists(),
+        "a test server wrote memory/ into the source tree"
+    );
 }

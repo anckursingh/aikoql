@@ -24,12 +24,12 @@ fn main() {
     let task = &args[2];
     let target = &args[3];
     let weight: f32 = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(3.0);
-    let min: f32 = args.get(5).and_then(|s| s.parse().ok()).unwrap_or(0.30);
+    let min: f32 = args.get(5).and_then(|s| s.parse().ok()).unwrap_or(0.35);
 
     let engine =
         aikoql_storage_v2::AikoqlStorageEngineV2::open(std::path::Path::new(db)).expect("open db");
     let k = Kernel::open(Arc::new(engine), Arc::new(SystemClock), 0).expect("kernel");
-    let ctx = KnowledgeContext::from(&Subject::with_roles("ingest-dir", &["admin"]));
+    let ctx = KnowledgeContext::from(&Subject::with_roles("mcp-agent", &["admin"]));
 
     // Find the ingested-directory snapshot KO and pull its two JSON blobs.
     let mut snap: Option<(String, String)> = None;

@@ -153,8 +153,13 @@ fn spawn_server_inner(
     with_metrics: bool,
 ) -> Server {
     let port = free_port();
+    // The server's default memory dir is relative to its working directory:
+    // give each server its own, not the source tree.
+    let cwd = log.with_extension("cwd");
+    std::fs::create_dir_all(&cwd).expect("server working dir");
+    register_temp_path(&cwd);
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_aikoql"));
-    cmd.arg("serve");
+    cmd.current_dir(&cwd).arg("serve");
     if with_metrics {
         cmd.args(["--metrics-addr", &format!("127.0.0.1:{port}")]);
     }
