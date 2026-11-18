@@ -188,16 +188,37 @@ fn the_ingest_hint_names_a_command_that_exists() {
         text.contains("MCP") && text.contains("compile_context"),
         "the hint points at the MCP tool: {text}"
     );
+    assert!(
+        text.contains("\"token_budget\": 2000"),
+        "the hint names the tool's default budget: {text}"
+    );
     let _ = std::fs::remove_dir_all(d);
 }
 
 // ---- The guide and the skill say only things that are true of this build ----
 
+#[test]
+fn the_guide_and_the_skill_use_the_default_budget() {
+    // 800 tokens fits about eight entries: on a 13k-entity index every missed
+    // question had the right function ranked, just below the cut.
+    for f in ["docs/AGENT-SETUP.md", "skills/aikoql/SKILL.md"] {
+        let t = repo(f);
+        assert!(t.contains("\"token_budget\": 2000"), "{f} names 2000");
+        assert!(
+            !t.contains("\"token_budget\": 800"),
+            "{f} no longer names 800"
+        );
+    }
+}
+
 fn repo(path: &str) -> String {
     let p = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../../..")
         .join(path);
-    std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
+    // A Windows checkout turns the line endings into CRLF.
+    std::fs::read_to_string(&p)
+        .unwrap_or_else(|e| panic!("{}: {e}", p.display()))
+        .replace("\r\n", "\n")
 }
 
 #[test]

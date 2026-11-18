@@ -192,7 +192,7 @@ pub(crate) fn run_ingest_dir(
                 .map(|m| m.chars().take(256).collect())
                 // justified: entity without mentions → empty mention text
                 .unwrap_or_default();
-            let text = format!("{} {}", ent.name, mention);
+            let text = format!("{} {}", aikoql_ingestion::spoken_name(&ent.name), mention);
             match p.embed(&text, None) {
                 Ok(v) if !v.is_empty() => {
                     let key = format!(
@@ -734,7 +734,7 @@ pub(crate) fn run_ingest_dir(
             println!("  aikoql serve {}", db_path);
             println!("and call the MCP tool compile_context with:");
             println!(
-                "  {{\"koid\": \"{}\", \"task\": \"your task\", \"token_budget\": 800, \"include_package\": false}}",
+                "  {{\"koid\": \"{}\", \"task\": \"your task\", \"token_budget\": 2000, \"include_package\": false}}",
                 r.koid.to_hex()
             );
         }

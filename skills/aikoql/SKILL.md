@@ -13,8 +13,12 @@ available and the project is indexed, this is how to use them.
 
 **Look up before you search.** For a question like "where is X decided", "how does Y work" or "what calls Z",
 call `compile_context` first with `{"koid": "<KOID>", "task": "<the question, in the words the code uses>",
-"token_budget": 800, "include_package": false}`. Keep `include_package` false: the default also returns a
+"token_budget": 2000, "include_package": false}`. Keep `include_package` false: the default also returns a
 structured copy of the same answer about three times the size that you do not need.
+
+**If the function you expect is not in the answer, ask again before you search.** Rephrase with the words the code
+would use (the names and verbs of the domain, not your own description), or raise `token_budget` to 4000. The index
+usually has it ranked just below the cut. A different wording often finds what a longer one does not.
 
 **Then read only what it names.** The answer is a map: function and type names, their files, their doc comments.
 It is not the code. Open just the named function or file range, not the whole file and not a grep dump.

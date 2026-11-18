@@ -158,6 +158,8 @@ pub fn compile_context_semantic_with(
         .filter(|w| !w.is_empty())
         .collect();
 
+    let weights = word_weights(&task_words, &ir.entities);
+
     // Score entities by name overlap + mention overlap + semantic similarity
     // §34–36: any_lexical records whether the lexical instrument contributed
     // at all — the distinction between a healthy empty pack (unknown) and a
@@ -171,7 +173,7 @@ pub fn compile_context_semantic_with(
             // Raw case preserved: keyword_score matches case-insensitively
             // but ident_parts needs the camelCase boundaries ("TimeoutPolicy"
             // → timeout/policy) that to_lowercase() destroys.
-            let name_score = keyword_score(&e.name, &task_words);
+            let name_score = keyword_score_w(&e.name, &task_words, Some(&weights));
             let mut mention_score: f32 = 0.0;
             let mut matched_mentions = Vec::new();
             for mention in &e.mentions {
@@ -182,7 +184,7 @@ pub fn compile_context_semantic_with(
                 if stale.contains(&format!("f:{mention}")) {
                     continue;
                 }
-                let ms = keyword_score(mention, &task_words) * 0.5;
+                let ms = keyword_score_w(mention, &task_words, Some(&weights)) * 0.5;
                 if ms > 0.0 {
                     matched_mentions.push(mention.clone());
                 }
@@ -799,11 +801,15 @@ const MAX_MENTION_CHARS: usize = 200;
 /// Semantic fusion weight (× cosine) and the minimum cosine a
 /// semantically-only matched entity needs to enter the package.
 // Semantic fusion weight: cosine × this is added to the lexical score.
-// 3.0 is the offline-tuned value from probe_rank sweeps (see
-// crates/services/api/mcp/examples/probe_rank.rs): at 2.0 a symptom task's
+// 6.0 since 0.5.2 (was 3.0): swept 3/6/10 over 13k code entities with the model on
+// (benchmarks/code-kb-authored-questions.json + generated questions). 3 to 6: authored
+// hit 0.21 to 0.33, generated top-3 0.88 to 0.93; 10 added about one question more, so
+// 6 was kept. The 3.0 below was the earlier probe_rank tuning (see
+// crates/services/api/mcp/examples/probe_rank.rs):
+// at 2.0 a symptom task's
 // exact fix location (doc-less fn, cosine ~0.38) sits below rank 40 of 47;
 // at 3.0 semantic proximity visibly reorders without flipping the top fold.
-const SEMANTIC_WEIGHT: f32 = 3.0;
+const SEMANTIC_WEIGHT: f32 = 6.0;
 // 0.35 (was 0.30): at 0.30 one gibberish task leaked a junk cosine
 // ("impl ChaCha20Poly1305", embedding text tokenizes to subword junk, cos
 // 0.315 vs "xq9 wm3 blorp zzzq"). Tokenizer-degenerate embeddings wander
@@ -878,6 +884,17 @@ const STOPWORDS: &[&str] = &[
     "the", "and", "for", "are", "was", "were", "who", "what", "when", "where", "which", "how",
     "does", "did", "that", "this", "with", "from", "into",
 ];
+
+/// An entity name as lowercase words: "tool_remember" → "tool remember". A
+/// sentence-embedding model reads words, not identifiers, and embedding the raw
+/// name left a function with no doc comment represented by one unreadable token.
+pub fn spoken_name(name: &str) -> String {
+    name.split_whitespace()
+        .flat_map(ident_parts)
+        .map(str::to_lowercase)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
 
 /// Split an identifier-style chunk into its word parts on camelCase
 /// boundaries and non-alphanumeric separators: "TimeoutPolicy" →
@@ -969,6 +986,38 @@ fn is_id_token(chunk: &str) -> bool {
     letters && digits
 }
 
+/// How much each question word is worth, by how few entity names contain it:
+/// ln((N+1)/(df+1)) / ln(N+1), never below 0.2. A word in 200 names ("tool",
+/// "memory") is weak evidence; a word in one name picks the answer out. Below 50
+/// entities a document frequency says nothing, so every word keeps full weight.
+fn word_weights(task_words: &[&str], entities: &[crate::ir::EntityCandidate]) -> Vec<f32> {
+    let n = entities.len();
+    if n < 50 {
+        return vec![1.0; task_words.len()];
+    }
+    let top = ((n + 1) as f32).ln();
+    let mut df = vec![0usize; task_words.len()];
+    for e in entities {
+        let lower = e.name.to_lowercase();
+        for (d, w) in df.iter_mut().zip(task_words) {
+            if could_match(&lower, w) && keyword_score_full(&e.name, &[w], None) > 0.0 {
+                *d += 1;
+            }
+        }
+    }
+    df.iter()
+        .map(|&d| (((n + 1) as f32 / (d + 1) as f32).ln() / top).max(0.2))
+        .collect()
+}
+
+/// A word can score against a lowercased text only if the text holds its first
+/// four chars (or all of it, if shorter): the cheap exit in front of the full scorer.
+fn could_match(lower: &str, w: &str) -> bool {
+    w.len() >= 3
+        && !STOPWORDS.contains(&w)
+        && lower.contains(w.char_indices().nth(4).map_or(w, |(i, _)| &w[..i]))
+}
+
 /// Score a text against task keywords. Each exact token match adds 1.0,
 /// partial (shared-prefix ≥4 chars) match adds 0.3.
 ///
@@ -979,27 +1028,28 @@ fn is_id_token(chunk: &str) -> bool {
 // shortcut: lowercasing the whole text can differ from lowercasing one part (Greek final sigma), so such a word may
 // miss the exit and be scored as 0.0 only if it also fails the full scorer's own test; revisit if non-Latin names matter.
 fn keyword_score(text: &str, task_words: &[&str]) -> f32 {
+    keyword_score_w(text, task_words, None)
+}
+
+/// [`keyword_score`] with each task word's credit multiplied by its weight.
+fn keyword_score_w(text: &str, task_words: &[&str], weights: Option<&[f32]>) -> f32 {
     let lower = text.to_lowercase();
-    let can_match = task_words.iter().any(|w| {
-        w.len() >= 3
-            && !STOPWORDS.contains(w)
-            && lower.contains(w.char_indices().nth(4).map_or(*w, |(i, _)| &w[..i]))
-    });
-    if can_match {
-        keyword_score_full(text, task_words)
+    if task_words.iter().any(|w| could_match(&lower, w)) {
+        keyword_score_full(text, task_words, weights)
     } else {
         0.0
     }
 }
 
-fn keyword_score_full(text: &str, task_words: &[&str]) -> f32 {
+fn keyword_score_full(text: &str, task_words: &[&str], weights: Option<&[f32]>) -> f32 {
     let mut score: f32 = 0.0;
-    for &word in task_words {
+    for (wi, &word) in task_words.iter().enumerate() {
+        let wt = weights.map_or(1.0, |w| w[wi]);
         if word.len() < 3 || STOPWORDS.contains(&word) {
             continue; // skip short words and function words
         }
         if token_match(text, word) {
-            score += 1.0;
+            score += wt;
         } else {
             // Partial match: shared prefix ≥4 chars ("truncate"/"truncation").
             // Stopword chunks ("a", "of") share no 4-char prefix, so they stop
@@ -1028,7 +1078,7 @@ fn keyword_score_full(text: &str, task_words: &[&str]) -> f32 {
                     continue;
                 }
                 if shared >= 4 {
-                    score += 0.3;
+                    score += 0.3 * wt;
                     break;
                 }
             }
@@ -1705,6 +1755,18 @@ mod tests {
     }
 
     #[test]
+    fn spoken_name_turns_identifiers_into_lowercase_words() {
+        assert_eq!(spoken_name("tool_remember"), "tool remember");
+        assert_eq!(spoken_name("TimeoutPolicy"), "timeout policy");
+        assert_eq!(
+            spoken_name("impl KnowledgeObject::verified_event"),
+            "impl knowledge object verified event"
+        );
+        assert_eq!(spoken_name("plain words"), "plain words");
+        assert_eq!(spoken_name(""), "");
+    }
+
+    #[test]
     fn keyword_score_fast_path_equals_full_scorer() {
         // Seeded fuzz: the cheap "no task word can match" exit must never
         // change a score. Words mix camelCase, snake_case, ids and prefixes.
@@ -1747,7 +1809,7 @@ mod tests {
             let words: Vec<&str> = words.iter().map(String::as_str).collect();
             assert_eq!(
                 keyword_score(&text, &words),
-                keyword_score_full(&text, &words),
+                keyword_score_full(&text, &words, None),
                 "text={text:?} words={words:?}"
             );
         }
@@ -1971,6 +2033,47 @@ mod tests {
             confidence: 0.8,
             evidence: Evidence::default(),
         }
+    }
+
+    #[test]
+    fn a_rare_question_word_outranks_a_common_one() {
+        // "common" is in 200 names, "rare" in one: matching the rare word is
+        // the better evidence, so RareWidget must lead (it used to tie, and
+        // 200 common-word entities drowned it).
+        let mut entities: Vec<EntityCandidate> = (0..200)
+            .map(|i| ent(&format!("CommonThing{i}"), "Function", vec![]))
+            .collect();
+        entities.push(ent("RareWidget", "Function", vec![]));
+        let ir = KnowledgeIr {
+            entities,
+            facts: vec![],
+            relations: vec![],
+            ..Default::default()
+        };
+        let pkg = compile_context("common rare", &ir, 0);
+        assert_eq!(pkg.entities[0].name, "RareWidget");
+    }
+
+    #[test]
+    fn rarity_weighting_leaves_a_small_corpus_alone() {
+        // Under 50 entities a document frequency says nothing: every word
+        // keeps full weight, as before.
+        let mut entities: Vec<EntityCandidate> = (0..10)
+            .map(|i| ent(&format!("CommonThing{i}"), "Function", vec![]))
+            .collect();
+        entities.push(ent("RareWidget", "Function", vec![]));
+        let ir = KnowledgeIr {
+            entities,
+            facts: vec![],
+            relations: vec![],
+            ..Default::default()
+        };
+        let pkg = compile_context("common rare", &ir, 0);
+        let scores: Vec<f32> = pkg.entities.iter().map(|e| e.score).collect();
+        assert!(
+            scores.iter().all(|s| (*s - scores[0]).abs() < 1e-6),
+            "{scores:?}"
+        );
     }
 
     fn rel(subject: &str, predicate: &str, object: &str) -> RelationCandidate {
