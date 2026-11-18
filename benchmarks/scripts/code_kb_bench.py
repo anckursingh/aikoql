@@ -83,8 +83,13 @@ class Mcp:
         r = self.call("tools/call", {"name": "compile_context", "arguments": args})
         try:
             d = json.loads(r["result"]["content"][0]["text"])
-            return (d.get("data", d)).get("context_markdown", "")
+            d = d.get("data", d)
+            self.semantic = d.get("semantic")
+            self.note = d.get("semantic_note")
+            return d.get("context_markdown", "")
         except Exception:
+            self.semantic = None
+            self.note = None
             return ""
 
     def close(self):
@@ -130,14 +135,17 @@ def score(a, root, questions, kb, koid, model_dir, res):
     m = Mcp(a.binary, kb, model_dir)
     rows = []
     for budget in a.budgets:
-        lat, hits, ranks, mdbytes, gbytes, ghits = [], 0, [], [], [], 0
+        lat, hits, ranks, mdbytes, gbytes, ghits, per_q = [], 0, [], [], [], 0, []
         for q in questions:
             s = time.perf_counter()
             md = m.context(koid, q["question"], budget, not a.no_ingest_identity)
             lat.append((time.perf_counter() - s) * 1000)
+            if res["config"] == "embed" and m.semantic is not True:
+                sys.exit("embed config but compile_context reported semantic=%r (%s)" % (m.semantic, m.note or "no reason given: an engine older than 0.5.2"))
             mdbytes.append(len(md))
             bullets = [l for l in md.splitlines() if l.startswith("- **")]
             rank = next((i + 1 for i, l in enumerate(bullets) if re.search(r"\b" + re.escape(q["name"]) + r"\b", l)), None)
+            per_q.append({"name": q["name"], "rank": rank})
             if rank:
                 hits += 1
                 ranks.append(rank)
@@ -152,7 +160,8 @@ def score(a, root, questions, kb, koid, model_dir, res):
             "hit_rate": round(hits / n, 3), "mrr": round(sum(1 / r for r in ranks) / n, 3),
             "hit_at_3": round(sum(1 for r in ranks if r <= 3) / n, 3),
             "answer_tokens_median": toks(int(statistics.median(mdbytes))),
-            "grep_tokens_median": toks(int(statistics.median(gbytes))), "grep_found_file": round(ghits / n, 3)})
+            "grep_tokens_median": toks(int(statistics.median(gbytes))), "grep_found_file": round(ghits / n, 3),
+            "per_question": per_q})
     m.close()
     return rows
 

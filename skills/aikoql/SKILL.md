@@ -20,6 +20,10 @@ structured copy of the same answer about three times the size that you do not ne
 would use (the names and verbs of the domain, not your own description), or raise `token_budget` to 4000. The index
 usually has it ranked just below the cut. A different wording often finds what a longer one does not.
 
+**Read `semantic` in the answer.** `"semantic": false` means this answer matched by keywords only, and
+`semantic_note` says why (no embedding model, or the index was made with a different one). Then your own wording
+matters less than the names the code uses: put those in the question.
+
 **Then read only what it names.** The answer is a map: function and type names, their files, their doc comments.
 It is not the code. Open just the named function or file range, not the whole file and not a grep dump.
 

@@ -30,9 +30,17 @@ Paste this to your agent:
    - Time (release build, Apple silicon, `--parallel`): a 15-file project took 6 seconds; the 546-file engine source
      (13,000 code entities) took about 8 minutes with the embedding model and about 90 seconds without it. Run the
      first index in the background and carry on; after that `--incremental` only re-reads what changed.
-   - The embedding model is worth having on a large project: on that same source the right function was in the
-     answer 85% of the time with it and 65% without. `aikoql model install` fetches it once. Without it the index
-     still works, with keyword matching only.
+   - **The embedding model is optional, and the choice is yours.** Without one the index still works, matching by
+     keywords only. With one, questions in your own words find much more: `aikoql model install` fetches the default
+     (all-MiniLM-L6-v2, about 90 MB, runs offline). To use a different local model, install it
+     (`aikoql model install ORG/NAME`: a BERT-style sentence model that mean-pools, such as the MiniLM families) and name it on **both** the index and the
+     server: `aikoql ingest-dir . ./.aikoql/kb --embedding-model ORG/NAME` and
+     `aikoql serve ./.aikoql/kb --embedding-model ORG/NAME`. To use an Ollama or OpenAI-compatible endpoint
+     instead, pass `--embedding-provider http --embedding-base-url URL --embedding-model NAME` to both (a hosted
+     service takes its key from `AIKOQL_EMBEDDING_API_KEY`, never from the command line). A model you name that is not
+     there is an error, never a quiet substitute. The index records which model made it: serve it with a different
+     one and the answer says it fell back to keywords and why, instead of ranking with meaningless similarities.
+     Re-index after you change the model.
 4. **Verify.** Restart the agent so it loads the server, then call the MCP tool `health`. Then call
    `compile_context` with `{"koid": "<KOID>", "task": "<a question about this project>", "token_budget": 2000,
    "include_package": false}`: you should get markdown naming real functions and files.
@@ -49,6 +57,10 @@ structured copy of the same answer about three times the size that you do not ne
 **If the function you expect is not in the answer, ask again before you search.** Rephrase with the words the code
 would use (the names and verbs of the domain, not your own description), or raise `token_budget` to 4000. The index
 usually has it ranked just below the cut. A different wording often finds what a longer one does not.
+
+**Read `semantic` in the answer.** `"semantic": false` means this answer matched by keywords only, and
+`semantic_note` says why (no embedding model, or the index was made with a different one). Then your own wording
+matters less than the names the code uses: put those in the question.
 
 **Then read only what it names.** The answer is a map: function and type names, their files, their doc comments.
 It is not the code. Open just the named function or file range, not the whole file and not a grep dump.
