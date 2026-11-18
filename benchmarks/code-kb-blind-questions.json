@@ -1,0 +1,202 @@
+[
+ {
+  "name": "round_trip_replica",
+  "file": "crates/storage/aikoql-v2/src/fuzz.rs",
+  "question": "check that a replica log decodes and re-encodes to identical bytes"
+ },
+ {
+  "name": "tool_find_conflicts",
+  "file": "crates/services/api/mcp/src/tools/agent_knowledge.rs",
+  "question": "list the clashing statements about one component of an ingested project"
+ },
+ {
+  "name": "scan_events",
+  "file": "crates/kernel/src/storage/repository.rs",
+  "question": "read every stored knowledge event from the database"
+ },
+ {
+  "name": "apply_object",
+  "file": "crates/storage/aikoql-v2/src/memtable.rs",
+  "question": "insert an object row with its sequence number into the in-memory table"
+ },
+ {
+  "name": "model_store_dir",
+  "file": "crates/services/api/mcp/src/main.rs",
+  "question": "where the embedding models are kept on disk when no path is given"
+ },
+ {
+  "name": "snapshot_manifest_props",
+  "file": "crates/services/api/mcp/src/ingest.rs",
+  "question": "build the properties saved with an ingested directory snapshot: counts and the serialized knowledge"
+ },
+ {
+  "name": "encode_idem",
+  "file": "crates/kernel/src/storage/repository.rs",
+  "question": "serialize the key used to remember a repeated write, with its version and commit time"
+ },
+ {
+  "name": "image_nodes",
+  "file": "crates/ingestion/src/ast.rs",
+  "question": "turn the images extracted from a document into tree nodes"
+ },
+ {
+  "name": "visit_map",
+  "file": "crates/services/api/mcp/src/chat/protocol.rs",
+  "question": "parse a JSON object and refuse it when a key appears twice"
+ },
+ {
+  "name": "object_count",
+  "file": "crates/runtime/src/lib.rs",
+  "question": "how many rows a query result holds, whether objects grouped or joined"
+ },
+ {
+  "name": "push_tested_by",
+  "file": "crates/ingestion/src/code_tree_sitter.rs",
+  "question": "record that a function is covered by a test as a relationship in the extracted knowledge"
+ },
+ {
+  "name": "compile_create",
+  "file": "crates/compiler/src/parser/mod.rs",
+  "question": "turn a CREATE statement into a plan that scans the entity type"
+ },
+ {
+  "name": "restore_property_indexes",
+  "file": "crates/engines/scheduler/src/lib.rs",
+  "question": "load saved property indexes at startup or rebuild them if the saved copy is stale"
+ },
+ {
+  "name": "consolidate",
+  "file": "crates/engines/scheduler/src/consolidation.rs",
+  "question": "merge near duplicate objects of the same type above a similarity threshold"
+ },
+ {
+  "name": "provenance_complete",
+  "file": "crates/certification/src/lib.rs",
+  "question": "check that every result in the certification run can be explained back to its source"
+ },
+ {
+  "name": "seed_users",
+  "file": "crates/services/api/mcp/src/main.rs",
+  "question": "create the first admin and import an old users file when the server starts"
+ },
+ {
+  "name": "scan_assist",
+  "file": "crates/runtime/src/cbo.rs",
+  "question": "use an index to answer an equality or range condition instead of scanning every object"
+ },
+ {
+  "name": "from_seed",
+  "file": "crates/kernel/src/security/signing.rs",
+  "question": "build a signing key from 32 bytes"
+ },
+ {
+  "name": "type_path_to_string",
+  "file": "crates/ingestion/src/code.rs",
+  "question": "get the name of a Rust type, looking through references"
+ },
+ {
+  "name": "push_archive",
+  "file": "crates/storage/aikoql-v2/src/compaction.rs",
+  "question": "append an entry to the archive being written and start a new file when it gets too large"
+ },
+ {
+  "name": "compile_document_mock_with_policy_for",
+  "file": "crates/ingestion/src/pipeline.rs",
+  "question": "compile a parsed document into knowledge with a processing policy and a chosen document id using the mock analyzer"
+ },
+ {
+  "name": "round_trip_frame",
+  "file": "crates/storage/aikoql-v2/src/fuzz.rs",
+  "question": "check that a write-ahead log frame survives decoding and encoding again unchanged"
+ },
+ {
+  "name": "checkpoint_all",
+  "file": "crates/engines/scheduler/src/lib.rs",
+  "question": "save the state of every scheduled background job into its own folder"
+ },
+ {
+  "name": "usage_row_key",
+  "file": "crates/kernel/src/security/tenant.rs",
+  "question": "the storage key under which a tenant's usage counter is kept"
+ },
+ {
+  "name": "prefix_heads",
+  "file": "crates/storage/aikoql-v2/src/memtable.rs",
+  "question": "iterate the newest version of every key that starts with a given prefix in memory"
+ },
+ {
+  "name": "record_unique",
+  "file": "crates/kernel/src/lifecycle/constraint.rs",
+  "question": "remember a uniqueness check to run when the transaction commits"
+ },
+ {
+  "name": "time_now",
+  "file": "crates/ingestion/src/pipeline.rs",
+  "question": "microseconds since the process first asked, as a monotonic clock"
+ },
+ {
+  "name": "redact_text",
+  "file": "crates/ingestion/src/secret_filter.rs",
+  "question": "replace anything that looks like a secret or key in a block of text with a marker"
+ },
+ {
+  "name": "is_admin_route",
+  "file": "crates/services/api/mcp/src/api_rest.rs",
+  "question": "decide whether a REST path is one only administrators may call"
+ },
+ {
+  "name": "tools_list_for",
+  "file": "crates/services/api/mcp/src/tool_registry.rs",
+  "question": "list the tools a session may see when only the core set is exposed"
+ },
+ {
+  "name": "replay_frames_streaming",
+  "file": "crates/storage/aikoql-v2/src/wal.rs",
+  "question": "replay the log from bytes, handing each frame to a callback and checking the sequence order"
+ },
+ {
+  "name": "decode_kdf_params",
+  "file": "crates/kernel/src/security/kms.rs",
+  "question": "read memory cost iterations and parallelism for key derivation from nine bytes"
+ },
+ {
+  "name": "decode_txn_results",
+  "file": "crates/kernel/src/transaction/kernel/txn.rs",
+  "question": "parse the stored record of what a committed transaction returned for a replayed request"
+ },
+ {
+  "name": "parse_timing",
+  "file": "crates/services/api/mcp/src/tools/constraints.rs",
+  "question": "read whether a constraint is checked immediately or deferred to commit"
+ },
+ {
+  "name": "python_docstring",
+  "file": "crates/ingestion/src/code_tree_sitter.rs",
+  "question": "get the docstring from the first statement of a Python function"
+ },
+ {
+  "name": "placement_log_generation",
+  "file": "crates/storage/aikoql-v2/src/placement/directory.rs",
+  "question": "read the generation number out of a placement log file name"
+ },
+ {
+  "name": "rename_properties",
+  "file": "crates/compiler/src/parser/mod.rs",
+  "question": "rewrite the property names in a query condition to their stored column names"
+ },
+ {
+  "name": "idem_key",
+  "file": "crates/kernel/src/storage/repository.rs",
+  "question": "build the storage key for an idempotency token"
+ },
+ {
+  "name": "ko_to_py",
+  "file": "crates/sdk/python/src/lib.rs",
+  "question": "convert a knowledge object into a Python dictionary"
+ },
+ {
+  "name": "remember_known",
+  "file": "crates/services/api/mcp/src/tools/facts.rs",
+  "question": "add an object to the list of known objects if it can be fetched by its id"
+ }
+]

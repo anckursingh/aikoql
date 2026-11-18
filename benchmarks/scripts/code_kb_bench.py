@@ -100,7 +100,10 @@ def grep_baseline(root: Path, q, subdir):
 def run_config(name, a, root, questions, work):
     models = work / f"models-{name}"
     models.mkdir(parents=True, exist_ok=True)
-    model_dir = str(models) if name == "noembed" else os.path.expanduser("~/.aikoql/models")
+    model_dir = str(models) if name == "noembed" else (a.model_dir or os.path.expanduser("~/.aikoql/models"))
+    if a.reuse_kb:  # score an index built earlier: no ingest, so a ranking change costs seconds
+        res = {"config": name, "reused_kb": a.reuse_kb, "koid": a.reuse_koid}
+        return score(a, root, questions, a.reuse_kb, a.reuse_koid, model_dir, res)
     kb = str(work / f"kb-{name}")
     shutil.rmtree(kb, ignore_errors=True)
     t0 = time.perf_counter()
@@ -120,6 +123,10 @@ def run_config(name, a, root, questions, work):
     if not koid:
         res["error"] = "ingest produced no KOID: " + out[-600:]
         return [res]
+    return score(a, root, questions, kb, koid, model_dir, res)
+
+
+def score(a, root, questions, kb, koid, model_dir, res):
     m = Mcp(a.binary, kb, model_dir)
     rows = []
     for budget in a.budgets:
@@ -162,6 +169,9 @@ def main():
     ap.add_argument("--configs", default="embed,noembed")
     ap.add_argument("--json")
     ap.add_argument("--keep", action="store_true")
+    ap.add_argument("--reuse-kb", help="score this existing index instead of ingesting (with --reuse-koid)")
+    ap.add_argument("--reuse-koid")
+    ap.add_argument("--model-dir", help="embedding model store for the embed config (default ~/.aikoql/models)")
     ap.add_argument("--no-ingest-identity", action="store_true", help="the server is 0.5.2 or newer")
     a = ap.parse_args()
     root = Path(a.repo)

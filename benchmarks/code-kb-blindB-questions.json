@@ -1,0 +1,252 @@
+[
+ {
+  "name": "parse_similarity_options",
+  "file": "crates/compiler/src/parser/parser.rs",
+  "question": "read the optional SCORE and USING clauses of a similarity query"
+ },
+ {
+  "name": "module_evidence",
+  "file": "crates/ingestion/src/code.rs",
+  "question": "the provenance stamped on entities extracted by the Rust parser"
+ },
+ {
+  "name": "orphan_logs",
+  "file": "crates/storage/aikoql-v2/src/identity/directory.rs",
+  "question": "find log generations in a directory that are older than the current one"
+ },
+ {
+  "name": "merge_json",
+  "file": "crates/services/api/mcp/src/tools/ingestion.rs",
+  "question": "copy the fields of one JSON object into another"
+ },
+ {
+  "name": "check_deferred",
+  "file": "crates/kernel/src/knowledge/kom.rs",
+  "question": "add a check constraint that is evaluated at commit time"
+ },
+ {
+  "name": "header_bytes",
+  "file": "crates/protocol/native/src/lib.rs",
+  "question": "lay out the fixed-size frame header of the native protocol"
+ },
+ {
+  "name": "conflicting_clauses",
+  "file": "crates/compiler/src/parser/diagnostics.rs",
+  "question": "the diagnostic for a query that uses two clauses that cannot go together"
+ },
+ {
+  "name": "shared_of",
+  "file": "crates/storage/aikoql-v2/src/segment.rs",
+  "question": "how many leading bytes a key shares with the previous key in a segment"
+ },
+ {
+  "name": "extractor_for",
+  "file": "crates/ingestion/src/extractors.rs",
+  "question": "pick the document extractor that handles a MIME type"
+ },
+ {
+  "name": "string_list",
+  "file": "crates/kernel/src/transaction/kernel/ops.rs",
+  "question": "read a property as a list of strings, ignoring elements that are not text"
+ },
+ {
+  "name": "secrets_in",
+  "file": "crates/services/api/mcp/src/sources/introspect.rs",
+  "question": "find passwords inside a database connection string"
+ },
+ {
+  "name": "elements",
+  "file": "crates/ingestion/src/office.rs",
+  "question": "find every XML element with a given tag in a string and return its position and text"
+ },
+ {
+  "name": "same_file",
+  "file": "crates/services/api/mcp/src/admin.rs",
+  "question": "decide whether two paths point at the same file even through links"
+ },
+ {
+  "name": "store_asset",
+  "file": "crates/ingestion/src/asset_store.rs",
+  "question": "save bytes under their content hash unless they are already stored"
+ },
+ {
+  "name": "resources_unsubscribe",
+  "file": "crates/services/api/mcp/src/resources.rs",
+  "question": "stop sending updates for a resource a client subscribed to"
+ },
+ {
+  "name": "reconcile_and_plan",
+  "file": "crates/ingestion/src/commit.rs",
+  "question": "ask the reconciler how extracted knowledge should be committed against what already exists"
+ },
+ {
+  "name": "check_at",
+  "file": "crates/services/api/mcp/src/rate_limiter.rs",
+  "question": "count a request against a time window and refuse it when over the limit"
+ },
+ {
+  "name": "compile_with_subject",
+  "file": "crates/compiler/src/parser/mod.rs",
+  "question": "parse a query string and turn it into a plan for a given user"
+ },
+ {
+  "name": "mime_from_extension",
+  "file": "crates/ingestion/src/asset_store.rs",
+  "question": "guess the content type of a file from its extension"
+ },
+ {
+  "name": "wait_kick",
+  "file": "crates/storage/aikoql-v2/src/db.rs",
+  "question": "block a background thread until it is told there is work or shutdown starts"
+ },
+ {
+  "name": "catalog_create_index",
+  "file": "crates/kernel/src/catalog.rs",
+  "question": "register a new index over properties of a type in the catalog"
+ },
+ {
+  "name": "is_pointer",
+  "file": "crates/kernel/src/security/kms.rs",
+  "question": "tell whether a key file is a pointer to an external key manager instead of the key itself"
+ },
+ {
+  "name": "mock_from_env",
+  "file": "crates/services/api/mcp/src/oidc.rs",
+  "question": "build a fake OIDC provider for tests from a fixture key and claims in the environment"
+ },
+ {
+  "name": "decode_sub",
+  "file": "crates/kernel/src/storage/repository.rs",
+  "question": "read a stored subscription record: its filter and last sequence"
+ },
+ {
+  "name": "pdf_words_available",
+  "file": "crates/ingestion/src/table_detect.rs",
+  "question": "check whether the pdftotext tool is installed and supports word positions"
+ },
+ {
+  "name": "write_type_index",
+  "file": "crates/kernel/src/storage/repository.rs",
+  "question": "write the per-type index row for an object unless it is a catalog type"
+ },
+ {
+  "name": "tool_resolve_conflict_by_authority",
+  "file": "crates/services/api/mcp/src/tools/knowledge.rs",
+  "question": "resolve a conflict between two objects by comparing how authoritative each source is"
+ },
+ {
+  "name": "text_fragment",
+  "file": "crates/ingestion/src/boundary.rs",
+  "question": "turn a text block of a document into a knowledge fragment"
+ },
+ {
+  "name": "set_graph",
+  "file": "crates/services/api/mcp/src/tools/doc_graph.rs",
+  "question": "record a document's knowledge-base status fields and log a warning instead of failing if they cannot be saved"
+ },
+ {
+  "name": "file_as_entity",
+  "file": "crates/ingestion/src/ingest_dir.rs",
+  "question": "make a whole file into a single entity when it cannot be parsed"
+ },
+ {
+  "name": "render_diagram",
+  "file": "crates/ingestion/src/chunking.rs",
+  "question": "flatten a diagram's node and edge labels into text"
+ },
+ {
+  "name": "check_document",
+  "file": "crates/ingestion/src/policy.rs",
+  "question": "refuse a document that has too many pages or too many raster images"
+ },
+ {
+  "name": "pipe_row",
+  "file": "crates/ingestion/src/table_detect.rs",
+  "question": "write one table row in pipe format, replacing a pipe character inside a cell"
+ },
+ {
+  "name": "next_docx_block",
+  "file": "crates/ingestion/src/lib.rs",
+  "question": "find the next paragraph, table or end-of-body marker in the XML of a Word document"
+ },
+ {
+  "name": "is_ambiguous",
+  "file": "crates/ingestion/src/resolution.rs",
+  "question": "decide whether the best two match candidates are too close to call"
+ },
+ {
+  "name": "add_evidence",
+  "file": "crates/kernel/src/knowledge/kom.rs",
+  "question": "attach a piece of evidence to a knowledge object without adding it twice"
+ },
+ {
+  "name": "catalog_entry",
+  "file": "crates/kernel/src/catalog.rs",
+  "question": "read a catalog entry by kind and name without its identifying fields"
+ },
+ {
+  "name": "get_object_versions_many",
+  "file": "crates/kernel/src/storage/repository.rs",
+  "question": "fetch many objects at their given versions, using the cache first and the store for the rest"
+ },
+ {
+  "name": "export_audit_jsonl",
+  "file": "crates/services/api/mcp/src/admin.rs",
+  "question": "export the audit log as JSON lines and check the licence first"
+ },
+ {
+  "name": "koql_unsubscribe",
+  "file": "crates/services/api/mcp/src/dispatcher.rs",
+  "question": "stop a live query subscription by its id"
+ },
+ {
+  "name": "is_md_list_item",
+  "file": "crates/ingestion/src/markdown.rs",
+  "question": "decide whether a line of markdown starts a bullet or numbered list item"
+ },
+ {
+  "name": "resolve_objects",
+  "file": "crates/runtime/src/lib.rs",
+  "question": "get the objects a search step should rank from its input rows"
+ },
+ {
+  "name": "build_property_map",
+  "file": "crates/ingestion/src/commit.rs",
+  "question": "collect the dates and properties found on each page and attach them to the entities there"
+ },
+ {
+  "name": "is_number",
+  "file": "crates/ingestion/src/ner.rs",
+  "question": "decide whether a token is a number with digits commas and dots"
+ },
+ {
+  "name": "is_native",
+  "file": "crates/providers/postgres/src/lib.rs",
+  "question": "decide whether a Postgres column type can be read as a plain value rather than an array"
+ },
+ {
+  "name": "is_contradictory",
+  "file": "crates/ingestion/src/aikoql_ops.rs",
+  "question": "decide whether two statements contradict each other by negation words"
+ },
+ {
+  "name": "decode_rel_out_key",
+  "file": "crates/kernel/src/storage/repository.rs",
+  "question": "split a stored relationship key into its source, type and target"
+ },
+ {
+  "name": "enc_scope",
+  "file": "crates/kernel/src/knowledge/codec.rs",
+  "question": "encode a uniqueness scope as one byte"
+ },
+ {
+  "name": "rpc_error",
+  "file": "crates/services/api/mcp/src/mcp_http.rs",
+  "question": "build the JSON-RPC error reply for a bad HTTP request"
+ },
+ {
+  "name": "tool_detail",
+  "file": "crates/services/api/mcp/src/audit.rs",
+  "question": "describe a tool call for the audit log in a few words"
+ }
+]
