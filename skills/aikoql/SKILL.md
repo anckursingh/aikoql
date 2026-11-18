@@ -40,9 +40,10 @@ content); to recall it call `memory_search`. Store decisions and their reasons, 
 result.
 
 **Say what it cannot do.** It finds names and relationships and cannot tell you details that are only in the
-code body (a constant, an ordering of steps): read the function for those. Measured on AIKOQL's own source
-(13,000 code entities, 40 generated questions, one run): the right function was in the answer 85% of the time
-(65% with the embedding model off), and an answer cost about 700 tokens against about 27,000 for the raw output of
-a grep for the same words. A lookup takes well under a second (about 0.1 s repeated, 0.3 s for a new question on
-that size). Treat these as a guide, not a promise: the questions come from doc comments, the grep baseline is
-crude, and a small project (a few dozen files) is already cheap to grep.
+code body (a constant, an ordering of steps): read the function for those. Measured on AIKOQL's own source (13,000
+code entities), at the default 2,000-token answer: for a question written from what a function does, the right
+function was in the answer about two times in three with the embedding model (about one in three without it); for a
+question taken from its doc comment, 97-98% (86-88% without). An answer cost about 1,850 tokens against 33,000 to
+55,000 for the raw output of a grep for the same words, and a lookup took about 0.16 s. Treat these as a guide, not a
+promise: one project, one language, questions I wrote rather than real traffic, and a small project (a few dozen
+files) is already cheap to grep.

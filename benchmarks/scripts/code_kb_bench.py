@@ -139,6 +139,13 @@ def score(a, root, questions, kb, koid, model_dir, res):
         for q in questions:
             s = time.perf_counter()
             md = m.context(koid, q["question"], budget, not a.no_ingest_identity)
+            # An engine before 0.5.2 drops semantic scoring without a word when its model is busy:
+            # --retry-semantic asks again, to measure it at its best rather than at its unluckiest.
+            for _ in range(a.retry_semantic if res["config"] == "embed" else 0):
+                if m.semantic is True:
+                    break
+                time.sleep(0.3)
+                md = m.context(koid, q["question"], budget, not a.no_ingest_identity)
             lat.append((time.perf_counter() - s) * 1000)
             if res["config"] == "embed" and m.semantic is not True:
                 sys.exit("embed config but compile_context reported semantic=%r (%s)" % (m.semantic, m.note or "no reason given: an engine older than 0.5.2"))
@@ -180,6 +187,7 @@ def main():
     ap.add_argument("--keep", action="store_true")
     ap.add_argument("--reuse-kb", help="score this existing index instead of ingesting (with --reuse-koid)")
     ap.add_argument("--reuse-koid")
+    ap.add_argument("--retry-semantic", type=int, default=0, help="re-ask up to N times when semantic scoring was silently off (engines before 0.5.2)")
     ap.add_argument("--model-dir", help="embedding model store for the embed config (default ~/.aikoql/models)")
     ap.add_argument("--no-ingest-identity", action="store_true", help="the server is 0.5.2 or newer")
     a = ap.parse_args()

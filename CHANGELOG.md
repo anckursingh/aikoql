@@ -7,14 +7,43 @@ at v0.1.19 (the last pre-launch tag); older history lives in the git tags
 
 ## [0.5.2] - 2026-11-18
 
-### `compile_context` answers a new question about 2.4 times faster on a large project
+### `compile_context` finds more, four times faster, and says when it is keyword-only
 
-Profiling a 13,000-entity index put almost all of a new question's time in the ranking code, which split and
-lowercased every entity's text once per task word even when nothing could match. A cheap substring check now rules
-out the no-match case first. Rankings are unchanged: a seeded test compares it with the full scorer, and the
-code-knowledge-base benchmark gives identical hit rate, top-3 and MRR before and after (0.85 / 0.78 / 0.65 with the
-embedding model, 0.65 / 0.53 / 0.46 without). Median per question on AIKOQL's own source, 0.5.0 to 0.5.2: 707 ms to
-334 ms with embeddings, 635 ms to 265 ms without. Results: `benchmarks/results/code-kb/`.
+Measured on AIKOQL's own 13,000-entity source at the default 2,000-token answer, on questions never used to tune
+anything, 0.5.1 against this build with the embedding model on: the right function is in the answer **66% of the time
+instead of 44%** on 50 questions written from function bodies (11 found that 0.5.1 missed, none lost), and **97-98%
+instead of 90-92%** on 600 questions generated from doc comments (43 gained, none lost). Without the model: 36%
+instead of 30%, and 86-88% instead of 81-84%. A new question takes **163 ms at the median instead of 684 ms** (99 ms
+instead of 619 ms keyword-only). An answer costs about 1,850 tokens where the raw output of a grep for the same words
+is 33,000 to 55,000. Indexing with the model takes 383 s instead of 376 s.
+What changed: (1) a question word found in few entity names counts for more than one found in hundreds ("tool",
+"memory"); (2) the keyword ranking and the semantic ranking are fused by reciprocal rank (k=20) instead of adding
+`lexical + 3 x cosine`, whose terms are on unrelated scales, so a strong match on either side is found; (3) a function
+with no doc comment is embedded with where it lives, the types it takes, what it calls and the messages it carries,
+and every entity by its name as words ("tool remember"), not the raw identifier; (4) the keyword scorer rules out
+non-matching text without allocating (checked against the previous scorer on 20,000 random inputs: identical ranks).
+**Re-run `ingest-dir`** to get (3): indexes built by older versions keep working with (1), (2) and (4).
+Limits: one machine and one project (AIKOQL's Rust source; Python and TypeScript are not measured); the "blind" sets
+are questions I wrote from function bodies, not real agent traffic; a third of those 50 questions still miss, mostly
+functions whose body says little (a registry entry, a one-line wrapper); and I looked at the blind-B accuracy of the
+final configuration once, mid-way, while timing it (no choice followed from it). Every number, with per-question
+ranks, is in `benchmarks/results/code-kb/` (README there); `benchmarks/scripts/code_kb_bench.py` reproduces them.
+A 0.5.1 server also dropped semantic ranking without a word when a question arrived while its model was busy with
+background work: the first questions after a start could be keyword-only. It now waits briefly and retries, and every
+keyword-only answer carries `semantic_note` saying why.
+
+### The embedding model is the user's choice
+
+Optional (without one, matching is by keywords) and configurable: any installed local model
+(`aikoql model install ORG/NAME`, then `--embedding-model ORG/NAME` on both `ingest-dir` and `serve`), or an Ollama /
+OpenAI-compatible endpoint (`--embedding-provider http --embedding-base-url URL --embedding-model NAME`, key from
+`AIKOQL_EMBEDDING_API_KEY`). The default stays `all-MiniLM-L6-v2` (`nomic-embed-text` for the http provider). Fixed:
+the http provider was compiled out of the shipped binary although `--help` advertised it; `serve` rejected an installed
+non-default model as "not installed"; `ingest-dir` could use only the default. A model you name that is missing is an
+error before any work, never a quiet substitute. The index now records which model made its embeddings, and serving it
+with a different one falls back to keywords with a reason (the same size of model gives plausible, meaningless
+similarities). `--help` now states both defaults. On this project `multi-qa-MiniLM-L6-cos-v1` was within noise of the
+default on questions written from bodies, so nothing was changed for it.
 
 ### The knowledge base `ingest-dir` builds is now usable by the agent that asks for it
 
