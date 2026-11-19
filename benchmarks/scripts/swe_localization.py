@@ -1,0 +1,254 @@
+#!/usr/bin/env python3
+"""SWE-bench Verified localization A/B: does an agent find where a fix belongs faster with AIKOQL?
+
+SWE-bench Verified (princeton-nlp/SWE-bench_Verified) gives real GitHub issues with the gold patch that fixed
+each. Localization, naming the file and function the fix touches, is the standard sub-task; the gold patch
+defines the answer, so no test environment is needed.
+
+Every instance of a repository version shares SWE-bench's `environment_setup_commit`. Both arms search one
+checkout of that commit, and AIKOQL indexes it once. An instance is kept only if its gold files and gold
+functions also exist in that snapshot (the report says how many were dropped).
+
+  swe_localization.py prep --data verified.json --repos DIR --out tasks.json [--per-repo 10]
+  swe_localization.py run  --tasks tasks.json --binary AIKOQL --index NAME=DIR:KOID ... [--arms A,B] [--model sonnet]
+
+`prep` needs git clones at the environment commits (partial clones are fine). `run` needs an AIKOQL index per
+repository (ingest-dir, with the embedding model) and the headless `claude` CLI. One run per instance per arm.
+"""
+import argparse, ast, json, os, re, statistics as st, subprocess, sys, tempfile, time
+from collections import Counter
+from pathlib import Path
+
+GROUPS = {  # repo -> (version, checkout dir name)
+    "django/django": ("3.2", "django"),
+    "sympy/sympy": ("1.1", "sympy"),
+    "scikit-learn/scikit-learn": ("0.22", "sklearn"),
+}
+
+
+def git(repo_dir, *args):
+    return subprocess.run(["git", "-C", str(repo_dir), *args], capture_output=True, text=True)
+
+
+def patch_files(patch):
+    return [m.group(1) for m in re.finditer(r"^\+\+\+ b/(\S+)", patch, re.M) if m.group(1) != "/dev/null"]
+
+
+def changed_old_lines(patch, path):
+    """Old-side line numbers a patch touches in `path`: removed lines, and the insertion point of added ones."""
+    out, lines = [], patch.split("\n")
+    i = 0
+    while i < len(lines):
+        if lines[i].startswith("+++ b/") and lines[i][6:] == path:
+            i += 1
+            while i < len(lines) and not lines[i].startswith("diff --git"):
+                m = re.match(r"@@ -(\d+)(?:,\d+)? \+\d+(?:,\d+)? @@", lines[i])
+                if m:
+                    old = int(m.group(1))
+                    i += 1
+                    while i < len(lines) and not lines[i].startswith(("@@", "diff --git")):
+                        t = lines[i][:1]
+                        if t == "-":
+                            out.append(old); old += 1
+                        elif t == "+":
+                            out.append(max(old - 1, 1))
+                        elif t == " ":
+                            old += 1
+                        i += 1
+                else:
+                    i += 1
+            break
+        i += 1
+    return out
+
+
+def defs(source):
+    """(qualified name, first line, last line) for every function and method in a Python source."""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return []
+    found = []
+
+    def walk(node, prefix):
+        for ch in ast.iter_child_nodes(node):
+            if isinstance(ch, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                q = prefix + ch.name
+                found.append((q, ch.lineno, ch.end_lineno or ch.lineno))
+                walk(ch, q + ".")
+            elif isinstance(ch, ast.ClassDef):
+                walk(ch, prefix + ch.name + ".")
+            else:
+                walk(ch, prefix)
+    walk(tree, "")
+    return found
+
+
+def gold_functions(source, lines):
+    d = defs(source)
+    got = set()
+    for ln in lines:
+        inside = [x for x in d if x[1] <= ln <= x[2]]
+        if inside:
+            got.add(min(inside, key=lambda x: x[2] - x[1])[0])
+    return got
+
+
+def prep(a):
+    rows = json.loads(Path(a.data).read_text())
+    tasks, dropped = [], Counter()
+    for repo, (ver, d) in GROUPS.items():
+        snap = Path(a.repos) / d
+        cands = sorted((r for r in rows if r["repo"] == repo and r["version"] == ver), key=lambda r: r["instance_id"])
+        step = max(1, len(cands) // (a.per_repo * 2))
+        kept = 0
+        for r in cands[::step] + [c for c in cands if c not in cands[::step]]:
+            if kept >= a.per_repo:
+                break
+            files = [f for f in patch_files(r["patch"]) if f.endswith(".py")]
+            if not files:
+                dropped[repo + ": no python file"] += 1
+                continue
+            gold_fn, ok = set(), True
+            for f in files:
+                base = git(snap, "show", f"{r['base_commit']}:{f}")
+                now = snap / f
+                if base.returncode != 0 or not now.exists():
+                    ok = False
+                    dropped[repo + ": gold file missing at base or in the snapshot"] += 1
+                    break
+                fns = gold_functions(base.stdout, changed_old_lines(r["patch"], f))
+                snapnames = {q for q, _, _ in defs(now.read_text(errors="ignore"))}
+                if any(x not in snapnames for x in fns):
+                    ok = False
+                    dropped[repo + ": a gold function is not in the snapshot"] += 1
+                    break
+                gold_fn |= {f"{f}::{x}" for x in fns}
+            if not ok:
+                continue
+            if not gold_fn:
+                dropped[repo + ": the patch changes no function body"] += 1
+                continue
+            tasks.append({"instance_id": r["instance_id"], "repo": repo, "snapshot": d, "gold_files": files,
+                          "gold_functions": sorted(gold_fn), "difficulty": r.get("difficulty"),
+                          "issue": r["problem_statement"][: a.issue_chars]})
+            kept += 1
+    Path(a.out).write_text(json.dumps(tasks, indent=1))
+    print(f"{len(tasks)} instances kept; dropped: {dict(dropped)}")
+    print(Counter(t["repo"] for t in tasks))
+
+
+PROMPT = """Here is a GitHub issue for the repository in the current directory. Do NOT modify any file and do not try to
+fix it: only find where the fix belongs. Do not answer from memory of this project or of this issue: confirm every
+file and function you name by reading the code in this checkout.
+
+<issue>
+%s
+</issue>
+
+Reply in exactly this format and nothing else:
+FILES: <path>[, <path>...]
+FUNCTIONS: <Class.method or function>[, ...]
+Use paths relative to the repository root. Name the function or method that would have to change, with its class if it
+is a method."""
+RULES = """You are localizing a bug in a large Python codebase. Prefer the AIKOQL knowledge base to searching the files:
+call the MCP tool compile_context first with {"koid": "%(koid)s", "task": "<the problem in the words the code uses>",
+"token_budget": 2000, "include_package": false}. It returns a ranked map of function names and files. Then open only
+what it names. If the place you expect is not in the answer, ask again with different words or fall back to Grep."""
+PLAIN = "You are localizing a bug in a large Python codebase using the file tools."
+
+
+def score(text, t):
+    files = set(re.findall(r"[\w./-]+\.py", (re.search(r"FILES:(.*)", text) or [None, ""])[1]))
+    fns_line = (re.search(r"FUNCTIONS:(.*)", text) or [None, ""])[1]
+    gold_files = set(t["gold_files"])
+    gold_names = {g.split("::")[1] for g in t["gold_functions"]}
+    gold_last = {n.split(".")[-1] for n in gold_names}
+    said = {x.strip().strip("`") for x in fns_line.split(",") if x.strip()}
+    said_last = {x.split(".")[-1].split("(")[0] for x in said}
+    return {"file_hit": bool(files & gold_files), "all_files": gold_files <= files,
+            "function_hit": bool(said_last & gold_last)}
+
+
+def run_one(arm, t, a, cfgs, indexes):
+    koid = indexes[t["repo"]][1]
+    cwd = Path(a.repos) / t["snapshot"]
+    cmd = ["claude", "-p", PROMPT % t["issue"], "--output-format", "json", "--model", a.model, "--no-session-persistence",
+           "--max-budget-usd", str(a.budget), "--permission-mode", "bypassPermissions", "--tools", "Read,Grep,Glob",
+           "--strict-mcp-config"]
+    if arm == "A":
+        cmd += ["--mcp-config", str(cfgs["empty"]), "--append-system-prompt", PLAIN]
+    else:
+        cmd += ["--mcp-config", str(cfgs[t["repo"]]), "--append-system-prompt", RULES % {"koid": koid},
+                "--allowedTools", "mcp__aikoql"]
+    t0 = time.time()
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, cwd=cwd, timeout=a.timeout)
+        j = json.loads(p.stdout)
+    except Exception as e:
+        return {"instance_id": t["instance_id"], "arm": arm, "error": str(e)[:200], "wall_s": round(time.time() - t0, 1)}
+    u = j.get("usage", {})
+    toks = sum(u.get(k, 0) for k in ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
+    text = (j.get("result") or "").strip()
+    return {"instance_id": t["instance_id"], "arm": arm, "answer": text[:300], **score(text, t), "tokens": toks,
+            "cost_usd": j.get("total_cost_usd"), "turns": j.get("num_turns"), "wall_s": round(time.time() - t0, 1)}
+
+
+def run(a):
+    tasks = json.loads(Path(a.tasks).read_text())
+    indexes = {}
+    for spec in a.index:  # repo=DIR:KOID
+        repo, rest = spec.split("=", 1)
+        d, koid = rest.rsplit(":", 1)
+        indexes[repo] = (d, koid)
+    tmp = Path(tempfile.mkdtemp(prefix="swe-loc-"))
+    cfgs = {"empty": tmp / "empty.json"}
+    cfgs["empty"].write_text(json.dumps({"mcpServers": {}}))
+    for repo, (d, _koid) in indexes.items():
+        mem = tmp / ("mem-" + repo.replace("/", "_"))
+        mem.mkdir()
+        f = tmp / (repo.replace("/", "_") + ".json")
+        f.write_text(json.dumps({"mcpServers": {"aikoql": {"command": a.binary, "args": [
+            "serve", d, "--tool-profile", "code", "--model-dir", a.model_dir, "--memory-dir", str(mem)]}}}))
+        cfgs[repo] = f
+    rows = []
+    for i, t in enumerate(tasks):
+        for arm in a.arms.split(","):
+            r = run_one(arm, t, a, cfgs, indexes)
+            rows.append(r)
+            print(f"[{i + 1}/{len(tasks)}] {arm} {t['instance_id']:36} "
+                  f"file {'Y' if r.get('file_hit') else 'n'} fn {'Y' if r.get('function_hit') else 'n'} "
+                  f"turns {r.get('turns')} tok {r.get('tokens')} ${r.get('cost_usd') or 0:.3f} {r.get('wall_s')}s"
+                  f"{'  ERR ' + r['error'] if 'error' in r else ''}", flush=True)
+            Path(a.out).write_text(json.dumps(rows, indent=1))
+    print("\narm    n  file-hit  fn-hit  all-files  med tokens  med turns  med s  mean $")
+    for arm in a.arms.split(","):
+        rs = [r for r in rows if r["arm"] == arm and "error" not in r]
+        if not rs:
+            continue
+        n = len(rs)
+        print(f"{arm:4} {n:3d}  {sum(r['file_hit'] for r in rs):3d} ({100 * sum(r['file_hit'] for r in rs) // n}%)  "
+              f"{sum(r['function_hit'] for r in rs):3d} ({100 * sum(r['function_hit'] for r in rs) // n}%)  "
+              f"{sum(r['all_files'] for r in rs):3d}  {int(st.median(r['tokens'] for r in rs)):9,d}  "
+              f"{st.median(r['turns'] for r in rs):8.1f}  {st.median(r['wall_s'] for r in rs):5.1f}  "
+              f"{sum(r['cost_usd'] or 0 for r in rs) / n:.3f}")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("prep")
+    p.add_argument("--data", required=True); p.add_argument("--repos", required=True); p.add_argument("--out", required=True)
+    p.add_argument("--per-repo", type=int, default=10); p.add_argument("--issue-chars", type=int, default=6000)
+    r = sub.add_parser("run")
+    r.add_argument("--tasks", required=True); r.add_argument("--binary", required=True); r.add_argument("--repos", required=True)
+    r.add_argument("--index", action="append", required=True, help="REPO=INDEX_DIR:KOID, once per repository")
+    r.add_argument("--arms", default="A,B"); r.add_argument("--model", default="sonnet"); r.add_argument("--budget", type=float, default=1.0)
+    r.add_argument("--timeout", type=int, default=900); r.add_argument("--model-dir", default=os.path.expanduser("~/.aikoql/models"))
+    r.add_argument("--out", default="swe_localization.json")
+    a = ap.parse_args()
+    {"prep": prep, "run": run}[a.cmd](a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
