@@ -268,6 +268,10 @@ pub fn compile_context_semantic_with(
     // low token budgets.
     let mut adjacency: HashMap<&str, Vec<(&str, &str)>> = HashMap::new();
     for r in &ir.relations {
+        // a superseded edge must not boost its neighbour either (the output drops it too)
+        if stale.contains(&format!("r:{}|{}|{}", r.subject, r.predicate, r.object)) {
+            continue;
+        }
         let pred_lower = r.predicate.to_lowercase();
         if !RELATION_PREDICATES.contains(&pred_lower.as_str()) {
             continue;
@@ -2280,6 +2284,25 @@ mod tests {
         ]);
         let pkg = compile_context_semantic("alpha bravo charlie", &ir, 0, Some(&sem));
         assert_eq!(pkg.entities[0].name, "alphaBravoCharlie");
+    }
+
+    #[test]
+    fn a_stale_relation_does_not_boost_its_neighbour() {
+        let mut ir = fusion_ir(&["alphaWidget", "Quokka"]);
+        ir.relations
+            .push(rel("alphaWidget", "depends_on", "Quokka"));
+        let names = |stale: Option<&HashSet<String>>| -> Vec<String> {
+            compile_context_semantic_with("alpha widget", &ir, 0, None, 0.35, 0.65, stale)
+                .entities
+                .into_iter()
+                .map(|e| e.name)
+                .collect()
+        };
+        // live edge: the neighbour rides in on its anchor
+        assert!(names(None).contains(&"Quokka".to_string()));
+        // the edge was superseded: it must not surface anything
+        let stale: HashSet<String> = ["r:alphaWidget|depends_on|Quokka".to_string()].into();
+        assert!(!names(Some(&stale)).contains(&"Quokka".to_string()));
     }
 
     #[test]

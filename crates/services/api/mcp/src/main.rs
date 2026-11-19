@@ -701,7 +701,10 @@ fn main() {
                 let p = OpenAiEmbeddingProvider::new(&url, &model, embedding_api_key.as_deref());
                 set_semantic_status(
                     "initializing",
-                    format!("openai-compatible endpoint {url} (model {model})"),
+                    format!(
+                        "openai-compatible endpoint {} (model {model})",
+                        helpers::redact_url(&url)
+                    ),
                 );
                 Some(Arc::new(p))
             }
@@ -860,13 +863,10 @@ fn main() {
     // PRR-3: enrichment runs on a worker thread — serve comes up immediately
     // and /health reports semantic readiness while the scan runs.
     if let Some(enrichment_provider) = emb_provider {
-        // Record the real model: candle always loads all-MiniLM-L6-v2; the
-        // --embedding-model flag only names the OpenAI-compatible endpoint.
-        let enrichment_model = if embedding_provider.as_deref() == Some("openai") {
-            model.clone()
-        } else {
-            "all-MiniLM-L6-v2".to_string()
-        };
+        // File the vectors under the real model, so a model switch never mixes two models'
+        // vectors in one shard (the bundled default keeps its old name).
+        let enrichment_model = helpers::vector_model_tag(&enrichment_provider.identity());
+        let _ = helpers::VECTOR_MODEL.set(enrichment_model.clone());
         let kernel_work = kernel.clone();
         thread::spawn(move || {
             let enricher = EmbeddingEnricher::new(enrichment_provider, &enrichment_model);

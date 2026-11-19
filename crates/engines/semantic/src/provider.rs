@@ -33,6 +33,10 @@ impl EmbeddingEnricher {
 }
 
 impl crate::AiProvider for EmbeddingEnricher {
+    fn default_model(&self) -> Option<String> {
+        Some(self.model.clone())
+    }
+
     fn enrich(
         &self,
         ko: &KnowledgeObject,
@@ -124,7 +128,9 @@ impl OpenAiEmbeddingProvider {
 #[cfg(feature = "embedding-openai")]
 impl EmbeddingProvider for OpenAiEmbeddingProvider {
     fn identity(&self) -> String {
-        format!("http:{}|{}", self.base_url, self.model)
+        // the model, never the URL: it can carry credentials, and the same model behind another
+        // address (a container, a service name) is still the same model
+        format!("http:{}", self.model)
     }
 
     fn embed(&self, text: &str, model: Option<&str>) -> KResult<Vec<f32>> {
@@ -636,9 +642,16 @@ mod tests {
 
     #[test]
     #[cfg(feature = "embedding-openai")]
-    fn a_remote_endpoint_names_itself_by_url_and_model() {
-        let p = OpenAiEmbeddingProvider::new("http://localhost:11434/", "nomic-embed-text", None);
-        assert_eq!(p.identity(), "http:http://localhost:11434|nomic-embed-text");
+    fn a_remote_endpoint_names_itself_by_model_never_by_its_url() {
+        let p = OpenAiEmbeddingProvider::new(
+            "http://user:secret@localhost:11434/?key=abc",
+            "nomic-embed-text",
+            None,
+        );
+        assert_eq!(p.identity(), "http:nomic-embed-text");
+        let same_model_elsewhere =
+            OpenAiEmbeddingProvider::new("http://ollama.svc:80", "nomic-embed-text", None);
+        assert_eq!(p.identity(), same_model_elsewhere.identity());
     }
 
     #[test]

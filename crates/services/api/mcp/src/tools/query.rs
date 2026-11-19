@@ -315,7 +315,8 @@ pub(crate) fn tool_find_similar(k: &Kernel, args: &J) -> Result<J, String> {
             embedding_model: args
                 .get("embedding_model")
                 .and_then(|t| t.as_str())
-                .map(String::from),
+                .map(String::from)
+                .or_else(crate::helpers::current_vector_model),
             k: args.get("k").and_then(|v| v.as_u64()).unwrap_or(5) as usize,
             fusion,
         })
@@ -407,7 +408,14 @@ pub(crate) fn embed_query(k: &Kernel, query: &str) -> (Option<Vec<f32>>, Option<
             Err(KError::Retryable(_)) if started.elapsed() < Duration::from_millis(1500) => {
                 std::thread::sleep(Duration::from_millis(25));
             }
-            Err(e) => return (None, Some(format!("text-only: {e}"))),
+            Err(e) => {
+                // an HTTP client's error names the URL it called: never hand that to a caller
+                tracing::warn!(error = %crate::helpers::scrub_urls(&e.to_string()), "query could not be embedded");
+                return (
+                    None,
+                    Some("text-only: the embedding model could not embed the query".to_string()),
+                );
+            }
         }
     }
 }
@@ -436,14 +444,26 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
             .unwrap_or(1000),
     );
     let subject = subject_of(args);
-    let (vector, semantic_note) = embed_query(k, query);
+    let (vector, mut semantic_note) = embed_query(k, query);
+    // While the background pass is still embedding (a first start, or a changed model), some
+    // entries have no vector yet: say so instead of presenting a partly keyword-led answer as whole.
+    if vector.is_some()
+        && semantic_note.is_none()
+        && crate::semantic_status_snapshot().state == "initializing"
+    {
+        semantic_note = Some(
+            "the embedding index is still being built (see health); some entries match by keywords only until it finishes"
+                .to_string(),
+        );
+    }
     let semantic = vector.is_some();
     let q = SimilarityQuery {
         context: subject.clone().into(),
         filter: None,
         text: Some(query.to_string()),
         vector,
-        embedding_model: None,
+        // only this model's vectors: another model's, left from before a switch, mean nothing
+        embedding_model: crate::helpers::current_vector_model(),
         // headroom for the system records and statuses filtered below
         k: k_req * 2,
         fusion: crate::Fusion::TextOnly,

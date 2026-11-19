@@ -22,7 +22,7 @@ What changed: (1) a question word found in few entity names counts for more than
 with no doc comment is embedded with where it lives, the types it takes, what it calls and the messages it carries,
 and every entity by its name as words ("tool remember"), not the raw identifier; (4) the keyword scorer rules out
 non-matching text without allocating (checked against the previous scorer on 20,000 random inputs: identical ranks).
-**Re-run `ingest-dir`** to get (3): indexes built by older versions keep working with (1), (2) and (4).
+**Re-run `ingest-dir` into a fresh directory** to get (3) and to make an older index readable by an agent at all (see the next section: older indexes belong to `ingest-dir`, not to the agent session).
 Limits: one machine and one project (AIKOQL's Rust source; Python and TypeScript are not measured); the "blind" sets
 are questions I wrote from function bodies, not real agent traffic; a third of those 50 questions still miss, mostly
 functions whose body says little (a registry entry, a one-line wrapper); and I looked at the blind-B accuracy of the
@@ -42,7 +42,7 @@ the http provider was compiled out of the shipped binary although `--help` adver
 non-default model as "not installed"; `ingest-dir` could use only the default. A model you name that is missing is an
 error before any work, never a quiet substitute. The index now records which model made its embeddings, and serving it
 with a different one falls back to keywords with a reason (the same size of model gives plausible, meaningless
-similarities). `--help` now states both defaults. On this project `multi-qa-MiniLM-L6-cos-v1` was within noise of the
+similarities). The server also files each model's vectors under the model's own name (the default keeps its old one, so nothing is re-embedded on upgrade) and `recall` / `find_similar` search only the running model's, so a switch cannot mix two models' vectors in one search. An endpoint is identified by its model, never its URL: a URL can carry credentials, and the same model at another address is still the same model; the startup status and error notes show URLs without credentials or query. `--help` now states both defaults. On this project `multi-qa-MiniLM-L6-cos-v1` was within noise of the
 default on questions written from bodies, so nothing was changed for it.
 
 ### The knowledge base `ingest-dir` builds is now usable by the agent that asks for it

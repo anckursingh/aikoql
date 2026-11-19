@@ -74,27 +74,23 @@ pub(crate) fn tool_compile_context(k: &Kernel, args: &J, db_path: &str) -> Resul
     {
         (None, false, Some(why))
     } else {
-        match embed_task(k, task) {
-            Ok(task_emb) if !task_emb.is_empty() => match semantic_scores(k, args, &task_emb) {
-                Some(scores) => (Some(scores), true, None),
-                None => (
-                    None,
-                    false,
-                    Some("the index's stored embeddings could not be read".to_string()),
-                ),
-            },
-            Ok(_) => (
+        match crate::tools::query::embed_query(k, task) {
+            (Some(task_emb), _) if !task_emb.is_empty() => {
+                match semantic_scores(k, args, &task_emb) {
+                    Some(scores) => (Some(scores), true, None),
+                    None => (
+                        None,
+                        false,
+                        Some("the index's stored embeddings could not be read".to_string()),
+                    ),
+                }
+            }
+            (Some(_), _) => (
                 None,
                 false,
                 Some("the embedding model returned an empty vector".to_string()),
             ),
-            Err(e) => (
-                None,
-                false,
-                Some(format!(
-                    "keyword-only: the task could not be embedded ({e})"
-                )),
-            ),
+            (None, why) => (None, false, why),
         }
     };
 
@@ -218,22 +214,6 @@ fn semantic_compatibility(recorded: Option<&str>, served: Option<&str>) -> Resul
         )),
         _ => Ok(()),
     }
-}
-
-/// Embed the task, retrying briefly while the model is busy with another
-/// request: a query that races one should wait a moment, not lose its ranking.
-fn embed_task(k: &Kernel, task: &str) -> Result<Vec<f32>, aikoql_kernel::KError> {
-    let mut wait = 50;
-    for _ in 0..4 {
-        match k.embed_text(task, None) {
-            Err(aikoql_kernel::KError::Retryable(_)) => {
-                std::thread::sleep(std::time::Duration::from_millis(wait));
-                wait *= 2;
-            }
-            other => return other,
-        }
-    }
-    k.embed_text(task, None)
 }
 
 pub(crate) fn score_map(map: Arc<EmbeddingMap>, task_emb: &[f32]) -> HashMap<String, f32> {

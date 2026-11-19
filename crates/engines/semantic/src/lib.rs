@@ -53,6 +53,13 @@ pub trait AiProvider: Send + Sync {
     /// content. `model` is the requested model (the catalog binding) —
     /// providers holding a single configured model may ignore it.
     fn enrich(&self, ko: &KnowledgeObject, model: Option<&str>) -> KResult<EnrichmentResult>;
+
+    /// The model this provider embeds with when no type is bound to one. When it is known, an
+    /// entry made by any other model is re-embedded, so a server whose model changed never
+    /// serves a mix. `None` (the default): any existing enrichment stays.
+    fn default_model(&self) -> Option<String> {
+        None
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -96,11 +103,14 @@ impl SemanticEngine {
         }
         // AG-23b2: the bound model is the enrichment target — skip only when
         // the KO already carries it (that skip IS the migration: a KO under
-        // any other model, or none, gets re-embedded). Unbound collections
-        // keep the old rule: any existing enrichment stays.
+        // any other model, or none, gets re-embedded). An unbound collection's
+        // target is the model this server embeds with, when the provider says
+        // which; a provider that cannot say keeps the old rule: any existing
+        // enrichment stays.
         let bound = kernel.catalog_type_model(&ko.metadata.type_name)?;
+        let target = bound.clone().or_else(|| self.provider.default_model());
         if let Some(s) = &ko.semantic {
-            let matches = match &bound {
+            let matches = match &target {
                 Some(m) => s.embedding_model.as_deref() == Some(m.as_str()),
                 None => true,
             };
@@ -542,6 +552,76 @@ mod tests {
             "the provider must have been asked for the bound model: {:?}",
             provider.requested()
         );
+    }
+
+    /// A provider that embeds with one configured model, and says which.
+    struct ServerModelProvider {
+        model: String,
+        asked: std::sync::Mutex<usize>,
+    }
+
+    impl AiProvider for ServerModelProvider {
+        fn enrich(&self, _ko: &KnowledgeObject, _model: Option<&str>) -> KResult<EnrichmentResult> {
+            // justified: Mutex poison is unrecoverable
+            *self.asked.lock().unwrap() += 1;
+            Ok(EnrichmentResult {
+                embedding_model: Some(self.model.clone()),
+                embedding: Some(vec![0.9; 8]),
+                summary: None,
+                confidence: None,
+            })
+        }
+        fn default_model(&self) -> Option<String> {
+            Some(self.model.clone())
+        }
+    }
+
+    fn enriched_under(k: &Kernel, subj: &Subject, text: &str, model: &str) -> aikoql_kernel::KOID {
+        let koid = remember_body(k, subj, "fact", text);
+        k.attach_semantic(
+            subj.clone(),
+            koid,
+            SemanticBlock {
+                embedding_model: Some(model.into()),
+                embedding: Some(vec![0.5; 8]),
+                confidence: None,
+                source: Some("test".into()),
+                summary: None,
+            },
+            Some(1),
+        )
+        .unwrap();
+        koid
+    }
+
+    /// The server's model changed (an operator chose another one): entries embedded by
+    /// the previous model are re-embedded by the current one, so a search never mixes
+    /// two models' vectors. Entries already under the current model are left alone.
+    #[test]
+    fn a_changed_server_model_reembeds_entries_made_by_the_old_one() {
+        let k = mk();
+        let subj = Subject::new("semantic-engine");
+        let old = enriched_under(&k, &subj, "made by the old model", "old-model");
+        let current = enriched_under(&k, &subj, "made by the current model", "new-model");
+
+        let provider = Arc::new(ServerModelProvider {
+            model: "new-model".into(),
+            asked: std::sync::Mutex::new(0),
+        });
+        let sched = Scheduler::new();
+        sched.register(Arc::new(SemanticEngine::new(provider.clone())));
+        sched.start_all(&k).unwrap();
+
+        let model_of = |id| {
+            k.get(&subj, &id)
+                .unwrap()
+                .semantic
+                .and_then(|s| s.embedding_model)
+        };
+        assert_eq!(model_of(old).as_deref(), Some("new-model"));
+        assert_eq!(model_of(current).as_deref(), Some("new-model"));
+        // only the entry from the old model cost an embedding
+        assert_eq!(*provider.asked.lock().unwrap(), 1);
     }
 
     /// Binding (or re-binding) a type migrates its existing KOs: the catch-up

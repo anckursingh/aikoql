@@ -37,10 +37,12 @@ Paste this to your agent:
      server: `aikoql ingest-dir . ./.aikoql/kb --embedding-model ORG/NAME` and
      `aikoql serve ./.aikoql/kb --embedding-model ORG/NAME`. To use an Ollama or OpenAI-compatible endpoint
      instead, pass `--embedding-provider http --embedding-base-url URL --embedding-model NAME` to both (a hosted
-     service takes its key from `AIKOQL_EMBEDDING_API_KEY`, never from the command line). A model you name that is not
+     service's key belongs in `AIKOQL_EMBEDDING_API_KEY`: a `--embedding-api-key` flag shows up in process lists). A model you name that is not
      there is an error, never a quiet substitute. The index records which model made it: serve it with a different
      one and the answer says it fell back to keywords and why, instead of ranking with meaningless similarities.
-     Re-index after you change the model.
+     Re-index after you change the model. `ingest-dir` takes these flags and the `AIKOQL_EMBEDDING_*` variables, but does
+     not read the `[embedding]` section of `aikoql.toml` that `serve` reads: if the server gets its model from the config
+     file, give `ingest-dir` the same model on its command line (a mismatch is caught and reported, never silently used).
 4. **Verify.** Restart the agent so it loads the server, then call the MCP tool `health`. Then call
    `compile_context` with `{"koid": "<KOID>", "task": "<a question about this project>", "token_budget": 2000,
    "include_package": false}`: you should get markdown naming real functions and files.
