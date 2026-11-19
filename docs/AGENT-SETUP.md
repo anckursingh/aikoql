@@ -82,9 +82,9 @@ result.
 **Say what it cannot do.** It finds names and relationships and cannot tell you details that are only in the
 code body (a constant, an ordering of steps): read the function for those. Measured on AIKOQL's own source (13,000
 code entities), at the default 2,000-token answer: for a question written from what a function does, the right
-function was in the answer about two times in three with the embedding model (about one in three without it); for a
-question taken from its doc comment, 97-98% (86-88% without). An answer cost about 1,850 tokens against 33,000 to
-55,000 for the raw output of a grep for the same words, and a lookup took about 0.16 s. Treat these as a guide, not a
+function was in the answer about two times in three with the embedding model (64%; about one in three, 36%, without
+it); for a question taken from its doc comment, 97-98% (86-88% without). An answer cost about 2,300 tokens (paths included) against
+51,000 to 91,000 for the raw output of a grep for the same words, and a lookup took about 0.17 s. Treat these as a guide, not a
 promise: one project, one language, questions I wrote rather than real traffic, and a small project (a few dozen
 files) is already cheap to grep.
 

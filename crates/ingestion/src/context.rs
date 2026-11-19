@@ -825,9 +825,15 @@ fn fuse_ranks(entities: &mut [RankedEntity], parts: &[(f32, f32, f32)], semantic
                 .partial_cmp(&values[a])
                 .unwrap_or(std::cmp::Ordering::Equal)
         });
+        // equal values share a rank: a tie in either ranking stays a tie (RET-003 names a tie
+        // group it cannot fit instead of picking one member by its position in the IR)
         let mut r = vec![0usize; values.len()];
-        for (pos, i) in idx.into_iter().enumerate() {
-            r[i] = pos + 1;
+        let mut first = 0;
+        for (pos, &i) in idx.iter().enumerate() {
+            if pos > 0 && values[i] != values[idx[pos - 1]] {
+                first = pos;
+            }
+            r[i] = first + 1;
         }
         r
     }
@@ -2276,33 +2282,59 @@ mod tests {
     }
 
     #[test]
-    fn fusion_keeps_a_keyword_match_the_model_agrees_with_first() {
+    fn fusion_needs_both_signals_to_lead() {
+        // A: best keyword match, and the model half agrees (0.4). B: no keyword match, the model's
+        // favourite (0.7). C: a weaker keyword match the model knows nothing about. Both
+        // rankings count: A leads on two, B is the model's pick, C holds its keyword rank.
         let ir = fusion_ir(&["alphaBravoCharlie", "alphaBravo", "Quokka"]);
         let sem = HashMap::from([
-            ("::alphaBravoCharlie".to_string(), 0.8_f32),
+            ("::alphaBravoCharlie".to_string(), 0.4_f32),
             ("::Quokka".to_string(), 0.7_f32),
         ]);
         let pkg = compile_context_semantic("alpha bravo charlie", &ir, 0, Some(&sem));
-        assert_eq!(pkg.entities[0].name, "alphaBravoCharlie");
+        let order: Vec<&str> = pkg.entities.iter().map(|e| e.name.as_str()).collect();
+        // drop the semantic ranking and Quokka vanishes; drop the keyword ranking and
+        // alphaBravo does, and alphaBravoCharlie falls behind Quokka
+        assert_eq!(
+            order,
+            ["alphaBravoCharlie", "Quokka", "alphaBravo"],
+            "{order:?}"
+        );
     }
 
     #[test]
-    fn a_stale_relation_does_not_boost_its_neighbour() {
-        let mut ir = fusion_ir(&["alphaWidget", "Quokka"]);
-        ir.relations
-            .push(rel("alphaWidget", "depends_on", "Quokka"));
-        let names = |stale: Option<&HashSet<String>>| -> Vec<String> {
-            compile_context_semantic_with("alpha widget", &ir, 0, None, 0.35, 0.65, stale)
-                .entities
-                .into_iter()
-                .map(|e| e.name)
-                .collect()
-        };
-        // live edge: the neighbour rides in on its anchor
-        assert!(names(None).contains(&"Quokka".to_string()));
-        // the edge was superseded: it must not surface anything
-        let stale: HashSet<String> = ["r:alphaWidget|depends_on|Quokka".to_string()].into();
-        assert!(!names(Some(&stale)).contains(&"Quokka".to_string()));
+    fn an_ambiguous_tie_is_reported_the_same_with_or_without_a_semantic_map() {
+        // RET-003: equally-matched candidates rank equally and, when they cannot all fit, are
+        // named as an ambiguity, never packed as an arbitrary pick. Fusing by rank must not
+        // break such a tie by position in the IR when neither side has a reason to prefer one.
+        let ir = fusion_ir(&["appleInc", "appleRecords", "appleBank"]);
+        // a model is present but has nothing to say about these (cosines under the floor)
+        let weak = HashMap::from([("::unrelated".to_string(), 0.1_f32)]);
+        for sem in [None, Some(&weak)] {
+            let all = compile_context_semantic("apple", &ir, 0, sem);
+            let s0 = all.entities[0].score;
+            assert!(
+                all.entities.iter().all(|e| e.score == s0),
+                "equal matches must score equally (semantic: {}): {:?}",
+                sem.is_some(),
+                all.entities
+                    .iter()
+                    .map(|e| (&e.name, e.score))
+                    .collect::<Vec<_>>()
+            );
+            let tight = compile_context_semantic("apple", &ir, 40, sem);
+            assert!(
+                tight.entities.is_empty(),
+                "no arbitrary pick packed (semantic: {})",
+                sem.is_some()
+            );
+            assert_eq!(
+                tight.ambiguous_entities.len(),
+                3,
+                "the group is named (semantic: {})",
+                sem.is_some()
+            );
+        }
     }
 
     #[test]

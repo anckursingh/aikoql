@@ -410,10 +410,13 @@ pub(crate) fn embed_query(k: &Kernel, query: &str) -> (Option<Vec<f32>>, Option<
             Err(e) => {
                 // an HTTP client's error names the URL it called: never hand that to a caller
                 tracing::warn!(error = %crate::helpers::scrub_urls(&e.to_string()), "query could not be embedded");
-                return (
-                    None,
-                    Some("text-only: the embedding model could not embed the query".to_string()),
-                );
+                // "no model configured" is a fixed sentence that says how to fix it; any other
+                // error (an HTTP client's names a URL) is reduced to a generic reason.
+                let why = match &e {
+                    KError::UnsupportedOperation(msg) => msg.clone(),
+                    _ => "the embedding model could not embed the query".to_string(),
+                };
+                return (None, Some(format!("text-only: {why}")));
             }
         }
     }

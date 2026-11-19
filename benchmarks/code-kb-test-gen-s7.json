@@ -1,0 +1,1002 @@
+[
+ {
+  "name": "a_fresh_memory_is_not_crowded_out_by_embedded_ones",
+  "file": "crates/services/api/mcp/src/tools/query.rs",
+  "question": "same law vector leg full ten memories match question vector one has only text indexed"
+ },
+ {
+  "name": "a_quote_reads_through_words_the_pdf_split",
+  "file": "crates/services/api/mcp/src/chat/grounding.rs",
+  "question": "path stays strict whole their order paraphrase stitching word cut half never fewer four bare thousand grounds nothing"
+ },
+ {
+  "name": "a_sync_write_with_no_standby_fails_after_the_timeout",
+  "file": "crates/services/api/mcp/src/replication.rs",
+  "question": "R4b acks within rather ack failover would lose"
+ },
+ {
+  "name": "accept",
+  "file": "crates/services/api/mcp/src/tls.rs",
+  "question": "handshake reader writer pair"
+ },
+ {
+  "name": "active_ontology_for",
+  "file": "crates/services/api/mcp/src/http.rs",
+  "question": "same selection within one scope None untenanted global ontologies Some tenant own"
+ },
+ {
+  "name": "add_batch_fields",
+  "file": "crates/services/api/mcp/src/tools/ingestion.rs",
+  "question": "Counters message batched document merged out"
+ },
+ {
+  "name": "ag23b2_live_binding_change_migrates_without_restart",
+  "file": "crates/engines/semantic/src/lib.rs",
+  "question": "catalog row own event triggers rescan bound collection"
+ },
+ {
+  "name": "aggregate_block_bboxes",
+  "file": "crates/ingestion/src/ocr.rs",
+  "question": "Group word level num produce level bounding boxes"
+ },
+ {
+  "name": "analyzers_from_env",
+  "file": "crates/ingestion/src/vlm.rs",
+  "question": "Staged analyzer set compile pipeline HLD VLM classifier image analyzer staged diagram analyzer charts stay specialist parsed"
+ },
+ {
+  "name": "append_evidence",
+  "file": "crates/kernel/src/transaction/kernel/ops.rs",
+  "question": "records KO extension map skipping entries whose exact encoding already present review P2 repeated verify supersede invalidate calls must duplicate entries"
+ },
+ {
+  "name": "apply_toml_encryption",
+  "file": "crates/services/api/mcp/src/config.rs",
+  "question": "section onto merged settings shared load subcommand discovery"
+ },
+ {
+  "name": "audit_safe",
+  "file": "crates/services/api/mcp/src/chat/mod.rs",
+  "question": "ASCII only short log cuts detail bytes raw slice would panic inside multi byte character"
+ },
+ {
+  "name": "auto_commit_count",
+  "file": "crates/ingestion/src/pipeline.rs",
+  "question": "entities ready automatic matched unambiguous creates"
+ },
+ {
+  "name": "available",
+  "file": "crates/ingestion/src/ocr.rs",
+  "question": "Check whether provider tool PATH etc"
+ },
+ {
+  "name": "avg_confidence",
+  "file": "crates/ingestion/src/ontology.rs",
+  "question": "Average two values simple mean"
+ },
+ {
+  "name": "b_wait",
+  "file": "crates/services/api/mcp/src/api_rest.rs",
+  "question": "Polls REST status terminal state bounded worker fast"
+ },
+ {
+  "name": "bloom_hashes",
+  "file": "crates/storage/aikoql-v2/src/segment.rs",
+  "question": "key hash pair sha256 split one hash per get shared every segment probe SE2 M22 probe used re hash key per segment sha256s per get"
+ },
+ {
+  "name": "bound_compile_result",
+  "file": "crates/services/api/mcp/src/tools/ingestion.rs",
+  "question": "page book compiles MB plan actions relations more browser client hold"
+ },
+ {
+  "name": "build_report",
+  "file": "crates/ingestion/src/ingest_dir.rs",
+  "question": "Compute ingest merged KnowledgeIr"
+ },
+ {
+  "name": "build_tree",
+  "file": "crates/ingestion/benches/ingest_benchmark.rs",
+  "question": "Synthetic small rust files spread over subdirs"
+ },
+ {
+  "name": "build_visual_index_with_mm",
+  "file": "crates/ingestion/src/visual_index.rs",
+  "question": "multimodal provider HLD load asset returns object bytes record embeds fused TextImage input otherwise text channel"
+ },
+ {
+  "name": "call_tool",
+  "file": "crates/sdk/rust/src/client.rs",
+  "question": "Calls any registered MCP name returns data payload escape hatch tools without typed wrapper here"
+ },
+ {
+  "name": "catalog_drop_index",
+  "file": "crates/kernel/src/catalog.rs",
+  "question": "row tombstoned live registry entry removed idx2"
+ },
+ {
+  "name": "catalog_set_type_model",
+  "file": "crates/kernel/src/catalog.rs",
+  "question": "Bind collection embedding row whose name"
+ },
+ {
+  "name": "check_wal_frame",
+  "file": "crates/storage/aikoql-v2/src/fuzz.rs",
+  "question": "FZ one consumed length stays inside input round trips identically"
+ },
+ {
+  "name": "checkpoint_file",
+  "file": "crates/kernel/src/index/property.rs",
+  "question": "P5 M26 name hex index name"
+ },
+ {
+  "name": "claim_roles_map_to_admin_or_viewer",
+  "file": "crates/services/api/mcp/src/oidc.rs",
+  "question": "ruling role mapping onto unknown missing never"
+ },
+ {
+  "name": "class_properties",
+  "file": "crates/kernel/src/knowledge/ontology.rs",
+  "question": "property definitions apply name those declares plus ancestors subclass parents"
+ },
+ {
+  "name": "clock_wrap_degrades_lru_but_never_correctness",
+  "file": "crates/storage/aikoql-v2/src/cache.rs",
+  "question": "TDD wraps must hold u64 MAX next stamps MAX MAX"
+ },
+ {
+  "name": "compare_values",
+  "file": "crates/runtime/src/lib.rs",
+  "question": "two Value range predicates"
+ },
+ {
+  "name": "compile_document_mock_with_detector",
+  "file": "crates/ingestion/src/pipeline.rs",
+  "question": "pipeline pluggable boundary PR HLD benchmark seam runs variant end end"
+ },
+ {
+  "name": "compile_document_pipeline",
+  "file": "crates/services/api/mcp/src/tools/ingestion.rs",
+  "question": "Extract merge stored batches run D1 D9 compiler over"
+ },
+ {
+  "name": "compile_logical",
+  "file": "crates/compiler/src/parser/mod.rs",
+  "question": "plan storage independent pipeline P5 M3 qm001"
+ },
+ {
+  "name": "compile_markdown_file",
+  "file": "crates/ingestion/src/markdown.rs",
+  "question": "path through full extraction pipeline parse AST MarkdownAnalyzer KnowledgeIr"
+ },
+ {
+  "name": "compile_scoped",
+  "file": "crates/compiler/src/parser/mod.rs",
+  "question": "full caller identity subject name roles tenant scope R9"
+ },
+ {
+  "name": "configured_memory_dir",
+  "file": "crates/services/api/mcp/src/tools/memory.rs",
+  "question": "directory server itself serves memories"
+ },
+ {
+  "name": "container_hash",
+  "file": "crates/services/api/mcp/src/sources/store.rs",
+  "question": "schema row counts volatile excluded"
+ },
+ {
+  "name": "contains",
+  "file": "crates/kernel/src/knowledge/scope.rs",
+  "question": "Returns true outer ancestor equal inner"
+ },
+ {
+  "name": "content_hash",
+  "file": "crates/ingestion/src/asset_store.rs",
+  "question": "sha256 bytes hex encoded address"
+ },
+ {
+  "name": "content_trust",
+  "file": "crates/kernel/src/knowledge/kom.rs",
+  "question": "Get ContentTrust level extensions set"
+ },
+ {
+  "name": "create_key",
+  "file": "crates/kernel/src/security/kms.rs",
+  "question": "customer managed alias return ARN"
+ },
+ {
+  "name": "creates",
+  "file": "crates/ingestion/src/commit.rs",
+  "question": "Convenience iterate only CreateKO actions"
+ },
+ {
+  "name": "declared_identity",
+  "file": "crates/ingestion/src/ontology_draft.rs",
+  "question": "key source itself declares container rows column order primary key failing first unique group failing replacing collapsing ClickHouse table sorting key engine keeps latest row per sorting key so key"
+ },
+ {
+  "name": "decode_schema",
+  "file": "crates/kernel/src/knowledge/codec.rs",
+  "question": "row try v2 magic prefixed fall back v1 layout"
+ },
+ {
+  "name": "delete_object",
+  "file": "crates/storage/aikoql-v2/src/db.rs",
+  "question": "SE2 M33 path tombstone carries own rid so identity metadata survives directories keep mapping placement eventually Retired M35"
+ },
+ {
+  "name": "deploy_benchmark",
+  "file": "crates/kernel/src/transaction/kernel.rs",
+  "question": "KO versioned replayable performance test"
+ },
+ {
+  "name": "describe",
+  "file": "crates/services/api/mcp/src/s3.rs",
+  "question": "HTTP status any description ureq error too large carry around"
+ },
+ {
+  "name": "discovery_subject",
+  "file": "crates/services/api/mcp/src/tools/agent_knowledge.rs",
+  "question": "reads elevated reader but tenant scope still confines kernel R9 rule denies scoped every other tenant rows untenanted ones even admin role"
+ },
+ {
+  "name": "diverged",
+  "file": "crates/services/api/mcp/src/replication.rs",
+  "question": "R4c standby whose history theirs whose last frame after off our timeline"
+ },
+ {
+  "name": "divergence_is_judged_by_term_history",
+  "file": "crates/services/api/mcp/src/replication.rs",
+  "question": "R4c frame consistent our iff written under one we had we had yet moved past"
+ },
+ {
+  "name": "docx_paragraph",
+  "file": "crates/ingestion/src/lib.rs",
+  "question": "one block heading prefix run text hyperlinks images page breaks"
+ },
+ {
+  "name": "domain_constraint",
+  "file": "crates/kernel/src/knowledge/kom.rs",
+  "question": "Add most recently added property MRFC Phase C4"
+ },
+ {
+  "name": "elements",
+  "file": "crates/ingestion/src/office.rs",
+  "question": "tag inner tag occurrences non nested document order offset open tag inner"
+ },
+ {
+  "name": "embedding_identity",
+  "file": "crates/kernel/src/transaction/kernel.rs",
+  "question": "configured model provider name"
+ },
+ {
+  "name": "enrich_file_contains",
+  "file": "crates/services/api/mcp/src/ingest.rs",
+  "question": "merged IR before snapshot write one entity per source referenced entity evidence plus entity relations"
+ },
+ {
+  "name": "enrich_one",
+  "file": "crates/engines/semantic/src/lib.rs",
+  "question": "single KO call provider build SemanticBlock write back via kernel remember"
+ },
+ {
+  "name": "evaluate_cardinality",
+  "file": "crates/kernel/src/lifecycle/constraint.rs",
+  "question": "constraints against object outbound relationships MRFC P3 M5 M5b"
+ },
+ {
+  "name": "evaluate_full",
+  "file": "crates/kernel/src/lifecycle/constraint.rs",
+  "question": "all domain check constraints single object collecting every violation ConstraintResult"
+ },
+ {
+  "name": "evidence_record_json",
+  "file": "crates/services/api/mcp/src/tools/query.rs",
+  "question": "One canonical explain provenance show"
+ },
+ {
+  "name": "exact_survivor_sets_at_caps_one_two_three",
+  "file": "crates/storage/aikoql-v2/src/cache.rs",
+  "question": "TDD after EVERY op whole LRU order pinned just next victim"
+ },
+ {
+  "name": "expired_exp_rejected",
+  "file": "crates/services/api/mcp/src/oidc.rs",
+  "question": "Task coverage Task review claims gates fail closed through mock wrong iss wrong aud each same verify path HTTP provider runs"
+ },
+ {
+  "name": "expiry_date",
+  "file": "crates/services/api/mcp/src/license.rs",
+  "question": "YYYY MM DD instant expires END day UTC next one so visible one second back"
+ },
+ {
+  "name": "file_as_entity",
+  "file": "crates/ingestion/src/ingest_dir.rs",
+  "question": "Minimal IR path facts"
+ },
+ {
+  "name": "find_entity_mentions",
+  "file": "crates/ingestion/src/chunking.rs",
+  "question": "entities mentioned chunk text"
+ },
+ {
+  "name": "flush_docx_buf",
+  "file": "crates/ingestion/src/lib.rs",
+  "question": "Append paragraph text current page blank line separated"
+ },
+ {
+  "name": "flush_phase_c",
+  "file": "crates/storage/aikoql-v2/src/db.rs",
+  "question": "P5 M38 SHORT generation checked publication lock"
+ },
+ {
+  "name": "follow_into",
+  "file": "crates/services/api/mcp/src/replication.rs",
+  "question": "serving standby stream open engine until stop"
+ },
+ {
+  "name": "follow_loop",
+  "file": "crates/services/api/mcp/src/replication.rs",
+  "question": "standby shared subcommand HA agent open db leader re bootstrap told R4c until stop Ok fatal end Err"
+ },
+ {
+  "name": "for_evidence_method",
+  "file": "crates/kernel/src/knowledge/authority.rs",
+  "question": "v0 K1 authority implied extraction"
+ },
+ {
+  "name": "form_encode",
+  "file": "crates/services/api/mcp/src/oidc.rs",
+  "question": "application www urlencoded unreserved stays space"
+ },
+ {
+  "name": "fusion_rank_probes",
+  "file": "crates/kernel/src/transaction/kernel.rs",
+  "question": "AG probe list positions RRF examined since open"
+ },
+ {
+  "name": "gen_koid",
+  "file": "crates/services/api/mcp/src/sources/resolve.rs",
+  "question": "th generation derived object id first later ones only after tombstone"
+ },
+ {
+  "name": "geometric_lines",
+  "file": "crates/ingestion/src/table_detect.rs",
+  "question": "word indices sorted left right"
+ },
+ {
+  "name": "get_scoring",
+  "file": "crates/kernel/src/object/mod.rs",
+  "question": "P5 M16 slim read see codec ScoringRecord"
+ },
+ {
+  "name": "header",
+  "file": "crates/services/api/mcp/src/mcp_http.rs",
+  "question": "value raw block names case insensitive"
+ },
+ {
+  "name": "heads_of_type",
+  "file": "crates/kernel/src/transaction/kernel.rs",
+  "question": "koid head state every object indexed under name R9"
+ },
+ {
+  "name": "hf_download",
+  "file": "crates/engines/semantic/src/provider.rs",
+  "question": "hub three files Bert model needs"
+ },
+ {
+  "name": "html_escape",
+  "file": "crates/services/api/mcp/src/studio.rs",
+  "question": "text text attribute context"
+ },
+ {
+  "name": "hundred_k_churn_keeps_the_invariants",
+  "file": "crates/storage/aikoql-v2/src/cache.rs",
+  "question": "TDD bytes never exceed cap after ANY op evict must fit before insert lands heap garbage stays bounded eviction strands never outlive rebuild trigger stale node dictate wrong victim"
+ },
+ {
+  "name": "incremental_diff_ingest",
+  "file": "crates/ingestion/src/ingest_incremental.rs",
+  "question": "based ingestion given previous IR current state only parse files changed"
+ },
+ {
+  "name": "infer_constraints",
+  "file": "crates/kernel/src/transaction/kernel.rs",
+  "question": "Scan all objects type name return inferred constraint candidates MRFC Phase C8"
+ },
+ {
+  "name": "ingest_directory",
+  "file": "crates/ingestion/src/ingest_dir.rs",
+  "question": "tree single merged KnowledgeIr plus stats"
+ },
+ {
+  "name": "ingest_observation",
+  "file": "crates/kernel/src/transaction/kernel/ops.rs",
+  "question": "Trusted first party ingestion dir stamps kernel managed extensions evidence method exactly documented IngestRequest"
+ },
+ {
+  "name": "inject_session",
+  "file": "crates/services/api/mcp/src/session.rs",
+  "question": "identity args overridden per call MRFC"
+ },
+ {
+  "name": "inside_literal",
+  "file": "crates/services/api/mcp/src/params.rs",
+  "question": "Does prefix end open string lexer reads"
+ },
+ {
+  "name": "introspect_constraints",
+  "file": "crates/providers/neo4j/src/lib.rs",
+  "question": "Node SHOW sorted name"
+ },
+ {
+  "name": "introspect_indexes",
+  "file": "crates/providers/neo4j/src/lib.rs",
+  "question": "Node property SHOW sorted name"
+ },
+ {
+  "name": "introspect_with",
+  "file": "crates/services/api/mcp/src/sources/introspect.rs",
+  "question": "already resolved connection string what tests use"
+ },
+ {
+  "name": "is_caption_paragraph",
+  "file": "crates/ingestion/src/visual.rs",
+  "question": "Figure Chart Diagram style paragraphs"
+ },
+ {
+  "name": "is_raster_image",
+  "file": "crates/ingestion/src/lib.rs",
+  "question": "formats Tesseract Leptonica read set mime extension maps"
+ },
+ {
+  "name": "json_object",
+  "file": "crates/services/api/mcp/src/chat/protocol.rs",
+  "question": "first reply prose code fence around tolerated"
+ },
+ {
+  "name": "keeping",
+  "file": "crates/services/api/mcp/src/archive.rs",
+  "question": "archiver thread log pass every log every snapshot every snap every bounding restore replay"
+ },
+ {
+  "name": "kernel",
+  "file": "crates/services/api/mcp/src/chat/stub.rs",
+  "question": "memory live text index"
+ },
+ {
+  "name": "key_text",
+  "file": "crates/services/api/mcp/src/sources/import.rs",
+  "question": "stable value what identifies row how prints"
+ },
+ {
+  "name": "kr003_rotation_under_write_load_loses_nothing",
+  "file": "crates/services/api/mcp/src/engine.rs",
+  "question": "AG online writers keep committing field encrypted objects new tenants included DEK minted mid must land new generation"
+ },
+ {
+  "name": "last_compaction_error",
+  "file": "crates/storage/aikoql-v2/src/db.rs",
+  "question": "P3 M8 failed background merge text None none yet compactor off"
+ },
+ {
+  "name": "link_end",
+  "file": "crates/services/api/mcp/src/replication.rs",
+  "question": "How error ends connection TLS failure rustls reports InvalidData untrusted certificate protocol violation repeats every reconnect so fatal anything else retries"
+ },
+ {
+  "name": "live_query_stream",
+  "file": "crates/services/api/mcp/src/tools/live_query.rs",
+  "question": "Compile run once subscribe commit re evaluate per event commit order emission fires only result set JSON rows changes"
+ },
+ {
+  "name": "live_roles",
+  "file": "crates/services/api/mcp/src/http.rs",
+  "question": "Task session REST gate user store authoritative open revocation takes effect next call exactly validate token resolves them but WITHOUT TTL check gate must never change session community mode TTL behavior"
+ },
+ {
+  "name": "load_block",
+  "file": "crates/storage/aikoql-v2/src/segment.rs",
+  "question": "next hold range keys first one key end stops scan seek decode position reset prefix scratch entry chain starts fresh first entry v2 restart entries carry shared"
+ },
+ {
+  "name": "load_placement_logs",
+  "file": "crates/storage/aikoql-v2/src/placement/directory.rs",
+  "question": "Delta below CURRENT generation oldest first damaged authoritative log fails closed"
+ },
+ {
+  "name": "load_with_env",
+  "file": "crates/services/api/mcp/src/config.rs",
+  "question": "Holds LOCK across whole set remove window so readers via observe half applied mutation"
+ },
+ {
+  "name": "maintenance_steps",
+  "file": "crates/kernel/src/index/property.rs",
+  "question": "AG probe bucket entries upsert remove examined since creation"
+ },
+ {
+  "name": "map_roles",
+  "file": "crates/services/api/mcp/src/oidc.rs",
+  "question": "Task ruling claim onto admin viewer anything unknown missing viewer never admin"
+ },
+ {
+  "name": "map_rpc_error",
+  "file": "crates/sdk/rust/src/fuzz.rs",
+  "question": "frozen mapping code string form empty INTERNAL message verbatim"
+ },
+ {
+  "name": "match_experiences",
+  "file": "crates/kernel/src/transaction/kernel/ops.rs",
+  "question": "recorded against task description reuse"
+ },
+ {
+  "name": "match_method",
+  "file": "crates/ingestion/src/resolution.rs",
+  "question": "Determine label based what matched"
+ },
+ {
+  "name": "may_serve_exact",
+  "file": "crates/runtime/src/cbo.rs",
+  "question": "P1 P5 M19 idx3 index answer equality scan"
+ },
+ {
+  "name": "maybe_compact",
+  "file": "crates/storage/aikoql-v2/src/db.rs",
+  "question": "SE2 M10 L0 trigger write path leaves least l0 trigger L0 segments compacts them KeepAll one L1 so steady state one L1 active L0 get considers segments"
+ },
+ {
+  "name": "measure_cell",
+  "file": "crates/certification/src/lib.rs",
+  "question": "One measurement pass samples op correctness ed per sample"
+ },
+ {
+  "name": "merge_batches",
+  "file": "crates/ingestion/src/lib.rs",
+  "question": "Batch results page order one document"
+ },
+ {
+  "name": "met006_storage_compact_via_mcp_returns_stats_and_preserves_data",
+  "file": "crates/services/api/mcp/src/tests.rs",
+  "question": "RED through dispatcher CompactStats shaped JSON oracle engine scan re verifies database byte equal afterwards call without admin cap refused never silently ignored"
+ },
+ {
+  "name": "mirror",
+  "file": "crates/services/api/mcp/src/tools/memory.rs",
+  "question": "Upsert memory knowledge base new KO new version something changed nothing did"
+ },
+ {
+  "name": "mode_usize",
+  "file": "crates/ingestion/src/ast.rs",
+  "question": "most frequent value slice"
+ },
+ {
+  "name": "named_children",
+  "file": "crates/ingestion/src/code_tree_sitter.rs",
+  "question": "node tree sitter removed Node TreeCursor iteration API"
+ },
+ {
+  "name": "native_send",
+  "file": "crates/sdk/rust/src/client.rs",
+  "question": "Writes one request frame header payload checksum"
+ },
+ {
+  "name": "negotiate_protocol",
+  "file": "crates/services/api/mcp/src/main.rs",
+  "question": "version initialize answers client requested one"
+ },
+ {
+  "name": "new_properties",
+  "file": "crates/ingestion/src/commit.rs",
+  "question": "Collect facts don already exist KO"
+ },
+ {
+  "name": "next_docx_block",
+  "file": "crates/ingestion/src/lib.rs",
+  "question": "Find top level start tbl body end"
+ },
+ {
+  "name": "object_scoring",
+  "file": "crates/kernel/src/transaction/kernel.rs",
+  "question": "P5 M16 slim read vector leg find similar same predecessor walk but only relevant fields decoded see ScoringRecord"
+ },
+ {
+  "name": "ocr_pdf_pages_policy",
+  "file": "crates/ingestion/src/ocr.rs",
+  "question": "Process may have scanned too little native text rasterized pdftoppm under ProcessingPolicy off needing keep their native text stats say disabled one max seconds deadline covers every page limit error partial result"
+ },
+ {
+  "name": "orphan_segments",
+  "file": "crates/storage/aikoql-v2/src/db.rs",
+  "question": "SEGMENT seg files manifest does reference"
+ },
+ {
+  "name": "outbound",
+  "file": "crates/kernel/src/relationship/mod.rs",
+  "question": "Return edges koid optionally filtered rel type"
+ },
+ {
+  "name": "page_headers",
+  "file": "crates/services/api/mcp/src/oauth.rs",
+  "question": "allow extra form action origin Chrome applies form action redirect after POST so sign form must allow client"
+ },
+ {
+  "name": "parse_and_expr",
+  "file": "crates/compiler/src/parser/parser.rs",
+  "question": "binds tighter each operand one comparison"
+ },
+ {
+  "name": "parse_docx_structure",
+  "file": "crates/ingestion/src/lib.rs",
+  "question": "HLD structured walk page texts ordered image references"
+ },
+ {
+  "name": "parse_nonneg_int",
+  "file": "crates/compiler/src/parser/parser.rs",
+  "question": "pagination count whole non negative Number"
+ },
+ {
+  "name": "pem_body",
+  "file": "crates/services/api/mcp/src/oidc.rs",
+  "question": "DER base64 between BEGIN END lines"
+ },
+ {
+  "name": "phase",
+  "file": "crates/storage/aikoql-v2/src/snapshot.rs",
+  "question": "Close previous any open name"
+ },
+ {
+  "name": "pipeline_analyzers",
+  "file": "crates/ingestion/src/visual.rs",
+  "question": "analyzer selection HLD staged VLM backed set vlm feature endpoint env configured asset dir exists VLM needs asset bytes mock set otherwise default build never requires VLM DoD row"
+ },
+ {
+  "name": "pkce_verifier",
+  "file": "crates/services/api/mcp/src/oidc.rs",
+  "question": "random bytes base64url padding S256"
+ },
+ {
+  "name": "pkce_verifier_matches_s256",
+  "file": "crates/services/api/mcp/src/oidc.rs",
+  "question": "round trip code challenge mock embeds authorize URL equals base64url sha256"
+ },
+ {
+  "name": "plain_operand",
+  "file": "crates/services/api/mcp/src/params.rs",
+  "question": "One number identifier path value stays one wherever pasted"
+ },
+ {
+  "name": "plus_operands",
+  "file": "crates/services/api/mcp/src/studio.rs",
+  "question": "Split operators outside quotes brackets"
+ },
+ {
+  "name": "pruning_keeps_the_newest_snapshots_and_what_they_need",
+  "file": "crates/services/api/mcp/src/archive.rs",
+  "question": "Retention keep complete across terms every log object after oldest kept one term rest goes state still restores while target before oldest kept snapshot gone design"
+ },
+ {
+  "name": "publish_with_anchors",
+  "file": "crates/storage/aikoql-v2/src/segment.rs",
+  "question": "Sort key asc seq desc split target sized data blocks write segment atomically"
+ },
+ {
+  "name": "push_epistemic_history",
+  "file": "crates/kernel/src/knowledge/kom.rs",
+  "question": "Append transition record extension append only existing entries never modified removed"
+ },
+ {
+  "name": "quantized_bytes",
+  "file": "crates/engines/vector/src/lib.rs",
+  "question": "AG gate rebuild copy holds int8 codes scale"
+ },
+ {
+  "name": "read_wrapped",
+  "file": "crates/kernel/src/security/keyring.rs",
+  "question": "store key path exists authenticates under kek"
+ },
+ {
+  "name": "real_s3_lease_is_a_compare_and_swap",
+  "file": "crates/services/api/mcp/src/ha.rs",
+  "question": "conditional write contract store open R5a risk compatible stores must each checked"
+ },
+ {
+  "name": "rebootstrap",
+  "file": "crates/services/api/mcp/src/replication.rs",
+  "question": "R4c replace standby dir closed snapshot dir rejoin carrying leader term history"
+ },
+ {
+  "name": "receive_dir",
+  "file": "crates/services/api/mcp/src/replication.rs",
+  "question": "shipped directory recv swap crash mid swap leaves none never torn one"
+ },
+ {
+  "name": "record_experience",
+  "file": "crates/kernel/src/transaction/kernel/ops.rs",
+  "question": "agent execution outcome first class KO aikoql"
+ },
+ {
+  "name": "redact_uri",
+  "file": "crates/services/api/mcp/src/imports.rs",
+  "question": "Mask credentials printing everything between first becomes mongodb user pass host mongodb host"
+ },
+ {
+  "name": "refresh",
+  "file": "crates/kernel/src/security/auth.rs",
+  "question": "Reload repository replacing cached graph"
+ },
+ {
+  "name": "refresh_ontologies",
+  "file": "crates/services/api/mcp/src/http.rs",
+  "question": "Republish every compile registry stored Ontology KOs global one each tenant own"
+ },
+ {
+  "name": "register_schema_tool_drives_constraint_diagnostics",
+  "file": "crates/services/api/mcp/src/tests.rs",
+  "question": "P3 M5 follow up over surface full pipeline advisory violations land mode severity koid enforced uniqueness still blocks"
+ },
+ {
+  "name": "reject_empty_tenant",
+  "file": "crates/services/api/mcp/src/session.rs",
+  "question": "P2c P3 LOW present but invisible namespace rows land where scoped reader ever reach them"
+ },
+ {
+  "name": "remove_many",
+  "file": "crates/kernel/src/index.rs",
+  "question": "P4 M7 TDD VECTOR batch answers per item removals"
+ },
+ {
+  "name": "render",
+  "file": "crates/services/api/mcp/src/chat/context.rs",
+  "question": "statement passage document duplicate key document whole text page chunk carry same text two documents two tenants say same thing stay apart"
+ },
+ {
+  "name": "reproject_document",
+  "file": "crates/ingestion/src/pipeline.rs",
+  "question": "HLD semantic model changed re run semantic projection only"
+ },
+ {
+  "name": "resolve_entities",
+  "file": "crates/ingestion/src/resolution.rs",
+  "question": "KnowledgeIr against knowledge base"
+ },
+ {
+  "name": "resolve_many",
+  "file": "crates/storage/aikoql-v2/src/placement/handles.rs",
+  "question": "Elementwise mandatory batch API"
+ },
+ {
+  "name": "resolve_object",
+  "file": "crates/storage/aikoql-v2/src/db.rs",
+  "question": "SE2 M30 ObjectId LogicalId spec Db level surface resolver abstractions wrap SE2 M31"
+ },
+ {
+  "name": "restore_property_indexes",
+  "file": "crates/engines/scheduler/src/lib.rs",
+  "question": "P5 M26 checkpoint directory before tail replay must apply restored contents"
+ },
+ {
+  "name": "resume",
+  "file": "crates/services/api/mcp/src/ha.rs",
+  "question": "Renew node lease now CAS renewer takes over there"
+ },
+ {
+  "name": "roles_of_json",
+  "file": "crates/services/api/mcp/src/api_rest.rs",
+  "question": "Task wire array user route body strings only"
+ },
+ {
+  "name": "saved",
+  "file": "crates/services/api/mcp/src/tools/doc_graph.rs",
+  "question": "objects ty belong document tenant live ones only"
+ },
+ {
+  "name": "semantic_fingerprint",
+  "file": "crates/ingestion/src/context.rs",
+  "question": "Stable map HashMap iteration order random so sort keys before hashing cache key would change per call"
+ },
+ {
+  "name": "send_checkpoint",
+  "file": "crates/services/api/mcp/src/replication.rs",
+  "question": "complete water differs shipped returns water sent"
+ },
+ {
+  "name": "send_dir",
+  "file": "crates/services/api/mcp/src/replication.rs",
+  "question": "tag u64 water u32 file count per file u32 path len path u64 size bytes"
+ },
+ {
+  "name": "serve_replica",
+  "file": "crates/services/api/mcp/src/replication.rs",
+  "question": "MRFC standby reads follow apply leader stream read open engine fenced writes answer LEADER catch kernel up every ms so reads index maintainer through broadcast events follow leader"
+ },
+ {
+  "name": "set_graph_checked",
+  "file": "crates/services/api/mcp/src/tools/doc_graph.rs",
+  "question": "Record status document subject"
+ },
+ {
+  "name": "skip_entry_body",
+  "file": "crates/storage/aikoql-v2/src/segment.rs",
+  "question": "value seq flags tail whose key out range older version clone rows scan return"
+ },
+ {
+  "name": "skip_take",
+  "file": "crates/runtime/src/lib.rs",
+  "question": "EXE apply LIMIT OFFSET over deterministic row order offset rows keep most limit"
+ },
+ {
+  "name": "sniff_delimiter",
+  "file": "crates/ingestion/src/office.rs",
+  "question": "candidate whose first records agree most field count above one"
+ },
+ {
+  "name": "split_unit",
+  "file": "crates/ingestion/src/visual.rs",
+  "question": "Revenue USD Revenue Some USD"
+ },
+ {
+  "name": "store_term",
+  "file": "crates/services/api/mcp/src/replication.rs",
+  "question": "Durable return tmp fsync rename dir fsync lost torn write must never unfence node forget"
+ },
+ {
+  "name": "str_array",
+  "file": "crates/providers/clickhouse/src/lib.rs",
+  "question": "String column absent null empty"
+ },
+ {
+  "name": "stream",
+  "file": "crates/services/api/mcp/src/mcp_http.rs",
+  "question": "GET mcp session event until client goes away newer GET supersedes session ends"
+ },
+ {
+  "name": "strict_evidence",
+  "file": "crates/kernel/src/knowledge/kom.rs",
+  "question": "variant epistemic critical reads review P2 present but malformed entry error silent drop verify derive trace must never build they half understand"
+ },
+ {
+  "name": "strip_edge_annotation",
+  "file": "crates/ingestion/src/visual.rs",
+  "question": "label sits after label before arrow"
+ },
+ {
+  "name": "summarize_conversation",
+  "file": "crates/kernel/src/transaction/kernel/ops.rs",
+  "question": "structured summary KO G13"
+ },
+ {
+  "name": "supersede",
+  "file": "crates/kernel/src/transaction/kernel/ops.rs",
+  "question": "Replace claim new generation preserving old"
+ },
+ {
+  "name": "sweep_compact_staging",
+  "file": "crates/storage/aikoql-v2/src/db.rs",
+  "question": "P5 M39 best effort removal merge directories crash left behind"
+ },
+ {
+  "name": "table_count",
+  "file": "crates/services/api/mcp/src/tools/ingestion.rs",
+  "question": "Pipe tables page runs lines"
+ },
+ {
+  "name": "target",
+  "file": "crates/services/api/mcp/src/s3.rs",
+  "question": "URL canonical path canonical query key bucket root unencoded query pairs"
+ },
+ {
+  "name": "text_units",
+  "file": "crates/ingestion/src/ir.rs",
+  "question": "inside fragment each owning fragment evidence provenance fragment own plus every child Mixed composite PR hybrid modality merges nest captions paragraphs inside Mixed fragments"
+ },
+ {
+  "name": "to_snake_case",
+  "file": "crates/ingestion/src/ontology.rs",
+  "question": "Convert CamelCase SCREAMING space separated name"
+ },
+ {
+  "name": "token_match",
+  "file": "crates/ingestion/src/context.rs",
+  "question": "True word equals whole text identifier part one case insensitively"
+ },
+ {
+  "name": "tool_get_by_idem",
+  "file": "crates/services/api/mcp/src/tools/knowledge.rs",
+  "question": "Dogfood EI ingest adapter external id lookup ran full MATCH scan ExternalIDIndex per object ms objects growing"
+ },
+ {
+  "name": "tool_register_schema",
+  "file": "crates/services/api/mcp/src/tools/constraints.rs",
+  "question": "P3 M5 follow up constraint bearing MRFC"
+ },
+ {
+  "name": "tool_sources_discover",
+  "file": "crates/services/api/mcp/src/sources/service.rs",
+  "question": "POST api v1 source mode tenant"
+ },
+ {
+  "name": "unwraps_all",
+  "file": "crates/kernel/src/security/envelope.rs",
+  "question": "AG every wrap set under current KEK"
+ },
+ {
+  "name": "usage",
+  "file": "crates/kernel/src/security/tenant.rs",
+  "question": "Get current object count tenant unknown"
+ },
+ {
+  "name": "validate_frame_at",
+  "file": "crates/storage/aikoql-v2/src/wal.rs",
+  "question": "ONE complete pos read bytes plus checksum op decode"
+ },
+ {
+  "name": "validate_sources",
+  "file": "crates/services/api/mcp/src/sources/mod.rs",
+  "question": "whole list per entry rules plus unique names"
+ },
+ {
+  "name": "vector_index_loaded_from_a_checkpoint_survives_its_removal",
+  "file": "crates/engines/vector/src/lib.rs",
+  "question": "half same law keeps working once removed pins HNSW load reads memory holds nothing dir"
+ },
+ {
+  "name": "verify_config",
+  "file": "crates/services/api/mcp/src/http.rs",
+  "question": "argon2id against FILE users only"
+ },
+ {
+  "name": "verify_license",
+  "file": "crates/services/api/mcp/src/license.rs",
+  "question": "envelope against production public key debug builds AIKOQL PUBLIC KEY override see active public key b64"
+ },
+ {
+  "name": "verify_license_with_key",
+  "file": "crates/services/api/mcp/src/license.rs",
+  "question": "same verification against explicit"
+ },
+ {
+  "name": "violation_events",
+  "file": "crates/kernel/src/transaction/kernel.rs",
+  "question": "Snapshot event ring MRFC diagnostics surface"
+ },
+ {
+  "name": "wait_caught_up",
+  "file": "crates/kernel/src/index.rs",
+  "question": "P5 M22 bounded until maintainer has applied every committed event polls lag hosts tools hold trait object never concrete type"
+ },
+ {
+  "name": "wait_ns",
+  "file": "crates/storage/aikoql-v2/src/cache.rs",
+  "question": "P5 M45 cells total spent waiting state mutex since tracking enabled tracking off"
+ },
+ {
+  "name": "with_ca",
+  "file": "crates/sdk/rust/src/client.rs",
+  "question": "Trusts exactly certificates pem private self signed server certificate"
+ },
+ {
+  "name": "with_embedding_provider",
+  "file": "crates/kernel/src/transaction/kernel.rs",
+  "question": "Builder attach query time ANN search MATCH"
+ },
+ {
+  "name": "with_inject",
+  "file": "crates/certification/src/lib.rs",
+  "question": "Run cert002 regression injection armed scoped CALLING THREAD"
+ },
+ {
+  "name": "with_state",
+  "file": "crates/services/api/mcp/src/http.rs",
+  "question": "AG path persists fail map next database so serve restart keeps login backoffs None keeps memory behavior"
+ },
+ {
+  "name": "with_token",
+  "file": "crates/sdk/rust/src/client.rs",
+  "question": "Sends tcp credential initialize handshake required every TCP server since P3 M1"
+ },
+ {
+  "name": "write_batch",
+  "file": "crates/kernel/src/storage/store.rs",
+  "question": "Atomically apply all nothing"
+ }
+]

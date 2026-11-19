@@ -237,6 +237,22 @@ fn ingest_without_a_chosen_model_still_works_keyword_only_when_none_is_installed
     let _ = std::fs::remove_dir_all(d);
 }
 
+#[test]
+fn recall_without_a_model_says_how_to_install_one() {
+    // The commonest keyword-only case: nothing installed. The note must keep the way out.
+    let d = scratch("nomodel-recall");
+    let (_koid, db) = ingest(&d);
+    let mut m = Mcp::start(&db, &d.join("models")); // an empty model store
+    let r = m.tool("recall", json!({"query": "decide idle project"}));
+    let note = r["semantic_note"].as_str().unwrap_or_default();
+    assert!(
+        note.contains("aikoql model install"),
+        "the note names the fix: {r}"
+    );
+    drop(m);
+    let _ = std::fs::remove_dir_all(d);
+}
+
 // ---- The guide and the skill say only things that are true of this build ----
 
 #[test]

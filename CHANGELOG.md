@@ -10,12 +10,14 @@ at v0.1.19 (the last pre-launch tag); older history lives in the git tags
 ### `compile_context` finds more, four times faster, and says when it is keyword-only
 
 Measured on AIKOQL's own 13,000-entity source at the default 2,000-token answer, on questions never used to tune
-anything, 0.5.1 against this build with the embedding model on: the right function is in the answer **66% of the time
-instead of 44%** on 50 questions written from function bodies (11 found that 0.5.1 missed, none lost), and **97-98%
-instead of 90-92%** on 600 questions generated from doc comments (43 gained, none lost). Without the model: 36%
-instead of 30%, and 86-88% instead of 81-84%. A new question takes **163 ms at the median instead of 684 ms** (99 ms
-instead of 619 ms keyword-only). An answer costs about 1,850 tokens where the raw output of a grep for the same words
-is 33,000 to 55,000. Indexing with the model takes 383 s instead of 376 s.
+anything, with 0.5.1 and this build indexing the same frozen copy of the source and answering the same questions
+(compared question by question): with the embedding model on, the right function is in the answer **64% of the time
+instead of 44%** on 50 questions written from function bodies (10 found that 0.5.1 missed, none lost), and **97-98%
+instead of 91-93%** on 600 questions generated from doc comments (41 gained, none lost). Without the model: 36%
+instead of 30%, and 86-88% instead of 81-83% (32 gained, 1 lost). A new question takes **165-184 ms at the median
+instead of 668-727 ms** (124-136 ms instead of 570-683 ms keyword-only). An answer is about 2,300 tokens, paths
+included, where the raw output of a grep for the same words is 51,000 to 91,000. Indexing with the model takes the
+same time (489 s against 486 s, side by side).
 What changed: (1) a question word found in few entity names counts for more than one found in hundreds ("tool",
 "memory"); (2) the keyword ranking and the semantic ranking are fused by reciprocal rank (k=20) instead of adding
 `lexical + 3 x cosine`, whose terms are on unrelated scales, so a strong match on either side is found; (3) a function
@@ -26,7 +28,10 @@ non-matching text without allocating (checked against the previous scorer on 20,
 Limits: one machine and one project (AIKOQL's Rust source; Python and TypeScript are not measured); the "blind" sets
 are questions I wrote from function bodies, not real agent traffic; a third of those 50 questions still miss, mostly
 functions whose body says little (a registry entry, a one-line wrapper); and I looked at the blind-B accuracy of the
-final configuration once, mid-way, while timing it (no choice followed from it). Every number, with per-question
+final configuration once, mid-way, while timing it (no choice followed from it). A review then found that fusing by
+rank gave equally-matched candidates different scores by their position, which silently disabled RET-003's rule
+against an arbitrary pick inside a tie whenever a model was loaded; that is fixed (equal values share a rank), and the
+figures here are from after the fix. Every number, with per-question
 ranks, is in `benchmarks/results/code-kb/` (README there); `benchmarks/scripts/code_kb_bench.py` reproduces them.
 A 0.5.1 server also dropped semantic ranking without a word when a question arrived while its model was busy with
 background work: the first questions after a start could be keyword-only. It now waits briefly and retries, and every
