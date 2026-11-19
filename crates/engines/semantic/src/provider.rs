@@ -339,12 +339,20 @@ impl CandleEmbedding {
     /// remediation message instead of loading silently.
     pub fn from_local(dir: &std::path::Path) -> KResult<Self> {
         verify_install(dir)?;
+        // fail closed: a model that cannot name itself could not be told apart from another
+        let identity = manifest_model_id(dir);
+        if identity.is_empty() {
+            return Err(KError::Store(format!(
+                "model at {} has no model_id in its manifest.json — reinstall with `aikoql model install`",
+                dir.display()
+            )));
+        }
         let mut p = Self::from_files(
             &dir.join("config.json"),
             &dir.join("tokenizer.json"),
             &dir.join("model.safetensors"),
         )?;
-        p.identity = manifest_model_id(dir);
+        p.identity = identity;
         Ok(p)
     }
 
@@ -637,6 +645,26 @@ mod tests {
         write_fake_install(&dir, 384);
         assert_eq!(manifest_model_id(&dir), "test-model");
         assert_eq!(manifest_model_id(&dir.join("nowhere")), "");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[cfg(feature = "embedding-candle")]
+    fn a_local_model_that_cannot_name_itself_is_refused() {
+        // Without an identity an index could not tell which model made its vectors, and the query
+        // check would let a different model score them. A manifest with no model_id fails closed.
+        let dir = temp_install_dir("no-identity");
+        write_fake_install(&dir, 384);
+        let mut m: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("manifest.json")).unwrap())
+                .unwrap();
+        m.as_object_mut().unwrap().remove("model_id");
+        std::fs::write(dir.join("manifest.json"), m.to_string()).unwrap();
+        let msg = match CandleEmbedding::from_local(&dir) {
+            Ok(_) => panic!("must not load a model with no identity"),
+            Err(e) => e.to_string(),
+        };
+        assert!(msg.contains("model_id"), "says what is missing: {msg}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

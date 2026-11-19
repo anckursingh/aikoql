@@ -172,10 +172,21 @@ impl SchedulerJob for SemanticEngine {
         // Catch-up: enrich all existing KOs that lack semantic blocks.
         // Enumerate actual types — a hardcoded whitelist misses ingested
         // directories, connectors, programs, etc. (dogfood ingest found this).
+        // A query that arrives as the server starts holds the model for a moment: retry in place
+        // (as the live path does) and never let one entry that still fails end the pass for the
+        // rest. Such an entry is picked up by the next start's catch-up.
+        let mut left_for_next_start = 0usize;
         for type_name in kernel.list_types()? {
             for ko in kernel.scan_by_type(&subject, &type_name)? {
-                self.enrich_one(kernel, &ko)?;
+                if !self.enrich_retrying(kernel, &ko) {
+                    left_for_next_start += 1;
+                }
             }
+        }
+        if left_for_next_start > 0 {
+            eprintln!(
+                "semantic-engine: {left_for_next_start} entries could not be embedded now; the next start retries them"
+            );
         }
 
         // Subscribe to live events so new remember+embed:true calls get processed.
@@ -622,6 +633,55 @@ mod tests {
         assert_eq!(model_of(current).as_deref(), Some("new-model"));
         // only the entry from the old model cost an embedding
         assert_eq!(*provider.asked.lock().unwrap(), 1);
+    }
+
+    /// A provider whose model is busy for its first calls (a query holds it), then free.
+    struct BusyThenFree {
+        busy_for: std::sync::Mutex<usize>,
+    }
+
+    impl AiProvider for BusyThenFree {
+        fn enrich(&self, _ko: &KnowledgeObject, _model: Option<&str>) -> KResult<EnrichmentResult> {
+            // justified: Mutex poison is unrecoverable
+            let mut left = self.busy_for.lock().unwrap();
+            if *left > 0 {
+                *left -= 1;
+                return Err(KError::Retryable("embedding model busy".into()));
+            }
+            Ok(EnrichmentResult {
+                embedding_model: Some("m".into()),
+                embedding: Some(vec![0.7; 8]),
+                summary: None,
+                confidence: None,
+            })
+        }
+        fn default_model(&self) -> Option<String> {
+            Some("m".into())
+        }
+    }
+
+    /// The startup catch-up must wait out a busy model, not give up the whole pass on the first
+    /// "busy" (a query that arrives as the server starts holds the model for a moment).
+    #[test]
+    fn the_startup_catch_up_waits_out_a_busy_model() {
+        let k = mk();
+        let subj = Subject::new("semantic-engine");
+        let a = remember_body(&k, &subj, "fact", "first entry to embed");
+        let b = remember_body(&k, &subj, "fact", "second entry to embed");
+        let engine = Arc::new(SemanticEngine::new(Arc::new(BusyThenFree {
+            busy_for: std::sync::Mutex::new(2),
+        })));
+        let sched = Scheduler::new();
+        sched.register(engine);
+        sched
+            .start_all(&k)
+            .expect("a busy model must not fail the start");
+        for id in [a, b] {
+            assert!(
+                k.get(&subj, &id).unwrap().semantic.is_some(),
+                "every entry is embedded once the model frees up"
+            );
+        }
     }
 
     /// Binding (or re-binding) a type migrates its existing KOs: the catch-up
