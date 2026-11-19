@@ -24,14 +24,21 @@ usually has it ranked just below the cut. A different wording often finds what a
 `semantic_note` says why (no embedding model, or the index was made with a different one). Then your own wording
 matters less than the names the code uses: put those in the question.
 
+**Keep the tool list small.** If your tool list shows more than a handful of `aikoql` tools, the server was wired with
+the default profile (111 tools, about 14,000 tokens on every turn) and costs more than it saves: re-register it with
+`--tool-profile code` (4 tools, about 900 tokens).
+
 **Then read only what it names.** The answer is a map: function and type names, their files, their doc comments.
 It is not the code. Open just the named function or file range, not the whole file and not a grep dump.
 
 **Use `grep` when the knowledge base is the wrong tool**: an exact string or error message, a symbol you were
 just told about, anything changed since the last index, a file type it does not index.
 
-**Keep the index current.** After a large change, or when answers stop matching the code, run
-`aikoql ingest-dir . ./.aikoql/kb --incremental` (in the background) and note the KOID it prints.
+**Keep the index current.** Every answer carries `index`: `indexed_at_ms` (when it was built), `source_path` and, in a
+git checkout, `source_revision` (the commit). If you have edited files since `indexed_at_ms`, or `source_revision` is
+not the checkout's `git rev-parse HEAD`, the answer may be stale: for anything you changed, read the file. After a large
+change, or when answers stop matching the code, run `aikoql ingest-dir . ./.aikoql/kb --incremental` (in the background)
+and note the KOID it prints.
 
 **Memories.** To keep something for the next session call `memory_store` (a short name, a description, the
 content); to recall it call `memory_search`. Store decisions and their reasons, not things the code already says.

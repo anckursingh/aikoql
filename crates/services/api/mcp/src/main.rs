@@ -327,6 +327,7 @@ fn main() {
     // PRR-3: local model store override (default ~/.aikoql/models).
     // AG-01: once per process (serve runs once)
     crate::tool_registry::CORE_PROFILE.get_or_init(|| cfg.tool_profile == "core");
+    crate::tool_registry::CODE_PROFILE.get_or_init(|| cfg.tool_profile == "code");
     crate::tools::ingestion::INGEST_POLICY.get_or_init(|| cfg.ingestion_policy.clone());
     crate::sources::install(&cfg.sources);
     if let Some(chat) = &cfg.chat {

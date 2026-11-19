@@ -261,8 +261,10 @@ const LOG_LEVELS: &[&str] = &["trace", "debug", "info", "warn", "error"];
 /// AG-01: the listed tool surface, validated at every layer.
 fn tool_profile(v: &str) -> Result<String, String> {
     match v {
-        "core" | "full" => Ok(v.into()),
-        _ => Err(format!("tool_profile must be core or full, got {v:?}")),
+        "core" | "code" | "full" => Ok(v.into()),
+        _ => Err(format!(
+            "tool_profile must be core, code or full, got {v:?}"
+        )),
     }
 }
 
@@ -729,7 +731,7 @@ pub(crate) fn load(
                     cfg.tool_profile = tool_profile(v).map_err(|e| format!("--{e}"))?;
                     i += 2;
                 }
-                None => return Err("--tool-profile requires core or full".into()),
+                None => return Err("--tool-profile requires core, code or full".into()),
             },
             "--ha-ttl-ms" => match args.get(i + 1) {
                 Some(v) => {

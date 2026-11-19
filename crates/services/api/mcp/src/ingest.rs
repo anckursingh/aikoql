@@ -876,7 +876,8 @@ pub(crate) fn run_ingest_dir(
             println!("Stored as knowledge object:");
             println!("  KOID: {}", r.koid.to_hex());
             println!("\nAsk it through MCP (the shell takes only AikoQL queries): serve this directory with");
-            println!("  aikoql serve {}", db_path);
+            println!("  aikoql serve {} --tool-profile code", db_path);
+            println!("(--tool-profile code lists 4 tools, about 900 tokens a turn; the default lists 111, about 14,000.)");
             println!("and call the MCP tool compile_context with:");
             println!(
                 "  {{\"koid\": \"{}\", \"task\": \"your task\", \"token_budget\": 2000, \"include_package\": false}}",

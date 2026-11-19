@@ -66,6 +66,16 @@ pub(crate) const TOOL_GROUPS: &[(&str, &str, &[&str])] = &[
 
 /// AG-01: set once at serve start from `--tool-profile` (unset = full).
 pub(crate) static CORE_PROFILE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+/// The `code` profile: a coding agent that only looks code up. Every tool definition is paid for on every
+/// turn, so this lists four (about 600 tokens) where the full surface is 111 (about 14,000).
+pub(crate) static CODE_PROFILE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+pub(crate) const CODE_TOOLS: &[&str] =
+    &["compile_context", "memory_search", "memory_store", "health"];
+
+pub(crate) fn code_profile() -> bool {
+    CODE_PROFILE.get().copied().unwrap_or(false)
+}
 
 /// AG-04: outputSchema for the core tools. The three stable-object shapes
 /// get real schemas; the rest of the core surface declares the honest
@@ -99,6 +109,16 @@ pub(crate) fn core_profile() -> bool {
 /// core, CORE_TOOLS + the session's enabled groups + tools_more.
 pub(crate) fn tools_list_for(session: &McpSession) -> J {
     let mut all = tools_list();
+    if code_profile() {
+        let tools: Vec<J> = std::mem::take(&mut all["tools"])
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|t| CODE_TOOLS.contains(&t["name"].as_str().unwrap_or("")))
+            .cloned()
+            .collect();
+        return json!({ "tools": tools });
+    }
     if !core_profile() {
         return all;
     }

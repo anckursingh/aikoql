@@ -150,6 +150,19 @@ pub(crate) fn tool_compile_context(k: &Kernel, args: &J, db_path: &str) -> Resul
     if let Some(note) = semantic_note {
         out["semantic_note"] = serde_json::Value::String(note);
     }
+    // An index lags the working tree: say what this answer was built from and when, so the agent can
+    // decide whether to trust it (compare `source_revision` with the checkout's HEAD, or re-index).
+    if let Some(ko) = &snapshot {
+        let text = |key: &str| match ko.properties.get(key) {
+            Some(Value::Text(t)) => json!(t),
+            _ => J::Null,
+        };
+        out["index"] = json!({
+            "source_path": text("source_path"),
+            "source_revision": text("source_revision"),
+            "indexed_at_ms": crate::helpers::commit_ts_millis(ko.commit_ts),
+        });
+    }
     // the structured package is about three times the size of the markdown and an
     // agent reading the markdown does not need it: `include_package: false` leaves it out
     if args

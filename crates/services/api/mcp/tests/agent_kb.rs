@@ -196,6 +196,10 @@ fn the_ingest_hint_names_a_command_that_exists() {
         text.contains("\"token_budget\": 2000"),
         "the hint names the tool's default budget: {text}"
     );
+    assert!(
+        text.contains("--tool-profile code"),
+        "the hint wires the small tool surface (about 900 tokens a turn, not 14,000): {text}"
+    );
     let _ = std::fs::remove_dir_all(d);
 }
 
@@ -238,6 +242,38 @@ fn ingest_without_a_chosen_model_still_works_keyword_only_when_none_is_installed
 }
 
 #[test]
+fn the_answer_says_how_old_the_index_is_and_what_it_was_built_from() {
+    // An index lags the working tree. The agent decides whether to trust it, so every answer says
+    // what it was built from and when (a git checkout also gives the commit to compare with HEAD).
+    let d = scratch("freshness");
+    let (koid, db) = ingest(&d);
+    let mut m = Mcp::start(&db, &d.join("models"));
+    let before = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let r = m.tool(
+        "compile_context",
+        json!({"koid": koid, "task": "decide idle project"}),
+    );
+    let idx = &r["index"];
+    assert!(
+        idx["source_path"]
+            .as_str()
+            .is_some_and(|p| p.ends_with("/src")),
+        "names what it indexed: {r}"
+    );
+    let at = idx["indexed_at_ms"].as_u64().unwrap_or(0);
+    assert!(at > 0 && at <= before, "says when: {idx}");
+    assert!(
+        idx["source_revision"].is_null(),
+        "no git commit for a plain directory: {idx}"
+    );
+    drop(m);
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[test]
 fn recall_without_a_model_says_how_to_install_one() {
     // The commonest keyword-only case: nothing installed. The note must keep the way out.
     let d = scratch("nomodel-recall");
@@ -262,6 +298,14 @@ fn the_guide_and_the_skill_use_the_default_budget() {
     for f in ["docs/AGENT-SETUP.md", "skills/aikoql/SKILL.md"] {
         let t = repo(f);
         assert!(t.contains("\"token_budget\": 2000"), "{f} names 2000");
+        assert!(
+            t.contains("--tool-profile code"),
+            "{f} wires the small tool surface"
+        );
+        assert!(
+            t.contains("indexed_at_ms"),
+            "{f} tells the agent how to tell a stale index"
+        );
         assert!(
             !t.contains("\"token_budget\": 800"),
             "{f} no longer names 800"
