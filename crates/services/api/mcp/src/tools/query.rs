@@ -315,8 +315,7 @@ pub(crate) fn tool_find_similar(k: &Kernel, args: &J) -> Result<J, String> {
             embedding_model: args
                 .get("embedding_model")
                 .and_then(|t| t.as_str())
-                .map(String::from)
-                .or_else(crate::helpers::current_vector_model),
+                .map(String::from),
             k: args.get("k").and_then(|v| v.as_u64()).unwrap_or(5) as usize,
             fusion,
         })
