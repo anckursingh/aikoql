@@ -50,7 +50,9 @@ result.
 code body (a constant, an ordering of steps): read the function for those. Measured on AIKOQL's own source (13,000
 code entities), at the default 2,000-token answer: for a question written from what a function does, the right
 function was in the answer about two times in three with the embedding model (64%; about one in three, 36%, without
-it); for a question taken from its doc comment, 97-98% (86-88% without). An answer cost about 2,300 tokens (paths included) against
-51,000 to 91,000 for the raw output of a grep for the same words, and a lookup took about 0.17 s. Treat these as a guide, not a
+it); for a question taken from its doc comment, 97-98% (86-88% without). A lookup took about 0.17 s. In a test where
+an agent had to find a function from a description, adding AIKOQL cut the work from 3.5 round trips to 2.0 at the same
+accuracy (22 of 24 either way), but did not lower the dollar cost on a 750-file project: the benefit should grow with
+project size, which is untested. Treat these as a guide, not a
 promise: one project, one language, questions I wrote rather than real traffic, and a small project (a few dozen
 files) is already cheap to grep.

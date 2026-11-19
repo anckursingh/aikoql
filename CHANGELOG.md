@@ -15,9 +15,15 @@ anything, with 0.5.1 and this build indexing the same frozen copy of the source 
 instead of 44%** on 50 questions written from function bodies (10 found that 0.5.1 missed, none lost), and **97-98%
 instead of 91-93%** on 600 questions generated from doc comments (41 gained, none lost). Without the model: 36%
 instead of 30%, and 86-88% instead of 81-83% (32 gained, 1 lost). A new question takes **165-184 ms at the median
-instead of 668-727 ms** (124-136 ms instead of 570-683 ms keyword-only). An answer is about 2,300 tokens, paths
-included, where the raw output of a grep for the same words is 51,000 to 91,000. Indexing with the model takes the
-same time (489 s against 486 s, side by side).
+instead of 668-727 ms** (124-136 ms instead of 570-683 ms keyword-only). Indexing with the model takes the same time
+(489 s against 486 s, side by side).
+Task level, which is what an agent user cares about: a headless Claude Sonnet agent asked to find 24 functions from a
+plain-English description, one run each, with file tools alone against file tools plus the `code` profile. Both found 22
+of 24. With AIKOQL the median run took 2.0 round trips instead of 3.5, 34,000 tokens instead of 41,000 and 6.7 s instead
+of 8.2 s, and cost 13% **more** in dollars per run (each run starts cold and writes the extra tool definitions to the
+prompt cache). With the default 111-tool profile the median was 76,000 tokens and 21 of 24 found, which is why the
+`code` profile exists. So on a 750-file project this is fewer round trips at equal accuracy, not a saving in dollars;
+whether it pays on projects ten times larger is not measured (`benchmarks/results/agent-ab/`).
 What changed: (1) a question word found in few entity names counts for more than one found in hundreds ("tool",
 "memory"); (2) the keyword ranking and the semantic ranking are fused by reciprocal rank (k=20) instead of adding
 `lexical + 3 x cosine`, whose terms are on unrelated scales, so a strong match on either side is found; (3) a function
