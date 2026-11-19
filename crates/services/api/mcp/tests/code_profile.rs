@@ -105,3 +105,24 @@ fn the_default_profile_is_unchanged_and_the_unknown_profile_is_refused() {
         "names the choices including code: {all}"
     );
 }
+
+#[test]
+fn the_help_names_the_profile_flag_and_its_choices() {
+    let out = Command::new(env!("CARGO_BIN_EXE_aikoql"))
+        .arg("--help")
+        .output()
+        .unwrap();
+    let help = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        help.contains("--tool-profile"),
+        "a flag the setup depends on must be discoverable: {help}"
+    );
+    assert!(
+        help.contains("code") && help.contains("core") && help.contains("full"),
+        "{help}"
+    );
+}
