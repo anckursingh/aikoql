@@ -24,6 +24,12 @@ of 8.2 s, and cost 13% **more** in dollars per run (each run starts cold and wri
 prompt cache). With the default 111-tool profile the median was 76,000 tokens and 21 of 24 found, which is why the
 `code` profile exists. So on a 750-file project this is fewer round trips at equal accuracy, not a saving in dollars;
 whether it pays on projects ten times larger is not measured (`benchmarks/results/agent-ab/`).
+On SWE-bench Verified (25 issues in Django, SymPy and scikit-learn, 36,000-entity indexes) it did **not** help: finding the gold
+file took 23/25 with file tools alone, 20/25 with the lookup at 2,000-token answers and 22/25 at 800 (all within noise),
+and cost 24% more tokens at 2,000. So agents are now told to ask for 800 tokens and raise it only when needed. When the
+tool was merely connected with no instruction, the agent used it in 1 of 25 runs, so the benefit is unproven there
+(`benchmarks/results/swe-bench-localization/`). Long lookups are also 2.3x faster (2,115 to 928 ms) with identical ranks, the
+`code` profile's description says what the tool is for, and `koid` is optional when one project is indexed.
 What changed: (1) a question word found in few entity names counts for more than one found in hundreds ("tool",
 "memory"); (2) the keyword ranking and the semantic ranking are fused by reciprocal rank (k=20) instead of adding
 `lexical + 3 x cosine`, whose terms are on unrelated scales, so a strong match on either side is found; (3) a function
