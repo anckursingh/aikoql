@@ -8,11 +8,10 @@ use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
 
 fn tools_list(extra: &[&str]) -> Vec<J> {
-    let db = std::env::temp_dir().join(format!(
-        "codeprofile-{}-{}",
-        std::process::id(),
-        extra.join("")
-    ));
+    // one directory per call: tests run in parallel and two servers must never open the same database
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let db = std::env::temp_dir().join(format!("codeprofile-{}-{n}", std::process::id()));
     let _ = std::fs::remove_dir_all(&db);
     let mut child = Command::new(env!("CARGO_BIN_EXE_aikoql"))
         .arg("serve")
@@ -124,5 +123,30 @@ fn the_help_names_the_profile_flag_and_its_choices() {
     assert!(
         help.contains("code") && help.contains("core") && help.contains("full"),
         "{help}"
+    );
+}
+
+#[test]
+fn the_code_profile_describes_the_lookup_in_terms_an_agent_would_reach_for() {
+    // With the tool connected and nobody telling the agent to use it, a headless agent used it in 0 of 24 localization
+    // runs. All it sees is the description: "from a knowledge document ... (MRFC-0070-A6)" never says it finds code.
+    let tools = tools_list(&["--tool-profile", "code"]);
+    let d = tools
+        .iter()
+        .find(|t| t["name"] == "compile_context")
+        .and_then(|t| t["description"].as_str())
+        .unwrap_or_default()
+        .to_lowercase();
+    for word in ["where", "implemented", "function", "file", "before"] {
+        assert!(d.contains(word), "the description should say {word:?}: {d}");
+    }
+    assert!(
+        !d.contains("mrfc"),
+        "an internal tag says nothing to an agent: {d}"
+    );
+    assert!(
+        d.len() < 600,
+        "it is paid for on every turn: {} chars",
+        d.len()
     );
 }

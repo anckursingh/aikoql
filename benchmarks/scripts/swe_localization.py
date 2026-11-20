@@ -156,12 +156,13 @@ call the MCP tool compile_context first with {"koid": "%(koid)s", "task": "<the 
 "token_budget": %(budget)d, "include_package": false}. It returns a ranked map of function names and files. Then open only
 what it names. If the place you expect is not in the answer, ask again with different words or fall back to Grep."""
 PLAIN = "You are localizing a bug in a large Python codebase using the file tools."
+NEUTRAL = "You are localizing a bug in a large Python codebase."  # arm N: nothing about which tools to use
 
 
 def fingerprint(a, indexes):
     """What makes two runs comparable: model, budget, prompts, indexes. Rows carry it; a resume must match."""
     import hashlib
-    blob = json.dumps({"model": a.model, "budget": a.budget, "prompt": PROMPT, "rules": RULES, "plain": PLAIN, "lookup_budget": a.lookup_budget,
+    blob = json.dumps({"model": a.model, "budget": a.budget, "prompt": PROMPT, "rules": RULES, "plain": PLAIN, "neutral": NEUTRAL, "lookup_budget": a.lookup_budget,
                        "index": {r: k for r, (_d, k) in sorted(indexes.items())}}, sort_keys=True)
     return hashlib.sha256(blob.encode()).hexdigest()[:12]
 
@@ -188,7 +189,7 @@ def run_one(arm, t, a, cfgs, indexes):
         cmd += ["--mcp-config", str(cfgs["empty"]), "--append-system-prompt", PLAIN]
     elif arm == "N":
         # how a user would deploy it: the tool is connected, nothing tells the agent to use it first
-        cmd += ["--mcp-config", str(cfgs[t["repo"]]), "--append-system-prompt", PLAIN, "--allowedTools", "mcp__aikoql"]
+        cmd += ["--mcp-config", str(cfgs[t["repo"]]), "--append-system-prompt", NEUTRAL, "--allowedTools", "mcp__aikoql"]
     else:
         cmd += ["--mcp-config", str(cfgs[t["repo"]]), "--append-system-prompt", RULES % {"koid": koid, "budget": a.lookup_budget},
                 "--allowedTools", "mcp__aikoql"]

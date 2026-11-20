@@ -274,6 +274,46 @@ fn the_answer_says_how_old_the_index_is_and_what_it_was_built_from() {
 }
 
 #[test]
+fn a_lookup_needs_no_koid_when_one_project_is_indexed() {
+    // An agent cannot be expected to know a 32-character id: with one indexed project the server finds it.
+    let d = scratch("nokoid");
+    let (koid, db) = ingest(&d);
+    let mut m = Mcp::start(&db, &d.join("models"));
+    let with = m.tool(
+        "compile_context",
+        json!({"koid": koid, "task": "decide idle project"}),
+    );
+    let without = m.tool("compile_context", json!({"task": "decide idle project"}));
+    assert!(
+        without.get("error").is_none(),
+        "no koid is fine for one project: {without}"
+    );
+    assert_eq!(
+        without["context_markdown"], with["context_markdown"],
+        "the same answer"
+    );
+    assert_eq!(
+        without["koid"],
+        json!(koid),
+        "it says which project it used"
+    );
+    drop(m);
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[test]
+fn a_lookup_with_nothing_indexed_says_how_to_index() {
+    let d = scratch("nokoid-empty");
+    let db = d.join("empty-kb");
+    let mut m = Mcp::start(&db, &d.join("models"));
+    let r = m.tool("compile_context", json!({"task": "anything"}));
+    let msg = r.to_string();
+    assert!(msg.contains("ingest-dir"), "names the fix: {msg}");
+    drop(m);
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[test]
 fn recall_without_a_model_says_how_to_install_one() {
     // The commonest keyword-only case: nothing installed. The note must keep the way out.
     let d = scratch("nomodel-recall");

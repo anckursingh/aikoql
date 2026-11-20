@@ -9,11 +9,48 @@ use crate::{
 use std::sync::LazyLock;
 
 use crate::session::*;
+/// The one indexed project, for a lookup that does not name it: an agent cannot be expected to know a 32-character id.
+/// Nothing indexed, or several, is an error that says what to do.
+fn only_indexed_project(k: &Kernel, args: &J) -> Result<String, String> {
+    let snaps = k
+        .scan_by_type(&subject_of(args), "aikoql:ingested-directory")
+        .map_err(|e| e.to_string())?;
+    match snaps.as_slice() {
+        [] => Err("no project is indexed here: run `aikoql ingest-dir . <db>` first (see docs/AGENT-SETUP.md)".into()),
+        [one] => Ok(one.koid.to_hex()),
+        many => Err(format!(
+            "several projects are indexed here, pass `koid`: {}",
+            many.iter()
+                .map(|ko| format!(
+                    "{} ({})",
+                    ko.koid.to_hex(),
+                    match ko.properties.get("source_path") {
+                        Some(Value::Text(t)) => t.as_str(),
+                        _ => "?",
+                    }
+                ))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+    }
+}
+
 pub(crate) fn tool_compile_context(k: &Kernel, args: &J, db_path: &str) -> Result<J, String> {
-    let hex = args
-        .get("koid")
-        .and_then(|v| v.as_str())
-        .ok_or("missing: koid")?;
+    // `koid` is optional when exactly one project is indexed
+    let found;
+    let (args, hex) = match args.get("koid").and_then(|v| v.as_str()) {
+        Some(h) => (args, h),
+        None => {
+            found = only_indexed_project(k, args)?;
+            let mut with = args.clone();
+            with["koid"] = json!(found);
+            return tool_compile_context_inner(k, &with, db_path, &found);
+        }
+    };
+    tool_compile_context_inner(k, args, db_path, hex)
+}
+
+fn tool_compile_context_inner(k: &Kernel, args: &J, db_path: &str, hex: &str) -> Result<J, String> {
     let task = args
         .get("task")
         .and_then(|v| v.as_str())
