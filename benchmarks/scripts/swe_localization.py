@@ -186,6 +186,9 @@ def run_one(arm, t, a, cfgs, indexes):
            "--strict-mcp-config"]
     if arm == "A":
         cmd += ["--mcp-config", str(cfgs["empty"]), "--append-system-prompt", PLAIN]
+    elif arm == "N":
+        # how a user would deploy it: the tool is connected, nothing tells the agent to use it first
+        cmd += ["--mcp-config", str(cfgs[t["repo"]]), "--append-system-prompt", PLAIN, "--allowedTools", "mcp__aikoql"]
     else:
         cmd += ["--mcp-config", str(cfgs[t["repo"]]), "--append-system-prompt", RULES % {"koid": koid, "budget": a.lookup_budget},
                 "--allowedTools", "mcp__aikoql"]
