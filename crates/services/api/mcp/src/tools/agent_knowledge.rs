@@ -23,7 +23,16 @@ pub(crate) fn tool_compile_context(k: &Kernel, args: &J, db_path: &str) -> Resul
         .and_then(|v| v.as_u64())
         .unwrap_or(2000) as usize;
 
-    let ir = get_ir_for_koid(k, args, db_path)?;
+    // The snapshot object is read once (it holds the whole IR and every embedding: decoding it costs tens of ms).
+    let snapshot = KOID::from_hex(hex)
+        .ok()
+        .and_then(|koid| k.get(KnowledgeContext::from(subject_of(args)), &koid).ok());
+    let ir = match &snapshot {
+        Some(ko) => cache_get_or_load(&IR_CACHE, (hex.to_string(), ko.commit_ts), 2, || {
+            get_ir_for_koid(k, args, db_path)
+        })?,
+        None => Arc::new(get_ir_for_koid(k, args, db_path)?),
+    };
     // v0.3 K5: append matched agent experiences — prior runs the caller is
     // allowed to read, gated by reuse conditions and ranked by confidence.
     // Bounded by `limit`; the IR budget governs the core package.
@@ -45,9 +54,6 @@ pub(crate) fn tool_compile_context(k: &Kernel, args: &J, db_path: &str) -> Resul
     // do (ingest alone writes them). Skip the embed otherwise: a scalar-CPU
     // forward pass (~seconds) inside the caller's socket budget is pure
     // waste (device-eval: embed ran, scored nothing, client timed out).
-    let snapshot = KOID::from_hex(hex)
-        .ok()
-        .and_then(|koid| k.get(KnowledgeContext::from(subject_of(args)), &koid).ok());
     let semantic_possible = snapshot.as_ref().is_some_and(|ko| {
         matches!(ko.properties.get("entity_embeddings"), Some(Value::Text(t)) if !t.is_empty())
     });
@@ -228,6 +234,36 @@ fn semantic_compatibility(recorded: Option<&str>, served: Option<&str>) -> Resul
         _ => Ok(()),
     }
 }
+
+/// Cached values by (name, version), oldest first.
+pub(crate) type KeyedCache<T> = Mutex<Vec<((String, u64), Arc<T>)>>;
+
+/// A small most-recent-first cache keyed by (name, version): a hit returns the stored value, a different version
+/// loads again, and at most `cap` entries are kept (the oldest goes first). A failed load stores nothing.
+pub(crate) fn cache_get_or_load<T>(
+    cache: &KeyedCache<T>,
+    key: (String, u64),
+    cap: usize,
+    load: impl FnOnce() -> Result<T, String>,
+) -> Result<Arc<T>, String> {
+    // justified: Mutex poison is unrecoverable
+    if let Some((_, v)) = cache.lock().unwrap().iter().find(|(k, _)| *k == key) {
+        return Ok(v.clone());
+    }
+    let value = Arc::new(load()?);
+    // justified: Mutex poison is unrecoverable
+    let mut c = cache.lock().unwrap();
+    c.push((key, value.clone()));
+    while c.len() > cap {
+        c.remove(0);
+    }
+    Ok(value)
+}
+
+/// The parsed IR of a snapshot, kept per (koid, commit time): parsing a 36,000-entity IR cost about 85 ms on every
+/// lookup. Any re-ingest or update changes the commit time, so the cache can never serve older knowledge.
+static IR_CACHE: LazyLock<KeyedCache<aikoql_ingestion::KnowledgeIr>> =
+    LazyLock::new(|| Mutex::new(Vec::new()));
 
 pub(crate) fn score_map(map: Arc<EmbeddingMap>, task_emb: &[f32]) -> HashMap<String, f32> {
     map.iter()
@@ -830,5 +866,42 @@ mod embedding_identity_tests {
         assert!(semantic_compatibility(Some("m"), None).is_ok());
         assert!(semantic_compatibility(Some(""), Some("m")).is_ok());
         assert!(semantic_compatibility(Some("m"), Some("")).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod keyed_cache_tests {
+    use super::cache_get_or_load;
+    use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn a_cached_value_is_reused_until_its_version_changes_and_the_oldest_is_evicted() {
+        let cache: super::KeyedCache<String> = Mutex::new(Vec::new());
+        let loads = Mutex::new(0u32);
+        let load = |v: &str| {
+            let loads = &loads;
+            let v = v.to_string();
+            move || {
+                *loads.lock().unwrap() += 1;
+                Ok::<String, String>(v)
+            }
+        };
+        let a1 = cache_get_or_load(&cache, ("kb".into(), 1), 2, load("v1")).unwrap();
+        let a2 = cache_get_or_load(&cache, ("kb".into(), 1), 2, load("never loaded")).unwrap();
+        assert!(
+            Arc::ptr_eq(&a1, &a2) && *loads.lock().unwrap() == 1,
+            "same key: no second load"
+        );
+        // the snapshot was re-ingested: a new commit time must not serve the old value
+        let b = cache_get_or_load(&cache, ("kb".into(), 2), 2, load("v2")).unwrap();
+        assert_eq!(*b, "v2");
+        cache_get_or_load(&cache, ("other".into(), 1), 2, load("o")).unwrap();
+        assert_eq!(cache.lock().unwrap().len(), 2, "bounded");
+        // ("kb", 1) was the oldest: gone, so it loads again
+        cache_get_or_load(&cache, ("kb".into(), 1), 2, load("v1 again")).unwrap();
+        assert_eq!(*loads.lock().unwrap(), 4);
+        // a failed load is an error and caches nothing
+        let err = cache_get_or_load::<String>(&cache, ("bad".into(), 9), 2, || Err("boom".into()));
+        assert!(err.is_err() && cache.lock().unwrap().iter().all(|((k, _), _)| k != "bad"));
     }
 }
