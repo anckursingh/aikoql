@@ -54,10 +54,26 @@ resumes with a fingerprint check (`--redo-from`) that refuses rows from a differ
 words with either did no better. The relevant words in a long issue are often moderately common, and over-weighting rare
 ones promotes incidental identifiers. Speed has to come from making the same scan cheaper, not from scoring less.
 
+## Follow-up runs (same 25 instances, Sonnet, one run each)
+
+| Arm | Gold file | Median tokens | Median $/run | Used the tool |
+|---|---|---|---|---|
+| A: file tools only | 23/25 | 81,777 | 0.080 | n/a |
+| B: told to look up first, 2,000-token answers | 20/25 | 101,323 | 0.093 | forced |
+| B: told to look up first, 800-token answers | 22/25 | 93,108 | 0.076 | forced |
+| N: tool connected, neutral prompt, old description | 22/25 | 102,362 | 0.081 | 0/25 |
+| N: same, new description + optional koid | 21/25 | 80,347 | 0.073 | 1/25 |
+
+Smaller answers (800 tokens) recovered most of the gap to arm A and cost the same dollars, so they are now the documented
+default. The differences in accuracy (20-23 of 25) are within run-to-run noise. When the tool is merely connected, this agent
+did not reach for it (0/25, then 1/25 after a clearer description), so no benefit can be measured for that deployment: the
+adoption problem is open. Speed: long-issue lookups 2,115 to 928 ms and short ones 580 to 339 ms (skipping impossible words and
+caching the parsed IR), with identical ranks on all 50 offline queries.
+
 ## What this implies
 
 On this benchmark and this agent, AIKOQL has **not** been shown to help, and costs more per run. Candidate fixes, each to be
-measured offline first and confirmed once with the agent: a smaller default answer (the 800-token agent run is under way); a
+measured offline first and confirmed once with the agent: a smaller default answer (done, see above); a
 per-snapshot prefix index so scoring no longer scans every entity for every word (exact, the speed fix); caching the IR and
 snapshot object per (koid, version); file-first answers; a Python context extractor for undocumented functions; and not
 forcing "look up first". A fresh, untouched set (Django 4.1, SymPy 1.5, xarray, matplotlib) is the holdout for the final A/B,

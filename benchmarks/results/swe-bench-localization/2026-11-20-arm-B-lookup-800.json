@@ -1,0 +1,652 @@
+[
+ {
+  "instance_id": "django__django-12754",
+  "arm": "B",
+  "answer": "FILES: django/db/migrations/autodetector.py\nFUNCTIONS: MigrationAutodetector.generate_created_models\n\nPonytail note: this checkout already has a partial fix. `generate_created_models` adds a dependency on the base model's removed fields (lines 564-573), and `test_add_model_with_field_removed_from_ba",
+  "file_hit": true,
+  "all_files": true,
+  "function_hit": true,
+  "lookups": [
+   {
+    "task": "autodetector generate_removed_fields RemoveField ordering dependencies when field moved to new model subclass CreateModel base class",
+    "file_rank": 2,
+    "fn_rank": null,
+    "bullets": 9,
+    "top": [
+     "- **AutodetectorTests::test_add_model_with_field_removed_from_base_model** (Method) [`/tmp",
+     "- **MigrationAutodetector::_generate_removed_field** (Method) [`/tmp/swe/repos/django/djan",
+     "- **MigrationAutodetector::generate_removed_fields** (Method) [`/tmp/swe/repos/django/djan"
+    ]
+   }
+  ],
+  "tokens": 139644,
+  "cost_usd": 0.12193280000000001,
+  "turns": 8,
+  "wall_s": 43.1,
+  "fp": "ad1daa82aeb2"
+ },
+ {
+  "instance_id": "django__django-13028",
+  "arm": "B",
+  "answer": "FILES: django/db/models/sql/query.py\nFUNCTIONS: Query.check_filterable\n\nThe check at `django/db/models/sql/query.py:1155` reads `getattr(expression, 'filterable', True)` on any object that has `resolve_expression`. A model instance has `resolve_expression`, and the model's own `filterable` field val",
+  "file_hit": true,
+  "all_files": true,
+  "function_hit": true,
+  "lookups": [
+   {
+    "task": "check_filterable raises NotSupportedError disallowed in the filter clause when value has filterable attribute False",
+    "file_rank": 2,
+    "fn_rank": 2,
+    "bullets": 7,
+    "top": [
+     "- **ModelAdminChecks::_check_list_filter_item** (Method) [`/tmp/swe/repos/django/django/co",
+     "- **Query::check_filterable** (Method) [`/tmp/swe/repos/django/django/db/models/sql/query.",
+     "- **Query::build_filter** (Method) [`/tmp/swe/repos/django/django/db/models/sql/query.py`]"
+    ]
+   }
+  ],
+  "tokens": 33467,
+  "cost_usd": 0.051675,
+  "turns": 3,
+  "wall_s": 8.1,
+  "fp": "ad1daa82aeb2"
+ },
+ {
+  "instance_id": "django__django-13089",
+  "arm": "B",
+  "answer": "FILES: django/core/cache/backends/db.py\nFUNCTIONS: DatabaseCache._cull",
+  "file_hit": true,
+  "all_files": true,
+  "function_hit": true,
+  "lookups": [
+   {
+    "task": "DatabaseCache._cull cache_key_culling_sql cursor.fetchone()[0] NoneType not subscriptable",
+    "file_rank": 3,
+    "fn_rank": 3,
+    "bullets": 10,
+    "top": [
+     "- **BaseDatabaseOperations::cache_key_culling_sql** (Method) [`/tmp/swe/repos/django/djang",
+     "- **DatabaseOperations::cache_key_culling_sql** (Method) [`/tmp/swe/repos/django/django/db",
+     "- **DatabaseCache::_cull** (Method) [`/tmp/swe/repos/django/django/core/cache/backends/db."
+    ]
+   }
+  ],
+  "tokens": 50130,
+  "cost_usd": 0.056719799999999994,
+  "turns": 4,
+  "wall_s": 13.9,
+  "fp": "ad1daa82aeb2"
+ },
+ {
+  "instance_id": "django__django-13112",
+  "arm": "B",
+  "answer": "FILES: django/db/models/fields/related.py\nFUNCTIONS: ForeignObject.deconstruct",
+  "file_hit": true,
+  "all_files": true,
+  "function_hit": true,
+  "lookups": [
+   {
+    "task": "lazy reference to model lowercased app label mixed-case app name ForeignKey isn't installed; resolve_relation, make_model_tuple, lazy_related_operation",
+    "file_rank": 5,
+    "fn_rank": null,
+    "bullets": 8,
+    "top": [
+     "- **Apps::lazy_model_operation** (Method) [`/tmp/swe/repos/django/django/apps/registry.py`",
+     "- **_check_lazy_references** (Function) [`/tmp/swe/repos/django/django/core/checks/model_c",
+     "- **Apps::get_model** (Method) [`/tmp/swe/repos/django/django/apps/registry.py`]: Return t"
+    ]
+   }
+  ],
+  "tokens": 107031,
+  "cost_usd": 0.0764058,
+  "turns": 7,
+  "wall_s": 21.4,
+  "fp": "ad1daa82aeb2"
+ },
+ {
+  "instance_id": "django__django-13128",
+  "arm": "B",
+  "answer": "FILES: django/db/models/expressions.py\nFUNCTIONS: CombinedExpression._resolve_output_field, CombinedExpression.resolve_expression\n\nI read the code but didn't run the issue's example, so this is unconfirmed. The module-level `_connector_combinators` table (around line 425) probably also needs new ent",
+  "file_hit": true,
+  "all_files": true,
+  "function_hit": true,
+  "lookups": [
+   {
+    "task": "CombinedExpression temporal subtraction DateTimeField minus DateTimeField DurationField mixed types output_field resolve_expression",
+    "file_rank": 1,
+    "fn_rank": null,
+    "bullets": 10,
+    "top": [
+     "- **CombinedExpression::_resolve_output_field** (Method) [`/tmp/swe/repos/django/django/db",
+     "- **TemporalSubtraction** (Class) [`/tmp/swe/repos/django/django/db/models/expressions.py`",
+     "- **BaseExpression::_resolve_output_field** (Method) [`/tmp/swe/repos/django/django/db/mod"
+    ]
+   }
+  ],
+  "tokens": 93108,
+  "cost_usd": 0.0930802,
+  "turns": 6,
+  "wall_s": 30.9,
+  "fp": "ad1daa82aeb2"
+ },
+ {
+  "instance_id": "django__django-13195",
+  "arm": "B",
+  "answer": "FILES: django/http/response.py\nFUNCTIONS: HttpResponseBase.delete_cookie\n\nI read the code, and this checkout already seems to contain a fix for this issue. `HttpResponseBase.delete_cookie` at `django/http/response.py:246` takes a `samesite` argument. It also sets `secure` when `samesite` is \"none\", ",
+  "file_hit": true,
+  "all_files": false,
+  "function_hit": true,
+  "lookups": [
+   {
+    "task": "HttpResponseBase.delete_cookie should preserve cookie samesite, secure; set_cookie",
+    "file_rank": 3,
+    "fn_rank": 3,
+    "bullets": 9,
+    "top": [
+     "- **DeleteCookieTests::test_delete_cookie_secure_prefix** (Method) [`/tmp/swe/repos/django",
+     "- **DeleteCookieTests::test_delete_cookie_secure_samesite_none** (Method) [`/tmp/swe/repos",
+     "- **HttpResponseBase::delete_cookie** (Method) [`/tmp/swe/repos/django/django/http/respons"
+    ]
+   }
+  ],
+  "tokens": 73480,
+  "cost_usd": 0.0752208,
+  "turns": 6,
+  "wall_s": 20.0,
+  "fp": "ad1daa82aeb2"
+ },
+ {
+  "instance_id": "django__django-13279",
+  "arm": "B",
+  "answer": "FILES: django/contrib/sessions/backends/base.py\nFUNCTIONS: SessionBase.encode, SessionBase.decode\n\nI didn't change anything. This checkout already has most of a fix, so the match is looser than usual:\n- `SessionBase.encode` (line 109) already calls `_legacy_encode` when `settings.DEFAULT_HASHING_ALG",
+  "file_hit": true,
+  "all_files": true,
+  "function_hit": true,
+  "lookups": [
+   {
+    "task": "session encode decode legacy format DEFAULT_HASHING_ALGORITHM sha1 SessionBase",
+    "file_rank": 2,
+    "fn_rank": 9,
+    "bullets": 10,
+    "top": [
+     "- **SessionTestsMixin::test_default_hashing_algorith_legacy_decode** (Method) [`/tmp/swe/r",
+     "- **SessionBase::_legacy_encode** (Method) [`/tmp/swe/repos/django/django/contrib/sessions",
+     "- **SessionBase::_legacy_decode** (Method) [`/tmp/swe/repos/django/django/contrib/sessions"
+    ]
+   }
+  ],
+  "tokens": 49309,
+  "cost_usd": 0.05722390000000001,
+  "turns": 3,
+  "wall_s": 14.5,
+  "fp": "ad1daa82aeb2"
+ },
+ {
+  "instance_id": "django__django-13315",
+  "arm": "B",
+  "answer": "FILES: django/forms/models.py\nFUNCTIONS: apply_limit_choices_to_to_formfield\n\nThis checkout's `apply_limit_choices_to_to_formfield` already wraps the join filter in `Exists()` with a \"to avoid potential duplicates\" comment. So the fix for this issue would belong in that function, but the code there ",
+  "file_hit": true,
+  "all_files": true,
+  "function_hit": true,
+  "lookups": [
+   {
+    "task": "limit_choices_to Q object on ForeignKey with join renders duplicate options in formfield; apply_limit_choices_to_to_formfield complex_filter distinct",
+    "file_rank": 2,
+    "fn_rank": 2,
+    "bullets": 8,
+    "top": [
+     "- **RelatedField::get_limit_choices_to** (Method) [`/tmp/swe/repos/django/django/db/models",
+     "- **apply_limit_choices_to_to_formfield** (Function) [`/tmp/swe/repos/django/django/forms/",
+     "- **ModelChoiceField::get_limit_choices_to** (Method) [`/tmp/swe/repos/django/django/forms"
+    ]
+   }
+  ],
+  "tokens": 48172,
+  "cost_usd": 0.055107100000000006,
+  "turns": 3,
+  "wall_s": 15.8,
+  "fp": "ad1daa82aeb2"
+ },
+ {
+  "instance_id": "django__django-13344",
+  "arm": "B",
+  "answer": "FILES: django/utils/deprecation.py\nFUNCTIONS: MiddlewareMixin.__call__, MiddlewareMixin.__acall__\n\nI couldn't confirm this by running it. Bash was disabled, so I only read the code. The middleware loading, the exception wrapper and the async response path all looked correct, so I'm less sure of this",
+  "file_hit": false,
+  "all_files": false,
+  "function_hit": false,
+  "lookups": [
+   {
+    "task": "ASGI first middleware process_response receives coroutine instead of HttpResponse; MiddlewareMixin __acall__ / adapt_method_mode",
+    "file_rank": null,
+    "fn_rank": null,
+    "bullets": 8,
+    "top": [
+     "- **FullMiddleware::process_response** (Method) [`/tmp/swe/repos/django/tests/utils_tests/",
+     "- **MiddlewareTests::test_templateresponse_from_process_view_rendered** (Method) [`/tmp/sw",
+     "- **MiddlewareMixin::_async_check** (Method) [`/tmp/swe/repos/django/django/utils/deprecat"
+    ]
+   }
+  ],
+  "tokens": 276703,
+  "cost_usd": 0.2091433,
+  "turns": 15,
+  "wall_s": 111.3,
+  "fp": "ad1daa82aeb2"
+ },
+ {
+  "instance_id": "django__django-13363",
+  "arm": "B",
+  "answer": "FILES: django/db/models/functions/datetime.py\nFUNCTIONS: TruncDate.as_sql, TruncTime.as_sql\n\nCaveat: this checkout doesn't show the bug the issue describes. Both methods already call `self.get_tzname()`, which honours `self.tzinfo`, and `get_current_timezone_name()` is only the fallback inside `Time",
+  "file_hit": true,
+  "all_files": true,
+  "function_hit": true,
+  "lookups": [
+   {
+    "task": "TruncDate and TruncTime as_sql use get_current_timezone_name instead of tzinfo passed to TimezoneMixin.get_tzname",
+    "file_rank": 2,
+    "fn_rank": null,
+    "bullets": 10,
+    "top": [
+     "- **BaseDatabaseWrapper::timezone** (Method) [`/tmp/swe/repos/django/django/db/backends/ba",
+     "- **TimezoneMixin::get_tzname** (Method) [`/tmp/swe/repos/django/django/db/models/function",
+     "- **get_current_timezone_tag** (Function) [`/tmp/swe/repos/django/django/templatetags/tz.p"
+    ]
+   }
+  ],
+  "tokens": 151629,
+  "cost_usd": 0.10066,
+  "turns": 8,
+  "wall_s": 34.5,
+  "fp": "ad1daa82aeb2"
+ },
+ {
+  "instance_id": "sympy__sympy-13031",
+  "arm": "B",
+  "answer": "FILES: sympy/matrices/common.py\nFUNCTIONS: MatrixShaping.row_join, MatrixShaping.col_join, MatrixShaping.hstack, MatrixShaping.vstack\n\nI could not confirm the exact cause by reading, and I couldn't run code here. `hstack` and `vstack` just chain `row_join` and `col_join` with `reduce`. A trace by ha",
+  "file_hit": false,
+  "all_files": false,
+  "function_hit": true,
+  "lookups": [
+   {
+    "task": "Matrix hstack vstack row_join col_join zero-row matrices shape wrong",
+    "file_rank": 1,
+    "fn_rank": 1,
+    "bullets": 10,
+    "top": [
+     "- **MutableSparseMatrix::row_join** (Method) [`/tmp/swe/repos/sympy/sympy/matrices/sparse.",
+     "- **MutableSparseMatrix::col_join** (Method) [`/tmp/swe/repos/sympy/sympy/matrices/sparse.",
+     "- **MatrixShaping::col_join** (Method) [`/tmp/swe/repos/sympy/sympy/matrices/common.py`]: "
+    ]
+   }
+  ],
+  "tokens": 248256,
+  "cost_usd": 0.1507893,
+  "turns": 14,
+  "wall_s": 53.2,
+  "fp": "ad1daa82aeb2"
+ },
+ {
+  "instance_id": "sympy__sympy-13091",
+  "arm": "B",
+  "answer": "FILES: sympy/core/expr.py, sympy/core/numbers.py, sympy/core/basic.py\nFUNCTIONS: Expr.__ge__, Expr.__le__, Expr.__gt__, Expr.__lt__, Float.__gt__, Float.__ge__, Float.__lt__, Float.__le__, Rational.__gt__, Rational.__ge__, Rational.__lt__, Rational.__le__, Integer.__gt__, Integer.__ge__, Integer.__l",
+  "file_hit": true,
+  "all_files": false,
+  "function_hit": true,
+  "lookups": [
+   {
+    "task": "rich comparison __eq__ __lt__ __ge__ return False instead of NotImplemented for unknown type sympify SympifyError",
+    "file_rank": null,
+    "fn_rank": null,
+    "bullets": 8,
+    "top": [
+     "- **sympify** (Function) [`/tmp/swe/repos/sympy/sympy/core/sympify.py`]: Converts an arbit",
+     "- **/tmp/swe/repos/sympy/sympy/core/sympify.py** (file) [`/tmp/swe/repos/sympy/sympy/core/",
+     "- **SymPyDeprecationWarning** (Class) [`/tmp/swe/repos/sympy/sympy/utilities/exceptions.py"
+    ]
+   }
+  ],
+  "tokens": 101790,
+  "cost_usd": 0.09831010000000001,
+  "turns": 9,
+  "wall_s": 25.4,
+  "fp": "ad1daa82aeb2"
+ },
+ {
+  "instance_id": "sympy__sympy-13372",
+  "arm": "B",
+  "answer": "FILES: sympy/core/evalf.py\nFUNCTIONS: evalf\n\nI couldn't confirm the bug in this checkout, and I didn't run the reproduction. The issue's suggested guard already exists in `evalf` (`sympy/core/evalf.py:1303-1335`). In the fallback branch, the `re` and `im` chains each end in `else: raise NotImplement",
+  "file_hit": true,
+  "all_files": true,
+  "function_hit": true,
+  "lookups": [
+   {
+    "task": "UnboundLocalError in evalf: reprec referenced before assignment, evalf_mul, evalf_table KeyError Max",
+    "file_rank": 1,
+    "fn_rank": null,
+    "bullets": 12,
+    "top": [
+     "- **_create_evalf_table** (Function) [`/tmp/swe/repos/sympy/sympy/core/evalf.py`]: def _cr",
+     "- **test_evalf_mul** (Test) [`/tmp/swe/repos/sympy/sympy/core/tests/test_evalf.py`]: def t",
+     "- **Float** (Class) [`/tmp/swe/repos/sympy/sympy/core/numbers.py`]: Represent a floating-p"
+    ]
+   }
+  ],
+  "tokens": 153276,
+  "cost_usd": 0.1009024,
+  "turns": 9,
+  "wall_s": 34.3,
+  "fp": "ad1daa82aeb2"
+ },
+ {
+  "instance_id": "sympy__sympy-13480",
+  "arm": "B",
+  "answer": "FILES: sympy/functions/elementary/hyperbolic.py\nFUNCTIONS: coth.eval\n\nI couldn't run the code, so the fix location is unconfirmed. This checkout has no `cotm` name at all. The `NameError` from the issue is already gone, and the matching branch in `coth.eval` now reads `cothm` (lines 604-611). I'm na",
+  "file_hit": true,
+  "all_files": true,
+  "function_hit": true,
+  "lookups": [
+   {
+    "task": "coth.eval NameError cotm not defined in hyperbolic.py for log(tan(x)) argument",
+    "file_rank": 7,
+    "fn_rank": null,
+    "bullets": 7,
+    "top": [
+     "- **expand** (Function) [`/tmp/swe/repos/sympy/sympy/core/function.py`]: Expand an express",
+     "- **Basic::replace** (Method) [`/tmp/swe/repos/sympy/sympy/core/basic.py`]: Replace matchi",
+     "- **sympify** (Function) [`/tmp/swe/repos/sympy/sympy/core/sympify.py`]: Converts an arbit"
+    ]
+   }
+  ],
+  "tokens": 86217,
+  "cost_usd": 0.07379050000000001,
+  "turns": 6,
+  "wall_s": 27.2,
+  "fp": "ad1daa82aeb2"
+ },
+ {
+  "instance_id": "sympy__sympy-13551",
+  "arm": "B",
+  "answer": "FILES: sympy/concrete/products.py\nFUNCTIONS: Product._eval_product\n\nI read `Product._eval_product` and `Product.doit` in this checkout. I did not run the issue's example, so the exact path to the wrong result is unconfirmed.\n\nThe fix belongs in the `term.is_Add` branch of `_eval_product`. It calls `",
+  "file_hit": true,
+  "all_files": true,
+  "function_hit": true,
+  "lookups": [
+   {
+    "task": "Product doit _eval_product term with sum of terms n + 1/2**k incorrect, Add term handled as product of each term",
+    "file_rank": 2,
+    "fn_rank": 7,
+    "bullets": 10,
+    "top": [
+     "- **Sum** (Class) [`/tmp/swe/repos/sympy/sympy/concrete/summations.py`]: Represents uneval",
+     "- **Product::is_convergent** (Method) [`/tmp/swe/repos/sympy/sympy/concrete/products.py`]:",
+     "- **Product** (Class) [`/tmp/swe/repos/sympy/sympy/concrete/products.py`]: Represents unev"
+    ]
+   }
+  ],
+  "tokens": 86296,
+  "cost_usd": 0.07604570000000001,
+  "turns": 5,
+  "wall_s": 27.6,
+  "fp": "ad1daa82aeb2"
+ },
+ {
+  "instance_id": "sympy__sympy-13615",
+  "arm": "B",
+  "answer": "FILES: sympy/sets/sets.py\nFUNCTIONS: Set._complement, Interval._complement\n\nI couldn't confirm this. Bash was disabled, so I never ran the example, and reading the code by hand didn't reproduce `{x, y}`. Tracing `Complement(FiniteSet(x, y, 2), Interval(-10, 10))` gives:\n\n- `Complement.reduce` calls ",
+  "file_hit": true,
+  "all_files": true,
+  "function_hit": true,
+  "lookups": [
+   {
+    "task": "Complement of FiniteSet with Symbols and numbers and Interval; Complement.reduce, FiniteSet._complement",
+    "file_rank": 1,
+    "fn_rank": 8,
+    "bullets": 11,
+    "top": [
+     "- **Complement** (Class) [`/tmp/swe/repos/sympy/sympy/sets/sets.py`]: Represents the set d",
+     "- **FiniteSet** (Class) [`/tmp/swe/repos/sympy/sympy/sets/sets.py`]: Represents a finite s",
+     "- **not_empty_in** (Function) [`/tmp/swe/repos/sympy/sympy/calculus/util.py`]: Finds the d"
+    ]
+   }
+  ],
+  "tokens": 587894,
+  "cost_usd": 0.2913597,
+  "turns": 27,
+  "wall_s": 121.6,
+  "fp": "ad1daa82aeb2"
+ },
+ {
+  "instance_id": "sympy__sympy-13647",
+  "arm": "B",
+  "answer": "FILES: sympy/matrices/common.py\nFUNCTIONS: MatrixShaping._eval_col_insert",
+  "file_hit": true,
+  "all_files": true,
+  "function_hit": false,
+  "lookups": [
+   {
+    "task": "Matrix.col_insert wrong result, _eval_col_insert shifts identity columns",
+    "file_rank": 1,
+    "fn_rank": null,
+    "bullets": 12,
+    "top": [
+     "- **MatrixShaping::col_insert** (Method) [`/tmp/swe/repos/sympy/sympy/matrices/common.py`]",
+     "- **SparseMatrix::_eval_col_insert** (Method) [`/tmp/swe/repos/sympy/sympy/matrices/sparse",
+     "- **MatrixShaping::_eval_col_insert** (Method) [`/tmp/swe/repos/sympy/sympy/matrices/commo"
+    ]
+   }
+  ],
+  "tokens": 312207,
+  "cost_usd": 0.18277929999999998,
+  "turns": 15,
+  "wall_s": 66.6,
+  "fp": "ad1daa82aeb2"
+ },
+ {
+  "instance_id": "sympy__sympy-13798",
+  "arm": "B",
+  "answer": "FILES: sympy/printing/latex.py\nFUNCTIONS: LatexPrinter.__init__\n\nThe `mul_symbol` handling is in `LatexPrinter.__init__`, where `mul_symbol_table` and the `mul_symbol_latex` and `mul_symbol_latex_numbers` settings are built (lines 154-176). I read that block but did not run it.\n\nThe block already fa",
+  "file_hit": true,
+  "all_files": true,
+  "function_hit": true,
+  "lookups": [
+   {
+    "task": "latex printer mul_symbol kwarg choices mul_symbol_table",
+    "file_rank": 1,
+    "fn_rank": null,
+    "bullets": 10,
+    "top": [
+     "- **latex** (Function) [`/tmp/swe/repos/sympy/sympy/printing/latex.py`]: Convert the given",
+     "- **test_latex_mul_symbol** (Test) [`/tmp/swe/repos/sympy/sympy/printing/tests/test_latex.",
+     "- **_symbol** (Function) [`/tmp/swe/repos/sympy/sympy/core/symbol.py`]: Return s if s is a"
+    ]
+   }
+  ],
+  "tokens": 50836,
+  "cost_usd": 0.06043509999999999,
+  "turns": 4,
+  "wall_s": 12.9,
+  "fp": "ad1daa82aeb2"
+ },
+ {
+  "instance_id": "sympy__sympy-13852",
+  "arm": "B",
+  "answer": "FILES: sympy/functions/special/zeta_functions.py\nFUNCTIONS: polylog.eval, polylog._eval_expand_func\n\nThis checkout already seems to contain both changes the issue asks for, so I can't say what is still missing. I only read `zeta_functions.py`. I did not run any code or check the tests.\n\n- **`polylog",
+  "file_hit": true,
+  "all_files": true,
+  "function_hit": true,
+  "lookups": [
+   {
+    "task": "polylog eval and _eval_expand_func, exp_polar in expansion of polylog(1, z), evaluation polylog(2, 1/2)",
+    "file_rank": 1,
+    "fn_rank": 5,
+    "bullets": 10,
+    "top": [
+     "- **polylog** (Class) [`/tmp/swe/repos/sympy/sympy/functions/special/zeta_functions.py`]: ",
+     "- **Expr::extract_branch_factor** (Method) [`/tmp/swe/repos/sympy/sympy/core/expr.py`]: Tr",
+     "- **/tmp/swe/repos/sympy/sympy/functions/special/zeta_functions.py** (file) [`/tmp/swe/rep"
+    ]
+   }
+  ],
+  "tokens": 69495,
+  "cost_usd": 0.06627620000000001,
+  "turns": 4,
+  "wall_s": 15.5,
+  "fp": "ad1daa82aeb2"
+ },
+ {
+  "instance_id": "sympy__sympy-13878",
+  "arm": "B",
+  "answer": "FILES: sympy/stats/crv_types.py\nFUNCTIONS: ArcsinDistribution._cdf, DagumDistribution._cdf, GammaDistribution._cdf, FrechetDistribution._cdf, GammaInverseDistribution._cdf, KumaraswamyDistribution._cdf, LaplaceDistribution._cdf, LogisticDistribution._cdf, NakagamiDistribution._cdf, StudentTDistribut",
+  "file_hit": true,
+  "all_files": true,
+  "function_hit": true,
+  "lookups": [
+   {
+    "task": "continuous distributions precomputed _cdf method Arcsin Dagum Erlang Frechet Gamma GammaInverse Kumaraswamy Laplace Logistic Nakagami StudentT UniformSum",
+    "file_rank": 1,
+    "fn_rank": 2,
+    "bullets": 10,
+    "top": [
+     "- **Gamma** (Function) [`/tmp/swe/repos/sympy/sympy/stats/crv_types.py`]: Create a continu",
+     "- **GammaInverse** (Function) [`/tmp/swe/repos/sympy/sympy/stats/crv_types.py`]: Create a ",
+     "- **Nakagami** (Function) [`/tmp/swe/repos/sympy/sympy/stats/crv_types.py`]: Create a cont"
+    ]
+   }
+  ],
+  "tokens": 159707,
+  "cost_usd": 0.1260706,
+  "turns": 11,
+  "wall_s": 32.5,
+  "fp": "ad1daa82aeb2"
+ },
+ {
+  "instance_id": "scikit-learn__scikit-learn-14141",
+  "arm": "B",
+  "answer": "FILES: sklearn/utils/_show_versions.py\nFUNCTIONS: _get_deps_info\n\nThis checkout already lists `\"joblib\"` in the `deps` list in `_get_deps_info` (line 53). `sklearn/utils/tests/test_show_versions.py` already asserts it (line 28). I found no other place in the code that needs the change, so the issue ",
+  "file_hit": true,
+  "all_files": true,
+  "function_hit": true,
+  "lookups": [
+   {
+    "task": "show_versions dependencies list _get_deps_info add joblib",
+    "file_rank": 1,
+    "fn_rank": 1,
+    "bullets": 10,
+    "top": [
+     "- **_get_deps_info** (Function) [`/tmp/swe/repos/sklearn/sklearn/utils/_show_versions.py`]",
+     "- **check_memory** (Function) [`/tmp/swe/repos/sklearn/sklearn/utils/validation.py`]: Chec",
+     "- **/tmp/swe/repos/sklearn/sklearn/utils/_show_versions.py** (file) [`/tmp/swe/repos/sklea"
+    ]
+   }
+  ],
+  "tokens": 121340,
+  "cost_usd": 0.09042100000000002,
+  "turns": 10,
+  "wall_s": 25.0,
+  "fp": "ad1daa82aeb2"
+ },
+ {
+  "instance_id": "scikit-learn__scikit-learn-14629",
+  "arm": "B",
+  "answer": "FILES: sklearn/model_selection/_validation.py\nFUNCTIONS: _fit_and_predict\n\nThe list branch of `_fit_and_predict` (line 848) reads `estimator.classes_[i_label]`. A fitted `MultiOutputClassifier` has no `classes_`; its per-output classes are in `estimator.estimators_[i_label].classes_`. I confirmed th",
+  "file_hit": false,
+  "all_files": false,
+  "function_hit": false,
+  "lookups": [
+   {
+    "task": "cross_val_predict method predict_proba MultiOutputClassifier classes_ AttributeError _fit_and_predict",
+    "file_rank": null,
+    "fn_rank": null,
+    "bullets": 9,
+    "top": [
+     "- **cross_val_predict** (Function) [`/tmp/swe/repos/sklearn/sklearn/model_selection/_valid",
+     "- **/tmp/swe/repos/sklearn/sklearn/model_selection/_validation.py** (file) [`/tmp/swe/repo",
+     "- **cross_val_score** (Function) [`/tmp/swe/repos/sklearn/sklearn/model_selection/_validat"
+    ]
+   }
+  ],
+  "tokens": 51541,
+  "cost_usd": 0.06148390000000001,
+  "turns": 4,
+  "wall_s": 9.9,
+  "fp": "ad1daa82aeb2"
+ },
+ {
+  "instance_id": "scikit-learn__scikit-learn-14710",
+  "arm": "B",
+  "answer": "FILES: sklearn/ensemble/_hist_gradient_boosting/gradient_boosting.py\nFUNCTIONS: BaseHistGradientBoosting._check_early_stopping_scorer\n\nThis checkout already seems to contain a fix. `_check_early_stopping_scorer` at lines 433-441 maps the encoded `y_small_train` and `y_val` back to the original label",
+  "file_hit": true,
+  "all_files": true,
+  "function_hit": true,
+  "lookups": [
+   {
+    "task": "HistGradientBoostingClassifier early stopping scorer string target y_true encoded integer _check_early_stopping_scorer",
+    "file_rank": 2,
+    "fn_rank": 4,
+    "bullets": 8,
+    "top": [
+     "- **make_scorer** (Function) [`/tmp/swe/repos/sklearn/sklearn/metrics/_scorer.py`]: Make a",
+     "- **HistGradientBoostingClassifier** (Class) [`/tmp/swe/repos/sklearn/sklearn/ensemble/_hi",
+     "- **HistGradientBoostingRegressor** (Class) [`/tmp/swe/repos/sklearn/sklearn/ensemble/_his"
+    ]
+   }
+  ],
+  "tokens": 75483,
+  "cost_usd": 0.0737606,
+  "turns": 5,
+  "wall_s": 14.7,
+  "fp": "ad1daa82aeb2"
+ },
+ {
+  "instance_id": "scikit-learn__scikit-learn-14983",
+  "arm": "B",
+  "answer": "FILES: sklearn/model_selection/_split.py\nFUNCTIONS: _RepeatedSplits.__repr__, _build_repr\n\nI could not find the failure in this checkout. `_RepeatedSplits` already defines `__repr__` (line 1177). It calls `_build_repr`, which falls back to `self.cvargs` for `n_splits` (lines 2175-2176). I did not ru",
+  "file_hit": true,
+  "all_files": true,
+  "function_hit": true,
+  "lookups": [
+   {
+    "task": "RepeatedKFold RepeatedStratifiedKFold __repr__ n_splits n_repeats random_state",
+    "file_rank": 1,
+    "fn_rank": null,
+    "bullets": 8,
+    "top": [
+     "- **RepeatedKFold** (Class) [`/tmp/swe/repos/sklearn/sklearn/model_selection/_split.py`]: ",
+     "- **RepeatedStratifiedKFold** (Class) [`/tmp/swe/repos/sklearn/sklearn/model_selection/_sp",
+     "- **_RepeatedSplits** (Class) [`/tmp/swe/repos/sklearn/sklearn/model_selection/_split.py`]"
+    ]
+   }
+  ],
+  "tokens": 94490,
+  "cost_usd": 0.08648249999999999,
+  "turns": 9,
+  "wall_s": 22.3,
+  "fp": "ad1daa82aeb2"
+ },
+ {
+  "instance_id": "scikit-learn__scikit-learn-15100",
+  "arm": "B",
+  "answer": "FILES: sklearn/feature_extraction/text.py\nFUNCTIONS: strip_accents_unicode\n\nOne caveat: the `strip_accents_unicode` body in this checkout (`text.py:132-139`) doesn't match the issue. It has no `normalized == s` early return. A string already in NFKD form, like `'n' + chr(771)`, isn't ASCII, so it re",
+  "file_hit": true,
+  "all_files": true,
+  "function_hit": true,
+  "lookups": [
+   {
+    "task": "strip_accents_unicode NFKD normalize combining characters",
+    "file_rank": 1,
+    "fn_rank": 1,
+    "bullets": 9,
+    "top": [
+     "- **strip_accents_unicode** (Function) [`/tmp/swe/repos/sklearn/sklearn/feature_extraction",
+     "- **strip_accents_ascii** (Function) [`/tmp/swe/repos/sklearn/sklearn/feature_extraction/t",
+     "- **Normalizer** (Class) [`/tmp/swe/repos/sklearn/sklearn/preprocessing/_data.py`]: Normal"
+    ]
+   }
+  ],
+  "tokens": 33612,
+  "cost_usd": 0.056512599999999996,
+  "turns": 3,
+  "wall_s": 10.9,
+  "fp": "ad1daa82aeb2"
+ }
+]
