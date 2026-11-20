@@ -1098,18 +1098,31 @@ fn keyword_score(text: &str, task_words: &[&str]) -> f32 {
 fn keyword_score_w(text: &str, task_words: &[&str], weights: Option<&[f32]>) -> f32 {
     let lower = text.to_lowercase();
     if task_words.iter().any(|w| could_match(&lower, w)) {
-        keyword_score_full(text, task_words, weights)
+        keyword_score_lowered(text, &lower, task_words, weights)
     } else {
         0.0
     }
 }
 
 fn keyword_score_full(text: &str, task_words: &[&str], weights: Option<&[f32]>) -> f32 {
+    keyword_score_lowered(text, &text.to_lowercase(), task_words, weights)
+}
+
+/// The scorer proper. `lower` is `text.to_lowercase()`, passed in so a caller that already has it does not make it
+/// again. A word that cannot match this text is skipped without a token scan: with a long question almost every text
+/// passes the first filter on some word, and scanning it for all of the other words cost about 9 ms per word over a
+/// 36,000-entity index.
+fn keyword_score_lowered(
+    text: &str,
+    lower: &str,
+    task_words: &[&str],
+    weights: Option<&[f32]>,
+) -> f32 {
     let mut score: f32 = 0.0;
     for (wi, &word) in task_words.iter().enumerate() {
         let wt = weights.map_or(1.0, |w| w[wi]);
-        if word.len() < 3 || STOPWORDS.contains(&word) {
-            continue; // skip short words and function words
+        if word.len() < 3 || STOPWORDS.contains(&word) || !could_match(lower, word) {
+            continue; // skip short words, function words and words this text cannot match
         }
         if token_match(text, word) {
             score += wt;
