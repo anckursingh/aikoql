@@ -1,0 +1,85 @@
+{
+ "benchmark": "LongMemEval-S retrieval (session-level, non-abstention)",
+ "dataset": {
+  "repo": "xiaowu0162/longmemeval",
+  "file": "longmemeval_s",
+  "sha256": "b96a8534ebf64b574f01879cba28f7893609eaa9d85e044be7e8f4a0db39851d"
+ },
+ "system": {
+  "binary": "aikoql 0.5.2",
+  "path": "memory_store / memory_search over MCP stdio",
+  "granularity": "user turns, collapsed to sessions",
+  "embedding": "all-MiniLM-L6-v2 (local)",
+  "config": "[rate_limit] enabled = false (bulk load); everything else default"
+ },
+ "machine": "Darwin arm64 arm",
+ "turns_stored": 29316,
+ "seconds": 2596.2,
+ "shards": 1,
+ "shard": 0,
+ "results": {
+  "overall": {
+   "n": 120,
+   "recall_any@5": 0.9833,
+   "recall_all@5": 0.85,
+   "ndcg@5": 0.8764,
+   "recall_any@10": 0.9917,
+   "recall_all@10": 0.95,
+   "ndcg@10": 0.8991
+  },
+  "knowledge-update": {
+   "n": 20,
+   "recall_any@5": 1.0,
+   "recall_all@5": 0.85,
+   "ndcg@5": 0.8962,
+   "recall_any@10": 1.0,
+   "recall_all@10": 1.0,
+   "ndcg@10": 0.926
+  },
+  "multi-session": {
+   "n": 20,
+   "recall_any@5": 1.0,
+   "recall_all@5": 0.65,
+   "ndcg@5": 0.852,
+   "recall_any@10": 1.0,
+   "recall_all@10": 0.85,
+   "ndcg@10": 0.8974
+  },
+  "single-session-assistant": {
+   "n": 20,
+   "recall_any@5": 1.0,
+   "recall_all@5": 1.0,
+   "ndcg@5": 0.9815,
+   "recall_any@10": 1.0,
+   "recall_all@10": 1.0,
+   "ndcg@10": 0.9815
+  },
+  "single-session-preference": {
+   "n": 20,
+   "recall_any@5": 1.0,
+   "recall_all@5": 1.0,
+   "ndcg@5": 0.8705,
+   "recall_any@10": 1.0,
+   "recall_all@10": 1.0,
+   "ndcg@10": 0.8705
+  },
+  "single-session-user": {
+   "n": 20,
+   "recall_any@5": 0.95,
+   "recall_all@5": 0.95,
+   "ndcg@5": 0.8931,
+   "recall_any@10": 0.95,
+   "recall_all@10": 0.95,
+   "ndcg@10": 0.8931
+  },
+  "temporal-reasoning": {
+   "n": 20,
+   "recall_any@5": 0.95,
+   "recall_all@5": 0.65,
+   "ndcg@5": 0.7652,
+   "recall_any@10": 1.0,
+   "recall_all@10": 0.9,
+   "ndcg@10": 0.8261
+  }
+ }
+}
