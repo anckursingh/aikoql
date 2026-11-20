@@ -47,20 +47,20 @@ Paste this to your agent:
      not read the `[embedding]` section of `aikoql.toml` that `serve` reads: if the server gets its model from the config
      file, give `ingest-dir` the same model on its command line (a mismatch is caught and reported, never silently used).
 4. **Verify.** Restart the agent so it loads the server, then call the MCP tool `health`. Then call
-   `compile_context` with `{"koid": "<KOID>", "task": "<a question about this project>", "token_budget": 2000,
+   `compile_context` with `{"koid": "<KOID>", "task": "<a question about this project>", "token_budget": 800,
    "include_package": false}`: you should get markdown naming real functions and files.
 5. **Teach yourself the habit.** Copy Part B below into this project's agent instructions (`CLAUDE.md`,
    `AGENTS.md`, `.cursor/rules`, ... whichever your harness reads), with the KOID filled in.
 
 ## Part B: use it (this is what saves the tokens)
 
-**Look up before you search.** For a question like "where is X decided", "how does Y work" or "what calls Z",
+**Look up before you search, and ask for a small answer.** For a question like "where is X decided", "how does Y work" or "what calls Z",
 call `compile_context` first with `{"koid": "<KOID>", "task": "<the question, in the words the code uses>",
-"token_budget": 2000, "include_package": false}`. Keep `include_package` false: the default also returns a
+"token_budget": 800, "include_package": false}`. Keep `include_package` false: the default also returns a
 structured copy of the same answer about three times the size that you do not need.
 
 **If the function you expect is not in the answer, ask again before you search.** Rephrase with the words the code
-would use (the names and verbs of the domain, not your own description), or raise `token_budget` to 4000. The index
+would use (the names and verbs of the domain, not your own description), or raise `token_budget` to 2000. The index
 usually has it ranked just below the cut. A different wording often finds what a longer one does not.
 
 **Read `semantic` in the answer.** `"semantic": false` means this answer matched by keywords only, and

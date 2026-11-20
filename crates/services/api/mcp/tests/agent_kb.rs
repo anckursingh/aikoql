@@ -193,8 +193,8 @@ fn the_ingest_hint_names_a_command_that_exists() {
         "the hint points at the MCP tool: {text}"
     );
     assert!(
-        text.contains("\"token_budget\": 2000"),
-        "the hint names the tool's default budget: {text}"
+        text.contains("\"token_budget\": 800"),
+        "the hint asks for a small answer (800 tokens): {text}"
     );
     assert!(
         text.contains("--tool-profile code"),
@@ -292,12 +292,20 @@ fn recall_without_a_model_says_how_to_install_one() {
 // ---- The guide and the skill say only things that are true of this build ----
 
 #[test]
-fn the_guide_and_the_skill_use_the_default_budget() {
-    // 800 tokens fits about eight entries: on a 13k-entity index every missed
-    // question had the right function ranked, just below the cut.
+fn the_guide_and_the_skill_ask_for_a_small_answer_and_say_how_to_get_more() {
+    // Measured with a headless agent on 25 SWE-bench Verified issues: asking for 2,000 tokens cost 24% more tokens than
+    // files alone and found 20 of 25; asking for 800 found 22 of 25 at the same dollar cost. Offline the top-five hit is
+    // the same from 400 to 2,000 tokens: the extra tokens are ranks 11-24. So ask small, and widen only when needed.
     for f in ["docs/AGENT-SETUP.md", "skills/aikoql/SKILL.md"] {
         let t = repo(f);
-        assert!(t.contains("\"token_budget\": 2000"), "{f} names 2000");
+        assert!(
+            t.contains("\"token_budget\": 800"),
+            "{f} asks for a small answer"
+        );
+        assert!(
+            t.contains("raise `token_budget`"),
+            "{f} says how to get more when the function is not there"
+        );
         assert!(
             t.contains("--tool-profile code"),
             "{f} wires the small tool surface"
@@ -305,10 +313,6 @@ fn the_guide_and_the_skill_use_the_default_budget() {
         assert!(
             t.contains("indexed_at_ms"),
             "{f} tells the agent how to tell a stale index"
-        );
-        assert!(
-            !t.contains("\"token_budget\": 800"),
-            "{f} no longer names 800"
         );
     }
 }
