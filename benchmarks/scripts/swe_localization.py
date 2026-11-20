@@ -153,9 +153,17 @@ Use paths relative to the repository root. Name the function or method that woul
 is a method."""
 RULES = """You are localizing a bug in a large Python codebase. Prefer the AIKOQL knowledge base to searching the files:
 call the MCP tool compile_context first with {"koid": "%(koid)s", "task": "<the problem in the words the code uses>",
-"token_budget": 2000, "include_package": false}. It returns a ranked map of function names and files. Then open only
+"token_budget": %(budget)d, "include_package": false}. It returns a ranked map of function names and files. Then open only
 what it names. If the place you expect is not in the answer, ask again with different words or fall back to Grep."""
 PLAIN = "You are localizing a bug in a large Python codebase using the file tools."
+
+
+def fingerprint(a, indexes):
+    """What makes two runs comparable: model, budget, prompts, indexes. Rows carry it; a resume must match."""
+    import hashlib
+    blob = json.dumps({"model": a.model, "budget": a.budget, "prompt": PROMPT, "rules": RULES, "plain": PLAIN, "lookup_budget": a.lookup_budget,
+                       "index": {r: k for r, (_d, k) in sorted(indexes.items())}}, sort_keys=True)
+    return hashlib.sha256(blob.encode()).hexdigest()[:12]
 
 
 def score(text, t):
@@ -173,24 +181,51 @@ def score(text, t):
 def run_one(arm, t, a, cfgs, indexes):
     koid = indexes[t["repo"]][1]
     cwd = Path(a.repos) / t["snapshot"]
-    cmd = ["claude", "-p", PROMPT % t["issue"], "--output-format", "json", "--model", a.model, "--no-session-persistence",
+    cmd = ["claude", "-p", PROMPT % t["issue"], "--output-format", "stream-json", "--verbose", "--model", a.model, "--no-session-persistence",
            "--max-budget-usd", str(a.budget), "--permission-mode", "bypassPermissions", "--tools", "Read,Grep,Glob",
            "--strict-mcp-config"]
     if arm == "A":
         cmd += ["--mcp-config", str(cfgs["empty"]), "--append-system-prompt", PLAIN]
     else:
-        cmd += ["--mcp-config", str(cfgs[t["repo"]]), "--append-system-prompt", RULES % {"koid": koid},
+        cmd += ["--mcp-config", str(cfgs[t["repo"]]), "--append-system-prompt", RULES % {"koid": koid, "budget": a.lookup_budget},
                 "--allowedTools", "mcp__aikoql"]
     t0 = time.time()
     try:
         p = subprocess.run(cmd, capture_output=True, text=True, cwd=cwd, timeout=a.timeout)
-        j = json.loads(p.stdout)
+        events = [json.loads(l) for l in p.stdout.splitlines() if l.startswith("{")]
+        j = next(e for e in reversed(events) if e.get("type") == "result")
     except Exception as e:
         return {"instance_id": t["instance_id"], "arm": arm, "error": str(e)[:200], "wall_s": round(time.time() - t0, 1)}
     u = j.get("usage", {})
     toks = sum(u.get(k, 0) for k in ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
     text = (j.get("result") or "").strip()
-    return {"instance_id": t["instance_id"], "arm": arm, "answer": text[:300], **score(text, t), "tokens": toks,
+    if j.get("is_error") or toks == 0 or "session limit" in text.lower() or "usage limit" in text.lower():
+        # not an answer: an account limit or a failed call must never be scored as a miss
+        return {"instance_id": t["instance_id"], "arm": arm, "error": "no answer: " + text[:160],
+                "wall_s": round(time.time() - t0, 1)}
+    # the agent's own lookups: what it asked AIKOQL, and where the gold file and function ranked in the reply
+    calls, lookups = {}, []
+    for e in events:
+        for c in (e.get("message") or {}).get("content") or []:
+            if not isinstance(c, dict):
+                continue
+            if c.get("type") == "tool_use" and str(c.get("name", "")).endswith("compile_context"):
+                calls[c["id"]] = (c.get("input") or {}).get("task", "")
+            elif c.get("type") == "tool_result" and c.get("tool_use_id") in calls:
+                body = c.get("content")
+                body = " ".join(x.get("text", "") for x in body) if isinstance(body, list) else str(body)
+                try:
+                    md = json.loads(body).get("context_markdown", "")
+                except Exception:
+                    md = body
+                bullets = [l for l in md.splitlines() if l.startswith("- **")]
+                gold_fn = {g.split("::", 1)[1].split(".")[-1].split("::")[-1] for g in t["gold_functions"]}
+                fr = next((i + 1 for i, l in enumerate(bullets) if any(f in l for f in t["gold_files"])), None)
+                fn = next((i + 1 for i, l in enumerate(bullets) if any(f in l for f in t["gold_files"])
+                           and re.match(r"- \*\*(.+?)\*\*", l) and re.match(r"- \*\*(.+?)\*\*", l).group(1).split("::")[-1] in gold_fn), None)
+                lookups.append({"task": calls[c["tool_use_id"]][:200], "file_rank": fr, "fn_rank": fn, "bullets": len(bullets),
+                                "top": [re.sub(r"\s+", " ", l)[:90] for l in bullets[:3]]})
+    return {"instance_id": t["instance_id"], "arm": arm, "answer": text[:300], **score(text, t), "lookups": lookups, "tokens": toks,
             "cost_usd": j.get("total_cost_usd"), "turns": j.get("num_turns"), "wall_s": round(time.time() - t0, 1)}
 
 
@@ -212,9 +247,27 @@ def run(a):
             "serve", d, "--tool-profile", "code", "--model-dir", a.model_dir, "--memory-dir", str(mem)]}}}))
         cfgs[repo] = f
     rows = []
+    if a.redo_from:  # keep the valid rows of an earlier run and run only what is missing
+        prior = json.loads(Path(a.redo_from).read_text())
+        rows = [r for r in prior if "error" not in r and r.get("tokens", 0) > 0
+                and "session limit" not in r.get("answer", "").lower()
+                and "usage limit" not in r.get("answer", "").lower()]
+    fp = fingerprint(a, indexes)
+    stale = [r for r in rows if r.get("fp", fp if a.accept_unfingerprinted else None) != fp]
+    if stale:
+        sys.exit(f"{len(stale)} rows in {a.redo_from} come from a different setup (model, budget, prompt or index) or "
+                 "carry no fingerprint: refusing to mix them (--accept-unfingerprinted if you know they match)")
+    done = {(r["instance_id"], r["arm"]) for r in rows}
     for i, t in enumerate(tasks):
         for arm in a.arms.split(","):
+            if (t["instance_id"], arm) in done:
+                continue
             r = run_one(arm, t, a, cfgs, indexes)
+            r["fp"] = fp
+            if "session limit" in r.get("error", "").lower() or "usage limit" in r.get("error", "").lower():
+                print("stopped: the account limit was reached; rerun later with --redo-from", flush=True)
+                Path(a.out).write_text(json.dumps(rows, indent=1))
+                return
             rows.append(r)
             print(f"[{i + 1}/{len(tasks)}] {arm} {t['instance_id']:36} "
                   f"file {'Y' if r.get('file_hit') else 'n'} fn {'Y' if r.get('function_hit') else 'n'} "
@@ -243,9 +296,12 @@ def main():
     r = sub.add_parser("run")
     r.add_argument("--tasks", required=True); r.add_argument("--binary", required=True); r.add_argument("--repos", required=True)
     r.add_argument("--index", action="append", required=True, help="REPO=INDEX_DIR:KOID, once per repository")
+    r.add_argument("--lookup-budget", type=int, default=2000, help="token_budget the agent is told to pass to compile_context")
     r.add_argument("--arms", default="A,B"); r.add_argument("--model", default="sonnet"); r.add_argument("--budget", type=float, default=1.0)
     r.add_argument("--timeout", type=int, default=900); r.add_argument("--model-dir", default=os.path.expanduser("~/.aikoql/models"))
     r.add_argument("--out", default="swe_localization.json")
+    r.add_argument("--redo-from", help="a previous result file: keep its valid rows, run only the missing ones")
+    r.add_argument("--accept-unfingerprinted", action="store_true", help="resume from rows written before fingerprints existed")
     a = ap.parse_args()
     {"prep": prep, "run": run}[a.cmd](a)
 

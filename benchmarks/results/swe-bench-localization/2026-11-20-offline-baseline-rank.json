@@ -1,0 +1,677 @@
+[
+ {
+  "instance_id": "django__django-12754",
+  "repo": "django/django",
+  "form": "issue",
+  "file_rank": 23,
+  "fn_rank": null,
+  "bullets": 23,
+  "ms": 2893
+ },
+ {
+  "instance_id": "django__django-12754",
+  "repo": "django/django",
+  "form": "title",
+  "file_rank": null,
+  "fn_rank": null,
+  "bullets": 25,
+  "ms": 669
+ },
+ {
+  "instance_id": "django__django-12754",
+  "repo": "django/django",
+  "form": "idents",
+  "file_rank": null,
+  "fn_rank": null,
+  "bullets": 27,
+  "ms": 1112
+ },
+ {
+  "instance_id": "django__django-13028",
+  "repo": "django/django",
+  "form": "issue",
+  "file_rank": null,
+  "fn_rank": null,
+  "bullets": 22,
+  "ms": 2885
+ },
+ {
+  "instance_id": "django__django-13028",
+  "repo": "django/django",
+  "form": "title",
+  "file_rank": 20,
+  "fn_rank": null,
+  "bullets": 23,
+  "ms": 749
+ },
+ {
+  "instance_id": "django__django-13028",
+  "repo": "django/django",
+  "form": "idents",
+  "file_rank": 2,
+  "fn_rank": null,
+  "bullets": 25,
+  "ms": 1969
+ },
+ {
+  "instance_id": "django__django-13089",
+  "repo": "django/django",
+  "form": "issue",
+  "file_rank": 23,
+  "fn_rank": null,
+  "bullets": 24,
+  "ms": 3106
+ },
+ {
+  "instance_id": "django__django-13089",
+  "repo": "django/django",
+  "form": "title",
+  "file_rank": 1,
+  "fn_rank": 1,
+  "bullets": 25,
+  "ms": 1010
+ },
+ {
+  "instance_id": "django__django-13089",
+  "repo": "django/django",
+  "form": "idents",
+  "file_rank": 12,
+  "fn_rank": null,
+  "bullets": 23,
+  "ms": 2286
+ },
+ {
+  "instance_id": "django__django-13112",
+  "repo": "django/django",
+  "form": "issue",
+  "file_rank": 13,
+  "fn_rank": null,
+  "bullets": 24,
+  "ms": 4503
+ },
+ {
+  "instance_id": "django__django-13112",
+  "repo": "django/django",
+  "form": "title",
+  "file_rank": 16,
+  "fn_rank": null,
+  "bullets": 20,
+  "ms": 1237
+ },
+ {
+  "instance_id": "django__django-13112",
+  "repo": "django/django",
+  "form": "idents",
+  "file_rank": null,
+  "fn_rank": null,
+  "bullets": 19,
+  "ms": 2275
+ },
+ {
+  "instance_id": "django__django-13128",
+  "repo": "django/django",
+  "form": "issue",
+  "file_rank": 9,
+  "fn_rank": null,
+  "bullets": 22,
+  "ms": 2115
+ },
+ {
+  "instance_id": "django__django-13128",
+  "repo": "django/django",
+  "form": "title",
+  "file_rank": 1,
+  "fn_rank": 3,
+  "bullets": 29,
+  "ms": 930
+ },
+ {
+  "instance_id": "django__django-13128",
+  "repo": "django/django",
+  "form": "idents",
+  "file_rank": null,
+  "fn_rank": null,
+  "bullets": 24,
+  "ms": 962
+ },
+ {
+  "instance_id": "django__django-13195",
+  "repo": "django/django",
+  "form": "issue",
+  "file_rank": 4,
+  "fn_rank": 6,
+  "bullets": 26,
+  "ms": 2543
+ },
+ {
+  "instance_id": "django__django-13195",
+  "repo": "django/django",
+  "form": "title",
+  "file_rank": 3,
+  "fn_rank": 3,
+  "bullets": 26,
+  "ms": 580
+ },
+ {
+  "instance_id": "django__django-13195",
+  "repo": "django/django",
+  "form": "idents",
+  "file_rank": 1,
+  "fn_rank": 4,
+  "bullets": 27,
+  "ms": 827
+ },
+ {
+  "instance_id": "django__django-13279",
+  "repo": "django/django",
+  "form": "issue",
+  "file_rank": 5,
+  "fn_rank": null,
+  "bullets": 27,
+  "ms": 1447
+ },
+ {
+  "instance_id": "django__django-13279",
+  "repo": "django/django",
+  "form": "title",
+  "file_rank": 6,
+  "fn_rank": null,
+  "bullets": 25,
+  "ms": 683
+ },
+ {
+  "instance_id": "django__django-13279",
+  "repo": "django/django",
+  "form": "idents",
+  "file_rank": 6,
+  "fn_rank": null,
+  "bullets": 25,
+  "ms": 336
+ },
+ {
+  "instance_id": "django__django-13315",
+  "repo": "django/django",
+  "form": "issue",
+  "file_rank": 2,
+  "fn_rank": 5,
+  "bullets": 22,
+  "ms": 1345
+ },
+ {
+  "instance_id": "django__django-13315",
+  "repo": "django/django",
+  "form": "title",
+  "file_rank": 1,
+  "fn_rank": 1,
+  "bullets": 23,
+  "ms": 615
+ },
+ {
+  "instance_id": "django__django-13315",
+  "repo": "django/django",
+  "form": "idents",
+  "file_rank": 2,
+  "fn_rank": null,
+  "bullets": 26,
+  "ms": 467
+ },
+ {
+  "instance_id": "django__django-13344",
+  "repo": "django/django",
+  "form": "issue",
+  "file_rank": 15,
+  "fn_rank": null,
+  "bullets": 23,
+  "ms": 2428
+ },
+ {
+  "instance_id": "django__django-13344",
+  "repo": "django/django",
+  "form": "title",
+  "file_rank": 6,
+  "fn_rank": null,
+  "bullets": 24,
+  "ms": 739
+ },
+ {
+  "instance_id": "django__django-13344",
+  "repo": "django/django",
+  "form": "idents",
+  "file_rank": 3,
+  "fn_rank": null,
+  "bullets": 24,
+  "ms": 1108
+ },
+ {
+  "instance_id": "django__django-13363",
+  "repo": "django/django",
+  "form": "issue",
+  "file_rank": 12,
+  "fn_rank": null,
+  "bullets": 23,
+  "ms": 2158
+ },
+ {
+  "instance_id": "django__django-13363",
+  "repo": "django/django",
+  "form": "title",
+  "file_rank": 5,
+  "fn_rank": null,
+  "bullets": 21,
+  "ms": 611
+ },
+ {
+  "instance_id": "django__django-13363",
+  "repo": "django/django",
+  "form": "idents",
+  "file_rank": null,
+  "fn_rank": null,
+  "bullets": 21,
+  "ms": 1090
+ },
+ {
+  "instance_id": "sympy__sympy-13031",
+  "repo": "sympy/sympy",
+  "form": "issue",
+  "file_rank": null,
+  "fn_rank": null,
+  "bullets": 24,
+  "ms": 1815
+ },
+ {
+  "instance_id": "sympy__sympy-13031",
+  "repo": "sympy/sympy",
+  "form": "title",
+  "file_rank": null,
+  "fn_rank": null,
+  "bullets": 24,
+  "ms": 509
+ },
+ {
+  "instance_id": "sympy__sympy-13031",
+  "repo": "sympy/sympy",
+  "form": "idents",
+  "file_rank": null,
+  "fn_rank": null,
+  "bullets": 47,
+  "ms": 382
+ },
+ {
+  "instance_id": "sympy__sympy-13091",
+  "repo": "sympy/sympy",
+  "form": "issue",
+  "file_rank": null,
+  "fn_rank": null,
+  "bullets": 23,
+  "ms": 2697
+ },
+ {
+  "instance_id": "sympy__sympy-13091",
+  "repo": "sympy/sympy",
+  "form": "title",
+  "file_rank": 20,
+  "fn_rank": null,
+  "bullets": 22,
+  "ms": 535
+ },
+ {
+  "instance_id": "sympy__sympy-13091",
+  "repo": "sympy/sympy",
+  "form": "idents",
+  "file_rank": null,
+  "fn_rank": null,
+  "bullets": 24,
+  "ms": 1145
+ },
+ {
+  "instance_id": "sympy__sympy-13372",
+  "repo": "sympy/sympy",
+  "form": "issue",
+  "file_rank": 24,
+  "fn_rank": null,
+  "bullets": 26,
+  "ms": 2297
+ },
+ {
+  "instance_id": "sympy__sympy-13372",
+  "repo": "sympy/sympy",
+  "form": "title",
+  "file_rank": 15,
+  "fn_rank": 15,
+  "bullets": 30,
+  "ms": 367
+ },
+ {
+  "instance_id": "sympy__sympy-13372",
+  "repo": "sympy/sympy",
+  "form": "idents",
+  "file_rank": null,
+  "fn_rank": null,
+  "bullets": 24,
+  "ms": 683
+ },
+ {
+  "instance_id": "sympy__sympy-13480",
+  "repo": "sympy/sympy",
+  "form": "issue",
+  "file_rank": null,
+  "fn_rank": null,
+  "bullets": 22,
+  "ms": 1369
+ },
+ {
+  "instance_id": "sympy__sympy-13480",
+  "repo": "sympy/sympy",
+  "form": "title",
+  "file_rank": 13,
+  "fn_rank": null,
+  "bullets": 25,
+  "ms": 533
+ },
+ {
+  "instance_id": "sympy__sympy-13480",
+  "repo": "sympy/sympy",
+  "form": "idents",
+  "file_rank": 1,
+  "fn_rank": null,
+  "bullets": 25,
+  "ms": 443
+ },
+ {
+  "instance_id": "sympy__sympy-13551",
+  "repo": "sympy/sympy",
+  "form": "issue",
+  "file_rank": 2,
+  "fn_rank": null,
+  "bullets": 26,
+  "ms": 1252
+ },
+ {
+  "instance_id": "sympy__sympy-13551",
+  "repo": "sympy/sympy",
+  "form": "title",
+  "file_rank": 1,
+  "fn_rank": 9,
+  "bullets": 26,
+  "ms": 478
+ },
+ {
+  "instance_id": "sympy__sympy-13551",
+  "repo": "sympy/sympy",
+  "form": "idents",
+  "file_rank": null,
+  "fn_rank": null,
+  "bullets": 22,
+  "ms": 520
+ },
+ {
+  "instance_id": "sympy__sympy-13615",
+  "repo": "sympy/sympy",
+  "form": "issue",
+  "file_rank": 1,
+  "fn_rank": 7,
+  "bullets": 26,
+  "ms": 738
+ },
+ {
+  "instance_id": "sympy__sympy-13615",
+  "repo": "sympy/sympy",
+  "form": "title",
+  "file_rank": 1,
+  "fn_rank": 22,
+  "bullets": 23,
+  "ms": 657
+ },
+ {
+  "instance_id": "sympy__sympy-13615",
+  "repo": "sympy/sympy",
+  "form": "idents",
+  "file_rank": 1,
+  "fn_rank": null,
+  "bullets": 27,
+  "ms": 495
+ },
+ {
+  "instance_id": "sympy__sympy-13647",
+  "repo": "sympy/sympy",
+  "form": "issue",
+  "file_rank": 4,
+  "fn_rank": null,
+  "bullets": 25,
+  "ms": 795
+ },
+ {
+  "instance_id": "sympy__sympy-13647",
+  "repo": "sympy/sympy",
+  "form": "title",
+  "file_rank": 1,
+  "fn_rank": null,
+  "bullets": 28,
+  "ms": 670
+ },
+ {
+  "instance_id": "sympy__sympy-13647",
+  "repo": "sympy/sympy",
+  "form": "idents",
+  "file_rank": 17,
+  "fn_rank": null,
+  "bullets": 29,
+  "ms": 617
+ },
+ {
+  "instance_id": "sympy__sympy-13798",
+  "repo": "sympy/sympy",
+  "form": "issue",
+  "file_rank": 4,
+  "fn_rank": null,
+  "bullets": 27,
+  "ms": 2769
+ },
+ {
+  "instance_id": "sympy__sympy-13798",
+  "repo": "sympy/sympy",
+  "form": "title",
+  "file_rank": 2,
+  "fn_rank": null,
+  "bullets": 24,
+  "ms": 589
+ },
+ {
+  "instance_id": "sympy__sympy-13798",
+  "repo": "sympy/sympy",
+  "form": "idents",
+  "file_rank": 1,
+  "fn_rank": null,
+  "bullets": 24,
+  "ms": 425
+ },
+ {
+  "instance_id": "sympy__sympy-13852",
+  "repo": "sympy/sympy",
+  "form": "issue",
+  "file_rank": 1,
+  "fn_rank": 12,
+  "bullets": 26,
+  "ms": 2165
+ },
+ {
+  "instance_id": "sympy__sympy-13852",
+  "repo": "sympy/sympy",
+  "form": "title",
+  "file_rank": 1,
+  "fn_rank": 12,
+  "bullets": 27,
+  "ms": 381
+ },
+ {
+  "instance_id": "sympy__sympy-13852",
+  "repo": "sympy/sympy",
+  "form": "idents",
+  "file_rank": 2,
+  "fn_rank": 20,
+  "bullets": 26,
+  "ms": 715
+ },
+ {
+  "instance_id": "sympy__sympy-13878",
+  "repo": "sympy/sympy",
+  "form": "issue",
+  "file_rank": null,
+  "fn_rank": null,
+  "bullets": 23,
+  "ms": 2498
+ },
+ {
+  "instance_id": "sympy__sympy-13878",
+  "repo": "sympy/sympy",
+  "form": "title",
+  "file_rank": 20,
+  "fn_rank": 20,
+  "bullets": 25,
+  "ms": 429
+ },
+ {
+  "instance_id": "sympy__sympy-13878",
+  "repo": "sympy/sympy",
+  "form": "idents",
+  "file_rank": 11,
+  "fn_rank": 11,
+  "bullets": 27,
+  "ms": 701
+ },
+ {
+  "instance_id": "scikit-learn__scikit-learn-14141",
+  "repo": "scikit-learn/scikit-learn",
+  "form": "issue",
+  "file_rank": null,
+  "fn_rank": null,
+  "bullets": 22,
+  "ms": 354
+ },
+ {
+  "instance_id": "scikit-learn__scikit-learn-14141",
+  "repo": "scikit-learn/scikit-learn",
+  "form": "title",
+  "file_rank": 14,
+  "fn_rank": null,
+  "bullets": 26,
+  "ms": 191
+ },
+ {
+  "instance_id": "scikit-learn__scikit-learn-14141",
+  "repo": "scikit-learn/scikit-learn",
+  "form": "idents",
+  "file_rank": 14,
+  "fn_rank": null,
+  "bullets": 26,
+  "ms": 80
+ },
+ {
+  "instance_id": "scikit-learn__scikit-learn-14629",
+  "repo": "scikit-learn/scikit-learn",
+  "form": "issue",
+  "file_rank": null,
+  "fn_rank": null,
+  "bullets": 23,
+  "ms": 1211
+ },
+ {
+  "instance_id": "scikit-learn__scikit-learn-14629",
+  "repo": "scikit-learn/scikit-learn",
+  "form": "title",
+  "file_rank": null,
+  "fn_rank": null,
+  "bullets": 22,
+  "ms": 202
+ },
+ {
+  "instance_id": "scikit-learn__scikit-learn-14629",
+  "repo": "scikit-learn/scikit-learn",
+  "form": "idents",
+  "file_rank": null,
+  "fn_rank": null,
+  "bullets": 22,
+  "ms": 706
+ },
+ {
+  "instance_id": "scikit-learn__scikit-learn-14710",
+  "repo": "scikit-learn/scikit-learn",
+  "form": "issue",
+  "file_rank": null,
+  "fn_rank": null,
+  "bullets": 16,
+  "ms": 1291
+ },
+ {
+  "instance_id": "scikit-learn__scikit-learn-14710",
+  "repo": "scikit-learn/scikit-learn",
+  "form": "title",
+  "file_rank": 1,
+  "fn_rank": 12,
+  "bullets": 21,
+  "ms": 239
+ },
+ {
+  "instance_id": "scikit-learn__scikit-learn-14710",
+  "repo": "scikit-learn/scikit-learn",
+  "form": "idents",
+  "file_rank": null,
+  "fn_rank": null,
+  "bullets": 20,
+  "ms": 872
+ },
+ {
+  "instance_id": "scikit-learn__scikit-learn-14983",
+  "repo": "scikit-learn/scikit-learn",
+  "form": "issue",
+  "file_rank": 1,
+  "fn_rank": null,
+  "bullets": 23,
+  "ms": 854
+ },
+ {
+  "instance_id": "scikit-learn__scikit-learn-14983",
+  "repo": "scikit-learn/scikit-learn",
+  "form": "title",
+  "file_rank": 1,
+  "fn_rank": null,
+  "bullets": 22,
+  "ms": 311
+ },
+ {
+  "instance_id": "scikit-learn__scikit-learn-14983",
+  "repo": "scikit-learn/scikit-learn",
+  "form": "idents",
+  "file_rank": 1,
+  "fn_rank": null,
+  "bullets": 21,
+  "ms": 261
+ },
+ {
+  "instance_id": "scikit-learn__scikit-learn-15100",
+  "repo": "scikit-learn/scikit-learn",
+  "form": "issue",
+  "file_rank": null,
+  "fn_rank": null,
+  "bullets": 17,
+  "ms": 1420
+ },
+ {
+  "instance_id": "scikit-learn__scikit-learn-15100",
+  "repo": "scikit-learn/scikit-learn",
+  "form": "title",
+  "file_rank": 1,
+  "fn_rank": 1,
+  "bullets": 22,
+  "ms": 308
+ },
+ {
+  "instance_id": "scikit-learn__scikit-learn-15100",
+  "repo": "scikit-learn/scikit-learn",
+  "form": "idents",
+  "file_rank": 1,
+  "fn_rank": 1,
+  "bullets": 20,
+  "ms": 470
+ }
+]
