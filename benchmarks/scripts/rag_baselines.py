@@ -37,6 +37,7 @@ def toks(t):
 
 
 _model = None
+_ce = None
 
 
 def embed(texts):
@@ -97,6 +98,16 @@ class Index:
 
     def hybrid(self, q, k):
         return rrf([self.bm25(q, 100), self.dense(q, 100)])[:k]
+
+    def rerank(self, q, k, pool=50):
+        """Hybrid top-`pool` re-scored by a cross-encoder (ms-marco-MiniLM-L-6-v2): the stage most RAG stacks add."""
+        global _ce
+        if _ce is None:
+            from sentence_transformers import CrossEncoder
+            _ce = CrossEncoder("cross-encoder/ms-marco-MiniLM-L-6-v2", device="cpu")
+        cand = self.hybrid(q, pool)
+        sc = _ce.predict([(q, self.items[i]) for i in cand], batch_size=64, show_progress_bar=False)
+        return [cand[j] for j in self.np.argsort(-sc)[:k]]
 
     def graph(self, q, k, seeds=5, alpha=0.5, iters=20):
         """Personalised PageRank over passage-entity links, seeded from the query's entities and the dense top hits."""
@@ -159,7 +170,7 @@ def make_subset(a):
     print(f"{len(out)} questions, {per} per type: {types}")
 
 
-SYSTEMS = ["bm25", "dense", "hybrid", "graph"]
+SYSTEMS = ["bm25", "dense", "hybrid", "graph", "rerank"]
 
 
 def run_lme(a):
