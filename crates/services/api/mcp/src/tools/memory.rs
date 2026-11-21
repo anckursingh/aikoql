@@ -574,7 +574,11 @@ pub(crate) fn tool_memory_search(k: &Kernel, args: &J) -> Result<J, String> {
         text: Some(query.to_string()),
         vector,
         embedding_model: None,
-        k: max_results * 3,
+        k: if semantic && crate::tools::query::reranker().is_some() {
+            (max_results * 3).max(crate::tools::query::RERANK_POOL * 2)
+        } else {
+            max_results * 3
+        },
         fusion: crate::Fusion::TextOnly,
     };
     // MEM-RYW: semantic-led, a memory not yet embedded ranked by its text
@@ -589,18 +593,21 @@ pub(crate) fn tool_memory_search(k: &Kernel, args: &J) -> Result<J, String> {
     let fence = Fence::new();
     // AG-22: diversify the oversampled candidates before the cut — filter
     // first (a dropped hit must not eat a diversity slot), then MMR.
-    let hits = mmr_rerank(
-        hits.into_iter()
-            .filter(|h| {
-                h.score > 0.0
-                    && h.ko.metadata.type_name == MEMORY_TYPE
-                    && in_this_session(&h.ko, args)
-                    && trust_want.is_none_or(|w| h.ko.trust_class() == w)
-            })
-            .collect(),
-        max_results,
-        MMR_LAMBDA,
-    );
+    let hits: Vec<_> = hits
+        .into_iter()
+        .filter(|h| {
+            h.score > 0.0
+                && h.ko.metadata.type_name == MEMORY_TYPE
+                && in_this_session(&h.ko, args)
+                && trust_want.is_none_or(|w| h.ko.trust_class() == w)
+        })
+        .collect();
+    // a cross-encoder re-scores the fused candidates before diversification
+    let hits = match (semantic, crate::tools::query::reranker()) {
+        (true, Some(r)) => crate::tools::query::rerank_hits(&*r, query, hits),
+        _ => hits,
+    };
+    let hits = mmr_rerank(hits, max_results, MMR_LAMBDA);
     let results: Vec<J> = hits
         .iter()
         .map(|h| {
@@ -629,6 +636,11 @@ pub(crate) fn tool_memory_search(k: &Kernel, args: &J) -> Result<J, String> {
         })
         .collect();
     let mut out = json!({"results": results, "count": results.len(), "query": query});
+    out["semantic"] = json!(semantic);
+    out["reranked_by"] = match (semantic, crate::tools::query::reranker()) {
+        (true, Some(r)) => json!(r.model_id()),
+        _ => J::Null,
+    };
     out["fence"] = fence.json();
     Ok(out)
 }

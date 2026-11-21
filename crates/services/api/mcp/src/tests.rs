@@ -2038,3 +2038,36 @@ fn a_network_caller_cannot_restore_from_a_directory_outside_the_database_directo
     let _ = std::fs::remove_dir_all(out);
     let _ = std::fs::remove_dir_all(db.parent().unwrap());
 }
+
+#[test]
+fn the_reranker_loads_by_choice_and_is_off_when_the_default_is_not_installed() {
+    use crate::load_reranker;
+    let empty = std::env::temp_dir().join(format!("rerank-empty-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&empty);
+    std::fs::create_dir_all(&empty).unwrap();
+    // "none" is off, whatever is installed
+    assert!(load_reranker("none", Some(empty.to_str().unwrap()))
+        .unwrap()
+        .is_none());
+    // the default model, not installed: off, not an error
+    assert!(load_reranker("", Some(empty.to_str().unwrap()))
+        .unwrap()
+        .is_none());
+    // a model the user named that cannot be loaded is an error that says how to install it
+    let err = load_reranker("someone/cross-encoder", Some(empty.to_str().unwrap()))
+        .err()
+        .expect("an explicitly named model that is missing fails");
+    assert!(err.contains("model install someone/cross-encoder"), "{err}");
+    // the real thing, when installed in the default store
+    if let Some(home) = std::env::var_os("HOME") {
+        let store = std::path::PathBuf::from(home)
+            .join(".aikoql")
+            .join("models");
+        if store.join("ms-marco-MiniLM-L-6-v2").is_dir() {
+            let r = load_reranker("", store.to_str())
+                .unwrap()
+                .expect("installed, so on");
+            assert!(r.model_id().contains("ms-marco"));
+        }
+    }
+}

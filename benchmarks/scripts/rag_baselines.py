@@ -242,6 +242,17 @@ def hot_metrics(ranked, gold):
             "recall_any@5": float(bool(gold & set(ranked[:5]))), "recall_all@10": float(gold <= set(ranked[:10]))}
 
 
+def wait_idle(m, quiet_s=6, limit_s=900):
+    """Every store writes the memory and, later, its embedding: wait until the journal stops growing, so no query runs
+    while embeddings are still being written (a query then silently falls back to keywords)."""
+    last, still, t0 = -1, 0.0, time.time()
+    while still < quiet_s and time.time() - t0 < limit_s:
+        seq = m.tool("health", {}).get("journal_seq")
+        still = still + 2 if seq == last else 0.0
+        last = seq
+        time.sleep(2)
+
+
 def run_aikoql_hotpot(a, qs, titles, texts, idx):
     from longmemeval import Mcp, unfence
     work = tempfile.mkdtemp(prefix="aikoql-hotpot-")
@@ -250,9 +261,12 @@ def run_aikoql_hotpot(a, qs, titles, texts, idx):
     try:
         for i, (t, x) in enumerate(zip(titles, texts)):
             m.tool("memory_store", {"subject": "hotpot", "name": f"p{i}", "description": "", "content": x})
+        wait_idle(m)
         for q in qs:
+            t0 = time.time()
             hits = m.tool("memory_search", {"subject": "hotpot", "query": q["question"], "max_results": 10,
                                             "wait_for_freshness_ms": 120000})
+            ms = round((time.time() - t0) * 1000)
             fence = hits.get("fence", {})
             ranked = []
             for h in hits.get("results", []):
@@ -260,7 +274,12 @@ def run_aikoql_hotpot(a, qs, titles, texts, idx):
                 if re.fullmatch(r"p\d+", nm):
                     ranked.append(int(nm[1:]))
             gold = {idx[t] for t in set(q["supporting_facts"]["title"])}
-            out.append({"type": q["type"], **hot_metrics(ranked, gold)})
+            out.append({"type": q["type"], "ms": ms, "semantic": hits.get("semantic"),
+                        "reranked_by": hits.get("reranked_by"), **hot_metrics(ranked, gold)})
+        sem = sum(1 for r in out if r["semantic"])
+        med = sorted(r["ms"] for r in out)[len(out) // 2]
+        print(f"  aikoql: {sem}/{len(out)} queries ran the semantic leg, reranked by "
+              f"{sorted({str(r['reranked_by']) for r in out})}, median {med} ms", file=sys.stderr, flush=True)
     finally:
         m.close()
         shutil.rmtree(work, ignore_errors=True)

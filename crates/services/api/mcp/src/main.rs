@@ -172,6 +172,45 @@ pub(crate) fn semantic_status_snapshot() -> SemanticStatus {
         })
 }
 
+/// The cross-encoder that re-scores retrieval candidates. `none` is off; empty is the bundled default
+/// (`cross-encoder/ms-marco-MiniLM-L-6-v2`), which is simply off when it is not installed (reranking is an upgrade, not
+/// a requirement); a model the user named that cannot be loaded is an error, because the choice is theirs.
+pub(crate) fn load_reranker(
+    wanted: &str,
+    model_dir_flag: Option<&str>,
+) -> Result<Option<Arc<dyn aikoql_semantic::Reranker>>, String> {
+    #[cfg(feature = "embedding-candle")]
+    {
+        use aikoql_semantic::provider::model_slug;
+        const DEFAULT: &str = "cross-encoder/ms-marco-MiniLM-L-6-v2";
+        if wanted == "none" {
+            return Ok(None);
+        }
+        let explicit = !wanted.is_empty();
+        let id = if explicit { wanted } else { DEFAULT };
+        let dir = model_store_dir(model_dir_flag).join(model_slug(id));
+        if !explicit && !dir.is_dir() {
+            return Ok(None);
+        }
+        match aikoql_semantic::CandleCrossEncoder::from_local(&dir) {
+            Ok(r) => Ok(Some(Arc::new(r))),
+            Err(e) if explicit => Err(format!(
+                "reranking model {id} could not be loaded from {} ({e}): run `aikoql model install {id}`",
+                dir.display()
+            )),
+            Err(e) => {
+                tracing::warn!(model = id, "reranking is off: {e}");
+                Ok(None)
+            }
+        }
+    }
+    #[cfg(not(feature = "embedding-candle"))]
+    {
+        let _ = (wanted, model_dir_flag);
+        Ok(None)
+    }
+}
+
 /// PRR-3: local model store — `--model-dir` wins, else `~/.aikoql/models`.
 pub(crate) fn model_store_dir(flag: Option<&str>) -> std::path::PathBuf {
     match flag {
@@ -334,6 +373,7 @@ fn main() {
         let _ = crate::chat::client::CHAT_CONFIG.set(chat.clone());
     }
     let model_dir_flag = cfg.model_dir;
+    let rerank_model = cfg.rerank_model;
     let model_auto_install = cfg.model_auto_install;
     MEMORY_DIR.set(memory_dir).ok();
     // AG-30: a server meant to sign never runs unsigned — an unusable key exits
@@ -690,6 +730,19 @@ fn main() {
     } else {
         embedding_model.clone()
     };
+
+    // the cross-encoder that re-scores memory_search and recall candidates (see `load_reranker`)
+    match load_reranker(&rerank_model, model_dir_flag.as_deref()) {
+        Ok(Some(r)) => {
+            info!(model = %r.model_id(), "reranking on");
+            crate::tools::query::set_reranker(Some(r));
+        }
+        Ok(None) => {}
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(2);
+        }
+    }
 
     // Build provider Arc first so we can share it with the enrichment engine.
     // PRR-3: the runtime NEVER downloads — candle loads from the local model

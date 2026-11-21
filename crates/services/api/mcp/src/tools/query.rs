@@ -427,6 +427,78 @@ pub(crate) fn vector_led(
         .collect())
 }
 
+/// The reranking model, when one is loaded: a cross-encoder that re-scores the fused top candidates. Held server-wide.
+static RERANKER: std::sync::LazyLock<
+    std::sync::RwLock<Option<std::sync::Arc<dyn aikoql_semantic::Reranker>>>,
+> = std::sync::LazyLock::new(|| std::sync::RwLock::new(None));
+
+pub(crate) fn set_reranker(r: Option<std::sync::Arc<dyn aikoql_semantic::Reranker>>) {
+    // justified: RwLock poison is unrecoverable
+    *RERANKER.write().unwrap() = r;
+}
+
+pub(crate) fn reranker() -> Option<std::sync::Arc<dyn aikoql_semantic::Reranker>> {
+    // justified: RwLock poison is unrecoverable
+    RERANKER.read().unwrap().clone()
+}
+
+/// How many fused candidates the reranker reads. The first stage already puts nearly every gold passage in its top 50
+/// (HotpotQA: at least one of the two in the top 5 for 99%), and the cost is linear in this number.
+pub(crate) const RERANK_POOL: usize = 50;
+
+/// Reranker logits as a rank scale: indices best first (ties keep their order), each with `sigmoid(logit)` as its score,
+/// in (0, 1]. `mmr_rerank` divides by the top score, so raw logits (negative for most passages) would zero every
+/// relevance and turn diversification into a pure novelty ordering.
+pub(crate) fn rerank_scores(logits: &[f32]) -> Vec<(usize, f32)> {
+    let mut order: Vec<(usize, f32)> = logits
+        .iter()
+        .enumerate()
+        .map(|(i, l)| (i, (1.0 / (1.0 + (-l).exp())).max(f32::MIN_POSITIVE)))
+        .collect();
+    order.sort_by(|a, b| b.1.total_cmp(&a.1)); // stable
+    order
+}
+
+/// Re-score the first `RERANK_POOL` hits with `reranker` and put them in its order; the rest follow unchanged. A
+/// reranker that fails leaves the first-stage order alone, because a lookup must not fail on a ranking refinement.
+pub(crate) fn rerank_hits(
+    reranker: &dyn aikoql_semantic::Reranker,
+    query: &str,
+    mut hits: Vec<crate::ScoredKO>,
+) -> Vec<crate::ScoredKO> {
+    let pool = hits.len().min(RERANK_POOL);
+    let rest = hits.split_off(pool);
+    let texts: Vec<String> = hits
+        .iter()
+        .map(|h| aikoql_kernel::knowledge::scoring::ko_text(&h.ko))
+        .collect();
+    let docs: Vec<&str> = texts.iter().map(String::as_str).collect();
+    let logits = match reranker.score(query, &docs) {
+        Ok(l) if l.len() == hits.len() => l,
+        Ok(_) | Err(_) => {
+            hits.extend(rest);
+            return hits;
+        }
+    };
+    let mut slots: Vec<Option<crate::ScoredKO>> = hits.into_iter().map(Some).collect();
+    let mut out: Vec<crate::ScoredKO> = rerank_scores(&logits)
+        .into_iter()
+        .filter_map(|(i, score)| {
+            slots[i].take().map(|mut h| {
+                h.score = score;
+                h
+            })
+        })
+        .collect();
+    // the rest keep their order and sit strictly below the reranked pool, on the same (0, 1] scale
+    let floor = out.last().map_or(1.0, |h| h.score);
+    out.extend(rest.into_iter().map(|mut h| {
+        h.score *= floor;
+        h
+    }));
+    out
+}
+
 /// The query's embedding, or why there is none. The model fails fast while
 /// background enrichment holds it (T-44); a deliberate retrieval waits a
 /// little before falling back to text-only — and says so.
@@ -497,15 +569,16 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
         vector,
         // only this model's vectors: another model's, left from before a switch, mean nothing
         embedding_model: crate::helpers::current_vector_model(),
-        // headroom for the system records and statuses filtered below
-        k: k_req * 2,
+        // headroom for the system records and statuses filtered below, and a full pool for the reranker
+        k: if semantic && args.get("fusion").is_none() && reranker().is_some() {
+            (k_req * 2).max(RERANK_POOL * 2)
+        } else {
+            k_req * 2
+        },
         fusion: crate::Fusion::TextOnly,
     };
-    // semantic-led by default: on natural-language questions the lexical
-    // leg mostly matches stopwords (6 no-shared-word questions: vector 5/6
-    // top-1, rrf 3/6, text 2/6) — with memories not yet embedded ranked by
-    // text (`vector_led`); an explicit fusion (e.g. rrf for an exact
-    // identifier) wins
+    // vector and keyword lists fused by reciprocal rank, the keyword leg on content words only (`vector_led`), with
+    // memories not yet embedded ranked by text; an explicit fusion (e.g. rrf for an exact identifier) wins
     let hits = match (args.get("fusion"), semantic) {
         (Some(_), _) => k.find_similar(SimilarityQuery {
             fusion: parse_fusion(args),
@@ -515,6 +588,25 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
         (None, false) => k.find_similar(q),
     }
     .map_err(|e| e.to_string())?;
+    let trust_want = args.get("trust").and_then(J::as_str);
+    let eligible = |h: &crate::ScoredKO| {
+        let ko = &h.ko;
+        crate::tools::memory::in_this_session(ko, args)
+            && !ko.metadata.type_name.starts_with("aikoql:")
+            && !matches!(ko.epistemic_status(), crate::EpistemicStatus::Superseded)
+            && trust_want.is_none_or(|w| w == ko.trust_class())
+    };
+    // a cross-encoder re-scores the fused candidates that can be returned (default fusion only)
+    let hits = match (args.get("fusion"), semantic, reranker()) {
+        (None, true, Some(r)) => {
+            let candidates: Vec<_> = hits
+                .into_iter()
+                .filter(|h| h.score > 0.0 && eligible(h))
+                .collect();
+            rerank_hits(&*r, query, candidates)
+        }
+        _ => hits,
+    };
     // shortcut: open conflicts by a scan of the conflict records (no claim →
     // conflict index), add one when conflicts number in the thousands
     let open: Vec<(String, String, String)> = k
@@ -534,7 +626,6 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
         .collect();
     let budget = max_tokens * 4; // ~4 bytes per token
                                  // AG-33: agents may filter by trust class; untrusted content is fenced
-    let trust_want = args.get("trust").and_then(J::as_str);
     let fence = Fence::new();
     let (mut items, mut used, mut truncated, mut seen) = (Vec::new(), 2usize, false, Vec::new());
     for hit in hits {
@@ -542,12 +633,7 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
         let status = ko.epistemic_status();
         let trust = ko.trust_class();
         // a zero score is filler from the fused list, not a match
-        if hit.score <= 0.0
-            || !crate::tools::memory::in_this_session(ko, args)
-            || ko.metadata.type_name.starts_with("aikoql:")
-            || matches!(status, crate::EpistemicStatus::Superseded)
-            || trust_want.is_some_and(|w| w != trust)
-        {
+        if hit.score <= 0.0 || !eligible(&hit) {
             continue;
         }
         if items.len() == k_req {
@@ -812,6 +898,33 @@ pub(crate) fn tool_prove(k: &Kernel, args: &J) -> Result<J, String> {
         "chain_valid": p.chain_valid,
         "head_audit_hash": p.head_audit_hash
     }))
+}
+
+#[cfg(test)]
+mod rerank_tests {
+    use super::rerank_scores;
+
+    #[test]
+    fn scores_become_a_rank_scale_in_the_unit_interval_whatever_the_models_logits() {
+        // cross-encoder logits are raw and often negative; MMR divides by the top score, so a non-positive top
+        // would zero every relevance. Every output is in (0, 1], the order follows the logits, ties keep order.
+        let order = rerank_scores(&[-3.0, 9.4, -11.2, 9.4]);
+        let idx: Vec<usize> = order.iter().map(|(i, _)| *i).collect();
+        assert_eq!(idx, [1, 3, 0, 2]);
+        assert!(
+            order.iter().all(|(_, s)| *s > 0.0 && *s <= 1.0),
+            "{order:?}"
+        );
+        assert!(
+            order.windows(2).all(|w| w[0].1 >= w[1].1),
+            "non-increasing: {order:?}"
+        );
+    }
+
+    #[test]
+    fn an_empty_list_reranks_to_nothing() {
+        assert!(rerank_scores(&[]).is_empty());
+    }
 }
 
 #[cfg(test)]
