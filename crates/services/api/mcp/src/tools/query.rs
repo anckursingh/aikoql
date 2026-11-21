@@ -442,9 +442,9 @@ pub(crate) fn reranker() -> Option<std::sync::Arc<dyn aikoql_semantic::Reranker>
     RERANKER.read().unwrap().clone()
 }
 
-/// How many fused candidates the reranker reads. The first stage already puts nearly every gold passage in its top 50
-/// (HotpotQA: at least one of the two in the top 5 for 99%), and the cost is linear in this number.
-pub(crate) const RERANK_POOL: usize = 50;
+/// How many fused candidates the reranker reads; the cost is linear in this number. Offline on HotpotQA, 30 gives
+/// 69.6% / 85.8% (both gold in the top 5 / 10) against 70.2% / 87.2% for 50, with 40% less work.
+pub(crate) const RERANK_POOL: usize = 30;
 
 /// Reranker logits as a rank scale: indices best first (ties keep their order), each with `sigmoid(logit)` as its score,
 /// in (0, 1]. `mmr_rerank` divides by the top score, so raw logits (negative for most passages) would zero every

@@ -122,6 +122,26 @@ impl Reranker for CandleCrossEncoder {
     }
 
     fn score(&self, query: &str, docs: &[&str]) -> KResult<Vec<f32>> {
+        // A batch is padded to its longest passage, and the cost is linear in that length for every row. Passages
+        // of similar length go together, in small chunks, so a short one is never padded to the longest of 50
+        // (measured: 60 ms per pair in one batch of mixed lengths). Scores go back in the order given.
+        const CHUNK: usize = 8;
+        let mut by_len: Vec<usize> = (0..docs.len()).collect();
+        by_len.sort_by_key(|&i| docs[i].len());
+        let mut out = vec![0.0f32; docs.len()];
+        for chunk in by_len.chunks(CHUNK) {
+            let batch: Vec<&str> = chunk.iter().map(|&i| docs[i]).collect();
+            for (&i, s) in chunk.iter().zip(self.score_batch(query, &batch)?) {
+                out[i] = s;
+            }
+        }
+        Ok(out)
+    }
+}
+
+#[cfg(feature = "embedding-candle")]
+impl CandleCrossEncoder {
+    fn score_batch(&self, query: &str, docs: &[&str]) -> KResult<Vec<f32>> {
         use aikoql_kernel::KError;
         use candle_core::Tensor;
         use candle_nn::Module;
@@ -160,6 +180,7 @@ impl Reranker for CandleCrossEncoder {
         let first = out
             .narrow(1, 0, 1)
             .and_then(|t| t.squeeze(1))
+            .and_then(|t| t.contiguous()) // Accelerate's matmul requires a contiguous input
             .map_err(|e| err("first token")(&e))?;
         let logits = self
             .pooler
@@ -234,6 +255,69 @@ mod tests {
         assert!(
             (alone - batched).abs() < 1e-2,
             "padding must not change a score: {alone} vs {batched}"
+        );
+    }
+
+    #[cfg(feature = "embedding-candle")]
+    #[test]
+    fn scores_come_back_in_the_order_the_passages_were_given_whatever_their_lengths() {
+        let Some(dir) = installed() else {
+            return;
+        };
+        let ce = super::CandleCrossEncoder::from_local(&dir).unwrap();
+        let q = "capital of France";
+        let long = "Paris is the capital and largest city of France. ".repeat(12);
+        let docs = [
+            "Paris is the capital of France.",
+            long.as_str(),
+            "Bananas are yellow.",
+            "France has Paris as its capital city and a large population.",
+            long.as_str(),
+            "Cats sleep a lot.",
+            "Paris.",
+        ];
+        let together = ce.score(q, &docs).unwrap();
+        assert_eq!(together.len(), docs.len());
+        for (i, d) in docs.iter().enumerate() {
+            let alone = ce.score(q, &[d]).unwrap()[0];
+            assert!(
+                (alone - together[i]).abs() < 1e-2,
+                "passage {i} keeps its own score: {alone} vs {}",
+                together[i]
+            );
+        }
+    }
+
+    /// Diagnostic, not a gate: `cargo test -p aikoql-semantic --release -- --ignored --nocapture rerank_speed`.
+    #[cfg(feature = "embedding-candle")]
+    #[test]
+    #[ignore]
+    fn rerank_speed() {
+        let Some(dir) = installed() else {
+            return;
+        };
+        let ce = super::CandleCrossEncoder::from_local(&dir).unwrap();
+        let passage = "Scott Derrickson (born July 16, 1966) is an American director, screenwriter and producer. He lives in Los Angeles, California. He is best known for directing horror films such as Sinister, The Exorcism of Emily Rose, and Deliver Us From Evil, as well as the 2016 Marvel Cinematic Universe installment, Doctor Strange.";
+        // passages of mixed length (about 60 to 300 tokens), as real ones are
+        let long: Vec<String> = (0..30).map(|i| passage.repeat(1 + i % 5)).collect();
+        let docs: Vec<&str> = long.iter().map(String::as_str).collect();
+        ce.score(
+            "Were Scott Derrickson and Ed Wood of the same nationality?",
+            &docs,
+        )
+        .unwrap();
+        let t = std::time::Instant::now();
+        for _ in 0..3 {
+            ce.score(
+                "Were Scott Derrickson and Ed Wood of the same nationality?",
+                &docs,
+            )
+            .unwrap();
+        }
+        eprintln!(
+            "RERANK_SPEED: {:.1} ms per pair ({} pairs)",
+            t.elapsed().as_secs_f64() * 1000.0 / 3.0 / 30.0,
+            docs.len()
         );
     }
 

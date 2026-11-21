@@ -607,7 +607,14 @@ pub(crate) fn tool_memory_search(k: &Kernel, args: &J) -> Result<J, String> {
         (true, Some(r)) => crate::tools::query::rerank_hits(&*r, query, hits),
         _ => hits,
     };
-    let hits = mmr_rerank(hits, max_results, MMR_LAMBDA);
+    // After a rerank the list is already ordered by relevance to the question, and MMR's novelty penalty only costs
+    // recall: on HotpotQA it cut both-gold-in-the-top-10 from 87.2% to 77.6%, because the two supporting passages of a
+    // bridge question share words. Diversify only a list the cross-encoder has not seen.
+    let hits = if semantic && crate::tools::query::reranker().is_some() {
+        hits.into_iter().take(max_results).collect()
+    } else {
+        mmr_rerank(hits, max_results, MMR_LAMBDA)
+    };
     let results: Vec<J> = hits
         .iter()
         .map(|h| {
