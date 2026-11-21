@@ -204,17 +204,25 @@ def run_hotpot(a):
             if t not in idx:
                 idx[t] = len(texts)
                 titles.append(t)
-                texts.append(" ".join(sents))
+                texts.append(f"{t}. " + " ".join(sents))  # every system sees the same string, title included
     print(f"{len(qs)} questions, {len(texts)} pooled paragraphs", file=sys.stderr)
-    ix = Index(texts, titles)
+    ix = Index(texts)
     rows = {s: [] for s in SYSTEMS}
     for q in qs:
         gold = {idx[t] for t in set(q["supporting_facts"]["title"])}
         for s in SYSTEMS:
             ranked = [int(i) for i in getattr(ix, s)(q["question"], 10)]
             rows[s].append({"type": q["type"], **hot_metrics(ranked, gold)})
-    if a.aikoql:
-        rows["aikoql"] = run_aikoql_hotpot(a, qs, titles, texts, idx)
+    for spec in filter(None, (a.aikoql_variants or "aikoql:").split(";")) if a.aikoql else []:
+        name, _, env = spec.partition(":")
+        old = {k: os.environ.get(k) for k in (e.split("=")[0] for e in env.split(",") if e)}
+        for e in filter(None, env.split(",")):
+            os.environ[e.split("=")[0]] = e.split("=")[1]
+        try:
+            rows[name] = run_aikoql_hotpot(a, qs, titles, texts, idx)
+        finally:
+            for k, v in old.items():
+                os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
     summarize(rows, ["recall_all@2", "recall_all@5", "recall_any@5", "recall_all@10"], "type", a.out)
 
 
@@ -230,7 +238,7 @@ def run_aikoql_hotpot(a, qs, titles, texts, idx):
     out = []
     try:
         for i, (t, x) in enumerate(zip(titles, texts)):
-            m.tool("memory_store", {"subject": "hotpot", "name": f"p{i}", "description": t, "content": f"{t}. {x}"})
+            m.tool("memory_store", {"subject": "hotpot", "name": f"p{i}", "description": t, "content": x})
         for q in qs:
             hits = m.tool("memory_search", {"subject": "hotpot", "query": q["question"], "max_results": 10,
                                             "wait_for_freshness_ms": 120000})
@@ -261,6 +269,18 @@ def summarize(rows, keys, group, out):
         for s in res:
             if t in res[s]:
                 print(f"  {s:8} " + " ".join(f"{res[s][t][k]:14.1f}" for k in keys) + f"  {res[s][t]['n']:5d}")
+    ref = "hybrid" if "hybrid" in rows else None
+    key = keys[1] if len(keys) > 1 else keys[0]
+    if ref:
+        print(f"\npaired exact McNemar against {ref} on {key} (b = ref only right, c = system only right):")
+        for sname, rs in rows.items():
+            if sname == ref:
+                continue
+            b = sum(1 for x, y in zip(rows[ref], rs) if x[key] and not y[key])
+            c = sum(1 for x, y in zip(rows[ref], rs) if y[key] and not x[key])
+            n = b + c
+            p = min(1.0, 2 * sum(math.comb(n, i) for i in range(0, min(b, c) + 1)) / 2 ** n) if n else 1.0
+            print(f"  {sname:10} b={b:3d} c={c:3d}  p={p:.3f}")
     if out:
         Path(out).write_text(json.dumps({"results": res, "rows": rows}, indent=1))
 
@@ -272,6 +292,7 @@ def main():
     l = sub.add_parser("lme"); l.add_argument("data"); l.add_argument("--out")
     h = sub.add_parser("hotpot"); h.add_argument("data"); h.add_argument("--n", type=int, default=500); h.add_argument("--seed", type=int, default=0)
     h.add_argument("--out"); h.add_argument("--aikoql")
+    h.add_argument("--aikoql-variants", help="name:ENV=1,ENV2=1;name2:... one AIKOQL server per variant")
     a = ap.parse_args()
     {"subset": make_subset, "lme": run_lme, "hotpot": run_hotpot}[a.cmd](a)
 

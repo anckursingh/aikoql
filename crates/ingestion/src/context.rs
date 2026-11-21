@@ -920,6 +920,18 @@ fn pack_mentions(mentions: &[String]) -> Vec<String> {
 /// leak — a question's "the"/"what"/"does" full-matches inside almost
 /// every mention, so every entity ranked for every task and the entity
 /// gate became a no-op on natural-language questions.
+/// The words of `text` that carry meaning for a keyword match: function words and words under three letters are
+/// dropped, order kept. A keyword leg that counts "of" and "the" pulls the wrong memory to the top of a paraphrased
+/// question, so fusion feeds it these only.
+pub fn content_words(text: &str) -> String {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .filter(|w| w.len() >= 3 && !STOPWORDS.contains(&w.as_str()))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 const STOPWORDS: &[&str] = &[
     "the", "and", "for", "are", "was", "were", "who", "what", "when", "where", "which", "how",
     "does", "did", "that", "this", "with", "from", "into",
@@ -3092,5 +3104,27 @@ mod tests {
         // behavior — this assert pins the difference).
         let unfiltered = compile_context("retry limit", &ir, 0);
         assert_eq!(unfiltered.entities[0].mentions.len(), 2);
+    }
+}
+
+#[cfg(test)]
+mod content_words_tests {
+    use super::content_words;
+
+    #[test]
+    fn function_words_and_short_words_are_dropped_and_order_is_kept() {
+        assert_eq!(
+            content_words("gradual canary delivery of software updates"),
+            "gradual canary delivery software updates"
+        );
+        assert_eq!(
+            content_words("What did Alice see? quokka"),
+            "alice see quokka"
+        );
+    }
+
+    #[test]
+    fn a_question_of_only_function_words_has_no_content() {
+        assert_eq!(content_words("what is it of the"), "");
     }
 }
