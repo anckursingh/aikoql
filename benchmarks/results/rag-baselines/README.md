@@ -49,7 +49,7 @@ LongMemEval-S, 120 questions (20 per type), user turns collapsed to sessions:
 
 ## A reranking stage (offline test, not in AIKOQL)
 
-The same 500 questions with the hybrid top 50 re-scored by a cross-encoder (ms-marco-MiniLM-L-6-v2), :
+The same 500 questions with the hybrid top 50 re-scored by a cross-encoder (ms-marco-MiniLM-L-6-v2), `hotpot-rerank.json`:
 
 | System | all@2 | all@5 | any@5 | all@10 | bridge all@5 |
 |---|---|---|---|---|---|
