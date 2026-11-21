@@ -47,6 +47,19 @@ LongMemEval-S, 120 questions (20 per type), user turns collapsed to sessions:
 | AIKOQL before the fix | 98.3 | 99.2 | 85.0 | 95.0 | 89.9 |
 | AIKOQL after | 98.3 | 99.2 | 90.8 | 94.2 | 91.8 |
 
+## A reranking stage (offline test, not in AIKOQL)
+
+The same 500 questions with the hybrid top 50 re-scored by a cross-encoder (ms-marco-MiniLM-L-6-v2), :
+
+| System | all@2 | all@5 | any@5 | all@10 | bridge all@5 |
+|---|---|---|---|---|---|
+| hybrid | 28.6 | 58.6 | 98.8 | 76.4 | 50.3 |
+| hybrid + cross-encoder rerank | 45.0 | **70.0** | 99.6 | **87.2** | **63.2** |
+
+Paired against hybrid on all@5: 81 questions gained, 24 lost, p < 0.001. This is the largest lever measured; AIKOQL has no
+reranking stage. The cross-encoder was trained on MS MARCO passage ranking, so a different domain (code, chat memory) must
+be measured before claiming the same gain there.
+
 ## Reading it, and its limits
 
 - After the fix AIKOQL matches hybrid retrieval and plain dense retrieval. No result here shows it ahead of them.
