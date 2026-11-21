@@ -249,7 +249,7 @@ def run_aikoql_hotpot(a, qs, titles, texts, idx):
     out = []
     try:
         for i, (t, x) in enumerate(zip(titles, texts)):
-            m.tool("memory_store", {"subject": "hotpot", "name": f"p{i}", "description": t, "content": x})
+            m.tool("memory_store", {"subject": "hotpot", "name": f"p{i}", "description": "", "content": x})
         for q in qs:
             hits = m.tool("memory_search", {"subject": "hotpot", "query": q["question"], "max_results": 10,
                                             "wait_for_freshness_ms": 120000})

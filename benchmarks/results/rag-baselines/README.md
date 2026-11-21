@@ -13,11 +13,17 @@ retrieval (p < 0.001). Ablations on the same corpus (`hotpot-ablation.json`):
 | AIKOQL variant | both gold in top 5 | top 10 | vs hybrid (top 5) |
 |---|---|---|---|
 | as it was (vector-led, MMR on) | 49.4 | 66.8 | worse, p < 0.001 |
-| reciprocal-rank fusion of both lists, MMR on | 59.2 | 77.2 | level, p = 0.81 |
-| MMR off | 54.0 | 68.4 | worse, p = 0.018 |
-| fusion and MMR off | 57.0 | 77.6 | level, p = 0.33 |
+| vector-led, MMR off | 54.0 | 68.4 | worse, p = 0.018 |
+| reciprocal-rank fusion, MMR on (shipped) | 59.2 | 77.2 | level, p = 0.81 |
+| fusion, MMR off | 57.0 | 77.6 | level, p = 0.33 |
 
-So the fix is fusion; MMR helps. A first fusion attempt failed the model-switch test (paraphrased questions with no
+The fix is fusion. MMR's effect is separate and small: with fusion, MMR on vs off is within noise (top 2: 27.6 vs 29.8,
+p = 0.22; top 5: 59.2 vs 57.0, p = 0.15; top 10: 77.2 vs 77.6, p = 0.82), and with the old vector-led order MMR *hurt*
+(top 2: 20.2 vs 31.8, p < 0.001). An earlier note in this directory and in commit 6fae5856 said MMR "helps" and that
+switching it off "lost 5 points"; that compared two different changes and is wrong. MMR is kept for its diversity
+effect, which none of these benchmarks measure.
+
+A first fusion attempt failed the model-switch test (paraphrased questions with no
 shared words): the keyword leg counted "of" and "the" and pulled the wrong memory to the top, so the keyword leg now
 sees content words only. A memory with no vector yet stands in for a vector list at its text rank, so an agent still
 reads its own writes.
@@ -62,6 +68,9 @@ be measured before claiming the same gain there.
 
 ## Reading it, and its limits
 
+- The HotpotQA run stored the title twice for AIKOQL (as `description` and inside the content) and once for the other
+  systems; a rerun without the description is in `hotpot-nodesc.json` once recorded below, so read "level with hybrid" as
+  possibly slightly generous until then.
 - After the fix AIKOQL matches hybrid retrieval and plain dense retrieval. No result here shows it ahead of them.
 - The graph baseline is a cheap structural one (no LLM extraction, no community summaries), not Microsoft GraphRAG or
   HippoRAG, and it gained nothing over hybrid.

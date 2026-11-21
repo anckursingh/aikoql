@@ -7,6 +7,19 @@ at v0.1.19 (the last pre-launch tag); older history lives in the git tags
 
 ## [0.5.2] - 2026-11-18
 
+### `memory_search` and `recall` fuse keywords and vectors, and match hybrid retrieval
+
+Both tools ranked embedded memories by the vector list alone and used keywords only for memories with no embedding yet.
+On HotpotQA (500 questions, 4,896 paragraphs pooled, the same text for every system) that found both supporting
+paragraphs in the top 5 for 49.4% of questions against 58.6% for plain BM25+dense hybrid retrieval (paired test p < 0.001).
+The two lists are now fused by reciprocal rank, with the keyword side given content words only (counting "of" and "the"
+pulled the wrong memory up on paraphrased questions), and a memory with no vector yet still competes at its text rank,
+so an agent still reads its own writes. Result: 58.6% against hybrid's 58.6% (p = 1.0), top 10 76.6% against 76.4%; on
+LongMemEval-S (120 questions) all-evidence-in-top-5 went from 85.0% to 90.8% (dense 90.0%, hybrid 89.2%). Scores returned
+by these tools are now fused rank scores, at most 1.0 and non-increasing. This brings memory retrieval level with hybrid
+RAG; it does not put it ahead, and a cross-encoder reranking stage that AIKOQL lacks reached 70.0% on the same questions
+(`benchmarks/results/rag-baselines/`, `docs/RETRIEVAL-ASSESSMENT.md`).
+
 ### `compile_context` finds more, four times faster, and says when it is keyword-only
 
 Measured on AIKOQL's own 13,000-entity source at the default 2,000-token answer, on questions never used to tune

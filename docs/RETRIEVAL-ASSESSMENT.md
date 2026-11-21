@@ -1,19 +1,22 @@
-# AIKOQL retrieval: where it stands against RAG, hybrid RAG, GraphRAG and agentic RAG
+# AIKOQL retrieval: where it stands against RAG, hybrid RAG, GraphRAG, agentic RAG and agent-memory systems
+
+Scope: retrieval quality, the graph part and agent memory. Not covered: the storage engine, the query language, ingestion
+performance at scale, replication and security beyond access control on retrieval.
 
 Written 2026-11-21 from measurements in `benchmarks/results/rag-baselines/` and `benchmarks/results/swe-bench-localization/`.
 Every claim below is either measured (with the file that holds the number) or marked as not measured.
 
 ## 1. Where AIKOQL stands
 
-| | Plain RAG (dense) | Hybrid RAG (BM25 + dense) | GraphRAG / HippoRAG | Agentic RAG | AIKOQL today |
-|---|---|---|---|---|---|
-| Unit retrieved | text chunk | text chunk | chunk + entity graph (LLM-built) | chunks over several rounds | memory, or a code entity with relations |
-| Keyword + vector fusion | no | yes | yes | yes | **yes since 6fae5856** (was vector-led) |
-| Reranking stage | optional | optional | optional | usually | **none** |
-| Graph used in ranking | no | no | yes (PPR / traversal / communities) | sometimes | one-hop score boost in `compile_context` only; none for memories |
-| Query planning / multi-hop loop | no | no | partly | yes | none |
-| Time, supersede, contradictions, provenance | no | no | no | no | **yes** (exists; unmeasured) |
-| Access control on retrieval | rarely | rarely | rarely | rarely | **yes** (ACL, tenant, trust fences) |
+| | Plain RAG (dense) | Hybrid RAG (BM25 + dense) | GraphRAG / HippoRAG | Agentic RAG | Agent-memory systems (Zep/Graphiti, Mem0, Letta, LangMem) | AIKOQL today |
+|---|---|---|---|---|---|---|
+| Unit retrieved | text chunk | text chunk | chunk + entity graph (LLM-built) | chunks over several rounds | LLM-extracted facts / entities / graph edges | memory, or a code entity with relations |
+| Keyword + vector fusion | no | yes | yes | yes | varies by system | **yes since 6fae5856** (was vector-led) |
+| Reranking stage | optional | optional | optional | usually | varies | **none** |
+| Graph used in ranking | no | no | yes (PPR / traversal / communities) | sometimes | Zep/Graphiti and Mem0g: yes (graph search) | one-hop score boost in `compile_context` only; none for memories |
+| Query planning / multi-hop loop | no | no | partly | yes | some | none |
+| Time, supersede, contradictions, provenance | no | no | no | no | Zep/Graphiti: bi-temporal edges (`valid_at`/`invalid_at`) with LLM-driven invalidation of contradicted facts, per its paper; others vary | **yes** (exists; unmeasured) |
+| Access control on retrieval | rarely | rarely | rarely | rarely | not verified | **yes** (ACL, tenant, trust fences) |
 
 Measured on the same data (HotpotQA pooled, 500 questions, both gold paragraphs in the top 5; LongMemEval-S, 120 questions):
 
@@ -23,9 +26,17 @@ Measured on the same data (HotpotQA pooled, 500 questions, both gold paragraphs 
 - A cheap graph baseline (entity links + personalised PageRank) gained nothing over hybrid (54.6% vs 58.6%).
 - On SWE-bench localization AIKOQL has not been shown to help an agent (`swe-bench-localization/README.md`).
 
+Time, supersede, contradiction handling and provenance are **not unique to AIKOQL**: Zep's Graphiti is built around a
+bi-temporal graph that invalidates contradicted edges (the
+[Zep paper](https://arxiv.org/html/2501.13956)). Zep, Mem0 ([paper](https://arxiv.org/html/2504.19413v1)), Letta and
+LangMem are AIKOQL's direct competitors; they publish LoCoMo or LongMemEval QA numbers, with vendor-disputed methodology
+(Zep contests Mem0's reported Zep scores), so those figures are not comparable to the retrieval recall here. Whether
+AIKOQL's version of these features is better is unmeasured.
+
 **Honest position: AIKOQL is now at parity with hybrid RAG on retrieval quality and behind a reranked pipeline. It is not
-ahead of any of them on any benchmark run so far.** Its claim to be better rests on features the benchmarks above do not
-exercise (time, supersede, contradictions, provenance, ACL), and those are unmeasured.
+ahead of any of them on any benchmark run so far.** Its possible edge rests on features the benchmarks above do not exercise (time, supersede,
+contradictions, provenance, ACL, and local-first single-binary operation without an LLM in the ingestion path), and those
+are unmeasured, and some are shared with Zep.
 
 ## 2. The graph part: what exists and what is missing
 
@@ -56,11 +67,11 @@ protocol as `rag_baselines.py` (same input to every system, paired McNemar again
 
 | # | Change | Evidence | Gate to ship |
 |---|---|---|---|
-| 1 | **Reranking stage** in `memory_search` and `compile_context`: a cross-encoder re-scores the fused top 50. A configurable model (the user's choice), off when none is installed, with the model identity recorded like the embedding model. | +11.4 points all@5, +10.8 all@10 on HotpotQA (offline) | At least +5 points on HotpotQA all@5 and no loss on LongMemEval and code-kb, through AIKOQL itself; latency budget stated |
+| 1 | **Reranking stage** in `memory_search` and `compile_context`: a cross-encoder re-scores the fused top 50. A configurable model (the user's choice), off when none is installed, with the model identity recorded like the embedding model. Run the reranker before MMR and map its scores into (0, 1] (sigmoid or rank-based): `mmr_rerank` divides by the top score, and negative cross-encoder logits would turn MMR into a pure novelty ordering. | +11.4 points all@5, +10.8 all@10 on HotpotQA (offline) | At least +5 points on HotpotQA all@5 and no loss on LongMemEval and code-kb, through AIKOQL itself; p50 latency for 50 pairs on CPU stated and within the existing 339-928 ms lookup budget |
 | 2 | Move entity vectors out of the snapshot JSON into the model-aware vector index with compact binary storage | 477 MB snapshot at 36k entities | Rank-identical on code-kb and SWE offline set; snapshot size and cold-load time down at least 5x |
 | 3 | Link entities across memories (wire rule-based NER and resolution into `memory_store`) and add a two-hop expansion from the entities of the top hits | Missing today (gap 1); cheap graph-lite gave 0 | At least +3 points bridge all@10 on HotpotQA, p < 0.05; otherwise drop |
 | 4 | Iterative retrieval as a server option: retrieve, expand with entities from the top hits, retrieve again, fuse | Agentic-RAG feature gap | Gain on bridge questions over #3 alone |
-| 5 | Measure the differentiators: LongMemEval QA accuracy with a reader on knowledge-update and temporal questions using supersede, a contradiction/staleness question set, LoCoMo | Unmeasured | Published numbers next to the papers' reported baselines, same reader model |
+| 5 | Measure the differentiators: LongMemEval QA accuracy with a reader on knowledge-update and temporal questions using supersede, a contradiction/staleness question set, LoCoMo | Unmeasured | Head-to-head with Zep, Mem0 and Letta on the same questions and reader model (their published numbers are disputed and not comparable); this is the real competitive test |
 | 6 | Agent adoption of the code lookup (the tool was used in 1 of 25 unprompted runs) | SWE-bench arm N | Unprompted use above 50% with no accuracy loss, or stop claiming a benefit there |
 | 7 | LLM-built graph (entities and relations from prose) with PPR retrieval, matched to HippoRAG's setup | The one GraphRAG-class feature with published gains | Only after #3 and #4 show the plumbing helps; compare with HippoRAG's published recall |
 | 8 | Node embeddings | None | Only as the experiment in section 2, with a kill criterion |
@@ -71,6 +82,8 @@ HotpotQA with a model trained for MS MARCO.
 ## 4. What to claim now
 
 - Supportable: memory retrieval is on par with hybrid RAG (HotpotQA and LongMemEval, with paired tests); access control,
-  provenance, time and supersede exist as features.
+  provenance, time and supersede exist as features (Zep has bi-temporal invalidation too; AIKOQL's differences are local,
+  single-binary operation and no LLM in the ingestion path, not the existence of the feature).
+- MMR's effect on these benchmarks is within noise under fusion; it is kept for diversity, which is not measured here.
 - Not supportable: "better than RAG, GraphRAG or hybrid RAG", token or dollar savings for coding agents, or any graph
   advantage.
