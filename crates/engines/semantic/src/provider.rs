@@ -232,7 +232,7 @@ fn sha256_hex(path: &std::path::Path) -> KResult<String> {
 /// dimension (from config.json `hidden_size`), and sha256 per model file.
 /// The model id an install's manifest records; empty if there is no readable manifest.
 #[cfg(feature = "embedding-candle")]
-fn manifest_model_id(dir: &std::path::Path) -> String {
+pub(crate) fn manifest_model_id(dir: &std::path::Path) -> String {
     std::fs::read_to_string(dir.join("manifest.json"))
         .ok()
         .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
@@ -274,7 +274,7 @@ fn write_manifest(dir: &std::path::Path, model_id: &str) -> KResult<()> {
 /// manifest's own keys) — a crafted manifest cannot point the hash check at
 /// arbitrary paths.
 #[cfg(feature = "embedding-candle")]
-fn verify_install(dir: &std::path::Path) -> KResult<()> {
+pub(crate) fn verify_install(dir: &std::path::Path) -> KResult<()> {
     let manifest_path = dir.join("manifest.json");
     let raw = std::fs::read_to_string(&manifest_path).map_err(|e| {
         KError::Store(format!(

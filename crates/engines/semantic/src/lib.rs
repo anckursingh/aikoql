@@ -23,6 +23,7 @@ use std::time::Duration;
 // ---------------------------------------------------------------------------
 
 pub mod provider;
+pub mod rerank;
 
 #[cfg(feature = "embedding-candle")]
 pub use provider::CandleEmbedding;
@@ -30,6 +31,9 @@ pub use provider::EmbeddingEnricher;
 pub use provider::MockEmbeddingProvider;
 #[cfg(feature = "embedding-openai")]
 pub use provider::OpenAiEmbeddingProvider;
+#[cfg(feature = "embedding-candle")]
+pub use rerank::CandleCrossEncoder;
+pub use rerank::{MockReranker, Reranker};
 
 // ---------------------------------------------------------------------------
 // AI Provider plugin interface
