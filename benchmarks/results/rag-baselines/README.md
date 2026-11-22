@@ -73,18 +73,20 @@ Accelerate on macOS, pool of 30, no MMR after the rerank (MMR after it cost abou
 
 - HotpotQA (500 questions), through the server: both gold in top 5 **70.2%**, top 10 **87.2%**, median search 600 ms
   (57 ms without the reranker). Hybrid: 58.6 / 76.4. Files: `hotpot-final.json`, `hotpot-rerank.json`.
-- LongMemEval-S (120 questions), `lme-aikoql-rerank.json`: semantic leg and reranker ran on 120/120 questions. all@5 93.3
-  (was 90.8), all@10 95.8, ndcg@10 94.5 (was 91.8). The earlier LongMemEval runs did not wait for embeddings and did not record
-  whether the semantic leg ran, so part of that gain may be the harness fix and not only the reranker; I did not rerun the
-  old binary under the new harness.
+- LongMemEval-S (120 questions), same binary and harness, reranker on (`lme-aikoql-rerank.json`) against off
+  (`lme-aikoql-norerank.json`); the semantic leg ran on 120/120 in both. all@5 93.3 vs 90.0, all@10 95.8 vs 94.2, ndcg@10 94.5
+  vs 91.9. Paired on all@5: 5 questions gained, 1 lost, p = 0.22, so **no loss, and the gain is not significant at this
+  size**. By type: multi-session 85 vs 70 all@5 and temporal ndcg@10 0.925 vs 0.860 went up; single-session-preference ndcg@10
+  went down (0.781 vs 0.813), the category a web-passage cross-encoder was expected to hurt. The harness fix is not the cause
+  of the gap (off-run 90.0 matches the earlier 90.8).
 - Entity expansion (`entity-expansion.txt`, `../../scripts/entity_expand.py`): bridge all@10 82.0 to at best 84.3, under the
   +3 gate, so it was dropped.
 
 ## Reading it, and its limits
 
 - The HotpotQA run stored the title twice for AIKOQL (as `description` and inside the content) and once for the other
-  systems; a rerun without the description is in `hotpot-nodesc.json` once recorded below, so read "level with hybrid" as
-  possibly slightly generous until then.
+  systems; a rerun without the description (`hotpot-nodesc.json`) gives AIKOQL 58.6% = hybrid (top 10: 77.2 vs 76.4), so the
+  title doubling did not inflate the result.
 - After the fix AIKOQL matches hybrid retrieval and plain dense retrieval. No result here shows it ahead of them.
 - The graph baseline is a cheap structural one (no LLM extraction, no community summaries), not Microsoft GraphRAG or
   HippoRAG, and it gained nothing over hybrid.

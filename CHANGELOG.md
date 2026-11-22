@@ -12,8 +12,7 @@ at v0.1.19 (the last pre-launch tag); older history lives in the git tags
 `aikoql model install cross-encoder/ms-marco-MiniLM-L-6-v2` enables a reranking stage (`--rerank-model`, `rerank_model` in
 the TOML, `none` turns it off; with no model installed nothing changes). It re-scores the top 30 fused hits. On HotpotQA
 both gold paragraphs in the top 5 rose from 58.6% to 70.2% (top 10: 76.4% to 87.2%) at a median 600 ms per search against
-57 ms; on LongMemEval-S all@5 rose from 90.8% to 93.3% (earlier runs lacked the embedding wait, so part of that may be the
-harness fix). Responses now carry `semantic` and `reranked_by`. MMR is skipped after a rerank. macOS builds use Accelerate.
+57 ms; on LongMemEval-S all@5 was 93.3% against 90.0% without it (5 questions gained, 1 lost, p = 0.22: no loss, not a significant gain). Responses now carry `semantic` and `reranked_by`. MMR is skipped after a rerank. macOS builds use Accelerate.
 Not shown for code or enterprise data; the model was trained on web passages.
 
 ### `memory_search` and `recall` fuse keywords and vectors, and match hybrid retrieval
@@ -26,7 +25,7 @@ pulled the wrong memory up on paraphrased questions), and a memory with no vecto
 so an agent still reads its own writes. Result: 58.6% against hybrid's 58.6% (p = 1.0), top 10 76.6% against 76.4%; on
 LongMemEval-S (120 questions) all-evidence-in-top-5 went from 85.0% to 90.8% (dense 90.0%, hybrid 89.2%). Scores returned
 by these tools are now fused rank scores, at most 1.0 and non-increasing. This brings memory retrieval level with hybrid
-RAG; it does not put it ahead, and a cross-encoder reranking stage that AIKOQL lacks reached 70.0% on the same questions
+RAG; it does not put it ahead. An optional cross-encoder reranking stage (next entry) reached 70.2% on the same questions
 (`benchmarks/results/rag-baselines/`, `docs/RETRIEVAL-ASSESSMENT.md`).
 
 ### `compile_context` finds more, four times faster, and says when it is keyword-only

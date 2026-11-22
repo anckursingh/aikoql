@@ -33,6 +33,9 @@ Paste this to your agent:
    - Time (release build, Apple silicon, `--parallel`): a 15-file project took 6 seconds; the 546-file engine source
      (13,000 code entities) took about 8 minutes with the embedding model and about 90 seconds without it. Run the
      first index in the background and carry on; after that `--incremental` only re-reads what changed.
+   - **Optional reranking for agent memory.** `aikoql model install cross-encoder/ms-marco-MiniLM-L-6-v2` makes `memory_search` and
+     `recall` re-score their top 30 (about 0.6 s a search on CPU instead of 0.06 s). `--rerank-model none` turns it off. Code lookups
+     (`compile_context`) are not reranked.
    - **The embedding model is optional, and the choice is yours.** Without one the index still works, matching by
      keywords only. With one, questions in your own words find much more: `aikoql model install` fetches the default
      (all-MiniLM-L6-v2, about 90 MB, runs offline). To use a different local model, install it

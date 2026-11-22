@@ -12,7 +12,7 @@ Every claim below is either measured (with the file that holds the number) or ma
 |---|---|---|---|---|---|---|
 | Unit retrieved | text chunk | text chunk | chunk + entity graph (LLM-built) | chunks over several rounds | LLM-extracted facts / entities / graph edges | memory, or a code entity with relations |
 | Keyword + vector fusion | no | yes | yes | yes | varies by system | **yes since 6fae5856** (was vector-led) |
-| Reranking stage | optional | optional | optional | usually | varies | **none** |
+| Reranking stage | optional | optional | optional | usually | varies | **optional cross-encoder in `memory_search`/`recall`** (not in `compile_context`) |
 | Graph used in ranking | no | no | yes (PPR / traversal / communities) | sometimes | Zep/Graphiti and Mem0g: yes (graph search) | one-hop score boost in `compile_context` only; none for memories |
 | Query planning / multi-hop loop | no | no | partly | yes | some | none |
 | Time, supersede, contradictions, provenance | no | no | no | no | Zep/Graphiti: bi-temporal edges (`valid_at`/`invalid_at`) with LLM-driven invalidation of contradicted facts, per its paper; others vary | **yes** (exists; unmeasured) |
@@ -22,7 +22,7 @@ Measured on the same data (HotpotQA pooled, 500 questions, both gold paragraphs 
 
 - Before 6fae5856 `memory_search` was significantly **worse than hybrid** (49.4% vs 58.6%, p < 0.001). Now level with it
   (58.6% vs 58.6%, p = 1.0) and level with dense on LongMemEval (all@5 90.8 vs 90.0).
-- A cross-encoder reranker on the hybrid top 50 reaches **70.0%** (top 10: 87.2%), p < 0.001. AIKOQL has no such stage.
+- A cross-encoder reranker on the hybrid top 50 reaches **70.0%** (top 10: 87.2%), p < 0.001. Through AIKOQL (pool of 30, installed model) it gives 70.2% / 87.2% at a median 600 ms.
 - A cheap graph baseline (entity links + personalised PageRank) gained nothing over hybrid (54.6% vs 58.6%).
 - On SWE-bench localization AIKOQL has not been shown to help an agent (`swe-bench-localization/README.md`).
 
@@ -33,8 +33,8 @@ LangMem are AIKOQL's direct competitors; they publish LoCoMo or LongMemEval QA n
 (Zep contests Mem0's reported Zep scores), so those figures are not comparable to the retrieval recall here. Whether
 AIKOQL's version of these features is better is unmeasured.
 
-**Honest position: AIKOQL is now at parity with hybrid RAG on retrieval quality and behind a reranked pipeline. It is not
-ahead of any of them on any benchmark run so far.** Its possible edge rests on features the benchmarks above do not exercise (time, supersede,
+**Honest position: AIKOQL is at parity with hybrid RAG on retrieval quality with no model installed, and matches a reranked
+pipeline on HotpotQA when the cross-encoder is installed. It is not ahead of any of them on any benchmark run so far.** Its possible edge rests on features the benchmarks above do not exercise (time, supersede,
 contradictions, provenance, ACL, and local-first single-binary operation without an LLM in the ingestion path), and those
 are unmeasured, and some are shared with Zep.
 
@@ -67,7 +67,7 @@ protocol as `rag_baselines.py` (same input to every system, paired McNemar again
 
 | # | Change | Evidence | Gate to ship |
 |---|---|---|---|
-| 1 | **Reranking stage** in `memory_search` and `compile_context`: a cross-encoder re-scores the fused top 50. A configurable model (the user's choice), off when none is installed, with the model identity recorded like the embedding model. Run the reranker before MMR and map its scores into (0, 1] (sigmoid or rank-based): `mmr_rerank` divides by the top score, and negative cross-encoder logits would turn MMR into a pure novelty ordering. | +11.4 points all@5, +10.8 all@10 on HotpotQA (offline) | At least +5 points on HotpotQA all@5 and no loss on LongMemEval and code-kb, through AIKOQL itself; p50 latency for 50 pairs on CPU stated and within the existing 339-928 ms lookup budget |
+| 1 | **Reranking stage** in `memory_search` and `compile_context`: a cross-encoder re-scores the fused top 30 (the shipped pool; 50 was not faster to reach the same result). A configurable model (the user's choice), off when none is installed, with the model identity recorded like the embedding model. Run the reranker before MMR and map its scores into (0, 1] (sigmoid or rank-based): `mmr_rerank` divides by the top score, and negative cross-encoder logits would turn MMR into a pure novelty ordering. | +11.4 points all@5, +10.8 all@10 on HotpotQA (offline). **Result: shipped for `memory_search`/`recall` only** (`compile_context` is not reranked and the code-kb gate was not run; the model is web-passage trained). HotpotQA 70.2 / 87.2 at 600 ms; LongMemEval 93.3 vs 90.0 all@5 with/without (p = 0.22, no loss) | At least +5 points on HotpotQA all@5 and no loss on LongMemEval and code-kb, through AIKOQL itself; p50 latency for 50 pairs on CPU stated and within the existing 339-928 ms lookup budget |
 | 2 | Move entity vectors out of the snapshot JSON into the model-aware vector index with compact binary storage | 477 MB snapshot at 36k entities | Rank-identical on code-kb and SWE offline set; snapshot size and cold-load time down at least 5x |
 | 3 | Link entities across memories (wire rule-based NER and resolution into `memory_store`) and add a two-hop expansion from the entities of the top hits | Missing today (gap 1); cheap graph-lite gave 0 | At least +3 points bridge all@10 on HotpotQA, p < 0.05; otherwise drop. **Result: dropped.** Offline, expanding the reranked top 30 with the paragraphs that share an entity with the top 3 or 5 hits gave bridge all@10 82.0 → 83.8 / 83.2 / 84.3 (best +2.3, under the +3 gate); `benchmarks/results/rag-baselines/entity-expansion.txt`, `benchmarks/scripts/entity_expand.py`. Not built into `memory_store`. |
 | 4 | Iterative retrieval as a server option: retrieve, expand with entities from the top hits, retrieve again, fuse | Agentic-RAG feature gap | Gain on bridge questions over #3 alone. **Not started: #3 gave no gain to build on.** |
@@ -81,7 +81,7 @@ HotpotQA with a model trained for MS MARCO.
 
 ## 4. What to claim now
 
-- Supportable: memory retrieval is on par with hybrid RAG (HotpotQA and LongMemEval, with paired tests); access control,
+- Supportable: memory retrieval is on par with hybrid RAG without a reranker and +11 points on HotpotQA with one (paired test, p < 0.001); no loss on LongMemEval; access control,
   provenance, time and supersede exist as features (Zep has bi-temporal invalidation too; AIKOQL's differences are local,
   single-binary operation and no LLM in the ingestion path, not the existence of the feature).
 - MMR's effect on these benchmarks is within noise under fusion; it is kept for diversity, which is not measured here.
