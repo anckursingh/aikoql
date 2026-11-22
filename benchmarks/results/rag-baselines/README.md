@@ -79,6 +79,8 @@ Accelerate on macOS, pool of 30, no MMR after the rerank (MMR after it cost abou
   size**. By type: multi-session 85 vs 70 all@5 and temporal ndcg@10 0.925 vs 0.860 went up; single-session-preference ndcg@10
   went down (0.781 vs 0.813), the category a web-passage cross-encoder was expected to hurt. The harness fix is not the cause
   of the gap (off-run 90.0 matches the earlier 90.8).
+- A larger cross-encoder (ms-marco-MiniLM-L-12-v2, pool 30, offline, `RERANK_MODEL=` env of `rag_baselines.py`): all@5 69.0, all@10 85.8,
+  against 69.6 / 85.8 for the L-6 model at the same pool. No gain (gate was +3 all@5), so L-6 stays the default.
 - Entity expansion (`entity-expansion.txt`, `../../scripts/entity_expand.py`): bridge all@10 82.0 to at best 84.3, under the
   +3 gate, so it was dropped.
 

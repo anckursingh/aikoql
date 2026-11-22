@@ -99,12 +99,12 @@ class Index:
     def hybrid(self, q, k):
         return rrf([self.bm25(q, 100), self.dense(q, 100)])[:k]
 
-    def rerank(self, q, k, pool=50):
+    def rerank(self, q, k, pool=int(os.environ.get("RERANK_POOL", 50))):
         """Hybrid top-`pool` re-scored by a cross-encoder (ms-marco-MiniLM-L-6-v2): the stage most RAG stacks add."""
         global _ce
         if _ce is None:
             from sentence_transformers import CrossEncoder
-            _ce = CrossEncoder("cross-encoder/ms-marco-MiniLM-L-6-v2", device="cpu")
+            _ce = CrossEncoder(os.environ.get("RERANK_MODEL", "cross-encoder/ms-marco-MiniLM-L-6-v2"), device="cpu", max_length=256)
         cand = self.hybrid(q, pool)
         sc = _ce.predict([(q, self.items[i]) for i in cand], batch_size=64, show_progress_bar=False)
         return [cand[j] for j in self.np.argsort(-sc)[:k]]
