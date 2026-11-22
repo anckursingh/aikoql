@@ -53,7 +53,7 @@ LongMemEval-S, 120 questions (20 per type), user turns collapsed to sessions:
 | AIKOQL before the fix | 98.3 | 99.2 | 85.0 | 95.0 | 89.9 |
 | AIKOQL after | 98.3 | 99.2 | 90.8 | 94.2 | 91.8 |
 
-## A reranking stage (offline test, not in AIKOQL)
+## A reranking stage (offline test; now in AIKOQL, see below)
 
 The same 500 questions with the hybrid top 50 re-scored by a cross-encoder (ms-marco-MiniLM-L-6-v2), `hotpot-rerank.json`:
 
@@ -65,6 +65,20 @@ The same 500 questions with the hybrid top 50 re-scored by a cross-encoder (ms-m
 Paired against hybrid on all@5: 81 questions gained, 24 lost, p < 0.001. This is the largest lever measured; AIKOQL has no
 reranking stage. The cross-encoder was trained on MS MARCO passage ranking, so a different domain (code, chat memory) must
 be measured before claiming the same gain there.
+
+## The reranking stage through AIKOQL (commit 6f732ad5)
+
+`aikoql model install cross-encoder/ms-marco-MiniLM-L-6-v2`, then `--rerank-model` (off when not installed). Candle on CPU,
+Accelerate on macOS, pool of 30, no MMR after the rerank (MMR after it cost about 10 points at top 10).
+
+- HotpotQA (500 questions), through the server: both gold in top 5 **70.2%**, top 10 **87.2%**, median search 600 ms
+  (57 ms without the reranker). Hybrid: 58.6 / 76.4. Files: `hotpot-final.json`, `hotpot-rerank.json`.
+- LongMemEval-S (120 questions), `lme-aikoql-rerank.json`: semantic leg and reranker ran on 120/120 questions. all@5 93.3
+  (was 90.8), all@10 95.8, ndcg@10 94.5 (was 91.8). The earlier LongMemEval runs did not wait for embeddings and did not record
+  whether the semantic leg ran, so part of that gain may be the harness fix and not only the reranker; I did not rerun the
+  old binary under the new harness.
+- Entity expansion (`entity-expansion.txt`, `../../scripts/entity_expand.py`): bridge all@10 82.0 to at best 84.3, under the
+  +3 gate, so it was dropped.
 
 ## Reading it, and its limits
 

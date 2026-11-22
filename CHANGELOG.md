@@ -7,6 +7,15 @@ at v0.1.19 (the last pre-launch tag); older history lives in the git tags
 
 ## [0.5.2] - 2026-11-18
 
+### Optional cross-encoder reranking for `memory_search` and `recall`
+
+`aikoql model install cross-encoder/ms-marco-MiniLM-L-6-v2` enables a reranking stage (`--rerank-model`, `rerank_model` in
+the TOML, `none` turns it off; with no model installed nothing changes). It re-scores the top 30 fused hits. On HotpotQA
+both gold paragraphs in the top 5 rose from 58.6% to 70.2% (top 10: 76.4% to 87.2%) at a median 600 ms per search against
+57 ms; on LongMemEval-S all@5 rose from 90.8% to 93.3% (earlier runs lacked the embedding wait, so part of that may be the
+harness fix). Responses now carry `semantic` and `reranked_by`. MMR is skipped after a rerank. macOS builds use Accelerate.
+Not shown for code or enterprise data; the model was trained on web passages.
+
 ### `memory_search` and `recall` fuse keywords and vectors, and match hybrid retrieval
 
 Both tools ranked embedded memories by the vector list alone and used keywords only for memories with no embedding yet.

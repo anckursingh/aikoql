@@ -84,6 +84,16 @@ class Mcp:
         except ValueError:
             return text
 
+    def wait_idle(self, quiet_s=6, limit_s=600):
+        """Each store writes the memory and, later, its embedding: wait until the journal stops growing, so a query
+        never runs while embeddings are still being written (it would silently fall back to keywords)."""
+        last, still, t0 = -1, 0.0, time.time()
+        while still < quiet_s and time.time() - t0 < limit_s:
+            seq = self.tool("health", {}).get("journal_seq")
+            still = still + 2 if seq == last else 0.0
+            last = seq
+            time.sleep(2)
+
     def close(self):
         self.p.stdin.close()
         self.p.wait(timeout=60)
@@ -113,7 +123,7 @@ def ndcg(ranked, gold, k):
 
 
 def summary(sel):
-    keys = [k for k in sel[0] if k != "type"]
+    keys = [k for k in sel[0] if k not in ("type", "semantic", "reranked_by")]
     return {"n": len(sel), **{k: round(sum(r[k] for r in sel) / len(sel), 4) for k in keys}}
 
 
@@ -143,6 +153,7 @@ def run(args):
                         "content": turn["content"],
                     })
                     stored += 1
+            mcp.wait_idle()
             hits = mcp.tool("memory_search", {
                 "subject": subject,
                 "query": q["question"],
@@ -156,7 +167,7 @@ def run(args):
                 if sid not in ranked:
                     ranked.append(sid)
             gold = set(q["answer_session_ids"])
-            row = {"type": q["question_type"]}
+            row = {"type": q["question_type"], "semantic": hits.get("semantic"), "reranked_by": hits.get("reranked_by")}
             for k in KS:
                 top = set(ranked[:k])
                 row[f"recall_any@{k}"] = float(bool(top & gold))
@@ -169,6 +180,9 @@ def run(args):
         mcp.close()
         shutil.rmtree(work, ignore_errors=True)
 
+    sem = sum(1 for r in rows if r.get("semantic"))
+    print(f"semantic leg ran on {sem}/{len(rows)} questions; reranked_by {sorted({str(r.get('reranked_by')) for r in rows})}",
+          file=sys.stderr)
     by_type = {"overall": summary(rows)}
     for t in sorted({r["type"] for r in rows}):
         by_type[t] = summary([r for r in rows if r["type"] == t])
