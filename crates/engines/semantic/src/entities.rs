@@ -370,4 +370,107 @@ mod tests {
             .unwrap();
         assert_eq!(got, ["Yesterday Ed Wood", "Bela Lugosi", "Hollywood"]);
     }
+
+    /// A tiny deterministic generator: the tests below are seeded, so a failure reproduces.
+    fn lcg(seed: &mut u64) -> u64 {
+        *seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        *seed >> 33
+    }
+
+    #[test]
+    fn fuzz_any_offsets_and_labels_on_any_text_never_panic_and_only_return_text_that_is_in_it() {
+        let texts = [
+            "",
+            "Ed Wood",
+            "Zoë Kravitz and 日本語 テキスト",
+            "a\u{0}b\u{1F600}c",
+            "   ",
+        ];
+        let mut seed = 7;
+        for _ in 0..2000 {
+            let text = texts[lcg(&mut seed) as usize % texts.len()];
+            let n = lcg(&mut seed) as usize % 12;
+            let offsets: Vec<(usize, usize)> = (0..n)
+                .map(|_| {
+                    let a = lcg(&mut seed) as usize % (text.len() + 4);
+                    (a, a + lcg(&mut seed) as usize % 6)
+                })
+                .collect();
+            let labels: Vec<usize> = (0..n + 2).map(|_| lcg(&mut seed) as usize % 5).collect();
+            for e in entities_from_labels(text, &offsets, &labels) {
+                assert!(text.contains(e.as_str()), "{e:?} is not in {text:?}");
+                assert!(e.chars().count() > 1 && e == e.trim());
+            }
+        }
+    }
+
+    #[test]
+    fn fuzz_pieces_cover_the_text_in_order_without_overlap_on_any_input() {
+        let mut seed = 11;
+        for _ in 0..200 {
+            let len = lcg(&mut seed) as usize % 5000;
+            let text: String = (0..len)
+                .map(|_| match lcg(&mut seed) % 6 {
+                    0 => ' ',
+                    1 => 'ë',
+                    2 => '日',
+                    3 => '\n',
+                    _ => 'a',
+                })
+                .collect();
+            let ps = pieces(&text);
+            assert!(ps.len() <= MAX_PIECES);
+            let mut at = 0;
+            for (off, p) in &ps {
+                assert!(
+                    *off >= at
+                        && text.is_char_boundary(*off)
+                        && text.get(*off..*off + p.len()) == Some(*p)
+                );
+                assert!(!p.is_empty() && p.len() <= PIECE_CHARS + 3);
+                at = off + p.len();
+            }
+        }
+    }
+
+    /// The real model, when one is installed (`aikoql model install anckursingh/aikoql-entities`), or the directory in
+    /// `AIKOQL_ENTITY_TEST_MODEL`.
+    #[cfg(feature = "embedding-candle")]
+    fn installed() -> Option<std::path::PathBuf> {
+        let dir = std::env::var_os("AIKOQL_ENTITY_TEST_MODEL")
+            .map(std::path::PathBuf::from)
+            .or_else(|| {
+                let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?;
+                Some(std::path::PathBuf::from(home).join(".aikoql/models/aikoql-entities"))
+            })?;
+        dir.is_dir().then_some(dir)
+    }
+
+    #[cfg(feature = "embedding-candle")]
+    #[test]
+    fn the_model_finds_people_and_works_and_a_long_text_is_read_to_its_end() {
+        let Some(dir) = installed() else {
+            eprintln!("[SKIP] entity model not installed");
+            return;
+        };
+        let ex = CandleEntityExtractor::from_local(&dir).unwrap();
+        let got = ex
+            .extract("Ed Wood directed Plan 9 from Outer Space, starring Bela Lugosi.")
+            .unwrap();
+        assert!(got.iter().any(|e| e == "Ed Wood"), "{got:?}");
+        assert!(got.iter().any(|e| e == "Bela Lugosi"), "{got:?}");
+        assert!(ex.extract("").unwrap().is_empty());
+        assert!(ex.extract("   \n ").unwrap().is_empty());
+        // an entity far past the first 320 tokens is still found, and an extraction is repeatable
+        let long = format!(
+            "{} Marie Curie won the prize.",
+            "the weather was mild and nothing happened. ".repeat(120)
+        );
+        let found = ex.extract(&long).unwrap();
+        assert!(found.iter().any(|e| e == "Marie Curie"), "{found:?}");
+        assert_eq!(found, ex.extract(&long).unwrap());
+        assert!(!ex.model_id().is_empty());
+    }
 }

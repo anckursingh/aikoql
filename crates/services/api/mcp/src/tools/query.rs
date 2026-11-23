@@ -517,16 +517,16 @@ pub(crate) fn entity_extractor() -> Option<std::sync::Arc<dyn aikoql_semantic::E
     ENTITY_EXTRACTOR.read().unwrap().clone()
 }
 
-/// How many memories the entity walk adds to the reranker's pool, how many it ranks for the final fusion, and how many
-/// of the top reranked memories start it. Offline on HotpotQA (questions 500-999, entities from this extractor) the
+/// How many memories the entity walk adds to the reranker's pool (each costs about 20 ms of reranking), how many it ranks
+/// for the final fusion, and how many of the top reranked memories start it. Offline on HotpotQA (questions 500-999, entities from this extractor) the
 /// whole shape finds both supporting paragraphs in the top 10 for 93.6% of questions against 86.0% reranked alone.
-const WALK_ADD: usize = 10;
+const WALK_ADD: usize = 5;
 const WALK_LIST: usize = 30;
 const WALK_SEEDS: usize = 5;
 
 /// `rerank_hits`, then the entity walk: it starts from the question's entities and the best reranked memories, its top
 /// `WALK_ADD` memories the first stage missed join the reranker's pool (scored with the same model, so the scores
-/// mix), and the reranked order is fused with the walk's own order. Without a leg this is `rerank_hits`.
+/// mix), and the walk's order is fused in below the reranker's best five. Without a leg this is `rerank_hits`.
 pub(crate) fn rerank_hits_graph(
     reranker: &dyn aikoql_semantic::Reranker,
     query: &str,
@@ -568,8 +568,19 @@ pub(crate) fn rerank_hits_graph(
     let walk = leg.ranked(&top, WALK_LIST, true);
     let mut by_koid: std::collections::BTreeMap<aikoql_kernel::KOID, crate::ScoredKO> =
         scored.into_iter().map(|(h, _)| (h.ko.koid, h)).collect();
-    let mut out: Vec<crate::ScoredKO> = rrf_fuse(&[order, walk])
+    // the reranker's best WALK_SEEDS stay where they are (fusing them too cost 10 points of both-in-the-top-2 held out);
+    // the walk reorders what is below them. Scores are the fused scores, in rank order, so they stay one scale.
+    let fused = rrf_fuse(&[order.clone(), walk]);
+    let mut ranked: Vec<aikoql_kernel::KOID> = order.iter().take(WALK_SEEDS).copied().collect();
+    let tail: Vec<aikoql_kernel::KOID> = fused
+        .iter()
+        .map(|(k, _)| *k)
+        .filter(|k| !ranked.contains(k))
+        .collect();
+    ranked.extend(tail);
+    let mut out: Vec<crate::ScoredKO> = ranked
         .into_iter()
+        .zip(fused.iter().map(|(_, r)| *r))
         .take(RERANK_POOL + WALK_ADD)
         .filter_map(|(koid, r)| {
             let mut h = by_koid.remove(&koid).or_else(|| {
@@ -1644,5 +1655,45 @@ mod tests {
             Some(&masked),
         );
         assert!(out.iter().all(|h| h.ko.koid != b.koid));
+    }
+
+    #[test]
+    fn the_entity_walk_never_reorders_the_rerankers_top_five() {
+        use crate::tools::entity_graph::{entity_key, model_key, EntityLeg};
+        let k = Kernel::open(
+            Arc::new(MemoryEngine::new()),
+            Arc::new(ManualClock::new(10_000)),
+            1,
+        )
+        .unwrap();
+        // the reranker (word overlap with the question) puts a first, d second, e third; the question's own entity,
+        // Zed, belongs to e alone, so the walk would put e first
+        let q = "alpha beta gamma Zed";
+        let a = note(&k, "alice", "alpha beta gamma", &["Quark"]);
+        let d = note(&k, "alice", "alpha beta", &["Muon"]);
+        let e = note(&k, "alice", "alpha", &["Zed"]);
+        let b = note(&k, "alice", "unrelated words", &["Zed", "Tau"]); // the walk's find, through Zed
+        let leg = EntityLeg::new(
+            vec![a.clone(), d.clone(), e.clone(), b.clone()],
+            model_key("m"),
+            ["Zed"].iter().filter_map(|x| entity_key(x)).collect(),
+        );
+        let out = rerank_hits_graph(
+            &aikoql_semantic::MockReranker,
+            q,
+            vec![scored(&e, 0.3), scored(&d, 0.2), scored(&a, 0.1)],
+            Some(&leg),
+        );
+        let koids: Vec<_> = out.iter().map(|h| h.ko.koid).collect();
+        assert_eq!(
+            &koids[..3],
+            [a.koid, d.koid, e.koid],
+            "the reranker's order is kept where it was already right"
+        );
+        assert!(koids.contains(&b.koid), "and the walk's find follows");
+        assert!(
+            out.windows(2).all(|w| w[0].score >= w[1].score),
+            "scores stay one scale, best first"
+        );
     }
 }

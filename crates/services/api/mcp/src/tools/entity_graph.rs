@@ -274,4 +274,56 @@ mod tests {
         ]);
         assert_eq!(g.rank(&[k(1)], &[], 10, false), [k(3)]);
     }
+
+    #[test]
+    fn fuzz_a_random_graph_never_panics_returns_bounded_distinct_memories_and_is_deterministic() {
+        let mut seed = 3u64;
+        let mut next = move || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) as usize
+        };
+        for round in 0..30 {
+            let m = 1 + next() % 300;
+            let rows: Vec<(KOID, Vec<i64>)> = (0..m)
+                .map(|i| {
+                    let mut id = [0u8; aikoql_kernel::knowledge::kom::KOID_LEN];
+                    id[0] = (i >> 8) as u8;
+                    id[1] = i as u8;
+                    (
+                        KOID(id),
+                        (0..next() % 8).map(|_| (next() % 60) as i64).collect(),
+                    )
+                })
+                .collect();
+            let g = EntityGraph::build(rows.clone());
+            let seeds: Vec<KOID> = rows.iter().take(next() % 6).map(|(k, _)| *k).collect();
+            let q: Vec<i64> = (0..next() % 4).map(|_| (next() % 80) as i64).collect();
+            let limit = next() % 50;
+            for keep in [false, true] {
+                let a = g.rank(&seeds, &q, limit, keep);
+                assert!(a.len() <= limit, "round {round}");
+                let distinct: std::collections::HashSet<_> = a.iter().collect();
+                assert_eq!(distinct.len(), a.len());
+                assert!(keep || a.iter().all(|k| !seeds.contains(k)));
+                assert!(
+                    a.iter().all(|k| rows.iter().any(|(r, _)| r == k)),
+                    "only memories of the graph"
+                );
+                assert_eq!(
+                    a,
+                    g.rank(&seeds, &q, limit, keep),
+                    "same input, same answer"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn keeping_the_seeds_ranks_them_among_the_results() {
+        let got = graph().rank(&[k(1)], &[], 10, true);
+        assert_eq!(got[0], k(1));
+        assert!(got.contains(&k(2)));
+    }
 }

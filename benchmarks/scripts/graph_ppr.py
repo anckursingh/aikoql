@@ -142,6 +142,7 @@ def main():
     ap.add_argument("--no-relations", action="store_true", help="ablation: keep the LLM's entities, drop its relations")
     ap.add_argument("--entities-file", help='JSON {"paragraphs": [[entity,...]], "queries": [[...]]} replacing the extractor (see ner_extract.py)')
     ap.add_argument("--dump-entities", help="write the entities used, in the --entities-file format")
+    ap.add_argument("--walk-add", type=int, default=10, help="memories the walk adds to the reranker's pool")
     ap.add_argument("--split", type=int, default=0, help="take questions [split, split+n) of the shuffle (held-out run: 500)")
     a = ap.parse_args()
     rows = pq.read_table(a.data).to_pylist()
@@ -211,7 +212,7 @@ def main():
         order_base = rerank(q["question"], base)
         s = seeds_for(qi, order_base)
         p = ppr(adj, s)
-        ppr_top = [i for i in np.argsort(-p[:len(texts)]) if i not in set(order_base[:5])][:10]
+        ppr_top = [i for i in np.argsort(-p[:len(texts)]) if i not in set(order_base[:5])][:a.walk_add]
         pool_ppr = base + [i for i in ppr_top if i not in set(base)]
         rrf = rb.rrf([order_base, list(np.argsort(-p[:len(texts)])[:30])])[:30]
         sv = np.zeros(emb.shape[1])
@@ -222,15 +223,16 @@ def main():
         pool_ne = base + [i for i in ne_top if i not in set(base)]
         ppr_order = rerank(q["question"], pool_ppr)
         pool_rrf = rb.rrf([ppr_order, list(np.argsort(-p[:len(texts)])[:30])])[:40]  # the shipped shape: expanded pool, reranked, fused with PPR
+        keep5 = ppr_order[:5] + [i for i in pool_rrf if i not in set(ppr_order[:5])]  # reranker's top 5 untouched, the walk only reorders below
         variants = {"baseline (rerank pool 30)": order_base, "ppr": ppr_order,
-                    "ppr-rrf": rrf, "ppr-pool-rrf": pool_rrf, "node-emb": rerank(q["question"], pool_ne)}
+                    "ppr-rrf": rrf, "ppr-pool-rrf": pool_rrf, "ppr-pool-keep5": keep5, "node-emb": rerank(q["question"], pool_ne)}
         pools = {"baseline (rerank pool 30)": set(base), "ppr": set(pool_ppr), "ppr-rrf": set(rrf),
-                 "ppr-pool-rrf": set(pool_rrf), "node-emb": set(pool_ne)}
+                 "ppr-pool-rrf": set(pool_rrf), "ppr-pool-keep5": set(keep5), "node-emb": set(pool_ne)}
         for name, order in variants.items():
             st = stats[name]
             a5, a10 = g <= set(order[:5]), g <= set(order[:10])
             st[0] += a5; st[1] += a10; st[2] += g <= pools[name]
-            flags[name]["all@5"].append(a5); flags[name]["all@10"].append(a10)
+            flags[name]["all@5"].append(a5); flags[name]["all@10"].append(a10); flags[name]["all@2"].append(g <= set(order[:2]))
             flags[name]["bridge all@10"].append(a10 if q["type"] == "bridge" else None)
             if q["type"] == "bridge":
                 st[3] += 1; st[4] += a5; st[5] += a10
@@ -243,7 +245,7 @@ def main():
     from math import comb
     base = flags["baseline (rerank pool 30)"]
     for name in list(stats)[1:]:
-        for m in ("all@5", "all@10", "bridge all@10"):
+        for m in ("all@2", "all@5", "all@10", "bridge all@10"):
             pairs = [(x, y) for x, y in zip(flags[name][m], base[m]) if x is not None]
             g_ = sum(1 for x, y in pairs if x and not y); l_ = sum(1 for x, y in pairs if y and not x); n_ = g_ + l_
             p = min(1.0, 2 * sum(comb(n_, i) for i in range(min(g_, l_) + 1)) / 2 ** n_) if n_ else 1.0

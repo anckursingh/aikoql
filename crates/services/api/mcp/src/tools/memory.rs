@@ -633,10 +633,11 @@ pub(crate) fn tool_memory_search(k: &Kernel, args: &J) -> Result<J, String> {
     let mut graph_info = J::Null;
     let hits = match (semantic, crate::tools::query::reranker()) {
         (true, Some(r)) => {
+            let t0 = std::time::Instant::now();
             let leg = entity_leg(k, args, query, trust_want);
+            let build_ms = t0.elapsed().as_millis() as u64;
             if let Some(l) = &leg {
-                graph_info =
-                    json!({"memories": l.total, "memories_with_entities": l.with_entities});
+                graph_info = json!({"memories": l.total, "memories_with_entities": l.with_entities, "build_ms": build_ms});
             }
             crate::tools::query::rerank_hits_graph(&*r, query, hits, leg.as_ref())
         }

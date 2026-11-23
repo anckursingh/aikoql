@@ -208,7 +208,7 @@ def run_hotpot(a):
     rows_all = pq.read_table(a.data).to_pylist()
     rnd = random.Random(a.seed)
     rnd.shuffle(rows_all)
-    qs = rows_all[: a.n]
+    qs = rows_all[a.split: a.split + a.n]
     titles, texts, idx = [], [], {}
     for q in qs:
         for t, sents in zip(q["context"]["title"], q["context"]["sentences"]):
@@ -321,6 +321,7 @@ def main():
     s = sub.add_parser("subset"); s.add_argument("data"); s.add_argument("out"); s.add_argument("--n", type=int, default=120); s.add_argument("--seed", type=int, default=0)
     l = sub.add_parser("lme"); l.add_argument("data"); l.add_argument("--out")
     h = sub.add_parser("hotpot"); h.add_argument("data"); h.add_argument("--n", type=int, default=500); h.add_argument("--seed", type=int, default=0)
+    h.add_argument("--split", type=int, default=0, help="first question of the shuffle (500 = the held-out half of the entity-model study)")
     h.add_argument("--out"); h.add_argument("--aikoql")
     h.add_argument("--aikoql-variants", help="name:ENV=1,ENV2=1;name2:... one AIKOQL server per variant")
     a = ap.parse_args()
