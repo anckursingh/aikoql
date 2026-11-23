@@ -29,6 +29,11 @@ paired ppr-pool-keep5 vs baseline on bridge all@10: gained 41 lost 10 p=0.0000
 # LongMemEval-S, 120 questions, through AIKOQL, paired against lme-aikoql-rerank.json (reranker only):
 #   all@5 92.5 vs 93.3 (gained 1, lost 2, p = 1.0); all@10 96.7 vs 95.8 (gained 1, lost 0); any@5 98.3 vs 98.3. No significant difference: no loss, no gain.
 
+# Paragraph overlap with the tagger's training set: 77 of the 4,941 pooled paragraphs (1.6%) were among the 4,896 it trained on; 488 of the 500 questions have
+# no gold paragraph it saw. Offline, the same shape on those 488 only (graph_ppr.py --unseen-of 500): all@10 86.3 -> 92.4 (gained 39, lost 9, p < 0.0001),
+# bridge all@10 82.7 -> 90.5, all@5 72.7 -> 73.6 (gained 5, lost 1, p = 0.22), all@2 gained 2, lost 0.
+
 # Where the time goes (995 and 4,941 memories): building the graph per search 9-21 ms; the second reranker pass over the added memories is the rest.
 #   Storing a memory costs about 26 ms more (995 memories: 36 s -> 62 s).
+# The LongMemEval reranker-only baseline (lme-aikoql-rerank.json) was run on an earlier build of the same code with the entity step absent; the entity-on run used this build.
 # Not computed: end-to-end paired p-values for the table above (the harness keeps aggregates only).

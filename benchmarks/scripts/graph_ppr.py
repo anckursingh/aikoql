@@ -143,6 +143,7 @@ def main():
     ap.add_argument("--entities-file", help='JSON {"paragraphs": [[entity,...]], "queries": [[...]]} replacing the extractor (see ner_extract.py)')
     ap.add_argument("--dump-entities", help="write the entities used, in the --entities-file format")
     ap.add_argument("--walk-add", type=int, default=10, help="memories the walk adds to the reranker's pool")
+    ap.add_argument("--unseen-of", type=int, help="score only questions whose gold paragraphs are not among the paragraphs of questions [0, N) of the shuffle (what a model trained on those saw)")
     ap.add_argument("--split", type=int, default=0, help="take questions [split, split+n) of the shuffle (held-out run: 500)")
     a = ap.parse_args()
     rows = pq.read_table(a.data).to_pylist()
@@ -204,9 +205,15 @@ def main():
         sc = ce.predict([(q, texts[i]) for i in cand], batch_size=50, show_progress_bar=False)
         return [cand[j] for j in np.argsort(-sc)]
 
+    seen = {t for r in rows[:a.unseen_of] for t in r["context"]["title"]} if a.unseen_of else set()
+    kept = [qi for qi, q in enumerate(qs) if not (seen & set(q["supporting_facts"]["title"]))]
+    if a.unseen_of:
+        print(f"unseen-of {a.unseen_of}: {len(kept)} of {len(qs)} questions have no gold paragraph the model trained on; {len(seen & set(idx))} of {len(idx)} pooled paragraphs were in its training set", file=sys.stderr)
     flags = defaultdict(lambda: defaultdict(list))  # variant -> metric -> per-question 0/1, for the paired test
     stats = defaultdict(lambda: [0, 0, 0, 0, 0, 0])  # all5, all10, pool-has-both, bridge n, bridge all5, bridge all10
     for qi, q in enumerate(qs):
+        if qi not in kept:
+            continue
         g = {idx[t] for t in set(q["supporting_facts"]["title"])}
         base = list(ix.hybrid(q["question"], 30))
         order_base = rerank(q["question"], base)
@@ -238,7 +245,7 @@ def main():
                 st[3] += 1; st[4] += a5; st[5] += a10
         if (qi + 1) % 100 == 0:
             print(f"  {qi + 1}/{len(qs)}", file=sys.stderr, flush=True)
-    N = len(qs)
+    N = len(kept)
     for name, st in stats.items():
         print(f"{name:28} pool-has-both {100 * st[2] / N:5.1f} | all@5 {100 * st[0] / N:5.1f} all@10 {100 * st[1] / N:5.1f} | "
               f"bridge all@5 {100 * st[4] / st[3]:5.1f} all@10 {100 * st[5] / st[3]:5.1f}")

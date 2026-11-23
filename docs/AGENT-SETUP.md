@@ -38,9 +38,12 @@ Paste this to your agent:
      (`compile_context`) are not reranked.
    - **Optional entity linking for agent memory.** `aikoql model install anckursingh/aikoql` (needs the reranker too) tags each
      memory with the entities it mentions when it is stored; `memory_search` then follows an entity two memories share to a
-     second memory the question's own words do not reach (about 0.1 s more a search). Everything runs locally, nothing is
+     second memory the question's own words do not reach (about 0.1 s more a search at about 5,000 memories; the graph is rebuilt per search). Everything runs locally, nothing is
      sent anywhere. `--entity-model none` turns it off. Memories stored before the model was installed get their entities the
-     next time the server imports its memory directory (at start). `recall` and `compile_context` do not use it.
+     next time the server imports its memory directory, which happens at start before it serves: the first start after installing the
+     model stores each file-backed memory once more (extraction and embedding, tens of milliseconds each; not measured at scale), so a large
+     memory directory delays that one start. `recall` and `compile_context` do not use it. The model is a small encoder tagger, not a generative LLM;
+     running it is Rust (candle), training it was a one-off Python job.
    - **The embedding model is optional, and the choice is yours.** Without one the index still works, matching by
      keywords only. With one, questions in your own words find much more: `aikoql model install` fetches the default
      (all-MiniLM-L6-v2, about 90 MB, runs offline). To use a different local model, install it

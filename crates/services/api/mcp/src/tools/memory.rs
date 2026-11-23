@@ -697,11 +697,20 @@ fn entity_leg(
     trust_want: Option<&str>,
 ) -> Option<entity_graph::EntityLeg> {
     let ex = crate::tools::query::entity_extractor()?;
+    // shortcut: the graph is rebuilt from a full scan of the caller's memories on every search (9-21 ms at 1k-5k memories,
+    // linear after that), upgrade to a graph cached per caller and invalidated by the journal head when that shows up in a profile
+    // current truth, as the first stage answers: a superseded or expired memory (its valid time ended) neither returns
+    // nor carries the walk, and neither does one the caller may not read (the scan is access-checked)
+    let now = k.clock_now();
     let kos: Vec<_> = k
         .scan_by_type(&subject_of(args), MEMORY_TYPE)
         .ok()?
         .into_iter()
-        .filter(|ko| in_this_session(ko, args) && trust_want.is_none_or(|w| ko.trust_class() == w))
+        .filter(|ko| {
+            ko.valid_at(now)
+                && in_this_session(ko, args)
+                && trust_want.is_none_or(|w| ko.trust_class() == w)
+        })
         .collect();
     let question = ex
         .extract(query)
@@ -997,8 +1006,7 @@ mod tests {
         assert_eq!(read["expired_dropped"], 1, "{read}");
     }
 
-    /// The tests below set the process-wide entity extractor: one at a time.
-    static EXTRACTOR: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    use crate::tools::query::TEST_STATICS as EXTRACTOR;
 
     fn store(k: &Kernel, dir: &std::path::Path, content: &str) -> J {
         tool_memory_store(
@@ -1140,6 +1148,44 @@ mod tests {
         assert!(!names(&with).contains(&"c".to_string()), "{with}");
         assert_eq!(with["entity_graph"]["memories"], 3);
         assert_eq!(with["entity_graph"]["memories_with_entities"], 3);
+        // a memory that is superseded, or deleted, is not walked to (the first stage already leaves it out)
+        let koid_of = |name: &str| {
+            with["results"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|h| h["name"] == name)
+                .and_then(|h| h["koid"].as_str().map(String::from))
+                .unwrap()
+        };
+        let (a_koid, b_koid) = (koid_of("a"), koid_of("b"));
+        put("d", "Bela Lugosi was born in Lugos");
+        let with_d = ask("alice");
+        assert!(
+            names(&with_d).contains(&"d".to_string()),
+            "d shares Bela Lugosi too: {with_d}"
+        );
+        crate::tools::tool_supersede(
+            &k,
+            &json!({"subject": "alice", "old": b_koid, "superseded_by": a_koid, "type_name": "Memory",
+                    "evidence": [{"source_artifact": "test", "method": "agent_analysis"}]}),
+        )
+        .unwrap();
+        tool_memory_delete(
+            &k,
+            &json!({"subject": "alice", "name": "d", "memory_dir": dir.to_str().unwrap()}),
+        )
+        .unwrap();
+        let after = ask("alice");
+        assert!(
+            !names(&after).contains(&"b".to_string()),
+            "a superseded memory is not walked to: {after}"
+        );
+        assert!(
+            !names(&after).contains(&"d".to_string()),
+            "a deleted memory is not walked to: {after}"
+        );
+        assert_eq!(names(&after), ["a"], "{after}");
         // another caller cannot read alice's private memories: nothing of them is walked
         let other = ask("bob");
         assert!(names(&other).is_empty(), "{other}");

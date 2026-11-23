@@ -501,6 +501,11 @@ pub(crate) fn rerank_hits(
 
 /// The entity extractor, when one is loaded: it tags each memory with the entities it mentions at write time and the
 /// question at search time. Held server-wide.
+/// Tests that set the process-wide reranker or entity extractor, and tests that search while a provider is attached,
+/// hold this so one never sees the other's model.
+#[cfg(test)]
+pub(crate) static TEST_STATICS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 static ENTITY_EXTRACTOR: std::sync::LazyLock<
     std::sync::RwLock<Option<std::sync::Arc<dyn aikoql_semantic::EntityExtractor>>>,
 > = std::sync::LazyLock::new(|| std::sync::RwLock::new(None));
@@ -571,6 +576,7 @@ pub(crate) fn rerank_hits_graph(
     // the reranker's best WALK_SEEDS stay where they are (fusing them too cost 10 points of both-in-the-top-2 held out);
     // the walk reorders what is below them. Scores are the fused scores, in rank order, so they stay one scale.
     let fused = rrf_fuse(&[order.clone(), walk]);
+    let own: std::collections::BTreeMap<aikoql_kernel::KOID, f32> = fused.iter().cloned().collect();
     let mut ranked: Vec<aikoql_kernel::KOID> = order.iter().take(WALK_SEEDS).copied().collect();
     let tail: Vec<aikoql_kernel::KOID> = fused
         .iter()
@@ -578,11 +584,13 @@ pub(crate) fn rerank_hits_graph(
         .filter(|k| !ranked.contains(k))
         .collect();
     ranked.extend(tail);
+    // each memory keeps its own fused score, held down to the one before it so the scores stay non-increasing in the
+    // order returned (a kept-in-place seed can sit above a tail memory the walk scored higher)
+    let mut ceiling = f32::MAX;
     let mut out: Vec<crate::ScoredKO> = ranked
         .into_iter()
-        .zip(fused.iter().map(|(_, r)| *r))
         .take(RERANK_POOL + WALK_ADD)
-        .filter_map(|(koid, r)| {
+        .filter_map(|koid| {
             let mut h = by_koid.remove(&koid).or_else(|| {
                 leg.ko(&koid).map(|ko| crate::ScoredKO {
                     ko: ko.clone(),
@@ -590,9 +598,17 @@ pub(crate) fn rerank_hits_graph(
                     index_lag_ms: 0,
                 })
             })?;
-            h.score = r;
+            ceiling = own[&koid].min(ceiling);
+            h.score = ceiling;
             Some(h)
         })
+        .collect();
+    // `rest` (first-stage hits below the pool) must not repeat a memory already in the answer
+    let in_out: std::collections::BTreeSet<aikoql_kernel::KOID> =
+        out.iter().map(|h| h.ko.koid).collect();
+    let rest: Vec<crate::ScoredKO> = rest
+        .into_iter()
+        .filter(|h| !in_out.contains(&h.ko.koid))
         .collect();
     let floor = out.last().map_or(1.0, |h| h.score);
     out.extend(rest.into_iter().map(|mut h| {
@@ -1246,6 +1262,7 @@ mod tests {
     /// index already holds must come back.
     #[test]
     fn recall_returns_a_memory_whose_vector_has_not_landed() {
+        let _g = TEST_STATICS.lock().unwrap_or_else(|e| e.into_inner());
         struct Fixed;
         impl aikoql_kernel::embedding::EmbeddingProvider for Fixed {
             fn embed(&self, _t: &str, _m: Option<&str>) -> aikoql_kernel::KResult<Vec<f32>> {
@@ -1695,5 +1712,41 @@ mod tests {
             out.windows(2).all(|w| w[0].score >= w[1].score),
             "scores stay one scale, best first"
         );
+    }
+
+    #[test]
+    fn a_memory_the_walk_finds_that_the_first_stage_ranked_below_the_pool_is_returned_once() {
+        use crate::tools::entity_graph::{entity_key, model_key, EntityLeg};
+        let k = Kernel::open(
+            Arc::new(MemoryEngine::new()),
+            Arc::new(ManualClock::new(10_000)),
+            1,
+        )
+        .unwrap();
+        let q = "alpha beta";
+        let top = note(&k, "alice", "alpha beta", &["Hub"]);
+        let fill: Vec<_> = (0..RERANK_POOL)
+            .map(|i| note(&k, "alice", &format!("filler {i}"), &[&format!("Own{i}")]))
+            .collect();
+        let below = note(&k, "alice", "unrelated", &["Hub"]); // first-stage rank 32, and the walk's find
+        let mut all = vec![top.clone(), below.clone()];
+        all.extend(fill.iter().cloned());
+        let leg = EntityLeg::new(
+            all,
+            model_key("m"),
+            ["Hub"].iter().filter_map(|e| entity_key(e)).collect(),
+        );
+        let mut hits = vec![scored(&top, 1.0)];
+        hits.extend(fill.iter().take(RERANK_POOL - 1).map(|n| scored(n, 0.5)));
+        hits.push(scored(&below, 0.1)); // beyond the pool of 30
+        assert_eq!(hits.len(), RERANK_POOL + 1);
+        let out = rerank_hits_graph(&aikoql_semantic::MockReranker, q, hits, Some(&leg));
+        let mut koids: Vec<_> = out.iter().map(|h| h.ko.koid).collect();
+        let n = koids.len();
+        koids.sort();
+        koids.dedup();
+        assert_eq!(koids.len(), n, "no memory twice");
+        assert!(out.iter().any(|h| h.ko.koid == below.koid));
+        assert!(out.windows(2).all(|w| w[0].score >= w[1].score));
     }
 }
