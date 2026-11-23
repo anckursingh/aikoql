@@ -499,6 +499,121 @@ pub(crate) fn rerank_hits(
     out
 }
 
+/// The entity extractor, when one is loaded: it tags each memory with the entities it mentions at write time and the
+/// question at search time. Held server-wide.
+static ENTITY_EXTRACTOR: std::sync::LazyLock<
+    std::sync::RwLock<Option<std::sync::Arc<dyn aikoql_semantic::EntityExtractor>>>,
+> = std::sync::LazyLock::new(|| std::sync::RwLock::new(None));
+
+pub(crate) fn set_entity_extractor(
+    e: Option<std::sync::Arc<dyn aikoql_semantic::EntityExtractor>>,
+) {
+    // justified: RwLock poison is unrecoverable
+    *ENTITY_EXTRACTOR.write().unwrap() = e;
+}
+
+pub(crate) fn entity_extractor() -> Option<std::sync::Arc<dyn aikoql_semantic::EntityExtractor>> {
+    // justified: RwLock poison is unrecoverable
+    ENTITY_EXTRACTOR.read().unwrap().clone()
+}
+
+/// How many memories the entity walk adds to the reranker's pool, how many it ranks for the final fusion, and how many
+/// of the top reranked memories start it. Offline on HotpotQA (questions 500-999, entities from this extractor) the
+/// whole shape finds both supporting paragraphs in the top 10 for 93.6% of questions against 86.0% reranked alone.
+const WALK_ADD: usize = 10;
+const WALK_LIST: usize = 30;
+const WALK_SEEDS: usize = 5;
+
+/// `rerank_hits`, then the entity walk: it starts from the question's entities and the best reranked memories, its top
+/// `WALK_ADD` memories the first stage missed join the reranker's pool (scored with the same model, so the scores
+/// mix), and the reranked order is fused with the walk's own order. Without a leg this is `rerank_hits`.
+pub(crate) fn rerank_hits_graph(
+    reranker: &dyn aikoql_semantic::Reranker,
+    query: &str,
+    mut hits: Vec<crate::ScoredKO>,
+    leg: Option<&crate::tools::entity_graph::EntityLeg>,
+) -> Vec<crate::ScoredKO> {
+    let Some(leg) = leg else {
+        return rerank_hits(reranker, query, hits);
+    };
+    let pool = hits.len().min(RERANK_POOL);
+    let rest = hits.split_off(pool);
+    // a reranker that fails leaves the first-stage order alone
+    let Some(mut scored) = score_hits(reranker, query, hits.clone()) else {
+        hits.extend(rest);
+        return hits;
+    };
+    let top: Vec<aikoql_kernel::KOID> = scored
+        .iter()
+        .take(WALK_SEEDS)
+        .map(|(h, _)| h.ko.koid)
+        .collect();
+    let mut extra = Vec::new();
+    for koid in leg.ranked(&top, WALK_ADD, false) {
+        if scored.iter().all(|(h, _)| h.ko.koid != koid) {
+            if let Some(ko) = leg.ko(&koid) {
+                extra.push(crate::ScoredKO {
+                    ko: ko.clone(),
+                    score: 0.0,
+                    index_lag_ms: 0,
+                });
+            }
+        }
+    }
+    if let Some(more) = score_hits(reranker, query, extra) {
+        scored.extend(more);
+        scored.sort_by(|a, b| b.1.total_cmp(&a.1)); // stable
+    }
+    let order: Vec<aikoql_kernel::KOID> = scored.iter().map(|(h, _)| h.ko.koid).collect();
+    let walk = leg.ranked(&top, WALK_LIST, true);
+    let mut by_koid: std::collections::BTreeMap<aikoql_kernel::KOID, crate::ScoredKO> =
+        scored.into_iter().map(|(h, _)| (h.ko.koid, h)).collect();
+    let mut out: Vec<crate::ScoredKO> = rrf_fuse(&[order, walk])
+        .into_iter()
+        .take(RERANK_POOL + WALK_ADD)
+        .filter_map(|(koid, r)| {
+            let mut h = by_koid.remove(&koid).or_else(|| {
+                leg.ko(&koid).map(|ko| crate::ScoredKO {
+                    ko: ko.clone(),
+                    score: 0.0,
+                    index_lag_ms: 0,
+                })
+            })?;
+            h.score = r;
+            Some(h)
+        })
+        .collect();
+    let floor = out.last().map_or(1.0, |h| h.score);
+    out.extend(rest.into_iter().map(|mut h| {
+        h.score *= floor;
+        h
+    }));
+    out
+}
+
+/// Each hit with the reranker's logit for it, or `None` if the reranker failed or answered the wrong number of times.
+fn score_hits(
+    reranker: &dyn aikoql_semantic::Reranker,
+    query: &str,
+    hits: Vec<crate::ScoredKO>,
+) -> Option<Vec<(crate::ScoredKO, f32)>> {
+    if hits.is_empty() {
+        return Some(Vec::new());
+    }
+    let texts: Vec<String> = hits
+        .iter()
+        .map(|h| aikoql_kernel::knowledge::scoring::ko_text(&h.ko))
+        .collect();
+    let docs: Vec<&str> = texts.iter().map(String::as_str).collect();
+    let logits = reranker
+        .score(query, &docs)
+        .ok()
+        .filter(|l| l.len() == hits.len())?;
+    let mut scored: Vec<(crate::ScoredKO, f32)> = hits.into_iter().zip(logits).collect();
+    scored.sort_by(|a, b| b.1.total_cmp(&a.1)); // stable
+    Some(scored)
+}
+
 /// The query's embedding, or why there is none. The model fails fast while
 /// background enrichment holds it (T-44); a deliberate retrieval waits a
 /// little before falling back to text-only — and says so.
@@ -1406,5 +1521,128 @@ mod tests {
         // justified: Mutex poison is unrecoverable
         let waits = m.waits.lock().unwrap().clone();
         assert_eq!(waits, vec![Duration::from_millis(500)]);
+    }
+
+    /// Two memories share an entity; the question matches only the first. The first stage returns only that one: the
+    /// entity walk must bring the second into the answer, and only for a caller who can read it.
+    fn note(
+        k: &Kernel,
+        who: &str,
+        text: &str,
+        entities: &[&str],
+    ) -> aikoql_kernel::KnowledgeObject {
+        use crate::tools::entity_graph::{entity_key, model_key, ENTITIES, ENTITIES_MODEL};
+        let mut props = PropertyMap::new();
+        props.insert("text".into(), Value::Text(text.into()));
+        props.insert(
+            ENTITIES.into(),
+            Value::List(
+                entities
+                    .iter()
+                    .filter_map(|e| entity_key(e))
+                    .map(Value::Int)
+                    .collect(),
+            ),
+        );
+        props.insert(ENTITIES_MODEL.into(), Value::Int(model_key("m")));
+        let r = k
+            .remember(RememberRequest {
+                context: subject_of(&json!({"subject": who})).into(),
+                koid: None,
+                expected_version: Some(0),
+                idempotency_key: None,
+                metadata: Metadata {
+                    type_name: "Note".into(),
+                    tenant: None,
+                    schema_version: 1,
+                    tags: vec![],
+                },
+                properties: props,
+                semantic: None,
+                relationships: vec![],
+                security: None,
+                extensions: ExtensionMap::new(),
+                origin: Origin::Human,
+                note: None,
+                referential_policy: ReferentialPolicy::default(),
+            })
+            .unwrap();
+        k.get(subject_of(&json!({"subject": who})), &r.koid)
+            .unwrap()
+    }
+
+    fn scored(ko: &aikoql_kernel::KnowledgeObject, score: f32) -> crate::ScoredKO {
+        crate::ScoredKO {
+            ko: ko.clone(),
+            score,
+            index_lag_ms: 0,
+        }
+    }
+
+    #[test]
+    fn the_entity_walk_brings_in_a_memory_that_shares_an_entity_with_the_best_hit() {
+        use crate::tools::entity_graph::{entity_key, model_key, EntityLeg};
+        let k = Kernel::open(
+            Arc::new(MemoryEngine::new()),
+            Arc::new(ManualClock::new(10_000)),
+            1,
+        )
+        .unwrap();
+        let a = note(
+            &k,
+            "alice",
+            "Ed Wood directed a film starring Bela Lugosi",
+            &["Ed Wood", "Bela Lugosi"],
+        );
+        let b = note(
+            &k,
+            "alice",
+            "Dracula made him famous",
+            &["Bela Lugosi", "Dracula"],
+        );
+        let c = note(&k, "alice", "Paris has a tower", &["Paris"]);
+        let q = "who directed the film";
+        let leg = EntityLeg::new(
+            vec![a.clone(), b.clone(), c.clone()],
+            model_key("m"),
+            ["Ed Wood"].iter().filter_map(|e| entity_key(e)).collect(),
+        );
+        let out = rerank_hits_graph(
+            &aikoql_semantic::MockReranker,
+            q,
+            vec![scored(&a, 1.0)],
+            Some(&leg),
+        );
+        let koids: Vec<_> = out.iter().map(|h| h.ko.koid).collect();
+        assert!(
+            koids.contains(&b.koid),
+            "the memory sharing Bela Lugosi joins the answer"
+        );
+        assert!(!koids.contains(&c.koid), "an unrelated memory does not");
+        assert_eq!(
+            koids[0], a.koid,
+            "the memory that matches the question stays first"
+        );
+        assert!(
+            out.windows(2).all(|w| w[0].score >= w[1].score) && out[0].score <= 1.0,
+            "one scale, best first"
+        );
+        // no leg: exactly the reranker's answer
+        let plain = rerank_hits_graph(
+            &aikoql_semantic::MockReranker,
+            q,
+            vec![scored(&a, 1.0)],
+            None,
+        );
+        assert_eq!(plain.len(), 1);
+        // a memory the caller may not read is not in the leg, so it cannot be returned or carry the walk
+        let masked = EntityLeg::new(vec![a.clone(), c.clone()], model_key("m"), vec![]);
+        let out = rerank_hits_graph(
+            &aikoql_semantic::MockReranker,
+            q,
+            vec![scored(&a, 1.0)],
+            Some(&masked),
+        );
+        assert!(out.iter().all(|h| h.ko.koid != b.koid));
     }
 }

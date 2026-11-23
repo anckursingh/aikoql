@@ -220,9 +220,12 @@ def main():
         sim = emb[:len(texts)] @ sv
         ne_top = [i for i in np.argsort(-sim) if i not in set(order_base[:5])][:10]
         pool_ne = base + [i for i in ne_top if i not in set(base)]
-        variants = {"baseline (rerank pool 30)": order_base, "ppr": rerank(q["question"], pool_ppr),
-                    "ppr-rrf": rrf, "node-emb": rerank(q["question"], pool_ne)}
-        pools = {"baseline (rerank pool 30)": set(base), "ppr": set(pool_ppr), "ppr-rrf": set(rrf), "node-emb": set(pool_ne)}
+        ppr_order = rerank(q["question"], pool_ppr)
+        pool_rrf = rb.rrf([ppr_order, list(np.argsort(-p[:len(texts)])[:30])])[:40]  # the shipped shape: expanded pool, reranked, fused with PPR
+        variants = {"baseline (rerank pool 30)": order_base, "ppr": ppr_order,
+                    "ppr-rrf": rrf, "ppr-pool-rrf": pool_rrf, "node-emb": rerank(q["question"], pool_ne)}
+        pools = {"baseline (rerank pool 30)": set(base), "ppr": set(pool_ppr), "ppr-rrf": set(rrf),
+                 "ppr-pool-rrf": set(pool_rrf), "node-emb": set(pool_ne)}
         for name, order in variants.items():
             st = stats[name]
             a5, a10 = g <= set(order[:5]), g <= set(order[:10])

@@ -211,6 +211,45 @@ pub(crate) fn load_reranker(
     }
 }
 
+/// The entity-tagging model that links memories by the entities they mention. `none` is off; empty is the bundled
+/// default, simply off when it is not installed (an upgrade, not a requirement); a model the user named that cannot be
+/// loaded is an error, because the choice is theirs.
+pub(crate) fn load_entity_extractor(
+    wanted: &str,
+    model_dir_flag: Option<&str>,
+) -> Result<Option<Arc<dyn aikoql_semantic::EntityExtractor>>, String> {
+    #[cfg(feature = "embedding-candle")]
+    {
+        use aikoql_semantic::provider::model_slug;
+        const DEFAULT: &str = "anckursingh/aikoql-entities";
+        if wanted == "none" {
+            return Ok(None);
+        }
+        let explicit = !wanted.is_empty();
+        let id = if explicit { wanted } else { DEFAULT };
+        let dir = model_store_dir(model_dir_flag).join(model_slug(id));
+        if !explicit && !dir.is_dir() {
+            return Ok(None);
+        }
+        match aikoql_semantic::CandleEntityExtractor::from_local(&dir) {
+            Ok(r) => Ok(Some(Arc::new(r))),
+            Err(e) if explicit => Err(format!(
+                "entity model {id} could not be loaded from {} ({e}): run `aikoql model install {id}`",
+                dir.display()
+            )),
+            Err(e) => {
+                tracing::warn!(model = id, "entity linking is off: {e}");
+                Ok(None)
+            }
+        }
+    }
+    #[cfg(not(feature = "embedding-candle"))]
+    {
+        let _ = (wanted, model_dir_flag);
+        Ok(None)
+    }
+}
+
 /// PRR-3: local model store — `--model-dir` wins, else `~/.aikoql/models`.
 pub(crate) fn model_store_dir(flag: Option<&str>) -> std::path::PathBuf {
     match flag {
@@ -374,6 +413,7 @@ fn main() {
     }
     let model_dir_flag = cfg.model_dir;
     let rerank_model = cfg.rerank_model;
+    let entity_model = cfg.entity_model;
     let model_auto_install = cfg.model_auto_install;
     MEMORY_DIR.set(memory_dir).ok();
     // AG-30: a server meant to sign never runs unsigned — an unusable key exits
@@ -731,6 +771,18 @@ fn main() {
         embedding_model.clone()
     };
 
+    // the entity model that links memories by the entities they mention (see `load_entity_extractor`)
+    match load_entity_extractor(&entity_model, model_dir_flag.as_deref()) {
+        Ok(Some(e)) => {
+            info!(model = %e.model_id(), "entity linking on");
+            crate::tools::query::set_entity_extractor(Some(e));
+        }
+        Ok(None) => {}
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(2);
+        }
+    }
     // the cross-encoder that re-scores memory_search and recall candidates (see `load_reranker`)
     match load_reranker(&rerank_model, model_dir_flag.as_deref()) {
         Ok(Some(r)) => {

@@ -3,6 +3,7 @@
 
 use crate::helpers::*;
 use crate::session::*;
+use crate::tools::entity_graph;
 use crate::{
     json, ExtensionMap, Kernel, Metadata, Origin, PropertyMap, ReferentialPolicy, RememberRequest,
     SecurityDescriptor, Value, J, MEMORY_DIR,
@@ -442,14 +443,23 @@ fn mirror(
     } else {
         String::new()
     };
-    let props = json!({"name": name, "description": description, "content": content,
+    let mut props = json!({"name": name, "description": description, "content": content,
         "memory_type": mtype, "scope": scope, "session": session});
+    // the entities this memory mentions, when a model is loaded: ids, not names, so no text path (search, embedding,
+    // reranking) reads them. A memory with none from the current model is stored again to get them.
+    let extractor = crate::tools::query::entity_extractor();
+    let model = extractor
+        .as_ref()
+        .map(|e| entity_graph::model_key(&e.model_id()));
     let mut req = args.clone();
     if let Some(ko) = &existing {
         let same = ["description", "content", "memory_type", "scope", "session"]
             .iter()
             .all(|key| text_prop(ko, key) == props[*key].as_str().unwrap_or(""))
-            && ko.trust_class() == trust;
+            && ko.trust_class() == trust
+            && model.is_none_or(|m| {
+                ko.properties.get(entity_graph::ENTITIES_MODEL) == Some(&Value::Int(m))
+            });
         if same {
             return Ok(json!({
                 "koid": ko.koid.to_hex(), "version": ko.version, "scope": scope,
@@ -460,6 +470,22 @@ fn mirror(
         req["expected_version"] = json!(ko.version);
     }
     req["type_name"] = json!(MEMORY_TYPE);
+    if let (Some(ex), Some(model)) = (&extractor, model) {
+        let text = format!("{description}\n{content}");
+        match ex.extract(&text) {
+            Ok(found) => {
+                let mut ids: Vec<i64> = found
+                    .iter()
+                    .filter_map(|e| entity_graph::entity_key(e))
+                    .collect();
+                ids.dedup();
+                props[entity_graph::ENTITIES] = json!(ids);
+                props[entity_graph::ENTITIES_MODEL] = json!(model);
+            }
+            // a memory is stored without entities rather than not at all; the next store tries again
+            Err(e) => tracing::warn!(error = %e, "entities could not be extracted"),
+        }
+    }
     req["properties"] = props;
     req["trust"] = json!(trust);
     // AG-61: embed at write time — an agent searches what it just stored,
@@ -602,9 +628,18 @@ pub(crate) fn tool_memory_search(k: &Kernel, args: &J) -> Result<J, String> {
                 && trust_want.is_none_or(|w| h.ko.trust_class() == w)
         })
         .collect();
-    // a cross-encoder re-scores the fused candidates before diversification
+    // a cross-encoder re-scores the fused candidates before diversification; with an entity model the memories the
+    // best hits share entities with join its pool
+    let mut graph_info = J::Null;
     let hits = match (semantic, crate::tools::query::reranker()) {
-        (true, Some(r)) => crate::tools::query::rerank_hits(&*r, query, hits),
+        (true, Some(r)) => {
+            let leg = entity_leg(k, args, query, trust_want);
+            if let Some(l) = &leg {
+                graph_info =
+                    json!({"memories": l.total, "memories_with_entities": l.with_entities});
+            }
+            crate::tools::query::rerank_hits_graph(&*r, query, hits, leg.as_ref())
+        }
         _ => hits,
     };
     // After a rerank the list is already ordered by relevance to the question, and MMR's novelty penalty only costs
@@ -648,8 +683,36 @@ pub(crate) fn tool_memory_search(k: &Kernel, args: &J) -> Result<J, String> {
         (true, Some(r)) => json!(r.model_id()),
         _ => J::Null,
     };
+    out["entity_graph"] = graph_info;
     out["fence"] = fence.json();
     Ok(out)
+}
+
+/// The entity graph over the memories the caller may read, for this question; `None` without an entity model.
+fn entity_leg(
+    k: &Kernel,
+    args: &J,
+    query: &str,
+    trust_want: Option<&str>,
+) -> Option<entity_graph::EntityLeg> {
+    let ex = crate::tools::query::entity_extractor()?;
+    let kos: Vec<_> = k
+        .scan_by_type(&subject_of(args), MEMORY_TYPE)
+        .ok()?
+        .into_iter()
+        .filter(|ko| in_this_session(ko, args) && trust_want.is_none_or(|w| ko.trust_class() == w))
+        .collect();
+    let question = ex
+        .extract(query)
+        .ok()?
+        .iter()
+        .filter_map(|e| entity_graph::entity_key(e))
+        .collect();
+    Some(entity_graph::EntityLeg::new(
+        kos,
+        entity_graph::model_key(&ex.model_id()),
+        question,
+    ))
 }
 
 pub(crate) fn tool_memory_store(k: &Kernel, args: &J) -> Result<J, String> {
@@ -931,5 +994,160 @@ mod tests {
         let read = tool_agent_memory(&k, &who).unwrap();
         assert_eq!(read["count"], 0, "expired 2 s after it was stored: {read}");
         assert_eq!(read["expired_dropped"], 1, "{read}");
+    }
+
+    /// The tests below set the process-wide entity extractor: one at a time.
+    static EXTRACTOR: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn store(k: &Kernel, dir: &std::path::Path, content: &str) -> J {
+        tool_memory_store(
+            k,
+            &json!({"subject": "alice", "name": "ed", "description": "a note", "content": content,
+                    "memory_dir": dir.to_str().unwrap()}),
+        )
+        .unwrap()
+    }
+
+    fn entities_of(k: &Kernel, r: &J) -> (Option<Value>, Option<Value>) {
+        let koid = KOID::from_hex(r["koid"].as_str().unwrap()).unwrap();
+        let ko = k
+            .get(subject_of(&json!({"subject": "alice"})), &koid)
+            .unwrap();
+        (
+            ko.properties.get("entities").cloned(),
+            ko.properties.get("entities_model").cloned(),
+        )
+    }
+
+    #[test]
+    fn a_stored_memory_carries_its_entities_and_a_memory_without_them_is_rewritten_once_a_model_is_loaded(
+    ) {
+        let _g = EXTRACTOR.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("aikoql-ent-{}", std::process::id()));
+        let k = Kernel::open(
+            Arc::new(MemoryEngine::new()),
+            Arc::new(ManualClock::new(10_000)),
+            7,
+        )
+        .unwrap();
+        // no model: no entities, as before
+        crate::tools::query::set_entity_extractor(None);
+        let plain = store(&k, &dir, "Ed Wood met Bela Lugosi");
+        assert_eq!(entities_of(&k, &plain), (None, None));
+        // a model arrives: the unchanged memory is stored again, once, with its entities
+        crate::tools::query::set_entity_extractor(Some(Arc::new(
+            aikoql_semantic::MockEntityExtractor,
+        )));
+        let with = store(&k, &dir, "Ed Wood met Bela Lugosi");
+        assert_eq!(with["koid"], plain["koid"]);
+        assert_ne!(
+            with["version"], plain["version"],
+            "a memory with no entities is rewritten"
+        );
+        let (ents, model) = entities_of(&k, &with);
+        let key = crate::tools::entity_graph::entity_key;
+        assert_eq!(
+            ents,
+            Some(Value::List(vec![
+                Value::Int(key("Ed Wood").unwrap()),
+                Value::Int(key("Bela Lugosi").unwrap())
+            ]))
+        );
+        assert_eq!(
+            model,
+            Some(Value::Int(crate::tools::entity_graph::model_key(
+                "mock-capitalised"
+            )))
+        );
+        // stored again unchanged: nothing is written
+        let again = store(&k, &dir, "Ed Wood met Bela Lugosi");
+        assert_eq!(again["version"], with["version"]);
+        // changed text: the entities follow it
+        let changed = store(&k, &dir, "Paris has the Eiffel Tower");
+        assert_ne!(changed["version"], with["version"]);
+        assert_eq!(
+            entities_of(&k, &changed).0,
+            Some(Value::List(vec![
+                Value::Int(key("Paris").unwrap()),
+                Value::Int(key("Eiffel Tower").unwrap())
+            ]))
+        );
+        crate::tools::query::set_entity_extractor(None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A provider whose vector says whether a text is about a film: enough to make one memory invisible to the question.
+    struct FilmOrNot;
+    impl aikoql_kernel::embedding::EmbeddingProvider for FilmOrNot {
+        fn embed(&self, t: &str, _m: Option<&str>) -> aikoql_kernel::KResult<Vec<f32>> {
+            Ok(if t.contains("film") {
+                vec![1.0, 0.0]
+            } else {
+                vec![0.0, 1.0]
+            })
+        }
+    }
+
+    #[test]
+    fn memory_search_brings_in_a_memory_that_shares_an_entity_with_the_best_hit_and_says_so() {
+        let _g = EXTRACTOR.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("aikoql-ent-search-{}", std::process::id()));
+        let k = Kernel::open(
+            Arc::new(MemoryEngine::new()),
+            Arc::new(ManualClock::new(10_000)),
+            7,
+        )
+        .unwrap()
+        .with_embedding_provider(Arc::new(FilmOrNot));
+        let put = |name: &str, content: &str| {
+            tool_memory_store(
+                &k,
+                &json!({"subject": "alice", "name": name, "description": "note", "content": content,
+                        "trust": "user", "memory_dir": dir.to_str().unwrap()}),
+            )
+            .unwrap()
+        };
+        crate::tools::query::set_reranker(Some(Arc::new(aikoql_semantic::MockReranker)));
+        crate::tools::query::set_entity_extractor(Some(Arc::new(
+            aikoql_semantic::MockEntityExtractor,
+        )));
+        put(
+            "a",
+            "the film was directed by Ed Wood and starred Bela Lugosi",
+        );
+        put("b", "Bela Lugosi became famous as Dracula");
+        put("c", "Paris has a tower");
+        let ask = |who: &str| {
+            tool_memory_search(&k, &json!({"subject": who, "query": "which film did Ed Wood direct", "max_results": 5}))
+                .unwrap()
+        };
+        let names = |r: &J| -> Vec<String> {
+            r["results"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|h| h["name"].as_str().unwrap().to_string())
+                .collect()
+        };
+        let with = ask("alice");
+        assert_eq!(with["semantic"], true, "{with}");
+        assert_eq!(names(&with)[0], "a");
+        assert!(
+            names(&with).contains(&"b".to_string()),
+            "b shares Bela Lugosi with a: {with}"
+        );
+        assert!(!names(&with).contains(&"c".to_string()), "{with}");
+        assert_eq!(with["entity_graph"]["memories"], 3);
+        assert_eq!(with["entity_graph"]["memories_with_entities"], 3);
+        // another caller cannot read alice's private memories: nothing of them is walked
+        let other = ask("bob");
+        assert!(names(&other).is_empty(), "{other}");
+        // no entity model: the first stage's answer, and the response says there was no graph
+        crate::tools::query::set_entity_extractor(None);
+        let without = ask("alice");
+        assert!(!names(&without).contains(&"b".to_string()), "{without}");
+        assert!(without["entity_graph"].is_null());
+        crate::tools::query::set_reranker(None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

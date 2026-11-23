@@ -100,6 +100,9 @@ pub(crate) struct RuntimeConfig {
     pub embedding_model: String,
     /// The cross-encoder that re-scores retrieval candidates: empty = the bundled one when installed, "none" = off.
     pub rerank_model: String,
+    /// The entity-tagging model that links memories by the entities they mention: empty = the bundled one when
+    /// installed, "none" = off.
+    pub entity_model: String,
     pub embedding_api_key: Option<String>,
     /// None = default store (~/.aikoql/models).
     pub model_dir: Option<String>,
@@ -247,6 +250,7 @@ struct TomlEmbedding {
     base_url: Option<String>,
     model: Option<String>,
     rerank_model: Option<String>,
+    entity_model: Option<String>,
     api_key: Option<String>,
     auto_install: Option<bool>,
 }
@@ -384,6 +388,7 @@ pub(crate) fn load(
         embedding_base_url: "http://localhost:11434".into(),
         embedding_model: String::new(),
         rerank_model: String::new(),
+        entity_model: String::new(),
         embedding_api_key: None,
         model_dir: None,
         model_auto_install: false,
@@ -502,6 +507,9 @@ pub(crate) fn load(
             if let Some(v) = e.rerank_model {
                 cfg.rerank_model = v;
             }
+            if let Some(v) = e.entity_model {
+                cfg.entity_model = v;
+            }
             cfg.embedding_api_key = e.api_key;
             if let Some(v) = e.auto_install {
                 cfg.model_auto_install = v;
@@ -583,6 +591,9 @@ pub(crate) fn load(
     }
     if let Some(v) = env_opt("AIKOQL_RERANK_MODEL") {
         cfg.rerank_model = v;
+    }
+    if let Some(v) = env_opt("AIKOQL_ENTITY_MODEL") {
+        cfg.entity_model = v;
     }
     if let Some(v) = env_opt("AIKOQL_EMBEDDING_API_KEY") {
         cfg.embedding_api_key = Some(v);
@@ -820,6 +831,13 @@ pub(crate) fn load(
                     .ok_or("--rerank-model requires a value")?;
                 i += 2;
             }
+            "--entity-model" => {
+                cfg.entity_model = args
+                    .get(i + 1)
+                    .cloned()
+                    .ok_or("--entity-model requires a value")?;
+                i += 2;
+            }
             "--embedding-model" => {
                 cfg.embedding_model = args
                     .get(i + 1)
@@ -1030,6 +1048,20 @@ level = "debug"
         let p = tmp_toml("[embedding]\nrerank_model = \"my/cross-encoder\"\n");
         let cfg = load_t(&argv(&["aikoql", "--config", &p]), None, None).unwrap();
         assert_eq!(cfg.rerank_model, "my/cross-encoder");
+    }
+
+    #[test]
+    fn the_entity_model_is_a_flag_a_toml_key_and_empty_by_default() {
+        let cfg = load_t(&argv(&["aikoql"]), None, None).unwrap();
+        assert_eq!(
+            cfg.entity_model, "",
+            "empty: the bundled entity model when it is installed"
+        );
+        let cfg = load_t(&argv(&["aikoql", "--entity-model", "none"]), None, None).unwrap();
+        assert_eq!(cfg.entity_model, "none");
+        let p = tmp_toml("[embedding]\nentity_model = \"my/entities\"\n");
+        let cfg = load_t(&argv(&["aikoql", "--config", &p]), None, None).unwrap();
+        assert_eq!(cfg.entity_model, "my/entities");
     }
 
     #[test]
