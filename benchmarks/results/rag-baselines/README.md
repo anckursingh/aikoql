@@ -106,6 +106,24 @@ benchmark's rubric judge, not a yes/no match. Including them, all 120: 45.0 / 46
 What it does not show: any AIKOQL-specific advantage. Its supersede and valid-time features are not used in this harness, so
 this measures retrieval into answers only.
 
+## An LLM-built graph with personalised PageRank, and node embeddings (`graph_ppr.py`, `graph-ppr-node-embeddings.txt`)
+
+DeepSeek (`deepseek-flash`) extracted entities and relations from all 4,896 HotpotQA paragraphs (US$0.66) and the entities of each
+question; graph of 31,281 entities and 73,413 edges. Seeds: the question's entities plus the reranked top 5. Baseline is the
+shipped reranker (hybrid top 30 + L-6 cross-encoder). Offline experiment, **not in AIKOQL**.
+
+| Variant | pool has both | all@5 | all@10 | bridge all@10 | paired vs baseline (all@10) |
+|---|---|---|---|---|---|
+| baseline | 89.4 | 69.6 | 85.8 | 82.0 | |
+| PPR candidates, cross-encoder rerank | 97.4 | 71.0 | 88.4 | 85.3 | 13 gained / 0 lost, p = 0.0002 (all@5: 8 / 1, p = 0.039) |
+| baseline order fused with PPR order (RRF) | 97.8 | 69.6 | **91.8** | **89.6** | 36 gained / 6 lost, p < 0.0001 |
+| node embeddings (DeepWalk-style, item 8) | 93.0 | 70.2 | 86.6 | 83.0 | 4 / 0, p = 0.125 (all@5: 4 / 1, p = 0.375) |
+
+The gate for item 7 was +3 points on bridge all@10 and it is met (+3.3 and +7.6). The gain is in the top 10, not the top 5.
+Item 8 (node embeddings) adds under +1 point and is not significant: **killed**. Limits: HotpotQA is the dataset this
+approach (HippoRAG) was built for; the graph is built by an external LLM (the paragraph text leaves the machine); extraction cost
+and latency per document at ingestion are not included in AIKOQL's current no-LLM ingestion path.
+
 ## Reading it, and its limits
 
 - The HotpotQA run stored the title twice for AIKOQL (as `description` and inside the content) and once for the other

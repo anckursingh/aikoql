@@ -182,6 +182,7 @@ def main():
         sc = ce.predict([(q, texts[i]) for i in cand], batch_size=50, show_progress_bar=False)
         return [cand[j] for j in np.argsort(-sc)]
 
+    flags = defaultdict(lambda: defaultdict(list))  # variant -> metric -> per-question 0/1, for the paired test
     stats = defaultdict(lambda: [0, 0, 0, 0, 0, 0])  # all5, all10, pool-has-both, bridge n, bridge all5, bridge all10
     for qi, q in enumerate(qs):
         g = {idx[t] for t in set(q["supporting_facts"]["title"])}
@@ -205,6 +206,8 @@ def main():
             st = stats[name]
             a5, a10 = g <= set(order[:5]), g <= set(order[:10])
             st[0] += a5; st[1] += a10; st[2] += g <= pools[name]
+            flags[name]["all@5"].append(a5); flags[name]["all@10"].append(a10)
+            flags[name]["bridge all@10"].append(a10 if q["type"] == "bridge" else None)
             if q["type"] == "bridge":
                 st[3] += 1; st[4] += a5; st[5] += a10
         if (qi + 1) % 100 == 0:
@@ -213,6 +216,14 @@ def main():
     for name, st in stats.items():
         print(f"{name:28} pool-has-both {100 * st[2] / N:5.1f} | all@5 {100 * st[0] / N:5.1f} all@10 {100 * st[1] / N:5.1f} | "
               f"bridge all@5 {100 * st[4] / st[3]:5.1f} all@10 {100 * st[5] / st[3]:5.1f}")
+    from math import comb
+    base = flags["baseline (rerank pool 30)"]
+    for name in list(stats)[1:]:
+        for m in ("all@5", "all@10", "bridge all@10"):
+            pairs = [(x, y) for x, y in zip(flags[name][m], base[m]) if x is not None]
+            g_ = sum(1 for x, y in pairs if x and not y); l_ = sum(1 for x, y in pairs if y and not x); n_ = g_ + l_
+            p = min(1.0, 2 * sum(comb(n_, i) for i in range(min(g_, l_) + 1)) / 2 ** n_) if n_ else 1.0
+            print(f"paired {name} vs baseline on {m}: gained {g_} lost {l_} p={p:.4f}")
     print(f"DeepSeek: {llm.calls} fresh calls, ${llm.spent:.3f} (cap ${a.cap_usd})")
 
 

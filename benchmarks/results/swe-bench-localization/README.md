@@ -80,3 +80,12 @@ forcing "look up first". A fresh, untouched set (Django 4.1, SymPy 1.5, xarray, 
 because the Django set above is now tuning data.
 
 Scripts: `benchmarks/scripts/swe_localization.py` (prep, run), `swe_offline_rank.py` (the offline inner loop).
+
+## Agent adoption with a cheaper agent (2026-11-23, `2026-11-23-deepseek-agent-A-N.json`)
+
+The same 25 instances with Claude Code driven by `deepseek-flash` (DeepSeek's Anthropic-compatible endpoint), arm A (files
+only) and arm N (AIKOQL available, neutral prompt that says nothing about tools). Valid runs: A 15 of 25, N 20 of 25; the other
+15 returned no answer (DeepSeek agent ran out of turns or time), so these numbers are partial. **Unprompted lookup use: 2 of 20
+valid N runs (10%)**, against a gate of above 50%. On the 15 instances valid in both arms the right function was found 15/15 in
+both. The reported `$` in the file uses Claude's price list, not DeepSeek's. Conclusion unchanged: no benefit from AIKOQL for
+this task is shown, and none is claimed.

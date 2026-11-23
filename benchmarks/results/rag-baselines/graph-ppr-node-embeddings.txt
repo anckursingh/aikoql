@@ -1,0 +1,15 @@
+graph: 31281 entities, 73413 edges
+baseline (rerank pool 30)    pool-has-both  89.4 | all@5  69.6 all@10  85.8 | bridge all@5  62.7 all@10  82.0
+ppr                          pool-has-both  97.4 | all@5  71.0 all@10  88.4 | bridge all@5  64.5 all@10  85.3
+ppr-rrf                      pool-has-both  97.8 | all@5  69.6 all@10  91.8 | bridge all@5  62.7 all@10  89.6
+node-emb                     pool-has-both  93.0 | all@5  70.2 all@10  86.6 | bridge all@5  63.5 all@10  83.0
+paired ppr vs baseline on all@5: gained 8 lost 1 p=0.0391
+paired ppr vs baseline on all@10: gained 13 lost 0 p=0.0002
+paired ppr vs baseline on bridge all@10: gained 13 lost 0 p=0.0002
+paired ppr-rrf vs baseline on all@5: gained 0 lost 0 p=1.0000
+paired ppr-rrf vs baseline on all@10: gained 36 lost 6 p=0.0000
+paired ppr-rrf vs baseline on bridge all@10: gained 36 lost 6 p=0.0000
+paired node-emb vs baseline on all@5: gained 4 lost 1 p=0.3750
+paired node-emb vs baseline on all@10: gained 4 lost 0 p=0.1250
+paired node-emb vs baseline on bridge all@10: gained 4 lost 0 p=0.1250
+(extraction run, first pass: 5,341 DeepSeek calls, US$0.656 at off-peak rates; 4,896 of 4,896 paragraphs parsed)
