@@ -93,3 +93,8 @@ HotpotQA with a model trained for MS MARCO.
 - With an embedding model installed, the Studio Ask panel does not refuse an unknowable question: its fallback keeps every vector
   neighbour (`h.score > 0.0` in `chat/context.rs`, from CHAT-HYBRID, already on main), so it answers from the nearest facts. The studio
   e2e now runs with no model installed so it tests the refusal path; the model-installed behaviour is a separate bug, not fixed here.
+- Codex review of the branch (P2, `tools/query.rs`, the `pending` list): an unembedded memory is voted into the fusion by both the
+  text list and the `pending` list. Left as is, on purpose: an embedded memory normally appears in the vector list and the text
+  list, so `pending` gives a memory with no vector yet the same two votes (at its text rank) instead of one; without it a memory
+  written a moment ago is crowded out. It applies only while embeddings are being built, and every benchmark here waited for
+  them (`wait_idle`), so none of the measured numbers depend on it.
