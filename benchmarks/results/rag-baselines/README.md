@@ -84,6 +84,28 @@ Accelerate on macOS, pool of 30, no MMR after the rerank (MMR after it cost abou
 - Entity expansion (`entity-expansion.txt`, `../../scripts/entity_expand.py`): bridge all@10 82.0 to at best 84.3, under the
   +3 gate, so it was dropped.
 
+## Answer accuracy with a fixed reader (`qa_bench.py`, `qa-longmemeval-deepseek.json`)
+
+Reader and judge: `deepseek-flash`, temperature 0, the same for every system; the reader gets each system's top 5 user turns with
+their session dates and the question date. 120 LongMemEval-S questions, 20 per type; the semantic leg and reranker ran on all 120.
+Total cost US$0.019 (off-peak rate; cap was US$5). The judge is an LLM with a simple yes/no prompt, not the benchmark's per-type judge.
+
+| Questions | hybrid | hybrid + rerank | AIKOQL |
+|---|---|---|---|
+| knowledge-update (20) | 75 | 95 | 85 |
+| temporal-reasoning (20) | 50 | 50 | 60 |
+| multi-session (20) | 40 | 45 | 45 |
+| single-session-user (20) | 75 | 70 | 80 |
+| **these four (80)** | 60.0 | 65.0 | 67.5 |
+
+Paired on the four: rerank vs hybrid 9 gained / 5 lost (p = 0.42); AIKOQL vs hybrid 8 / 2 (p = 0.11); AIKOQL vs hybrid+rerank
+6 / 4 (p = 0.75). **No difference is significant.** single-session-assistant (10-20%) and single-session-preference (10%) are
+excluded: the harness stores user turns only, so assistant-answer questions cannot be answered, and preference questions need the
+benchmark's rubric judge, not a yes/no match. Including them, all 120: 45.0 / 46.7 / 48.3.
+
+What it does not show: any AIKOQL-specific advantage. Its supersede and valid-time features are not used in this harness, so
+this measures retrieval into answers only.
+
 ## Reading it, and its limits
 
 - The HotpotQA run stored the title twice for AIKOQL (as `description` and inside the content) and once for the other
