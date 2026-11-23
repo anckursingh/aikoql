@@ -22,9 +22,13 @@ use std::time::Duration;
 // Embedding providers
 // ---------------------------------------------------------------------------
 
+pub mod entities;
 pub mod provider;
 pub mod rerank;
 
+#[cfg(feature = "embedding-candle")]
+pub use entities::CandleEntityExtractor;
+pub use entities::{normalize_entity, EntityExtractor, MockEntityExtractor};
 #[cfg(feature = "embedding-candle")]
 pub use provider::CandleEmbedding;
 pub use provider::EmbeddingEnricher;

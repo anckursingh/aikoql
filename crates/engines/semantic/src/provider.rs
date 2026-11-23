@@ -246,8 +246,10 @@ fn write_manifest(dir: &std::path::Path, model_id: &str) -> KResult<()> {
         .map_err(|e| KError::Store(format!("read config.json: {e}")))?;
     let config: serde_json::Value = serde_json::from_str(&config_raw)
         .map_err(|e| KError::Store(format!("parse config.json: {e}")))?;
+    // DistilBERT calls its width `dim`
     let hidden_size = config
         .get("hidden_size")
+        .or_else(|| config.get("dim"))
         .and_then(|v| v.as_u64())
         .ok_or_else(|| KError::Store("config.json has no hidden_size".into()))?;
     let mut files = serde_json::Map::new();
@@ -310,6 +312,7 @@ pub(crate) fn verify_install(dir: &std::path::Path) -> KResult<()> {
         .map_err(|e| KError::Store(format!("parse config.json: {e}")))?;
     let hidden_size = config
         .get("hidden_size")
+        .or_else(|| config.get("dim")) // DistilBERT
         .and_then(|v| v.as_u64())
         .ok_or_else(|| KError::Store("config.json has no hidden_size".into()))?;
     let recorded = m.get("embedding_dimension").and_then(|v| v.as_u64());
@@ -636,6 +639,24 @@ mod tests {
         let p = std::env::temp_dir().join(format!("aikoql-semantic-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&p);
         p
+    }
+
+    #[test]
+    #[cfg(feature = "embedding-candle")]
+    fn a_distilbert_config_installs_its_width_is_called_dim() {
+        // DistilBERT names its width `dim`, not `hidden_size`: an entity-tagging model built on it must install
+        let dir = temp_install_dir("distilbert");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("config.json"), r#"{"dim":768}"#).unwrap();
+        std::fs::write(dir.join("tokenizer.json"), "{}").unwrap();
+        std::fs::write(dir.join("model.safetensors"), b"fake-weights").unwrap();
+        write_manifest(&dir, "test-ner").unwrap();
+        let m: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("manifest.json")).unwrap())
+                .unwrap();
+        assert_eq!(m["embedding_dimension"], 768);
+        verify_install(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
