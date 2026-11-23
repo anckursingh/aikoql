@@ -137,10 +137,16 @@ def main():
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--allow-peak", action="store_true")
     ap.add_argument("--graph", choices=["llm", "rule"], default="llm", help="rule: capitalised-phrase NER (rb.entities), no LLM calls")
+    ap.add_argument("--query-ents", choices=["llm", "rule", "none"], default="llm",
+                    help="seed entities of the question: llm (a DeepSeek call per query), rule (rule NER, no call), none (top-5 paragraphs only)")
+    ap.add_argument("--no-relations", action="store_true", help="ablation: keep the LLM's entities, drop its relations")
+    ap.add_argument("--entities-file", help='JSON {"paragraphs": [[entity,...]], "queries": [[...]]} replacing the extractor (see ner_extract.py)')
+    ap.add_argument("--dump-entities", help="write the entities used, in the --entities-file format")
+    ap.add_argument("--split", type=int, default=0, help="take questions [split, split+n) of the shuffle (held-out run: 500)")
     a = ap.parse_args()
     rows = pq.read_table(a.data).to_pylist()
     random.Random(0).shuffle(rows)
-    qs = rows[:a.n]
+    qs = rows[a.split:a.split + a.n]
     idx, texts = {}, []
     for q in qs:
         for t, s in zip(q["context"]["title"], q["context"]["sentences"]):
@@ -154,13 +160,23 @@ def main():
         d = parse(llm.chat(EXTRACT.format(text=t[:2500]), max_tokens=500))
         return d if isinstance(d, dict) else {}
 
-    if a.graph == "rule":  # control: the same graph, PPR and fusion, entities from the rule-based NER and no relations
+    if a.entities_file:
+        d = json.load(open(a.entities_file))
+        extracted, qents = [{"entities": e} for e in d["paragraphs"]], d["queries"]
+        assert len(extracted) == len(texts) and len(qents) == len(qs), "entities file does not match this corpus"
+    elif a.graph == "rule":  # control: the same graph, PPR and fusion, entities from the rule-based NER and no relations
         extracted = [{"entities": sorted(rb.entities(t))} for t in texts]
         qents = [sorted(rb.entities(q["question"])) for q in qs]
     else:
         with ThreadPoolExecutor(a.workers) as pool:
             extracted = list(pool.map(ext, texts))
             qents = list(pool.map(lambda q: [e for e in (parse(llm.chat(QUERY.format(q=q["question"]), max_tokens=200)) or []) if isinstance(e, str)], qs))
+    if a.query_ents != "llm":  # ablation: how much of the gain needs an LLM call at query time
+        qents = [sorted(rb.entities(q["question"])) if a.query_ents == "rule" else [] for q in qs]
+    if a.no_relations:
+        extracted = [{"entities": e.get("entities", [])} for e in extracted]
+    if a.dump_entities:
+        json.dump({"paragraphs": [e.get("entities", []) for e in extracted], "queries": qents}, open(a.dump_entities, "w"))
     llm.flush()
     print(f"extraction: {llm.calls} fresh calls, ${llm.spent:.3f}; {sum(1 for e in extracted if e)} / {len(texts)} paragraphs parsed", file=sys.stderr)
 
