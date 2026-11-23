@@ -14,7 +14,7 @@ waits for off-peak unless --allow-peak, prices every call at the rate in force, 
 Replies are cached on disk, so a rerun costs nothing. The key is read from --key-file and never printed or stored.
 AIKOQL's supersede / valid-time features are NOT exercised: this measures retrieval -> answer, not those features.
 """
-import argparse, hashlib, json, os, random, shutil, sys, tempfile, time, urllib.request
+import argparse, hashlib, json, os, random, shutil, sys, tempfile, threading, time, urllib.request
 from datetime import datetime, timezone
 from math import comb
 from pathlib import Path
@@ -38,6 +38,7 @@ class Deepseek:
     def __init__(self, key, cap, allow_peak, cache_path):
         self.key, self.cap, self.allow_peak = key, cap, allow_peak
         self.spent, self.calls = 0.0, 0
+        self.lock = threading.Lock()  # chat() may be called from several threads
         self.cache_path = cache_path
         self.cache = json.loads(Path(cache_path).read_text()) if Path(cache_path).exists() else {}
 
@@ -66,14 +67,21 @@ class Deepseek:
         hit, miss = u.get("prompt_cache_hit_tokens", 0), u.get("prompt_cache_miss_tokens", u.get("prompt_tokens", 0))
         p_hit, p_miss, p_out = PEAK[MODEL]
         f = 1.0 if is_peak() else 0.5
-        self.spent += f * (hit * p_hit + miss * p_miss + u.get("completion_tokens", 0) * p_out) / 1e6
-        self.calls += 1
+        cost = f * (hit * p_hit + miss * p_miss + u.get("completion_tokens", 0) * p_out) / 1e6
         text = (r["choices"][0]["message"].get("content") or "").strip()
         if not text:  # a reasoning model can spend the whole budget thinking; an empty reply must not read as "no"
             raise SystemExit(f"empty reply (finish_reason {r['choices'][0].get('finish_reason')}); raise max_tokens")
-        self.cache[h] = text
-        Path(self.cache_path).write_text(json.dumps(self.cache))
+        with self.lock:
+            self.spent += cost
+            self.calls += 1
+            self.cache[h] = text
+            if self.calls % 25 == 0:
+                Path(self.cache_path).write_text(json.dumps(self.cache))
         return text
+
+    def flush(self):
+        with self.lock:
+            Path(self.cache_path).write_text(json.dumps(self.cache))
 
 
 READER = """You answer questions about a user from notes of their past conversations. Each note is one user message with its date.
@@ -155,6 +163,7 @@ def main():
                   + f"  ${llm.spent:.3f}", file=sys.stderr, flush=True)
             Path(a.out).write_text(json.dumps({"model": MODEL, "spent_usd": round(llm.spent, 4), "rows": rows}, indent=1))
     finally:
+        llm.flush()
         mcp.close()
         shutil.rmtree(work, ignore_errors=True)
     names = ["hybrid", "hybrid+rerank", "aikoql"]
