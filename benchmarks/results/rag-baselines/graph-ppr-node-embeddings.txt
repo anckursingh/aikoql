@@ -13,3 +13,19 @@ paired node-emb vs baseline on all@5: gained 4 lost 1 p=0.3750
 paired node-emb vs baseline on all@10: gained 4 lost 0 p=0.1250
 paired node-emb vs baseline on bridge all@10: gained 4 lost 0 p=0.1250
 (extraction run, first pass: 5,341 DeepSeek calls, US$0.656 at off-peak rates; 4,896 of 4,896 paragraphs parsed)
+
+# control: same graph, PPR and fusion, entities by the rule-based NER (--graph rule), no LLM
+graph: 37435 entities, 57608 edges
+baseline (rerank pool 30)    pool-has-both  89.4 | all@5  69.6 all@10  85.8 | bridge all@5  62.7 all@10  82.0
+ppr                          pool-has-both  92.0 | all@5  70.8 all@10  86.8 | bridge all@5  64.2 all@10  83.2
+ppr-rrf                      pool-has-both  92.4 | all@5  69.6 all@10  85.4 | bridge all@5  62.7 all@10  81.7
+node-emb                     pool-has-both  90.2 | all@5  70.0 all@10  86.2 | bridge all@5  63.2 all@10  82.5
+paired ppr vs baseline on all@5: gained 6 lost 0 p=0.0312
+paired ppr vs baseline on all@10: gained 6 lost 1 p=0.1250
+paired ppr vs baseline on bridge all@10: gained 6 lost 1 p=0.1250
+paired ppr-rrf vs baseline on all@5: gained 0 lost 0 p=1.0000
+paired ppr-rrf vs baseline on all@10: gained 20 lost 22 p=0.8776
+paired ppr-rrf vs baseline on bridge all@10: gained 20 lost 21 p=1.0000
+paired node-emb vs baseline on all@5: gained 2 lost 0 p=0.5000
+paired node-emb vs baseline on all@10: gained 2 lost 0 p=0.5000
+paired node-emb vs baseline on bridge all@10: gained 2 lost 0 p=0.5000

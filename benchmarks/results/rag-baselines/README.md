@@ -119,7 +119,11 @@ shipped reranker (hybrid top 30 + L-6 cross-encoder). Offline experiment, **not 
 | baseline order fused with PPR order (RRF) | 97.8 | 69.6 | **91.8** | **89.6** | 36 gained / 6 lost, p < 0.0001 |
 | node embeddings (DeepWalk-style, item 8) | 93.0 | 70.2 | 86.6 | 83.0 | 4 / 0, p = 0.125 (all@5: 4 / 1, p = 0.375) |
 
-The gate for item 7 was +3 points on bridge all@10 and it is met (+3.3 and +7.6). The gain is in the top 10, not the top 5.
+The gate for item 7 was +3 points on bridge all@10 and it is met (+3.3 and +7.6). The gain is in ranks 6 to 10, not the top 5
+(the reranked top 5 are PPR seeds, so fusion leaves them in place). **Control** (`--graph rule`, same PPR and fusion, entities by
+the rule-based NER, no LLM): bridge all@10 81.7 for the fused variant against the 82.0 baseline (20 gained / 21 lost, p = 1.0),
+and 83.2 for PPR candidates (p = 0.125). So the gain comes from the LLM-extracted graph, not from PPR or fusion by themselves.
+Not done: the comparison with HippoRAG's published recall.
 Item 8 (node embeddings) adds under +1 point and is not significant: **killed**. Limits: HotpotQA is the dataset this
 approach (HippoRAG) was built for; the graph is built by an external LLM (the paragraph text leaves the machine); extraction cost
 and latency per document at ingestion are not included in AIKOQL's current no-LLM ingestion path.

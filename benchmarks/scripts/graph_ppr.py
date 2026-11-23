@@ -136,6 +136,7 @@ def main():
     ap.add_argument("--cache", default="graph-cache.json")
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--allow-peak", action="store_true")
+    ap.add_argument("--graph", choices=["llm", "rule"], default="llm", help="rule: capitalised-phrase NER (rb.entities), no LLM calls")
     a = ap.parse_args()
     rows = pq.read_table(a.data).to_pylist()
     random.Random(0).shuffle(rows)
@@ -147,15 +148,19 @@ def main():
                 idx[t] = len(texts)
                 texts.append(f"{t}. " + " ".join(s))
     llm = Deepseek(Path(a.key_file).read_text().strip(), a.cap_usd, a.allow_peak, a.cache)
-    print(f"{len(qs)} questions, {len(texts)} paragraphs; extracting", file=sys.stderr)
+    print(f"{len(qs)} questions, {len(texts)} paragraphs; graph = {a.graph}", file=sys.stderr)
 
     def ext(t):
         d = parse(llm.chat(EXTRACT.format(text=t[:2500]), max_tokens=500))
         return d if isinstance(d, dict) else {}
 
-    with ThreadPoolExecutor(a.workers) as pool:
-        extracted = list(pool.map(ext, texts))
-        qents = list(pool.map(lambda q: [e for e in (parse(llm.chat(QUERY.format(q=q["question"]), max_tokens=200)) or []) if isinstance(e, str)], qs))
+    if a.graph == "rule":  # control: the same graph, PPR and fusion, entities from the rule-based NER and no relations
+        extracted = [{"entities": sorted(rb.entities(t))} for t in texts]
+        qents = [sorted(rb.entities(q["question"])) for q in qs]
+    else:
+        with ThreadPoolExecutor(a.workers) as pool:
+            extracted = list(pool.map(ext, texts))
+            qents = list(pool.map(lambda q: [e for e in (parse(llm.chat(QUERY.format(q=q["question"]), max_tokens=200)) or []) if isinstance(e, str)], qs))
     llm.flush()
     print(f"extraction: {llm.calls} fresh calls, ${llm.spent:.3f}; {sum(1 for e in extracted if e)} / {len(texts)} paragraphs parsed", file=sys.stderr)
 
