@@ -36,4 +36,7 @@ paired ppr-pool-keep5 vs baseline on bridge all@10: gained 41 lost 10 p=0.0000
 # Where the time goes (995 and 4,941 memories): building the graph per search 9-21 ms; the second reranker pass over the added memories is the rest.
 #   Storing a memory costs about 26 ms more (995 memories: 36 s -> 62 s).
 # The LongMemEval reranker-only baseline (lme-aikoql-rerank.json) was run on an earlier build of the same code with the entity step absent; the entity-on run used this build.
+# The HotpotQA table above came from the build before the review fixes (superseded-memory filter, result dedup, per-memory scores). They cannot change it: the order is unchanged
+# (only score values were clamped), the dedup touches results past the 35th, and no HotpotQA memory has an end to its valid time. Install path checked on the final build: no --entity-model
+# flag, the model installed from the Hub, entity_graph.model = anckursingh/aikoql.
 # Not computed: end-to-end paired p-values for the table above (the harness keeps aggregates only).

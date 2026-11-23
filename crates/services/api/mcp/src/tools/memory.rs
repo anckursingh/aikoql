@@ -637,7 +637,10 @@ pub(crate) fn tool_memory_search(k: &Kernel, args: &J) -> Result<J, String> {
             let leg = entity_leg(k, args, query, trust_want);
             let build_ms = t0.elapsed().as_millis() as u64;
             if let Some(l) = &leg {
-                graph_info = json!({"memories": l.total, "memories_with_entities": l.with_entities, "build_ms": build_ms});
+                graph_info = json!({
+                    "model": crate::tools::query::entity_extractor().map(|e| e.model_id()),
+                    "memories": l.total, "memories_with_entities": l.with_entities, "build_ms": build_ms
+                });
             }
             crate::tools::query::rerank_hits_graph(&*r, query, hits, leg.as_ref())
         }
@@ -1148,6 +1151,10 @@ mod tests {
         assert!(!names(&with).contains(&"c".to_string()), "{with}");
         assert_eq!(with["entity_graph"]["memories"], 3);
         assert_eq!(with["entity_graph"]["memories_with_entities"], 3);
+        assert_eq!(
+            with["entity_graph"]["model"], "mock-capitalised",
+            "the response names the entity model, as reranked_by names the reranker"
+        );
         // a memory that is superseded, or deleted, is not walked to (the first stage already leaves it out)
         let koid_of = |name: &str| {
             with["results"]
