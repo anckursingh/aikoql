@@ -167,7 +167,9 @@ pub use ontology::{
 };
 
 mod embedding;
+mod embedding_codec;
 pub use embedding::{cosine_similarity, EmbeddingProvider, MockEmbeddingProvider};
+pub use embedding_codec::{decode_embeddings, encode_embeddings};
 mod multimodal_embedding;
 pub use multimodal_embedding::{
     MockMultimodalEmbeddingProvider, MultimodalEmbeddingInput, MultimodalEmbeddingProvider,

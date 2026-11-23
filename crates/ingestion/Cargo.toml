@@ -7,6 +7,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+half = "2"
 aikoql-kernel = { path = "../kernel" }
 # PDF text (per-page extract_text_chunks) + embedded-image extraction.
 # pdf-extract (0.9) was dropped in the DoD 19 root-cause fix: it joins pages

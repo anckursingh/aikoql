@@ -790,18 +790,15 @@ pub(crate) fn run_ingest_dir(
         eprintln!("serialize ir: {}", e);
         std::process::exit(1);
     });
-    let emb_json = serde_json::to_string(&entity_embeddings).unwrap_or_else(|e| {
-        eprintln!("serialize entity_embeddings: {}", e);
-        std::process::exit(1);
-    });
-    let mut props = snapshot_manifest_props(&result.ir, path, ir_json, emb_json);
+    let emb = aikoql_ingestion::encode_embeddings(&entity_embeddings);
+    let mut props = snapshot_manifest_props(&result.ir, path, ir_json, emb);
     // Which model made these embeddings: a query is only scored with the same one.
     if let Some(id) = embedding_identity.filter(|i| !i.is_empty()) {
         props.insert("embedding_model".into(), Value::Text(id));
     }
 
     // Same exact-once-replay trap as entity KOs: without resolving the key,
-    // a re-ingest would keep the stale ir_json/entity_embeddings forever.
+    // a re-ingest would keep the stale ir_json/entity_embeddings_f16 forever.
     // P0-1: create goes through ingest_observation (sanctioned ingestion
     // op); the update carries no kernel-managed extensions.
     let idem = format!("ingest-dir-{}", path);
@@ -903,7 +900,7 @@ pub(crate) fn snapshot_manifest_props(
     ir: &aikoql_ingestion::KnowledgeIr,
     path: &str,
     ir_json: String,
-    entity_embeddings_json: String,
+    entity_embeddings: Vec<u8>,
 ) -> PropertyMap {
     let mut props = PropertyMap::new();
     props.insert("source_path".into(), Value::Text(path.to_string()));
@@ -918,8 +915,8 @@ pub(crate) fn snapshot_manifest_props(
     }
     props.insert("ir_json".into(), Value::Text(ir_json));
     props.insert(
-        "entity_embeddings".into(),
-        Value::Text(entity_embeddings_json),
+        "entity_embeddings_f16".into(),
+        Value::Bytes(entity_embeddings),
     );
     props
 }

@@ -198,6 +198,7 @@ dependencies = [
  "aikoql-storage-v2",
  "criterion",
  "flate2",
+ "half",
  "lopdf",
  "mysql",
  "proc-macro2",

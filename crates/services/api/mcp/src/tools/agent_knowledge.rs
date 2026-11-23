@@ -91,9 +91,9 @@ fn tool_compile_context_inner(k: &Kernel, args: &J, db_path: &str, hex: &str) ->
     // do (ingest alone writes them). Skip the embed otherwise: a scalar-CPU
     // forward pass (~seconds) inside the caller's socket budget is pure
     // waste (device-eval: embed ran, scored nothing, client timed out).
-    let semantic_possible = snapshot.as_ref().is_some_and(|ko| {
-        matches!(ko.properties.get("entity_embeddings"), Some(Value::Text(t)) if !t.is_empty())
-    });
+    let semantic_possible = snapshot
+        .as_ref()
+        .is_some_and(|ko| entity_embedding_bytes(ko).is_some_and(|b| !b.is_empty()));
     // The model that made this index's embeddings (absent on indexes from before it was recorded).
     let recorded_model =
         snapshot
@@ -226,6 +226,18 @@ fn tool_compile_context_inner(k: &Kernel, args: &J, db_path: &str, hex: &str) ->
 /// dominate the request).
 pub(crate) type EmbeddingMap = HashMap<String, Vec<f32>>;
 
+/// The snapshot's entity vectors: the binary property, or the JSON text older snapshots carry.
+fn entity_embedding_bytes(ko: &aikoql_kernel::knowledge::kom::KnowledgeObject) -> Option<&[u8]> {
+    match (
+        ko.properties.get("entity_embeddings_f16"),
+        ko.properties.get("entity_embeddings"),
+    ) {
+        (Some(Value::Bytes(b)), _) => Some(b),
+        (_, Some(Value::Text(t))) => Some(t.as_bytes()),
+        _ => None,
+    }
+}
+
 pub(crate) fn semantic_scores(
     k: &Kernel,
     args: &J,
@@ -245,11 +257,8 @@ pub(crate) fn semantic_scores(
     let koid = KOID::from_hex(hex).ok()?;
     let ctx = KnowledgeContext::from(subject_of(args));
     let ko = k.get(ctx, &koid).ok()?;
-    let txt = match ko.properties.get("entity_embeddings") {
-        Some(Value::Text(t)) => t,
-        _ => return None, // snapshot predates semantic ingest → lexical-only
-    };
-    let parsed: HashMap<String, Vec<f32>> = serde_json::from_str(txt).ok()?;
+    // none: snapshot predates semantic ingest → lexical-only
+    let parsed = aikoql_ingestion::decode_embeddings(entity_embedding_bytes(&ko)?)?;
     let arc = Arc::new(parsed);
     EMB_CACHE
         .lock()

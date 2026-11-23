@@ -31,29 +31,34 @@ fn main() {
     let ctx = KnowledgeContext::from(&Subject::with_roles("mcp-agent", &["admin"]));
 
     // Find the ingested-directory snapshot KO and pull its two JSON blobs.
-    let mut snap: Option<(String, String)> = None;
+    let mut snap: Option<(String, Vec<u8>)> = None;
     for (koid, ..) in k.scan_heads().expect("scan heads") {
         if let Ok(ko) = k.get(ctx.clone(), &koid) {
             if ko.metadata.type_name != "aikoql:ingested-directory" {
                 continue;
             }
-            let prop = |name: &str| {
-                ko.properties.get(name).and_then(|v| match v {
-                    Value::Text(t) => Some(t.clone()),
-                    _ => None,
-                })
+            let text = |name: &str| match ko.properties.get(name) {
+                Some(Value::Text(t)) => Some(t.clone()),
+                _ => None,
             };
-            if let (Some(ir), Some(emb)) = (prop("ir_json"), prop("entity_embeddings")) {
+            let emb = match (
+                ko.properties.get("entity_embeddings_f16"),
+                ko.properties.get("entity_embeddings"),
+            ) {
+                (Some(Value::Bytes(b)), _) => Some(b.clone()),
+                (_, Some(Value::Text(t))) => Some(t.clone().into_bytes()),
+                _ => None,
+            };
+            if let (Some(ir), Some(emb)) = (text("ir_json"), emb) {
                 snap = Some((ir, emb));
                 break;
             }
         }
     }
-    let (ir_json, embeddings_json) = snap.expect("no dir snapshot in db");
+    let (ir_json, embeddings) = snap.expect("no dir snapshot in db");
 
     let ir: KnowledgeIr = serde_json::from_str(&ir_json).expect("parse ir_json");
-    let stored: HashMap<String, Vec<f32>> =
-        serde_json::from_str(&embeddings_json).expect("parse entity_embeddings");
+    let stored = aikoql_ingestion::decode_embeddings(&embeddings).expect("parse entity_embeddings");
 
     let p = CandleEmbedding::new().expect("candle model");
     let task_emb = p.embed(task, None).expect("embed task");
