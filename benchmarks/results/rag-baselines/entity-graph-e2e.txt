@@ -1,0 +1,34 @@
+# Entity linking in memory_search, through AIKOQL itself (release build, installed models: all-MiniLM-L6-v2, ms-marco-MiniLM-L-6-v2, the entity tagger)
+# HotpotQA distractor, questions 500-999 of the seeded shuffle (the entity tagger was trained on 0-499 only), 4,941 paragraphs stored as memories.
+# entity-off = AIKOQL_ENTITY_MODEL=none (the reranker alone); entity-on = the tagger loaded. recall_all@N = both supporting paragraphs in the top N.
+
+  aikoql: 500/500 queries ran the semantic leg, reranked by ['cross-encoder/ms-marco-MiniLM-L-6-v2'], median 585 ms
+  aikoql: 500/500 queries ran the semantic leg, reranked by ['cross-encoder/ms-marco-MiniLM-L-6-v2'], median 693 ms
+overall
+  system     recall_all@2   recall_all@5   recall_any@5  recall_all@10      n
+  bm25               25.2           51.2           96.2           71.2    500
+  dense              31.8           56.0           96.0           68.0    500
+  hybrid             33.4           61.6           97.2           76.2    500
+  graph              19.6           56.2           96.0           74.0    500
+  rerank             47.2           71.6           99.6           86.6    500
+  entity-off           46.6           72.2           99.6           87.8    500
+  entity-on           46.6           72.6           99.6           93.0    500
+
+
+# The same shape offline on the same questions, paired exact tests against the reranker alone (graph_ppr.py --split 500 --walk-add 5 --entities-file <Rust extractor output>):
+baseline (rerank pool 30)    pool-has-both  90.4 | all@5  71.6 all@10  86.0 | bridge all@5  65.3 all@10  82.4
+ppr-pool-keep5               pool-has-both  98.4 | all@5  72.6 all@10  92.2 | bridge all@5  66.6 all@10  90.2
+paired ppr-pool-keep5 vs baseline on all@2: gained 2 lost 0 p=0.5000
+paired ppr-pool-keep5 vs baseline on all@5: gained 6 lost 1 p=0.1250
+paired ppr-pool-keep5 vs baseline on all@10: gained 41 lost 10 p=0.0000
+paired ppr-pool-keep5 vs baseline on bridge all@10: gained 41 lost 10 p=0.0000
+
+# Shapes tried and dropped: fusing the walk into the whole list gave both-in-top-2 46.6 -> 36.4 through AIKOQL (offline paired: gained 29, lost 69, p = 0.0001).
+#   Adding 10 memories instead of 5: all@10 93.8 through AIKOQL at a median 830 ms (offline 93.6); 3 added: offline 92.0.
+
+# LongMemEval-S, 120 questions, through AIKOQL, paired against lme-aikoql-rerank.json (reranker only):
+#   all@5 92.5 vs 93.3 (gained 1, lost 2, p = 1.0); all@10 96.7 vs 95.8 (gained 1, lost 0); any@5 98.3 vs 98.3. No significant difference: no loss, no gain.
+
+# Where the time goes (995 and 4,941 memories): building the graph per search 9-21 ms; the second reranker pass over the added memories is the rest.
+#   Storing a memory costs about 26 ms more (995 memories: 36 s -> 62 s).
+# Not computed: end-to-end paired p-values for the table above (the harness keeps aggregates only).

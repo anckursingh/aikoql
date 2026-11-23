@@ -113,7 +113,7 @@ impl CandleEntityExtractor {
     pub const MAX_TOKENS: usize = 320;
     const LABELS: usize = 3;
 
-    /// Load an installed model (`aikoql model install <your-hf-account>/aikoql-entities`). No network.
+    /// Load an installed model (`aikoql model install anckursingh/aikoql`). No network.
     pub fn from_local(dir: &std::path::Path) -> KResult<Self> {
         use aikoql_kernel::KError;
         crate::provider::verify_install(dir)?;
@@ -435,7 +435,7 @@ mod tests {
         }
     }
 
-    /// The real model, when one is installed (`aikoql model install anckursingh/aikoql-entities`), or the directory in
+    /// The real model, when one is installed (`aikoql model install anckursingh/aikoql`), or the directory in
     /// `AIKOQL_ENTITY_TEST_MODEL`.
     #[cfg(feature = "embedding-candle")]
     fn installed() -> Option<std::path::PathBuf> {
@@ -443,7 +443,7 @@ mod tests {
             .map(std::path::PathBuf::from)
             .or_else(|| {
                 let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?;
-                Some(std::path::PathBuf::from(home).join(".aikoql/models/aikoql-entities"))
+                Some(std::path::PathBuf::from(home).join(".aikoql/models/aikoql"))
             })?;
         dir.is_dir().then_some(dir)
     }

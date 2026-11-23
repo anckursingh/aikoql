@@ -64,7 +64,7 @@ pub(crate) fn print_usage() {
         "  --embedding-base-url U  OpenAI-compatible base URL (default: http://localhost:11434)\n",
         "  --embedding-model M     Model id: a local model installed with `model install` (default: sentence-transformers/all-MiniLM-L6-v2), or with the http provider an endpoint model (default: nomic-embed-text)\n",
         "  --rerank-model M        Cross-encoder that re-scores memory_search and recall candidates: an installed local model id, \"none\" to turn it off (default: cross-encoder/ms-marco-MiniLM-L-6-v2 when installed with `model install`)\n",
-        "  --entity-model M        Entity-tagging model that links memories by the entities they mention, so a search can follow a shared entity to a second memory: an installed local model id, \"none\" to turn it off (default: anckursingh/aikoql-entities when installed with `model install`)\n",
+        "  --entity-model M        Entity-tagging model that links memories by the entities they mention, so a search can follow a shared entity to a second memory: an installed local model id, \"none\" to turn it off (default: anckursingh/aikoql when installed with `model install`)\n",
         "  --embedding-api-key K   API key for remote endpoints (omit for Ollama)\n",
         "  --model-dir DIR         Local embedding model store (default: ~/.aikoql/models)\n",
         "  --config PATH           TOML config file (auto: ./aikoql.toml, then /etc/aikoql/aikoql.toml)\n",

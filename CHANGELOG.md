@@ -11,6 +11,21 @@ at v0.1.19 (the last pre-launch tag); older history lives in the git tags
 
 Indexes made from now on keep entity embeddings as an `entity_embeddings_f16` binary property (2 bytes a float, instead of about 11 as JSON text): the vector data is at least 5x smaller, and indexing `crates/ingestion` produced a 14.8 MB database against 33.7 MB. Rankings were identical on 15 of 15 test questions. Older indexes still load; a server older than this version reads a new index as keyword-only.
 
+### Optional entity linking for `memory_search`: a search can follow an entity two memories share
+
+`aikoql model install anckursingh/aikoql` installs a small local entity tagger (a DistilBERT; no LLM, nothing leaves the
+machine; `--entity-model`, `entity_model` in the TOML, `none` turns it off; with no model installed nothing changes). With
+it, `memory_store` and `memory_update` record the entities each memory mentions (as integer ids in the same write, invisible
+to text search, the embedder and the reranker), and `memory_search` (when the reranker is also loaded) walks from the question's
+entities and the best five reranked hits, adds the walk's top 5 memories to the reranker's pool, and fuses the walk's order in
+below the reranker's top five. Only memories the caller may read take part, so nothing is walked across owners. On HotpotQA
+questions the model never saw (500, through AIKOQL) both supporting paragraphs are in the top 10 for 93.0% of questions
+against 87.8% without it, with top 2 and top 5 unchanged (46.6% and 72.2% to 72.6%); a search takes a median 693 ms
+against 585 ms and a stored memory about 26 ms longer. On LongMemEval-S (120 questions) it made no significant difference
+(all@5 92.5% against 93.3%). Memories stored before the model was installed get their entities when the memory directory is
+next imported (at start). `recall` and `compile_context` do not use it. The model was trained on one source (HotpotQA
+paragraphs, labelled by DeepSeek); `docs/RETRIEVAL-ASSESSMENT.md` item 7 has the whole study, including what failed.
+
 ### Optional cross-encoder reranking for `memory_search` and `recall`
 
 `aikoql model install cross-encoder/ms-marco-MiniLM-L-6-v2` enables a reranking stage (`--rerank-model`, `rerank_model` in

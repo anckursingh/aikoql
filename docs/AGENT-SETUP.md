@@ -36,6 +36,11 @@ Paste this to your agent:
    - **Optional reranking for agent memory.** `aikoql model install cross-encoder/ms-marco-MiniLM-L-6-v2` makes `memory_search` and
      `recall` re-score their top 30 (about 0.6 s a search on CPU instead of 0.06 s). `--rerank-model none` turns it off. Code lookups
      (`compile_context`) are not reranked.
+   - **Optional entity linking for agent memory.** `aikoql model install anckursingh/aikoql` (needs the reranker too) tags each
+     memory with the entities it mentions when it is stored; `memory_search` then follows an entity two memories share to a
+     second memory the question's own words do not reach (about 0.1 s more a search). Everything runs locally, nothing is
+     sent anywhere. `--entity-model none` turns it off. Memories stored before the model was installed get their entities the
+     next time the server imports its memory directory (at start). `recall` and `compile_context` do not use it.
    - **The embedding model is optional, and the choice is yours.** Without one the index still works, matching by
      keywords only. With one, questions in your own words find much more: `aikoql model install` fetches the default
      (all-MiniLM-L6-v2, about 90 MB, runs offline). To use a different local model, install it

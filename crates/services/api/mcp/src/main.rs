@@ -221,7 +221,7 @@ pub(crate) fn load_entity_extractor(
     #[cfg(feature = "embedding-candle")]
     {
         use aikoql_semantic::provider::model_slug;
-        const DEFAULT: &str = "anckursingh/aikoql-entities";
+        const DEFAULT: &str = "anckursingh/aikoql";
         if wanted == "none" {
             return Ok(None);
         }
