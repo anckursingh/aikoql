@@ -335,15 +335,22 @@ pub(crate) fn tool_find_similar(k: &Kernel, args: &J) -> Result<J, String> {
 /// scaled so the best is exactly 1.0. One scale for the caller, non-increasing in the returned order; a tie keeps the
 /// key that appeared first (earlier list, earlier rank).
 pub(crate) fn rrf_fuse<K: Ord + Clone>(lists: &[Vec<K>]) -> Vec<(K, f32)> {
+    let weighted: Vec<(Vec<K>, f32)> = lists.iter().map(|l| (l.clone(), 1.0)).collect();
+    rrf_fuse_weighted(&weighted)
+}
+
+/// `rrf_fuse` with a weight per list: a key's score is the sum of `weight / (60 + rank)` over the lists it is in, scaled so the best
+/// is 1.0 (unless every score is 0). A list weighted 0 adds nothing; weights of 1.0 everywhere are exactly `rrf_fuse`.
+pub(crate) fn rrf_fuse_weighted<K: Ord + Clone>(lists: &[(Vec<K>, f32)]) -> Vec<(K, f32)> {
     let mut order: Vec<K> = Vec::new();
     let mut score: std::collections::BTreeMap<K, f32> = Default::default();
-    for list in lists {
+    for (list, weight) in lists {
         for (i, key) in list.iter().enumerate() {
             let e = score.entry(key.clone()).or_insert_with(|| {
                 order.push(key.clone());
                 0.0
             });
-            *e += 1.0 / (61.0 + i as f32);
+            *e += weight / (61.0 + i as f32);
         }
     }
     let mut out: Vec<(K, f32)> = order
@@ -355,7 +362,50 @@ pub(crate) fn rrf_fuse<K: Ord + Clone>(lists: &[Vec<K>]) -> Vec<(K, f32)> {
         .collect();
     out.sort_by(|a, b| b.1.total_cmp(&a.1)); // stable: ties keep first-seen order
     let top = out.first().map_or(1.0, |x| x.1);
-    out.into_iter().map(|(k, s)| (k, s / top)).collect()
+    if top > 0.0 {
+        out.into_iter().map(|(k, s)| (k, s / top)).collect()
+    } else {
+        out
+    }
+}
+
+/// The entity walk for a search that has no reranker: the first stage's best `KEEP_TOP` stay, the walk's best find is fourth, the rest
+/// follow in their order. Scores are held non-increasing in the order returned. Without a leg or a find, the hits are unchanged.
+pub(crate) fn promote_walk_find(
+    mut hits: Vec<crate::ScoredKO>,
+    leg: &crate::tools::entity_graph::EntityLeg,
+) -> Vec<crate::ScoredKO> {
+    if hits.is_empty() {
+        return hits; // nothing to walk from: the question's entities alone do not make an answer
+    }
+    let top: Vec<aikoql_kernel::KOID> = hits.iter().take(WALK_SEEDS).map(|h| h.ko.koid).collect();
+    let head: Vec<aikoql_kernel::KOID> = hits.iter().take(KEEP_TOP).map(|h| h.ko.koid).collect();
+    let Some(find) = leg
+        .ranked(&top, WALK_LIST, true)
+        .into_iter()
+        .find(|k| !top.contains(k) && !head.contains(k))
+    else {
+        return hits;
+    };
+    // lifted out of the hits if it is among them, otherwise taken from the leg (which holds only memories the caller may read)
+    let mut found = match hits.iter().position(|h| h.ko.koid == find) {
+        Some(i) => hits.remove(i),
+        None => match leg.ko(&find) {
+            Some(ko) => crate::ScoredKO {
+                ko: ko.clone(),
+                score: 0.0,
+                index_lag_ms: 0,
+            },
+            None => return hits,
+        },
+    };
+    let at = KEEP_TOP.min(hits.len());
+    // it takes the score of the hit just above it, so the order's scores stay non-increasing and nothing else changes
+    found.score = hits
+        .get(at.wrapping_sub(1))
+        .map_or(found.score, |h| h.score);
+    hits.insert(at, found);
+    hits
 }
 
 /// MEM-RYW — the semantic search `recall` and `memory_search` run when the question embeds: the vector list and the
@@ -414,8 +464,12 @@ pub(crate) fn vector_led(
         lists.push(list);
     }
     lists.push(pending);
+    // the vector list and the pending list (a memory with no vector yet, standing in for one) count fully; the keyword list counts
+    // `text_weight()` (1.0 unless the embedder is strong enough to want less)
+    let weights = [1.0, text_weight(), 1.0];
+    let weighted: Vec<(Vec<aikoql_kernel::KOID>, f32)> = lists.into_iter().zip(weights).collect();
     // each hit's score becomes its fused rank score: memory_search's MMR divides by the top score
-    Ok(rrf_fuse(&lists)
+    Ok(rrf_fuse_weighted(&weighted)
         .into_iter()
         .take(want)
         .filter_map(|(koid, r)| {
@@ -425,6 +479,19 @@ pub(crate) fn vector_led(
             })
         })
         .collect())
+}
+
+/// How much the keyword list counts in the fusion of a search, against 1.0 for the vector list. 1.0 is the plain fusion (the default,
+/// and the right one for the small default embedder); a strong embedder does better with less, measured on HotpotQA, 2Wiki and
+/// MuSiQue (benchmarks/results/hipporag-comparison). Set once at start from `--text-weight`.
+static TEXT_WEIGHT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3f80_0000); // 1.0f32
+
+pub(crate) fn set_text_weight(w: f32) {
+    TEXT_WEIGHT.store(w.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
+pub(crate) fn text_weight() -> f32 {
+    f32::from_bits(TEXT_WEIGHT.load(std::sync::atomic::Ordering::Relaxed))
 }
 
 /// The reranking model, when one is loaded: a cross-encoder that re-scores the fused top candidates. Held server-wide.
@@ -1832,5 +1899,83 @@ mod tests {
             out.windows(2).all(|w| w[0].score >= w[1].score),
             "scores stay one scale, best first"
         );
+    }
+
+    #[test]
+    fn a_weighted_list_counts_in_proportion_and_a_zero_weight_adds_nothing() {
+        let lists = [vec!["a", "b"], vec!["z", "b"]];
+        let equal = rrf_fuse_weighted(&[(lists[0].clone(), 1.0), (lists[1].clone(), 1.0)]);
+        assert_eq!(equal, rrf_fuse(&lists), "weights of 1.0 are plain rrf_fuse");
+        let none = rrf_fuse_weighted(&[(lists[0].clone(), 1.0), (lists[1].clone(), 0.0)]);
+        assert_eq!(none[0].0, "a");
+        assert_eq!(
+            none.iter().find(|(k, _)| *k == "z").map(|x| x.1),
+            Some(0.0),
+            "a zero-weight list scores nothing"
+        );
+        // b is second in the first list and second in the second: 1/62 + w/62; a is first in the first: 1/61
+        let half = rrf_fuse_weighted(&[(lists[0].clone(), 1.0), (lists[1].clone(), 0.5)]);
+        let order: Vec<&str> = half.iter().map(|(k, _)| *k).collect();
+        assert_eq!(order, ["b", "a", "z"], "{half:?}");
+        assert!(half.windows(2).all(|w| w[0].1 >= w[1].1) && half[0].1 == 1.0);
+    }
+
+    #[test]
+    fn without_a_reranker_the_walks_best_find_is_fourth_and_scores_stay_ordered() {
+        use crate::tools::entity_graph::{entity_key, model_key, EntityLeg};
+        let k = Kernel::open(
+            Arc::new(MemoryEngine::new()),
+            Arc::new(ManualClock::new(10_000)),
+            1,
+        )
+        .unwrap();
+        let hits: Vec<_> = (0..6)
+            .map(|i| {
+                note(
+                    &k,
+                    "alice",
+                    &format!("hit {i}"),
+                    &if i == 0 { vec!["Hub"] } else { vec![] },
+                )
+            })
+            .collect();
+        let b = note(&k, "alice", "unrelated words", &["Hub"]);
+        let mut all = hits.clone();
+        all.push(b.clone());
+        let leg = EntityLeg::new(
+            all,
+            model_key("m"),
+            ["Hub"].iter().filter_map(|e| entity_key(e)).collect(),
+        );
+        let scored_hits: Vec<_> = hits
+            .iter()
+            .enumerate()
+            .map(|(i, h)| scored(h, 1.0 - i as f32 * 0.1))
+            .collect();
+        let out = promote_walk_find(scored_hits.clone(), &leg);
+        let koids: Vec<_> = out.iter().map(|h| h.ko.koid).collect();
+        assert_eq!(&koids[..3], [hits[0].koid, hits[1].koid, hits[2].koid]);
+        assert_eq!(koids[3], b.koid, "the find is fourth");
+        assert_eq!(
+            &koids[4..],
+            [hits[3].koid, hits[4].koid, hits[5].koid],
+            "the rest follow in order"
+        );
+        assert!(
+            out.windows(2).all(|w| w[0].score >= w[1].score),
+            "scores non-increasing"
+        );
+        // a find that is already among the hits moves up, it is not listed twice
+        let mut with_b = scored_hits.clone();
+        with_b.push(scored(&b, 0.01));
+        let out = promote_walk_find(with_b, &leg);
+        let koids: Vec<_> = out.iter().map(|h| h.ko.koid).collect();
+        assert_eq!(koids[3], b.koid);
+        assert_eq!(koids.iter().filter(|x| **x == b.koid).count(), 1);
+        assert_eq!(out.len(), 7);
+        // fewer hits than the head: the find goes last; no hits, nothing to walk from
+        let out = promote_walk_find(scored_hits[..2].to_vec(), &leg);
+        assert_eq!(out.last().unwrap().ko.koid, b.koid);
+        assert!(promote_walk_find(Vec::new(), &leg).is_empty());
     }
 }

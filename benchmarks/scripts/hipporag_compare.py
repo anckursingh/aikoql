@@ -90,6 +90,41 @@ def main():
             return head + finds + [i for i in keep(5) if i not in set(head) and i not in set(finds)]
         for k0, n in ((3, 2), (2, 3), (2, 2), (3, 1), (1, 4)):
             systems[f"promote: reranker top {k0}, then {n} walk finds"] = promote(k0, n)
+        # the reranker's ceiling: with a strong embedder the cross-encoder can lower recall, so also try the embedder without it
+        # and the two scores fused, each with the walk behind the same rank-4 slot
+        def walk_from(seed_list):
+            s2 = defaultdict(float)
+            for e in qents[qi]:
+                if norm(e) in ent_id:
+                    s2[ent_id[norm(e)]] += 1.0
+            for p in seed_list[:SEEDS]:
+                s2[p] += 0.5
+            return [int(i) for i in np.argsort(-ppr(adj, s2)[:len(texts)])[:WALK_LIST]]
+
+        def with_walk(ranked, k0=3, n=1):
+            w = walk_from(ranked)
+            head = ranked[:k0]
+            finds = [i for i in w if i not in set(ranked[:SEEDS]) and i not in set(head)][:n]
+            return head + finds + [i for i in ranked if i not in set(head) and i not in set(finds)]
+        dense_order = [int(i) for i in np.argsort(-ix.dense_scores(question))[:30]]
+        fused_order = rb.rrf([dense_order, order])[:30]  # the embedder's order and the cross-encoder's, reciprocal-rank fused
+        systems["dense + walk (no reranker)"] = with_walk(dense_order)
+        # keyword leg weight: reciprocal-rank fusion of the embedder's top 100 and BM25's top 100, the keyword list counted by w
+        dense100 = [int(i) for i in np.argsort(-ix.dense_scores(question))[:100]]
+        bm25_100 = [int(i) for i in ix.bm25(question, 100)]
+
+        def weighted_rrf(w):
+            sc = defaultdict(float)
+            for r, i in enumerate(dense100):
+                sc[i] += 1.0 / (61 + r)
+            for r, i in enumerate(bm25_100):
+                sc[i] += w / (61 + r)
+            return sorted(sc, key=lambda i: -sc[i])[:30]
+        for w in (0.25, 0.5, 1.0):
+            systems[f"keyword weight {w}, no walk (no reranker)"] = weighted_rrf(w)[:10]
+            systems[f"keyword weight {w} + walk (no reranker)"] = with_walk(weighted_rrf(w))
+        systems["dense and reranker fused"] = fused_order[:10]
+        systems["dense and reranker fused + walk"] = with_walk(fused_order)
         gold_titles = {corpus[i]["title"] for i in g}
         for name, ranked in systems.items():
             r = res[name]

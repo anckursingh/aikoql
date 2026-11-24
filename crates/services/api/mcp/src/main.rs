@@ -462,6 +462,7 @@ fn main() {
         let _ = crate::chat::client::CHAT_CONFIG.set(chat.clone());
     }
     let model_dir_flag = cfg.model_dir;
+    crate::tools::query::set_text_weight(cfg.text_weight);
     let device_name = init_device(&cfg.device);
     info!(device = %device_name, "local models run on");
     let rerank_model = cfg.rerank_model;

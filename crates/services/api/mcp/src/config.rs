@@ -106,6 +106,9 @@ pub(crate) struct RuntimeConfig {
     /// Where the local models run: auto (a GPU when the build has one and the machine has one, else the CPU), cpu, cuda
     /// or metal. A GPU needs a build with the `cuda` or `metal` feature.
     pub device: String,
+    /// How much the keyword list counts in a memory search's fusion, against 1.0 for the vector list. 1.0 (the default) is the plain
+    /// fusion; a strong embedder does better with less (0 = vectors only). Must be a number of at least 0.
+    pub text_weight: f32,
     pub embedding_api_key: Option<String>,
     /// None = default store (~/.aikoql/models).
     pub model_dir: Option<String>,
@@ -255,6 +258,7 @@ struct TomlEmbedding {
     rerank_model: Option<String>,
     entity_model: Option<String>,
     device: Option<String>,
+    text_weight: Option<f32>,
     api_key: Option<String>,
     auto_install: Option<bool>,
 }
@@ -394,6 +398,7 @@ pub(crate) fn load(
         rerank_model: String::new(),
         entity_model: String::new(),
         device: "auto".into(),
+        text_weight: 1.0,
         embedding_api_key: None,
         model_dir: None,
         model_auto_install: false,
@@ -518,6 +523,9 @@ pub(crate) fn load(
             if let Some(v) = e.device {
                 cfg.device = v;
             }
+            if let Some(v) = e.text_weight {
+                cfg.text_weight = valid_text_weight(v)?;
+            }
             cfg.embedding_api_key = e.api_key;
             if let Some(v) = e.auto_install {
                 cfg.model_auto_install = v;
@@ -605,6 +613,12 @@ pub(crate) fn load(
     }
     if let Some(v) = env_opt("AIKOQL_DEVICE") {
         cfg.device = v;
+    }
+    if let Some(v) = env_opt("AIKOQL_TEXT_WEIGHT") {
+        cfg.text_weight = valid_text_weight(
+            v.parse()
+                .map_err(|_| format!("AIKOQL_TEXT_WEIGHT must be a number, got {v:?}"))?,
+        )?;
     }
     if let Some(v) = env_opt("AIKOQL_EMBEDDING_API_KEY") {
         cfg.embedding_api_key = Some(v);
@@ -842,6 +856,14 @@ pub(crate) fn load(
                     .ok_or("--rerank-model requires a value")?;
                 i += 2;
             }
+            "--text-weight" => {
+                let v = args.get(i + 1).ok_or("--text-weight requires a value")?;
+                cfg.text_weight = valid_text_weight(
+                    v.parse()
+                        .map_err(|_| format!("--text-weight must be a number, got {v:?}"))?,
+                )?;
+                i += 2;
+            }
             "--device" => {
                 cfg.device = args
                     .get(i + 1)
@@ -944,6 +966,17 @@ pub(crate) fn load(
 /// Serializes env-mutating tests (process-global state). Shared with
 /// engine.rs's startup-path test, which also reads process env through
 /// load().
+/// The keyword weight must be a finite number of at least 0 (0 = the vector list alone).
+fn valid_text_weight(v: f32) -> Result<f32, String> {
+    if v.is_finite() && v >= 0.0 {
+        Ok(v)
+    } else {
+        Err(format!(
+            "text_weight must be a number of at least 0, got {v}"
+        ))
+    }
+}
+
 #[cfg(test)]
 pub(crate) static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -1094,6 +1127,26 @@ level = "debug"
         let p = tmp_toml("[embedding]\ndevice = \"cuda\"\n");
         let cfg = load_t(&argv(&["aikoql", "--config", &p]), None, None).unwrap();
         assert_eq!(cfg.device, "cuda");
+    }
+
+    #[test]
+    fn the_text_weight_is_a_flag_a_toml_key_one_by_default_and_must_be_a_number_of_at_least_zero() {
+        let cfg = load_t(&argv(&["aikoql"]), None, None).unwrap();
+        assert_eq!(
+            cfg.text_weight, 1.0,
+            "1.0: the plain fusion of keywords and vectors"
+        );
+        let cfg = load_t(&argv(&["aikoql", "--text-weight", "0.25"]), None, None).unwrap();
+        assert_eq!(cfg.text_weight, 0.25);
+        let p = tmp_toml("[embedding]\ntext_weight = 0.0\n");
+        let cfg = load_t(&argv(&["aikoql", "--config", &p]), None, None).unwrap();
+        assert_eq!(cfg.text_weight, 0.0);
+        for bad in ["-1", "nan", "inf", "x"] {
+            assert!(
+                load_t(&argv(&["aikoql", "--text-weight", bad]), None, None).is_err(),
+                "{bad}"
+            );
+        }
     }
 
     #[test]

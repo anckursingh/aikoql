@@ -631,8 +631,9 @@ pub(crate) fn tool_memory_search(k: &Kernel, args: &J) -> Result<J, String> {
     // a cross-encoder re-scores the fused candidates before diversification; with an entity model the memories the
     // best hits share entities with join its pool
     let mut graph_info = J::Null;
+    let mut walked = false;
     let hits = match (semantic, crate::tools::query::reranker()) {
-        (true, Some(r)) => {
+        (true, reranker) => {
             let t0 = std::time::Instant::now();
             let leg = entity_leg(k, args, query, trust_want);
             let build_ms = t0.elapsed().as_millis() as u64;
@@ -642,14 +643,24 @@ pub(crate) fn tool_memory_search(k: &Kernel, args: &J) -> Result<J, String> {
                     "memories": l.total, "memories_with_entities": l.with_entities, "build_ms": build_ms
                 });
             }
-            crate::tools::query::rerank_hits_graph(&*r, query, hits, leg.as_ref())
+            match (reranker, leg) {
+                (Some(r), leg) => {
+                    crate::tools::query::rerank_hits_graph(&*r, query, hits, leg.as_ref())
+                }
+                // no reranker: the walk still places its best find fourth (a strong embedder needs no cross-encoder)
+                (None, Some(l)) => {
+                    walked = true;
+                    crate::tools::query::promote_walk_find(hits, &l)
+                }
+                (None, None) => hits,
+            }
         }
         _ => hits,
     };
     // After a rerank the list is already ordered by relevance to the question, and MMR's novelty penalty only costs
     // recall: on HotpotQA it cut both-gold-in-the-top-10 from 87.2% to 77.6%, because the two supporting passages of a
     // bridge question share words. Diversify only a list the cross-encoder has not seen.
-    let hits = if semantic && crate::tools::query::reranker().is_some() {
+    let hits = if semantic && (crate::tools::query::reranker().is_some() || walked) {
         hits.into_iter().take(max_results).collect()
     } else {
         mmr_rerank(hits, max_results, MMR_LAMBDA)
@@ -688,6 +699,7 @@ pub(crate) fn tool_memory_search(k: &Kernel, args: &J) -> Result<J, String> {
         _ => J::Null,
     };
     out["entity_graph"] = graph_info;
+    out["text_weight"] = json!(crate::tools::query::text_weight());
     out["fence"] = fence.json();
     Ok(out)
 }
@@ -1202,6 +1214,119 @@ mod tests {
         assert!(!names(&without).contains(&"b".to_string()), "{without}");
         assert!(without["entity_graph"].is_null());
         crate::tools::query::set_reranker(None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A search with no reranker still follows a shared entity to a second memory, and says there was no reranker.
+    #[test]
+    fn memory_search_without_a_reranker_follows_a_shared_entity() {
+        let _g = EXTRACTOR.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("aikoql-ent-norr-{}", std::process::id()));
+        let k = Kernel::open(
+            Arc::new(MemoryEngine::new()),
+            Arc::new(ManualClock::new(10_000)),
+            7,
+        )
+        .unwrap()
+        .with_embedding_provider(Arc::new(FilmOrNot));
+        let put = |name: &str, content: &str| {
+            tool_memory_store(
+                &k,
+                &json!({"subject": "alice", "name": name, "description": "note", "content": content,
+                        "trust": "user", "memory_dir": dir.to_str().unwrap()}),
+            )
+            .unwrap()
+        };
+        crate::tools::query::set_reranker(None);
+        crate::tools::query::set_entity_extractor(Some(Arc::new(
+            aikoql_semantic::MockEntityExtractor,
+        )));
+        put(
+            "a",
+            "the film was directed by Ed Wood and starred Bela Lugosi",
+        );
+        put("b", "Bela Lugosi became famous as Dracula");
+        put("c", "Paris has a tower");
+        let ask = || {
+            tool_memory_search(&k, &json!({"subject": "alice", "query": "which film did Ed Wood direct", "max_results": 5})).unwrap()
+        };
+        let names = |r: &J| -> Vec<String> {
+            r["results"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|h| h["name"].as_str().unwrap().to_string())
+                .collect()
+        };
+        let with = ask();
+        assert_eq!(with["semantic"], true, "{with}");
+        assert!(with["reranked_by"].is_null(), "no reranker ran: {with}");
+        assert_eq!(
+            names(&with),
+            ["a", "b"],
+            "b shares Bela Lugosi with a: {with}"
+        );
+        assert_eq!(with["entity_graph"]["memories_with_entities"], 3);
+        crate::tools::query::set_entity_extractor(None);
+        let without = ask();
+        assert_eq!(names(&without), ["a"], "{without}");
+        assert!(without["entity_graph"].is_null());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The keyword list's weight: at 0 a memory only the keywords find is out of the answer; at the default 1.0 it is in.
+    #[test]
+    fn a_zero_text_weight_leaves_out_what_only_the_keywords_find() {
+        let _g = EXTRACTOR.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("aikoql-textw-{}", std::process::id()));
+        let k = Kernel::open(
+            Arc::new(MemoryEngine::new()),
+            Arc::new(ManualClock::new(10_000)),
+            7,
+        )
+        .unwrap()
+        .with_embedding_provider(Arc::new(FilmOrNot));
+        let put = |name: &str, content: &str| {
+            tool_memory_store(
+                &k,
+                &json!({"subject": "alice", "name": name, "description": "note", "content": content,
+                        "trust": "user", "memory_dir": dir.to_str().unwrap()}),
+            )
+            .unwrap()
+        };
+        crate::tools::query::set_reranker(None);
+        crate::tools::query::set_entity_extractor(None);
+        put("a", "a film about quokkas");
+        put("z", "the quokka rota"); // no 'film': its vector is orthogonal to the question's, only its words match
+        let ask = || {
+            tool_memory_search(
+                &k,
+                &json!({"subject": "alice", "query": "film quokka", "max_results": 5}),
+            )
+            .unwrap()
+        };
+        let names = |r: &J| -> Vec<String> {
+            r["results"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|h| h["name"].as_str().unwrap().to_string())
+                .collect()
+        };
+        crate::tools::query::set_text_weight(1.0);
+        assert!(
+            names(&ask()).contains(&"z".to_string()),
+            "weight 1.0 is the plain fusion"
+        );
+        crate::tools::query::set_text_weight(0.0);
+        let r = ask();
+        crate::tools::query::set_text_weight(1.0);
+        assert_eq!(
+            names(&r),
+            ["a"],
+            "weight 0: only the vector list counts: {r}"
+        );
+        assert_eq!(r["text_weight"], 0.0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
