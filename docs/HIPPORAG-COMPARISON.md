@@ -4,7 +4,7 @@ Measured 2026-11-24. Data: the three multi-hop sets HippoRAG reports on (MuSiQue
 passage pools its repository ships (`reproduce/dataset`: 11,656 / 6,119 / 9,811 passages). Metric: passage recall@k as HippoRAG defines it
 (`src/hipporag/evaluation/retrieval_eval.py`: per question, the share of gold passages in the top k, averaged). The AIKOQL rows are the real
 server (`memory_search`, 10 results), run with `benchmarks/scripts/hipporag_aikoql.py`. HippoRAG's rows are the figures in its two papers,
-not rerun here. BM25 is a check on the harness: mine reproduces theirs to within about 1.5 points on all three sets (R@5: HotpotQA 70.9
+not rerun here. BM25 is a check on the harness: mine reproduces theirs to within about 2 points on all three sets (the largest gap is 2.0, on 2Wiki) (R@5: HotpotQA 70.9
 against 72.2, 2Wiki 63.9 against 61.9, MuSiQue 40.6 against 41.2).
 
 ## Results, by what each system needs
@@ -52,7 +52,7 @@ R@2 / R@5.
 - The tagger was trained on 500 HotpotQA questions' paragraphs (labelled by DeepSeek); 8.4% of HippoRAG's HotpotQA passages (86 of its 1,000
   questions) overlap. On the 914 questions with no overlap recall@5 is 85.3 against 85.4, so it does not matter. 76 of HippoRAG's HotpotQA questions
   were among those used to set the earlier walk parameters; the placement decision used a separate dev split (`benchmarks/scripts/make_dev_split.py`).
-- Latencies were measured under load or on different hardware (see the tiers guide); treat ratios as indicative.
+- Latencies in the first runs were measured under load or on different hardware; the like-for-like comparison (same Mac GPU, 2Wiki) is in the tiers guide: default tier 400 ms a search and 59 ms a store, strong tier 110 ms and 183 ms.
 - A passage is `title. text` for every system; HippoRAG's own pipeline formats passages differently.
 
 ## Reproduce

@@ -26,3 +26,5 @@ musique
 #  hotpotqa: 9811 passages stored in 2070s
 #  musique: 11656 passages stored in 2170s
 # For scale: 4,941 passages stored in 303 s (61 ms each) with MiniLM on the CPU, entity tagging included.
+
+# Like-for-like on one Mac GPU (Metal), 2Wiki, release build: default tier 63.5 / 74.9 / 89.5, median search 400 ms, 6,119 passages stored in 361 s (59 ms each); strong tier 62.4 / 75.5 / 85.4, 110 ms, 183 ms each. The default tier's recall is identical to its earlier CPU run (63.5 / 74.9 / 89.5).

@@ -31,9 +31,10 @@ stage's order is fused with the walk's, so a ten-result search keeps its recall.
 `serve --embedding-model BAAI/bge-large-en-v1.5 --rerank-model none --text-weight 0`, on a GPU build for the cost below. On HippoRAG's test
 questions through the server (R@2 / R@5 / R@10) it scores HotpotQA 73.8 / 87.3 / 96.1 against 71.0 / 85.9 / 95.2 for the default tier, 2Wiki
 62.4 / 75.5 / 85.4 against 63.5 / 74.9 / 89.5, and MuSiQue 41.5 / 57.4 / 69.6 against 43.7 / 58.4 / 68.8: equal on average, not an upgrade. What it
-changes is the cost: a search takes 110-143 ms on a Mac GPU against 0.9-1.1 s for the reranker on a loaded CPU (different hardware, so
-the ratio is generous), and a store takes about 190 ms (bge-large on Metal, entity tagging included) against about 60 ms (MiniLM on the CPU).
-Not measured: the strong tier on LongMemEval or on a CPU. `docs/RETRIEVAL-TIERS.md` has the settings and the evidence.
+changes is the cost. On the same Mac GPU (2Wiki, through the server) the default tier takes a median 400 ms a search and 59 ms a store and
+the strong tier 110 ms and about 183 ms: searches 3.6 times faster, stores about 3 times slower (110-143 ms a search across the three sets, 183-211 ms a
+store). On a loaded CPU the default tier's search took 0.9-1.1 s.
+`recall` goes through the same retrieval, so the weight and `--rerank-model none` change it too; that was not measured. Not measured: the strong tier on LongMemEval or on a CPU. `docs/RETRIEVAL-TIERS.md` has the settings and the evidence.
 
 ### The local models can run on a GPU (opt-in build): `--device`, `aikoql model bench`
 
