@@ -30,6 +30,10 @@ are 3.6 times faster (110 ms against 400 ms on 2Wiki) and its writes about 3 tim
   never returned; a memory with no vector yet (written a moment ago) still is.
 - `--device auto|cpu|cuda|metal`: see `docs/GPU.md` (CUDA needs a card of compute capability 8.0 or higher).
 
+- `mmr_lambda` on a `memory_search` call (0 = pure novelty, 1 = score order): overrides the diversification. By default MMR is skipped after a rerank or a walk
+  reorder, which measured the same as turning it off; forcing 0.7 cost 2.0 to 2.7 points of 2Wiki recall@2 and 0.3 cost about 9 (`benchmarks/results/hipporag-comparison/mmr-on-off-2wiki.txt`).
+  Its benefit (near-duplicate memories) is not measured here.
+
 ## What was tried and is not worth it
 
 - **An LLM at ingestion** (entities and triples): HippoRAG's own GPT-4o-mini and Llama-3.3-70B extractions scored within 0.2 points of the local tagger on
