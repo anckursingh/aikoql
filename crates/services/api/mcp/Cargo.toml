@@ -69,6 +69,9 @@ tokio = { version = "1", features = ["rt", "time"] }
 default = ["embedding-candle", "embedding-openai"]
 embedding-candle = ["aikoql-semantic/embedding-candle"]
 embedding-openai = ["aikoql-semantic/embedding-openai"]
+# GPU builds, opt-in (see aikoql-semantic): `--features cuda` on NVIDIA, `--features metal` on a Mac.
+cuda = ["aikoql-semantic/cuda"]
+metal = ["aikoql-semantic/metal"]
 
 [dev-dependencies]
 # Live-connector certification (MVP-QA-001 Suite D/E): tests seed/update rows

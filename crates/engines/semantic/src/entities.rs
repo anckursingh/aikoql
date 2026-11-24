@@ -115,6 +115,11 @@ impl CandleEntityExtractor {
 
     /// Load an installed model (`aikoql model install anckursingh/aikoql`). No network.
     pub fn from_local(dir: &std::path::Path) -> KResult<Self> {
+        Self::from_local_on(dir, &crate::device::current())
+    }
+
+    /// `from_local` on a chosen device (the CPU, or a GPU in a build that has one).
+    pub fn from_local_on(dir: &std::path::Path, device: &candle_core::Device) -> KResult<Self> {
         use aikoql_kernel::KError;
         crate::provider::verify_install(dir)?;
         let identity = crate::provider::manifest_model_id(dir);
@@ -137,7 +142,7 @@ impl CandleEntityExtractor {
                 ..Default::default()
             }))
             .map_err(|e| KError::Store(format!("tokenizer truncation: {e}")))?;
-        let device = candle_core::Device::Cpu;
+        let device = device.clone();
         let vb = unsafe {
             candle_nn::VarBuilder::from_mmaped_safetensors(
                 &[dir.join("model.safetensors")],
@@ -174,6 +179,7 @@ impl CandleEntityExtractor {
         let err = |what: &'static str| {
             move |e: &dyn std::fmt::Display| KError::Store(format!("{what}: {e}"))
         };
+        let _gpu = crate::device::exclusive(&self.device); // one model at a time on a GPU
         let enc = self
             .tokenizer
             .encode(piece, true)
@@ -472,5 +478,102 @@ mod tests {
         assert!(found.iter().any(|e| e == "Marie Curie"), "{found:?}");
         assert_eq!(found, ex.extract(&long).unwrap());
         assert!(!ex.model_id().is_empty());
+    }
+
+    /// A GPU must give the CPU's entities for any text, every time: short texts, long ones, repeated. Runs only in a GPU build
+    /// (`--features metal` or `cuda`) with a model installed or named in `AIKOQL_ENTITY_TEST_MODEL`.
+    #[cfg(all(feature = "embedding-candle", any(feature = "metal", feature = "cuda")))]
+    #[test]
+    fn a_gpu_gives_the_cpus_entities_for_short_and_long_texts_every_time() {
+        use crate::device::{select, DevicePref};
+        let Some(dir) = installed() else {
+            eprintln!("[SKIP] entity model not installed");
+            return;
+        };
+        let gpu = match select(DevicePref::Auto) {
+            Ok(d) if d.is_cpu() => {
+                eprintln!("[SKIP] no GPU on this machine");
+                return;
+            }
+            Ok(d) => d,
+            Err(e) => panic!("{e}"),
+        };
+        let cpu = CandleEntityExtractor::from_local_on(&dir, &candle_core::Device::Cpu).unwrap();
+        let on_gpu = CandleEntityExtractor::from_local_on(&dir, &gpu).unwrap();
+        let long = format!(
+            "{} Marie Curie won the prize.",
+            "the weather was mild and nothing happened. ".repeat(60)
+        );
+        let texts = [
+            "Bela Lugosi was born in Lugos, Hungary.",
+            "Paris is the capital of France.",
+            "Ed Wood directed Plan 9 from Outer Space, starring Bela Lugosi.",
+            "a",
+            "Zoë Kravitz met 日本語 speakers in Zürich.",
+            long.as_str(),
+        ];
+        for t in texts {
+            let want = cpu.extract(t).unwrap();
+            for run in 0..6 {
+                assert_eq!(
+                    on_gpu.extract(t).unwrap(),
+                    want,
+                    "run {run} on {:?}",
+                    t.chars().take(40).collect::<String>()
+                );
+            }
+        }
+    }
+
+    /// The server runs the embedder on a background thread while requests tag and rerank: models sharing one GPU from several
+    /// threads must still each get the CPU's answer.
+    #[cfg(all(feature = "embedding-candle", any(feature = "metal", feature = "cuda")))]
+    #[test]
+    fn a_gpu_shared_by_two_models_on_two_threads_still_gives_the_cpus_entities() {
+        use crate::device::{select, DevicePref};
+        use aikoql_kernel::embedding::EmbeddingProvider;
+        let (Some(dir), Ok(gpu)) = (installed(), select(DevicePref::Auto)) else {
+            eprintln!("[SKIP] no entity model or no GPU");
+            return;
+        };
+        if gpu.is_cpu() {
+            eprintln!("[SKIP] no GPU on this machine");
+            return;
+        }
+        let embedder_dir = dir.parent().unwrap().join("all-MiniLM-L6-v2");
+        if !embedder_dir.is_dir() {
+            eprintln!("[SKIP] embedder not installed next to the entity model");
+            return;
+        }
+        let cpu = CandleEntityExtractor::from_local_on(&dir, &candle_core::Device::Cpu).unwrap();
+        let on_gpu = CandleEntityExtractor::from_local_on(&dir, &gpu).unwrap();
+        let embedder = std::sync::Arc::new(
+            crate::provider::CandleEmbedding::from_local_on(&embedder_dir, &gpu).unwrap(),
+        );
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let background = {
+            let (e, stop) = (embedder.clone(), stop.clone());
+            std::thread::spawn(move || {
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    let _ = e.embed(
+                        "a background memory being embedded while a request is served",
+                        None,
+                    );
+                }
+            })
+        };
+        let texts = [
+            "Bela Lugosi was born in Lugos, Hungary.",
+            "Paris is the capital of France.",
+            "Ed Wood directed Plan 9 from Outer Space.",
+        ];
+        for t in texts {
+            let want = cpu.extract(t).unwrap();
+            for run in 0..10 {
+                assert_eq!(on_gpu.extract(t).unwrap(), want, "run {run} on {t:?}");
+            }
+        }
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        background.join().unwrap();
     }
 }

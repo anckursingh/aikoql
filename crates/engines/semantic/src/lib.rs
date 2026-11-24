@@ -22,6 +22,8 @@ use std::time::Duration;
 // Embedding providers
 // ---------------------------------------------------------------------------
 
+#[cfg(feature = "embedding-candle")]
+pub mod device;
 pub mod entities;
 pub mod provider;
 pub mod rerank;

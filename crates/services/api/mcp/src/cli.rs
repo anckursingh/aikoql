@@ -64,6 +64,7 @@ pub(crate) fn print_usage() {
         "  --embedding-base-url U  OpenAI-compatible base URL (default: http://localhost:11434)\n",
         "  --embedding-model M     Model id: a local model installed with `model install` (default: sentence-transformers/all-MiniLM-L6-v2), or with the http provider an endpoint model (default: nomic-embed-text)\n",
         "  --rerank-model M        Cross-encoder that re-scores memory_search and recall candidates: an installed local model id, \"none\" to turn it off (default: cross-encoder/ms-marco-MiniLM-L-6-v2 when installed, as `model install` does)\n",
+        "  --device D              Where the local models run: auto (a GPU when this build has one and the machine has one, else the CPU), cpu, cuda or metal; a GPU needs a build with --features cuda or --features metal (default: auto)\n",
         "  --entity-model M        Entity-tagging model that links memories by the entities they mention, so a search can follow a shared entity to a second memory: an installed local model id, \"none\" to turn it off (default: anckursingh/aikoql when installed, as `model install` does)\n",
         "  --embedding-api-key K   API key for remote endpoints (omit for Ollama)\n",
         "  --model-dir DIR         Local embedding model store (default: ~/.aikoql/models)\n",
@@ -410,7 +411,7 @@ pub(crate) fn dispatch(args: &[String], subcmd: Option<&str>, subcmd_idx: Option
         Some("ingest-dir") => {
             let Some(idx) = subcmd_idx else {
                 eprintln!(
-                    "Usage: aikoql ingest-dir [PATH] [DB] [--parallel] [--incremental] [--model-dir DIR]\n         [--embedding-model ID] [--embedding-provider candle|http|ollama] [--embedding-base-url URL]"
+                    "Usage: aikoql ingest-dir [PATH] [DB] [--parallel] [--incremental] [--model-dir DIR] [--device auto|cpu|cuda|metal]\n         [--embedding-model ID] [--embedding-provider candle|http|ollama] [--embedding-base-url URL]"
                 );
                 std::process::exit(2);
             };
@@ -419,6 +420,7 @@ pub(crate) fn dispatch(args: &[String], subcmd: Option<&str>, subcmd_idx: Option
             let mut parallel = false;
             let mut incremental = false;
             let mut model_dir: Option<String> = None;
+            let mut device: Option<String> = None;
             let (mut emb_provider, mut emb_url, mut emb_model): (
                 Option<String>,
                 Option<String>,
@@ -444,6 +446,14 @@ pub(crate) fn dispatch(args: &[String], subcmd: Option<&str>, subcmd_idx: Option
                         }
                         ti += 2;
                     }
+                    "--device" => {
+                        let Some(v) = tail_args.get(ti + 1).map(|s| s.to_string()) else {
+                            eprintln!("--device requires a value");
+                            std::process::exit(2);
+                        };
+                        device = Some(v);
+                        ti += 2;
+                    }
                     flag @ ("--embedding-provider"
                     | "--embedding-base-url"
                     | "--embedding-model") => {
@@ -460,6 +470,13 @@ pub(crate) fn dispatch(args: &[String], subcmd: Option<&str>, subcmd_idx: Option
                     }
                     _ => ti += 1,
                 }
+            }
+            let wanted = device
+                .or_else(|| std::env::var("AIKOQL_DEVICE").ok())
+                .unwrap_or_else(|| "auto".into());
+            let device_name = crate::init_device(&wanted);
+            if device_name != "cpu" {
+                eprintln!("models run on {device_name}");
             }
             let choice = match crate::ingest::EmbedChoice::resolve(emb_provider, emb_url, emb_model)
             {
@@ -496,8 +513,31 @@ pub(crate) fn dispatch(args: &[String], subcmd: Option<&str>, subcmd_idx: Option
                     };
                     run_model_install(&models, model_dir);
                 }
+                Some("bench") => {
+                    let (mut device, mut model_dir, mut runs) = ("auto".to_string(), None, 5usize);
+                    let mut it = tail_args.iter().skip(1);
+                    while let Some(a) = it.next() {
+                        let mut value = || {
+                            it.next().map(|s| s.to_string()).unwrap_or_else(|| {
+                                eprintln!("{a} requires a value");
+                                std::process::exit(2);
+                            })
+                        };
+                        match *a {
+                            "--device" => device = value(),
+                            "--model-dir" => model_dir = Some(value()),
+                            "--runs" => runs = value().parse().unwrap_or(5),
+                            other => {
+                                eprintln!("unknown option {other}");
+                                std::process::exit(2);
+                            }
+                        }
+                    }
+                    crate::model::run_model_bench(&device, model_dir.as_deref(), runs);
+                }
                 _ => {
                     eprintln!("Usage: aikoql model install [MODEL_ID] [--model-dir DIR]");
+                    eprintln!("       aikoql model bench [--device auto|cpu|cuda|metal] [--model-dir DIR] [--runs N]");
                     eprintln!(
                         "Installs an embedding model into the local store for offline use. The"
                     );

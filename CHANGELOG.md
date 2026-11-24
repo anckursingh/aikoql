@@ -11,6 +11,15 @@ at v0.1.19 (the last pre-launch tag); older history lives in the git tags
 
 Indexes made from now on keep entity embeddings as an `entity_embeddings_f16` binary property (2 bytes a float, instead of about 11 as JSON text): the vector data is at least 5x smaller, and indexing `crates/ingestion` produced a 14.8 MB database against 33.7 MB. Rankings were identical on 15 of 15 test questions. Older indexes still load; a server older than this version reads a new index as keyword-only.
 
+### The local models can run on a GPU (opt-in build): `--device`, `aikoql model bench`
+
+A build with `--features cuda` (NVIDIA, needs the CUDA toolkit) or `--features metal` (Mac) runs the embedder, reranker and entity
+tagger on the GPU: `--device auto|cpu|cuda|metal`, `[embedding].device`, `AIKOQL_DEVICE` (default `auto`: the GPU if the build and the
+machine have one, else the CPU; an explicit GPU that cannot be used is an error). The default binary is unchanged and CPU only.
+`aikoql model bench` times each model on the CPU and the device and checks the device gives the same answers. Tested on Metal (an
+Apple GPU: identical embeddings, rerank scores and entities to the CPU); CUDA shares the same code and has not been run by the author yet.
+Models share a GPU one at a time, because overlapping them gave wrong entities on Metal. See `docs/GPU.md`.
+
 ### Entity linking for `memory_search` (installed by default, optional): a search can follow an entity two memories share
 
 A bare `aikoql model install` now installs the embedder, the reranker and a small local entity tagger (`anckursingh/aikoql`, Apache-2.0, on

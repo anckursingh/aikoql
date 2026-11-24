@@ -54,6 +54,11 @@ impl CandleCrossEncoder {
 
     /// Load an installed model (`aikoql model install cross-encoder/ms-marco-MiniLM-L-6-v2`). No network.
     pub fn from_local(dir: &std::path::Path) -> KResult<Self> {
+        Self::from_local_on(dir, &crate::device::current())
+    }
+
+    /// `from_local` on a chosen device (the CPU, or a GPU in a build that has one).
+    pub fn from_local_on(dir: &std::path::Path, device: &candle_core::Device) -> KResult<Self> {
         use aikoql_kernel::KError;
         crate::provider::verify_install(dir)?;
         let identity = crate::provider::manifest_model_id(dir);
@@ -81,7 +86,7 @@ impl CandleCrossEncoder {
             strategy: tokenizers::PaddingStrategy::BatchLongest,
             ..Default::default()
         }));
-        let device = candle_core::Device::Cpu;
+        let device = device.clone();
         let vb = unsafe {
             candle_nn::VarBuilder::from_mmaped_safetensors(
                 &[dir.join("model.safetensors")],
@@ -152,6 +157,7 @@ impl CandleCrossEncoder {
             let what = what.to_string();
             move |e: &dyn std::fmt::Display| KError::Store(format!("{what}: {e}"))
         };
+        let _gpu = crate::device::exclusive(&self.device); // one model at a time on a GPU
         let pairs: Vec<tokenizers::EncodeInput> = docs
             .iter()
             .map(|d| tokenizers::EncodeInput::Dual(query.into(), (*d).into()))

@@ -32,3 +32,221 @@ pub(crate) fn run_model_install(models: &[&str], model_dir: Option<&str>) {
         std::process::exit(1);
     }
 }
+
+fn cosine(a: &[f32], b: &[f32]) -> f32 {
+    let dot: f32 = a.iter().zip(b).map(|(x, y)| x * y).sum();
+    let n = |v: &[f32]| v.iter().map(|x| x * x).sum::<f32>().sqrt();
+    dot / (n(a) * n(b)).max(f32::MIN_POSITIVE)
+}
+
+fn max_abs_diff(a: &[f32], b: &[f32]) -> f32 {
+    a.iter()
+        .zip(b)
+        .map(|(x, y)| (x - y).abs())
+        .fold(0.0, f32::max)
+}
+
+/// Indices best first.
+fn order_of(v: &[f32]) -> Vec<usize> {
+    let mut i: Vec<usize> = (0..v.len()).collect();
+    i.sort_by(|&a, &b| v[b].total_cmp(&v[a]));
+    i
+}
+
+/// `model bench [--device D] [--model-dir DIR] [--runs N]`: runs the installed models on the CPU and on the chosen device,
+/// times each (median of N runs) and checks the device gives the same answers as the CPU. Exits 1 on a mismatch.
+#[cfg_attr(not(feature = "embedding-candle"), allow(unused_variables))]
+pub(crate) fn run_model_bench(device: &str, model_dir: Option<&str>, runs: usize) {
+    #[cfg(feature = "embedding-candle")]
+    {
+        use aikoql_kernel::embedding::EmbeddingProvider;
+        use aikoql_semantic::device::{name, select, Device, DevicePref};
+        use aikoql_semantic::provider::{
+            model_slug, CandleEmbedding, DEFAULT_ENTITY_MODEL_ID, DEFAULT_MODEL_ID,
+            DEFAULT_RERANK_MODEL_ID,
+        };
+        use aikoql_semantic::{
+            CandleCrossEncoder, CandleEntityExtractor, EntityExtractor, Reranker,
+        };
+        let gpu = device
+            .parse::<DevicePref>()
+            .and_then(select)
+            .unwrap_or_else(|e| {
+                eprintln!("{e}");
+                std::process::exit(2);
+            });
+        let cpu = Device::Cpu;
+        let (gpu_name, on_gpu) = (name(&gpu), name(&gpu) != "cpu");
+        let store = crate::model_store_dir(model_dir);
+        let dir = |id: &str| store.join(model_slug(id));
+        let passage = "Ed Wood directed Plan 9 from Outer Space, a 1959 film starring Bela Lugosi, Tor Johnson and Vampira. \
+            The film was shot in Hollywood on a tiny budget and became a cult classic decades after its release.";
+        let docs: Vec<String> = (0..30)
+            .map(|i| format!("{passage} Passage number {i} also mentions Paris and Dracula."))
+            .collect();
+        let docs: Vec<&str> = docs.iter().map(String::as_str).collect();
+        let query = "Who directed Plan 9 from Outer Space?";
+        let median = |mut v: Vec<f64>| {
+            v.sort_by(f64::total_cmp);
+            v[v.len() / 2]
+        };
+        let time = |f: &dyn Fn()| {
+            f(); // warm-up: kernels compile and caches fill on the first call
+            median(
+                (0..runs.max(1))
+                    .map(|_| {
+                        let t = std::time::Instant::now();
+                        f();
+                        t.elapsed().as_secs_f64() * 1000.0
+                    })
+                    .collect(),
+            )
+        };
+        println!("models on {gpu_name} against the cpu ({runs} runs each, median)");
+        let mut ok = true;
+        let mut skipped = Vec::new();
+        // embedder
+        match (
+            CandleEmbedding::from_local_on(&dir(DEFAULT_MODEL_ID), &cpu),
+            CandleEmbedding::from_local_on(&dir(DEFAULT_MODEL_ID), &gpu),
+        ) {
+            (Ok(c), Ok(g)) => {
+                let (a, b) = (
+                    c.embed(passage, None).unwrap_or_default(),
+                    g.embed(passage, None).unwrap_or_default(),
+                );
+                let cos = cosine(&a, &b);
+                let (tc, tg) = (
+                    time(&|| drop(c.embed(passage, None))),
+                    time(&|| drop(g.embed(passage, None))),
+                );
+                println!("embedder   cpu {tc:8.1} ms | {gpu_name} {tg:8.1} ms | cosine to the cpu vector {cos:.5}");
+                ok &= cos > 0.999;
+            }
+            _ => skipped.push(DEFAULT_MODEL_ID),
+        }
+        // reranker
+        match (
+            CandleCrossEncoder::from_local_on(&dir(DEFAULT_RERANK_MODEL_ID), &cpu),
+            CandleCrossEncoder::from_local_on(&dir(DEFAULT_RERANK_MODEL_ID), &gpu),
+        ) {
+            (Ok(c), Ok(g)) => {
+                let (a, b) = (
+                    c.score(query, &docs).unwrap_or_default(),
+                    g.score(query, &docs).unwrap_or_default(),
+                );
+                let same = order_of(&a) == order_of(&b) || max_abs_diff(&a, &b) < 0.05;
+                let (tc, tg) = (
+                    time(&|| drop(c.score(query, &docs))),
+                    time(&|| drop(g.score(query, &docs))),
+                );
+                println!("reranker   cpu {tc:8.1} ms | {gpu_name} {tg:8.1} ms | 30 passages, largest score difference {:.4}, same ranking: {}", max_abs_diff(&a, &b), if order_of(&a) == order_of(&b) { "yes" } else { "no (within tolerance)" });
+                ok &= same && a.len() == 30 && b.len() == 30;
+            }
+            _ => skipped.push(DEFAULT_RERANK_MODEL_ID),
+        }
+        // entity tagger
+        match (
+            CandleEntityExtractor::from_local_on(&dir(DEFAULT_ENTITY_MODEL_ID), &cpu),
+            CandleEntityExtractor::from_local_on(&dir(DEFAULT_ENTITY_MODEL_ID), &gpu),
+        ) {
+            (Ok(c), Ok(g)) => {
+                let (a, b) = (
+                    c.extract(passage).unwrap_or_default(),
+                    g.extract(passage).unwrap_or_default(),
+                );
+                let (tc, tg) = (
+                    time(&|| drop(c.extract(passage))),
+                    time(&|| drop(g.extract(passage))),
+                );
+                println!("entities   cpu {tc:8.1} ms | {gpu_name} {tg:8.1} ms | same entities: {} ({} found)", if a == b { "yes" } else { "NO" }, a.len());
+                ok &= a == b && !a.is_empty();
+                // a GPU that is right for one long passage can still be wrong for short texts, or when models overlap (a
+                // background embedder runs beside requests in the server): check both, repeated
+                let texts = [
+                    "Bela Lugosi was born in Lugos, Hungary.",
+                    "Paris is the capital of France.",
+                    "Zoë Kravitz met 日本語 speakers in Zürich.",
+                    "a",
+                    passage,
+                ];
+                let same = |g: &CandleEntityExtractor| {
+                    texts.iter().all(|t| {
+                        let want = c.extract(t).unwrap_or_default();
+                        (0..3).all(|_| g.extract(t).unwrap_or_default() == want)
+                    })
+                };
+                let alone = same(&g);
+                let busy = CandleEmbedding::from_local_on(&dir(DEFAULT_MODEL_ID), &gpu)
+                    .ok()
+                    .map(std::sync::Arc::new);
+                let beside = busy.map(|e| {
+                    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                    let bg = {
+                        let (e, stop) = (e.clone(), stop.clone());
+                        std::thread::spawn(move || {
+                            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                                drop(e.embed("a background memory being embedded", None));
+                            }
+                        })
+                    };
+                    let r = same(&g);
+                    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                    drop(bg.join());
+                    r
+                });
+                println!(
+                    "tagger     {} varied texts x3 identical to the cpu: {} | with the embedder running on another thread: {}",
+                    texts.len(),
+                    if alone { "yes" } else { "NO" },
+                    match beside { Some(true) => "yes", Some(false) => "NO", None => "not tested (no embedder)" }
+                );
+                ok &= alone && beside != Some(false);
+            }
+            _ => skipped.push(DEFAULT_ENTITY_MODEL_ID),
+        }
+        for id in &skipped {
+            println!("{id}: not installed here, skipped (run `aikoql model install`)");
+        }
+        if !on_gpu {
+            println!("the device is the cpu: this compared the cpu with itself (a GPU needs a build with --features cuda or metal)");
+        }
+        if skipped.len() == 3 {
+            eprintln!(
+                "no model is installed in {}: run `aikoql model install`",
+                store.display()
+            );
+            std::process::exit(1);
+        }
+        if !ok {
+            eprintln!("MISMATCH: the device's answers differ from the cpu's beyond tolerance");
+            std::process::exit(1);
+        }
+        println!("ok: {gpu_name} agrees with the cpu");
+    }
+    #[cfg(not(feature = "embedding-candle"))]
+    {
+        eprintln!("this binary was not compiled with the embedding-candle feature");
+        std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_comparison_helpers_measure_what_the_bench_reports() {
+        assert!((cosine(&[1.0, 0.0], &[2.0, 0.0]) - 1.0).abs() < 1e-6);
+        assert!(cosine(&[1.0, 0.0], &[0.0, 1.0]).abs() < 1e-6);
+        assert_eq!(
+            cosine(&[0.0, 0.0], &[1.0, 0.0]),
+            0.0,
+            "an empty vector is not similar to anything"
+        );
+        assert_eq!(max_abs_diff(&[1.0, 2.0, 3.0], &[1.0, 2.5, 2.9]), 0.5);
+        assert_eq!(max_abs_diff(&[], &[]), 0.0);
+        assert_eq!(order_of(&[0.1, 0.9, 0.5]), [1, 2, 0]);
+        assert_eq!(order_of(&[1.0, 1.0]), [0, 1], "ties keep their order");
+    }
+}

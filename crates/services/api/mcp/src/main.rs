@@ -211,6 +211,30 @@ pub(crate) fn load_reranker(
     }
 }
 
+/// Choose the device every model loads on (`--device`, `[embedding].device`, `AIKOQL_DEVICE`) and return its name. An
+/// explicit GPU the build or the machine cannot provide exits with the reason; `auto` falls back to the CPU.
+pub(crate) fn init_device(wanted: &str) -> String {
+    #[cfg(feature = "embedding-candle")]
+    {
+        use aikoql_semantic::device::{name, select, set_current, DevicePref};
+        let device = wanted
+            .parse::<DevicePref>()
+            .and_then(select)
+            .unwrap_or_else(|e| {
+                eprintln!("{e}");
+                std::process::exit(2);
+            });
+        let n = name(&device);
+        set_current(device);
+        n
+    }
+    #[cfg(not(feature = "embedding-candle"))]
+    {
+        let _ = wanted;
+        "cpu".into()
+    }
+}
+
 /// The default optional models (reranker, entity tagger) `AIKOQL_MODEL_AUTO_INSTALL` should fetch: only those the user left
 /// at the default (an empty setting; `none` or a model they named is their choice) and that are not installed yet.
 pub(crate) fn extras_to_auto_install(
@@ -431,6 +455,8 @@ fn main() {
         let _ = crate::chat::client::CHAT_CONFIG.set(chat.clone());
     }
     let model_dir_flag = cfg.model_dir;
+    let device_name = init_device(&cfg.device);
+    info!(device = %device_name, "local models run on");
     let rerank_model = cfg.rerank_model;
     let entity_model = cfg.entity_model;
     let model_auto_install = cfg.model_auto_install;
@@ -920,7 +946,7 @@ fn main() {
                             };
                             set_semantic_status(
                                 "initializing",
-                                "local model loaded; background enrichment running",
+                                format!("local model loaded on {device_name}; background enrichment running"),
                             );
                             Some(Arc::new(p))
                         }
@@ -1023,7 +1049,7 @@ fn main() {
             match sched.start_all(&kernel_work) {
                 Ok(()) => set_semantic_status(
                     "ready",
-                    format!("embeddings live (model {enrichment_model})"),
+                    format!("embeddings live (model {enrichment_model}, on {device_name})"),
                 ),
                 Err(e) => set_semantic_status("unavailable", format!("enrichment failed: {e}")),
             }

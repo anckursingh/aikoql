@@ -345,7 +345,12 @@ impl CandleEmbedding {
     /// `from_local` and never downloads (PRR-3).
     pub fn new() -> KResult<Self> {
         let (config_path, tokenizer_path, weights_path) = hf_download(DEFAULT_MODEL_ID)?;
-        Self::from_files(&config_path, &tokenizer_path, &weights_path)
+        Self::from_files(
+            &config_path,
+            &tokenizer_path,
+            &weights_path,
+            &crate::device::current(),
+        )
     }
 
     /// Load an installed model from a local directory containing
@@ -354,6 +359,11 @@ impl CandleEmbedding {
     /// verified first — a tampered or half-written install fails here with a
     /// remediation message instead of loading silently.
     pub fn from_local(dir: &std::path::Path) -> KResult<Self> {
+        Self::from_local_on(dir, &crate::device::current())
+    }
+
+    /// `from_local` on a chosen device (the CPU, or a GPU in a build that has one).
+    pub fn from_local_on(dir: &std::path::Path, device: &candle_core::Device) -> KResult<Self> {
         verify_install(dir)?;
         // fail closed: a model that cannot name itself could not be told apart from another
         let identity = manifest_model_id(dir);
@@ -367,6 +377,7 @@ impl CandleEmbedding {
             &dir.join("config.json"),
             &dir.join("tokenizer.json"),
             &dir.join("model.safetensors"),
+            device,
         )?;
         p.identity = identity;
         Ok(p)
@@ -413,6 +424,7 @@ impl CandleEmbedding {
         config_path: &std::path::Path,
         tokenizer_path: &std::path::Path,
         weights_path: &std::path::Path,
+        device: &candle_core::Device,
     ) -> KResult<Self> {
         let config_raw = std::fs::read_to_string(config_path)
             .map_err(|e| KError::Store(format!("read config: {e}")))?;
@@ -431,7 +443,7 @@ impl CandleEmbedding {
             .with_truncation(Some(tp))
             .map_err(|e| KError::Store(format!("tokenizer truncation: {e}")))?;
 
-        let device = candle_core::Device::Cpu;
+        let device = device.clone();
         let vb = unsafe {
             candle_nn::VarBuilder::from_mmaped_safetensors(
                 &[weights_path],
@@ -510,6 +522,9 @@ impl EmbeddingProvider for CandleEmbedding {
                 panic!("embedding model mutex poisoned")
             }
         };
+        // on a GPU the models take turns (see `device::exclusive`); a busy GPU degrades a query to keywords, as a busy model does
+        let _gpu = crate::device::try_exclusive(&self.device)
+            .map_err(|_| KError::Retryable("embedding model busy".into()))?;
         if let Some(n) = self.park_at {
             let seen = self
                 .park_count

@@ -103,6 +103,9 @@ pub(crate) struct RuntimeConfig {
     /// The entity-tagging model that links memories by the entities they mention: empty = the bundled one when
     /// installed, "none" = off.
     pub entity_model: String,
+    /// Where the local models run: auto (a GPU when the build has one and the machine has one, else the CPU), cpu, cuda
+    /// or metal. A GPU needs a build with the `cuda` or `metal` feature.
+    pub device: String,
     pub embedding_api_key: Option<String>,
     /// None = default store (~/.aikoql/models).
     pub model_dir: Option<String>,
@@ -251,6 +254,7 @@ struct TomlEmbedding {
     model: Option<String>,
     rerank_model: Option<String>,
     entity_model: Option<String>,
+    device: Option<String>,
     api_key: Option<String>,
     auto_install: Option<bool>,
 }
@@ -389,6 +393,7 @@ pub(crate) fn load(
         embedding_model: String::new(),
         rerank_model: String::new(),
         entity_model: String::new(),
+        device: "auto".into(),
         embedding_api_key: None,
         model_dir: None,
         model_auto_install: false,
@@ -510,6 +515,9 @@ pub(crate) fn load(
             if let Some(v) = e.entity_model {
                 cfg.entity_model = v;
             }
+            if let Some(v) = e.device {
+                cfg.device = v;
+            }
             cfg.embedding_api_key = e.api_key;
             if let Some(v) = e.auto_install {
                 cfg.model_auto_install = v;
@@ -594,6 +602,9 @@ pub(crate) fn load(
     }
     if let Some(v) = env_opt("AIKOQL_ENTITY_MODEL") {
         cfg.entity_model = v;
+    }
+    if let Some(v) = env_opt("AIKOQL_DEVICE") {
+        cfg.device = v;
     }
     if let Some(v) = env_opt("AIKOQL_EMBEDDING_API_KEY") {
         cfg.embedding_api_key = Some(v);
@@ -831,6 +842,13 @@ pub(crate) fn load(
                     .ok_or("--rerank-model requires a value")?;
                 i += 2;
             }
+            "--device" => {
+                cfg.device = args
+                    .get(i + 1)
+                    .cloned()
+                    .ok_or("--device requires a value")?;
+                i += 2;
+            }
             "--entity-model" => {
                 cfg.entity_model = args
                     .get(i + 1)
@@ -1062,6 +1080,20 @@ level = "debug"
         let p = tmp_toml("[embedding]\nentity_model = \"my/entities\"\n");
         let cfg = load_t(&argv(&["aikoql", "--config", &p]), None, None).unwrap();
         assert_eq!(cfg.entity_model, "my/entities");
+    }
+
+    #[test]
+    fn the_device_is_a_flag_a_toml_key_and_auto_by_default() {
+        let cfg = load_t(&argv(&["aikoql"]), None, None).unwrap();
+        assert_eq!(
+            cfg.device, "auto",
+            "auto: a GPU when the build has one, else the CPU"
+        );
+        let cfg = load_t(&argv(&["aikoql", "--device", "cpu"]), None, None).unwrap();
+        assert_eq!(cfg.device, "cpu");
+        let p = tmp_toml("[embedding]\ndevice = \"cuda\"\n");
+        let cfg = load_t(&argv(&["aikoql", "--config", &p]), None, None).unwrap();
+        assert_eq!(cfg.device, "cuda");
     }
 
     #[test]
