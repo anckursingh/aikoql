@@ -633,6 +633,8 @@ pub(crate) fn tool_memory_search(k: &Kernel, args: &J) -> Result<J, String> {
     let mut graph_info = J::Null;
     let mut walked = false;
     let hits = match (semantic, crate::tools::query::reranker()) {
+        // no first-stage hits: nothing to walk from, so no scan to build the graph from either
+        (true, _) if hits.is_empty() => hits,
         (true, reranker) => {
             let t0 = std::time::Instant::now();
             let leg = entity_leg(k, args, query, trust_want);
@@ -649,8 +651,11 @@ pub(crate) fn tool_memory_search(k: &Kernel, args: &J) -> Result<J, String> {
                 }
                 // no reranker: the walk still places its best find fourth (a strong embedder needs no cross-encoder)
                 (None, Some(l)) => {
-                    walked = true;
-                    crate::tools::query::promote_walk_find(hits, &l)
+                    let before: Vec<_> = hits.iter().map(|h| h.ko.koid).collect();
+                    let after = crate::tools::query::promote_walk_find(hits, &l);
+                    // MMR is skipped only when the walk changed the answer; a walk that found nothing leaves the ordinary path alone
+                    walked = after.iter().map(|h| h.ko.koid).ne(before.iter().copied());
+                    after
                 }
                 (None, None) => hits,
             }

@@ -1424,6 +1424,7 @@ mod tests {
     /// non-increasing in its own order.
     #[test]
     fn vector_led_scores_are_one_scale_in_rank_order() {
+        let _g = TEST_STATICS.lock().unwrap_or_else(|e| e.into_inner());
         struct Fixed;
         impl aikoql_kernel::embedding::EmbeddingProvider for Fixed {
             fn embed(&self, _t: &str, _m: Option<&str>) -> aikoql_kernel::KResult<Vec<f32>> {

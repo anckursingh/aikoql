@@ -1141,6 +1141,22 @@ level = "debug"
         let p = tmp_toml("[embedding]\ntext_weight = 0.0\n");
         let cfg = load_t(&argv(&["aikoql", "--config", &p]), None, None).unwrap();
         assert_eq!(cfg.text_weight, 0.0);
+        // a TOML integer is a number too
+        for (text, want) in [("text_weight = 0", 0.0), ("text_weight = 1", 1.0)] {
+            let p = tmp_toml(&format!("[embedding]\n{text}\n"));
+            let cfg = load_t(&argv(&["aikoql", "--config", &p]), None, None).unwrap();
+            assert_eq!(cfg.text_weight, want, "{text}");
+        }
+        assert!(load_t(
+            &argv(&[
+                "aikoql",
+                "--config",
+                &tmp_toml("[embedding]\ntext_weight = -0.5\n")
+            ]),
+            None,
+            None
+        )
+        .is_err());
         for bad in ["-1", "nan", "inf", "x"] {
             assert!(
                 load_t(&argv(&["aikoql", "--text-weight", bad]), None, None).is_err(),

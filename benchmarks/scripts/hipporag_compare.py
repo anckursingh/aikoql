@@ -106,9 +106,19 @@ def main():
             head = ranked[:k0]
             finds = [i for i in w if i not in set(ranked[:SEEDS]) and i not in set(head)][:n]
             return head + finds + [i for i in ranked if i not in set(head) and i not in set(finds)]
+        def with_walk_fused(ranked, k0=3):
+            # the reranker path's shape without a reranker: top k0, the walk's best find, the next two as they were, then the rest
+            # in the fusion of the first stage's order and the walk's
+            w = walk_from(ranked)
+            head = ranked[:k0]
+            finds = [i for i in w if i not in set(ranked[:SEEDS]) and i not in set(head)][:1]
+            tail = ranked[k0:SEEDS] + rb.rrf([ranked, w])
+            seen = set(head) | set(finds)
+            return head + finds + [i for i in dict.fromkeys(tail) if i not in seen]
         dense_order = [int(i) for i in np.argsort(-ix.dense_scores(question))[:30]]
         fused_order = rb.rrf([dense_order, order])[:30]  # the embedder's order and the cross-encoder's, reciprocal-rank fused
         systems["dense + walk (no reranker)"] = with_walk(dense_order)
+        systems["dense + walk, fused tail (no reranker)"] = with_walk_fused(dense_order)
         # keyword leg weight: reciprocal-rank fusion of the embedder's top 100 and BM25's top 100, the keyword list counted by w
         dense100 = [int(i) for i in np.argsort(-ix.dense_scores(question))[:100]]
         bm25_100 = [int(i) for i in ix.bm25(question, 100)]
@@ -123,6 +133,7 @@ def main():
         for w in (0.25, 0.5, 1.0):
             systems[f"keyword weight {w}, no walk (no reranker)"] = weighted_rrf(w)[:10]
             systems[f"keyword weight {w} + walk (no reranker)"] = with_walk(weighted_rrf(w))
+            systems[f"keyword weight {w} + walk, fused tail (no reranker)"] = with_walk_fused(weighted_rrf(w))
         systems["dense and reranker fused"] = fused_order[:10]
         systems["dense and reranker fused + walk"] = with_walk(fused_order)
         gold_titles = {corpus[i]["title"] for i in g}
