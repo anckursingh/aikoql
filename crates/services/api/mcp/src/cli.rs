@@ -65,6 +65,7 @@ pub(crate) fn print_usage() {
         "  --embedding-model M     Model id: a local model installed with `model install` (default: sentence-transformers/all-MiniLM-L6-v2), or with the http provider an endpoint model (default: nomic-embed-text)\n",
         "  --rerank-model M        Cross-encoder that re-scores memory_search and recall candidates: an installed local model id, \"none\" to turn it off (default: cross-encoder/ms-marco-MiniLM-L-6-v2 when installed, as `model install` does)\n",
         "  --device D              Where the local models run: auto (a GPU when this build has one and the machine has one, else the CPU), cpu, cuda or metal; a GPU needs a build with --features cuda or --features metal (default: auto)\n",
+        "  --text-weight W         How much the keyword list counts when a memory search fuses it with the vector list: 1.0 is the plain fusion (default), 0 uses the vector list alone (best with a strong embedder such as bge-large)\n",
         "  --entity-model M        Entity-tagging model that links memories by the entities they mention, so a search can follow a shared entity to a second memory: an installed local model id, \"none\" to turn it off (default: anckursingh/aikoql when installed, as `model install` does)\n",
         "  --embedding-api-key K   API key for remote endpoints (omit for Ollama)\n",
         "  --model-dir DIR         Local embedding model store (default: ~/.aikoql/models)\n",

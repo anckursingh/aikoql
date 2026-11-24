@@ -93,6 +93,9 @@ model = "all-MiniLM-L6-v2"
 # installed model. Env: AIKOQL_RERANK_MODEL, AIKOQL_ENTITY_MODEL.
 # rerank_model = ""
 # entity_model = ""
+# How much the keyword list counts when a memory search fuses it with the vector list. 1.0 = the plain
+# fusion (default); 0 = the vector list alone, which suits a strong embedder (bge-large). Env: AIKOQL_TEXT_WEIGHT.
+# text_weight = 1.0
 
 [logging]
 # Log level: trace, debug, info, warn, error

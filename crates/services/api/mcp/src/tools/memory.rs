@@ -592,6 +592,17 @@ pub(crate) fn tool_memory_search(k: &Kernel, args: &J) -> Result<J, String> {
             .and_then(|v| v.as_u64())
             .unwrap_or(1000),
     );
+    let mmr_lambda = match args.get("mmr_lambda") {
+        None => None,
+        Some(v) => match v.as_f64() {
+            Some(l) if (0.0..=1.0).contains(&l) => Some(l),
+            _ => {
+                return Err(
+                    "mmr_lambda must be a number from 0 (pure novelty) to 1 (score order)".into(),
+                )
+            }
+        },
+    };
     let (vector, _) = crate::tools::query::embed_query(k, query);
     let semantic = vector.is_some();
     let q = crate::SimilarityQuery {
@@ -665,7 +676,11 @@ pub(crate) fn tool_memory_search(k: &Kernel, args: &J) -> Result<J, String> {
     // After a rerank the list is already ordered by relevance to the question, and MMR's novelty penalty only costs
     // recall: on HotpotQA it cut both-gold-in-the-top-10 from 87.2% to 77.6%, because the two supporting passages of a
     // bridge question share words. Diversify only a list the cross-encoder has not seen.
-    let hits = if semantic && (crate::tools::query::reranker().is_some() || walked) {
+    // A call can name its own `mmr_lambda` (0 = pure novelty ... 1 = score order): it applies MMR on whatever path ran, which is
+    // how its effect is measured on each; without one the rule above stands.
+    let hits = if let Some(lambda) = mmr_lambda {
+        mmr_rerank(hits, max_results, lambda)
+    } else if semantic && (crate::tools::query::reranker().is_some() || walked) {
         hits.into_iter().take(max_results).collect()
     } else {
         mmr_rerank(hits, max_results, MMR_LAMBDA)
@@ -1332,6 +1347,70 @@ mod tests {
             "weight 0: only the vector list counts: {r}"
         );
         assert_eq!(r["text_weight"], 0.0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `mmr_lambda` on a call overrides the diversification: 1.0 keeps score order (duplicates stay together), 0.0 is pure novelty (a
+    /// distinct memory goes ahead of a near-duplicate), and anything outside 0..=1 is refused.
+    #[test]
+    fn memory_search_takes_an_optional_mmr_lambda() {
+        let _g = EXTRACTOR.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("aikoql-mmr-{}", std::process::id()));
+        let k = Kernel::open(
+            Arc::new(MemoryEngine::new()),
+            Arc::new(ManualClock::new(10_000)),
+            7,
+        )
+        .unwrap()
+        .with_embedding_provider(Arc::new(FilmOrNot));
+        let put = |name: &str, content: &str| {
+            tool_memory_store(
+                &k,
+                &json!({"subject": "alice", "name": name, "description": "note", "content": content,
+                        "trust": "user", "memory_dir": dir.to_str().unwrap()}),
+            )
+            .unwrap()
+        };
+        crate::tools::query::set_reranker(None);
+        crate::tools::query::set_entity_extractor(None);
+        put("a1", "film one two three four");
+        put("a2", "film one two three four"); // a duplicate of a1
+        put("c", "film other words entirely");
+        let ask = |lambda: Option<f64>| {
+            let mut args =
+                json!({"subject": "alice", "query": "film one two three four", "max_results": 5});
+            if let Some(l) = lambda {
+                args["mmr_lambda"] = json!(l);
+            }
+            tool_memory_search(&k, &args)
+        };
+        let names = |r: &J| -> Vec<String> {
+            r["results"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|h| h["name"].as_str().unwrap().to_string())
+                .collect()
+        };
+        let by_score = names(&ask(Some(1.0)).unwrap());
+        assert_eq!(by_score.len(), 3, "{by_score:?}");
+        assert_eq!(
+            &by_score[..2],
+            ["a1", "a2"],
+            "score order keeps the duplicates together: {by_score:?}"
+        );
+        let by_novelty = names(&ask(Some(0.0)).unwrap());
+        assert_eq!(
+            by_novelty[1], "c",
+            "pure novelty puts the distinct memory ahead of the duplicate: {by_novelty:?}"
+        );
+        for bad in [json!(1.5), json!(-0.1), json!("x")] {
+            let mut args = json!({"subject": "alice", "query": "film", "max_results": 5});
+            args["mmr_lambda"] = bad;
+            assert!(tool_memory_search(&k, &args)
+                .unwrap_err()
+                .contains("mmr_lambda"));
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
