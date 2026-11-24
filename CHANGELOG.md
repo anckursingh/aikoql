@@ -11,6 +11,15 @@ at v0.1.19 (the last pre-launch tag); older history lives in the git tags
 
 Indexes made from now on keep entity embeddings as an `entity_embeddings_f16` binary property (2 bytes a float, instead of about 11 as JSON text): the vector data is at least 5x smaller, and indexing `crates/ingestion` produced a 14.8 MB database against 33.7 MB. Rankings were identical on 15 of 15 test questions. Older indexes still load; a server older than this version reads a new index as keyword-only.
 
+### Embedding models that pool with the first token (bge) now work: `--embedding-model BAAI/bge-small-en-v1.5`
+
+The local embedder mean-pooled only. `model install` now reads a sentence-transformers model's `1_Pooling/config.json` and records
+`pooling` (`mean` or `cls`) in the install's manifest; the embedder uses it (an install without the record stays mean-pooled). Checked
+against sentence-transformers' own vectors for `BAAI/bge-small-en-v1.5`. The default embedder is unchanged (all-MiniLM-L6-v2). On
+HotpotQA (1,000 questions, 9,811 passages) dense passage recall@5 is 72.1 for MiniLM and 84.3 for bge-small, 86.8 for bge-base and
+83.7 for gte-base (`benchmarks/scripts/embed_sweep.py`); whether that carries through the reranker and entity walk, and at what cost per
+store and search, is being measured before the default changes. Re-embedding happens at the next start when the model changes.
+
 ### The local models can run on a GPU (opt-in build): `--device`, `aikoql model bench`
 
 A build with `--features cuda` (NVIDIA, needs the CUDA toolkit) or `--features metal` (Mac) runs the embedder, reranker and entity

@@ -51,7 +51,7 @@ Paste this to your agent:
    - **The embedding model is optional, and the choice is yours.** Without one the index still works, matching by
      keywords only. With one, questions in your own words find much more: `aikoql model install` fetches the default
      (all-MiniLM-L6-v2, about 90 MB, runs offline; a bare install also fetches the two models above). To use a different local model, install it
-     (`aikoql model install ORG/NAME`: a BERT-style sentence model that mean-pools, such as the MiniLM families) and name it on **both** the index and the
+     (`aikoql model install ORG/NAME`: a BERT-style sentence model, mean-pooled such as the MiniLM and gte families or first-token-pooled such as bge, which `model install` reads from the model's own `1_Pooling/config.json`; other pooling or query-prefix schemes are not supported) and name it on **both** the index and the
      server: `aikoql ingest-dir . ./.aikoql/kb --embedding-model ORG/NAME` and
      `aikoql serve ./.aikoql/kb --embedding-model ORG/NAME`. To use an Ollama or OpenAI-compatible endpoint
      instead, pass `--embedding-provider http --embedding-base-url URL --embedding-model NAME` to both (a hosted
