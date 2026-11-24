@@ -16,9 +16,12 @@ Indexes made from now on keep entity embeddings as an `entity_embeddings_f16` bi
 The local embedder mean-pooled only. `model install` now reads a sentence-transformers model's `1_Pooling/config.json` and records
 `pooling` (`mean` or `cls`) in the install's manifest; the embedder uses it (an install without the record stays mean-pooled). Checked
 against sentence-transformers' own vectors for `BAAI/bge-small-en-v1.5`. The default embedder is unchanged (all-MiniLM-L6-v2). On
-HotpotQA (1,000 questions, 9,811 passages) dense passage recall@5 is 72.1 for MiniLM and 84.3 for bge-small, 86.8 for bge-base and
+HotpotQA (1,000 questions of my own sample, 9,822 passages) dense passage recall@5 is 72.1 for MiniLM and 84.3 for bge-small, 86.8 for bge-base and
 83.7 for gte-base (`benchmarks/scripts/embed_sweep.py`); whether that carries through the reranker and entity walk, and at what cost per
-store and search, is being measured before the default changes. Re-embedding happens at the next start when the model changes.
+store and search, is being measured before the default changes. Re-embedding happens at the next start when the model changes. A
+first-token-pooled install is filed under its own identity (`BAAI/bge-small-en-v1.5@cls`), so its vectors never mix with mean-pooled
+ones; `model install` fails, rather than guessing the mean, when a sentence-transformers repo's pooling config cannot be read or names a
+pooling the engine does not implement.
 
 ### The local models can run on a GPU (opt-in build): `--device`, `aikoql model bench`
 

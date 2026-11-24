@@ -195,16 +195,30 @@ pub enum Pooling {
 }
 
 impl Pooling {
-    /// A sentence-transformers `1_Pooling/config.json`: `pooling_mode_cls_token: true` is `Cls`; anything else is `Mean`.
-    pub fn from_config(json: &str) -> Pooling {
-        let cls = serde_json::from_str::<serde_json::Value>(json)
-            .ok()
-            .and_then(|v| v.get("pooling_mode_cls_token").and_then(|b| b.as_bool()))
-            .unwrap_or(false);
-        if cls {
-            Pooling::Cls
-        } else {
-            Pooling::Mean
+    /// A sentence-transformers `1_Pooling/config.json`. Strict: exactly one supported mode must be on. A mode the engine does not
+    /// implement (max, last token, weighted mean ...), several modes at once, none, or a file that is not JSON is an error,
+    /// because reading any of them as the mean would give wrong vectors that pass every integrity check.
+    pub fn parse(json: &str) -> Result<Pooling, String> {
+        let v: serde_json::Value = serde_json::from_str(json)
+            .map_err(|e| format!("the pooling config is not JSON: {e}"))?;
+        let on = |k: &str| v.get(k).and_then(|b| b.as_bool()).unwrap_or(false);
+        let modes: Vec<&str> = v
+            .as_object()
+            .map(|o| {
+                o.keys()
+                    .map(String::as_str)
+                    .filter(|k| k.starts_with("pooling_mode_") && on(k))
+                    .collect()
+            })
+            .unwrap_or_default();
+        match modes.as_slice() {
+            ["pooling_mode_cls_token"] => Ok(Pooling::Cls),
+            ["pooling_mode_mean_tokens"] => Ok(Pooling::Mean),
+            [] => Err("the pooling config turns no pooling mode on".into()),
+            other => Err(format!(
+                "unsupported pooling ({}): only cls_token or mean_tokens alone are implemented",
+                other.join(", ")
+            )),
         }
     }
 
@@ -221,6 +235,30 @@ impl Pooling {
             Pooling::Mean => "mean",
             Pooling::Cls => "cls",
         }
+    }
+}
+
+/// Whether a sentence-transformers `modules.json` includes a Pooling module (so the model's `1_Pooling/config.json` matters).
+fn lists_pooling_module(modules_json: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(modules_json)
+        .ok()
+        .and_then(|v| v.as_array().cloned())
+        .is_some_and(|mods| {
+            mods.iter().any(|m| {
+                m.get("type")
+                    .and_then(|t| t.as_str())
+                    .is_some_and(|t| t.ends_with(".Pooling"))
+            })
+        })
+}
+
+/// The identity vectors are filed under. A first-token-pooled install carries `@cls`, so its vectors can never share a shard
+/// with mean-pooled vectors of the same model (they live in different vector spaces). An empty id stays empty: such an install
+/// is refused elsewhere.
+fn pooled_identity(model_id: &str, pooling: Pooling) -> String {
+    match (model_id.is_empty(), pooling) {
+        (false, Pooling::Cls) => format!("{model_id}@cls"),
+        _ => model_id.to_string(),
     }
 }
 
@@ -275,13 +313,32 @@ fn hf_download(
             repo.get("model.safetensors")
                 .await
                 .map_err(|e| KError::Store(format!("hf-weights: {e}")))?,
-            // optional: only sentence-transformers repos have one, and a model without it is mean-pooled
-            match repo.get("1_Pooling/config.json").await {
-                Ok(p) => std::fs::read_to_string(p).ok(),
-                Err(_) => None,
+            // sentence-transformers repos list their modules; one that includes a Pooling module must have a readable
+            // pooling config, or the install fails (a CLS model silently mean-pooled gives wrong vectors). A repo with no
+            // modules.json (a cross-encoder, the entity tagger) has no pooling to read and is mean-pooled.
+            match fetch_optional(&repo, "modules.json").await? {
+                Some(m) if lists_pooling_module(&m) => Some(
+                    fetch_optional(&repo, "1_Pooling/config.json")
+                        .await?
+                        .ok_or_else(|| KError::Store(format!("{model_id} lists a Pooling module but has no 1_Pooling/config.json")))?,
+                ),
+                _ => None,
             },
         ))
     })
+}
+
+/// A repo file's text, `None` when the Hub confirms it is not there (404), an error for any other failure: a flaky network must
+/// never read as "this file does not exist".
+#[cfg(feature = "embedding-candle")]
+async fn fetch_optional(repo: &hf_hub::api::tokio::ApiRepo, name: &str) -> KResult<Option<String>> {
+    match repo.get(name).await {
+        Ok(path) => std::fs::read_to_string(&path)
+            .map(Some)
+            .map_err(|e| KError::Store(format!("read {name}: {e}"))),
+        Err(e) if e.to_string().contains("404") => Ok(None),
+        Err(e) => Err(KError::Store(format!("hf-{name}: {e}"))),
+    }
 }
 
 #[cfg(feature = "embedding-candle")]
@@ -445,8 +502,8 @@ impl CandleEmbedding {
             &dir.join("model.safetensors"),
             device,
         )?;
-        p.identity = identity;
         p.pooling = manifest_pooling(dir);
+        p.identity = pooled_identity(&identity, p.pooling);
         Ok(p)
     }
 
@@ -473,14 +530,13 @@ impl CandleEmbedding {
             std::fs::copy(src, tmp.join(name))
                 .map_err(|e| KError::Store(format!("install {name}: {e}")))?;
         }
-        write_manifest(
-            &tmp,
-            model_id,
-            pooling_config
-                .as_deref()
-                .map(Pooling::from_config)
-                .unwrap_or_default(),
-        )?;
+        let pooling = match pooling_config.as_deref() {
+            Some(cfg) => {
+                Pooling::parse(cfg).map_err(|e| KError::Store(format!("{model_id}: {e}")))?
+            }
+            None => Pooling::Mean,
+        };
+        write_manifest(&tmp, model_id, pooling)?;
         if dir.exists() {
             let _ = std::fs::remove_dir_all(&old);
             std::fs::rename(&dir, &old)
@@ -986,26 +1042,65 @@ mod tests {
     }
 
     #[test]
-    fn pooling_is_read_from_a_sentence_transformers_pooling_config() {
-        assert_eq!(
-            Pooling::from_config(
-                r#"{"pooling_mode_cls_token": true, "pooling_mode_mean_tokens": false}"#
-            ),
-            Pooling::Cls
-        );
-        assert_eq!(
-            Pooling::from_config(
-                r#"{"pooling_mode_cls_token": false, "pooling_mode_mean_tokens": true}"#
-            ),
-            Pooling::Mean
-        );
-        // anything unreadable or silent is the mean, which is what every earlier install did
-        assert_eq!(Pooling::from_config("{}"), Pooling::Mean);
-        assert_eq!(Pooling::from_config("not json"), Pooling::Mean);
-        assert_eq!(Pooling::from_config(""), Pooling::Mean);
+    fn pooling_is_read_strictly_from_a_sentence_transformers_pooling_config() {
+        let cfg = |cls: bool, mean: bool, extra: &str| {
+            format!(
+                r#"{{"pooling_mode_cls_token": {cls}, "pooling_mode_mean_tokens": {mean}{extra}}}"#
+            )
+        };
+        assert_eq!(Pooling::parse(&cfg(true, false, "")), Ok(Pooling::Cls));
+        assert_eq!(Pooling::parse(&cfg(false, true, "")), Ok(Pooling::Mean));
+        // a mode the engine does not implement is refused, never read as the mean
+        for mode in [
+            "pooling_mode_max_tokens",
+            "pooling_mode_lasttoken",
+            "pooling_mode_weightedmean_tokens",
+            "pooling_mode_mean_sqrt_len_tokens",
+        ] {
+            let e =
+                Pooling::parse(&cfg(false, false, &format!(r#", "{mode}": true"#))).unwrap_err();
+            assert!(e.contains(mode), "{e}");
+        }
+        // two modes at once (concatenated vectors) is not supported either
+        assert!(Pooling::parse(&cfg(true, true, "")).is_err());
+        // silent, empty or unreadable is an error too: the caller decides what an absent file means
+        assert!(Pooling::parse(&cfg(false, false, "")).is_err());
+        assert!(Pooling::parse("{}").is_err());
+        assert!(Pooling::parse("not json").is_err());
+        assert!(Pooling::parse("").is_err());
         assert_eq!(Pooling::from_name("cls"), Pooling::Cls);
         assert_eq!(Pooling::from_name("mean"), Pooling::Mean);
         assert_eq!(Pooling::from_name("something else"), Pooling::Mean);
+    }
+
+    #[test]
+    fn a_repo_declares_a_pooling_module_in_modules_json() {
+        let st = r#"[{"idx":0,"name":"0","path":"","type":"sentence_transformers.models.Transformer"},
+                     {"idx":1,"name":"1","path":"1_Pooling","type":"sentence_transformers.models.Pooling"}]"#;
+        assert!(lists_pooling_module(st));
+        assert!(!lists_pooling_module(
+            r#"[{"idx":0,"path":"","type":"sentence_transformers.models.Transformer"}]"#
+        ));
+        assert!(!lists_pooling_module("not json"));
+        assert!(!lists_pooling_module("[]"));
+    }
+
+    #[test]
+    fn a_cls_pooled_install_has_its_own_identity_so_it_never_shares_vectors_with_a_mean_pooled_one()
+    {
+        assert_eq!(
+            pooled_identity("BAAI/bge-small-en-v1.5", Pooling::Mean),
+            "BAAI/bge-small-en-v1.5"
+        );
+        assert_eq!(
+            pooled_identity("BAAI/bge-small-en-v1.5", Pooling::Cls),
+            "BAAI/bge-small-en-v1.5@cls"
+        );
+        assert_eq!(
+            pooled_identity("", Pooling::Cls),
+            "",
+            "an install that cannot name itself stays refused"
+        );
     }
 
     #[test]
