@@ -1,0 +1,22 @@
+# Dev split, 500 questions per dataset; passage recall R@2 / R@5 / R@10. Embedder alone, with the reranker, and the shipped pipeline (reranker + walk, keep-5 shape).
+
+hotpotqa
+  embedder                              dense alone           + reranker      reranker + walk
+  all-MiniLM-L6-v2 (default)     60.2 / 77.2 / 83.4   71.2 / 86.2 / 92.4   71.3 / 86.8 / 96.1
+  bge-small-en-v1.5              72.5 / 86.5 / 92.0   71.4 / 86.7 / 93.4   71.5 / 86.9 / 96.9
+  bge-base-en-v1.5               73.3 / 87.6 / 92.8   71.5 / 86.7 / 93.8   71.5 / 87.0 / 97.0
+  gte-base                     (not finished when this was written)
+
+2wikimultihopqa
+  embedder                              dense alone           + reranker      reranker + walk
+  all-MiniLM-L6-v2 (default)     53.6 / 62.5 / 67.5   62.9 / 71.9 / 75.7   63.3 / 73.0 / 93.0
+  bge-small-en-v1.5              63.2 / 71.8 / 75.2   63.3 / 72.3 / 76.2   63.3 / 73.3 / 93.5
+  bge-base-en-v1.5               64.7 / 72.1 / 76.5   63.3 / 72.3 / 76.7   63.5 / 73.4 / 94.0
+  gte-base                       63.0 / 72.0 / 77.2   63.4 / 72.5 / 77.0   63.4 / 73.2 / 93.8
+
+musique
+  embedder                              dense alone           + reranker      reranker + walk
+  all-MiniLM-L6-v2 (default)     37.5 / 50.7 / 59.6   46.1 / 58.1 / 65.8   46.6 / 58.9 / 71.1
+  bge-small-en-v1.5              39.4 / 52.5 / 61.3   46.4 / 59.0 / 65.9   46.5 / 59.2 / 71.1
+  bge-base-en-v1.5               42.5 / 56.9 / 65.8   46.7 / 58.8 / 66.5   46.7 / 59.0 / 71.2
+  gte-base                       43.3 / 57.7 / 68.1   46.6 / 59.1 / 66.9   46.6 / 59.3 / 71.8

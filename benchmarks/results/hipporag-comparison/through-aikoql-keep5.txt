@@ -1,0 +1,7 @@
+# HippoRAG's test questions through AIKOQL itself (release build, memory_search, 10 results), shape at the time: reranker top 5 kept. Median latency was measured under load.
+hotpotqa         entity off  R@2  71.0  R@5  85.1  R@10  92.2  (1000 questions, 9811 passages)
+hotpotqa         entity on   R@2  71.0  R@5  85.2  R@10  95.2  (1000 questions, 9811 passages)
+2wikimultihopqa  entity off  R@2  63.1  R@5  70.4  R@10  73.1  (1000 questions, 6119 passages)
+2wikimultihopqa  entity on   R@2  63.5  R@5  71.7  R@10  89.6  (1000 questions, 6119 passages)
+musique          entity off  R@2  43.2  R@5  57.3  R@10  63.8  (1000 questions, 11656 passages)
+musique          entity on   R@2  43.7  R@5  58.0  R@10  69.0  (1000 questions, 11656 passages)

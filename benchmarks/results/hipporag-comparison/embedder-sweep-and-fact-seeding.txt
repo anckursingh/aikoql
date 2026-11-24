@@ -1,0 +1,32 @@
+# Embedder sweep: 1,000 HotpotQA questions of my own sample (questions 500-1499 of the seeded shuffle), 9,822 passages; no query instruction for bge.
+sentence-transformers/all-MiniLM-L6-v2     bm25    R@2  56.2  R@5  72.2  both@5  48.4   (index 47s)
+sentence-transformers/all-MiniLM-L6-v2     dense   R@2  57.9  R@5  72.1  both@5  49.1   (index 47s)
+sentence-transformers/all-MiniLM-L6-v2     hybrid  R@2  61.0  R@5  76.9  both@5  56.4   (index 47s)
+BAAI/bge-small-en-v1.5                     bm25    R@2  56.2  R@5  72.2  both@5  48.4   (index 108s)
+BAAI/bge-small-en-v1.5                     dense   R@2  70.9  R@5  84.3  both@5  70.5   (index 108s)
+BAAI/bge-small-en-v1.5                     hybrid  R@2  66.0  R@5  83.0  both@5  67.7   (index 108s)
+thenlper/gte-base                          bm25    R@2  56.2  R@5  72.2  both@5  48.4   (index 3592s)
+thenlper/gte-base                          dense   R@2  69.9  R@5  83.7  both@5  69.0   (index 3592s)
+thenlper/gte-base                          hybrid  R@2  65.4  R@5  81.5  both@5  65.0   (index 3592s)
+BAAI/bge-base-en-v1.5                      bm25    R@2  56.2  R@5  72.2  both@5  48.4   (index 448s)
+BAAI/bge-base-en-v1.5                      dense   R@2  73.5  R@5  86.8  both@5  74.3   (index 448s)
+BAAI/bge-base-en-v1.5                      hybrid  R@2  65.9  R@5  83.8  both@5  68.6   (index 448s)
+
+# Fact seeding (graph_ppr.py --seed-mode), LLM-extracted graph, questions 0-499, MiniLM, shipped walk shape; all@10 / bridge all@10 vs the reranked baseline 85.8 / 82.0
+
+--seed-mode entities
+ppr-pool-keep5               pool-has-both  98.0 | all@5  71.0 all@10  94.2 | bridge all@5  64.5 all@10  92.6
+paired ppr-pool-keep5 vs baseline on all@10: gained 51 lost 9 p=0.0000
+paired ppr-pool-keep5 vs baseline on bridge all@10: gained 51 lost 9 p=0.0000
+
+--seed-mode facts
+facts: 34372 triples embedded for seeding
+ppr-pool-keep5               pool-has-both  98.2 | all@5  71.0 all@10  93.2 | bridge all@5  64.5 all@10  91.9
+paired ppr-pool-keep5 vs baseline on all@10: gained 48 lost 11 p=0.0000
+paired ppr-pool-keep5 vs baseline on bridge all@10: gained 48 lost 9 p=0.0000
+
+--seed-mode both
+facts: 34372 triples embedded for seeding
+ppr-pool-keep5               pool-has-both  98.4 | all@5  71.0 all@10  94.2 | bridge all@5  64.5 all@10  92.6
+paired ppr-pool-keep5 vs baseline on all@10: gained 49 lost 7 p=0.0000
+paired ppr-pool-keep5 vs baseline on bridge all@10: gained 49 lost 7 p=0.0000
