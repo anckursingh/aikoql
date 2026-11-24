@@ -15,13 +15,25 @@ Indexes made from now on keep entity embeddings as an `entity_embeddings_f16` bi
 
 The local embedder mean-pooled only. `model install` now reads a sentence-transformers model's `1_Pooling/config.json` and records
 `pooling` (`mean` or `cls`) in the install's manifest; the embedder uses it (an install without the record stays mean-pooled). Checked
-against sentence-transformers' own vectors for `BAAI/bge-small-en-v1.5`. The default embedder is unchanged (all-MiniLM-L6-v2). On
-HotpotQA (1,000 questions of my own sample, 9,822 passages) dense passage recall@5 is 72.1 for MiniLM and 84.3 for bge-small, 86.8 for bge-base and
-83.7 for gte-base (`benchmarks/scripts/embed_sweep.py`); whether that carries through the reranker and entity walk, and at what cost per
-store and search, is being measured before the default changes. Re-embedding happens at the next start when the model changes. A
-first-token-pooled install is filed under its own identity (`BAAI/bge-small-en-v1.5@cls`), so its vectors never mix with mean-pooled
-ones; `model install` fails, rather than guessing the mean, when a sentence-transformers repo's pooling config cannot be read or names a
-pooling the engine does not implement.
+against sentence-transformers' own vectors for `BAAI/bge-small-en-v1.5`. The default embedder is unchanged (all-MiniLM-L6-v2): with the
+reranker and the entity walk in front, bge-small, bge-base, bge-large and gte-base all land within about 1 point of MiniLM on recall@5
+(dev split, `benchmarks/results/hipporag-comparison`), so a bigger default would cost compute for no gain. A strong embedder matters for the
+reranker-free tier below. A first-token-pooled install is filed under its own identity (`BAAI/bge-small-en-v1.5@cls`), so its vectors never
+mix with mean-pooled ones (re-embedding happens at the next start); `model install` fails, rather than guessing the mean, when a
+sentence-transformers repo's pooling config cannot be read or names a pooling the engine does not implement.
+
+### A strong-embedder tier without a reranker: `--text-weight`, and the entity walk with no reranker
+
+`--text-weight W` (`AIKOQL_TEXT_WEIGHT`, `[embedding].text_weight`; default 1.0, which is the unchanged fusion; 0 = vectors only; negative or
+non-finite is a config error) sets how much the keyword list counts when a search fuses it with the vector list. With no reranker the
+entity walk still runs: the first stage's top three stay, the walk's best find is fourth, the next two hits follow, and below them the first
+stage's order is fused with the walk's, so a ten-result search keeps its recall. Recipe: `aikoql model install BAAI/bge-large-en-v1.5`, then
+`serve --embedding-model BAAI/bge-large-en-v1.5 --rerank-model none --text-weight 0`, on a GPU build for the cost below. On HippoRAG's test
+questions through the server (R@2 / R@5 / R@10) it scores HotpotQA 73.8 / 87.3 / 96.1 against 71.0 / 85.9 / 95.2 for the default tier, 2Wiki
+62.4 / 75.5 / 85.4 against 63.5 / 74.9 / 89.5, and MuSiQue 41.5 / 57.4 / 69.6 against 43.7 / 58.4 / 68.8: equal on average, not an upgrade. What it
+changes is the cost: a search takes 110-143 ms on a Mac GPU against 0.9-1.1 s for the reranker on a loaded CPU (different hardware, so
+the ratio is generous), and a store takes about 190 ms (bge-large on Metal, entity tagging included) against about 60 ms (MiniLM on the CPU).
+Not measured: the strong tier on LongMemEval or on a CPU. `docs/RETRIEVAL-TIERS.md` has the settings and the evidence.
 
 ### The local models can run on a GPU (opt-in build): `--device`, `aikoql model bench`
 
@@ -35,18 +47,22 @@ Models share a GPU one at a time, because overlapping them gave wrong entities o
 ### Entity linking for `memory_search` (installed by default, optional): a search can follow an entity two memories share
 
 A bare `aikoql model install` now installs the embedder, the reranker and a small local entity tagger (`anckursingh/aikoql`, Apache-2.0, on
-Hugging Face); `aikoql model install ORG/NAME` still installs just one model, so a user can install only some or another. Because the entity walk needs the reranker, a default install now also turns the reranker on (a search takes about 0.6 s longer: `--rerank-model none` turns it off, which also turns off entity linking). `AIKOQL_MODEL_AUTO_INSTALL=1` fetches the same defaults at server start, except a model you turned off or named yourself. The entity tagger (a DistilBERT; no LLM, nothing leaves the
-machine; `--entity-model`, `entity_model` in the TOML, `none` turns it off; with no model installed nothing changes). With
-it, `memory_store` and `memory_update` record the entities each memory mentions (as integer ids in the same write, invisible
-to text search, the embedder and the reranker), and `memory_search` (when the reranker is also loaded) walks from the question's
-entities and the best five reranked hits, adds the walk's top 5 memories to the reranker's pool, and fuses the walk's order in
-below the reranker's top five. Only memories the caller may read take part, so nothing is walked across owners. On HotpotQA
-questions the model never saw (500, through AIKOQL) both supporting paragraphs are in the top 10 for 93.0% of questions
-against 87.8% without it, with top 2 and top 5 unchanged (46.6% and 72.2% to 72.6%); a search takes a median 693 ms
-against 585 ms and a stored memory about 26 ms longer. On LongMemEval-S (120 questions) it made no significant difference
-(all@5 92.5% against 93.3%). Memories stored before the model was installed get their entities when the memory directory is
-next imported (at start). `recall` and `compile_context` do not use it. The model was trained on one source (HotpotQA
-paragraphs, labelled by DeepSeek); `docs/RETRIEVAL-ASSESSMENT.md` item 7 has the whole study, including what failed.
+Hugging Face); `aikoql model install ORG/NAME` still installs just one model, so a user can install only some or another. A default install
+therefore turns the reranker on (a search takes about 0.6 s longer; `--rerank-model none` turns it off and entity linking keeps working).
+`AIKOQL_MODEL_AUTO_INSTALL=1` fetches the same defaults at server start, except a model you turned off or named yourself. The tagger is a
+DistilBERT run locally on the CPU (or a GPU): no LLM, nothing leaves the machine; `--entity-model`, `entity_model` in the TOML, `none` turns
+it off; with no model installed nothing changes. With it, `memory_store` and `memory_update` record the entities each memory mentions (as
+integer ids in the same write, invisible to text search, the embedder and the reranker), and `memory_search` walks from the question's entities
+and the best five hits: the reranker's top three stay, the walk's best find is fourth, and the walk's other finds are fused in below. Only
+memories the caller may read and that are valid now take part (a superseded or expired memory neither returns nor carries the walk). Through
+the server on HippoRAG's own test questions (R@2 / R@5 / R@10), against the reranker alone: HotpotQA 71.0 / 85.9 / 95.2 against 71.0 / 85.1 / 92.2,
+2Wiki 63.5 / 74.9 / 89.5 against 63.1 / 70.4 / 73.1, MuSiQue 43.7 / 58.4 / 68.8 against 43.2 / 57.3 / 63.8: the top two never get worse, recall@5
+rises on every set, and recall@10 (what a default call returns) rises by 3 to 16 points. On LongMemEval-S (120 questions) it made no significant
+difference (all@5 92.5 against 93.3). Memories stored before the model was installed get their entities when the memory directory is next
+imported (at start). `recall` and `compile_context` do not use it. The tagger was trained on one source (HotpotQA paragraphs labelled by
+DeepSeek). HippoRAG's own LLM extraction (GPT-4o-mini, Llama-3.3-70B) put through the same walk scored within 0.2 points of the tagger on
+MuSiQue recall@5, so an LLM at ingestion adds nothing for retrieval here. `docs/RETRIEVAL-ASSESSMENT.md` item 7 and
+`docs/HIPPORAG-COMPARISON.md` have the whole study, including what failed.
 
 ### Optional cross-encoder reranking for `memory_search` and `recall`
 

@@ -38,9 +38,10 @@ Paste this to your agent:
      each can be overridden: `aikoql model install ORG/NAME` installs only that model, `--rerank-model` and `--entity-model` take
      another installed model or `none`, and a server with a model missing runs without that stage.
    - **Reranking for agent memory.** The reranker makes `memory_search` and `recall` re-score their top 30 (about 0.6 s a search
-     on CPU instead of 0.06 s). `--rerank-model none` turns it off, which also turns off entity linking (it needs the reranker). Code
+     on CPU instead of 0.06 s). `--rerank-model none` turns it off (entity linking keeps working without it). Code
      lookups (`compile_context`) are not reranked.
-   - **Entity linking for agent memory.** The entity tagger (needs the reranker too) tags each
+   - **Which tier to run** (default, GPU, a strong embedder with no reranker), with what each costs and what was measured: `docs/RETRIEVAL-TIERS.md`.
+   - **Entity linking for agent memory.** The entity tagger tags each
      memory with the entities it mentions when it is stored; `memory_search` then follows an entity two memories share to a
      second memory the question's own words do not reach (about 0.1 s more a search at about 5,000 memories; the graph is rebuilt per search). Everything runs locally, nothing is
      sent anywhere. `--entity-model none` turns it off, or name another installed tagger. Memories stored before the model was installed get their entities the

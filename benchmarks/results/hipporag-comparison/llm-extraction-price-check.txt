@@ -1,0 +1,4 @@
+# MuSiQue, HippoRAG's 1,000 test questions, offline replica (keep-5 shape), passages extracted by HippoRAG's own LLM runs (their repo's outputs/musique) against the local tagger. Question entities are the tagger's in all rows. R@2 / R@5 / R@10.
+GPT-4o-mini (16.3 entities per passage)       43.8 /  57.9 /  67.5
+Llama-3.3-70B (12.0 per passage)              43.8 /  57.7 /  69.6
+local tagger (9.3 per passage, no LLM)        43.7 /  57.7 /  69.1

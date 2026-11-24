@@ -1,0 +1,70 @@
+# Dev split (500 questions per dataset, disjoint from HippoRAG's test questions). R@2 / R@5 / R@10.
+
+######## embedder: bge-large
+  hotpotqa
+    reranker top 3, walk find 4th (the shipped default tier)  71.5 /  87.8 /  97.0
+    dense + walk, one find                                    76.9 /  89.9 /  95.4
+    dense + walk, fused tail (built)                          76.9 /  89.9 /  97.2
+    keyword weight 0.25 + walk, fused tail                    73.4 /  88.9 /  97.0
+    keyword weight 0.5 + walk, fused tail                     71.0 /  87.8 /  97.0
+    keyword weight 1.0 + walk, fused tail                     66.7 /  84.9 /  96.3
+  2wikimultihopqa
+    reranker top 3, walk find 4th (the shipped default tier)  63.4 /  81.0 /  93.7
+    dense + walk, one find                                    64.8 /  79.8 /  84.2
+    dense + walk, fused tail (built)                          64.8 /  79.8 /  90.7
+    keyword weight 0.25 + walk, fused tail                    64.0 /  79.5 /  90.0
+    keyword weight 0.5 + walk, fused tail                     63.0 /  79.2 /  90.0
+    keyword weight 1.0 + walk, fused tail                     61.6 /  79.4 /  90.0
+  musique
+    reranker top 3, walk find 4th (the shipped default tier)  47.1 /  61.0 /  71.9
+    dense + walk, one find                                    44.7 /  60.8 /  70.7
+    dense + walk, fused tail (built)                          44.7 /  60.8 /  74.5
+    keyword weight 0.25 + walk, fused tail                    41.8 /  58.9 /  72.4
+    keyword weight 0.5 + walk, fused tail                     40.8 /  57.8 /  71.0
+    keyword weight 1.0 + walk, fused tail                     39.5 /  56.3 /  69.4
+
+######## embedder: bge-base
+  hotpotqa
+    reranker top 3, walk find 4th (the shipped default tier)  71.5 /  87.7 /  96.8
+    dense + walk, one find                                    73.3 /  88.8 /  94.3
+    dense + walk, fused tail (built)                          73.3 /  88.8 /  95.6
+    keyword weight 0.25 + walk, fused tail                    72.3 /  87.8 /  96.8
+    keyword weight 0.5 + walk, fused tail                     69.3 /  86.7 /  96.6
+    keyword weight 1.0 + walk, fused tail                     66.0 /  84.6 /  96.2
+  2wikimultihopqa
+    reranker top 3, walk find 4th (the shipped default tier)  63.5 /  81.0 /  93.8
+    dense + walk, one find                                    64.7 /  80.2 /  83.7
+    dense + walk, fused tail (built)                          64.7 /  80.2 /  88.6
+    keyword weight 0.25 + walk, fused tail                    63.7 /  80.1 /  89.8
+    keyword weight 0.5 + walk, fused tail                     62.7 /  79.9 /  89.7
+    keyword weight 1.0 + walk, fused tail                     62.0 /  79.5 /  89.5
+  musique
+    reranker top 3, walk find 4th (the shipped default tier)  46.7 /  60.4 /  71.3
+    dense + walk, one find                                    42.5 /  58.7 /  68.0
+    dense + walk, fused tail (built)                          42.5 /  58.7 /  71.7
+    keyword weight 0.25 + walk, fused tail                    41.7 /  58.9 /  70.2
+    keyword weight 0.5 + walk, fused tail                     40.4 /  57.9 /  69.9
+    keyword weight 1.0 + walk, fused tail                     39.1 /  55.0 /  67.7
+
+######## embedder: minilm
+  hotpotqa
+    reranker top 3, walk find 4th (the shipped default tier)  71.3 /  87.3 /  95.9
+    dense + walk, one find                                    60.2 /  80.4 /  87.3
+    dense + walk, fused tail (built)                          60.2 /  80.4 /  90.6
+    keyword weight 0.25 + walk, fused tail                    62.9 /  82.1 /  92.5
+    keyword weight 0.5 + walk, fused tail                     62.6 /  81.9 /  93.0
+    keyword weight 1.0 + walk, fused tail                     61.3 /  80.8 /  94.4
+  2wikimultihopqa
+    reranker top 3, walk find 4th (the shipped default tier)  63.3 /  80.7 /  93.0
+    dense + walk, one find                                    53.6 /  74.2 /  77.6
+    dense + walk, fused tail (built)                          53.6 /  74.2 /  83.2
+    keyword weight 0.25 + walk, fused tail                    57.0 /  76.0 /  85.2
+    keyword weight 0.5 + walk, fused tail                     57.9 /  77.1 /  86.5
+    keyword weight 1.0 + walk, fused tail                     58.5 /  77.2 /  87.7
+  musique
+    reranker top 3, walk find 4th (the shipped default tier)  46.6 /  59.9 /  71.1
+    dense + walk, one find                                    37.5 /  54.2 /  63.2
+    dense + walk, fused tail (built)                          37.5 /  54.2 /  67.1
+    keyword weight 0.25 + walk, fused tail                    38.4 /  54.6 /  67.9
+    keyword weight 0.5 + walk, fused tail                     37.4 /  54.4 /  66.6
+    keyword weight 1.0 + walk, fused tail                     37.2 /  53.9 /  65.5

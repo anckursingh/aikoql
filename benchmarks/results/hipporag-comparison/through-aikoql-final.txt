@@ -1,0 +1,28 @@
+# HippoRAG's 1,000 test questions per dataset through AIKOQL itself (memory_search, 10 results; entity model on except where noted). R@2 / R@5 / R@10.
+# default tier = MiniLM + reranker on the CPU (latency measured under load, other jobs running). strong tier = bge-large, no reranker, --text-weight 0, on Metal (this Mac's GPU).
+# 'keep-5' = the earlier ranking shape; 'promote' = the reranker's top three, the walk's best find fourth (shipped).
+
+
+hotpotqa
+  entity linking off                  71.0 /  85.1 /  92.2   median search   599 ms
+  keep-5 shape                        71.0 /  85.2 /  95.2   median search   725 ms
+  promote (shipped default tier)      71.0 /  85.9 /  95.2   median search   981 ms
+  strong tier                         73.8 /  87.3 /  96.1   median search   136 ms
+
+2wikimultihopqa
+  entity linking off                  63.1 /  70.4 /  73.1   median search   598 ms
+  keep-5 shape                        63.5 /  71.7 /  89.6   median search  1066 ms
+  promote (shipped default tier)      63.5 /  74.9 /  89.5   median search   942 ms
+  strong tier                         62.4 /  75.5 /  85.4   median search   110 ms
+
+musique
+  entity linking off                  43.2 /  57.3 /  63.8   median search   566 ms
+  keep-5 shape                        43.7 /  58.0 /  69.0   median search   734 ms
+  promote (shipped default tier)      43.7 /  58.4 /  68.8   median search  1059 ms
+  strong tier                         41.5 /  57.4 /  69.6   median search   143 ms
+
+# Store cost (strong tier, bge-large on Metal, entity tagging included; the server also embeds each memory in the background):
+#  2wikimultihopqa: 6119 passages stored in 1118s
+#  hotpotqa: 9811 passages stored in 2070s
+#  musique: 11656 passages stored in 2170s
+# For scale: 4,941 passages stored in 303 s (61 ms each) with MiniLM on the CPU, entity tagging included.

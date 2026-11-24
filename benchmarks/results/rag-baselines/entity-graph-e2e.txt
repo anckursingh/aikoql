@@ -1,3 +1,5 @@
+# SUPERSEDED: this measures the first ranking shape (the reranker's top five kept) on questions 500-999 of my own shuffle. The shipped shape and the numbers on HippoRAG's own
+# questions are in benchmarks/results/hipporag-comparison/ (through-aikoql-final.txt) and docs/HIPPORAG-COMPARISON.md.
 # Entity linking in memory_search, through AIKOQL itself (release build, installed models: all-MiniLM-L6-v2, ms-marco-MiniLM-L-6-v2, the entity tagger)
 # HotpotQA distractor, questions 500-999 of the seeded shuffle (the entity tagger was trained on 0-499 only), 4,941 paragraphs stored as memories.
 # entity-off = AIKOQL_ENTITY_MODEL=none (the reranker alone); entity-on = the tagger loaded. recall_all@N = both supporting paragraphs in the top N.
