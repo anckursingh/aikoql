@@ -117,11 +117,11 @@ use it from inside:
 ```bash
 docker exec aikoql curl -fsS http://127.0.0.1:9091/health
 docker exec aikoql aikoql --version
-docker exec aikoql aikoql model install --model-dir /data/models   # optional: offline embeddings
+docker exec aikoql aikoql model install --model-dir /data/models   # optional: the default models, offline (about 424 MB)
 ```
 
 Or start the container with `-e AIKOQL_MODEL_AUTO_INSTALL=1` and it fetches
-the model into `/data/models` (the volume) on first start. Images up to
+the default models into `/data/models` (the volume) on first start. Images up to
 0.2.3 ignore `--model-dir` in `model install` without a model id — there,
 use `aikoql model install sentence-transformers/all-MiniLM-L6-v2 --model-dir /data/models`.
 
@@ -253,15 +253,15 @@ aikoql> .help
 ## Embeddings (Optional)
 
 Semantic search (`MATCH ... USING EMBEDDING`) runs fully offline — the server
-never downloads models at runtime unless you ask it to. Install the bundled
-model once:
+never downloads models at runtime unless you ask it to. Install the default
+models once (the embedder, a reranker and an entity tagger, about 424 MB; `aikoql model install ORG/NAME` installs just one):
 
 ```bash
 aikoql model install
 ```
 
 or let `serve` fetch it on its first start with `AIKOQL_MODEL_AUTO_INSTALL=1`
-(a missing default model is downloaded once; later starts load it locally).
+(missing default models are downloaded once; later starts load them locally).
 Downloads honour `HF_ENDPOINT` (a mirror) and `HF_HOME` (the cache).
 Without an installed model, `serve` still starts and `/health` reports
 `semantic: {"state": "unavailable"}` together with the install command (or,

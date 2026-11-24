@@ -33,7 +33,7 @@ Paste this to your agent:
    - Time (release build, Apple silicon, `--parallel`): a 15-file project took 6 seconds; the 546-file engine source
      (13,000 code entities) took about 8 minutes with the embedding model and about 90 seconds without it. Run the
      first index in the background and carry on; after that `--incremental` only re-reads what changed.
-   - **What a bare `aikoql model install` installs (about 440 MB, all Apache-2.0 or MIT, all run offline):** the embedder
+   - **What a bare `aikoql model install` installs (about 424 MB, each tagged Apache-2.0 on Hugging Face as of 2026-11-24; the licences of their training data were not reviewed here; all run offline):** the embedder
      (all-MiniLM-L6-v2), the reranker (ms-marco-MiniLM-L-6-v2) and the entity tagger (`anckursingh/aikoql`). Each is optional and
      each can be overridden: `aikoql model install ORG/NAME` installs only that model, `--rerank-model` and `--entity-model` take
      another installed model or `none`, and a server with a model missing runs without that stage.

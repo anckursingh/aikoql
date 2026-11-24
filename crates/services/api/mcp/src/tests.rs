@@ -63,6 +63,25 @@ fn model_install_reads_model_dir_with_or_without_a_model_id() {
 }
 
 #[test]
+fn auto_install_adds_only_the_default_models_the_user_did_not_override_and_does_not_have() {
+    use crate::extras_to_auto_install as want;
+    use aikoql_semantic::provider::{
+        DEFAULT_ENTITY_MODEL_ID as ENT, DEFAULT_RERANK_MODEL_ID as RR,
+    };
+    let none_installed = |_: &str| false;
+    // defaults wanted (empty) and absent: both are fetched
+    assert_eq!(want(true, "", "", &none_installed), vec![RR, ENT]);
+    // auto-install off: nothing is fetched
+    assert!(want(false, "", "", &none_installed).is_empty());
+    // the user turned one off, or named another model: the default is not theirs to get
+    assert_eq!(want(true, "none", "", &none_installed), vec![ENT]);
+    assert_eq!(want(true, "", "org/mine", &none_installed), vec![RR]);
+    assert!(want(true, "none", "none", &none_installed).is_empty());
+    // already installed: left alone
+    assert_eq!(want(true, "", "", &|id: &str| id == RR), vec![ENT]);
+}
+
+#[test]
 fn model_store_dir_flag_wins() {
     let p = model_store_dir(Some("C:/tmp/models"));
     assert_eq!(p, std::path::PathBuf::from("C:/tmp/models"));

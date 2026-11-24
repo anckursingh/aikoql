@@ -144,6 +144,9 @@ def main():
     ap.add_argument("--dump-entities", help="write the entities used, in the --entities-file format")
     ap.add_argument("--walk-add", type=int, default=10, help="memories the walk adds to the reranker's pool")
     ap.add_argument("--unseen-of", type=int, help="score only questions whose gold paragraphs are not among the paragraphs of questions [0, N) of the shuffle (what a model trained on those saw)")
+    ap.add_argument("--seed-mode", choices=["entities", "facts", "both"], default="entities",
+                    help="what starts the walk besides the top paragraphs: the question's entities, the extracted triples nearest the question (HippoRAG 2's idea; needs relations, so --graph llm), or both")
+    ap.add_argument("--fact-k", type=int, default=5, help="triples taken for --seed-mode facts/both")
     ap.add_argument("--split", type=int, default=0, help="take questions [split, split+n) of the shuffle (held-out run: 500)")
     a = ap.parse_args()
     rows = pq.read_table(a.data).to_pylist()
@@ -191,12 +194,29 @@ def main():
     from sentence_transformers import CrossEncoder
     ce = CrossEncoder("cross-encoder/ms-marco-MiniLM-L-6-v2", device="cpu", max_length=256)
 
+    fact_nodes, fact_vecs, qvecs = [], None, None
+    if a.seed_mode != "entities":
+        for ex in extracted:
+            for r in ex.get("relations", []):
+                if isinstance(r, list) and len(r) == 3 and all(isinstance(x, str) for x in r):
+                    sj, ob = norm(r[0]), norm(r[2])
+                    if sj in ent_id and ob in ent_id:
+                        fact_nodes.append((ent_id[sj], ent_id[ob], " ".join(r)))
+        fact_vecs = rb.embed([t for _, _, t in fact_nodes])
+        qvecs = rb.embed([q["question"] for q in qs])
+        print(f"facts: {len(fact_nodes)} triples embedded for seeding", file=sys.stderr)
+
     def seeds_for(qi, base):
         s = defaultdict(float)
-        for e in qents[qi]:
-            k = norm(e)
-            if k in ent_id:
-                s[ent_id[k]] += 1.0
+        if a.seed_mode in ("entities", "both"):
+            for e in qents[qi]:
+                k = norm(e)
+                if k in ent_id:
+                    s[ent_id[k]] += 1.0
+        if a.seed_mode in ("facts", "both"):
+            for j in np.argsort(-(fact_vecs @ qvecs[qi]))[:a.fact_k]:
+                s[fact_nodes[j][0]] += 1.0
+                s[fact_nodes[j][1]] += 1.0
         for p in base[:5]:
             s[p] += 0.5
         return s
@@ -209,6 +229,7 @@ def main():
     kept = [qi for qi, q in enumerate(qs) if not (seen & set(q["supporting_facts"]["title"]))]
     if a.unseen_of:
         print(f"unseen-of {a.unseen_of}: {len(kept)} of {len(qs)} questions have no gold paragraph the model trained on; {len(seen & set(idx))} of {len(idx)} pooled paragraphs were in its training set", file=sys.stderr)
+    prec = defaultdict(lambda: [0.0, 0.0])  # system -> summed passage recall@2, @5 (the HippoRAG papers' metric: the share of gold paragraphs found)
     flags = defaultdict(lambda: defaultdict(list))  # variant -> metric -> per-question 0/1, for the paired test
     stats = defaultdict(lambda: [0, 0, 0, 0, 0, 0])  # all5, all10, pool-has-both, bridge n, bridge all5, bridge all10
     for qi, q in enumerate(qs):
@@ -235,6 +256,10 @@ def main():
                     "ppr-rrf": rrf, "ppr-pool-rrf": pool_rrf, "ppr-pool-keep5": keep5, "node-emb": rerank(q["question"], pool_ne)}
         pools = {"baseline (rerank pool 30)": set(base), "ppr": set(pool_ppr), "ppr-rrf": set(rrf),
                  "ppr-pool-rrf": set(pool_rrf), "ppr-pool-keep5": set(keep5), "node-emb": set(pool_ne)}
+        for name, order in {**variants, "bm25": list(ix.bm25(q["question"], 10)), "dense": list(ix.dense(q["question"], 10)),
+                            "hybrid": base[:10]}.items():
+            prec[name][0] += len(g & set(order[:2])) / len(g)
+            prec[name][1] += len(g & set(order[:5])) / len(g)
         for name, order in variants.items():
             st = stats[name]
             a5, a10 = g <= set(order[:5]), g <= set(order[:10])
@@ -250,6 +275,9 @@ def main():
         print(f"{name:28} pool-has-both {100 * st[2] / N:5.1f} | all@5 {100 * st[0] / N:5.1f} all@10 {100 * st[1] / N:5.1f} | "
               f"bridge all@5 {100 * st[4] / st[3]:5.1f} all@10 {100 * st[5] / st[3]:5.1f}")
     from math import comb
+    print("passage recall (share of gold paragraphs in the top k, averaged over questions):")
+    for name, (r2, r5) in prec.items():
+        print(f"  {name:28} R@2 {100 * r2 / N:5.1f}  R@5 {100 * r5 / N:5.1f}")
     base = flags["baseline (rerank pool 30)"]
     for name in list(stats)[1:]:
         for m in ("all@2", "all@5", "all@10", "bridge all@10"):

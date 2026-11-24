@@ -211,6 +211,25 @@ pub(crate) fn load_reranker(
     }
 }
 
+/// The default optional models (reranker, entity tagger) `AIKOQL_MODEL_AUTO_INSTALL` should fetch: only those the user left
+/// at the default (an empty setting; `none` or a model they named is their choice) and that are not installed yet.
+pub(crate) fn extras_to_auto_install(
+    auto_install: bool,
+    rerank_model: &str,
+    entity_model: &str,
+    installed: &dyn Fn(&str) -> bool,
+) -> Vec<&'static str> {
+    use aikoql_semantic::provider::{DEFAULT_ENTITY_MODEL_ID, DEFAULT_RERANK_MODEL_ID};
+    [
+        (rerank_model, DEFAULT_RERANK_MODEL_ID),
+        (entity_model, DEFAULT_ENTITY_MODEL_ID),
+    ]
+    .into_iter()
+    .filter(|(wanted, id)| auto_install && wanted.is_empty() && !installed(id))
+    .map(|(_, id)| id)
+    .collect()
+}
+
 /// The entity-tagging model that links memories by the entities they mention. `none` is off; empty is the bundled
 /// default, simply off when it is not installed (an upgrade, not a requirement); a model the user named that cannot be
 /// loaded is an error, because the choice is theirs.
@@ -771,6 +790,28 @@ fn main() {
         embedding_model.clone()
     };
 
+    // AIKOQL_MODEL_AUTO_INSTALL also fetches the default reranker and entity tagger the user did not turn off; they are
+    // optional, so a failure to fetch one is a warning and the server runs without it
+    #[cfg(feature = "embedding-candle")]
+    for id in extras_to_auto_install(model_auto_install, &rerank_model, &entity_model, &|id| {
+        model_store_dir(model_dir_flag.as_deref())
+            .join(aikoql_semantic::provider::model_slug(id))
+            .is_dir()
+    }) {
+        info!(
+            model = id,
+            "AIKOQL_MODEL_AUTO_INSTALL: installing an optional model"
+        );
+        if let Err(e) = aikoql_semantic::provider::CandleEmbedding::install(
+            id,
+            &model_store_dir(model_dir_flag.as_deref()),
+        ) {
+            warn!(
+                model = id,
+                "optional model could not be installed, running without it: {e}"
+            );
+        }
+    }
     // the entity model that links memories by the entities they mention (see `load_entity_extractor`)
     match load_entity_extractor(&entity_model, model_dir_flag.as_deref()) {
         Ok(Some(e)) => {
