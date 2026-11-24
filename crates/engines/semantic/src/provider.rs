@@ -186,6 +186,19 @@ pub struct CandleEmbedding {
 /// Model id of the bundled offline embedding model (PRR-3).
 pub const DEFAULT_MODEL_ID: &str = "sentence-transformers/all-MiniLM-L6-v2";
 
+/// The cross-encoder `memory_search` and `recall` rerank with when it is installed.
+pub const DEFAULT_RERANK_MODEL_ID: &str = "cross-encoder/ms-marco-MiniLM-L-6-v2";
+/// The entity tagger `memory_store` and `memory_search` link memories with when it is installed.
+pub const DEFAULT_ENTITY_MODEL_ID: &str = "anckursingh/aikoql";
+/// What a bare `aikoql model install` installs: the embedder, the reranker and the entity tagger (the entity walk needs
+/// the reranker). `model install <id>` installs only that one, and `--rerank-model` / `--entity-model` choose or turn off
+/// each at run time.
+pub const DEFAULT_MODEL_SET: [&str; 3] = [
+    DEFAULT_MODEL_ID,
+    DEFAULT_RERANK_MODEL_ID,
+    DEFAULT_ENTITY_MODEL_ID,
+];
+
 /// Local-store directory name for a model id (its last path segment).
 pub fn model_slug(model_id: &str) -> &str {
     model_id.rsplit('/').next().unwrap_or(model_id)

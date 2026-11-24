@@ -42,17 +42,24 @@ fn tmp_db(tag: &str) -> String {
 #[test]
 fn model_install_reads_model_dir_with_or_without_a_model_id() {
     use crate::cli::model_install_args;
-    let default = aikoql_semantic::provider::DEFAULT_MODEL_ID;
+    use aikoql_semantic::provider::DEFAULT_MODEL_SET;
+    // no id: the whole default set (embedder, reranker, entity tagger)
     assert_eq!(
         model_install_args(&["install", "--model-dir", "/m"]),
-        Ok((default, Some("/m")))
+        Ok((DEFAULT_MODEL_SET.to_vec(), Some("/m")))
     );
     assert_eq!(
-        model_install_args(&["install", "org/model", "--model-dir", "/m"]),
-        Ok(("org/model", Some("/m")))
+        model_install_args(&["install"]),
+        Ok((DEFAULT_MODEL_SET.to_vec(), None))
     );
-    assert_eq!(model_install_args(&["install"]), Ok((default, None)));
+    // an id: just that model, which is how a user installs another one or only some
+    assert_eq!(
+        model_install_args(&["install", "org/model", "--model-dir", "/m"]),
+        Ok((vec!["org/model"], Some("/m")))
+    );
     assert!(model_install_args(&["install", "--model-dir"]).is_err());
+    assert_eq!(DEFAULT_MODEL_SET.len(), 3);
+    assert!(DEFAULT_MODEL_SET.contains(&aikoql_semantic::provider::DEFAULT_MODEL_ID));
 }
 
 #[test]

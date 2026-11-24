@@ -182,7 +182,7 @@ pub(crate) fn load_reranker(
     #[cfg(feature = "embedding-candle")]
     {
         use aikoql_semantic::provider::model_slug;
-        const DEFAULT: &str = "cross-encoder/ms-marco-MiniLM-L-6-v2";
+        const DEFAULT: &str = aikoql_semantic::provider::DEFAULT_RERANK_MODEL_ID;
         if wanted == "none" {
             return Ok(None);
         }
@@ -221,7 +221,7 @@ pub(crate) fn load_entity_extractor(
     #[cfg(feature = "embedding-candle")]
     {
         use aikoql_semantic::provider::model_slug;
-        const DEFAULT: &str = "anckursingh/aikoql";
+        const DEFAULT: &str = aikoql_semantic::provider::DEFAULT_ENTITY_MODEL_ID;
         if wanted == "none" {
             return Ok(None);
         }

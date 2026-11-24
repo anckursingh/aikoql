@@ -33,20 +33,24 @@ Paste this to your agent:
    - Time (release build, Apple silicon, `--parallel`): a 15-file project took 6 seconds; the 546-file engine source
      (13,000 code entities) took about 8 minutes with the embedding model and about 90 seconds without it. Run the
      first index in the background and carry on; after that `--incremental` only re-reads what changed.
-   - **Optional reranking for agent memory.** `aikoql model install cross-encoder/ms-marco-MiniLM-L-6-v2` makes `memory_search` and
-     `recall` re-score their top 30 (about 0.6 s a search on CPU instead of 0.06 s). `--rerank-model none` turns it off. Code lookups
-     (`compile_context`) are not reranked.
-   - **Optional entity linking for agent memory.** `aikoql model install anckursingh/aikoql` (needs the reranker too) tags each
+   - **What a bare `aikoql model install` installs (about 440 MB, all Apache-2.0 or MIT, all run offline):** the embedder
+     (all-MiniLM-L6-v2), the reranker (ms-marco-MiniLM-L-6-v2) and the entity tagger (`anckursingh/aikoql`). Each is optional and
+     each can be overridden: `aikoql model install ORG/NAME` installs only that model, `--rerank-model` and `--entity-model` take
+     another installed model or `none`, and a server with a model missing runs without that stage.
+   - **Reranking for agent memory.** The reranker makes `memory_search` and `recall` re-score their top 30 (about 0.6 s a search
+     on CPU instead of 0.06 s). `--rerank-model none` turns it off, which also turns off entity linking (it needs the reranker). Code
+     lookups (`compile_context`) are not reranked.
+   - **Entity linking for agent memory.** The entity tagger (needs the reranker too) tags each
      memory with the entities it mentions when it is stored; `memory_search` then follows an entity two memories share to a
      second memory the question's own words do not reach (about 0.1 s more a search at about 5,000 memories; the graph is rebuilt per search). Everything runs locally, nothing is
-     sent anywhere. `--entity-model none` turns it off. Memories stored before the model was installed get their entities the
+     sent anywhere. `--entity-model none` turns it off, or name another installed tagger. Memories stored before the model was installed get their entities the
      next time the server imports its memory directory, which happens at start before it serves: the first start after installing the
      model stores each file-backed memory once more (extraction and embedding, tens of milliseconds each; not measured at scale), so a large
      memory directory delays that one start. `recall` and `compile_context` do not use it. The model is a small encoder tagger, not a generative LLM;
      running it is Rust (candle), training it was a one-off Python job.
    - **The embedding model is optional, and the choice is yours.** Without one the index still works, matching by
      keywords only. With one, questions in your own words find much more: `aikoql model install` fetches the default
-     (all-MiniLM-L6-v2, about 90 MB, runs offline). To use a different local model, install it
+     (all-MiniLM-L6-v2, about 90 MB, runs offline; a bare install also fetches the two models above). To use a different local model, install it
      (`aikoql model install ORG/NAME`: a BERT-style sentence model that mean-pools, such as the MiniLM families) and name it on **both** the index and the
      server: `aikoql ingest-dir . ./.aikoql/kb --embedding-model ORG/NAME` and
      `aikoql serve ./.aikoql/kb --embedding-model ORG/NAME`. To use an Ollama or OpenAI-compatible endpoint

@@ -11,9 +11,10 @@ at v0.1.19 (the last pre-launch tag); older history lives in the git tags
 
 Indexes made from now on keep entity embeddings as an `entity_embeddings_f16` binary property (2 bytes a float, instead of about 11 as JSON text): the vector data is at least 5x smaller, and indexing `crates/ingestion` produced a 14.8 MB database against 33.7 MB. Rankings were identical on 15 of 15 test questions. Older indexes still load; a server older than this version reads a new index as keyword-only.
 
-### Optional entity linking for `memory_search`: a search can follow an entity two memories share
+### Entity linking for `memory_search` (installed by default, optional): a search can follow an entity two memories share
 
-`aikoql model install anckursingh/aikoql` installs a small local entity tagger (a DistilBERT; no LLM, nothing leaves the
+A bare `aikoql model install` now installs the embedder, the reranker and a small local entity tagger (`anckursingh/aikoql`, Apache-2.0, on
+Hugging Face); `aikoql model install ORG/NAME` still installs just one model, so a user can install only some or another. The entity tagger (a DistilBERT; no LLM, nothing leaves the
 machine; `--entity-model`, `entity_model` in the TOML, `none` turns it off; with no model installed nothing changes). With
 it, `memory_store` and `memory_update` record the entities each memory mentions (as integer ids in the same write, invisible
 to text search, the embedder and the reranker), and `memory_search` (when the reranker is also loaded) walks from the question's
