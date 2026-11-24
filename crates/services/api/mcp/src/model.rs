@@ -177,33 +177,106 @@ pub(crate) fn run_model_bench(device: &str, model_dir: Option<&str>, runs: usize
                     })
                 };
                 let alone = same(&g);
-                let busy = CandleEmbedding::from_local_on(&dir(DEFAULT_MODEL_ID), &gpu)
-                    .ok()
-                    .map(std::sync::Arc::new);
-                let beside = busy.map(|e| {
-                    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-                    let bg = {
-                        let (e, stop) = (e.clone(), stop.clone());
-                        std::thread::spawn(move || {
-                            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-                                drop(e.embed("a background memory being embedded", None));
-                            }
-                        })
-                    };
-                    let r = same(&g);
-                    stop.store(true, std::sync::atomic::Ordering::Relaxed);
-                    drop(bg.join());
-                    r
-                });
                 println!(
-                    "tagger     {} varied texts x3 identical to the cpu: {} | with the embedder running on another thread: {}",
+                    "tagger     {} varied texts x3 identical to the cpu: {}",
                     texts.len(),
-                    if alone { "yes" } else { "NO" },
-                    match beside { Some(true) => "yes", Some(false) => "NO", None => "not tested (no embedder)" }
+                    if alone { "yes" } else { "NO" }
                 );
-                ok &= alone && beside != Some(false);
+                ok &= alone;
             }
             _ => skipped.push(DEFAULT_ENTITY_MODEL_ID),
+        }
+        // all three models at once on the GPU, as the server runs them (a background embedder beside request-path tagging and
+        // reranking): every model's output is checked against the CPU's, because overlapping them corrupted results on Metal
+        if on_gpu && skipped.is_empty() {
+            use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+            use std::sync::Arc;
+            let load = (
+                CandleEmbedding::from_local_on(&dir(DEFAULT_MODEL_ID), &cpu),
+                CandleEmbedding::from_local_on(&dir(DEFAULT_MODEL_ID), &gpu),
+                CandleCrossEncoder::from_local_on(&dir(DEFAULT_RERANK_MODEL_ID), &cpu),
+                CandleCrossEncoder::from_local_on(&dir(DEFAULT_RERANK_MODEL_ID), &gpu),
+                CandleEntityExtractor::from_local_on(&dir(DEFAULT_ENTITY_MODEL_ID), &cpu),
+                CandleEntityExtractor::from_local_on(&dir(DEFAULT_ENTITY_MODEL_ID), &gpu),
+            );
+            if let (Ok(ec), Ok(eg), Ok(rc), Ok(rg), Ok(tc), Ok(tg)) = load {
+                let emb_ref = ec.embed(passage, None).unwrap_or_default();
+                let rr_ref = rc.score(query, &docs).unwrap_or_default();
+                let (eg, rg) = (Arc::new(eg), Arc::new(rg));
+                let stop = Arc::new(AtomicBool::new(false));
+                let (bad, n_emb, n_rr) = (
+                    Arc::new(AtomicUsize::new(0)),
+                    Arc::new(AtomicUsize::new(0)),
+                    Arc::new(AtomicUsize::new(0)),
+                );
+                let t_emb = {
+                    let (e, r, stop, bad, n) = (
+                        eg.clone(),
+                        emb_ref.clone(),
+                        stop.clone(),
+                        bad.clone(),
+                        n_emb.clone(),
+                    );
+                    let text = passage.to_string();
+                    std::thread::spawn(move || {
+                        while !stop.load(Relaxed) {
+                            match e.embed(&text, None) {
+                                Ok(v) => {
+                                    if cosine(&v, &r) < 0.999 {
+                                        bad.fetch_add(1, Relaxed);
+                                    }
+                                    n.fetch_add(1, Relaxed);
+                                }
+                                // the GPU was busy: the caller falls back to keywords, as designed
+                                Err(_) => std::thread::sleep(std::time::Duration::from_millis(1)),
+                            }
+                        }
+                    })
+                };
+                let t_rr = {
+                    let (m, reference, stop, bad, n) = (
+                        rg.clone(),
+                        rr_ref.clone(),
+                        stop.clone(),
+                        bad.clone(),
+                        n_rr.clone(),
+                    );
+                    let docs: Vec<String> = docs.iter().map(|d| d.to_string()).collect();
+                    std::thread::spawn(move || {
+                        let docs: Vec<&str> = docs.iter().map(String::as_str).collect();
+                        while !stop.load(Relaxed) {
+                            match m.score(query, &docs) {
+                                Ok(sc) if max_abs_diff(&sc, &reference) < 0.05 => {}
+                                _ => {
+                                    bad.fetch_add(1, Relaxed);
+                                }
+                            }
+                            n.fetch_add(1, Relaxed);
+                            std::thread::sleep(std::time::Duration::from_millis(3));
+                            // leave the embedder a turn
+                        }
+                    })
+                };
+                let mut tagged = 0;
+                for _ in 0..3 {
+                    for t in [
+                        passage,
+                        "Bela Lugosi was born in Lugos, Hungary.",
+                        "Paris is the capital of France.",
+                    ] {
+                        if tg.extract(t).unwrap_or_default() != tc.extract(t).unwrap_or_default() {
+                            bad.fetch_add(1, Relaxed);
+                        }
+                        tagged += 1;
+                    }
+                }
+                stop.store(true, Relaxed);
+                drop(t_emb.join());
+                drop(t_rr.join());
+                let (ne, nr, nb) = (n_emb.load(Relaxed), n_rr.load(Relaxed), bad.load(Relaxed));
+                println!("overlap    all three at once on {gpu_name}: {ne} embeddings, {nr} rerankings and {tagged} tagger runs checked against the cpu, {nb} mismatches");
+                ok &= nb == 0 && ne > 0 && nr > 0;
+            }
         }
         for id in &skipped {
             println!("{id}: not installed here, skipped (run `aikoql model install`)");

@@ -77,7 +77,9 @@ pub fn name(device: &Device) -> String {
 
 /// One model at a time on a GPU. Models share the one device from several threads (a background embedder, request-path
 /// tagging and reranking), and candle's Metal backend gave wrong answers when they overlapped (measured: the entity tagger
-/// returned a whole sentence as one entity). A model takes its own lock first and this one second, so there is no cycle.
+/// returned a whole sentence as one entity). Lock order is not uniform: the embedder takes its own model lock and then this
+/// one, the reranker and the tagger take this one and then their model lock. That cannot cycle only because each model's lock
+/// is used by that model alone: never take another model's lock while holding this one.
 static GPU: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// The guard a model holds while it runs on `device`; the CPU needs none. Waits for the GPU.

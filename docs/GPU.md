@@ -38,17 +38,18 @@ To use a particular card on a machine with several, set `CUDA_VISIBLE_DEVICES`; 
 `aikoql model bench [--device D] [--model-dir DIR] [--runs N]` loads each installed model on the CPU and on the device, times
 it (the median of N runs) and checks that the device gives the same answers as the CPU: the embedding must point the same way
 (cosine above 0.999), the reranker must rank the same (or differ by under 0.05), and the tagger must find the same entities
-for five varied texts, repeated, and again while the embedder runs on another thread. It exits 1 on a mismatch. The last two
-checks exist because of a real bug: on Metal, models sharing the device from several threads gave wrong entities until each model
-took turns.
+for five varied texts, repeated; finally all three models run at once on separate threads, as the server runs them, and every
+model's output is checked against the CPU's. It exits 1 on a mismatch. The last checks exist because of a real bug: on Metal, models
+sharing the device from several threads gave wrong entities until each model took turns.
 
 ## Limits
 
 - **One model runs on the GPU at a time.** The server uses all three models from several threads (a background embedder, request-path
   tagging and reranking); overlapping them corrupted results on Metal, so a process-wide lock makes them take turns. A query that
   needs the embedder while the GPU is busy falls back to keywords, as it does when the model is busy on the CPU.
-- **CUDA is not verified by the author's machine.** The CUDA path shares all its code with Metal, which was tested; the first
-  CUDA run is yours. Run `model bench --device cuda` and report what it prints.
+- **CUDA has not been run by the author: your RTX is its first real test.** AIKOQL's own code is shared with the Metal path, which
+  was tested, but candle's CUDA kernels are separate code, and the one GPU bug found so far (models overlapping on one device) was
+  specific to the Metal backend. Run `model bench --device cuda` and paste the whole output, including any error.
 - A GPU helps most with the reranker (30 passages per search) and bulk indexing; a single small embedding gains little because
   moving data to the card costs about as much as the work.
 - Weights stay in 32-bit floats; half precision is not used.

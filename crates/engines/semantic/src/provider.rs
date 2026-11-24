@@ -492,19 +492,6 @@ impl EmbeddingProvider for CandleEmbedding {
             .encode(text, true)
             .map_err(|e| KError::Store(format!("tokenize: {e}")))?;
 
-        let ids = candle_core::Tensor::new(tokens.get_ids(), &self.device)
-            .map_err(|e| KError::Store(format!("ids tensor: {e}")))?
-            .unsqueeze(0)
-            .map_err(|e| KError::Store(format!("ids batch: {e}")))?;
-        let mask = candle_core::Tensor::new(tokens.get_attention_mask(), &self.device)
-            .map_err(|e| KError::Store(format!("mask tensor: {e}")))?
-            .unsqueeze(0)
-            .map_err(|e| KError::Store(format!("mask batch: {e}")))?;
-        let type_ids = candle_core::Tensor::new(tokens.get_type_ids(), &self.device)
-            .map_err(|e| KError::Store(format!("typeids tensor: {e}")))?
-            .unsqueeze(0)
-            .map_err(|e| KError::Store(format!("typeids batch: {e}")))?;
-
         // NB: forward(input_ids, token_type_ids, attention_mask) — swapping
         // mask and type_ids feeds an all-zero attention mask, making every
         // token attend to all [PAD] positions and collapsing every text onto
@@ -525,6 +512,19 @@ impl EmbeddingProvider for CandleEmbedding {
         // on a GPU the models take turns (see `device::exclusive`); a busy GPU degrades a query to keywords, as a busy model does
         let _gpu = crate::device::try_exclusive(&self.device)
             .map_err(|_| KError::Retryable("embedding model busy".into()))?;
+        // the input tensors are made on the device, so inside the GPU lock too
+        let ids = candle_core::Tensor::new(tokens.get_ids(), &self.device)
+            .map_err(|e| KError::Store(format!("ids tensor: {e}")))?
+            .unsqueeze(0)
+            .map_err(|e| KError::Store(format!("ids batch: {e}")))?;
+        let mask = candle_core::Tensor::new(tokens.get_attention_mask(), &self.device)
+            .map_err(|e| KError::Store(format!("mask tensor: {e}")))?
+            .unsqueeze(0)
+            .map_err(|e| KError::Store(format!("mask batch: {e}")))?;
+        let type_ids = candle_core::Tensor::new(tokens.get_type_ids(), &self.device)
+            .map_err(|e| KError::Store(format!("typeids tensor: {e}")))?
+            .unsqueeze(0)
+            .map_err(|e| KError::Store(format!("typeids batch: {e}")))?;
         if let Some(n) = self.park_at {
             let seen = self
                 .park_count

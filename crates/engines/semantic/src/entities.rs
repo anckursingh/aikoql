@@ -525,40 +525,99 @@ mod tests {
         }
     }
 
-    /// The server runs the embedder on a background thread while requests tag and rerank: models sharing one GPU from several
-    /// threads must still each get the CPU's answer.
+    /// The server uses all three models on one GPU from several threads (a background embedder, request-path tagging and
+    /// reranking). Run them at once and check every model's output against the CPU, not just one model's.
     #[cfg(all(feature = "embedding-candle", any(feature = "metal", feature = "cuda")))]
     #[test]
-    fn a_gpu_shared_by_two_models_on_two_threads_still_gives_the_cpus_entities() {
+    fn all_three_models_at_once_on_a_gpu_each_give_the_cpus_answer() {
         use crate::device::{select, DevicePref};
+        use crate::provider::CandleEmbedding;
+        use crate::{CandleCrossEncoder, Reranker};
         use aikoql_kernel::embedding::EmbeddingProvider;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+        use std::sync::Arc;
         let (Some(dir), Ok(gpu)) = (installed(), select(DevicePref::Auto)) else {
             eprintln!("[SKIP] no entity model or no GPU");
             return;
         };
-        if gpu.is_cpu() {
-            eprintln!("[SKIP] no GPU on this machine");
-            return;
-        }
-        let embedder_dir = dir.parent().unwrap().join("all-MiniLM-L6-v2");
-        if !embedder_dir.is_dir() {
-            eprintln!("[SKIP] embedder not installed next to the entity model");
-            return;
-        }
-        let cpu = CandleEntityExtractor::from_local_on(&dir, &candle_core::Device::Cpu).unwrap();
-        let on_gpu = CandleEntityExtractor::from_local_on(&dir, &gpu).unwrap();
-        let embedder = std::sync::Arc::new(
-            crate::provider::CandleEmbedding::from_local_on(&embedder_dir, &gpu).unwrap(),
+        let store = dir.parent().unwrap();
+        let (emb_dir, rr_dir) = (
+            store.join("all-MiniLM-L6-v2"),
+            store.join("ms-marco-MiniLM-L-6-v2"),
         );
-        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let background = {
-            let (e, stop) = (embedder.clone(), stop.clone());
+        if gpu.is_cpu() || !emb_dir.is_dir() || !rr_dir.is_dir() {
+            eprintln!("[SKIP] needs a GPU and the embedder and reranker installed beside the entity model");
+            return;
+        }
+        let cpu_dev = candle_core::Device::Cpu;
+        let tagger_cpu = CandleEntityExtractor::from_local_on(&dir, &cpu_dev).unwrap();
+        let tagger = CandleEntityExtractor::from_local_on(&dir, &gpu).unwrap();
+        let embed_text = "Ed Wood directed Plan 9 from Outer Space, starring Bela Lugosi.";
+        let embed_ref = CandleEmbedding::from_local_on(&emb_dir, &cpu_dev)
+            .unwrap()
+            .embed(embed_text, None)
+            .unwrap();
+        let embedder = Arc::new(CandleEmbedding::from_local_on(&emb_dir, &gpu).unwrap());
+        let docs: Vec<String> = (0..12).map(|i| format!("Passage {i}: Paris is the capital of France and Bela Lugosi was born in Lugos.")).collect();
+        let docs: Vec<&str> = docs.iter().map(String::as_str).collect();
+        let query = "Where was Bela Lugosi born?";
+        let rerank_ref = CandleCrossEncoder::from_local_on(&rr_dir, &cpu_dev)
+            .unwrap()
+            .score(query, &docs)
+            .unwrap();
+        let reranker = Arc::new(CandleCrossEncoder::from_local_on(&rr_dir, &gpu).unwrap());
+        let (stop, bad, embedded, reranked) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicUsize::new(0)),
+            Arc::new(AtomicUsize::new(0)),
+            Arc::new(AtomicUsize::new(0)),
+        );
+        let t_embed = {
+            let (e, r, stop, bad, n) = (
+                embedder.clone(),
+                embed_ref.clone(),
+                stop.clone(),
+                bad.clone(),
+                embedded.clone(),
+            );
             std::thread::spawn(move || {
-                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-                    let _ = e.embed(
-                        "a background memory being embedded while a request is served",
-                        None,
-                    );
+                while !stop.load(Relaxed) {
+                    match e.embed(embed_text, None) {
+                        Ok(v) => {
+                            let dot: f32 = v.iter().zip(&r).map(|(x, y)| x * y).sum();
+                            let norm = |a: &[f32]| a.iter().map(|x| x * x).sum::<f32>().sqrt();
+                            if dot / (norm(&v) * norm(&r)) < 0.999 {
+                                bad.fetch_add(1, Relaxed);
+                            }
+                            n.fetch_add(1, Relaxed);
+                        }
+                        Err(_) => std::thread::sleep(std::time::Duration::from_millis(1)), // the GPU was busy: the caller falls back to keywords, as designed
+                    }
+                }
+            })
+        };
+        let t_rerank = {
+            let (rr, reference, stop, bad, n) = (
+                reranker.clone(),
+                rerank_ref.clone(),
+                stop.clone(),
+                bad.clone(),
+                reranked.clone(),
+            );
+            let docs: Vec<String> = docs.iter().map(|d| d.to_string()).collect();
+            std::thread::spawn(move || {
+                let docs: Vec<&str> = docs.iter().map(String::as_str).collect();
+                while !stop.load(Relaxed) {
+                    let got = rr.score(query, &docs).unwrap();
+                    if got
+                        .iter()
+                        .zip(&reference)
+                        .any(|(a, b)| (a - b).abs() > 0.05)
+                    {
+                        bad.fetch_add(1, Relaxed);
+                    }
+                    n.fetch_add(1, Relaxed);
+                    std::thread::sleep(std::time::Duration::from_millis(3)); // leave the embedder a turn
                 }
             })
         };
@@ -568,12 +627,31 @@ mod tests {
             "Ed Wood directed Plan 9 from Outer Space.",
         ];
         for t in texts {
-            let want = cpu.extract(t).unwrap();
-            for run in 0..10 {
-                assert_eq!(on_gpu.extract(t).unwrap(), want, "run {run} on {t:?}");
+            let want = tagger_cpu.extract(t).unwrap();
+            for run in 0..8 {
+                assert_eq!(
+                    tagger.extract(t).unwrap(),
+                    want,
+                    "tagger, run {run} on {t:?}"
+                );
             }
         }
-        stop.store(true, std::sync::atomic::Ordering::Relaxed);
-        background.join().unwrap();
+        stop.store(true, Relaxed);
+        t_embed.join().unwrap();
+        t_rerank.join().unwrap();
+        assert_eq!(
+            bad.load(Relaxed),
+            0,
+            "an embedding or a rerank under overlap differed from the CPU's"
+        );
+        assert!(
+            reranked.load(Relaxed) > 0,
+            "the reranker thread never completed a call: the check proved nothing"
+        );
+        eprintln!(
+            "overlap: {} embeds and {} reranks agreed with the CPU while the tagger ran",
+            embedded.load(Relaxed),
+            reranked.load(Relaxed)
+        );
     }
 }
