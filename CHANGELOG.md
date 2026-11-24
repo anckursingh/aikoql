@@ -29,7 +29,7 @@ A build with `--features cuda` (NVIDIA, needs the CUDA toolkit) or `--features m
 tagger on the GPU: `--device auto|cpu|cuda|metal`, `[embedding].device`, `AIKOQL_DEVICE` (default `auto`: the GPU if the build and the
 machine have one, else the CPU; an explicit GPU that cannot be used is an error). The default binary is unchanged and CPU only.
 `aikoql model bench` times each model on the CPU and the device and checks the device gives the same answers. Tested on Metal (an
-Apple GPU: identical embeddings, rerank scores and entities to the CPU); CUDA shares the same code and has not been run by the author yet.
+Apple GPU: identical embeddings, rerank scores and entities to the CPU) and on an NVIDIA A10G under Linux (CUDA 12.8, compute capability 8.6: the same agreement, and per-call timings of 2.4 ms embed, 14.7 ms rerank over 30 passages and 2.3 ms tag, against 59.7, 648 and 68.1 ms on the CPU). CUDA needs a GPU of compute capability 8.0 or higher (RTX 30-series and newer); older cards do not build with the current candle. Windows is untested.
 Models share a GPU one at a time, because overlapping them gave wrong entities on Metal. See `docs/GPU.md`.
 
 ### Entity linking for `memory_search` (installed by default, optional): a search can follow an entity two memories share

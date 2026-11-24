@@ -13,6 +13,12 @@ GPU builds are opt-in.
 
 ## Build for an NVIDIA GPU (Windows or Linux)
 
+**Your card must have compute capability 8.0 or higher** (RTX 30-series and newer; A10, A100, L4, H100 and the like). Older cards
+(GTX 16-series, RTX 20-series, T4, P100) do not build with the current candle (0.9.x) whatever the toolkit: its kernels use bf16
+tensor-core instructions Turing does not have (building for compute capability 7.5 fails with `incomplete type nvcuda::wmma::fragment<...
+__nv_bfloat16 ...>` in `moe_wmma.cu`, and with toolkit 12.0 also with `__hmax_nan` undefined). Building for 8.6 compiles with the CUDA
+Toolkit 12.0 (Ubuntu's package) and 12.8, both checked. `nvidia-smi --query-gpu=name,compute_cap --format=csv` shows yours.
+
 You need: an NVIDIA driver, the [CUDA Toolkit](https://developer.nvidia.com/cuda-downloads) (12.x; it provides `nvcc`), and on
 Windows the Visual Studio Build Tools (MSVC) with the "Desktop development with C++" workload. Build from the
 "x64 Native Tools Command Prompt for VS" so `cl.exe` is on the path.
@@ -47,9 +53,11 @@ sharing the device from several threads gave wrong entities until each model too
 - **One model runs on the GPU at a time.** The server uses all three models from several threads (a background embedder, request-path
   tagging and reranking); overlapping them corrupted results on Metal, so a process-wide lock makes them take turns. A query that
   needs the embedder while the GPU is busy falls back to keywords, as it does when the model is busy on the CPU.
-- **CUDA has not been run by the author: your RTX is its first real test.** AIKOQL's own code is shared with the Metal path, which
-  was tested, but candle's CUDA kernels are separate code, and the one GPU bug found so far (models overlapping on one device) was
-  specific to the Metal backend. Run `model bench --device cuda` and paste the whole output, including any error.
-- A GPU helps most with the reranker (30 passages per search) and bulk indexing; a single small embedding gains little because
-  moving data to the card costs about as much as the work.
+- **CUDA is verified on Linux with an NVIDIA A10G (compute capability 8.6, CUDA 12.8), not yet on Windows.** There `model bench --device cuda`
+  agrees with the CPU on everything (embedding cosine 1.00000, reranker scores differing by 0.0000, the same entities, and 0 mismatches
+  with all three models running at once). Median time for one call, CPU against GPU, on that machine: embedder 59.7 ms against 2.4 ms,
+  reranker over 30 passages 648 ms against 14.7 ms, entity tagger 68.1 ms against 2.3 ms. These are per-model timings; search latency end to
+  end was not measured on a GPU. Windows (MSVC) is untested: run `model bench --device cuda` there and send the whole output, including any error.
+- A GPU helps most with the reranker (30 passages per search) and bulk indexing. A single embedding gains less in absolute terms, because
+  the CPU already takes only tens of milliseconds for it.
 - Weights stay in 32-bit floats; half precision is not used.
