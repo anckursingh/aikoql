@@ -528,6 +528,13 @@ pub(crate) fn entity_extractor() -> Option<std::sync::Arc<dyn aikoql_semantic::E
 const WALK_ADD: usize = 5;
 const WALK_LIST: usize = 30;
 const WALK_SEEDS: usize = 5;
+/// The reranker's best KEEP_TOP stay where they are, and the walk's best PROMOTE find(s) follow them, ahead of the rest. A find
+/// the walk makes is usually the bridge passage of a multi-hop question, which the reranker (trained on single-hop relevance)
+/// scores low: left behind the reranker's top five it never reaches the top five. Chosen on a dev split disjoint from the test
+/// questions: one find after the top three lifts 2WikiMultiHopQA recall@5 from 73.0 to 80.7 (better on 124 questions, worse on
+/// 18) with recall@2 unchanged on all three datasets and HotpotQA and MuSiQue recall@5 not lower; two finds cost HotpotQA 3 points.
+const KEEP_TOP: usize = 3;
+const PROMOTE: usize = 1;
 
 /// `rerank_hits`, then the entity walk: it starts from the question's entities and the best reranked memories, its top
 /// `WALK_ADD` memories the first stage missed join the reranker's pool (scored with the same model, so the scores
@@ -573,19 +580,32 @@ pub(crate) fn rerank_hits_graph(
     let walk = leg.ranked(&top, WALK_LIST, true);
     let mut by_koid: std::collections::BTreeMap<aikoql_kernel::KOID, crate::ScoredKO> =
         scored.into_iter().map(|(h, _)| (h.ko.koid, h)).collect();
-    // the reranker's best WALK_SEEDS stay where they are (fusing them too cost 10 points of both-in-the-top-2 held out);
-    // the walk reorders what is below them. Scores are the fused scores, in rank order, so they stay one scale.
-    let fused = rrf_fuse(&[order.clone(), walk]);
+    // the reranker's best KEEP_TOP stay (fusing everything cost 10 points of both-in-the-top-2 held out), the walk's best
+    // find follows them, then the reranker's next hits and the walk-fused tail. A find is never one of the hits that started the
+    // walk. Scores are each memory's own fused score, in rank order, so they stay one scale.
+    let fused = rrf_fuse(&[order.clone(), walk.clone()]);
     let own: std::collections::BTreeMap<aikoql_kernel::KOID, f32> = fused.iter().cloned().collect();
-    let mut ranked: Vec<aikoql_kernel::KOID> = order.iter().take(WALK_SEEDS).copied().collect();
-    let tail: Vec<aikoql_kernel::KOID> = fused
+    let mut ranked: Vec<aikoql_kernel::KOID> = order.iter().take(KEEP_TOP).copied().collect();
+    let found: Vec<aikoql_kernel::KOID> = walk
         .iter()
-        .map(|(k, _)| *k)
-        .filter(|k| !ranked.contains(k))
+        .filter(|k| !top.contains(k) && !ranked.contains(k))
+        .take(PROMOTE)
+        .copied()
         .collect();
-    ranked.extend(tail);
+    ranked.extend(found);
+    let below = order
+        .iter()
+        .take(WALK_SEEDS)
+        .copied()
+        .chain(fused.iter().map(|(k, _)| *k))
+        .collect::<Vec<_>>();
+    for k in below {
+        if !ranked.contains(&k) {
+            ranked.push(k);
+        }
+    }
     // each memory keeps its own fused score, held down to the one before it so the scores stay non-increasing in the
-    // order returned (a kept-in-place seed can sit above a tail memory the walk scored higher)
+    // order returned (a promoted find can sit above a memory the fusion scored higher)
     let mut ceiling = f32::MAX;
     let mut out: Vec<crate::ScoredKO> = ranked
         .into_iter()
@@ -1748,5 +1768,69 @@ mod tests {
         assert_eq!(koids.len(), n, "no memory twice");
         assert!(out.iter().any(|h| h.ko.koid == below.koid));
         assert!(out.windows(2).all(|w| w[0].score >= w[1].score));
+    }
+
+    #[test]
+    fn the_walks_best_find_ranks_fourth_behind_the_rerankers_top_three() {
+        use crate::tools::entity_graph::{entity_key, model_key, EntityLeg};
+        let k = Kernel::open(
+            Arc::new(MemoryEngine::new()),
+            Arc::new(ManualClock::new(10_000)),
+            1,
+        )
+        .unwrap();
+        // six first-stage hits the reranker orders by word overlap with the question; b answers through the entity Hub
+        // that the best hit shares, and shares no word with the question
+        let q = "one two three four five six";
+        let hits: Vec<_> = (0..6)
+            .map(|i| {
+                note(
+                    &k,
+                    "alice",
+                    &[
+                        "one two three four five six",
+                        "one two three four five",
+                        "one two three four",
+                        "one two three",
+                        "one two",
+                        "one",
+                    ][i],
+                    &if i == 0 { vec!["Hub"] } else { vec![] },
+                )
+            })
+            .collect();
+        let b = note(&k, "alice", "unrelated words", &["Hub"]);
+        let mut all = hits.clone();
+        all.push(b.clone());
+        let leg = EntityLeg::new(
+            all,
+            model_key("m"),
+            ["Hub"].iter().filter_map(|e| entity_key(e)).collect(),
+        );
+        let out = rerank_hits_graph(
+            &aikoql_semantic::MockReranker,
+            q,
+            hits.iter().map(|h| scored(h, 0.5)).collect(),
+            Some(&leg),
+        );
+        let koids: Vec<_> = out.iter().map(|h| h.ko.koid).collect();
+        assert_eq!(
+            &koids[..3],
+            [hits[0].koid, hits[1].koid, hits[2].koid],
+            "the reranker's top three, in its order"
+        );
+        assert_eq!(
+            koids[3], b.koid,
+            "then the walk's best find, ahead of the reranker's fourth and fifth"
+        );
+        assert_eq!(
+            &koids[4..6],
+            [hits[3].koid, hits[4].koid],
+            "then the rest of the reranker's order"
+        );
+        assert!(
+            out.windows(2).all(|w| w[0].score >= w[1].score),
+            "scores stay one scale, best first"
+        );
     }
 }
