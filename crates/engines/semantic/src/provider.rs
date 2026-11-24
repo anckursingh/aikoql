@@ -1169,4 +1169,48 @@ mod tests {
             }
         }
     }
+
+    /// Any embedding model on a GPU must agree with the CPU, not only the default one (a larger model, CLS pooling). Runs in a GPU
+    /// build (`--features metal` or `cuda`) when `AIKOQL_EMBED_TEST_MODEL` names an installed model's directory.
+    #[test]
+    #[cfg(all(feature = "embedding-candle", any(feature = "metal", feature = "cuda")))]
+    fn an_embedding_model_on_a_gpu_agrees_with_the_cpu() {
+        use crate::device::{select, DevicePref};
+        let Some(dir) = std::env::var_os("AIKOQL_EMBED_TEST_MODEL")
+            .map(std::path::PathBuf::from)
+            .filter(|d| d.is_dir())
+        else {
+            eprintln!("[SKIP] AIKOQL_EMBED_TEST_MODEL not set");
+            return;
+        };
+        let gpu = match select(DevicePref::Auto) {
+            Ok(d) if !d.is_cpu() => d,
+            _ => {
+                eprintln!("[SKIP] no GPU on this machine");
+                return;
+            }
+        };
+        let cpu = CandleEmbedding::from_local_on(&dir, &candle_core::Device::Cpu).unwrap();
+        let on_gpu = CandleEmbedding::from_local_on(&dir, &gpu).unwrap();
+        let long = "the weather was mild and nothing happened. ".repeat(40);
+        for text in [
+            "Ed Wood directed Plan 9 from Outer Space, starring Bela Lugosi.",
+            "Paris is the capital of France.",
+            "a",
+            "Zoë Kravitz met 日本語 speakers in Zürich.",
+            long.as_str(),
+        ] {
+            let (a, b) = (
+                cpu.embed(text, None).unwrap(),
+                on_gpu.embed(text, None).unwrap(),
+            );
+            assert_eq!(a.len(), b.len());
+            let dot: f32 = a.iter().zip(&b).map(|(x, y)| x * y).sum();
+            assert!(
+                dot > 0.9995,
+                "cosine {dot} on {:?}",
+                text.chars().take(30).collect::<String>()
+            );
+        }
+    }
 }
