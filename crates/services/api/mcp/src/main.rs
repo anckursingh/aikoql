@@ -230,7 +230,14 @@ pub(crate) fn init_device(wanted: &str) -> String {
     }
     #[cfg(not(feature = "embedding-candle"))]
     {
-        let _ = wanted;
+        // no local models in this build, so nothing to place: a GPU asked for by name is an error, never ignored
+        if !matches!(
+            wanted.trim().to_ascii_lowercase().as_str(),
+            "" | "auto" | "cpu"
+        ) {
+            eprintln!("this build has no local models, so --device {wanted} cannot apply: build with the embedding-candle feature");
+            std::process::exit(2);
+        }
         "cpu".into()
     }
 }
