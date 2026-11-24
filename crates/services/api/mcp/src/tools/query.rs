@@ -1695,7 +1695,7 @@ mod tests {
     }
 
     #[test]
-    fn the_entity_walk_never_reorders_the_rerankers_top_five() {
+    fn the_entity_walk_never_reorders_the_rerankers_top_three() {
         use crate::tools::entity_graph::{entity_key, model_key, EntityLeg};
         let k = Kernel::open(
             Arc::new(MemoryEngine::new()),
@@ -1705,7 +1705,7 @@ mod tests {
         .unwrap();
         // the reranker (word overlap with the question) puts a first, d second, e third; the question's own entity,
         // Zed, belongs to e alone, so the walk would put e first
-        let q = "alpha beta gamma Zed";
+        let q = "alpha beta gamma Zed"; // with three hits the whole answer is the reranker's top three, then the walk's find
         let a = note(&k, "alice", "alpha beta gamma", &["Quark"]);
         let d = note(&k, "alice", "alpha beta", &["Muon"]);
         let e = note(&k, "alice", "alpha", &["Zed"]);
@@ -1787,7 +1787,7 @@ mod tests {
                 note(
                     &k,
                     "alice",
-                    &[
+                    [
                         "one two three four five six",
                         "one two three four five",
                         "one two three four",
