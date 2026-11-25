@@ -12,6 +12,6 @@ strong tier (bge-large, no reranker, --text-weight 0):
   1.0      62.4 / 75.5 / 85.4   138 ms
   0.7      59.7 / 71.9 / 83.4   140 ms
   0.3      54.9 / 69.2 / 77.0   143 ms
-# Reading: on a multi-hop set MMR only costs recall (the two supporting passages of a bridge question share words). The server's rule, which skips it, equals
+# Reading (2Wiki only, no paired test: per-question results were not saved; on the default tier 0.7 raised R@5 by 0.2): on a multi-hop set MMR mostly costs recall (the two supporting passages of a bridge question share words). The server's rule, which skips it, equals
 # MMR off. What MMR is for (near-duplicate memories crowding out distinct ones) is not measured by this benchmark; it is unmeasured, not shown useless.
 # Not measured: the reranker-free default-MiniLM path (offline it had no MMR), HotpotQA and MuSiQue, LongMemEval.

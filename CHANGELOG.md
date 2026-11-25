@@ -7,6 +7,10 @@ at v0.1.19 (the last pre-launch tag); older history lives in the git tags
 
 ## [0.5.2] - 2026-11-18
 
+### `memory_search` takes an optional `mmr_lambda`
+
+`mmr_lambda` (a number from 0 to 1; anything else is an error) sets the diversification for one call: 1 keeps score order, 0 is pure novelty (a near-duplicate of a memory already returned is pushed down). Without it nothing changes: MMR at 0.7 where it applies (no reranker, and the entity walk did not reorder), none after a rerank or a walk reorder. On 2WikiMultiHopQA through the server, forcing 0.7 lowered recall@2 by 2.0 to 2.7 points and 0.3 by 7.5 to 9.4, so the default skip is kept; the benefit MMR is for, near-duplicate memories, is not measured (`benchmarks/results/hipporag-comparison/mmr-on-off-2wiki.txt`).
+
 ### Entity vectors in a snapshot are stored as half-precision binary
 
 Indexes made from now on keep entity embeddings as an `entity_embeddings_f16` binary property (2 bytes a float, instead of about 11 as JSON text): the vector data is at least 5x smaller, and indexing `crates/ingestion` produced a 14.8 MB database against 33.7 MB. Rankings were identical on 15 of 15 test questions. Older indexes still load; a server older than this version reads a new index as keyword-only.
