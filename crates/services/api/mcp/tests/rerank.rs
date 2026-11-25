@@ -190,11 +190,11 @@ fn a_named_rerank_model_that_is_not_installed_stops_the_server_with_the_fix() {
     let Some(store) = store() else {
         return;
     };
+    // a fresh directory each run: the server creates it before it checks the model, and a leftover one is "not a database"
+    let db = std::env::temp_dir().join(format!("rerank-bad-db-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&db);
     let out = Command::new(env!("CARGO_BIN_EXE_aikoql"))
-        .args([
-            "serve",
-            std::env::temp_dir().join("rerank-bad-db").to_str().unwrap(),
-        ])
+        .args(["serve", db.to_str().unwrap()])
         .args([
             "--model-dir",
             store.to_str().unwrap(),
@@ -204,6 +204,8 @@ fn a_named_rerank_model_that_is_not_installed_stops_the_server_with_the_fix() {
         .stdin(Stdio::null())
         .output()
         .unwrap();
+    let _ = std::fs::remove_dir_all(&db);
+    let _ = std::fs::remove_file(db.with_extension("server.log"));
     assert!(!out.status.success());
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("model install someone/not-installed"), "{err}");
