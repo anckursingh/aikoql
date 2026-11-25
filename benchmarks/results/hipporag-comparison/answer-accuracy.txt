@@ -1,0 +1,68 @@
+# Answer accuracy (EM / F1) on HippoRAG's three multi-hop sets, all 1,000 questions each (3,000 in all), one fixed reader for every system.
+# Script: benchmarks/scripts/hipporag_qa.py (seed 1; top-5 passages per system, as in HippoRAG's QA protocol). Run 2026-11-25.
+# Reader: DeepSeek (deepseek-flash, temperature 0, thinking off, answers capped at 40 tokens), one fixed prompt, no chain of thought.
+#   It is NOT HippoRAG's reader (Llama-3.3-70B with a chain-of-thought prompt), so absolute EM/F1 are NOT comparable with HippoRAG's published QA
+#   numbers; the PAIRED differences between the systems below are. The reader is a different model from any embedder or reranker here.
+# Closed-book (no passages) shows what the reader already knows: these sets are public and DeepSeek has probably seen them, so read the gaps, not the levels.
+# Systems: closed = no passages; bm25 = BM25 top 5; alone = AIKOQL's reranker alone (entity linking off); default = AIKOQL default tier;
+#   strong = bge-large, no reranker, --text-weight 0, GPU; gold = the supporting passages (an upper bound). The AIKOQL rankings are the real server's
+#   (the same runs as the recall tables, saved by hipporag_aikoql.py --dump-ranked).
+# Tests: exact sign test on per-question EM; F1 difference with a 2,000-resample bootstrap 95% interval.
+# Note: BM25 differs by up to 0.1 EM between two runs of this script (ties in the ranking); the table below is the final run.
+reader deepseek-flash, top-5 passages, 1000 questions per dataset (seed 1); $0.326 fresh spend (cap $2.5)
+
+hotpotqa
+  closed   n=1000  EM  33.8   F1  43.3
+  bm25     n=1000  EM  53.8   F1  65.1
+  alone    n=1000  EM  59.3   F1  70.7
+  default  n=1000  EM  59.5   F1  71.2
+  strong   n=1000  EM  61.3   F1  73.3
+  gold     n=1000  EM  69.1   F1  81.7
+  default vs alone: EM better on 30, worse on 28, p=0.8957; F1 diff +0.4 (95% CI -1.0..+1.9)
+  default vs bm25: EM better on 92, worse on 35, p=0.0000; F1 diff +6.0 (95% CI +4.1..+8.0)
+  alone vs bm25: EM better on 86, worse on 31, p=0.0000; F1 diff +5.6 (95% CI +3.7..+7.5)
+  strong vs default: EM better on 55, worse on 37, p=0.0758; F1 diff +2.2 (95% CI +0.3..+3.9)
+  default vs closed: EM better on 275, worse on 18, p=0.0000; F1 diff +27.8 (95% CI +25.2..+30.7)
+  gold vs default: EM better on 112, worse on 16, p=0.0000; F1 diff +10.5 (95% CI +8.6..+12.5)
+
+musique
+  closed   n=1000  EM  10.3   F1  19.5
+  bm25     n=1000  EM  23.5   F1  33.2
+  alone    n=1000  EM  31.2   F1  42.1
+  default  n=1000  EM  31.0   F1  42.1
+  strong   n=1000  EM  30.6   F1  41.5
+  gold     n=1000  EM  61.5   F1  73.2
+  default vs alone: EM better on 47, worse on 49, p=0.9188; F1 diff +0.0 (95% CI -1.7..+1.7)
+  default vs bm25: EM better on 120, worse on 45, p=0.0000; F1 diff +8.9 (95% CI +6.5..+11.4)
+  alone vs bm25: EM better on 117, worse on 40, p=0.0000; F1 diff +8.9 (95% CI +6.5..+11.2)
+  strong vs default: EM better on 69, worse on 73, p=0.8013; F1 diff -0.6 (95% CI -2.9..+1.6)
+  default vs closed: EM better on 240, worse on 33, p=0.0000; F1 diff +22.7 (95% CI +19.7..+25.6)
+  gold vs default: EM better on 327, worse on 22, p=0.0000; F1 diff +31.0 (95% CI +28.0..+33.9)
+
+2wikimultihopqa
+  closed   n=1000  EM  37.0   F1  41.6
+  bm25     n=1000  EM  50.4   F1  57.2
+  alone    n=1000  EM  52.8   F1  59.3
+  default  n=1000  EM  53.6   F1  60.4
+  strong   n=1000  EM  55.7   F1  62.6
+  gold     n=1000  EM  73.6   F1  81.1
+  default vs alone: EM better on 51, worse on 43, p=0.4705; F1 diff +1.1 (95% CI -0.7..+2.9)
+  default vs bm25: EM better on 91, worse on 59, p=0.0111; F1 diff +3.2 (95% CI +0.8..+5.5)
+  alone vs bm25: EM better on 72, worse on 48, p=0.0353; F1 diff +2.1 (95% CI +0.0..+4.3)
+  strong vs default: EM better on 78, worse on 57, p=0.0848; F1 diff +2.3 (95% CI +0.1..+4.4)
+  default vs closed: EM better on 228, worse on 62, p=0.0000; F1 diff +18.7 (95% CI +15.6..+21.9)
+  gold vs default: EM better on 230, worse on 30, p=0.0000; F1 diff +20.7 (95% CI +18.1..+23.5)
+
+all three pooled
+  closed   n=3000  EM  27.0   F1  34.8
+  bm25     n=3000  EM  42.6   F1  51.9
+  alone    n=3000  EM  47.8   F1  57.4
+  default  n=3000  EM  48.0   F1  57.9
+  strong   n=3000  EM  49.2   F1  59.2
+  gold     n=3000  EM  68.1   F1  78.6
+  default vs alone: EM better on 128, worse on 120, p=0.6568; F1 diff +0.5 (95% CI -0.5..+1.4)
+  default vs bm25: EM better on 303, worse on 139, p=0.0000; F1 diff +6.0 (95% CI +4.7..+7.3)
+  alone vs bm25: EM better on 275, worse on 119, p=0.0000; F1 diff +5.5 (95% CI +4.3..+6.7)
+  strong vs default: EM better on 202, worse on 167, p=0.0766; F1 diff +1.3 (95% CI +0.1..+2.5)
+  default vs closed: EM better on 743, worse on 113, p=0.0000; F1 diff +23.1 (95% CI +21.3..+24.8)
+  gold vs default: EM better on 669, worse on 68, p=0.0000; F1 diff +20.8 (95% CI +19.3..+22.3)
