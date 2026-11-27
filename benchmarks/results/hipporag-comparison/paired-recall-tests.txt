@@ -1,0 +1,58 @@
+# Paired recall tests on HippoRAG's three test sets (1,000 questions each), through the real server on one Metal GPU, one job at a time, 2026-11-25.
+# Rows are R@2 / R@5 / R@10. tier:lambda = the server run (default = MiniLM + reranker + tagger; alone = --entity-model none; strong = bge-large, no reranker, --text-weight 0; norerank = MiniLM, --rerank-model none, tagger on); lambda default = the server's own MMR rule, 1.0 = MMR off, 0.7 = the old fixed value.
+# Sign tests are exact; +g/-l counts questions whose recall was higher/lower. Script: benchmarks/scripts/hipporag_paired.py on the rankings saved by hipporag_aikoql.py --dump-ranked.
+# Reproduction: default, strong and 2Wiki/HotpotQA reranker-alone match the earlier runs exactly; MuSiQue reranker-alone R@5 is 57.2 (earlier CPU run 57.3) and MuSiQue strong R@10 69.5 (earlier 69.6): GPU float noise of one question.
+
+hotpotqa (1000 questions)   R@2 / R@5 / R@10
+  default:default   71.0 /  85.9 /  95.2
+  default:1.0       71.0 /  85.9 /  95.2
+  default:0.7       65.0 /  84.2 /  94.0
+  alone:default     71.0 /  85.1 /  92.2
+  strong:default    73.8 /  87.3 /  96.1
+  strong:1.0        74.0 /  87.4 /  96.1
+  strong:0.7        65.5 /  84.9 /  92.8
+  norerank:default  59.5 /  79.0 /  92.8
+  entity linking (default vs alone): R@2 +0/-0 p=1.0000; R@5 +75/-59 p=0.1949; R@10 +74/-17 p=0.0000
+  default tier, mmr_lambda 1.0 vs the server's rule: R@2 +0/-0 p=1.0000; R@5 +0/-0 p=1.0000; R@10 +0/-0 p=1.0000
+  default tier, mmr_lambda 0.7 vs the server's rule: R@2 +72/-191 p=0.0000; R@5 +48/-81 p=0.0046; R@10 +9/-32 p=0.0004
+  strong tier, mmr_lambda 1.0 vs the server's rule: R@2 +4/-0 p=0.1250; R@5 +2/-0 p=0.5000; R@10 +0/-0 p=1.0000
+  strong tier, mmr_lambda 0.7 vs the server's rule: R@2 +54/-220 p=0.0000; R@5 +35/-83 p=0.0000; R@10 +7/-71 p=0.0000
+  strong tier vs default tier: R@2 +172/-118 p=0.0018; R@5 +116/-86 p=0.0410; R@10 +47/-27 p=0.0265
+  no reranker (entity linking on) vs the reranker alone: R@2 +67/-285 p=0.0000; R@5 +70/-190 p=0.0000; R@10 +58/-47 p=0.3291
+  no reranker vs default: R@2 +67/-285 p=0.0000; R@5 +44/-179 p=0.0000; R@10 +12/-58 p=0.0000
+
+musique (1000 questions)   R@2 / R@5 / R@10
+  default:default   43.7 /  58.4 /  68.8
+  default:1.0       43.7 /  58.4 /  68.8
+  default:0.7       42.5 /  57.3 /  68.1
+  alone:default     43.2 /  57.2 /  63.8
+  strong:default    41.5 /  57.4 /  69.5
+  strong:1.0        41.5 /  57.3 /  69.5
+  strong:0.7        40.8 /  57.7 /  67.5
+  norerank:default  36.8 /  52.0 /  64.7
+  entity linking (default vs alone): R@2 +13/-1 p=0.0018; R@5 +113/-84 p=0.0458; R@10 +186/-72 p=0.0000
+  default tier, mmr_lambda 1.0 vs the server's rule: R@2 +0/-0 p=1.0000; R@5 +0/-0 p=1.0000; R@10 +0/-0 p=1.0000
+  default tier, mmr_lambda 0.7 vs the server's rule: R@2 +69/-93 p=0.0704; R@5 +72/-87 p=0.2668; R@10 +19/-37 p=0.0222
+  strong tier, mmr_lambda 1.0 vs the server's rule: R@2 +7/-9 p=0.8036; R@5 +8/-8 p=1.0000; R@10 +3/-2 p=1.0000
+  strong tier, mmr_lambda 0.7 vs the server's rule: R@2 +80/-90 p=0.4901; R@5 +94/-80 p=0.3244; R@10 +44/-92 p=0.0000
+  strong tier vs default tier: R@2 +136/-200 p=0.0006; R@5 +147/-174 p=0.1466; R@10 +161/-155 p=0.7786
+  no reranker (entity linking on) vs the reranker alone: R@2 +80/-234 p=0.0000; R@5 +133/-252 p=0.0000; R@10 +149/-135 p=0.4405
+  no reranker vs default: R@2 +80/-243 p=0.0000; R@5 +89/-240 p=0.0000; R@10 +77/-179 p=0.0000
+
+2wikimultihopqa (1000 questions)   R@2 / R@5 / R@10
+  default:default   63.5 /  74.9 /  89.5
+  default:1.0       63.5 /  74.9 /  89.5
+  default:0.7       61.5 /  75.1 /  89.1
+  alone:default     63.1 /  70.4 /  73.1
+  strong:default    62.4 /  75.5 /  85.4
+  strong:1.0        62.4 /  75.5 /  85.4
+  strong:0.7        59.7 /  71.9 /  83.4
+  norerank:default  52.9 /  70.1 /  80.5
+  entity linking (default vs alone): R@2 +9/-0 p=0.0039; R@5 +145/-24 p=0.0000; R@10 +387/-4 p=0.0000
+  default tier, mmr_lambda 1.0 vs the server's rule: R@2 +0/-0 p=1.0000; R@5 +0/-0 p=1.0000; R@10 +0/-0 p=1.0000
+  default tier, mmr_lambda 0.7 vs the server's rule: R@2 +45/-93 p=0.0001; R@5 +80/-60 p=0.1080; R@10 +13/-17 p=0.5847
+  strong tier, mmr_lambda 1.0 vs the server's rule: R@2 +0/-0 p=1.0000; R@5 +0/-0 p=1.0000; R@10 +0/-0 p=1.0000
+  strong tier, mmr_lambda 0.7 vs the server's rule: R@2 +64/-136 p=0.0000; R@5 +37/-130 p=0.0000; R@10 +73/-110 p=0.0076
+  strong tier vs default tier: R@2 +83/-111 p=0.0523; R@5 +82/-72 p=0.4684; R@10 +62/-187 p=0.0000
+  no reranker (entity linking on) vs the reranker alone: R@2 +26/-251 p=0.0000; R@5 +125/-111 p=0.3975; R@10 +213/-15 p=0.0000
+  no reranker vs default: R@2 +26/-260 p=0.0000; R@5 +32/-137 p=0.0000; R@10 +8/-241 p=0.0000

@@ -9,7 +9,7 @@ at v0.1.19 (the last pre-launch tag); older history lives in the git tags
 
 ### `memory_search` takes an optional `mmr_lambda`
 
-`mmr_lambda` (a number from 0 to 1; anything else is an error) sets the diversification for one call: 1 keeps score order, 0 is pure novelty (a near-duplicate of a memory already returned is pushed down). Without it nothing changes: MMR at 0.7 where it applies (no reranker, and the entity walk did not reorder), none after a rerank or a walk reorder. On 2WikiMultiHopQA through the server, forcing 0.7 lowered recall@2 by 2.0 to 2.7 points and 0.3 by 7.5 to 9.4, so the default skip is kept; the benefit MMR is for, near-duplicate memories, is not measured (`benchmarks/results/hipporag-comparison/mmr-on-off-2wiki.txt`).
+`mmr_lambda` (a number from 0 to 1; anything else is an error) sets the diversification for one call: 1 keeps score order, 0 is pure novelty (a near-duplicate of a memory already returned is pushed down). Without it nothing changes: MMR at 0.7 where it applies (no reranker, and the entity walk did not reorder), none after a rerank or a walk reorder. Through the server on HippoRAG's sets, forcing 0.7 on top of the shipped ranking lowered recall@2 by 6.0 points on HotpotQA (p < 0.0001), 2.0 on 2Wiki (p = 0.0001) and 1.2 on MuSiQue (p = 0.07), and on LongMemEval-S it cost the strong tier 8 questions of 120 at all-evidence-in-top-5 (p = 0.008) and the default tier 3 (p = 0.25); 0.3 cost 7.5 to 9.4 points of 2Wiki recall@2. So the default skip is kept. What MMR is for, keeping near-duplicate memories from crowding out distinct ones, is not measured by any of these sets (`benchmarks/results/hipporag-comparison/paired-recall-tests.txt`, `longmemeval-three-tiers.txt`).
 
 ### Entity vectors in a snapshot are stored as half-precision binary
 
@@ -34,11 +34,11 @@ entity walk still runs: the first stage's top three stay, the walk's best find i
 stage's order is fused with the walk's, so a ten-result search keeps its recall. Recipe: `aikoql model install BAAI/bge-large-en-v1.5`, then
 `serve --embedding-model BAAI/bge-large-en-v1.5 --rerank-model none --text-weight 0`, on a GPU build for the cost below. On HippoRAG's test
 questions through the server (R@2 / R@5 / R@10) it scores HotpotQA 73.8 / 87.3 / 96.1 against 71.0 / 85.9 / 95.2 for the default tier, 2Wiki
-62.4 / 75.5 / 85.4 against 63.5 / 74.9 / 89.5, and MuSiQue 41.5 / 57.4 / 69.6 against 43.7 / 58.4 / 68.8: equal on average, not an upgrade. What it
+62.4 / 75.5 / 85.4 against 63.5 / 74.9 / 89.5, and MuSiQue 41.5 / 57.4 / 69.5 against 43.7 / 58.4 / 68.8: equal on average recall@5 (73.4 against 73.1) but not uniformly: paired, it is better on HotpotQA at every rank (p < 0.05), worse on MuSiQue at recall@2 (p = 0.0006) and on 2Wiki at recall@10 (p < 0.0001). With a reader (DeepSeek, top-5 passages, 3,000 questions) its answers score F1 59.2 against 57.9 for the default tier (+1.3, 95% interval +0.1 to +2.5; EM p = 0.08): a small, borderline gain, from HotpotQA and 2Wiki, none on MuSiQue. On LongMemEval-S (120 questions) it is not significantly different from the default tier (all@5 90.8 against 89.2, all@10 95.0 against 98.3, p = 0.75 and 0.13). What it
 changes is the cost. On the same Mac GPU (2Wiki, through the server) the default tier takes a median 400 ms a search and 59 ms a store and
 the strong tier 110 ms and about 183 ms: searches 3.6 times faster, stores about 3 times slower (110-143 ms a search across the three sets, 183-211 ms a
 store). On a loaded CPU the default tier's search took 0.9-1.1 s.
-`recall` goes through the same retrieval, so the weight and `--rerank-model none` change it too; that was not measured. Not measured: the strong tier on LongMemEval or on a CPU. `docs/RETRIEVAL-TIERS.md` has the settings and the evidence.
+`recall` goes through the same retrieval, so the weight and `--rerank-model none` change it too; that was not measured. The reranker-free path with the small default embedder is much worse than the default tier (R@5 79.0 / 52.0 / 70.1 against 85.9 / 58.4 / 74.9, p < 0.0001 on every set): drop the reranker only together with a strong embedder. Not measured: the strong tier on a CPU. `docs/RETRIEVAL-TIERS.md` has the settings and the evidence.
 
 ### The local models can run on a GPU (opt-in build): `--device`, `aikoql model bench`
 
@@ -61,9 +61,12 @@ integer ids in the same write, invisible to text search, the embedder and the re
 and the best five hits: the reranker's top three stay, the walk's best find is fourth, and the walk's other finds are fused in below. Only
 memories the caller may read and that are valid now take part (a superseded or expired memory neither returns nor carries the walk). Through
 the server on HippoRAG's own test questions (R@2 / R@5 / R@10), against the reranker alone: HotpotQA 71.0 / 85.9 / 95.2 against 71.0 / 85.1 / 92.2,
-2Wiki 63.5 / 74.9 / 89.5 against 63.1 / 70.4 / 73.1, MuSiQue 43.7 / 58.4 / 68.8 against 43.2 / 57.3 / 63.8: the top two never get worse, recall@5
-rises on every set, and recall@10 (what a default call returns) rises by 3 to 16 points. On LongMemEval-S (120 questions) it made no significant
-difference (all@5 92.5 against 93.3). Memories stored before the model was installed get their entities when the memory directory is next
+2Wiki 63.5 / 74.9 / 89.5 against 63.1 / 70.4 / 73.1, MuSiQue 43.7 / 58.4 / 68.8 against 43.2 / 57.2 / 63.8: the top two barely move (one MuSiQue question lost), recall@5
+rises on every set (significantly on 2Wiki and MuSiQue, not on HotpotQA, p = 0.19), and recall@10 (what a default call returns) rises by 3 to 16 points
+(p < 0.0001 on all three). With a reader (DeepSeek, top-5 passages, 3,000 questions) the better recall does not become significantly better answers:
+F1 57.9 against 57.4 for the reranker alone (interval -0.5 to +1.4, p = 0.66), while both beat BM25 by 5.5 to 6.0 F1 points (p < 0.0001) and sit about 20
+points below reading the gold passages. On LongMemEval-S (120 questions, a different file from the first gate) it made no significant difference (all@5
+89.2 against 92.5, better on 2 and worse on 6 questions, p = 0.29; all@10 98.3 against 96.7). Memories stored before the model was installed get their entities when the memory directory is next
 imported (at start). `recall` and `compile_context` do not use it. The tagger was trained on one source (HotpotQA paragraphs labelled by
 DeepSeek). HippoRAG's own LLM extraction (GPT-4o-mini, Llama-3.3-70B) put through the same walk scored within 0.2 points of the tagger on
 MuSiQue recall@5, so an LLM at ingestion adds nothing for retrieval here. `docs/RETRIEVAL-ASSESSMENT.md` item 7 and
