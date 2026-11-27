@@ -169,6 +169,36 @@ pub(crate) fn check_capability(
     Ok(())
 }
 
+/// Tools that act on, or report on, the whole store rather than on one tenant's objects: backups and restores, storage maintenance and statistics,
+/// store-wide metrics and diagnostics, and the audit, compliance and evidence reports. A role (`operator`, `auditor`, even `admin`) does not make a
+/// tenant-scoped caller the owner of the server: found by the tenant-isolation probe, where a tenant's `admin` token listed every tenant's object ids
+/// through `audit_report` and a tenant's `operator` token could `restore` the whole database.
+pub(crate) const SERVER_WIDE_TOOLS: &[&str] = &[
+    "backup",
+    "restore",
+    "list_backups",
+    "verify_backup",
+    "storage_stats",
+    "storage_compact",
+    "storage_checkpoint",
+    "constraint_diagnostics",
+    "metrics",
+    "audit_report",
+    "compliance_report",
+    "evidence_pack",
+];
+
+/// A tenant-scoped caller may not use a server-wide tool; the operator's own (untenanted) token and the local stdio session may.
+pub(crate) fn check_server_wide(tenant: Option<&str>, tool: &str) -> Result<(), (i64, String)> {
+    if tenant.is_some() && SERVER_WIDE_TOOLS.contains(&tool) {
+        return Err((
+            -32001,
+            format!("capability denied: '{tool}' acts on the whole store and is not available to a tenant-scoped token"),
+        ));
+    }
+    Ok(())
+}
+
 /// Task 6: a REST gate refusal — the HTTP status and message ride here.
 pub(crate) enum ApiError {
     Forbidden(&'static str),
@@ -214,7 +244,7 @@ pub(crate) fn check_rest(roles: &[String], admin_only: bool) -> Result<(), ApiEr
 
 #[cfg(test)]
 mod tests {
-    use super::{check_capability, check_scope, TrustMode};
+    use super::{check_capability, check_scope, check_server_wide, TrustMode, SERVER_WIDE_TOOLS};
 
     fn roles(r: &[&str]) -> Vec<String> {
         r.iter().map(|s| s.to_string()).collect()
@@ -230,6 +260,54 @@ mod tests {
                 "{r} must reach compile_context"
             );
         }
+    }
+
+    /// AK-4 (tenant-isolation probe): a tool that acts on or reports the whole store refuses a caller that belongs to a tenant, whatever its roles; an
+    /// untenanted principal (the operator's own token, stdio) and a tenant's ordinary tools are unaffected.
+    #[test]
+    fn server_wide_tools_refuse_a_tenant_scoped_caller() {
+        for tool in SERVER_WIDE_TOOLS {
+            assert!(
+                check_server_wide(Some("acme"), tool).is_err(),
+                "{tool} must refuse a tenant"
+            );
+            assert!(
+                check_server_wide(None, tool).is_ok(),
+                "{tool} must stay open to an untenanted caller"
+            );
+        }
+        for tool in [
+            "backup",
+            "restore",
+            "list_backups",
+            "storage_stats",
+            "metrics",
+            "audit_report",
+            "compliance_report",
+            "evidence_pack",
+        ] {
+            assert!(
+                SERVER_WIDE_TOOLS.contains(&tool),
+                "{tool} acts on the whole store"
+            );
+        }
+        for tool in [
+            "memory_store",
+            "memory_search",
+            "remember",
+            "recall",
+            "get",
+            "compile_context",
+            "session_init",
+        ] {
+            assert!(
+                check_server_wide(Some("acme"), tool).is_ok(),
+                "{tool} is a tenant's own tool"
+            );
+        }
+        let (code, msg) = check_server_wide(Some("acme"), "backup").unwrap_err();
+        assert_eq!(code, -32001);
+        assert!(msg.contains("backup") && msg.contains("tenant"), "{msg}");
     }
 
     #[test]

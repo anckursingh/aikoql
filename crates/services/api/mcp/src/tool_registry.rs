@@ -418,6 +418,16 @@ pub(crate) fn call_tool(
         audit_log(db_path, &session.agent_id, name, "denied:capability", &e.1);
         return Err(e);
     }
+    if let Err(e) = crate::authz::check_server_wide(session.tenant.as_deref(), name) {
+        audit_log(
+            db_path,
+            &session.agent_id,
+            name,
+            "denied:tenant-scope",
+            &e.1,
+        );
+        return Err(e);
+    }
     if let Err(e) = crate::authz::check_scope(&session.roles, name, args) {
         audit_log(db_path, &session.agent_id, name, "denied:scope", &e.1);
         return Err(e);

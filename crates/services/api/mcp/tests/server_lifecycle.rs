@@ -819,8 +819,9 @@ fn sv010b_a_network_token_cannot_reach_server_paths_outside_its_directories() {
         "---\nname: planted\ndescription: should never be read over the network\ntype: project\n---\nbody\n",
     )
     .unwrap();
-    let mut server = Server::spawn(&db, &["tok1:tenA:admin"], &[]);
+    let mut server = Server::spawn(&db, &["tok1:tenA:admin", "tok2::admin"], &[]);
     let mut c = Client::new(server.port(), "tok1");
+    let mut op = Client::new(server.port(), "tok2");
     let out_s = out.to_str().unwrap();
     // an admin token, a real TCP session: every path tool refuses the outside directory
     for (tool, args) in [
@@ -840,8 +841,6 @@ fn sv010b_a_network_token_cannot_reach_server_paths_outside_its_directories() {
             "memory_delete",
             json!({"name": "planted", "memory_dir": out_s}),
         ),
-        ("verify_backup", json!({"backup": out_s})),
-        ("restore", json!({"backup": out_s})),
     ] {
         let r = c.call("tools/call", json!({"name": tool, "arguments": args}));
         assert!(r.to_string().contains("outside"), "{tool} must refuse: {r}");
@@ -849,6 +848,18 @@ fn sv010b_a_network_token_cannot_reach_server_paths_outside_its_directories() {
             !r.to_string().contains("should never be read"),
             "{tool} leaked: {r}"
         );
+    }
+    // the backup tools act on the whole store: the tenant-scoped token is refused outright, and the untenanted network admin token is held to the same
+    // directories
+    for tool in ["verify_backup", "restore"] {
+        let args = json!({"backup": out_s});
+        let r = c.call("tools/call", json!({"name": tool, "arguments": args}));
+        assert!(
+            r.to_string().contains("tenant-scoped"),
+            "{tool} must refuse a tenant token: {r}"
+        );
+        let r = op.call("tools/call", json!({"name": tool, "arguments": args}));
+        assert!(r.to_string().contains("outside"), "{tool} must refuse: {r}");
     }
     // nothing was written, changed or deleted out there
     assert!(!out.join("pwned.md").exists());

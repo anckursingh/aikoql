@@ -571,13 +571,13 @@ mod tcp_auth_tests {
         let init = c.init("user1");
         assert!(init.get("error").is_none(), "expected auth ok, got {init}");
         for _ in 0..3 {
-            let r = c.call("metrics", json!({}));
+            let r = c.call("list_programs", json!({}));
             assert!(
                 r.get("error").is_none(),
                 "call under limit must pass, got {r}"
             );
         }
-        let r = c.call("metrics", json!({}));
+        let r = c.call("list_programs", json!({}));
         let msg = r
             .get("error")
             .and_then(|e| e.get("message"))
@@ -585,7 +585,7 @@ mod tcp_auth_tests {
             .unwrap_or_default();
         assert!(msg.contains("rate limit exceeded"), "got {r}");
         // Error frame, not a drop — the next call is also rejected, not EOF.
-        assert!(c.call("metrics", json!({})).get("error").is_some());
+        assert!(c.call("list_programs", json!({})).get("error").is_some());
     }
 
     #[test]
@@ -602,13 +602,13 @@ mod tcp_auth_tests {
         }
         for _ in 0..2 {
             assert!(
-                a.call("metrics", json!({})).get("error").is_none(),
+                a.call("list_programs", json!({})).get("error").is_none(),
                 "conn A under limit"
             );
         }
         // Conn B shares the same principal budget — one call fills it.
         assert!(
-            b.call("metrics", json!({})).get("error").is_none(),
+            b.call("list_programs", json!({})).get("error").is_none(),
             "conn B shares the remaining budget"
         );
         // Budget exhausted: BOTH connections are now rejected.
@@ -620,7 +620,7 @@ mod tcp_auth_tests {
             .unwrap_or_default()
             .to_string();
         assert!(msg.contains("rate limit exceeded"), "got {msg}");
-        assert!(a.call("metrics", json!({})).get("error").is_some());
+        assert!(a.call("list_programs", json!({})).get("error").is_some());
     }
 
     #[test]
@@ -685,8 +685,11 @@ mod tcp_auth_tests {
             "per-call admin roles must not elevate: {r}"
         );
         // Non-privileged tool works.
-        let r = c.call("metrics", json!({}));
-        assert!(r.get("result").is_some(), "metrics should succeed: {r}");
+        let r = c.call("list_programs", json!({}));
+        assert!(
+            r.get("result").is_some(),
+            "list_programs should succeed: {r}"
+        );
     }
 
     #[test]

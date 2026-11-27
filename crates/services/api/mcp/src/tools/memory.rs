@@ -166,14 +166,44 @@ fn configured_memory_dir() -> String {
 /// name one inside the server's own memory directory.
 pub(crate) fn memory_dir_for(args: &J) -> Result<String, String> {
     let dir = resolve_memory_dir(args);
-    if !crate::confine::is_confined(args) {
-        return Ok(dir);
+    let dir = if !crate::confine::is_confined(args) {
+        dir
+    } else {
+        match args.get("memory_dir").and_then(|v| v.as_str()) {
+            None => dir,
+            Some(req) => {
+                crate::confine::within(std::path::Path::new(&configured_memory_dir()), req)
+                    .map(|p| p.to_string_lossy().into_owned())?
+            }
+        }
+    };
+    Ok(tenant_dir(dir, args))
+}
+
+/// A tenant-scoped caller's memory files live in their own directory, `<dir>/tenants/<encoded tenant>`, appended AFTER any `memory_dir` the caller named
+/// (so naming the server's directory, or another tenant's, still lands in its own). Found by the tenant-isolation probe: the files were one directory
+/// keyed by name, so a tenant's write replaced another's file, its delete removed it, and a file search with `memory_dir` set to the server's directory
+/// read every tenant's memories past the knowledge base's access control. An untenanted caller keeps `<dir>/<name>.md`.
+fn tenant_dir(dir: String, args: &J) -> String {
+    match args.get("tenant").and_then(|v| v.as_str()) {
+        Some(t) if !t.is_empty() => std::path::PathBuf::from(dir)
+            .join("tenants")
+            .join(tenant_segment(t))
+            .to_string_lossy()
+            .into_owned(),
+        _ => dir,
     }
-    match args.get("memory_dir").and_then(|v| v.as_str()) {
-        None => Ok(dir),
-        Some(req) => crate::confine::within(std::path::Path::new(&configured_memory_dir()), req)
-            .map(|p| p.to_string_lossy().into_owned()),
-    }
+}
+
+/// A tenant id as one safe directory name: lowercase letters, digits, `_` and `-` stay; every other byte (uppercase, `.`, `/`, a space, non-ASCII) becomes
+/// `%XX`. Injective, never `.` or `..`, and the same on a case-insensitive file system.
+fn tenant_segment(t: &str) -> String {
+    t.bytes()
+        .map(|b| match b {
+            b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
 }
 
 pub(crate) fn resolve_memory_dir(args: &J) -> String {
@@ -1411,6 +1441,67 @@ mod tests {
                 .unwrap_err()
                 .contains("mmr_lambda"));
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Tenant isolation (probe finding): the memory files are a mirror in one directory keyed by name, so two tenants storing "customer-notes"
+    /// shared one file: the second write replaced the first tenant's file, and a delete removed it. A tenant-scoped caller's files now live in
+    /// `tenants/<encoded tenant>/`; an untenanted caller keeps `<dir>/<name>.md`.
+    #[test]
+    fn tenants_with_the_same_memory_name_do_not_share_a_file() {
+        let _g = EXTRACTOR.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("aikoql-tenant-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let k = Kernel::open(
+            Arc::new(MemoryEngine::new()),
+            Arc::new(ManualClock::new(10_000)),
+            7,
+        )
+        .unwrap();
+        let call = |tenant: Option<&str>, content: &str| {
+            let mut a = json!({"name": "customer-notes", "description": "d", "content": content, "trust": "user", "memory_dir": dir.to_str().unwrap()});
+            if let Some(t) = tenant {
+                a["tenant"] = json!(t);
+            }
+            a
+        };
+        let read = |rel: &str| std::fs::read_to_string(dir.join(rel)).unwrap_or_default();
+        tool_memory_store(&k, &call(Some("acme"), "ACME only")).unwrap();
+        tool_memory_store(&k, &call(Some("globex"), "GLOBEX only")).unwrap();
+        tool_memory_store(&k, &call(None, "UNTENANTED only")).unwrap();
+        assert!(read("tenants/acme/customer-notes.md").contains("ACME only"));
+        assert!(read("tenants/globex/customer-notes.md").contains("GLOBEX only"));
+        assert!(read("customer-notes.md").contains("UNTENANTED only"));
+        assert!(!read("tenants/acme/customer-notes.md").contains("GLOBEX"));
+        // an update and a delete by one tenant leave the others' files alone
+        let mut upd = call(Some("globex"), "GLOBEX changed");
+        upd["content"] = json!("GLOBEX changed");
+        tool_memory_update(&k, &upd).unwrap();
+        assert!(read("tenants/acme/customer-notes.md").contains("ACME only"));
+        tool_memory_delete(&k, &call(Some("globex"), "")).unwrap();
+        assert!(!dir.join("tenants/globex/customer-notes.md").exists());
+        assert!(
+            read("tenants/acme/customer-notes.md").contains("ACME only"),
+            "globex's delete removed acme's file"
+        );
+        assert!(read("customer-notes.md").contains("UNTENANTED only"));
+        // a tenant that is a path ("../x", "a/b", ".") cannot leave its own directory or collide with another
+        for t in ["../x", "a/b", ".", "..", "Acme", "acme "] {
+            let mut a = call(Some(t), "odd tenant");
+            a["name"] = json!("odd");
+            tool_memory_store(&k, &a).unwrap();
+        }
+        assert!(!dir.join("odd.md").exists() && !dir.parent().unwrap().join("x").exists());
+        let entries: Vec<_> = std::fs::read_dir(dir.join("tenants"))
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            entries.len(),
+            2 + 6,
+            "acme, globex's directory and six distinct odd tenants: {entries:?}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
