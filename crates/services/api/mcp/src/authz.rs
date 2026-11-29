@@ -186,6 +186,10 @@ pub(crate) const SERVER_WIDE_TOOLS: &[&str] = &[
     "audit_report",
     "compliance_report",
     "evidence_pack",
+    // the schema and index registries are store-wide: a tenant's enforced check blocked another tenant's writes, its unique constraint answered "does
+    // this value exist in another tenant", and an index it created reported another tenant's row count
+    "register_schema",
+    "index_create",
 ];
 
 /// A tenant-scoped caller may not use a server-wide tool; the operator's own (untenanted) token and the local stdio session may.
@@ -285,6 +289,8 @@ mod tests {
             "audit_report",
             "compliance_report",
             "evidence_pack",
+            "register_schema",
+            "index_create",
         ] {
             assert!(
                 SERVER_WIDE_TOOLS.contains(&tool),

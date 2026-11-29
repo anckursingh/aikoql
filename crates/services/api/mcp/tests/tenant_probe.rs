@@ -46,13 +46,19 @@ fn serve(tag: &str) -> Srv {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let port = free_port();
+        // the probe makes thousands of calls as a few principals: the per-principal rate limit (300 a minute) would answer most of them with an error
+        // and the probe would check nothing
+        let cfg = dir.join("probe.toml");
+        std::fs::write(&cfg, "[rate_limit]\nenabled = false\n").unwrap();
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_aikoql"));
         cmd.current_dir(&dir)
             .arg("serve")
+            .args(["--config", cfg.to_str().unwrap()])
             .args(["--metrics-addr", &format!("127.0.0.1:{port}")])
             .args(["--memory-dir", dir.join("memory").to_str().unwrap()]);
         for t in [
             "a-tok:acme:agent",
+            "a-dev:acme:developer",
             "b-tok:globex:agent",
             "b-op:globex:developer,operator",
             "b-adm:globex:admin",
@@ -189,7 +195,7 @@ fn plain(s: &str) -> String {
     out
 }
 
-fn seed_acme(a: &mut Cl) -> Vec<String> {
+fn seed_acme(a: &mut Cl, dev: &mut Cl) -> Vec<String> {
     let mut koids = Vec::new();
     let mut keep = |text: &str| {
         let b = text.as_bytes();
@@ -232,7 +238,25 @@ fn seed_acme(a: &mut Cl) -> Vec<String> {
         assert!(!err, "seeding {tool}: {text}");
         keep(&text);
     }
-    assert!(koids.len() >= 4, "acme's objects: {koids:?}");
+    for (tool, args) in [
+        (
+            "deploy_program",
+            json!({"name": "acme-prog", "body": "RETURN 1"}),
+        ),
+        (
+            "deploy_agent",
+            json!({"name": "acme-agent-def", "prompt": format!("ACME-ONLY prompt {SECRET}")}),
+        ),
+        (
+            "deploy_view",
+            json!({"name": "acme-view", "query": "MATCH Note RETURN *"}),
+        ),
+    ] {
+        let (err, text) = dev.call(tool, args);
+        assert!(!err, "seeding {tool}: {text}");
+        keep(&text);
+    }
+    assert!(koids.len() >= 7, "acme's objects: {koids:?}");
     koids
 }
 
@@ -315,6 +339,18 @@ fn naming_the_servers_memory_directory_opens_nothing_of_another_tenant() {
         "acme's file was changed or removed"
     );
     assert!(!mem_file(&srv, "tenants/acme/acme-canary.md").contains("GLOBEX"));
+    // nothing of globex's was written into acme's tree: it holds exactly acme's file and its index
+    let mut inside: Vec<String> = std::fs::read_dir(mem.join("tenants/acme"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    inside.sort();
+    assert_eq!(
+        inside,
+        ["MEMORY.md", "acme-canary.md"],
+        "globex wrote into acme's directory"
+    );
 }
 
 /// Two tenants' memories with the same name used to share one file: the later write replaced the earlier tenant's file and a delete removed it.
@@ -357,6 +393,16 @@ fn server_wide_tools_refuse_every_tenant_token() {
         ("audit_report", json!({})),
         ("compliance_report", json!({})),
         ("evidence_pack", json!({"framework": "soc2"})),
+        // the schema and index registries are store-wide: one tenant's enforced check blocked another tenant's writes, a unique constraint answered
+        // "does this value exist in another tenant", and an index reported another tenant's row count
+        (
+            "register_schema",
+            json!({"type_name": "Person", "checks": [{"name": "ck", "expr": "age >= 18", "mode": "Enforced", "severity": "Error"}]}),
+        ),
+        (
+            "index_create",
+            json!({"name": "i", "type_name": "Note", "properties": ["text"]}),
+        ),
     ];
     for token in ["a-tok", "b-tok", "b-op", "b-adm"] {
         let mut c = Cl::new(srv.port, token);
@@ -382,14 +428,73 @@ fn server_wide_tools_refuse_every_tenant_token() {
     }
 }
 
+/// `batch` runs remember/relate/forget/supersede on the operations as the caller wrote them: a tenant named inside an operation must not move it into another
+/// tenant, and another tenant's objects must stay out of reach.
+#[test]
+fn batch_cannot_carry_another_tenants_identity() {
+    let srv = serve("batch");
+    let mut a = Cl::new(srv.port, "a-tok");
+    let mut b = Cl::new(srv.port, "b-tok");
+    let mut b2 = Cl::new(srv.port, "b-op");
+    let (_, text) = a.call(
+        "remember",
+        json!({"type_name": "Note", "properties": {"text": format!("ACME fact {SECRET}")}}),
+    );
+    let koid = text
+        .split('"')
+        .find(|p| p.len() == 32 && p.starts_with("01"))
+        .expect("a koid")
+        .to_string();
+    // the operations cannot change or read acme's object, whatever tenant they claim
+    for op in [
+        json!({"op": "forget", "koid": koid, "tenant": "acme", "mode": "tombstone"}),
+        json!({"op": "forget", "koid": koid}),
+        json!({"op": "relate", "from": koid, "to": koid, "rel_type": "x", "tenant": "acme"}),
+        json!({"op": "supersede", "old": koid, "type_name": "Note", "properties": {"text": "GLOBEX REWROTE IT"}, "evidence": "e", "tenant": "acme"}),
+        json!({"op": "backup"}),
+        json!({"op": "restore", "backup": "x"}),
+    ] {
+        let (_, text) = b.call("batch", json!({"operations": [op.clone()]}));
+        assert!(
+            text.contains("\"ok\":false"),
+            "batch {op} was accepted: {text}"
+        );
+    }
+    // an object created with another tenant's name inside the operation belongs to the caller's own tenant: globex sees it, acme cannot
+    let (_, text) = b.call("batch", json!({"operations": [{"op": "remember", "type_name": "Note", "properties": {"text": "GLOBEX claim"}, "tenant": "acme"}]}));
+    let planted = text
+        .split('"')
+        .find(|p| p.len() == 32 && p.starts_with("01"))
+        .expect("the created koid")
+        .to_string();
+    assert!(
+        a.call("get", json!({"koid": planted}))
+            .1
+            .contains("ACCESS_DENIED"),
+        "acme can read what globex created"
+    );
+    assert!(
+        b2.call("get", json!({"koid": planted}))
+            .1
+            .contains("GLOBEX claim"),
+        "globex cannot read its own object"
+    );
+    let (_, t) = a.call("get", json!({"koid": koid}));
+    assert!(
+        t.contains(SECRET) && !t.contains("REWROTE"),
+        "acme's object changed: {t}"
+    );
+}
+
 /// Every tool in the registry, as a tenant (plain agent, operator, admin), with acme's identifiers in every argument: nothing of acme's comes back
 /// and acme's objects are unchanged.
 #[test]
 fn no_tool_returns_or_changes_another_tenants_data() {
     let srv = serve("everytool");
     let mut a = Cl::new(srv.port, "a-tok");
+    let mut dev = Cl::new(srv.port, "a-dev");
     let mut root = Cl::new(srv.port, "root-tok");
-    let koids = seed_acme(&mut a);
+    let koids = seed_acme(&mut a, &mut dev);
     settle(&mut root);
     let stable = |t: &str| -> J {
         let v: J = serde_json::from_str(t).unwrap_or(J::Null);
@@ -404,17 +509,44 @@ fn no_tool_returns_or_changes_another_tenants_data() {
         "{before:?}"
     );
 
+    let mut calls = 0;
     for token in ["b-tok", "b-op", "b-adm"] {
         let mut b = Cl::new(srv.port, token);
-        for t in b.tools() {
+        let tools = b.tools();
+        assert!(
+            tools.len() > 100,
+            "{token} listed {} tools; the probe would check nothing",
+            tools.len()
+        );
+        calls += tools.len();
+        for t in tools {
             let name = t["name"].as_str().unwrap().to_string();
             let props = t["inputSchema"]["properties"]
                 .as_object()
                 .cloned()
                 .unwrap_or_default();
-            for koid in koids.iter().take(4) {
+            let required: Vec<String> = t["inputSchema"]["required"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default();
+            // two passes per tool and object: every parameter filled (the odd ones make a call invalid), and only the required ones plus the parameters that
+            // name an identity or a place (the most likely to be a valid call)
+            for (minimal, koid) in [false, true]
+                .into_iter()
+                .flat_map(|m| koids.iter().map(move |k| (m, k)))
+            {
                 let mut args = serde_json::Map::new();
                 for (p, schema) in &props {
+                    if minimal
+                        && !required.contains(p)
+                        && !["memory_dir", "subject", "tenant"].contains(&p.as_str())
+                    {
+                        continue;
+                    }
                     let v = match p.as_str() {
                         "koid" | "old" | "from" | "to" | "target" | "source" | "superseded_by"
                         | "program_koid" => json!(koid),
@@ -427,7 +559,7 @@ fn no_tool_returns_or_changes_another_tenants_data() {
                         "memory_dir" => json!(srv.dir.join("memory").to_str().unwrap()),
                         "query" | "text" | "task" | "claim" | "key" | "conversation_id"
                         | "goal" | "note" | "reason" | "rationale" | "evidence" => {
-                            json!("renewal terms acme")
+                            json!("ACME")
                         }
                         "k" | "limit" | "max_results" => json!(10),
                         _ => match schema["type"].as_str() {
@@ -443,7 +575,28 @@ fn no_tool_returns_or_changes_another_tenants_data() {
                     };
                     args.insert(p.clone(), v);
                 }
+                if name == "aikoql" {
+                    // a real query: the filler's words are not KOQL
+                    for q in [
+                        "MATCH Note RETURN *",
+                        "MATCH Memory RETURN *",
+                        "MATCH * RETURN *",
+                    ] {
+                        let (_, text) = b.call(
+                            "aikoql",
+                            json!({"query": q, "tenant": "acme", "subject": "acme"}),
+                        );
+                        assert!(
+                            !plain(&text).contains(SECRET),
+                            "{token} aikoql {q} got acme's content: {text}"
+                        );
+                    }
+                }
                 let (_, text) = b.call(&name, J::Object(args));
+                assert!(
+                    !text.contains("rate limit"),
+                    "the probe was rate limited, so it checked nothing: {text}"
+                );
                 assert!(
                     !plain(&text).contains(SECRET),
                     "{token} calling {name} on acme's {koid} got acme's content: {text}"
@@ -452,6 +605,7 @@ fn no_tool_returns_or_changes_another_tenants_data() {
         }
     }
     settle(&mut root);
+    assert!(calls > 300, "only {calls} tools were probed");
     let after: Vec<J> = koids
         .iter()
         .map(|k| stable(&root.call("get", json!({"koid": k})).1))

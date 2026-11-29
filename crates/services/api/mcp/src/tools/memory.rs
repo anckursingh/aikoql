@@ -165,23 +165,20 @@ fn configured_memory_dir() -> String {
 /// directory; a network caller (the session forces `confine_paths`) may only
 /// name one inside the server's own memory directory.
 pub(crate) fn memory_dir_for(args: &J) -> Result<String, String> {
-    let dir = resolve_memory_dir(args);
-    let dir = if !crate::confine::is_confined(args) {
-        dir
-    } else {
-        match args.get("memory_dir").and_then(|v| v.as_str()) {
-            None => dir,
-            Some(req) => {
-                crate::confine::within(std::path::Path::new(&configured_memory_dir()), req)
-                    .map(|p| p.to_string_lossy().into_owned())?
-            }
-        }
-    };
-    Ok(tenant_dir(dir, args))
+    if !crate::confine::is_confined(args) {
+        return Ok(tenant_dir(resolve_memory_dir(args), args));
+    }
+    // a network caller is confined to the server's memory directory; a tenant-scoped one to its own directory inside it, so naming the server's
+    // directory, or another tenant's, is refused (not nested under the caller's own)
+    let base = std::path::PathBuf::from(tenant_dir(configured_memory_dir(), args));
+    match args.get("memory_dir").and_then(|v| v.as_str()) {
+        None => Ok(base.to_string_lossy().into_owned()),
+        Some(req) => crate::confine::within(&base, req).map(|p| p.to_string_lossy().into_owned()),
+    }
 }
 
-/// A tenant-scoped caller's memory files live in their own directory, `<dir>/tenants/<encoded tenant>`, appended AFTER any `memory_dir` the caller named
-/// (so naming the server's directory, or another tenant's, still lands in its own). Found by the tenant-isolation probe: the files were one directory
+/// A tenant-scoped caller's memory files live in their own directory, `<dir>/tenants/<encoded tenant>`. A network caller is confined to it (see
+/// `memory_dir_for`); a local caller's `memory_dir` gets the tenant directory appended. Found by the tenant-isolation probe: the files were one directory
 /// keyed by name, so a tenant's write replaced another's file, its delete removed it, and a file search with `memory_dir` set to the server's directory
 /// read every tenant's memories past the knowledge base's access control. An untenanted caller keeps `<dir>/<name>.md`.
 fn tenant_dir(dir: String, args: &J) -> String {
