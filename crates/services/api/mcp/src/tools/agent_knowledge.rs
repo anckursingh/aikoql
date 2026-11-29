@@ -65,9 +65,12 @@ fn tool_compile_context_inner(k: &Kernel, args: &J, db_path: &str, hex: &str) ->
         .ok()
         .and_then(|koid| k.get(KnowledgeContext::from(subject_of(args)), &koid).ok());
     let ir = match &snapshot {
-        Some(ko) => cache_get_or_load(&IR_CACHE, (hex.to_string(), ko.commit_ts), 2, || {
-            get_ir_for_koid(k, args, db_path)
-        })?,
+        Some(ko) => cache_get_or_load(
+            &IR_CACHE,
+            (ir_cache_key(hex, &subject_of(args)), ko.commit_ts),
+            2,
+            || get_ir_for_koid(k, args, db_path),
+        )?,
         None => Arc::new(get_ir_for_koid(k, args, db_path)?),
     };
     // v0.3 K5: append matched agent experiences — prior runs the caller is
@@ -308,6 +311,16 @@ pub(crate) fn cache_get_or_load<T>(
 
 /// The parsed IR of a snapshot, kept per (koid, commit time): parsing a 36,000-entity IR cost about 85 ms on every
 /// lookup. Any re-ingest or update changes the commit time, so the cache can never serve older knowledge.
+/// The parsed-index cache is process-wide, so its key names the caller as well as the project: an entry one subject loaded is never served to another (the
+/// lookup is already gated on the caller being able to read the snapshot; this keeps it right if that gate ever moves).
+pub(crate) fn ir_cache_key(hex: &str, subject: &crate::Subject) -> String {
+    format!(
+        "{hex}\u{1}{}\u{1}{}",
+        subject.tenant.as_deref().unwrap_or(""),
+        subject.name
+    )
+}
+
 static IR_CACHE: LazyLock<KeyedCache<aikoql_ingestion::KnowledgeIr>> =
     LazyLock::new(|| Mutex::new(Vec::new()));
 
@@ -919,6 +932,28 @@ mod embedding_identity_tests {
 mod keyed_cache_tests {
     use super::cache_get_or_load;
     use std::sync::{Arc, Mutex};
+
+    /// Codex review: the parsed-index cache is process-wide; its key names the caller as well as the project, so one subject's entry is never served to another.
+    #[test]
+    fn the_ir_cache_key_names_the_caller() {
+        use super::ir_cache_key;
+        let alice = crate::Subject::with_roles("alice", &["agent"]).in_tenant("acme");
+        let bob = crate::Subject::with_roles("bob", &["agent"]).in_tenant("acme");
+        let bob_other = crate::Subject::with_roles("bob", &["agent"]).in_tenant("globex");
+        let k = |h: &str, s: &crate::Subject| ir_cache_key(h, s);
+        assert_eq!(k("abc", &alice), k("abc", &alice));
+        assert_ne!(
+            k("abc", &alice),
+            k("abc", &bob),
+            "two subjects of one tenant"
+        );
+        assert_ne!(
+            k("abc", &bob),
+            k("abc", &bob_other),
+            "one name in two tenants"
+        );
+        assert_ne!(k("abc", &alice), k("abd", &alice), "two projects");
+    }
 
     #[test]
     fn a_cached_value_is_reused_until_its_version_changes_and_the_oldest_is_evicted() {
