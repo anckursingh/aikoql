@@ -24,11 +24,11 @@ private memories; (2) every tenant's memory files shared one directory keyed by 
 `backup`, `restore`, `list_backups`, `verify_backup`, `storage_stats`, `storage_compact`, `storage_checkpoint`, `constraint_diagnostics`, `metrics`, `audit_report`, `compliance_report` and `evidence_pack` answered a
 tenant-scoped token (a tenant's `admin` listed every tenant's object ids, a tenant's `operator` could restore the whole database); (4) `register_schema` and `index_create` let any tenant change store-wide
 registries (an enforced check blocked another tenant's writes, a unique constraint answered "does this value exist in another tenant", an index reported another tenant's row count); (5) `health` returned the store-wide
-journal sequence, object count and audit hash to a tenant. Also: `check_triggers` (it replayed the whole journal and fired every tenant's triggers) is now a server-wide tool, and a trigger's program runs as
+object count to a tenant (it keeps `journal_seq` and `audit_hash`: `AS_OF JOURNAL` and a client's knowledge revision are built from them, so those two stay a documented residual). Also: `check_triggers` (it replayed the whole journal and fired every tenant's triggers) is now a server-wide tool, and a trigger's program runs as
 the tenant that deployed it, firing only for that tenant's objects (it used to run as an unscoped admin whoever deployed it).
 
 **Behaviour changes.** A tenant-scoped token (`--tcp-token TOKEN:TENANT:ROLES`) is now refused the tools listed in (3) and (4), and `check_triggers`, whatever its roles; use an untenanted operator token for them. `health` for a tenant
-omits `journal_seq`, `object_count` and `audit_hash`. A tenant's memory files are written to `<memory dir>/tenants/t-<tenant>/` (the tenant id is percent-encoded to a safe directory name; the `t-` keeps a tenant named `con` or `nul` from being a Windows device name), and a network tenant
+omits `object_count`. A tenant's memory files are written to `<memory dir>/tenants/t-<tenant>/` (the tenant id is percent-encoded to a safe directory name; the `t-` keeps a tenant named `con` or `nul` from being a Windows device name), and a network tenant
 naming `memory_dir` is confined to that directory; a caller with no tenant keeps `<memory dir>/<name>.md`. **Upgrading:** files that tenants wrote under an older version stay at the top level of the memory
 directory, are no longer written by tenants, and are imported at start as untenanted memories that no tenant can read (checked). `docs/CRM-MULTI-TENANT.md` has the token model, what was probed on which
 transport, and the residuals.

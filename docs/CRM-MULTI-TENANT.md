@@ -31,7 +31,7 @@ Rules that the isolation tests assume:
 - **Server-wide tools** refuse any tenant-scoped token whatever its roles: `backup`, `restore`, `list_backups`, `verify_backup`, `storage_stats`, `storage_compact`,
   `storage_checkpoint`, `constraint_diagnostics`, `metrics`, `audit_report`, `compliance_report`, `evidence_pack`, `register_schema`, `index_create`, `check_triggers`.
 - **Triggers** run as the tenant that deployed them and fire only for that tenant's objects; only the operator's untenanted token can fire them.
-- **`health`** keeps readiness, lag, uptime and the semantic state for a tenant, without the journal sequence, object count and audit hash.
+- **`health`** keeps readiness, lag, uptime, the semantic state, the journal sequence and the audit hash for a tenant (`AS_OF JOURNAL` and knowledge revisions use them), without the store-wide object count.
 
 ## Tenant tokens on a running server
 
@@ -66,6 +66,7 @@ unprivileged tenant token could register schemas and indexes in the shared regis
 - Memory directories created by older versions have tenants' files at the top level. They stay where they are, are no longer written by tenants, and are imported at start as untenanted memories that
   tenants cannot read (probed).
 - The unauthenticated `/metrics` and `/api/v1/metrics-info` return store-wide counts (see the token rules above).
+- `health` shows a tenant the store-wide journal sequence and audit hash: opaque counters that reveal how much is being written overall, not what. They stay because `AS_OF JOURNAL` and knowledge revisions are built from them.
 - A constraint with the default uniqueness scope is store-wide even when the operator registers it.
 - Tenant-scoped admin tokens: avoid; they exist only because `admin` is a role like any other.
 - Not probed: Studio screens; the native protocol on its own; OIDC and multi-user sign-in; behaviour under failover.
