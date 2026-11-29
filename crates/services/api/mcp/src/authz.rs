@@ -190,6 +190,9 @@ pub(crate) const SERVER_WIDE_TOOLS: &[&str] = &[
     // this value exist in another tenant", and an index it created reported another tenant's row count
     "register_schema",
     "index_create",
+    // fires every deployed trigger, replaying the whole journal from the start, for every tenant: any tenant calling it repeatedly was a store-wide
+    // side effect and a cheap denial of service
+    "check_triggers",
 ];
 
 /// A tenant-scoped caller may not use a server-wide tool; the operator's own (untenanted) token and the local stdio session may.

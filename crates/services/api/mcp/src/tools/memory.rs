@@ -177,7 +177,7 @@ pub(crate) fn memory_dir_for(args: &J) -> Result<String, String> {
     }
 }
 
-/// A tenant-scoped caller's memory files live in their own directory, `<dir>/tenants/<encoded tenant>`. A network caller is confined to it (see
+/// A tenant-scoped caller's memory files live in their own directory, `<dir>/tenants/t-<encoded tenant>`. A network caller is confined to it (see
 /// `memory_dir_for`); a local caller's `memory_dir` gets the tenant directory appended. Found by the tenant-isolation probe: the files were one directory
 /// keyed by name, so a tenant's write replaced another's file, its delete removed it, and a file search with `memory_dir` set to the server's directory
 /// read every tenant's memories past the knowledge base's access control. An untenanted caller keeps `<dir>/<name>.md`.
@@ -192,14 +192,15 @@ fn tenant_dir(dir: String, args: &J) -> String {
     }
 }
 
-/// A tenant id as one safe directory name: lowercase letters, digits, `_` and `-` stay; every other byte (uppercase, `.`, `/`, a space, non-ASCII) becomes
+/// A tenant id as one safe directory name, `t-` then: lowercase letters, digits, `_` and `-` stay; every other byte (uppercase, `.`, `/`, a space, non-ASCII) becomes
 /// `%XX`. Injective, never `.` or `..`, and the same on a case-insensitive file system.
 fn tenant_segment(t: &str) -> String {
-    t.bytes()
-        .map(|b| match b {
+    // the `t-` prefix keeps a tenant named like a Windows device (con, nul, aux, com1 ...) from becoming a directory name that cannot exist there
+    std::iter::once("t-".to_string())
+        .chain(t.bytes().map(|b| match b {
             b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-' => (b as char).to_string(),
             _ => format!("%{b:02X}"),
-        })
+        }))
         .collect()
 }
 
@@ -1443,7 +1444,7 @@ mod tests {
 
     /// Tenant isolation (probe finding): the memory files are a mirror in one directory keyed by name, so two tenants storing "customer-notes"
     /// shared one file: the second write replaced the first tenant's file, and a delete removed it. A tenant-scoped caller's files now live in
-    /// `tenants/<encoded tenant>/`; an untenanted caller keeps `<dir>/<name>.md`.
+    /// `tenants/t-<encoded tenant>/`; an untenanted caller keeps `<dir>/<name>.md`.
     #[test]
     fn tenants_with_the_same_memory_name_do_not_share_a_file() {
         let _g = EXTRACTOR.lock().unwrap_or_else(|e| e.into_inner());
@@ -1466,28 +1467,30 @@ mod tests {
         tool_memory_store(&k, &call(Some("acme"), "ACME only")).unwrap();
         tool_memory_store(&k, &call(Some("globex"), "GLOBEX only")).unwrap();
         tool_memory_store(&k, &call(None, "UNTENANTED only")).unwrap();
-        assert!(read("tenants/acme/customer-notes.md").contains("ACME only"));
-        assert!(read("tenants/globex/customer-notes.md").contains("GLOBEX only"));
+        assert!(read("tenants/t-acme/customer-notes.md").contains("ACME only"));
+        assert!(read("tenants/t-globex/customer-notes.md").contains("GLOBEX only"));
         assert!(read("customer-notes.md").contains("UNTENANTED only"));
-        assert!(!read("tenants/acme/customer-notes.md").contains("GLOBEX"));
+        assert!(!read("tenants/t-acme/customer-notes.md").contains("GLOBEX"));
         // an update and a delete by one tenant leave the others' files alone
         let mut upd = call(Some("globex"), "GLOBEX changed");
         upd["content"] = json!("GLOBEX changed");
         tool_memory_update(&k, &upd).unwrap();
-        assert!(read("tenants/acme/customer-notes.md").contains("ACME only"));
+        assert!(read("tenants/t-acme/customer-notes.md").contains("ACME only"));
         tool_memory_delete(&k, &call(Some("globex"), "")).unwrap();
-        assert!(!dir.join("tenants/globex/customer-notes.md").exists());
+        assert!(!dir.join("tenants/t-globex/customer-notes.md").exists());
         assert!(
-            read("tenants/acme/customer-notes.md").contains("ACME only"),
+            read("tenants/t-acme/customer-notes.md").contains("ACME only"),
             "globex's delete removed acme's file"
         );
         assert!(read("customer-notes.md").contains("UNTENANTED only"));
         // a tenant that is a path ("../x", "a/b", ".") cannot leave its own directory or collide with another
-        for t in ["../x", "a/b", ".", "..", "Acme", "acme "] {
+        for t in ["../x", "a/b", ".", "..", "Acme", "acme ", "con", "nul"] {
             let mut a = call(Some(t), "odd tenant");
             a["name"] = json!("odd");
             tool_memory_store(&k, &a).unwrap();
         }
+        // Windows device names (con, nul, com1 ...) cannot be a directory name there: every tenant directory carries a prefix
+        assert!(dir.join("tenants/t-con").is_dir() && dir.join("tenants/t-nul").is_dir());
         assert!(!dir.join("odd.md").exists() && !dir.parent().unwrap().join("x").exists());
         let entries: Vec<_> = std::fs::read_dir(dir.join("tenants"))
             .unwrap()
@@ -1496,8 +1499,8 @@ mod tests {
             .collect();
         assert_eq!(
             entries.len(),
-            2 + 6,
-            "acme, globex's directory and six distinct odd tenants: {entries:?}"
+            2 + 8,
+            "acme, globex and eight distinct odd tenants: {entries:?}"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

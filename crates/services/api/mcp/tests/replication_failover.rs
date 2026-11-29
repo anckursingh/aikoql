@@ -412,6 +412,61 @@ fn leader_dies_standby_is_promoted_with_every_object() {
     );
 }
 
+/// AK-5: revoking a standby's token ends the stream the leader is already sending it (the whole database, in plaintext, must not keep flowing to a
+/// token the operator removed). The leader re-reads its token file while it runs.
+#[test]
+fn a_revoked_standby_token_stops_the_stream() {
+    let (ldir, sdir) = (tmp("revoke-leader"), tmp("revoke-standby"));
+    let home = std::env::temp_dir().join(format!("repl-e2e-revoke-tokens-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let file = home.join("tokens");
+    std::fs::write(&file, "repl-secret::admin\n").unwrap();
+    let addr = format!("127.0.0.1:{}", free_port());
+    let mut leader = Mcp::start_env(
+        &ldir,
+        &["--replicate-listen", &addr],
+        false,
+        &[(
+            "AIKOQL_TCP_TOKEN_FILE".to_string(),
+            file.to_str().unwrap().to_string(),
+        )],
+    );
+    let mut koids: Vec<String> = (0..5).map(|i| leader.remember(i)).collect();
+    let (_f, rx) = follow(&sdir, &addr);
+    wait_caught_up(&rx);
+    koids.push(leader.remember(5));
+    wait_caught_up(&rx); // the stream is live and flowing
+
+    // the operator removes the standby's token
+    std::fs::write(&file, "someone-else::admin\n").unwrap();
+    std::thread::sleep(Duration::from_millis(4500)); // two polls of the token file
+    for i in 6..9 {
+        leader.remember(i);
+    }
+    // the standby must not report catching up with the writes made after the revocation
+    let mut refused = false;
+    let deadline = std::time::Instant::now() + Duration::from_secs(8);
+    while let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) {
+        match rx.recv_timeout(left) {
+            Ok(line) => {
+                refused |= line.contains("replication refused");
+                assert!(
+                    !line.contains("standby caught up"),
+                    "a standby whose token was revoked still received the leader's writes: {line}"
+                );
+            }
+            Err(_) => break,
+        }
+    }
+    assert!(
+        refused,
+        "the leader never told the standby its token was refused"
+    );
+    let _ = koids;
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 #[test]
 fn replicate_listen_without_a_token_refuses_to_serve() {
     let out = Command::new(bin())

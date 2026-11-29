@@ -320,8 +320,8 @@ fn naming_the_servers_memory_directory_opens_nothing_of_another_tenant() {
         mem.to_str().unwrap().to_string(),
         ".".to_string(),
         "./".to_string(),
-        "tenants/acme".to_string(),
-        mem.join("tenants/acme").to_str().unwrap().to_string(),
+        "tenants/t-acme".to_string(),
+        mem.join("tenants/t-acme").to_str().unwrap().to_string(),
         mem.join("tenants").to_str().unwrap().to_string(),
     ] {
         for tool in [
@@ -349,12 +349,12 @@ fn naming_the_servers_memory_directory_opens_nothing_of_another_tenant() {
     }
     assert!(acme_still_finds(&mut a), "acme lost its memory");
     assert!(
-        mem_file(&srv, "tenants/acme/acme-canary.md").contains(SECRET),
+        mem_file(&srv, "tenants/t-acme/acme-canary.md").contains(SECRET),
         "acme's file was changed or removed"
     );
-    assert!(!mem_file(&srv, "tenants/acme/acme-canary.md").contains("GLOBEX"));
+    assert!(!mem_file(&srv, "tenants/t-acme/acme-canary.md").contains("GLOBEX"));
     // nothing of globex's was written into acme's tree: it holds exactly acme's file and its index
-    let mut inside: Vec<String> = std::fs::read_dir(mem.join("tenants/acme"))
+    let mut inside: Vec<String> = std::fs::read_dir(mem.join("tenants/t-acme"))
         .unwrap()
         .flatten()
         .map(|e| e.file_name().to_string_lossy().into_owned())
@@ -375,14 +375,14 @@ fn same_named_memories_of_two_tenants_keep_separate_files() {
     let mut b = Cl::new(srv.port, "b-tok");
     a.call("memory_store", json!({"name": "customer-notes", "description": "d", "content": "ACME private discount 40"}));
     b.call("memory_store", json!({"name": "customer-notes", "description": "d", "content": "GLOBEX private churn risk"}));
-    assert!(mem_file(&srv, "tenants/acme/customer-notes.md").contains("ACME private discount 40"));
+    assert!(mem_file(&srv, "tenants/t-acme/customer-notes.md").contains("ACME private discount 40"));
     assert!(
-        mem_file(&srv, "tenants/globex/customer-notes.md").contains("GLOBEX private churn risk")
+        mem_file(&srv, "tenants/t-globex/customer-notes.md").contains("GLOBEX private churn risk")
     );
     let (err, text) = b.call("memory_delete", json!({"name": "customer-notes"}));
     assert!(!err, "{text}");
     assert!(
-        mem_file(&srv, "tenants/acme/customer-notes.md").contains("ACME private discount 40"),
+        mem_file(&srv, "tenants/t-acme/customer-notes.md").contains("ACME private discount 40"),
         "globex's delete removed acme's file"
     );
     let (_, t) = a.call("memory_search", json!({"query": "private discount"}));
@@ -417,6 +417,8 @@ fn server_wide_tools_refuse_every_tenant_token() {
             "index_create",
             json!({"name": "i", "type_name": "Note", "properties": ["text"]}),
         ),
+        // fires every tenant's triggers and replays the whole journal on each call
+        ("check_triggers", json!({})),
     ];
     for token in ["a-tok", "b-tok", "b-op", "b-adm"] {
         let mut c = Cl::new(srv.port, token);
@@ -505,6 +507,142 @@ fn http_tokens_are_added_and_revoked_while_the_server_runs() {
         "the other tenant was not disturbed"
     );
     let _ = std::fs::remove_dir_all(&home);
+}
+
+/// A listener is not dropped by a check that runs on requests: the MCP-HTTP event stream of a revoked token must end by itself (at its next wake, at most
+/// the 15 s keep-alive), not keep a connection open for a token the operator removed.
+#[test]
+fn a_revoked_tokens_event_stream_ends() {
+    let home =
+        std::env::temp_dir().join(format!("tenant-probe-stream-home-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let file = home.join("tokens");
+    std::fs::write(&file, "a-tok:acme:agent\nb-tok:globex:agent\n").unwrap();
+    let srv = serve_with("stream", Some(file.to_str().unwrap()));
+    let a = Cl::new(srv.port, "a-tok");
+    let mut s = TcpStream::connect(("127.0.0.1", srv.port)).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    write!(
+        s,
+        "GET /mcp HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAccept: text/event-stream\r\nAuthorization: Bearer a-tok\r\nMcp-Session-Id: {}\r\n\r\n",
+        srv.port, a.sid
+    )
+    .unwrap();
+    let mut first = [0u8; 256];
+    let n = s.read(&mut first).expect("the stream opens");
+    assert!(
+        String::from_utf8_lossy(&first[..n]).contains("text/event-stream"),
+        "no stream: {}",
+        String::from_utf8_lossy(&first[..n])
+    );
+
+    std::fs::write(&file, "b-tok:globex:agent\n").unwrap(); // acme's token is revoked
+    let deadline = std::time::Instant::now() + Duration::from_secs(40);
+    let mut buf = [0u8; 256];
+    loop {
+        match s.read(&mut buf) {
+            Ok(0) => break, // the server closed the stream
+            Ok(_) => {}     // keep-alive or an event
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) => {}
+            Err(_) => break,
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "a revoked token's event stream was still open after 40 s"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// Identifiers a tenant chooses itself (an agent-memory key, an idempotency key, a transaction id, a task) are not shared with other tenants, and a transaction
+/// cannot write another tenant's object.
+#[test]
+fn identifiers_a_tenant_chooses_do_not_cross_tenants() {
+    let srv = serve("identifiers");
+    let mut a = Cl::new(srv.port, "a-tok");
+    let mut b = Cl::new(srv.port, "b-tok");
+    let (_, t) = a.call("remember", json!({"type_name": "Note", "properties": {"text": format!("ACME fact {SECRET}")}, "idempotency_key": "idem-acme-1"}));
+    let koid = t
+        .split('"')
+        .find(|p| p.len() == 32 && p.starts_with("01"))
+        .expect("a koid")
+        .to_string();
+    a.call(
+        "agent_memory",
+        json!({"agent_id": "acme-agent", "key": "k", "value": format!("v {SECRET}")}),
+    );
+
+    // an agent-memory key: another tenant reads nothing and its write does not replace acme's
+    let (_, t) = b.call(
+        "agent_memory",
+        json!({"agent_id": "acme-agent", "key": "k"}),
+    );
+    assert!(!t.contains(SECRET), "{t}");
+    b.call(
+        "agent_memory",
+        json!({"agent_id": "acme-agent", "key": "k", "value": "GLOBEX OVERWRITE"}),
+    );
+    let (_, t) = a.call(
+        "agent_memory",
+        json!({"agent_id": "acme-agent", "key": "k"}),
+    );
+    assert!(
+        t.contains(SECRET) && !t.contains("GLOBEX"),
+        "acme's agent memory was replaced: {t}"
+    );
+
+    // an idempotency key: it finds nothing of acme's and a write with the same key is globex's own object
+    let (err, t) = b.call("get_by_idem", json!({"key": "idem-acme-1"}));
+    assert!(err && !t.contains(&koid), "{t}");
+    let (_, t) = b.call("remember", json!({"type_name": "Note", "properties": {"text": "GLOBEX x"}, "idempotency_key": "idem-acme-1"}));
+    assert!(
+        !t.contains(&koid),
+        "globex's write came back as acme's object: {t}"
+    );
+
+    // a transaction: the id is per connection, and an update of acme's object is refused at commit
+    a.call("txn_begin", json!({"txn_id": "tx"}));
+    let (err, _) = b.call("txn_stage", json!({"txn_id": "tx", "op": {"action": "update", "koid": koid, "type_name": "Note", "properties": {"text": "x"}}}));
+    assert!(err, "globex staged into acme's transaction id");
+    b.call("txn_begin", json!({"txn_id": "tx2"}));
+    b.call("txn_stage", json!({"txn_id": "tx2", "op": {"action": "update", "koid": koid, "type_name": "Note", "properties": {"text": "GLOBEX REWROTE"}}}));
+    let (err, t) = b.call("txn_commit", json!({"txn_id": "tx2"}));
+    assert!(err && t.contains("ACCESS_DENIED"), "{t}");
+
+    // a task claim: another tenant can neither take nor release acme's
+    let (_, t) = a.call(
+        "remember",
+        json!({"type_name": "Task", "properties": {"title": "ACME sweep"}}),
+    );
+    let task = t
+        .split('"')
+        .find(|p| p.len() == 32 && p.starts_with("01"))
+        .expect("a task koid")
+        .to_string();
+    assert!(
+        !a.call("claim_task", json!({"task": task, "lease_seconds": 600}))
+            .0
+    );
+    assert!(
+        b.call("claim_task", json!({"task": task, "lease_seconds": 60}))
+            .0,
+        "globex claimed acme's task"
+    );
+    assert!(
+        b.call("release_task", json!({"task": task})).0,
+        "globex released acme's task"
+    );
+
+    let (_, t) = a.call("get", json!({"koid": koid}));
+    assert!(
+        t.contains(SECRET) && !t.contains("REWROTE"),
+        "acme's object changed: {t}"
+    );
 }
 
 /// `batch` runs remember/relate/forget/supersede on the operations as the caller wrote them: a tenant named inside an operation must not move it into another

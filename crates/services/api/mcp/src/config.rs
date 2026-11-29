@@ -80,6 +80,8 @@ pub(crate) struct RuntimeConfig {
     pub tcp_tokens: Vec<String>,
     /// `AIKOQL_TCP_TOKEN_FILE`, when it supplied the tokens: the server re-reads it while running (one token spec per line)
     pub tcp_token_file: Option<String>,
+    /// the text of that file as it was parsed
+    pub tcp_token_text: String,
     /// P3-M1 (§53): HTTP login users ([auth].users), plus the
     /// AIKOQL_ADMIN_PASSWORD bootstrap (plaintext in config only — hashed
     /// once into the AuthResolver at serve start).
@@ -389,6 +391,7 @@ pub(crate) fn load(
         metrics_addr: None,
         tcp_tokens: Vec::new(),
         tcp_token_file: None,
+        tcp_token_text: String::new(),
         auth_users: Vec::new(),
         admin_password: None,
         auth_session_ttl_secs: 86_400,
@@ -591,6 +594,7 @@ pub(crate) fn load(
                 }
                 cfg.tcp_tokens = specs;
                 cfg.tcp_token_file = Some(path.clone());
+                cfg.tcp_token_text = v;
             }
             Err(e) => return Err(format!("AIKOQL_TCP_TOKEN_FILE {path}: {e}")),
         }

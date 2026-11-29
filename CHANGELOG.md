@@ -10,9 +10,11 @@ at v0.1.19 (the last pre-launch tag); older history lives in the git tags
 ### Tokens are added and revoked while the server runs
 
 `AIKOQL_TCP_TOKEN_FILE` now holds one token spec per line (a file of one spec works as before; blank lines and lines starting with `#` are skipped) and is re-read every two seconds while the server
-runs. Add a line and that token is admitted; remove it and it is refused, and the connections it already opened end on their next request (MCP over HTTP looks the token up on every request; the line TCP and
-native protocols check before each request). A malformed, empty or unreadable file changes nothing and the log says only that it was not applied, never the file's text. One table serves every transport
-(it was parsed three times). Not reloaded: tokens given as `--tcp-token` flags, and the token the replication standby uses (chosen at start); both need a restart. OAuth grants over MCP-HTTP were not examined here.
+runs. Add a line and that token is admitted; remove it and it is refused, and what it already opened ends: MCP over HTTP looks the token up on every request and closes its event stream at the next wake (at most the 15 s keep-alive); the line TCP and
+native protocols check before each request and every 200 ms while idle, so a client that only listens is closed too; the replication leader checks on every pass of its send loop, so a standby whose token is
+removed stops receiving the database and is refused when it reconnects. A malformed, empty or unreadable file changes nothing and the log says only that it was not applied, never the file's text. One table serves every transport
+(it was parsed three times). A file that is bad is reported once, not every two seconds. Not reloaded: tokens given as `--tcp-token` flags (use the file), and the token a standby presents to its leader
+(`AIKOQL_REPLICATION_TOKEN`, set at its start). OAuth grants over MCP-HTTP were not examined here.
 
 ### Tenant isolation: a tenant-isolation probe found and fixed five problems (breaking for tenant tokens that used server-wide tools)
 
@@ -22,10 +24,11 @@ private memories; (2) every tenant's memory files shared one directory keyed by 
 `backup`, `restore`, `list_backups`, `verify_backup`, `storage_stats`, `storage_compact`, `storage_checkpoint`, `constraint_diagnostics`, `metrics`, `audit_report`, `compliance_report` and `evidence_pack` answered a
 tenant-scoped token (a tenant's `admin` listed every tenant's object ids, a tenant's `operator` could restore the whole database); (4) `register_schema` and `index_create` let any tenant change store-wide
 registries (an enforced check blocked another tenant's writes, a unique constraint answered "does this value exist in another tenant", an index reported another tenant's row count); (5) `health` returned the store-wide
-journal sequence, object count and audit hash to a tenant.
+journal sequence, object count and audit hash to a tenant. Also: `check_triggers` (it replayed the whole journal and fired every tenant's triggers) is now a server-wide tool, and a trigger's program runs as
+the tenant that deployed it, firing only for that tenant's objects (it used to run as an unscoped admin whoever deployed it).
 
-**Behaviour changes.** A tenant-scoped token (`--tcp-token TOKEN:TENANT:ROLES`) is now refused the tools listed in (3) and (4) whatever its roles; use an untenanted operator token for them. `health` for a tenant
-omits `journal_seq`, `object_count` and `audit_hash`. A tenant's memory files are written to `<memory dir>/tenants/<tenant>/` (the tenant id is percent-encoded to a safe directory name), and a network tenant
+**Behaviour changes.** A tenant-scoped token (`--tcp-token TOKEN:TENANT:ROLES`) is now refused the tools listed in (3) and (4), and `check_triggers`, whatever its roles; use an untenanted operator token for them. `health` for a tenant
+omits `journal_seq`, `object_count` and `audit_hash`. A tenant's memory files are written to `<memory dir>/tenants/t-<tenant>/` (the tenant id is percent-encoded to a safe directory name; the `t-` keeps a tenant named `con` or `nul` from being a Windows device name), and a network tenant
 naming `memory_dir` is confined to that directory; a caller with no tenant keeps `<memory dir>/<name>.md`. **Upgrading:** files that tenants wrote under an older version stay at the top level of the memory
 directory, are no longer written by tenants, and are imported at start as untenanted memories that no tenant can read (checked). `docs/CRM-MULTI-TENANT.md` has the token model, what was probed on which
 transport, and the residuals.

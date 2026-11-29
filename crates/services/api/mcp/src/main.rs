@@ -433,7 +433,7 @@ fn main() {
     let tcp_auth: Result<Arc<TcpAuthTable>, String> =
         TcpAuthTable::parse(&tcp_tokens).map(Arc::new);
     if let (Some(path), Ok(table)) = (cfg.tcp_token_file.clone(), &tcp_auth) {
-        crate::session::watch_token_file(path, table.clone());
+        crate::session::watch_token_file(path, cfg.tcp_token_text.clone(), table.clone());
     }
     let db_path = cfg.db_path;
     let memory_dir = cfg.memory_dir;

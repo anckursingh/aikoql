@@ -402,6 +402,8 @@ impl McpHttp {
                 plain("503 Service Unavailable", "too many MCP event streams"),
             );
         }
+        // AK-5: a stream opened by a --tcp-token ends when that token is revoked or re-issued (an OAuth grant has no entry in the table)
+        let admitted_as = self.auth.lookup(token).map(|i| (token.to_string(), i));
         let out = entry.lock().unwrap().out.clone(); // justified: Mutex poison is unrecoverable
         let last: Option<u64> = header(headers, "last-event-id").and_then(|v| v.parse().ok());
         let gen = {
@@ -423,14 +425,25 @@ impl McpHttp {
              Connection: close\r\nMcp-Session-Id: {sid}\r\n\r\n"
         );
         if w.write_all(head.as_bytes()).and_then(|_| w.flush()).is_ok() {
-            self.pump(&out, gen, w);
+            self.pump(&out, gen, w, admitted_as.as_ref());
         }
         self.streams.fetch_sub(1, Ordering::SeqCst);
     }
 
     /// Sends the outbox's events as they come, a keep-alive while idle.
-    fn pump(&self, out: &Out, gen: u64, w: &mut impl Write) {
+    fn pump(
+        &self,
+        out: &Out,
+        gen: u64,
+        w: &mut impl Write,
+        admitted_as: Option<&(String, crate::session::TcpIdentity)>,
+    ) {
         loop {
+            if let Some((token, ident)) = admitted_as {
+                if !self.auth.still_holds(token, ident) {
+                    return; // revoked: end the stream (at the latest at the next keep-alive)
+                }
+            }
             let batch: Vec<(u64, String)> = {
                 let mut b = out.inbox.lock().unwrap(); // justified: Mutex poison is unrecoverable
                 if b.queue.is_empty() && !b.closed && b.stream_gen == gen {

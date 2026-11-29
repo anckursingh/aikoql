@@ -285,7 +285,13 @@ impl Client {
 
     /// Like `call`, but the server closing the connection instead of answering is a normal outcome (None).
     fn call_or_eof(&mut self, method: &str, params: J) -> Option<J> {
-        self.send(method, params);
+        let id = self.next_id;
+        self.next_id += 1;
+        let frame = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        // a connection the server already closed refuses the write: that is the same outcome as an EOF
+        if writeln!(self.stream, "{frame}").is_err() || self.stream.flush().is_err() {
+            return None;
+        }
         self.recv()
     }
 
@@ -915,6 +921,7 @@ fn sv010c_tokens_are_added_and_revoked_while_the_server_runs() {
     );
     let port = server.port();
     let mut a = Client::new(port, "tok-a");
+    let mut listener = Client::new(port, "tok-a"); // sends nothing after it is admitted
     assert!(!admitted(port, "tok-b"), "tok-b is not in the file yet");
 
     // a tenant is added: no restart, the connection that exists is untouched
@@ -952,6 +959,10 @@ fn sv010c_tokens_are_added_and_revoked_while_the_server_runs() {
     assert!(
         reply.as_ref().is_none_or(|f| f.get("result").is_none()),
         "a revoked token's open connection still works: {reply:?}"
+    );
+    assert!(
+        listener.recv().is_none(),
+        "a connection that only listens must be closed once its token is revoked"
     );
     assert!(admitted(port, "tok-b"));
     server.crash("sv010c");
@@ -1011,11 +1022,11 @@ fn sv010d_a_revoked_token_ends_its_native_connection() {
         "tok-a refused on the line transport once the file dropped it",
         || !admitted(server.port(), "tok-a"),
     );
-    nat_send(&mut n, 4, nat::PING, b"{}");
+    // the client sends nothing: the server closes the connection by itself (the idle read wakes every 200 ms)
     let reply = nat_recv(&mut n);
     assert!(
-        reply.is_none() || reply == Some(nat::ERROR),
-        "a revoked token's native connection was still served: {reply:?}"
+        reply.is_none(),
+        "a revoked token's native connection was still open and answered: {reply:?}"
     );
     server.crash("sv010d");
     let _ = std::fs::remove_dir_all(&home);

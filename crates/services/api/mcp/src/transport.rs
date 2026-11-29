@@ -179,6 +179,13 @@ pub(crate) fn handle_tcp_client(
                     if SHUTDOWN_FLAG.load(Ordering::Relaxed) {
                         break 'conn;
                     }
+                    // AK-5: a connection that only listens (a live-query subscriber) is dropped too once its token is revoked
+                    if let Some((token, ident)) = &admitted_as {
+                        if !auth.still_holds(token, ident) {
+                            warn!(%peer, "TCP client dropped: its token was revoked or changed");
+                            break 'conn;
+                        }
+                    }
                     continue;
                 }
                 Err(_) => break 'conn,

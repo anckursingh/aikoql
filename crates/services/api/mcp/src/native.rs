@@ -61,16 +61,20 @@ fn respond(writer: &Writer, request_id: u64, msg_type: u16, payload: &J) {
 /// Reads one full frame with bounded, exact-size reads. `Ok(None)` is a
 /// clean EOF before any byte of the frame; any decode failure (truncated,
 /// corrupt, oversized — §6 invariants 4/5) closes the connection.
-fn read_native_frame(reader: &mut impl Read) -> Result<Option<(nat::Header, Vec<u8>)>, String> {
+/// `stop` is asked at each 200 ms wake of an idle read: true ends the connection cleanly (a token revoked while the client only listens, AK-5).
+fn read_native_frame(
+    reader: &mut impl Read,
+    stop: &dyn Fn() -> bool,
+) -> Result<Option<(nat::Header, Vec<u8>)>, String> {
     // D-20 (sv013): a blocked read is only woken by the drain's timeout (on
     // Windows, shutdown() on a duplicated socket handle does not wake a
     // pending recv on another handle). WouldBlock/TimedOut => the timeout
     // fired: check the shutdown flag, else keep waiting.
-    fn wake(e: &std::io::Error) -> Result<(), Option<String>> {
+    fn wake(e: &std::io::Error, stop: &dyn Fn() -> bool) -> Result<(), Option<String>> {
         match e.kind() {
             std::io::ErrorKind::Interrupted => Ok(()),
             std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => {
-                if SHUTDOWN_FLAG.load(Ordering::Relaxed) {
+                if SHUTDOWN_FLAG.load(Ordering::Relaxed) || stop() {
                     Err(None)
                 } else {
                     Ok(())
@@ -85,7 +89,7 @@ fn read_native_frame(reader: &mut impl Read) -> Result<Option<(nat::Header, Vec<
         match reader.read(&mut header[n..]) {
             Ok(0) => return Ok(None),
             Ok(k) => n += k,
-            Err(e) => match wake(&e) {
+            Err(e) => match wake(&e, stop) {
                 Ok(()) => continue,
                 Err(None) => return Ok(None), // shutdown timeout — clean close
                 Err(Some(m)) => return Err(format!("header read: {m}")),
@@ -99,7 +103,7 @@ fn read_native_frame(reader: &mut impl Read) -> Result<Option<(nat::Header, Vec<
         match reader.read(&mut payload[n..]) {
             Ok(0) => return Err("truncated payload".into()),
             Ok(k) => n += k,
-            Err(e) => match wake(&e) {
+            Err(e) => match wake(&e, stop) {
                 Ok(()) => continue,
                 Err(None) => return Ok(None),
                 Err(Some(m)) => return Err(format!("payload read: {m}")),
@@ -112,7 +116,7 @@ fn read_native_frame(reader: &mut impl Read) -> Result<Option<(nat::Header, Vec<
         match reader.read(&mut crc[n..]) {
             Ok(0) => return Err("truncated checksum".into()),
             Ok(k) => n += k,
-            Err(e) => match wake(&e) {
+            Err(e) => match wake(&e, stop) {
                 Ok(()) => continue,
                 Err(None) => return Ok(None),
                 Err(Some(m)) => return Err(format!("checksum read: {m}")),
@@ -237,7 +241,12 @@ pub(crate) fn handle_native_client(
     // The active-stream cancel flag: CANCEL sets it, the pump observes it.
     let cancel = Arc::new(AtomicBool::new(false));
     'conn: loop {
-        let (header, payload) = match read_native_frame(&mut reader) {
+        let revoked = || {
+            admitted_as
+                .as_ref()
+                .is_some_and(|(token, ident)| !auth.still_holds(token, ident))
+        };
+        let (header, payload) = match read_native_frame(&mut reader, &revoked) {
             Ok(Some(f)) => f,
             Ok(None) => break 'conn,
             Err(e) => {

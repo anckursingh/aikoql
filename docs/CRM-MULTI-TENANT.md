@@ -18,7 +18,7 @@ Rules that the isolation tests assume:
 - A tenant token carries only agent roles (a name like `agent`), **never** `operator`, `admin` or `auditor`. A tenant-scoped `admin` still cannot reach the server-wide tools
   below, but it passes every other role check and can deploy programs, agents and views inside its tenant.
 - The operator token is untenanted and never handed to a tenant or its agents.
-- Run one server with its own `--memory-dir`; tenants' memory files go in `<memory dir>/tenants/<tenant>/`.
+- Run one server with its own `--memory-dir`; tenants' memory files go in `<memory dir>/tenants/t-<tenant>/` (a mirror: they are never re-imported at start, so the database is the source of truth).
 - Do not expose the HTTP port (`--metrics-addr`) to tenants' networks without a reverse proxy: `/metrics` (Prometheus) and `/api/v1/metrics-info` answer without a login with store-wide counts (journal sequence, objects by lifecycle). `/health` reports only the node's role and readiness.
 - Register schemas and indexes with the operator token. Give a unique constraint `scope: Tenant`, or a value that exists for one tenant is visible as a conflict to another.
 
@@ -29,8 +29,16 @@ Rules that the isolation tests assume:
 - **Objects.** Reads, writes, deletes and searches are filtered by tenant in the kernel; another tenant's koid answers `ACCESS_DENIED`.
 - **Memory files.** A tenant's files live in their own directory; a network caller naming `memory_dir` is confined to it (naming the server's directory or another tenant's is refused).
 - **Server-wide tools** refuse any tenant-scoped token whatever its roles: `backup`, `restore`, `list_backups`, `verify_backup`, `storage_stats`, `storage_compact`,
-  `storage_checkpoint`, `constraint_diagnostics`, `metrics`, `audit_report`, `compliance_report`, `evidence_pack`, `register_schema`, `index_create`.
+  `storage_checkpoint`, `constraint_diagnostics`, `metrics`, `audit_report`, `compliance_report`, `evidence_pack`, `register_schema`, `index_create`, `check_triggers`.
+- **Triggers** run as the tenant that deployed them and fire only for that tenant's objects; only the operator's untenanted token can fire them.
 - **`health`** keeps readiness, lag, uptime and the semantic state for a tenant, without the journal sequence, object count and audit hash.
+
+## Tenant tokens on a running server
+
+Put the tokens in a file and start the server with `AIKOQL_TCP_TOKEN_FILE=/path/tokens`: one `TOKEN:TENANT:ROLES` per line (`#` comments and blank lines are skipped). The server re-reads it every two seconds
+(it also follows a Kubernetes Secret update). Add a line to admit a tenant's token; remove it and the token is refused and what it opened ends: MCP-over-HTTP requests and event streams, line-TCP and native
+connections (also those that only listen), and a replication standby's stream. A file that is empty or has a malformed line is ignored and reported once; the log never contains the file's text. Tokens given
+as `--tcp-token` flags are not reloaded. (Tests: `server_lifecycle.rs` sv010c/d, `tenant_probe.rs`, `replication_failover.rs`.)
 
 ## What was probed, by transport
 
@@ -67,7 +75,7 @@ unprivileged tenant token could register schemas and indexes in the shared regis
 | # | Test | Status |
 |---|---|---|
 | 1 | Cross-tenant probes through every interface find and change nothing | **Passed** for MCP over HTTP, `batch`, memory files and REST; native protocol shares the dispatch; Studio not probed |
-| 2 | A tenant is added and removed on a running server | see "Tenant tokens on a running server" below |
+| 2 | A tenant is added and removed on a running server | **Passed** for a token file over MCP-HTTP, line TCP and the native protocol, and for a replication standby (a revoked token's sessions end; see "Tenant tokens on a running server"). Not covered: `--tcp-token` flags, the standby's own token and OAuth grants, which need a restart or were not examined |
 | 3 | Web screens and REST sessions cannot be reached by tenants | **Passed** for REST (tenant tokens refused); Studio not probed |
 | 4 | Killing the leader promotes the standby with every acknowledged write, and clients reconnect | not run |
 | 5 | `restore-drill` from S3 passes on a fresh machine | not run |

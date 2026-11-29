@@ -297,6 +297,24 @@ fn capture_outcome(
 // Trigger Engine
 // ---------------------------------------------------------------------------
 
+/// The identity a trigger's program runs as: the trigger engine's admin, scoped to the tenant that deployed the trigger. An untenanted trigger (the
+/// operator's) keeps full visibility; a tenant's must not (it used to run unscoped whoever deployed it).
+fn trigger_subject(trigger_tenant: Option<&str>) -> Subject {
+    Subject {
+        name: "trigger-engine".into(),
+        roles: vec!["admin".into()],
+        tenant: trigger_tenant.map(String::from),
+    }
+}
+
+/// May a trigger of `trigger_tenant` fire for an event on an object of `event_tenant`? The operator's trigger sees every event; a tenant's only its own.
+fn trigger_may_see(trigger_tenant: Option<&str>, event_tenant: Option<&str>) -> bool {
+    match trigger_tenant {
+        None => true,
+        Some(t) => event_tenant == Some(t),
+    }
+}
+
 /// Check journal events since `last_seq` and fire matching Trigger KOs.
 /// Returns the new high-water sequence number.
 pub fn check_and_fire_triggers(kernel: &Kernel, last_seq: u64) -> Result<u64, String> {
@@ -305,11 +323,7 @@ pub fn check_and_fire_triggers(kernel: &Kernel, last_seq: u64) -> Result<u64, St
         return Ok(last_seq);
     }
 
-    let subject = Subject {
-        name: "trigger-engine".into(),
-        roles: vec!["admin".into()],
-        tenant: None, // unscoped admin — full visibility
-    };
+    let subject = trigger_subject(None); // the scan sees every trigger; each one runs as its own tenant (below)
     let events = kernel.journal().map_err(|e| e.to_string())?;
     let triggers = kernel
         .scan_by_type(&subject, "aikoql:trigger")
@@ -339,17 +353,30 @@ pub fn check_and_fire_triggers(kernel: &Kernel, last_seq: u64) -> Result<u64, St
 
             let ke_kind = format!("{:?}", ke.kind);
             if ke_kind == ek {
+                let ttenant = t.metadata.tenant.as_deref();
+                if ttenant.is_some() {
+                    // a tenant's trigger fires only for its own tenant's objects
+                    let ev_tenant = kernel
+                        .get(KnowledgeContext::from(subject.clone()), &ke.koid)
+                        .ok()
+                        .and_then(|o| o.metadata.tenant);
+                    if !trigger_may_see(ttenant, ev_tenant.as_deref()) {
+                        continue;
+                    }
+                }
+                let run_as = trigger_subject(ttenant);
                 if let Ok(prog_koid) = KOID::from_hex(pk) {
-                    let ctx = KnowledgeContext::from(subject.clone());
+                    let ctx = KnowledgeContext::from(run_as.clone());
                     if let Ok(prog_ko) = kernel.get(ctx, &prog_koid) {
                         if let Some(Value::Text(body)) = prog_ko.properties.get("body") {
                             if let Ok(mut plan) = aikoql_compiler::parser::compile_with_subject(
                                 body,
                                 "trigger-engine",
                             ) {
-                                // R9: run the program body as the trigger engine's
-                                // own admin identity (unscoped), same as the scan.
-                                stamp_scan_identity(&mut plan, &subject);
+                                // run the program body as the trigger engine's admin
+                                // inside the deploying tenant (unscoped only for the
+                                // operator's own triggers)
+                                stamp_scan_identity(&mut plan, &run_as);
                                 let optimized = aikoql_compiler::planner::Planner::optimize(&plan);
                                 let _ = aikoql_runtime::Interpreter::execute(kernel, &optimized);
                             }
@@ -599,4 +626,40 @@ pub fn execute_agent(
         &mut logs,
     );
     Ok(logs)
+}
+
+#[cfg(test)]
+mod trigger_scope_tests {
+    use super::*;
+
+    /// Tenant isolation (probe finding): a trigger's program ran as an unscoped admin whoever deployed it, and `check_triggers` was open to every
+    /// tenant. A tenant's trigger now runs as its own tenant and fires only for that tenant's events; the operator's (untenanted) trigger keeps full
+    /// visibility.
+    #[test]
+    fn a_trigger_runs_as_the_tenant_that_deployed_it_and_sees_only_its_events() {
+        assert_eq!(
+            trigger_subject(Some("acme")).tenant.as_deref(),
+            Some("acme")
+        );
+        assert_eq!(trigger_subject(None).tenant, None);
+        assert!(
+            trigger_subject(Some("acme"))
+                .roles
+                .contains(&"admin".to_string()),
+            "the engine still acts with its own role inside the tenant"
+        );
+        assert!(
+            trigger_may_see(None, None) && trigger_may_see(None, Some("acme")),
+            "the operator's trigger sees every event"
+        );
+        assert!(trigger_may_see(Some("acme"), Some("acme")));
+        assert!(
+            !trigger_may_see(Some("acme"), Some("globex")),
+            "another tenant's event must not fire acme's trigger"
+        );
+        assert!(
+            !trigger_may_see(Some("acme"), None),
+            "an untenanted object is the operator's, not acme's"
+        );
+    }
 }

@@ -39,28 +39,37 @@ pub(crate) fn reload_token_file_once(
     path: &str,
     table: &TcpAuthTable,
     last_good: &mut String,
+    last_refused: &mut String,
 ) -> Reload {
     let Ok(text) = std::fs::read_to_string(path) else {
         return Reload::Unchanged; // e.g. mid-rotation: keep serving the old table
     };
-    if text == *last_good {
-        return Reload::Unchanged;
+    if text == *last_good || text == *last_refused {
+        return Reload::Unchanged; // nothing new (a refused file is reported once, not every poll)
     }
     let specs = TcpAuthTable::specs_from_file_text(&text);
     if specs.is_empty() || table.replace_from_specs(&specs).is_err() {
+        *last_refused = text;
         return Reload::Refused;
     }
     *last_good = text;
+    last_refused.clear();
     Reload::Reloaded(specs.len())
 }
 
 /// Poll the token file every two seconds for the life of the server and apply changes to the shared table, so a tenant's token can be added or revoked
 /// without a restart. (Polling works the same on every platform and across the symlink swap a Kubernetes Secret update performs.)
-pub(crate) fn watch_token_file(path: String, table: std::sync::Arc<TcpAuthTable>) {
-    let mut last_good = std::fs::read_to_string(&path).unwrap_or_default();
+/// `parsed_text` is the file's text as the configuration parsed it, so a change between that read and this thread's start is not missed.
+pub(crate) fn watch_token_file(
+    path: String,
+    parsed_text: String,
+    table: std::sync::Arc<TcpAuthTable>,
+) {
+    let mut last_good = parsed_text;
+    let mut last_refused = String::new();
     let spawned = std::thread::Builder::new().name("token-file-watch".into()).spawn(move || loop {
         std::thread::sleep(std::time::Duration::from_secs(2));
-        match reload_token_file_once(&path, &table, &mut last_good) {
+        match reload_token_file_once(&path, &table, &mut last_good, &mut last_refused) {
             Reload::Unchanged => {}
             Reload::Reloaded(n) => tracing::info!(tokens = n, "token file reloaded"),
             Reload::Refused => tracing::warn!("token file changed but was not applied (empty or a malformed line); the previous tokens stay in force"),
@@ -539,15 +548,16 @@ mod tests {
         let text = std::fs::read_to_string(&f).unwrap();
         let table = TcpAuthTable::parse(&TcpAuthTable::specs_from_file_text(&text)).unwrap();
         let mut last = text;
+        let mut refused = String::new();
         assert!(table.lookup("tok-a").is_some() && table.lookup("tok-b").is_some());
         assert_eq!(
-            reload_token_file_once(path, &table, &mut last),
+            reload_token_file_once(path, &table, &mut last, &mut refused),
             Reload::Unchanged
         );
         // add one tenant, revoke another
         std::fs::write(&f, "tok-a:acme:agent\ntok-c:initech:agent\n").unwrap();
         assert_eq!(
-            reload_token_file_once(path, &table, &mut last),
+            reload_token_file_once(path, &table, &mut last, &mut refused),
             Reload::Reloaded(2)
         );
         assert!(table.lookup("tok-b").is_none() && table.lookup("tok-c").is_some());
@@ -559,7 +569,7 @@ mod tests {
             "dup:a:agent\ndup:b:agent\n",
         ] {
             std::fs::write(&f, bad).unwrap();
-            let out = reload_token_file_once(path, &table, &mut last);
+            let out = reload_token_file_once(path, &table, &mut last, &mut refused);
             assert!(
                 matches!(out, Reload::Refused | Reload::Unchanged),
                 "{bad:?}: {out:?}"
@@ -570,16 +580,26 @@ mod tests {
                 "{bad:?} changed the table"
             );
         }
+        // the same bad file is reported once, not on every poll
+        std::fs::write(&f, "tok-d:acme:\n").unwrap();
+        assert_eq!(
+            reload_token_file_once(path, &table, &mut last, &mut refused),
+            Reload::Refused
+        );
+        assert_eq!(
+            reload_token_file_once(path, &table, &mut last, &mut refused),
+            Reload::Unchanged
+        );
         std::fs::remove_file(&f).unwrap();
         assert_eq!(
-            reload_token_file_once(path, &table, &mut last),
+            reload_token_file_once(path, &table, &mut last, &mut refused),
             Reload::Unchanged
         );
         assert!(table.lookup("tok-a").is_some());
         // a good file again is picked up after the bad ones (the bad text was not remembered as the last good one)
         std::fs::write(&f, "tok-z:zeta:agent\n").unwrap();
         assert_eq!(
-            reload_token_file_once(path, &table, &mut last),
+            reload_token_file_once(path, &table, &mut last, &mut refused),
             Reload::Reloaded(1)
         );
         assert!(table.lookup("tok-z").is_some() && table.lookup("tok-a").is_none());
