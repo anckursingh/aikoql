@@ -55,6 +55,14 @@ back and acme's objects must be unchanged. It fails on the code before the fixes
 | Studio (web screens) | not probed; tenants have no user account, so no login |
 | `batch` | its four operations probed (cannot reach another tenant's objects or carry its identity) |
 
+## Memory and latency of one node
+
+One workload, measured (`benchmarks/results/serving-node-profile-10x1000.txt`): a release build on a CPU (Apple silicon Mac mini), default tier (embedder, reranker and entity tagger), 10 tenants with 1,000 memories each
+(10,000 in all). The server process held **446 MiB** with the models loaded and an empty store, **781 MiB** at the peak of the load, **744 MiB** steady a minute later and **892 MiB** after 600 searches and some writes. Stores took
+about 55 ms each (the embedding is done in the store) and the embedder was caught up half a second after the last one. `memory_search` took a median of **571 ms** and a p95 of **814 ms** idle, and 523 ms and 667 ms while
+another tenant wrote twice a second; the semantic leg ran on every search. A leader and a standby each need this memory. Not established: how memory and latency grow with the store (one size was measured), and any GPU or
+strong-tier figure (`RETRIEVAL-TIERS.md` has per-call costs). `compile_context` is for an indexed code project, not for memories, and was not measured.
+
 ## What the probe found and fixed
 
 A tenant could read another tenant's private memory by passing `memory_dir` set to the server's memory directory; two tenants' same-named memories shared one file on disk (a write replaced the
@@ -80,7 +88,7 @@ unprivileged tenant token could register schemas and indexes in the shared regis
 | 3 | Web screens and REST sessions cannot be reached by tenants | **Passed** for REST (tenant tokens refused); Studio not probed |
 | 4 | Killing the leader promotes the standby with every acknowledged write, and clients reconnect | not run |
 | 5 | `restore-drill` from S3 passes on a fresh machine | not run |
-| 6 | Context lookup stays inside the agent's time budget and memory inside its limit | see "Memory and latency" below |
+| 6 | Context lookup stays inside the agent's time budget and memory inside its limit | **Measured for one workload** (below); the budget and the limit are yours to set, and a larger store is not measured |
 | 7 | Agent answers are better with this memory than without it on a fixed test set | measured on public multi-hop and conversation sets (`HIPPORAG-COMPARISON.md`: F1 57.9 against 34.8 with no passages); **not run on CRM data** |
 | 8 | Deleting a record or a tenant removes it from memory, and from the archive within a stated time | not run |
 

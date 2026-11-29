@@ -1,0 +1,18 @@
+# One serving node, a stated multi-tenant workload (AK-9 of docs/ASSESSMENT-CRM-AGENT-MEMORY.md), 2026-11-29.
+# Script: benchmarks/scripts/serving_node_profile.py. Release build, no GPU features, --device cpu, default tier (MiniLM + reranker + entity tagger), rate limit off.
+# Machine: arm64 10 cores, 16 GiB RAM (Apple silicon Mac mini); nothing else running.
+# Workload: 10 tenants (one token each) x 1,000 memories = 10,000 memories (real conversation turns, up to 1,000 characters), MCP over HTTP; then 300 memory_search calls
+#   (real questions, max_results 10, spread over the tenants), idle, and 300 more while another tenant stores 2 memories a second.
+resident memory (RSS) of the server process:
+  after start, models loaded, empty store     446 MiB
+  peak while loading the 10,000 memories      781 MiB
+  steady, 60 s after the load                 744 MiB
+  after 600 searches and about 150 writes     892 MiB
+load: 10,000 stores in 552 s (about 55 ms each, the embedding and entity tagging done in the store); the embedder was caught up 0.5 s after the last store.
+memory_search (default tier on a CPU):
+  idle            p50 571 ms   p95 814 ms   p99 938 ms   max 1,040 ms   semantic leg ran on 300/300
+  with a writer   p50 523 ms   p95 667 ms   p99 729 ms   max   749 ms   semantic leg ran on 300/300
+# compile_context is not measured: it answers over an indexed code project ('no project is indexed here' otherwise), not over memories.
+# Not measured: a larger store (the 1,000-per-tenant slice is small), a GPU, the strong tier, several nodes. Memory growth with store size is not established from one point.
+# NOTE: a first attempt measured nothing: the model directory had lost its manifest files, so the server ran without the embedder, reranker or tagger (28 MiB). The figures above
+#   are from a re-run after reinstalling the default models.
