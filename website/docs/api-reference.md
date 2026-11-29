@@ -318,7 +318,7 @@ MCP: deploy_workflow
 
 ### `deploy_trigger` — Event trigger
 
-When `check_triggers` sees a journal event of `event_kind`, it runs the trigger's program. No condition is evaluated, `type_filter` is stored but not applied yet, and the program runs as an unscoped admin identity.
+When `check_triggers` sees a journal event of `event_kind`, it runs the trigger's program. No condition is evaluated, `type_filter` is stored but not applied yet, and the program runs as the trigger engine's admin inside the tenant that deployed the trigger (a trigger deployed with no tenant, the operator's, keeps full visibility); a tenant's trigger fires only for that tenant's objects. `check_triggers` replays the whole journal and fires every deployed trigger, so it is a server-wide tool: a tenant-scoped token is refused, whatever its roles.
 
 ```
 POST /api/v1/deploy-trigger
@@ -621,7 +621,7 @@ On demand only: nothing schedules it. Each call rescans the whole event journal 
 
 ```
 POST /api/v1/check-triggers
-MCP: check_triggers
+MCP: check_triggers   (server-wide: refused to a tenant-scoped token)
 ```
 
 ## Class B (Inference)

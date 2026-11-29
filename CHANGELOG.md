@@ -7,6 +7,12 @@ at v0.1.19 (the last pre-launch tag); older history lives in the git tags
 
 ## [0.5.2] - 2026-11-18
 
+### Known gap: `forget` with `mode: "erase"` is a logical removal
+
+An erased object is unreachable in the live store and in a restore, and the audit chain records the erasure, but its original bytes stay in the storage engine's write-ahead log, and so in every archive snapshot, until the log
+is rotated by a memtable flush (a small store never does; a checkpoint, a compaction and a restart do not), even after `aikoql archive-prune --keep 1`. The tool description now says so. Removing a whole tenant's data, backups
+included, means destroying its instance and its archive. A physical purge needs a storage-engine change (flush and rotate on erase, or per-tenant keys). Pinned by a test in `replication_failover.rs`; see `docs/CRM-MULTI-TENANT.md`.
+
 ### Tokens are added and revoked while the server runs
 
 `AIKOQL_TCP_TOKEN_FILE` now holds one token spec per line (a file of one spec works as before; blank lines and lines starting with `#` are skipped) and is re-read every two seconds while the server
@@ -16,14 +22,14 @@ removed stops receiving the database and is refused when it reconnects. A malfor
 (it was parsed three times). A file that is bad is reported once, not every two seconds. Not reloaded: tokens given as `--tcp-token` flags (use the file), and the token a standby presents to its leader
 (`AIKOQL_REPLICATION_TOKEN`, set at its start). OAuth grants over MCP-HTTP were not examined here.
 
-### Tenant isolation: a tenant-isolation probe found and fixed five problems (breaking for tenant tokens that used server-wide tools)
+### Tenant isolation: a tenant-isolation probe found and fixed six problems (breaking for tenant tokens that used server-wide tools)
 
 A new integration suite, `crates/services/api/mcp/tests/tenant_probe.rs`, runs a real server with two tenants and an operator and has one tenant call every tool in the registry against the other's data. It
 found, and this release fixes: (1) `memory_search` with `memory_dir` set to the server's own memory directory read every tenant's memory files past the access control, so a tenant could read another tenant's
 private memories; (2) every tenant's memory files shared one directory keyed by name, so two tenants' same-named memories shared a file (the later write replaced the first tenant's file, a delete removed it); (3)
 `backup`, `restore`, `list_backups`, `verify_backup`, `storage_stats`, `storage_compact`, `storage_checkpoint`, `constraint_diagnostics`, `metrics`, `audit_report`, `compliance_report` and `evidence_pack` answered a
 tenant-scoped token (a tenant's `admin` listed every tenant's object ids, a tenant's `operator` could restore the whole database); (4) `register_schema` and `index_create` let any tenant change store-wide
-registries (an enforced check blocked another tenant's writes, a unique constraint answered "does this value exist in another tenant", an index reported another tenant's row count); (5) `health` returned the store-wide
+registries (an enforced check blocked another tenant's writes, a unique constraint answered "does this value exist in another tenant", an index reported another tenant's row count); (5) agents of one tenant could read each other's private memories through the raw file search (`memory_dir`), copy them with `memory_update`, and delete each other's mirror files; a network caller no longer uses the file search or the file fallback, and deletes only memories it owns; (6) `health` returned the store-wide
 object count to a tenant (it keeps `journal_seq` and `audit_hash`: `AS_OF JOURNAL` and a client's knowledge revision are built from them, so those two stay a documented residual). Also: `check_triggers` (it replayed the whole journal and fired every tenant's triggers) is now a server-wide tool, and a trigger's program runs as
 the tenant that deployed it, firing only for that tenant's objects (it used to run as an unscoped admin whoever deployed it).
 

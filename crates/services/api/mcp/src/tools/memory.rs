@@ -603,7 +603,12 @@ fn slug(args: &J) -> Result<&str, String> {
 /// directory outside the knowledge base: that one is searched as files.
 pub(crate) fn tool_memory_search(k: &Kernel, args: &J) -> Result<J, String> {
     if args.get("memory_dir").is_some() {
-        return search_memory_files(args);
+        if !crate::confine::is_confined(args) {
+            return search_memory_files(args);
+        }
+        // a network caller: the path is checked (outside the server's directories is refused) but never read as files. The file search ignores who owns a
+        // memory, so over the shared directory it would show an agent every other agent's private memories; the knowledge base answers with the caller's own.
+        memory_dir_for(args)?;
     }
     let query = args
         .get("query")
@@ -840,7 +845,12 @@ pub(crate) fn tool_memory_update(k: &Kernel, args: &J) -> Result<J, String> {
             text_prop(&ko, "memory_type"),
             args.get("trust").and_then(|v| v.as_str()).map(String::from),
         ),
-        None if filepath.exists() && !someone_elses(k, args, name)? => {
+        // the file fallback is for a local user's own hand-edited files; for a network caller a file of that name is some agent's mirror, and `someone_elses`
+        // only sees the memories the caller can read, so adopting it would copy another agent's private text into the caller's own memory
+        None if filepath.exists()
+            && !crate::confine::is_confined(args)
+            && !someone_elses(k, args, name)? =>
+        {
             let raw = std::fs::read_to_string(&filepath)
                 .map_err(|e| format!("cannot read '{}': {}", filepath.display(), e))?;
             let (_, desc, mtype, trust) = parse_memory_frontmatter(&raw).unwrap_or_default();
@@ -897,6 +907,10 @@ pub(crate) fn tool_memory_delete(k: &Kernel, args: &J) -> Result<J, String> {
     let filename = format!("{}.md", name);
     let filepath = std::path::PathBuf::from(&dir).join(&filename);
     let ko = memory_ko(k, args, name)?;
+    if ko.is_none() && crate::confine::is_confined(args) {
+        // a network caller deletes only a memory it owns: a file of that name may be another agent's mirror, and removing it is not this caller's to do
+        return Err(format!("memory '{name}' not found among your memories"));
+    }
     if ko.is_none() && !filepath.exists() {
         return Err(format!(
             "memory '{}' not found at {}",

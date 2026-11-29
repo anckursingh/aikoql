@@ -62,6 +62,9 @@ impl Server {
                 models.to_str().unwrap(),
             ])
             .args(["--memory-dir", memory.to_str().unwrap()])
+            // this test is about the embedder alone: a machine with the full default install (reranker and entity tagger too) would otherwise get
+            // them switched on, and the reranker changes which memories a paraphrase finds
+            .args(["--rerank-model", "none", "--entity-model", "none"])
             .env("HOME", home)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

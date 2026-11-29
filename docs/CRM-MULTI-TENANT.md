@@ -67,7 +67,8 @@ strong-tier figure (`RETRIEVAL-TIERS.md` has per-call costs). `compile_context` 
 
 A tenant could read another tenant's private memory by passing `memory_dir` set to the server's memory directory; two tenants' same-named memories shared one file on disk (a write replaced the
 other's, a delete removed it); a tenant's `admin` token listed every tenant's object ids with `audit_report` and a tenant's `operator` token could `backup` and `restore` the whole store; and an
-unprivileged tenant token could register schemas and indexes in the shared registries (its enforced check blocked another tenant's writes; its unique constraint answered whether a value exists elsewhere).
+unprivileged tenant token could register schemas and indexes in the shared registries (its enforced check blocked another tenant's writes; its unique constraint answered whether a value exists elsewhere). Two agents of one tenant could read each other's private memories the same way (the raw file search ignores owners),
+copy one through `memory_update`, and delete each other's mirror files. Triggers ran as an unscoped admin whoever deployed them, and any tenant could fire every tenant's triggers with `check_triggers`.
 
 ## Residuals
 
@@ -77,6 +78,12 @@ unprivileged tenant token could register schemas and indexes in the shared regis
 - `health` shows a tenant the store-wide journal sequence and audit hash: opaque counters that reveal how much is being written overall, not what. They stay because `AS_OF JOURNAL` and knowledge revisions are built from them.
 - A constraint with the default uniqueness scope is store-wide even when the operator registers it.
 - Tenant-scoped admin tokens: avoid; they exist only because `admin` is a role like any other.
+- **OAuth callers are untenanted** (`MCP-HTTP` with `[auth]` logins): an OAuth user with the `admin` role reaches the server-wide tools. Do not let tenants sign in that way.
+- **Several agents in one tenant.** A memory is private to the agent that stored it. A network caller never uses the raw file search (it ignores owners), and its delete and update never touch a memory it does not own
+  (probed with two agent tokens in one tenant). The mirror file for a given name is shared by the tenant's agents and is last-writer-wins on disk; the database is authoritative and is never affected.
+- **Triggers:** a trigger program's result is discarded, so a firing cannot be observed through the API. The identity a trigger runs as and the events it may see are tested as rules (`knowledge_runtime.rs`), not by watching a
+  firing end to end.
+- On restart, legacy top-level memory files are imported as the operator's own (untenanted) memories; no tenant can read them (probed).
 - Not probed: Studio screens; the native protocol on its own; OIDC and multi-user sign-in; behaviour under failover.
 
 ## The report's acceptance tests
@@ -90,6 +97,6 @@ unprivileged tenant token could register schemas and indexes in the shared regis
 | 5 | `restore-drill` from S3 passes on a fresh machine | not run |
 | 6 | Context lookup stays inside the agent's time budget and memory inside its limit | **Measured for one workload** (below); the budget and the limit are yours to set, and a larger store is not measured |
 | 7 | Agent answers are better with this memory than without it on a fixed test set | measured on public multi-hop and conversation sets (`HIPPORAG-COMPARISON.md`: F1 57.9 against 34.8 with no passages); **not run on CRM data** |
-| 8 | Deleting a record or a tenant removes it from memory, and from the archive within a stated time | not run |
+| 8 | Deleting a record or a tenant removes it from memory, and from the archive within a stated time | **Fails for a single record**: a legal erase (`forget` mode `erase`) makes the record unreachable in the live store and in a restore, but the original bytes stay in the storage engine's write-ahead log and so in every archive snapshot, even after `archive-prune --keep 1`; `storage_checkpoint` and `storage_compact` do not rotate the log (pinned by a test in `replication_failover.rs`). Fixing it needs a storage-engine change (flush and rotate on erase, or per-tenant keys). For a whole tenant, destroy its instance and its archive. Not run: a deletion SLA |
 
 (The three "see" rows are filled in as the matching work lands.)

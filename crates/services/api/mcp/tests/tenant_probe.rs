@@ -67,6 +67,8 @@ fn serve_with(tag: &str, token_file: Option<&str>) -> Srv {
         for t in [
             "a-tok:acme:agent",
             "a-dev:acme:developer",
+            "alice:acme:agent,agent=alice",
+            "bob:acme:agent,agent=bob",
             "b-tok:globex:agent",
             "b-op:globex:developer,operator",
             "b-adm:globex:admin",
@@ -648,6 +650,52 @@ fn identifiers_a_tenant_chooses_do_not_cross_tenants() {
         t.contains(SECRET) && !t.contains("REWROTE"),
         "acme's object changed: {t}"
     );
+}
+
+/// Two agents of ONE tenant: a memory is private to the agent that stored it, and that must hold on the raw file paths too. Bob must not read Alice's private memory by naming a
+/// directory (the file search ignores the owner), and a delete or update of a name only Alice owns must not touch her file.
+#[test]
+fn agents_of_one_tenant_do_not_read_or_remove_each_others_private_memories() {
+    let srv = serve("agents");
+    let mut alice = Cl::new(srv.port, "alice");
+    let mut bob = Cl::new(srv.port, "bob");
+    let (err, t) = alice.call("memory_store", json!({"name": "alice-private", "description": "p", "content": format!("ALICE private {SECRET}")}));
+    assert!(!err, "{t}");
+    let file = "tenants/t-acme/alice-private.md";
+    assert!(mem_file(&srv, file).contains(SECRET));
+
+    // the file search names a directory: for a network caller it must not take the raw path at all
+    for dir in [".", "./", "tenants/t-acme"] {
+        let (_, t) = bob.call(
+            "memory_search",
+            json!({"query": "ALICE private", "memory_dir": dir}),
+        );
+        assert!(
+            !plain(&t).contains(SECRET),
+            "bob read alice's private memory with memory_dir {dir:?}: {t}"
+        );
+    }
+    let (_, t) = bob.call("memory_search", json!({"query": "ALICE private"}));
+    assert!(
+        !plain(&t).contains(SECRET),
+        "bob's ordinary search found alice's private memory: {t}"
+    );
+
+    // bob owns no memory of that name: his delete and update must not reach alice's file
+    let (err, t) = bob.call("memory_delete", json!({"name": "alice-private"}));
+    assert!(err, "bob deleted a memory he does not own: {t}");
+    let (err, t) = bob.call(
+        "memory_update",
+        json!({"name": "alice-private", "content": "BOB WAS HERE"}),
+    );
+    assert!(err, "bob updated a memory he does not own: {t}");
+    assert!(
+        mem_file(&srv, file).contains(SECRET),
+        "alice's file was removed or changed by bob"
+    );
+    assert!(!mem_file(&srv, file).contains("BOB"));
+    let (_, t) = alice.call("memory_search", json!({"query": "ALICE private"}));
+    assert!(plain(&t).contains(SECRET), "alice lost her memory: {t}");
 }
 
 /// `batch` runs remember/relate/forget/supersede on the operations as the caller wrote them: a tenant named inside an operation must not move it into another
