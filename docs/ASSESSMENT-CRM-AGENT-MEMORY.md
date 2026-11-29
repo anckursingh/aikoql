@@ -134,3 +134,17 @@ Windows developer machine. **Code:** read, not run. **Docs:** this repository's 
 
 Failover, replication and S3 behaviour were read from code and documents, not run. MCP over
 HTTP, the native protocol, OIDC and multi-user sign-in were not exercised.
+
+## Status, 29 November 2026 (engine branch `fix/agent-ready-kb`)
+
+| Item | State |
+|---|---|
+| AK-1 Windows CRLF test | Fixed earlier (`3b84f1bc`); checked locally by converting the skill file to CRLF. Not yet confirmed on Windows CI. |
+| AK-2 CodeQL regex | Fixed (`a4a4f9e1`), with a test; same 3,066 matches over the repo, linear time, finds `#[cfg_attr(... "a[0]")]`. Needs a CI run to close the alert. |
+| AK-3 1M gate ratio | Not fixed. Write-up with options for the owner: `docs/GATE5-SAME-RUNNER-PROPOSAL.md`. |
+| AK-4 shared multi-tenant mode | Not declared supported. Isolation probed and hardened (`tests/tenant_probe.rs`): memory-file read via `memory_dir`, shared same-name files, server-wide tools open to tenant tokens, shared schema and index registries, trigger identity, `health` object count. Cloud decision (one instance per project) parked in aikoql-cloud. See `CRM-MULTI-TENANT.md`. |
+| AK-5 token add and revoke | Done in the engine: token file re-read while running; revocation ends open sessions, listeners, event streams and replication streams. Not covered: `--tcp-token` flags, the standby's own token, OAuth grants. Secret mount and rotation parked for aikoql-cloud. |
+| AK-6 S3 role credentials | Engine backlog, **not done** (needed only for self-hosted on AWS; hosted snapshots are taken outside the pod). |
+| AK-7 per-record removal from the archive | Engine half investigated: an erase is logical; the bytes stay in the write-ahead log and so in every archive snapshot (pinned by a test). Not fixed: needs a storage-engine change. Tenant deletion for Cloud = destroy the project and its snapshot prefix (parked). |
+| AK-8 failover rows 9 and 15, measured loss | Engine backlog, **not done**; HA tier decision parked in aikoql-cloud. |
+| AK-9 steady-state memory and latency | Measurement script written (`benchmarks/scripts/serving_node_profile.py`); a 10 tenants x 1,000 memories CPU run was in progress when this was written; figures not yet recorded. |
