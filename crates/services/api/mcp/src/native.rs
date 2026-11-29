@@ -230,6 +230,9 @@ pub(crate) fn handle_native_client(
     // and an EXECUTE txn_* tool call on this connection share one registry.
     let txns: TxnRegistry = Mutex::new(HashMap::new());
     let mut authenticated = false;
+    // AK-5: the token and identity this connection was admitted as; checked before every request after authentication, so revoking or re-issuing the
+    // token ends the sessions it opened and not only new ones
+    let mut admitted_as: Option<(String, crate::session::TcpIdentity)> = None;
     let mut session_id: Option<String> = None;
     // The active-stream cancel flag: CANCEL sets it, the pump observes it.
     let cancel = Arc::new(AtomicBool::new(false));
@@ -288,6 +291,7 @@ pub(crate) fn handle_native_client(
                         session.tenant = ident.tenant.clone();
                         session.roles = ident.roles.clone();
                         authenticated = true;
+                        admitted_as = Some((token.clone(), ident));
                         respond(&writer, header.request_id, nat::AUTH, &json!({"ok": true}));
                         info!(%peer, roles = %session.roles.join(","), "native client authenticated");
                     }
@@ -310,6 +314,18 @@ pub(crate) fn handle_native_client(
                 &json!({"code": "NOT_AUTHENTICATED", "message": "authentication required"}),
             );
             continue;
+        }
+        if let Some((token, ident)) = &admitted_as {
+            if !auth.still_holds(token, ident) {
+                respond(
+                    &writer,
+                    header.request_id,
+                    nat::ERROR,
+                    &json!({"code": "AUTHENTICATION_FAILED", "message": "token revoked or changed: connect again with a current token"}),
+                );
+                warn!(%peer, "native client dropped: its token was revoked or changed");
+                break 'conn;
+            }
         }
         match header.msg_type {
             nat::PING => respond(

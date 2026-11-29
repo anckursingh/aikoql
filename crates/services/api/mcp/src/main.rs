@@ -429,6 +429,12 @@ fn main() {
     let replicate_listen = cfg.replicate_listen;
     let metrics_addr = cfg.metrics_addr;
     let tcp_tokens = cfg.tcp_tokens;
+    // ONE token table for every transport (MCP over HTTP, line TCP, the native protocol, the replication gate): a token file change reaches all of them
+    let tcp_auth: Result<Arc<TcpAuthTable>, String> =
+        TcpAuthTable::parse(&tcp_tokens).map(Arc::new);
+    if let (Some(path), Ok(table)) = (cfg.tcp_token_file.clone(), &tcp_auth) {
+        crate::session::watch_token_file(path, table.clone());
+    }
     let db_path = cfg.db_path;
     let memory_dir = cfg.memory_dir;
     // PRR-4: [rate_limit] config — per-connection on MCP tools/call, per-token
@@ -1150,16 +1156,12 @@ fn main() {
                         kernel.system_store(),
                     ))
                 });
-                TcpAuthTable::parse(&tcp_tokens)
+                tcp_auth
+                    .as_ref()
                     .ok()
+                    .cloned()
                     .filter(|_| !tcp_tokens.is_empty() || oauth.is_some())
-                    .map(|t| {
-                        Arc::new(mcp_http::McpHttp::new(
-                            Arc::new(t),
-                            oauth,
-                            cfg.request_timeout_secs,
-                        ))
-                    })
+                    .map(|t| Arc::new(mcp_http::McpHttp::new(t, oauth, cfg.request_timeout_secs)))
             },
         );
     }
@@ -1249,8 +1251,8 @@ fn main() {
             eprintln!("--replicate-listen requires a --tcp-token with the admin role for standbys");
             std::process::exit(2);
         }
-        let auth = match TcpAuthTable::parse(&tcp_tokens) {
-            Ok(t) => Arc::new(t),
+        let auth = match &tcp_auth {
+            Ok(t) => t.clone(),
             Err(e) => {
                 eprintln!("invalid --tcp-token: {e}");
                 std::process::exit(2);
@@ -1313,8 +1315,8 @@ fn main() {
             );
             std::process::exit(2);
         }
-        let auth = match TcpAuthTable::parse(&tcp_tokens) {
-            Ok(t) => Arc::new(t),
+        let auth = match &tcp_auth {
+            Ok(t) => t.clone(),
             Err(e) => {
                 eprintln!("invalid --tcp-token: {e}");
                 std::process::exit(2);

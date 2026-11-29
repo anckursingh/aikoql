@@ -155,6 +155,9 @@ pub(crate) fn handle_tcp_client(
     // P5-M11: connection-scoped transaction handles (sv011).
     let txns: TxnRegistry = Mutex::new(HashMap::new());
     let mut authenticated = false;
+    // AK-5: the token and identity this connection was admitted as; checked before every request, so revoking or re-issuing the token ends the
+    // sessions it opened and not only new ones
+    let mut admitted_as: Option<(String, crate::session::TcpIdentity)> = None;
     // P5-M11: capped frame reads — an oversized line drops the connection
     // (bounded allocation, never a crash), and a trickling line can still
     // complete. `reader.lines()` reads unbounded, so this replaces it.
@@ -230,6 +233,7 @@ pub(crate) fn handle_tcp_client(
                         session.tenant = ident.tenant.clone();
                         session.roles = ident.roles.clone();
                         authenticated = true;
+                        admitted_as = Some((token.to_string(), ident));
                         info!(%peer, roles = %session.roles.join(","), "TCP client authenticated");
                     }
                     None => {
@@ -261,6 +265,23 @@ pub(crate) fn handle_tcp_client(
                     );
                 }
                 warn!(%peer, method = %method, "TCP client rejected: unauthenticated");
+                break 'conn;
+            }
+        }
+        if let Some((token, ident)) = &admitted_as {
+            if !auth.still_holds(token, ident) {
+                let mut out = writer.lock().unwrap(); // justified: Mutex poison is unrecoverable
+                if let Some(id) = msg.get("id").cloned() {
+                    write_frame(
+                        &mut *out,
+                        err_frame(
+                            &id,
+                            -32001,
+                            "token revoked or changed: connect again with a current token",
+                        ),
+                    );
+                }
+                warn!(%peer, "TCP client dropped: its token was revoked or changed");
                 break 'conn;
             }
         }

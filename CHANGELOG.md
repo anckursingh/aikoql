@@ -7,6 +7,13 @@ at v0.1.19 (the last pre-launch tag); older history lives in the git tags
 
 ## [0.5.2] - 2026-11-18
 
+### Tokens are added and revoked while the server runs
+
+`AIKOQL_TCP_TOKEN_FILE` now holds one token spec per line (a file of one spec works as before; blank lines and lines starting with `#` are skipped) and is re-read every two seconds while the server
+runs. Add a line and that token is admitted; remove it and it is refused, and the connections it already opened end on their next request (MCP over HTTP looks the token up on every request; the line TCP and
+native protocols check before each request). A malformed, empty or unreadable file changes nothing and the log says only that it was not applied, never the file's text. One table serves every transport
+(it was parsed three times). Not reloaded: tokens given as `--tcp-token` flags, and the token the replication standby uses (chosen at start); both need a restart. OAuth grants over MCP-HTTP were not examined here.
+
 ### Tenant isolation: a tenant-isolation probe found and fixed five problems (breaking for tenant tokens that used server-wide tools)
 
 A new integration suite, `crates/services/api/mcp/tests/tenant_probe.rs`, runs a real server with two tenants and an operator and has one tenant call every tool in the registry against the other's data. It

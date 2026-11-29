@@ -41,6 +41,11 @@ fn free_port() -> u16 {
 }
 
 fn serve(tag: &str) -> Srv {
+    serve_with(tag, None)
+}
+
+/// `token_file`: the tokens come from this file (re-read while the server runs) instead of `--tcp-token` flags.
+fn serve_with(tag: &str, token_file: Option<&str>) -> Srv {
     for _ in 0..4 {
         let dir = std::env::temp_dir().join(format!("tenant-probe-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -56,6 +61,9 @@ fn serve(tag: &str) -> Srv {
             .args(["--config", cfg.to_str().unwrap()])
             .args(["--metrics-addr", &format!("127.0.0.1:{port}")])
             .args(["--memory-dir", dir.join("memory").to_str().unwrap()]);
+        if let Some(f) = token_file {
+            cmd.env("AIKOQL_TCP_TOKEN_FILE", f);
+        }
         for t in [
             "a-tok:acme:agent",
             "a-dev:acme:developer",
@@ -64,7 +72,9 @@ fn serve(tag: &str) -> Srv {
             "b-adm:globex:admin",
             "root-tok::admin",
         ] {
-            cmd.args(["--tcp-token", t]);
+            if token_file.is_none() {
+                cmd.args(["--tcp-token", t]);
+            }
         }
         let mut child = cmd
             .arg(dir.join("db"))
@@ -107,6 +117,11 @@ struct Cl {
 
 impl Cl {
     fn new(port: u16, token: &'static str) -> Cl {
+        Cl::try_new(port, token).expect("initialize assigns a session")
+    }
+
+    /// None when the server refuses the token.
+    fn try_new(port: u16, token: &'static str) -> Option<Cl> {
         let mut c = Cl {
             port,
             token,
@@ -118,9 +133,8 @@ impl Cl {
         c.sid = headers
             .iter()
             .find(|(k, _)| k == "mcp-session-id")
-            .map(|(_, v)| v.clone())
-            .expect("initialize assigns a session");
-        c
+            .map(|(_, v)| v.clone())?;
+        Some(c)
     }
 
     fn post(&mut self, body: J) -> (J, Vec<(String, String)>) {
@@ -440,6 +454,57 @@ fn server_wide_tools_refuse_every_tenant_token() {
             "the operator's own token must still reach {tool}: {text}"
         );
     }
+}
+
+/// AK-5 over MCP-HTTP: a tenant's token is added to and revoked from the token file while the server runs; the revoked token's open session is refused
+/// on its next request (HTTP looks the bearer up on every request).
+#[test]
+fn http_tokens_are_added_and_revoked_while_the_server_runs() {
+    let home =
+        std::env::temp_dir().join(format!("tenant-probe-tokens-home-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let file = home.join("tokens");
+    std::fs::write(&file, "a-tok:acme:agent\n").unwrap();
+    let srv = serve_with("tokfile", Some(file.to_str().unwrap()));
+    let mut a = Cl::new(srv.port, "a-tok");
+    assert!(a.call("health", json!({})).1.contains("healthy"));
+    assert!(
+        Cl::try_new(srv.port, "b-tok").is_none(),
+        "b-tok is not in the file yet"
+    );
+
+    std::fs::write(&file, "a-tok:acme:agent\nb-tok:globex:agent\n").unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let mut b = loop {
+        if let Some(c) = Cl::try_new(srv.port, "b-tok") {
+            break c;
+        }
+        assert!(std::time::Instant::now() < deadline, "b-tok never admitted");
+        std::thread::sleep(Duration::from_millis(300));
+    };
+    assert!(b.call("health", json!({})).1.contains("healthy"));
+
+    // revoke acme: its existing session is refused on the next request
+    std::fs::write(&file, "b-tok:globex:agent\n").unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let (err, text) = a.call("health", json!({}));
+        if err && !text.contains("healthy") {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "a revoked token's session still works: {text}"
+        );
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    assert!(Cl::try_new(srv.port, "a-tok").is_none());
+    assert!(
+        b.call("health", json!({})).1.contains("healthy"),
+        "the other tenant was not disturbed"
+    );
+    let _ = std::fs::remove_dir_all(&home);
 }
 
 /// `batch` runs remember/relate/forget/supersede on the operations as the caller wrote them: a tenant named inside an operation must not move it into another

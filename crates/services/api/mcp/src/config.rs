@@ -78,6 +78,8 @@ pub(crate) struct RuntimeConfig {
     pub sources: Vec<crate::sources::SourceConfig>,
     pub metrics_addr: Option<String>,
     pub tcp_tokens: Vec<String>,
+    /// `AIKOQL_TCP_TOKEN_FILE`, when it supplied the tokens: the server re-reads it while running (one token spec per line)
+    pub tcp_token_file: Option<String>,
     /// P3-M1 (§53): HTTP login users ([auth].users), plus the
     /// AIKOQL_ADMIN_PASSWORD bootstrap (plaintext in config only — hashed
     /// once into the AuthResolver at serve start).
@@ -386,6 +388,7 @@ pub(crate) fn load(
         sources: Vec::new(),
         metrics_addr: None,
         tcp_tokens: Vec::new(),
+        tcp_token_file: None,
         auth_users: Vec::new(),
         admin_password: None,
         auth_session_ttl_secs: 86_400,
@@ -581,11 +584,13 @@ pub(crate) fn load(
     if let Some(path) = env_opt("AIKOQL_TCP_TOKEN_FILE") {
         match std::fs::read_to_string(&path) {
             Ok(v) => {
-                let v = v.trim().to_string();
-                if v.is_empty() {
+                // one token spec per line (a file of one spec is the form this variable always took); the server re-reads the file while running
+                let specs = crate::session::TcpAuthTable::specs_from_file_text(&v);
+                if specs.is_empty() {
                     return Err(format!("AIKOQL_TCP_TOKEN_FILE {path}: file is empty"));
                 }
-                cfg.tcp_tokens = vec![v];
+                cfg.tcp_tokens = specs;
+                cfg.tcp_token_file = Some(path.clone());
             }
             Err(e) => return Err(format!("AIKOQL_TCP_TOKEN_FILE {path}: {e}")),
         }
