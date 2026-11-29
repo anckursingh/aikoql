@@ -521,7 +521,7 @@ pub(crate) fn call_tool(
         "propose_update" => tool_propose_update(k, args, db_path),
         "discover_schema" => tool_discover_schema(k, args),
         "discover_ontology" => tool_discover_ontology(k, args),
-        "health" => tool_health(k),
+        "health" => tool_health(k).map(|h| crate::tools::admin::health_for(args, h)),
         "agent_memory" => tool_agent_memory(k, args),
         "memory_search" => tool_memory_search(k, args),
         "memory_store" => tool_memory_store(k, args),

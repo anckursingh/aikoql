@@ -418,7 +418,21 @@ fn server_wide_tools_refuse_every_tenant_token() {
             }
         }
     }
+    // `health` stays open to tenants as a readiness check, without the figures that describe every tenant together
+    for token in ["a-tok", "b-tok", "b-adm"] {
+        let (err, text) = Cl::new(srv.port, token).call("health", json!({}));
+        let h: J = serde_json::from_str(&text).unwrap_or(J::Null);
+        assert!(!err && h["ready"] == json!(true), "{token} health: {text}");
+        for k in ["journal_seq", "object_count", "audit_hash"] {
+            assert!(h.get(k).is_none(), "{token} health shows {k}: {text}");
+        }
+    }
     let mut root = Cl::new(srv.port, "root-tok");
+    let (_, text) = root.call("health", json!({}));
+    assert!(
+        text.contains("object_count") && text.contains("audit_hash"),
+        "the operator's health is complete: {text}"
+    );
     for tool in ["metrics", "list_backups", "storage_stats", "audit_report"] {
         let (err, text) = root.call(tool, json!({}));
         assert!(

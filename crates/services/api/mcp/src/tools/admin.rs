@@ -248,6 +248,23 @@ pub(crate) fn tool_health(k: &Kernel) -> Result<J, String> {
     }))
 }
 
+/// `health` for the caller's tenant: a tenant-scoped caller gets readiness, lag, uptime and the semantic state, not the store-wide figures that describe
+/// every tenant together (the journal sequence is all tenants' write activity, the object count their data volume, the audit hash the whole store).
+pub(crate) fn health_for(args: &J, mut health: J) -> J {
+    let tenant = args
+        .get("tenant")
+        .and_then(|v| v.as_str())
+        .is_some_and(|t| !t.is_empty());
+    if tenant {
+        if let Some(o) = health.as_object_mut() {
+            for k in ["journal_seq", "object_count", "audit_hash"] {
+                o.remove(k);
+            }
+        }
+    }
+    health
+}
+
 pub(crate) fn tool_backup(
     k: &Kernel,
     db_path: &str,
@@ -545,4 +562,37 @@ pub(crate) fn tool_index_create(k: &Kernel, args: &J) -> Result<J, String> {
         "properties": properties,
         "rows": stats.row_count,
     }))
+}
+
+#[cfg(test)]
+mod health_tests {
+    use super::*;
+
+    #[test]
+    fn a_tenant_scoped_caller_does_not_see_store_wide_health_figures() {
+        let full = json!({"status": "healthy", "ready": true, "journal_seq": 9, "journal_lag_ms": 0, "object_count": 5, "audit_hash": "ab", "uptime_seconds": 1.5,
+            "connection_pool": "0/1", "semantic": {"state": "ready", "detail": ""}});
+        let t = health_for(&json!({"tenant": "acme"}), full.clone());
+        for k in ["journal_seq", "object_count", "audit_hash"] {
+            assert!(t.get(k).is_none(), "{k} must not reach a tenant: {t}");
+        }
+        for k in [
+            "status",
+            "ready",
+            "journal_lag_ms",
+            "uptime_seconds",
+            "semantic",
+        ] {
+            assert!(
+                t.get(k).is_some(),
+                "{k} is a tenant's readiness signal: {t}"
+            );
+        }
+        assert_eq!(
+            health_for(&json!({}), full.clone()),
+            full,
+            "an untenanted caller (the operator) sees everything"
+        );
+        assert_eq!(health_for(&json!({"tenant": ""}), full.clone()), full);
+    }
 }
