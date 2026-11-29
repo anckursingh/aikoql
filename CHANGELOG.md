@@ -7,6 +7,22 @@ at v0.1.19 (the last pre-launch tag); older history lives in the git tags
 
 ## [0.5.2] - 2026-11-18
 
+### Tenant isolation: a tenant-isolation probe found and fixed five problems (breaking for tenant tokens that used server-wide tools)
+
+A new integration suite, `crates/services/api/mcp/tests/tenant_probe.rs`, runs a real server with two tenants and an operator and has one tenant call every tool in the registry against the other's data. It
+found, and this release fixes: (1) `memory_search` with `memory_dir` set to the server's own memory directory read every tenant's memory files past the access control, so a tenant could read another tenant's
+private memories; (2) every tenant's memory files shared one directory keyed by name, so two tenants' same-named memories shared a file (the later write replaced the first tenant's file, a delete removed it); (3)
+`backup`, `restore`, `list_backups`, `verify_backup`, `storage_stats`, `storage_compact`, `storage_checkpoint`, `constraint_diagnostics`, `metrics`, `audit_report`, `compliance_report` and `evidence_pack` answered a
+tenant-scoped token (a tenant's `admin` listed every tenant's object ids, a tenant's `operator` could restore the whole database); (4) `register_schema` and `index_create` let any tenant change store-wide
+registries (an enforced check blocked another tenant's writes, a unique constraint answered "does this value exist in another tenant", an index reported another tenant's row count); (5) `health` returned the store-wide
+journal sequence, object count and audit hash to a tenant.
+
+**Behaviour changes.** A tenant-scoped token (`--tcp-token TOKEN:TENANT:ROLES`) is now refused the tools listed in (3) and (4) whatever its roles; use an untenanted operator token for them. `health` for a tenant
+omits `journal_seq`, `object_count` and `audit_hash`. A tenant's memory files are written to `<memory dir>/tenants/<tenant>/` (the tenant id is percent-encoded to a safe directory name), and a network tenant
+naming `memory_dir` is confined to that directory; a caller with no tenant keeps `<memory dir>/<name>.md`. **Upgrading:** files that tenants wrote under an older version stay at the top level of the memory
+directory, are no longer written by tenants, and are imported at start as untenanted memories that no tenant can read (checked). `docs/CRM-MULTI-TENANT.md` has the token model, what was probed on which
+transport, and the residuals.
+
 ### `memory_search` takes an optional `mmr_lambda`
 
 `mmr_lambda` (a number from 0 to 1; anything else is an error) sets the diversification for one call: 1 keeps score order, 0 is pure novelty (a near-duplicate of a memory already returned is pushed down). Without it nothing changes: MMR at 0.7 where it applies (no reranker, and the entity walk did not reorder), none after a rerank or a walk reorder. Through the server on HippoRAG's sets, forcing 0.7 on top of the shipped ranking lowered recall@2 by 6.0 points on HotpotQA (p < 0.0001), 2.0 on 2Wiki (p = 0.0001) and 1.2 on MuSiQue (p = 0.07), and on LongMemEval-S it cost the strong tier 8 questions of 120 at all-evidence-in-top-5 (p = 0.008) and the default tier 3 (p = 0.25); 0.3 cost 7.5 to 9.4 points of 2Wiki recall@2. So the default skip is kept. What MMR is for, keeping near-duplicate memories from crowding out distinct ones, is not measured by any of these sets (`benchmarks/results/hipporag-comparison/paired-recall-tests.txt`, `longmemeval-three-tiers.txt`).

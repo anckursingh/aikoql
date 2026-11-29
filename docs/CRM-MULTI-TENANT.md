@@ -1,0 +1,78 @@
+# Using AIKOQL for many tenants (a CRM's agent memory)
+
+For a CRM that serves many companies and gives each company's agents memory in AIKOQL. Status: **fit for a trial with test data**; shared multi-tenant service
+is still not a supported mode (`SUPPORTED_DEPLOYMENT_MODES.md` section 6: a dedicated instance per customer is the only isolation model supported). This page says what
+the code does for tenant isolation, how to configure it, what was tested and what was not. The assessment this follows is `ASSESSMENT-CRM-AGENT-MEMORY.md`.
+
+## The token model
+
+One token per agent (or per tenant), set on the server with `--tcp-token TOKEN:TENANT:ROLES` or a token file (`AIKOQL_TCP_TOKEN_FILE`, one spec per line).
+
+| Token | Spec | Used by |
+|---|---|---|
+| A tenant's agent | `tok-acme:acme:agent` | the CRM, when it acts for company "acme"; the server stamps the tenant on every call from the token, never from the request |
+| The operator | `ops-tok::admin` (no tenant) | the CRM's own back end, kept server-side, for backups, metrics, schemas, indexes and audit |
+
+Rules that the isolation tests assume:
+
+- A tenant token carries only agent roles (a name like `agent`), **never** `operator`, `admin` or `auditor`. A tenant-scoped `admin` still cannot reach the server-wide tools
+  below, but it passes every other role check and can deploy programs, agents and views inside its tenant.
+- The operator token is untenanted and never handed to a tenant or its agents.
+- Run one server with its own `--memory-dir`; tenants' memory files go in `<memory dir>/tenants/<tenant>/`.
+- Do not expose the HTTP port (`--metrics-addr`) to tenants' networks without a reverse proxy: `/metrics` (Prometheus) and `/api/v1/metrics-info` answer without a login with store-wide counts (journal sequence, objects by lifecycle). `/health` reports only the node's role and readiness.
+- Register schemas and indexes with the operator token. Give a unique constraint `scope: Tenant`, or a value that exists for one tenant is visible as a conflict to another.
+
+## What the server enforces
+
+- **Identity from the token.** A request's `tenant`, `subject` and `roles` arguments are replaced by the token's; `session_init` cannot set them; a tenant named inside a `batch` operation is ignored and
+  the object lands in the caller's own tenant.
+- **Objects.** Reads, writes, deletes and searches are filtered by tenant in the kernel; another tenant's koid answers `ACCESS_DENIED`.
+- **Memory files.** A tenant's files live in their own directory; a network caller naming `memory_dir` is confined to it (naming the server's directory or another tenant's is refused).
+- **Server-wide tools** refuse any tenant-scoped token whatever its roles: `backup`, `restore`, `list_backups`, `verify_backup`, `storage_stats`, `storage_compact`,
+  `storage_checkpoint`, `constraint_diagnostics`, `metrics`, `audit_report`, `compliance_report`, `evidence_pack`, `register_schema`, `index_create`.
+- **`health`** keeps readiness, lag, uptime and the semantic state for a tenant, without the journal sequence, object count and audit hash.
+
+## What was probed, by transport
+
+`crates/services/api/mcp/tests/tenant_probe.rs` starts a real server with two tenants and an operator, stores data holding a phrase tenant globex never sends, and then, as globex
+(a plain agent token, an operator-role token and a tenant-scoped admin), calls every tool in the registry (111) on each of acme's objects, in two argument forms, with the rate limit off. Nothing of acme's may come
+back and acme's objects must be unchanged. It fails on the code before the fixes.
+
+| Transport | Status |
+|---|---|
+| MCP over HTTP (`/mcp`, bearer token) | probed as above |
+| Native TCP protocol | dispatches through the same function (`call_tool`), so it meets the same gates; not probed separately |
+| stdio | one local user; no tenants |
+| REST (`/api/v1/...`) | a tenant's agent token is refused on every authenticated route ("invalid session"); REST logins are server-level users with no tenant |
+| Studio (web screens) | not probed; tenants have no user account, so no login |
+| `batch` | its four operations probed (cannot reach another tenant's objects or carry its identity) |
+
+## What the probe found and fixed
+
+A tenant could read another tenant's private memory by passing `memory_dir` set to the server's memory directory; two tenants' same-named memories shared one file on disk (a write replaced the
+other's, a delete removed it); a tenant's `admin` token listed every tenant's object ids with `audit_report` and a tenant's `operator` token could `backup` and `restore` the whole store; and an
+unprivileged tenant token could register schemas and indexes in the shared registries (its enforced check blocked another tenant's writes; its unique constraint answered whether a value exists elsewhere).
+
+## Residuals
+
+- Memory directories created by older versions have tenants' files at the top level. They stay where they are, are no longer written by tenants, and are imported at start as untenanted memories that
+  tenants cannot read (probed).
+- The unauthenticated `/metrics` and `/api/v1/metrics-info` return store-wide counts (see the token rules above).
+- A constraint with the default uniqueness scope is store-wide even when the operator registers it.
+- Tenant-scoped admin tokens: avoid; they exist only because `admin` is a role like any other.
+- Not probed: Studio screens; the native protocol on its own; OIDC and multi-user sign-in; behaviour under failover.
+
+## The report's acceptance tests
+
+| # | Test | Status |
+|---|---|---|
+| 1 | Cross-tenant probes through every interface find and change nothing | **Passed** for MCP over HTTP, `batch`, memory files and REST; native protocol shares the dispatch; Studio not probed |
+| 2 | A tenant is added and removed on a running server | see "Tenant tokens on a running server" below |
+| 3 | Web screens and REST sessions cannot be reached by tenants | **Passed** for REST (tenant tokens refused); Studio not probed |
+| 4 | Killing the leader promotes the standby with every acknowledged write, and clients reconnect | not run |
+| 5 | `restore-drill` from S3 passes on a fresh machine | not run |
+| 6 | Context lookup stays inside the agent's time budget and memory inside its limit | see "Memory and latency" below |
+| 7 | Agent answers are better with this memory than without it on a fixed test set | measured on public multi-hop and conversation sets (`HIPPORAG-COMPARISON.md`: F1 57.9 against 34.8 with no passages); **not run on CRM data** |
+| 8 | Deleting a record or a tenant removes it from memory, and from the archive within a stated time | not run |
+
+(The three "see" rows are filled in as the matching work lands.)
