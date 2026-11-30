@@ -48,7 +48,7 @@ function client() {
   await c.call('initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'e2e-k1', version: '0' } }).catch(() => {});
   // Ingest-dir owns the KOs; the QL scan is auth-filtered, so query as the
   // owner (empty ACL = owner-only Read).
-  const subject = 'ingest-dir';
+  const subject = 'mcp-agent'; // who ingest-dir stores as (43cebfe9)
   const types = typeName ? [typeName] : ['Struct', 'Function', 'File'];
   let rows = null, used = null;
   for (const t of types) {

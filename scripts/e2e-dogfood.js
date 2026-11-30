@@ -57,7 +57,7 @@ function assert(cond, msg) {
 (async () => {
   const c = client();
   await c.call('initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'e2e-dogfood', version: '0' } }).catch(() => {});
-  const subject = 'ingest-dir'; // the repo ingest owns its KOs
+  const subject = 'mcp-agent'; // ingest-dir stores as the local MCP session's identity (43cebfe9), so the agent can read it
   const ql = async (query) => (await c.call('aikoql', { subject, query })).results;
   const nowMs = Date.now();
 
