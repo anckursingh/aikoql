@@ -1292,6 +1292,24 @@ mod tests {
         assert_eq!((rec.holder.as_str(), rec.released), ("b", false));
     }
 
+    /// HA_FAILURE_MATRIX row 15 — clock skew between nodes cannot change an election: a lease record carries no wall-clock time, and the takeover rule takes only durations each node measured itself.
+    #[test]
+    fn the_election_uses_no_wall_clock() {
+        let json = serde_json::to_value(lease("a", 1, 3)).unwrap();
+        let mut keys: Vec<_> = json.as_object().unwrap().keys().cloned().collect();
+        keys.sort();
+        assert_eq!(keys, ["beat", "client", "holder", "repl", "seq", "term"], "a new field is a place a timestamp could enter: review it for skew before adding it here");
+        // the rule's whole input is (record, local elapsed, ttl): the same record is due or not due by local elapsed time alone, whatever any clock says
+        let ttl = Duration::from_secs(10);
+        let rec = lease("a", 1, 3);
+        for elapsed in [0, 5, 9] {
+            assert!(!takeover_due(&rec, Duration::from_secs(elapsed), ttl));
+        }
+        for elapsed in [10, 11, 3600] {
+            assert!(takeover_due(&rec, Duration::from_secs(elapsed), ttl));
+        }
+    }
+
     /// PROD-3 — a released lease is due at once; a live one only after a
     /// full TTL unchanged. And this node's own released lease, resumed
     /// after a restart, is live again.
