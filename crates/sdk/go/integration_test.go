@@ -36,7 +36,7 @@ func startRealServer(t *testing.T, bin string, extra ...string) (addr string, st
 	// caught this.
 	dbDir := filepath.Join(t.TempDir(), "kb")
 	var stderr bytes.Buffer
-	args := append([]string{"serve", "--listen", addr, "--tcp-token", "s3cret:acme:admin"}, extra...)
+	args := append([]string{"serve", "--listen", addr, "--tcp-token", "s3cret::admin"}, extra...)
 	cmd := exec.Command(bin, append(args, dbDir)...)
 	cmd.Stderr = &stderr
 	if err := cmd.Start(); err != nil {
