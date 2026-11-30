@@ -3,8 +3,10 @@
 
 use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha256};
+use std::sync::Mutex;
 use std::time::Duration;
 
+#[derive(Clone)]
 pub(crate) struct Creds {
     pub(crate) akid: String,
     pub(crate) secret: String,
@@ -19,8 +21,200 @@ pub(crate) struct S3 {
     /// "/bucket" for path-style, "" for virtual-hosted
     bucket_path: String,
     region: String,
-    creds: Creds,
+    /// the credentials in use and when they expire (Unix seconds; `u64::MAX` for fixed keys)
+    creds: Mutex<(Creds, u64)>,
+    /// where role credentials come from; `None` for fixed keys
+    source: Option<Source>,
     agent: ureq::Agent,
+}
+
+/// Where temporary role credentials come from: the AWS default chain minus the shared config files, in its order.
+pub(crate) enum Source {
+    /// a Kubernetes service account token exchanged at STS (EKS pod identity via IRSA)
+    WebIdentity {
+        token_file: String,
+        role_arn: String,
+        sts: String,
+    },
+    /// the ECS / pod-identity credential endpoint
+    Container { url: String, auth: Option<String> },
+    /// the EC2 instance profile, through IMDSv2
+    Imds { base: String },
+}
+
+/// Refresh this long before the credentials expire.
+const REFRESH_MARGIN_SECS: u64 = 300;
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// Unix seconds of `YYYY-MM-DDTHH:MM:SS` (a trailing `Z` or fraction is ignored); days-from-civil, H. Hinnant.
+fn iso_secs(s: &str) -> Option<u64> {
+    let n = |r: std::ops::Range<usize>| s.get(r)?.parse::<i64>().ok();
+    let (y, m, d, h, mi, se) = (
+        n(0..4)?,
+        n(5..7)?,
+        n(8..10)?,
+        n(11..13)?,
+        n(14..16)?,
+        n(17..19)?,
+    );
+    let y = y - i64::from(m <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let days = era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468;
+    u64::try_from(days * 86_400 + h * 3600 + mi * 60 + se).ok()
+}
+
+fn xml_tag(xml: &str, tag: &str) -> Option<String> {
+    let rest = xml.split_once(&format!("<{tag}>"))?.1;
+    Some(rest.split_once(&format!("</{tag}>"))?.0.to_string())
+}
+
+impl Source {
+    /// The first source the environment configures. IMDS is the last resort and is skipped when `AWS_EC2_METADATA_DISABLED=true`.
+    pub(crate) fn detect(env: &dyn Fn(&str) -> Option<String>, region: &str) -> Option<Self> {
+        if let (Some(token_file), Some(role_arn)) =
+            (env("AWS_WEB_IDENTITY_TOKEN_FILE"), env("AWS_ROLE_ARN"))
+        {
+            let sts = env("AWS_ENDPOINT_URL_STS")
+                .unwrap_or_else(|| format!("https://sts.{region}.amazonaws.com"));
+            return Some(Self::WebIdentity {
+                token_file,
+                role_arn,
+                sts,
+            });
+        }
+        let url = env("AWS_CONTAINER_CREDENTIALS_FULL_URI").or_else(|| {
+            env("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI")
+                .map(|p| format!("http://169.254.170.2{p}"))
+        });
+        if let Some(url) = url {
+            let auth = env("AWS_CONTAINER_AUTHORIZATION_TOKEN").or_else(|| {
+                let f = env("AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE")?;
+                std::fs::read_to_string(f)
+                    .ok()
+                    .map(|t| t.trim().to_string())
+            });
+            return Some(Self::Container { url, auth });
+        }
+        if env("AWS_EC2_METADATA_DISABLED").is_some_and(|v| v.eq_ignore_ascii_case("true")) {
+            return None;
+        }
+        let base = env("AWS_EC2_METADATA_SERVICE_ENDPOINT")
+            .unwrap_or_else(|| "http://169.254.169.254".into());
+        Some(Self::Imds {
+            base: base.trim_end_matches('/').to_string(),
+        })
+    }
+
+    fn name(&self) -> &'static str {
+        match self {
+            Self::WebIdentity { .. } => "web identity",
+            Self::Container { .. } => "container",
+            Self::Imds { .. } => "instance profile",
+        }
+    }
+
+    /// Temporary credentials and their expiry. An error names the source and the status, never a credential or token.
+    pub(crate) fn fetch(&self, agent: &ureq::Agent) -> Result<(Creds, u64), String> {
+        let fail = |what: &str, e: ureq::Error| {
+            format!("{} credentials: {what}: {}", self.name(), describe(e).1)
+        };
+        let from_json = |body: &str| -> Result<(Creds, u64), String> {
+            let v: serde_json::Value = serde_json::from_str(body)
+                .map_err(|_| format!("{} credentials: not JSON", self.name()))?;
+            let get = |k: &str| v[k].as_str().map(str::to_string);
+            let creds = Creds {
+                akid: get("AccessKeyId").ok_or("no AccessKeyId")?,
+                secret: get("SecretAccessKey").ok_or("no SecretAccessKey")?,
+                token: get("Token"),
+            };
+            Ok((
+                creds,
+                get("Expiration")
+                    .and_then(|e| iso_secs(&e))
+                    .ok_or("no valid Expiration")?,
+            ))
+        };
+        match self {
+            Self::Container { url, auth } => {
+                let mut r = agent.get(url);
+                if let Some(a) = auth {
+                    r = r.set("authorization", a);
+                }
+                from_json(
+                    &r.call()
+                        .map_err(|e| fail("fetch", e))?
+                        .into_string()
+                        .map_err(|e| e.to_string())?,
+                )
+            }
+            Self::Imds { base } => {
+                let tok = agent
+                    .put(&format!("{base}/latest/api/token"))
+                    .set("x-aws-ec2-metadata-token-ttl-seconds", "21600")
+                    .send_bytes(&[])
+                    .map_err(|e| fail("session token", e))?
+                    .into_string()
+                    .map_err(|e| e.to_string())?;
+                let get = |path: &str| -> Result<String, String> {
+                    agent
+                        .get(&format!(
+                            "{base}/latest/meta-data/iam/security-credentials/{path}"
+                        ))
+                        .set("x-aws-ec2-metadata-token", tok.trim())
+                        .call()
+                        .map_err(|e| fail("fetch", e))?
+                        .into_string()
+                        .map_err(|e| e.to_string())
+                };
+                let role = get("")?;
+                from_json(&get(role.lines().next().unwrap_or("").trim())?)
+            }
+            Self::WebIdentity {
+                token_file,
+                role_arn,
+                sts,
+            } => {
+                let jwt = std::fs::read_to_string(token_file).map_err(|e| {
+                    format!(
+                        "web identity credentials: cannot read the token file: {}",
+                        e.kind()
+                    )
+                })?;
+                let form = format!(
+                    "Action=AssumeRoleWithWebIdentity&Version=2011-06-15&RoleSessionName=aikoql&RoleArn={}&WebIdentityToken={}",
+                    uri_encode(role_arn, false),
+                    uri_encode(jwt.trim(), false)
+                );
+                let xml = agent
+                    .post(&format!("{}/", sts.trim_end_matches('/')))
+                    .set("content-type", "application/x-www-form-urlencoded")
+                    .send_string(&form)
+                    .map_err(|e| fail("STS", e))?
+                    .into_string()
+                    .map_err(|e| e.to_string())?;
+                let t = |k: &str| {
+                    xml_tag(&xml, k)
+                        .ok_or(format!("web identity credentials: STS answer has no {k}"))
+                };
+                Ok((
+                    Creds {
+                        akid: t("AccessKeyId")?,
+                        secret: t("SecretAccessKey")?,
+                        token: Some(t("SessionToken")?),
+                    },
+                    iso_secs(&t("Expiration")?)
+                        .ok_or("web identity credentials: bad Expiration")?,
+                ))
+            }
+        }
+    }
 }
 
 impl S3 {
@@ -45,31 +239,54 @@ impl S3 {
             host,
             bucket_path,
             region,
-            creds,
+            creds: Mutex::new((creds, u64::MAX)),
+            source: None,
             agent: ureq::AgentBuilder::new().timeout(timeout).build(),
         }
     }
 
-    /// The standard AWS credential and region variables;
-    /// `AIKOQL_S3_ENDPOINT` selects an S3-compatible store.
+    /// The credentials to sign with now: role credentials are fetched again when within five minutes of expiry.
+    pub(crate) fn current_creds(&self) -> Result<Creds, String> {
+        let mut g = self.creds.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(src) = &self.source {
+            if g.1 <= now_secs() + REFRESH_MARGIN_SECS {
+                *g = src.fetch(&self.agent)?;
+            }
+        }
+        Ok(g.0.clone())
+    }
+
+    /// The standard AWS credential and region variables, else role credentials (web identity, container, instance profile) that refresh before they expire;
+    /// `AIKOQL_S3_ENDPOINT` selects an S3-compatible store. Role credentials are fetched once here, so a missing role fails at start.
     pub(crate) fn from_env(bucket: String, timeout: Duration) -> Result<Self, String> {
         let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
-        let need = |k: &str| env(k).ok_or_else(|| format!("an s3:// location needs {k}"));
-        let creds = Creds {
-            akid: need("AWS_ACCESS_KEY_ID")?,
-            secret: need("AWS_SECRET_ACCESS_KEY")?,
-            token: env("AWS_SESSION_TOKEN"),
-        };
         let region = env("AWS_REGION")
             .or_else(|| env("AWS_DEFAULT_REGION"))
             .unwrap_or_else(|| "us-east-1".into());
-        Ok(Self::new(
-            env("AIKOQL_S3_ENDPOINT"),
-            bucket,
-            region,
-            creds,
-            timeout,
-        ))
+        let fixed = match (env("AWS_ACCESS_KEY_ID"), env("AWS_SECRET_ACCESS_KEY")) {
+            (Some(akid), Some(secret)) => Some(Creds {
+                akid,
+                secret,
+                token: env("AWS_SESSION_TOKEN"),
+            }),
+            (None, None) => None,
+            (Some(_), None) => return Err("an s3:// location needs AWS_SECRET_ACCESS_KEY".into()),
+            (None, Some(_)) => return Err("an s3:// location needs AWS_ACCESS_KEY_ID".into()),
+        };
+        let endpoint = env("AIKOQL_S3_ENDPOINT");
+        let Some(creds) = fixed else {
+            let src = Source::detect(&env, &region).ok_or("an s3:// location needs AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, or a role (AWS_WEB_IDENTITY_TOKEN_FILE, AWS_CONTAINER_CREDENTIALS_*)")?;
+            // a short timeout for the metadata service so a host without a role fails fast
+            let probe = ureq::AgentBuilder::new()
+                .timeout(timeout.min(Duration::from_secs(3)))
+                .build();
+            let first = src.fetch(&probe).map_err(|e| format!("an s3:// location needs AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY or a role: {e}"))?;
+            let mut s3 = Self::new(endpoint, bucket, region, first.0.clone(), timeout);
+            s3.source = Some(src);
+            *s3.creds.get_mut().unwrap_or_else(|p| p.into_inner()) = first;
+            return Ok(s3);
+        };
+        Ok(Self::new(endpoint, bucket, region, creds, timeout))
     }
 
     /// One signed request on `key` ("" is the bucket root) with `query`
@@ -82,6 +299,7 @@ impl S3 {
         body: &[u8],
         header: Option<(&str, &str)>,
     ) -> Result<ureq::Response, (Option<u16>, String)> {
+        let creds = self.current_creds().map_err(|e| (None, e))?;
         let (url, path, query) = self.target(key, query);
         let payload = format!("{:x}", Sha256::digest(body));
         let secs = std::time::SystemTime::now()
@@ -93,12 +311,12 @@ impl S3 {
             ("x-amz-content-sha256", payload.as_str()),
             ("x-amz-date", date.as_str()),
         ];
-        if let Some(t) = &self.creds.token {
+        if let Some(t) = &creds.token {
             headers.push(("x-amz-security-token", t.as_str()));
         }
         headers.sort();
         let auth = authorization(
-            &self.creds,
+            &creds,
             &self.region,
             method,
             &path,
@@ -346,5 +564,256 @@ mod tests {
             (url.as_str(), path.as_str()),
             ("http://127.0.0.1:9000/bkt/?list-type=2", "/bkt/")
         );
+    }
+
+    /// A one-thread HTTP server for the credential endpoints: `routes` maps "METHOD /path" to a body; every request line and its headers are recorded.
+    fn fake(
+        routes: Vec<(&'static str, String)>,
+    ) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = seen.clone();
+        std::thread::spawn(move || {
+            for mut c in l.incoming().flatten() {
+                let mut buf = Vec::new();
+                loop {
+                    let mut chunk = [0u8; 4096];
+                    let n = c.read(&mut chunk).unwrap_or(0);
+                    buf.extend_from_slice(&chunk[..n]);
+                    let text = String::from_utf8_lossy(&buf).to_lowercase();
+                    let want = text
+                        .split_once("content-length: ")
+                        .and_then(|(_, r)| r.split_once("\r\n")?.0.trim().parse::<usize>().ok())
+                        .unwrap_or(0);
+                    if n == 0
+                        || text
+                            .split_once("\r\n\r\n")
+                            .is_some_and(|(_, b)| b.len() >= want)
+                    {
+                        break;
+                    }
+                }
+                let req = String::from_utf8_lossy(&buf).to_string();
+                let line = req.lines().next().unwrap_or("").to_string();
+                let key = line.rsplit_once(' ').map_or("", |x| x.0).to_string();
+                log.lock().unwrap().push(req.to_lowercase());
+                let (code, body) = match routes.iter().find(|(k, _)| *k == key) {
+                    Some((_, b)) => ("200 OK", b.clone()),
+                    None => ("404 Not Found", String::new()),
+                };
+                let _ = write!(
+                    c,
+                    "HTTP/1.1 {code}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        (base, seen)
+    }
+
+    fn json(token_key: &str, exp: &str) -> String {
+        format!(
+            r#"{{"AccessKeyId":"ROLEAKID","SecretAccessKey":"rolesecret","{token_key}":"rolesession","Expiration":"{exp}"}}"#
+        )
+    }
+
+    #[test]
+    fn an_iso_expiry_is_read_as_unix_seconds() {
+        assert_eq!(iso_secs("2026-11-30T12:00:00Z"), Some(1_796_040_000));
+        assert_eq!(iso_secs("2026-11-30T12:00:00.000Z"), Some(1_796_040_000));
+        assert_eq!(iso_secs("garbage"), None);
+    }
+
+    #[test]
+    fn the_instance_profile_is_read_with_a_session_token_first() {
+        let (base, seen) = fake(vec![
+            ("PUT /latest/api/token", "TOK123".into()),
+            (
+                "GET /latest/meta-data/iam/security-credentials/",
+                "my-role\n".into(),
+            ),
+            (
+                "GET /latest/meta-data/iam/security-credentials/my-role",
+                json("Token", "2026-11-30T12:00:00Z"),
+            ),
+        ]);
+        let (c, exp) = Source::Imds { base }.fetch(&ureq::agent()).unwrap();
+        assert_eq!(
+            (c.akid.as_str(), c.secret.as_str(), c.token.as_deref(), exp),
+            ("ROLEAKID", "rolesecret", Some("rolesession"), 1_796_040_000)
+        );
+        let seen = seen.lock().unwrap();
+        assert!(
+            seen[0].starts_with("put ") && seen[0].contains("x-aws-ec2-metadata-token-ttl-seconds")
+        );
+        assert!(
+            seen[2].contains("x-aws-ec2-metadata-token: tok123"),
+            "{}",
+            seen[2]
+        );
+    }
+
+    #[test]
+    fn the_container_endpoint_gets_its_authorization_token() {
+        let (base, seen) = fake(vec![("GET /creds", json("Token", "2026-11-30T12:00:00Z"))]);
+        let s = Source::Container {
+            url: format!("{base}/creds"),
+            auth: Some("Bearer abc".into()),
+        };
+        assert_eq!(s.fetch(&ureq::agent()).unwrap().0.akid, "ROLEAKID");
+        assert!(seen.lock().unwrap()[0].contains("authorization: bearer abc"));
+    }
+
+    #[test]
+    fn web_identity_exchanges_the_token_file_for_role_credentials() {
+        let xml = "<R><AccessKeyId>ROLEAKID</AccessKeyId><SecretAccessKey>rolesecret</SecretAccessKey><SessionToken>rolesession</SessionToken><Expiration>2026-11-30T12:00:00Z</Expiration></R>";
+        let (base, seen) = fake(vec![("POST /", xml.into())]);
+        let dir = std::env::temp_dir().join(format!("aikoql-wi-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("token");
+        std::fs::write(&file, "jwt.value+/=\n").unwrap();
+        let s = Source::WebIdentity {
+            token_file: file.display().to_string(),
+            role_arn: "arn:aws:iam::1:role/r".into(),
+            sts: base,
+        };
+        let (c, exp) = s.fetch(&ureq::agent()).unwrap();
+        assert_eq!(
+            (c.token.as_deref(), exp),
+            (Some("rolesession"), 1_796_040_000)
+        );
+        let req = seen.lock().unwrap()[0].clone();
+        assert!(
+            req.contains("action=assumerolewithwebidentity")
+                && req.contains("rolearn=arn%3aaws%3aiam%3a%3a1%3arole%2fr"),
+            "{req}"
+        );
+        assert!(
+            req.contains("webidentitytoken=jwt.value%2b%2f%3d"),
+            "the token is read from the file, trimmed and form-encoded: {req}"
+        );
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_failed_fetch_names_the_source_and_never_the_secret() {
+        let (base, _) = fake(vec![]);
+        let e = Source::Container {
+            url: format!("{base}/none"),
+            auth: Some("Bearer SECRETVALUE".into()),
+        }
+        .fetch(&ureq::agent())
+        .err()
+        .unwrap();
+        assert!(e.contains("container") && !e.contains("SECRETVALUE"), "{e}");
+    }
+
+    #[test]
+    fn detection_follows_the_aws_order_and_can_turn_imds_off() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |k: &str| {
+                pairs
+                    .iter()
+                    .find(|(n, _)| *n == k)
+                    .map(|(_, v)| v.to_string())
+            }
+        };
+        let wi = env(&[
+            ("AWS_WEB_IDENTITY_TOKEN_FILE", "/t"),
+            ("AWS_ROLE_ARN", "arn"),
+            ("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "/x"),
+        ]);
+        assert!(matches!(
+            Source::detect(&wi, "eu-north-1"),
+            Some(Source::WebIdentity { .. })
+        ));
+        let c = env(&[(
+            "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
+            "/v2/credentials/1",
+        )]);
+        assert!(
+            matches!(Source::detect(&c, "r"), Some(Source::Container { url, .. }) if url == "http://169.254.170.2/v2/credentials/1")
+        );
+        assert!(matches!(
+            Source::detect(&env(&[]), "r"),
+            Some(Source::Imds { .. })
+        ));
+        assert!(Source::detect(&env(&[("AWS_EC2_METADATA_DISABLED", "true")]), "r").is_none());
+    }
+
+    #[test]
+    fn credentials_are_fetched_again_only_when_close_to_expiry() {
+        let far = json("Token", "2099-01-01T00:00:00Z");
+        let (base, seen) = fake(vec![("GET /c", far)]);
+        let mut s3 = S3::new(
+            None,
+            "b".into(),
+            "r".into(),
+            creds(),
+            Duration::from_secs(1),
+        );
+        s3.source = Some(Source::Container {
+            url: format!("{base}/c"),
+            auth: None,
+        });
+        *s3.creds.lock().unwrap() = (creds(), 0); // expired
+        assert_eq!(s3.current_creds().unwrap().akid, "ROLEAKID");
+        assert_eq!(s3.current_creds().unwrap().akid, "ROLEAKID");
+        assert_eq!(
+            seen.lock().unwrap().len(),
+            1,
+            "valid for decades: one fetch"
+        );
+        let soon = json("Token", "2000-01-01T00:00:00Z"); // already past: every call refreshes
+        let (base, seen) = fake(vec![("GET /c", soon)]);
+        s3.source = Some(Source::Container {
+            url: format!("{base}/c"),
+            auth: None,
+        });
+        *s3.creds.lock().unwrap() = (creds(), 0);
+        s3.current_creds().unwrap();
+        s3.current_creds().unwrap();
+        assert_eq!(seen.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn static_credentials_are_never_refreshed() {
+        let s3 = S3::new(
+            None,
+            "b".into(),
+            "r".into(),
+            creds(),
+            Duration::from_secs(1),
+        );
+        assert_eq!(s3.current_creds().unwrap().akid, "AKID");
+    }
+
+    /// Real role credentials: set `AIKOQL_TEST_S3_ROLE_BUCKET` on a host whose role (instance profile, task role or web identity) may write to that bucket, with no AWS_ACCESS_KEY_ID in the environment.
+    #[test]
+    fn a_role_signs_a_real_put_get_delete() {
+        let Some(bucket) = std::env::var("AIKOQL_TEST_S3_ROLE_BUCKET")
+            .ok()
+            .filter(|b| !b.is_empty())
+        else {
+            return;
+        };
+        assert!(
+            std::env::var("AWS_ACCESS_KEY_ID").is_err(),
+            "this test is for role credentials only"
+        );
+        let s3 = S3::from_env(bucket, Duration::from_secs(20)).unwrap();
+        assert!(s3.source.is_some(), "no role source was found");
+        let key = format!("aikoql-role-test/{}", now_secs());
+        s3.send("PUT", &key, &[], b"role-ok", None).unwrap();
+        assert_eq!(
+            s3.send("GET", &key, &[], b"", None)
+                .unwrap()
+                .into_string()
+                .unwrap(),
+            "role-ok"
+        );
+        s3.send("DELETE", &key, &[], b"", None).unwrap();
     }
 }
