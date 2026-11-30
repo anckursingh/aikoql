@@ -79,9 +79,9 @@ Windows developer machine. **Code:** read, not run. **Docs:** this repository's 
 
 ### AK-6. The S3 client accepts only credentials from environment variables
 
-- **Known by:** Code. `S3::from_env` in `s3.rs` requires `AWS_ACCESS_KEY_ID` and
-  `AWS_SECRET_ACCESS_KEY` (session token optional); no instance or task role. Temporary
-  credentials therefore cannot be refreshed without a restart (inferred).
+- **Known by:** Code. `S3::from_env` in `s3.rs` required `AWS_ACCESS_KEY_ID` and
+  `AWS_SECRET_ACCESS_KEY` (session token optional); no instance or task role.
+- **Now:** fixed keys still win; otherwise web identity, the container endpoint, then the EC2 instance profile (IMDSv2). Role credentials are fetched at start and again five minutes before expiry; a failed refresh keeps the credentials in hand until they really expire. Credential endpoints from the environment must be HTTPS, or HTTP to loopback or an AWS link-local address. The container token file is read at every refresh.
 - **Done when:** role credentials work and refresh.
 
 ### AK-7. No per-tenant removal from the archive

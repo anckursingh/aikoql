@@ -37,7 +37,11 @@ pub(crate) enum Source {
         sts: String,
     },
     /// the ECS / pod-identity credential endpoint
-    Container { url: String, auth: Option<String> },
+    Container {
+        url: String,
+        auth: Option<String>,
+        auth_file: Option<String>,
+    },
     /// the EC2 instance profile, through IMDSv2
     Imds { base: String },
 }
@@ -75,6 +79,27 @@ fn xml_tag(xml: &str, tag: &str) -> Option<String> {
     Some(rest.split_once(&format!("</{tag}>"))?.0.to_string())
 }
 
+/// A credential endpoint taken from the environment is trusted with a token or a role credential, so it is HTTPS, or plain HTTP only to loopback and the link-local addresses AWS itself uses.
+fn allowed(url: &str) -> Result<(), String> {
+    if url.starts_with("https://") {
+        return Ok(());
+    }
+    let host = url
+        .strip_prefix("http://")
+        .map(|r| r.split(['/', '?']).next().unwrap_or(""));
+    let host = host.map(|h| {
+        if h.starts_with('[') {
+            h.split(']').next().map_or(h, |x| &x[1..])
+        } else {
+            h.split(':').next().unwrap_or(h)
+        }
+    });
+    match host {
+        Some("127.0.0.1" | "localhost" | "::1" | "169.254.169.254" | "169.254.170.2" | "169.254.170.23" | "fd00:ec2::23") => Ok(()),
+        _ => Err("credentials: an endpoint must be https, or http to loopback or an AWS link-local address".into()),
+    }
+}
+
 impl Source {
     /// The first source the environment configures. IMDS is the last resort and is skipped when `AWS_EC2_METADATA_DISABLED=true`.
     pub(crate) fn detect(env: &dyn Fn(&str) -> Option<String>, region: &str) -> Option<Self> {
@@ -94,13 +119,12 @@ impl Source {
                 .map(|p| format!("http://169.254.170.2{p}"))
         });
         if let Some(url) = url {
-            let auth = env("AWS_CONTAINER_AUTHORIZATION_TOKEN").or_else(|| {
-                let f = env("AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE")?;
-                std::fs::read_to_string(f)
-                    .ok()
-                    .map(|t| t.trim().to_string())
+            // the token file is read at every fetch: pod identity rotates it
+            return Some(Self::Container {
+                url,
+                auth: env("AWS_CONTAINER_AUTHORIZATION_TOKEN"),
+                auth_file: env("AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE"),
             });
-            return Some(Self::Container { url, auth });
         }
         if env("AWS_EC2_METADATA_DISABLED").is_some_and(|v| v.eq_ignore_ascii_case("true")) {
             return None;
@@ -142,10 +166,19 @@ impl Source {
             ))
         };
         match self {
-            Self::Container { url, auth } => {
+            Self::Container {
+                url,
+                auth,
+                auth_file,
+            } => {
+                allowed(url)?;
                 let mut r = agent.get(url);
-                if let Some(a) = auth {
-                    r = r.set("authorization", a);
+                let token = match auth_file {
+                    Some(f) => Some(std::fs::read_to_string(f).map_err(|e| format!("container credentials: cannot read the authorization token file: {}", e.kind()))?.trim().to_string()),
+                    None => auth.clone(),
+                };
+                if let Some(a) = token {
+                    r = r.set("authorization", &a);
                 }
                 from_json(
                     &r.call()
@@ -155,6 +188,7 @@ impl Source {
                 )
             }
             Self::Imds { base } => {
+                allowed(base)?;
                 let tok = agent
                     .put(&format!("{base}/latest/api/token"))
                     .set("x-aws-ec2-metadata-token-ttl-seconds", "21600")
@@ -181,6 +215,7 @@ impl Source {
                 role_arn,
                 sts,
             } => {
+                allowed(sts)?;
                 let jwt = std::fs::read_to_string(token_file).map_err(|e| {
                     format!(
                         "web identity credentials: cannot read the token file: {}",
@@ -250,7 +285,12 @@ impl S3 {
         let mut g = self.creds.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(src) = &self.source {
             if g.1 <= now_secs() + REFRESH_MARGIN_SECS {
-                *g = src.fetch(&self.agent)?;
+                match src.fetch(&self.agent) {
+                    Ok(fresh) => *g = fresh,
+                    // the credentials in hand are still valid for a few minutes: a metadata-service blip must not fail a lease renewal
+                    Err(_) if g.1 > now_secs() => {}
+                    Err(e) => return Err(e),
+                }
             }
         }
         Ok(g.0.clone())
@@ -661,6 +701,7 @@ mod tests {
         let s = Source::Container {
             url: format!("{base}/creds"),
             auth: Some("Bearer abc".into()),
+            auth_file: None,
         };
         assert_eq!(s.fetch(&ureq::agent()).unwrap().0.akid, "ROLEAKID");
         assert!(seen.lock().unwrap()[0].contains("authorization: bearer abc"));
@@ -703,6 +744,7 @@ mod tests {
         let e = Source::Container {
             url: format!("{base}/none"),
             auth: Some("Bearer SECRETVALUE".into()),
+            auth_file: None,
         }
         .fetch(&ureq::agent())
         .err()
@@ -757,6 +799,7 @@ mod tests {
         s3.source = Some(Source::Container {
             url: format!("{base}/c"),
             auth: None,
+            auth_file: None,
         });
         *s3.creds.lock().unwrap() = (creds(), 0); // expired
         assert_eq!(s3.current_creds().unwrap().akid, "ROLEAKID");
@@ -771,11 +814,89 @@ mod tests {
         s3.source = Some(Source::Container {
             url: format!("{base}/c"),
             auth: None,
+            auth_file: None,
         });
         *s3.creds.lock().unwrap() = (creds(), 0);
         s3.current_creds().unwrap();
         s3.current_creds().unwrap();
         assert_eq!(seen.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn the_container_token_file_is_read_again_at_every_fetch() {
+        let (base, seen) = fake(vec![("GET /creds", json("Token", "2000-01-01T00:00:00Z"))]);
+        let f = std::env::temp_dir().join(format!("aikoql-ctok-{}", std::process::id()));
+        let s = Source::Container {
+            url: format!("{base}/creds"),
+            auth: None,
+            auth_file: Some(f.display().to_string()),
+        };
+        std::fs::write(&f, "first\n").unwrap();
+        s.fetch(&ureq::agent()).unwrap();
+        std::fs::write(&f, "rotated\n").unwrap();
+        s.fetch(&ureq::agent()).unwrap();
+        let seen = seen.lock().unwrap();
+        assert!(
+            seen[0].contains("authorization: first") && seen[1].contains("authorization: rotated"),
+            "{seen:?}"
+        );
+        std::fs::remove_file(f).ok();
+    }
+
+    #[test]
+    fn a_failed_refresh_keeps_valid_credentials_and_fails_once_they_expire() {
+        let (base, _) = fake(vec![]); // every fetch answers 404
+        let mut s3 = S3::new(
+            None,
+            "b".into(),
+            "r".into(),
+            creds(),
+            Duration::from_secs(1),
+        );
+        s3.source = Some(Source::Container {
+            url: format!("{base}/c"),
+            auth: None,
+            auth_file: None,
+        });
+        *s3.creds.lock().unwrap() = (creds(), now_secs() + 60); // inside the refresh margin, not yet expired
+        assert_eq!(s3.current_creds().unwrap().akid, "AKID");
+        *s3.creds.lock().unwrap() = (creds(), now_secs().saturating_sub(1));
+        assert!(s3.current_creds().is_err());
+    }
+
+    #[test]
+    fn a_secret_is_never_sent_to_an_endpoint_that_is_not_https_or_local() {
+        let seen_none = |s: Source| {
+            let e = s.fetch(&ureq::agent()).err().unwrap();
+            assert!(e.contains("endpoint must be https"), "{e}");
+        };
+        seen_none(Source::Container {
+            url: "http://evil.example/c".into(),
+            auth: Some("Bearer T".into()),
+            auth_file: None,
+        });
+        seen_none(Source::Container {
+            url: "http://127.0.0.1.evil.example/c".into(),
+            auth: None,
+            auth_file: None,
+        });
+        seen_none(Source::Imds {
+            base: "http://10.0.0.5".into(),
+        });
+        seen_none(Source::WebIdentity {
+            token_file: "/none".into(),
+            role_arn: "a".into(),
+            sts: "http://sts.evil.example".into(),
+        });
+        for ok in [
+            "https://sts.eu-north-1.amazonaws.com",
+            "http://169.254.170.2/v2",
+            "http://[fd00:ec2::23]/x",
+            "http://localhost:1/x",
+            "http://127.0.0.1:8/x",
+        ] {
+            assert!(allowed(ok).is_ok(), "{ok}");
+        }
     }
 
     #[test]
