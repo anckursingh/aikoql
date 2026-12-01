@@ -540,6 +540,65 @@ fn t10_forget_erase_removes_versions_but_keeps_proof_possible() {
     );
 }
 
+#[test]
+fn t10b_forget_erase_leaves_no_edge_idempotency_row_or_caller_note() {
+    // AK-7: an erase removes the rows that name the koid (edges both ways, the idempotency row) and keeps no caller text in the audit event
+    let (k, _c) = mk();
+    let other = create_fact(&k, &alice(), "other");
+    let mut req = RememberRequest::create(alice(), meta("secret"));
+    req.idempotency_key = Some("idem-secret-1".into());
+    req.relationships.push(RelationshipRef {
+        rel_type: "mentions".into(),
+        target: other,
+        direction: Direction::Outbound,
+    });
+    let victim = k.remember(req).unwrap().koid;
+    let mut back = RememberRequest::create(alice(), meta("pointer"));
+    back.relationships.push(RelationshipRef {
+        rel_type: "cites".into(),
+        target: victim,
+        direction: Direction::Outbound,
+    });
+    k.remember(back).unwrap();
+    assert!(!k.outbound_edges(&victim, None).unwrap().is_empty());
+    assert!(!k.inbound_edges(&victim, None).unwrap().is_empty());
+    assert!(k
+        .resolve_idempotency_scoped(None, "idem-secret-1")
+        .unwrap()
+        .is_some());
+
+    k.forget(
+        alice(),
+        &victim,
+        ForgetMode::Erase,
+        None,
+        Some("CANARY-note-text".into()),
+    )
+    .unwrap();
+
+    assert!(
+        k.outbound_edges(&victim, None).unwrap().is_empty(),
+        "outbound edge rows of the erased koid remain"
+    );
+    assert!(
+        k.inbound_edges(&victim, None).unwrap().is_empty(),
+        "inbound edge rows of the erased koid remain"
+    );
+    assert!(
+        k.resolve_idempotency_scoped(None, "idem-secret-1")
+            .unwrap()
+            .is_none(),
+        "the idempotency key still resolves to the erased koid"
+    );
+    let events = k.journal().unwrap();
+    assert!(
+        events
+            .iter()
+            .all(|e| e.note.as_deref() != Some("CANARY-note-text")),
+        "the caller's note was kept in the audit event"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // MVP-QA-001 MVP-KO-003: delete a KO; no dangling relationship is exposed
 // ---------------------------------------------------------------------------

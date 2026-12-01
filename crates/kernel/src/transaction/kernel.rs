@@ -3594,6 +3594,8 @@ impl Kernel {
             ForgetMode::Erase => {
                 // Legal erasure: remove all versions + head; keep journal and a
                 // hash-only stub so `prove` can still verify the chain (GDPR-class).
+                // AK-7: the caller's note is free text that would stay in the journal, the WAL, the replication log and every archive: an erase records none.
+                let note: Option<String> = None;
                 let head_payload = codec::encode_ko(&head);
                 let head_hash = sha256(&head_payload);
                 let signature = self.signing_key.map(|key| hmac_sha256(&key, &head_payload));
@@ -3658,6 +3660,16 @@ impl Kernel {
                 for ts in versions {
                     self.repo.delete_object_version(&mut batch, koid, ts);
                 }
+                // AK-7: the edge index rows (both directions) and the idempotency rows name the koid too
+                for (rel_type, dst) in self.relationships.outbound(koid, None)? {
+                    self.relationships
+                        .delete_index(&mut batch, koid, &rel_type, &dst);
+                }
+                for (rel_type, src) in self.relationships.inbound(koid, None)? {
+                    self.relationships
+                        .delete_index(&mut batch, &src, &rel_type, koid);
+                }
+                self.repo.delete_idem_for(&mut batch, koid)?;
                 self.repo.write_batch(&batch)?;
                 // AG-32: legal erasure removes the head — its tenant's
                 // live count follows.

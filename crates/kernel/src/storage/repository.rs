@@ -904,6 +904,19 @@ impl KnowledgeRepository {
         batch.put(idem_key(key), encode_idem(koid, version, commit_ts, kind));
     }
 
+    /// AK-7: delete every idempotency row that resolves to `koid` (a legal erase must not leave the caller's key pointing at it). The rows are keyed by the caller's key, so this
+    /// scans the idempotency rows: an erase is rare, and a bulk purge is batched by its caller.
+    pub fn delete_idem_for(&self, batch: &mut WriteBatch, koid: &KOID) -> KResult<usize> {
+        let mut n = 0;
+        for (k, v) in self.engine().scan(P_IDEM)? {
+            if Dec::new(&v).koid()? == *koid {
+                batch.del(k);
+                n += 1;
+            }
+        }
+        Ok(n)
+    }
+
     pub fn get_idem(&self, key: &str) -> KResult<Option<(KOID, u64, u64)>> {
         Ok(self.get_idem_tagged(key)?.map(|(k, v, ts, _)| (k, v, ts)))
     }
