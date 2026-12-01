@@ -1,0 +1,4 @@
+failover on one machine, lease TTL 3 s, 5 trials each, leader killed (SIGKILL) right after 200 acked writes
+async (default)                    acked writes missing per trial [3, 2, 3, 2, 1]; no leader for 6293 ms (median), 6346 ms (max)
+sync (--replicate-sync-ms 3000)    acked writes missing per trial [0, 0, 0, 0, 0]; no leader for 5609 ms (median), 5650 ms (max)
+after the failover a sync leader has no standby, so its writes fail ("no standby acked seq N within 3000 ms") until one rejoins; an async leader accepts writes at once
