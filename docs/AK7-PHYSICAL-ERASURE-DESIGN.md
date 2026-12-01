@@ -26,8 +26,9 @@ backups age out within their retention; and no restore brings the record back.
 | 5 | Vector index (HNSW) and its shipped checkpoint (`.ckpt`) | remove the node and rebuild or re-checkpoint; delete older checkpoints | no vector row for the koid; canary absent from `.ckpt` (bytes cannot show an embedding: check the id) |
 | 6 | Text index (tantivy stored fields) | delete by term and force a merge | search finds nothing; canary absent from the index files |
 | 7 | Derived objects (entities, links, summaries made from the record) | the erase lists them (by provenance) and erases them in the same job | none refers to the koid |
+| 7b | **Relationship-index rows** (one per edge, written separately, not deleted by the erase batch today) and **idempotency rows** (caller-supplied keys that still resolve to the erased koid) | the erase batch deletes both, found by koid; a retry of the original idempotent write after an erase must create nothing and answer "erased" | no relationship or idempotency key names the koid; a replayed idempotency key does not resurrect it (Codex review) |
 | 8 | Memory mirror files (`memory_dir`) | delete the mirror file of an erased memory | file absent |
-| 9 | Audit chain and journal | must hold hashes and koids only: **verify** that no event stores a payload or a user note with content (`note` is free text: define what a caller may put there) | grep of the audit and journal for the canary |
+| 9 | Audit chain and journal | hashes and koids only. **Decided:** an erase event stores no caller `note` (the field is dropped for `erase`, recorded as a fixed reason code), because it is free text that survives in the journal, WAL, replication log and archives (Codex review) | a canary passed as the note is absent from audit, WAL, replication log and archive |
 | 10 | Server logs and traces | no request body is logged at info; verify | grep of the log |
 | 11 | Archive (S3 or directory) | see the next section | see below |
 
@@ -40,8 +41,8 @@ Old snapshots are not rewritten. Instead:
 
 1. Erase and purge the live store, the standbys and the indexes, then take a **fresh snapshot** (so the newest archive has no copy); `archive-prune` removes older ones when the owner's retention allows.
 2. Older backups age out inside the stated retention (the owner's number; recommended 30 days at most).
-3. An **erasure ledger** (koids and hashes only, never content) is kept in the live store and in every snapshot taken after the erase. After **every restore and every point-in-time restore** the
-   ledger is re-applied before the database serves: a restore to a point before the erase cannot bring the record back.
+3. An **erasure ledger** (koids and hashes only, never content) is the durable source of truth and lives **outside the database snapshots**: a monotonic object next to the archive (and mirrored in the live store), append-only, that no
+   prune removes. A restore or PITR to a point *before* an erase would have no ledger inside its own snapshot, so every restore path reads the external ledger and re-applies it **before the database serves**; if the ledger cannot be read, the restore refuses (fail closed). (Codex review)
 4. Crypto-erasure (a key per tenant or record, destroyed to erase) is the later upgrade; its key store must itself be physically purgeable.
 
 ## Interface
