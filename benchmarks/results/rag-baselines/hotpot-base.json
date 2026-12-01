@@ -1,0 +1,119 @@
+{
+ "results": {
+  "bm25": {
+   "overall": {
+    "recall_all@2": 17.0,
+    "recall_all@5": 39.8,
+    "recall_any@5": 91.4,
+    "recall_all@10": 67.0,
+    "n": 500
+   },
+   "bridge": {
+    "recall_all@2": 16.2,
+    "recall_all@5": 36.8,
+    "recall_any@5": 92.4,
+    "recall_all@10": 61.7,
+    "n": 394
+   },
+   "comparison": {
+    "recall_all@2": 19.8,
+    "recall_all@5": 50.9,
+    "recall_any@5": 87.7,
+    "recall_all@10": 86.8,
+    "n": 106
+   }
+  },
+  "dense": {
+   "overall": {
+    "recall_all@2": 29.2,
+    "recall_all@5": 53.4,
+    "recall_any@5": 95.6,
+    "recall_all@10": 68.4,
+    "n": 500
+   },
+   "bridge": {
+    "recall_all@2": 23.1,
+    "recall_all@5": 45.4,
+    "recall_any@5": 95.2,
+    "recall_all@10": 62.9,
+    "n": 394
+   },
+   "comparison": {
+    "recall_all@2": 51.9,
+    "recall_all@5": 83.0,
+    "recall_any@5": 97.2,
+    "recall_all@10": 88.7,
+    "n": 106
+   }
+  },
+  "hybrid": {
+   "overall": {
+    "recall_all@2": 25.0,
+    "recall_all@5": 54.2,
+    "recall_any@5": 97.8,
+    "recall_all@10": 75.0,
+    "n": 500
+   },
+   "bridge": {
+    "recall_all@2": 22.8,
+    "recall_all@5": 48.7,
+    "recall_any@5": 97.5,
+    "recall_all@10": 69.0,
+    "n": 394
+   },
+   "comparison": {
+    "recall_all@2": 33.0,
+    "recall_all@5": 74.5,
+    "recall_any@5": 99.1,
+    "recall_all@10": 97.2,
+    "n": 106
+   }
+  },
+  "graph": {
+   "overall": {
+    "recall_all@2": 18.0,
+    "recall_all@5": 53.6,
+    "recall_any@5": 95.6,
+    "recall_all@10": 73.4,
+    "n": 500
+   },
+   "bridge": {
+    "recall_all@2": 16.0,
+    "recall_all@5": 45.9,
+    "recall_any@5": 95.2,
+    "recall_all@10": 69.8,
+    "n": 394
+   },
+   "comparison": {
+    "recall_all@2": 25.5,
+    "recall_all@5": 82.1,
+    "recall_any@5": 97.2,
+    "recall_all@10": 86.8,
+    "n": 106
+   }
+  },
+  "aikoql": {
+   "overall": {
+    "recall_all@2": 19.6,
+    "recall_all@5": 50.4,
+    "recall_any@5": 95.2,
+    "recall_all@10": 66.0,
+    "n": 500
+   },
+   "bridge": {
+    "recall_all@2": 12.9,
+    "recall_all@5": 42.6,
+    "recall_any@5": 94.2,
+    "recall_all@10": 58.9,
+    "n": 394
+   },
+   "comparison": {
+    "recall_all@2": 44.3,
+    "recall_all@5": 79.2,
+    "recall_any@5": 99.1,
+    "recall_all@10": 92.5,
+    "n": 106
+   }
+  }
+ }
+}

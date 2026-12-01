@@ -1,0 +1,8 @@
+# Cost of the default and strong tiers on a CPU (release build, Apple silicon CPU, nothing else running), 2026-11-27.
+# Setup: one server per tier (--device cpu), 20 memories of about 1,800 characters stored, then 10 searches (max_results 10, semantic leg confirmed on 10/10).
+# A small corpus: search time here is the model cost, not an index-size effect.
+default tier (MiniLM + reranker + tagger):  store 100 ms per memory; search median 608 ms (max 681 ms)
+strong tier (bge-large, no reranker, tagger): store 914 ms per memory; search median 60 ms (max 504 ms, the first call)
+# Reading: on a CPU the strong tier searches about 10x faster and stores about 9x slower; the GPU numbers (docs/RETRIEVAL-TIERS.md) are 110 ms and 183 ms against 400 ms and 59 ms.
+# CORRECTION: an earlier attempt in this session reported the strong tier on a CPU as never reaching the semantic leg. That run was invalid: the shell did not split
+# the environment string, so the server saw no model directory and ran keyword-only. It is not evidence about bge-large.

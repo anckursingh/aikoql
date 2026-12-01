@@ -331,15 +331,111 @@ pub(crate) fn tool_find_similar(k: &Kernel, args: &J) -> Result<J, String> {
     }))
 }
 
-/// MEM-RYW — the semantic-led search `recall` and `memory_search` run when
-/// the question embeds. Embedded memories are ranked by the vector leg alone
-/// (on natural-language questions the lexical leg mostly matches stopwords —
-/// the measured reason recall is vector-led). A memory with no vector yet —
-/// written a moment ago (`embed` attaches it asynchronously) or stored
-/// without `embed` — is in no vector list, so it competes by its text rank
-/// instead: both lists contribute `1/(61 + rank)`, the vector list only for
-/// embedded memories, the text list only for the rest. An agent always
-/// reads its own writes.
+/// Reciprocal-rank fusion of ranked lists (k0 = 60): a key's score is the sum of `1/(60 + rank)` over the lists it is in,
+/// scaled so the best is exactly 1.0. One scale for the caller, non-increasing in the returned order; a tie keeps the
+/// key that appeared first (earlier list, earlier rank).
+pub(crate) fn rrf_fuse<K: Ord + Clone>(lists: &[Vec<K>]) -> Vec<(K, f32)> {
+    let weighted: Vec<(Vec<K>, f32)> = lists.iter().map(|l| (l.clone(), 1.0)).collect();
+    rrf_fuse_weighted(&weighted)
+}
+
+/// `rrf_fuse` with a weight per list: a key's score is the sum of `weight / (60 + rank)` over the lists it is in, scaled so the best
+/// is 1.0 (unless every score is 0). A list weighted 0 adds nothing; weights of 1.0 everywhere are exactly `rrf_fuse`.
+pub(crate) fn rrf_fuse_weighted<K: Ord + Clone>(lists: &[(Vec<K>, f32)]) -> Vec<(K, f32)> {
+    let mut order: Vec<K> = Vec::new();
+    let mut score: std::collections::BTreeMap<K, f32> = Default::default();
+    for (list, weight) in lists {
+        for (i, key) in list.iter().enumerate() {
+            let e = score.entry(key.clone()).or_insert_with(|| {
+                order.push(key.clone());
+                0.0
+            });
+            *e += weight / (61.0 + i as f32);
+        }
+    }
+    let mut out: Vec<(K, f32)> = order
+        .into_iter()
+        .map(|k| {
+            let s = score[&k];
+            (k, s)
+        })
+        .collect();
+    out.sort_by(|a, b| b.1.total_cmp(&a.1)); // stable: ties keep first-seen order
+    let top = out.first().map_or(1.0, |x| x.1);
+    if top > 0.0 {
+        out.into_iter().map(|(k, s)| (k, s / top)).collect()
+    } else {
+        out
+    }
+}
+
+/// The entity walk for a search that has no reranker: the first stage's best `KEEP_TOP` stay, the walk's best find is fourth, the next
+/// hits up to `WALK_SEEDS` follow as they were, and everything below is the fusion of the first stage's order with the walk's, so the
+/// walk's other finds reach the answer too (without that a ten-result search loses recall: dev split, 2Wiki recall@10 84.2 against
+/// 90.7). Scores are each memory's fused score held non-increasing. Without a walk start (no hits), a find or a leg entry, the hits
+/// are unchanged.
+pub(crate) fn promote_walk_find(
+    hits: Vec<crate::ScoredKO>,
+    leg: &crate::tools::entity_graph::EntityLeg,
+) -> Vec<crate::ScoredKO> {
+    if hits.is_empty() {
+        return hits; // nothing to walk from: the question's entities alone do not make an answer
+    }
+    let order: Vec<aikoql_kernel::KOID> = hits.iter().map(|h| h.ko.koid).collect();
+    let top: Vec<aikoql_kernel::KOID> = order.iter().take(WALK_SEEDS).copied().collect();
+    let walk = leg.ranked(&top, WALK_LIST, true);
+    let mut ranked: Vec<aikoql_kernel::KOID> = order.iter().take(KEEP_TOP).copied().collect();
+    let found: Vec<aikoql_kernel::KOID> = walk
+        .iter()
+        .filter(|k| !top.contains(k) && !ranked.contains(k))
+        .take(PROMOTE)
+        .copied()
+        .collect();
+    if found.is_empty() {
+        return hits;
+    }
+    ranked.extend(found);
+    let fused = rrf_fuse(&[order.clone(), walk]);
+    let own: std::collections::BTreeMap<aikoql_kernel::KOID, f32> = fused.iter().cloned().collect();
+    let below = order
+        .iter()
+        .skip(KEEP_TOP)
+        .take(WALK_SEEDS - KEEP_TOP)
+        .copied()
+        .chain(fused.iter().map(|(k, _)| *k))
+        .collect::<Vec<_>>();
+    for k in below {
+        if !ranked.contains(&k) {
+            ranked.push(k);
+        }
+    }
+    let mut by_koid: std::collections::BTreeMap<aikoql_kernel::KOID, crate::ScoredKO> =
+        hits.into_iter().map(|h| (h.ko.koid, h)).collect();
+    let mut ceiling = f32::MAX;
+    ranked
+        .into_iter()
+        .filter_map(|koid| {
+            // a memory the walk reached that the first stage did not return comes from the leg, which holds only what the caller may read
+            let mut h = by_koid.remove(&koid).or_else(|| {
+                leg.ko(&koid).map(|ko| crate::ScoredKO {
+                    ko: ko.clone(),
+                    score: 0.0,
+                    index_lag_ms: 0,
+                })
+            })?;
+            ceiling = own.get(&koid).copied().unwrap_or(0.0).min(ceiling);
+            h.score = ceiling;
+            Some(h)
+        })
+        .collect()
+}
+
+/// MEM-RYW — the semantic search `recall` and `memory_search` run when the question embeds: the vector list and the
+/// text list fused by reciprocal rank, so a memory both lists like beats one only a single list ranks first. On
+/// HotpotQA (500 questions, 4,896 paragraphs, same input to every system) the earlier vector-led order found both
+/// supporting paragraphs in the top 5 for 49.4% of questions against 58.6% for plain hybrid retrieval (p < 0.001); fused
+/// it finds 59.2%. A memory with no vector yet (written a moment ago, `embed` attaches it asynchronously) is only in the
+/// text list; it stands in for a vector list at its text rank, so an agent always reads its own writes.
 pub(crate) fn vector_led(
     k: &Kernel,
     q: SimilarityQuery,
@@ -349,51 +445,309 @@ pub(crate) fn vector_led(
         fusion: crate::Fusion::VectorOnly,
         ..q.clone()
     })?;
-    let text_hits = k.find_similar(SimilarityQuery {
-        vector: None,
-        fusion: crate::Fusion::TextOnly,
-        ..q
-    })?;
+    // the keyword leg sees only the content words: counting "of" and "the" pulls the wrong memory to the top of a
+    // paraphrased question (nothing to match means no keyword leg, not a stopword leg)
+    let words = q
+        .text
+        .as_deref()
+        .map(aikoql_ingestion::content_words)
+        .unwrap_or_default();
+    let text_hits = if words.is_empty() {
+        Vec::new()
+    } else {
+        k.find_similar(SimilarityQuery {
+            vector: None,
+            text: Some(words),
+            fusion: crate::Fusion::TextOnly,
+            ..q
+        })?
+    };
     let has_vector = |h: &crate::ScoredKO| {
         h.ko.semantic
             .as_ref()
             .is_some_and(|s| s.embedding.is_some())
     };
-    // 61/(61 + rank): RRF's 1/(k0 + rank) with k0 = 60, scaled so the best
-    // is exactly 1.0 — one scale for both lists, monotone in rank
-    let rank = |i: usize| 61.0 / (61.0 + i as f32);
-    let mut seen = std::collections::BTreeSet::new();
-    let mut ranked: Vec<(f32, crate::ScoredKO)> = Vec::new();
-    for (i, h) in vector_hits
-        .into_iter()
-        .filter(|h| h.score > 0.0)
-        .enumerate()
-    {
-        if seen.insert(h.ko.koid) {
-            ranked.push((rank(i), h));
+    // a memory with no vector yet is in no vector list, so it stands in for one at its text rank: without that, a
+    // memory written a moment ago would be crowded out by embedded ones that match only weakly
+    let pending: Vec<_> = text_hits
+        .iter()
+        .filter(|h| h.score > 0.0 && !has_vector(h))
+        .map(|h| h.ko.koid)
+        .collect();
+    let mut by_koid: std::collections::BTreeMap<aikoql_kernel::KOID, crate::ScoredKO> =
+        Default::default();
+    let mut lists: Vec<Vec<aikoql_kernel::KOID>> = Vec::new();
+    for hits in [vector_hits, text_hits] {
+        let mut list = Vec::new();
+        for h in hits.into_iter().filter(|h| h.score > 0.0) {
+            list.push(h.ko.koid);
+            by_koid.entry(h.ko.koid).or_insert(h);
         }
+        lists.push(list);
     }
-    let pending = text_hits
-        .into_iter()
-        .filter(|h| h.score > 0.0 && !has_vector(h));
-    for (j, h) in pending.enumerate() {
-        if seen.insert(h.ko.koid) {
-            ranked.push((rank(j), h));
-        }
-    }
-    // stable: on a tie the vector hit keeps its place ahead
-    ranked.sort_by(|a, b| b.0.total_cmp(&a.0));
-    // One scale for the caller: the two lists score differently (cosine
-    // ≤ 1, BM25 unbounded), and memory_search's MMR divides by the top
-    // score — each hit's score becomes its rank score.
-    Ok(ranked
+    lists.push(pending);
+    // the vector list and the pending list (a memory with no vector yet, standing in for one) count fully; the keyword list counts
+    // `text_weight()` (1.0 unless the embedder is strong enough to want less)
+    let weights = [1.0, text_weight(), 1.0];
+    let weighted: Vec<(Vec<aikoql_kernel::KOID>, f32)> = lists.into_iter().zip(weights).collect();
+    // each hit's score becomes its fused rank score: memory_search's MMR divides by the top score
+    Ok(rrf_fuse_weighted(&weighted)
         .into_iter()
         .take(want)
-        .map(|(r, mut h)| {
-            h.score = r;
-            h
+        .filter_map(|(koid, r)| {
+            by_koid.remove(&koid).map(|mut h| {
+                h.score = r;
+                h
+            })
         })
         .collect())
+}
+
+/// How much the keyword list counts in the fusion of a search, against 1.0 for the vector list. 1.0 is the plain fusion (the default,
+/// and the right one for the small default embedder); a strong embedder does better with less, measured on HotpotQA, 2Wiki and
+/// MuSiQue (benchmarks/results/hipporag-comparison). Set once at start from `--text-weight`.
+static TEXT_WEIGHT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3f80_0000); // 1.0f32
+
+pub(crate) fn set_text_weight(w: f32) {
+    TEXT_WEIGHT.store(w.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
+pub(crate) fn text_weight() -> f32 {
+    f32::from_bits(TEXT_WEIGHT.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// The reranking model, when one is loaded: a cross-encoder that re-scores the fused top candidates. Held server-wide.
+static RERANKER: std::sync::LazyLock<
+    std::sync::RwLock<Option<std::sync::Arc<dyn aikoql_semantic::Reranker>>>,
+> = std::sync::LazyLock::new(|| std::sync::RwLock::new(None));
+
+pub(crate) fn set_reranker(r: Option<std::sync::Arc<dyn aikoql_semantic::Reranker>>) {
+    // justified: RwLock poison is unrecoverable
+    *RERANKER.write().unwrap() = r;
+}
+
+pub(crate) fn reranker() -> Option<std::sync::Arc<dyn aikoql_semantic::Reranker>> {
+    // justified: RwLock poison is unrecoverable
+    RERANKER.read().unwrap().clone()
+}
+
+/// How many fused candidates the reranker reads; the cost is linear in this number. Offline on HotpotQA, 30 gives
+/// 69.6% / 85.8% (both gold in the top 5 / 10) against 70.2% / 87.2% for 50, with 40% less work.
+pub(crate) const RERANK_POOL: usize = 30;
+
+/// Reranker logits as a rank scale: indices best first (ties keep their order), each with `sigmoid(logit)` as its score,
+/// in (0, 1]. `mmr_rerank` divides by the top score, so raw logits (negative for most passages) would zero every
+/// relevance and turn diversification into a pure novelty ordering.
+pub(crate) fn rerank_scores(logits: &[f32]) -> Vec<(usize, f32)> {
+    let mut order: Vec<(usize, f32)> = logits
+        .iter()
+        .enumerate()
+        .map(|(i, l)| (i, (1.0 / (1.0 + (-l).exp())).max(f32::MIN_POSITIVE)))
+        .collect();
+    order.sort_by(|a, b| b.1.total_cmp(&a.1)); // stable
+    order
+}
+
+/// Re-score the first `RERANK_POOL` hits with `reranker` and put them in its order; the rest follow unchanged. A
+/// reranker that fails leaves the first-stage order alone, because a lookup must not fail on a ranking refinement.
+pub(crate) fn rerank_hits(
+    reranker: &dyn aikoql_semantic::Reranker,
+    query: &str,
+    mut hits: Vec<crate::ScoredKO>,
+) -> Vec<crate::ScoredKO> {
+    let pool = hits.len().min(RERANK_POOL);
+    let rest = hits.split_off(pool);
+    let texts: Vec<String> = hits
+        .iter()
+        .map(|h| aikoql_kernel::knowledge::scoring::ko_text(&h.ko))
+        .collect();
+    let docs: Vec<&str> = texts.iter().map(String::as_str).collect();
+    let logits = match reranker.score(query, &docs) {
+        Ok(l) if l.len() == hits.len() => l,
+        Ok(_) | Err(_) => {
+            hits.extend(rest);
+            return hits;
+        }
+    };
+    let mut slots: Vec<Option<crate::ScoredKO>> = hits.into_iter().map(Some).collect();
+    let mut out: Vec<crate::ScoredKO> = rerank_scores(&logits)
+        .into_iter()
+        .filter_map(|(i, score)| {
+            slots[i].take().map(|mut h| {
+                h.score = score;
+                h
+            })
+        })
+        .collect();
+    // the rest keep their order and sit strictly below the reranked pool, on the same (0, 1] scale
+    let floor = out.last().map_or(1.0, |h| h.score);
+    out.extend(rest.into_iter().map(|mut h| {
+        h.score *= floor;
+        h
+    }));
+    out
+}
+
+/// The entity extractor, when one is loaded: it tags each memory with the entities it mentions at write time and the
+/// question at search time. Held server-wide.
+/// Tests that set the process-wide reranker or entity extractor, and tests that search while a provider is attached,
+/// hold this so one never sees the other's model.
+#[cfg(test)]
+pub(crate) static TEST_STATICS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+static ENTITY_EXTRACTOR: std::sync::LazyLock<
+    std::sync::RwLock<Option<std::sync::Arc<dyn aikoql_semantic::EntityExtractor>>>,
+> = std::sync::LazyLock::new(|| std::sync::RwLock::new(None));
+
+pub(crate) fn set_entity_extractor(
+    e: Option<std::sync::Arc<dyn aikoql_semantic::EntityExtractor>>,
+) {
+    // justified: RwLock poison is unrecoverable
+    *ENTITY_EXTRACTOR.write().unwrap() = e;
+}
+
+pub(crate) fn entity_extractor() -> Option<std::sync::Arc<dyn aikoql_semantic::EntityExtractor>> {
+    // justified: RwLock poison is unrecoverable
+    ENTITY_EXTRACTOR.read().unwrap().clone()
+}
+
+/// How many memories the entity walk adds to the reranker's pool (each costs about 20 ms of reranking), how many it ranks
+/// for the final fusion, and how many of the top reranked memories start it. Offline on HotpotQA (questions 500-999, entities from this extractor) the
+/// whole shape finds both supporting paragraphs in the top 10 for 93.6% of questions against 86.0% reranked alone.
+const WALK_ADD: usize = 5;
+const WALK_LIST: usize = 30;
+const WALK_SEEDS: usize = 5;
+/// The reranker's best KEEP_TOP stay where they are, and the walk's best PROMOTE find(s) follow them, ahead of the rest. A find
+/// the walk makes is usually the bridge passage of a multi-hop question, which the reranker (trained on single-hop relevance)
+/// scores low: left behind the reranker's top five it never reaches the top five. Chosen on a dev split disjoint from the test
+/// questions: one find after the top three lifts 2WikiMultiHopQA recall@5 from 73.0 to 80.7 (better on 124 questions, worse on
+/// 18) with recall@2 unchanged on all three datasets and HotpotQA and MuSiQue recall@5 not lower; two finds cost HotpotQA 3 points.
+const KEEP_TOP: usize = 3;
+const PROMOTE: usize = 1;
+
+/// `rerank_hits`, then the entity walk: it starts from the question's entities and the best reranked memories, its top
+/// `WALK_ADD` memories the first stage missed join the reranker's pool (scored with the same model, so the scores
+/// mix), and the walk's order is fused in below the reranker's best five. Without a leg this is `rerank_hits`.
+pub(crate) fn rerank_hits_graph(
+    reranker: &dyn aikoql_semantic::Reranker,
+    query: &str,
+    mut hits: Vec<crate::ScoredKO>,
+    leg: Option<&crate::tools::entity_graph::EntityLeg>,
+) -> Vec<crate::ScoredKO> {
+    let Some(leg) = leg else {
+        return rerank_hits(reranker, query, hits);
+    };
+    let pool = hits.len().min(RERANK_POOL);
+    let rest = hits.split_off(pool);
+    // a reranker that fails leaves the first-stage order alone
+    let Some(mut scored) = score_hits(reranker, query, hits.clone()) else {
+        hits.extend(rest);
+        return hits;
+    };
+    let top: Vec<aikoql_kernel::KOID> = scored
+        .iter()
+        .take(WALK_SEEDS)
+        .map(|(h, _)| h.ko.koid)
+        .collect();
+    let mut extra = Vec::new();
+    for koid in leg.ranked(&top, WALK_ADD, false) {
+        if scored.iter().all(|(h, _)| h.ko.koid != koid) {
+            if let Some(ko) = leg.ko(&koid) {
+                extra.push(crate::ScoredKO {
+                    ko: ko.clone(),
+                    score: 0.0,
+                    index_lag_ms: 0,
+                });
+            }
+        }
+    }
+    if let Some(more) = score_hits(reranker, query, extra) {
+        scored.extend(more);
+        scored.sort_by(|a, b| b.1.total_cmp(&a.1)); // stable
+    }
+    let order: Vec<aikoql_kernel::KOID> = scored.iter().map(|(h, _)| h.ko.koid).collect();
+    let walk = leg.ranked(&top, WALK_LIST, true);
+    let mut by_koid: std::collections::BTreeMap<aikoql_kernel::KOID, crate::ScoredKO> =
+        scored.into_iter().map(|(h, _)| (h.ko.koid, h)).collect();
+    // the reranker's best KEEP_TOP stay (fusing everything cost 10 points of both-in-the-top-2 held out), the walk's best
+    // find follows them, then the reranker's next hits and the walk-fused tail. A find is never one of the hits that started the
+    // walk. Scores are each memory's own fused score, in rank order, so they stay one scale.
+    let fused = rrf_fuse(&[order.clone(), walk.clone()]);
+    let own: std::collections::BTreeMap<aikoql_kernel::KOID, f32> = fused.iter().cloned().collect();
+    let mut ranked: Vec<aikoql_kernel::KOID> = order.iter().take(KEEP_TOP).copied().collect();
+    let found: Vec<aikoql_kernel::KOID> = walk
+        .iter()
+        .filter(|k| !top.contains(k) && !ranked.contains(k))
+        .take(PROMOTE)
+        .copied()
+        .collect();
+    ranked.extend(found);
+    let below = order
+        .iter()
+        .take(WALK_SEEDS)
+        .copied()
+        .chain(fused.iter().map(|(k, _)| *k))
+        .collect::<Vec<_>>();
+    for k in below {
+        if !ranked.contains(&k) {
+            ranked.push(k);
+        }
+    }
+    // each memory keeps its own fused score, held down to the one before it so the scores stay non-increasing in the
+    // order returned (a promoted find can sit above a memory the fusion scored higher)
+    let mut ceiling = f32::MAX;
+    let mut out: Vec<crate::ScoredKO> = ranked
+        .into_iter()
+        .take(RERANK_POOL + WALK_ADD)
+        .filter_map(|koid| {
+            let mut h = by_koid.remove(&koid).or_else(|| {
+                leg.ko(&koid).map(|ko| crate::ScoredKO {
+                    ko: ko.clone(),
+                    score: 0.0,
+                    index_lag_ms: 0,
+                })
+            })?;
+            ceiling = own[&koid].min(ceiling);
+            h.score = ceiling;
+            Some(h)
+        })
+        .collect();
+    // `rest` (first-stage hits below the pool) must not repeat a memory already in the answer
+    let in_out: std::collections::BTreeSet<aikoql_kernel::KOID> =
+        out.iter().map(|h| h.ko.koid).collect();
+    let rest: Vec<crate::ScoredKO> = rest
+        .into_iter()
+        .filter(|h| !in_out.contains(&h.ko.koid))
+        .collect();
+    let floor = out.last().map_or(1.0, |h| h.score);
+    out.extend(rest.into_iter().map(|mut h| {
+        h.score *= floor;
+        h
+    }));
+    out
+}
+
+/// Each hit with the reranker's logit for it, or `None` if the reranker failed or answered the wrong number of times.
+fn score_hits(
+    reranker: &dyn aikoql_semantic::Reranker,
+    query: &str,
+    hits: Vec<crate::ScoredKO>,
+) -> Option<Vec<(crate::ScoredKO, f32)>> {
+    if hits.is_empty() {
+        return Some(Vec::new());
+    }
+    let texts: Vec<String> = hits
+        .iter()
+        .map(|h| aikoql_kernel::knowledge::scoring::ko_text(&h.ko))
+        .collect();
+    let docs: Vec<&str> = texts.iter().map(String::as_str).collect();
+    let logits = reranker
+        .score(query, &docs)
+        .ok()
+        .filter(|l| l.len() == hits.len())?;
+    let mut scored: Vec<(crate::ScoredKO, f32)> = hits.into_iter().zip(logits).collect();
+    scored.sort_by(|a, b| b.1.total_cmp(&a.1)); // stable
+    Some(scored)
 }
 
 /// The query's embedding, or why there is none. The model fails fast while
@@ -407,7 +761,17 @@ pub(crate) fn embed_query(k: &Kernel, query: &str) -> (Option<Vec<f32>>, Option<
             Err(KError::Retryable(_)) if started.elapsed() < Duration::from_millis(1500) => {
                 std::thread::sleep(Duration::from_millis(25));
             }
-            Err(e) => return (None, Some(format!("text-only: {e}"))),
+            Err(e) => {
+                // an HTTP client's error names the URL it called: never hand that to a caller
+                tracing::warn!(error = %crate::helpers::scrub_urls(&e.to_string()), "query could not be embedded");
+                // "no model configured" is a fixed sentence that says how to fix it; any other
+                // error (an HTTP client's names a URL) is reduced to a generic reason.
+                let why = match &e {
+                    KError::UnsupportedOperation(msg) => msg.clone(),
+                    _ => "the embedding model could not embed the query".to_string(),
+                };
+                return (None, Some(format!("text-only: {why}")));
+            }
         }
     }
 }
@@ -436,23 +800,36 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
             .unwrap_or(1000),
     );
     let subject = subject_of(args);
-    let (vector, semantic_note) = embed_query(k, query);
+    let (vector, mut semantic_note) = embed_query(k, query);
+    // While the background pass is still embedding (a first start, or a changed model), some
+    // entries have no vector yet: say so instead of presenting a partly keyword-led answer as whole.
+    if vector.is_some()
+        && semantic_note.is_none()
+        && crate::semantic_status_snapshot().state == "initializing"
+    {
+        semantic_note = Some(
+            "the embedding index is still being built (see health); some entries match by keywords only until it finishes"
+                .to_string(),
+        );
+    }
     let semantic = vector.is_some();
     let q = SimilarityQuery {
         context: subject.clone().into(),
         filter: None,
         text: Some(query.to_string()),
         vector,
-        embedding_model: None,
-        // headroom for the system records and statuses filtered below
-        k: k_req * 2,
+        // only this model's vectors: another model's, left from before a switch, mean nothing
+        embedding_model: crate::helpers::current_vector_model(),
+        // headroom for the system records and statuses filtered below, and a full pool for the reranker
+        k: if semantic && args.get("fusion").is_none() && reranker().is_some() {
+            (k_req * 2).max(RERANK_POOL * 2)
+        } else {
+            k_req * 2
+        },
         fusion: crate::Fusion::TextOnly,
     };
-    // semantic-led by default: on natural-language questions the lexical
-    // leg mostly matches stopwords (6 no-shared-word questions: vector 5/6
-    // top-1, rrf 3/6, text 2/6) — with memories not yet embedded ranked by
-    // text (`vector_led`); an explicit fusion (e.g. rrf for an exact
-    // identifier) wins
+    // vector and keyword lists fused by reciprocal rank, the keyword leg on content words only (`vector_led`), with
+    // memories not yet embedded ranked by text; an explicit fusion (e.g. rrf for an exact identifier) wins
     let hits = match (args.get("fusion"), semantic) {
         (Some(_), _) => k.find_similar(SimilarityQuery {
             fusion: parse_fusion(args),
@@ -462,6 +839,25 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
         (None, false) => k.find_similar(q),
     }
     .map_err(|e| e.to_string())?;
+    let trust_want = args.get("trust").and_then(J::as_str);
+    let eligible = |h: &crate::ScoredKO| {
+        let ko = &h.ko;
+        crate::tools::memory::in_this_session(ko, args)
+            && !ko.metadata.type_name.starts_with("aikoql:")
+            && !matches!(ko.epistemic_status(), crate::EpistemicStatus::Superseded)
+            && trust_want.is_none_or(|w| w == ko.trust_class())
+    };
+    // a cross-encoder re-scores the fused candidates that can be returned (default fusion only)
+    let hits = match (args.get("fusion"), semantic, reranker()) {
+        (None, true, Some(r)) => {
+            let candidates: Vec<_> = hits
+                .into_iter()
+                .filter(|h| h.score > 0.0 && eligible(h))
+                .collect();
+            rerank_hits(&*r, query, candidates)
+        }
+        _ => hits,
+    };
     // shortcut: open conflicts by a scan of the conflict records (no claim →
     // conflict index), add one when conflicts number in the thousands
     let open: Vec<(String, String, String)> = k
@@ -481,7 +877,6 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
         .collect();
     let budget = max_tokens * 4; // ~4 bytes per token
                                  // AG-33: agents may filter by trust class; untrusted content is fenced
-    let trust_want = args.get("trust").and_then(J::as_str);
     let fence = Fence::new();
     let (mut items, mut used, mut truncated, mut seen) = (Vec::new(), 2usize, false, Vec::new());
     for hit in hits {
@@ -489,12 +884,7 @@ pub(crate) fn tool_recall(k: &Kernel, args: &J) -> Result<J, String> {
         let status = ko.epistemic_status();
         let trust = ko.trust_class();
         // a zero score is filler from the fused list, not a match
-        if hit.score <= 0.0
-            || !crate::tools::memory::in_this_session(ko, args)
-            || ko.metadata.type_name.starts_with("aikoql:")
-            || matches!(status, crate::EpistemicStatus::Superseded)
-            || trust_want.is_some_and(|w| w != trust)
-        {
+        if hit.score <= 0.0 || !eligible(&hit) {
             continue;
         }
         if items.len() == k_req {
@@ -762,6 +1152,62 @@ pub(crate) fn tool_prove(k: &Kernel, args: &J) -> Result<J, String> {
 }
 
 #[cfg(test)]
+mod rerank_tests {
+    use super::rerank_scores;
+
+    #[test]
+    fn scores_become_a_rank_scale_in_the_unit_interval_whatever_the_models_logits() {
+        // cross-encoder logits are raw and often negative; MMR divides by the top score, so a non-positive top
+        // would zero every relevance. Every output is in (0, 1], the order follows the logits, ties keep order.
+        let order = rerank_scores(&[-3.0, 9.4, -11.2, 9.4]);
+        let idx: Vec<usize> = order.iter().map(|(i, _)| *i).collect();
+        assert_eq!(idx, [1, 3, 0, 2]);
+        assert!(
+            order.iter().all(|(_, s)| *s > 0.0 && *s <= 1.0),
+            "{order:?}"
+        );
+        assert!(
+            order.windows(2).all(|w| w[0].1 >= w[1].1),
+            "non-increasing: {order:?}"
+        );
+    }
+
+    #[test]
+    fn an_empty_list_reranks_to_nothing() {
+        assert!(rerank_scores(&[]).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod rrf_tests {
+    use super::rrf_fuse;
+
+    #[test]
+    fn a_hit_both_lists_rank_well_beats_one_either_list_ranks_first() {
+        // vector: a b c    text: d b e    b is second in both, a and d are first in only one
+        let fused = rrf_fuse(&[vec!["a", "b", "c"], vec!["d", "b", "e"]]);
+        let order: Vec<&str> = fused.iter().map(|(k, _)| *k).collect();
+        assert_eq!(
+            order,
+            ["b", "a", "d", "c", "e"],
+            "ties keep the earlier list first"
+        );
+        assert_eq!(
+            fused[0].1, 1.0,
+            "the best is exactly 1.0, one scale for the caller"
+        );
+        assert!(fused.windows(2).all(|w| w[0].1 >= w[1].1), "non-increasing");
+    }
+
+    #[test]
+    fn a_hit_only_the_text_list_finds_still_counts() {
+        // a memory not embedded yet appears only in the text list: it must not be dropped
+        let fused = rrf_fuse(&[vec!["a"], vec!["x", "a"]]);
+        assert!(fused.iter().any(|(k, _)| *k == "x"));
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use aikoql_kernel::index::{IndexMaintainerApi, TextIndex, VectorIndex};
@@ -925,6 +1371,7 @@ mod tests {
     /// index already holds must come back.
     #[test]
     fn recall_returns_a_memory_whose_vector_has_not_landed() {
+        let _g = TEST_STATICS.lock().unwrap_or_else(|e| e.into_inner());
         struct Fixed;
         impl aikoql_kernel::embedding::EmbeddingProvider for Fixed {
             fn embed(&self, _t: &str, _m: Option<&str>) -> aikoql_kernel::KResult<Vec<f32>> {
@@ -999,6 +1446,7 @@ mod tests {
     /// non-increasing in its own order.
     #[test]
     fn vector_led_scores_are_one_scale_in_rank_order() {
+        let _g = TEST_STATICS.lock().unwrap_or_else(|e| e.into_inner());
         struct Fixed;
         impl aikoql_kernel::embedding::EmbeddingProvider for Fixed {
             fn embed(&self, _t: &str, _m: Option<&str>) -> aikoql_kernel::KResult<Vec<f32>> {
@@ -1079,12 +1527,15 @@ mod tests {
             scores.windows(2).all(|w| w[0] >= w[1]),
             "rank order: {scores:?}"
         );
-        // the contract exactly: 61/(61 + rank) per list — the fresh memory is
-        // the top text hit, so it ties the top vector hit at 1.0 (the vector
-        // hit first, by the stable sort)
-        assert_eq!(scores, vec![1.0, 1.0], "rank-derived scale");
+        // the fresh memory is the top text hit and has no vector, so it stands in for one at that rank (two
+        // credits); the embedded one is first in the vector list and second in the text list
+        assert_eq!(scores[0], 1.0, "the best is exactly 1.0");
+        assert!(
+            scores[1] < 1.0 && scores[1] > 0.9,
+            "the other is close behind: {scores:?}"
+        );
         let first = hits[0].ko.properties.get("text").cloned();
-        assert_eq!(first, Some(Value::Text("weekly status update".into())));
+        assert_eq!(first, Some(Value::Text("status of the quokka".into())));
     }
 
     /// The same law when the vector leg is full: ten embedded memories match
@@ -1208,5 +1659,376 @@ mod tests {
         // justified: Mutex poison is unrecoverable
         let waits = m.waits.lock().unwrap().clone();
         assert_eq!(waits, vec![Duration::from_millis(500)]);
+    }
+
+    /// Two memories share an entity; the question matches only the first. The first stage returns only that one: the
+    /// entity walk must bring the second into the answer, and only for a caller who can read it.
+    fn note(
+        k: &Kernel,
+        who: &str,
+        text: &str,
+        entities: &[&str],
+    ) -> aikoql_kernel::KnowledgeObject {
+        use crate::tools::entity_graph::{entity_key, model_key, ENTITIES, ENTITIES_MODEL};
+        let mut props = PropertyMap::new();
+        props.insert("text".into(), Value::Text(text.into()));
+        props.insert(
+            ENTITIES.into(),
+            Value::List(
+                entities
+                    .iter()
+                    .filter_map(|e| entity_key(e))
+                    .map(Value::Int)
+                    .collect(),
+            ),
+        );
+        props.insert(ENTITIES_MODEL.into(), Value::Int(model_key("m")));
+        let r = k
+            .remember(RememberRequest {
+                context: subject_of(&json!({"subject": who})).into(),
+                koid: None,
+                expected_version: Some(0),
+                idempotency_key: None,
+                metadata: Metadata {
+                    type_name: "Note".into(),
+                    tenant: None,
+                    schema_version: 1,
+                    tags: vec![],
+                },
+                properties: props,
+                semantic: None,
+                relationships: vec![],
+                security: None,
+                extensions: ExtensionMap::new(),
+                origin: Origin::Human,
+                note: None,
+                referential_policy: ReferentialPolicy::default(),
+            })
+            .unwrap();
+        k.get(subject_of(&json!({"subject": who})), &r.koid)
+            .unwrap()
+    }
+
+    fn scored(ko: &aikoql_kernel::KnowledgeObject, score: f32) -> crate::ScoredKO {
+        crate::ScoredKO {
+            ko: ko.clone(),
+            score,
+            index_lag_ms: 0,
+        }
+    }
+
+    #[test]
+    fn the_entity_walk_brings_in_a_memory_that_shares_an_entity_with_the_best_hit() {
+        use crate::tools::entity_graph::{entity_key, model_key, EntityLeg};
+        let k = Kernel::open(
+            Arc::new(MemoryEngine::new()),
+            Arc::new(ManualClock::new(10_000)),
+            1,
+        )
+        .unwrap();
+        let a = note(
+            &k,
+            "alice",
+            "Ed Wood directed a film starring Bela Lugosi",
+            &["Ed Wood", "Bela Lugosi"],
+        );
+        let b = note(
+            &k,
+            "alice",
+            "Dracula made him famous",
+            &["Bela Lugosi", "Dracula"],
+        );
+        let c = note(&k, "alice", "Paris has a tower", &["Paris"]);
+        let q = "who directed the film";
+        let leg = EntityLeg::new(
+            vec![a.clone(), b.clone(), c.clone()],
+            model_key("m"),
+            ["Ed Wood"].iter().filter_map(|e| entity_key(e)).collect(),
+        );
+        let out = rerank_hits_graph(
+            &aikoql_semantic::MockReranker,
+            q,
+            vec![scored(&a, 1.0)],
+            Some(&leg),
+        );
+        let koids: Vec<_> = out.iter().map(|h| h.ko.koid).collect();
+        assert!(
+            koids.contains(&b.koid),
+            "the memory sharing Bela Lugosi joins the answer"
+        );
+        assert!(!koids.contains(&c.koid), "an unrelated memory does not");
+        assert_eq!(
+            koids[0], a.koid,
+            "the memory that matches the question stays first"
+        );
+        assert!(
+            out.windows(2).all(|w| w[0].score >= w[1].score) && out[0].score <= 1.0,
+            "one scale, best first"
+        );
+        // no leg: exactly the reranker's answer
+        let plain = rerank_hits_graph(
+            &aikoql_semantic::MockReranker,
+            q,
+            vec![scored(&a, 1.0)],
+            None,
+        );
+        assert_eq!(plain.len(), 1);
+        // a memory the caller may not read is not in the leg, so it cannot be returned or carry the walk
+        let masked = EntityLeg::new(vec![a.clone(), c.clone()], model_key("m"), vec![]);
+        let out = rerank_hits_graph(
+            &aikoql_semantic::MockReranker,
+            q,
+            vec![scored(&a, 1.0)],
+            Some(&masked),
+        );
+        assert!(out.iter().all(|h| h.ko.koid != b.koid));
+    }
+
+    #[test]
+    fn the_entity_walk_never_reorders_the_rerankers_top_three() {
+        use crate::tools::entity_graph::{entity_key, model_key, EntityLeg};
+        let k = Kernel::open(
+            Arc::new(MemoryEngine::new()),
+            Arc::new(ManualClock::new(10_000)),
+            1,
+        )
+        .unwrap();
+        // the reranker (word overlap with the question) puts a first, d second, e third; the question's own entity,
+        // Zed, belongs to e alone, so the walk would put e first
+        let q = "alpha beta gamma Zed"; // with three hits the whole answer is the reranker's top three, then the walk's find
+        let a = note(&k, "alice", "alpha beta gamma", &["Quark"]);
+        let d = note(&k, "alice", "alpha beta", &["Muon"]);
+        let e = note(&k, "alice", "alpha", &["Zed"]);
+        let b = note(&k, "alice", "unrelated words", &["Zed", "Tau"]); // the walk's find, through Zed
+        let leg = EntityLeg::new(
+            vec![a.clone(), d.clone(), e.clone(), b.clone()],
+            model_key("m"),
+            ["Zed"].iter().filter_map(|x| entity_key(x)).collect(),
+        );
+        let out = rerank_hits_graph(
+            &aikoql_semantic::MockReranker,
+            q,
+            vec![scored(&e, 0.3), scored(&d, 0.2), scored(&a, 0.1)],
+            Some(&leg),
+        );
+        let koids: Vec<_> = out.iter().map(|h| h.ko.koid).collect();
+        assert_eq!(
+            &koids[..3],
+            [a.koid, d.koid, e.koid],
+            "the reranker's order is kept where it was already right"
+        );
+        assert!(koids.contains(&b.koid), "and the walk's find follows");
+        assert!(
+            out.windows(2).all(|w| w[0].score >= w[1].score),
+            "scores stay one scale, best first"
+        );
+    }
+
+    #[test]
+    fn a_memory_the_walk_finds_that_the_first_stage_ranked_below_the_pool_is_returned_once() {
+        use crate::tools::entity_graph::{entity_key, model_key, EntityLeg};
+        let k = Kernel::open(
+            Arc::new(MemoryEngine::new()),
+            Arc::new(ManualClock::new(10_000)),
+            1,
+        )
+        .unwrap();
+        let q = "alpha beta";
+        let top = note(&k, "alice", "alpha beta", &["Hub"]);
+        let fill: Vec<_> = (0..RERANK_POOL)
+            .map(|i| note(&k, "alice", &format!("filler {i}"), &[&format!("Own{i}")]))
+            .collect();
+        let below = note(&k, "alice", "unrelated", &["Hub"]); // first-stage rank 32, and the walk's find
+        let mut all = vec![top.clone(), below.clone()];
+        all.extend(fill.iter().cloned());
+        let leg = EntityLeg::new(
+            all,
+            model_key("m"),
+            ["Hub"].iter().filter_map(|e| entity_key(e)).collect(),
+        );
+        let mut hits = vec![scored(&top, 1.0)];
+        hits.extend(fill.iter().take(RERANK_POOL - 1).map(|n| scored(n, 0.5)));
+        hits.push(scored(&below, 0.1)); // beyond the pool of 30
+        assert_eq!(hits.len(), RERANK_POOL + 1);
+        let out = rerank_hits_graph(&aikoql_semantic::MockReranker, q, hits, Some(&leg));
+        let mut koids: Vec<_> = out.iter().map(|h| h.ko.koid).collect();
+        let n = koids.len();
+        koids.sort();
+        koids.dedup();
+        assert_eq!(koids.len(), n, "no memory twice");
+        assert!(out.iter().any(|h| h.ko.koid == below.koid));
+        assert!(out.windows(2).all(|w| w[0].score >= w[1].score));
+    }
+
+    #[test]
+    fn the_walks_best_find_ranks_fourth_behind_the_rerankers_top_three() {
+        use crate::tools::entity_graph::{entity_key, model_key, EntityLeg};
+        let k = Kernel::open(
+            Arc::new(MemoryEngine::new()),
+            Arc::new(ManualClock::new(10_000)),
+            1,
+        )
+        .unwrap();
+        // six first-stage hits the reranker orders by word overlap with the question; b answers through the entity Hub
+        // that the best hit shares, and shares no word with the question
+        let q = "one two three four five six";
+        let hits: Vec<_> = (0..6)
+            .map(|i| {
+                note(
+                    &k,
+                    "alice",
+                    [
+                        "one two three four five six",
+                        "one two three four five",
+                        "one two three four",
+                        "one two three",
+                        "one two",
+                        "one",
+                    ][i],
+                    &if i == 0 { vec!["Hub"] } else { vec![] },
+                )
+            })
+            .collect();
+        let b = note(&k, "alice", "unrelated words", &["Hub"]);
+        let mut all = hits.clone();
+        all.push(b.clone());
+        let leg = EntityLeg::new(
+            all,
+            model_key("m"),
+            ["Hub"].iter().filter_map(|e| entity_key(e)).collect(),
+        );
+        let out = rerank_hits_graph(
+            &aikoql_semantic::MockReranker,
+            q,
+            hits.iter().map(|h| scored(h, 0.5)).collect(),
+            Some(&leg),
+        );
+        let koids: Vec<_> = out.iter().map(|h| h.ko.koid).collect();
+        assert_eq!(
+            &koids[..3],
+            [hits[0].koid, hits[1].koid, hits[2].koid],
+            "the reranker's top three, in its order"
+        );
+        assert_eq!(
+            koids[3], b.koid,
+            "then the walk's best find, ahead of the reranker's fourth and fifth"
+        );
+        assert_eq!(
+            &koids[4..6],
+            [hits[3].koid, hits[4].koid],
+            "then the rest of the reranker's order"
+        );
+        assert!(
+            out.windows(2).all(|w| w[0].score >= w[1].score),
+            "scores stay one scale, best first"
+        );
+    }
+
+    #[test]
+    fn a_weighted_list_counts_in_proportion_and_a_zero_weight_adds_nothing() {
+        let lists = [vec!["a", "b"], vec!["z", "b"]];
+        let equal = rrf_fuse_weighted(&[(lists[0].clone(), 1.0), (lists[1].clone(), 1.0)]);
+        assert_eq!(equal, rrf_fuse(&lists), "weights of 1.0 are plain rrf_fuse");
+        let none = rrf_fuse_weighted(&[(lists[0].clone(), 1.0), (lists[1].clone(), 0.0)]);
+        assert_eq!(none[0].0, "a");
+        assert_eq!(
+            none.iter().find(|(k, _)| *k == "z").map(|x| x.1),
+            Some(0.0),
+            "a zero-weight list scores nothing"
+        );
+        // b is second in the first list and second in the second: 1/62 + w/62; a is first in the first: 1/61
+        let half = rrf_fuse_weighted(&[(lists[0].clone(), 1.0), (lists[1].clone(), 0.5)]);
+        let order: Vec<&str> = half.iter().map(|(k, _)| *k).collect();
+        assert_eq!(order, ["b", "a", "z"], "{half:?}");
+        assert!(half.windows(2).all(|w| w[0].1 >= w[1].1) && half[0].1 == 1.0);
+    }
+
+    #[test]
+    fn without_a_reranker_the_walks_best_find_is_fourth_and_scores_stay_ordered() {
+        use crate::tools::entity_graph::{entity_key, model_key, EntityLeg};
+        let k = Kernel::open(
+            Arc::new(MemoryEngine::new()),
+            Arc::new(ManualClock::new(10_000)),
+            1,
+        )
+        .unwrap();
+        let hits: Vec<_> = (0..6)
+            .map(|i| {
+                note(
+                    &k,
+                    "alice",
+                    &format!("hit {i}"),
+                    &if i == 0 { vec!["Hub"] } else { vec![] },
+                )
+            })
+            .collect();
+        let b = note(&k, "alice", "unrelated words", &["Hub"]);
+        let mut all = hits.clone();
+        all.push(b.clone());
+        let leg = EntityLeg::new(
+            all,
+            model_key("m"),
+            ["Hub"].iter().filter_map(|e| entity_key(e)).collect(),
+        );
+        let scored_hits: Vec<_> = hits
+            .iter()
+            .enumerate()
+            .map(|(i, h)| scored(h, 1.0 - i as f32 * 0.1))
+            .collect();
+        let out = promote_walk_find(scored_hits.clone(), &leg);
+        let koids: Vec<_> = out.iter().map(|h| h.ko.koid).collect();
+        assert_eq!(&koids[..3], [hits[0].koid, hits[1].koid, hits[2].koid]);
+        assert_eq!(koids[3], b.koid, "the find is fourth");
+        assert_eq!(
+            &koids[4..],
+            [hits[3].koid, hits[4].koid, hits[5].koid],
+            "the rest follow in order"
+        );
+        assert!(
+            out.windows(2).all(|w| w[0].score >= w[1].score),
+            "scores non-increasing"
+        );
+        // a find that is already among the hits moves up, it is not listed twice
+        let mut with_b = scored_hits.clone();
+        with_b.push(scored(&b, 0.01));
+        let out = promote_walk_find(with_b, &leg);
+        let koids: Vec<_> = out.iter().map(|h| h.ko.koid).collect();
+        assert_eq!(koids[3], b.koid);
+        assert_eq!(koids.iter().filter(|x| **x == b.koid).count(), 1);
+        assert_eq!(out.len(), 7);
+        // the walk's other finds are not lost: a memory the walk reaches that the first stage did not return follows the hits' top five
+        let b2 = note(&k, "alice", "second bridge", &["Hub"]);
+        let mut all2 = hits.clone();
+        all2.extend([b.clone(), b2.clone()]);
+        let leg2 = EntityLeg::new(
+            all2,
+            model_key("m"),
+            ["Hub"].iter().filter_map(|e| entity_key(e)).collect(),
+        );
+        let out = promote_walk_find(scored_hits.clone(), &leg2);
+        let koids: Vec<_> = out.iter().map(|h| h.ko.koid).collect();
+        assert_eq!(&koids[..3], [hits[0].koid, hits[1].koid, hits[2].koid]);
+        assert!(
+            koids[3] == b.koid || koids[3] == b2.koid,
+            "one of the walk's finds is fourth"
+        );
+        assert_eq!(
+            &koids[4..6],
+            [hits[3].koid, hits[4].koid],
+            "then the next two as they were"
+        );
+        assert!(
+            koids.contains(&b.koid) && koids.contains(&b2.koid),
+            "the second find is in the answer too: {koids:?}"
+        );
+        let mut unique = koids.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), koids.len(), "no memory twice");
+        assert!(out.windows(2).all(|w| w[0].score >= w[1].score));
+        // fewer hits than the head: the find goes last; no hits, nothing to walk from
+        let out = promote_walk_find(scored_hits[..2].to_vec(), &leg);
+        assert_eq!(out.last().unwrap().ko.koid, b.koid);
+        assert!(promote_walk_find(Vec::new(), &leg).is_empty());
     }
 }

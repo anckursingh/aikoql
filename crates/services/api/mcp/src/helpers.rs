@@ -337,3 +337,118 @@ impl Default for Fence {
 pub(crate) fn trust_is_untrusted(class: &str) -> bool {
     !matches!(class, "user" | "system")
 }
+
+/// The name the vector index files a model's vectors under. The bundled default keeps the name
+/// existing indexes already use; an endpoint's model keeps its bare name; any other local model is
+/// named by its own identity, so two models of the same size are never mixed in one shard.
+pub(crate) fn vector_model_tag(identity: &str) -> String {
+    use aikoql_semantic::provider::{model_slug, DEFAULT_MODEL_ID};
+    if identity.is_empty()
+        || identity == DEFAULT_MODEL_ID
+        || identity == model_slug(DEFAULT_MODEL_ID)
+    {
+        "all-MiniLM-L6-v2".to_string()
+    } else {
+        identity
+            .strip_prefix("http:")
+            .unwrap_or(identity)
+            .to_string()
+    }
+}
+
+/// The tag the running server files its vectors under (set once the model is loaded);
+/// recall searches only this model's vectors.
+pub(crate) static VECTOR_MODEL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+pub(crate) fn current_vector_model() -> Option<String> {
+    VECTOR_MODEL.get().cloned()
+}
+
+/// A URL shown without anything secret in it: no `user:password@`, no `?query`, no `#fragment`.
+pub(crate) fn redact_url(u: &str) -> String {
+    let (scheme, rest) = match u.split_once("://") {
+        Some((s, r)) => (format!("{s}://"), r),
+        None => (String::new(), u),
+    };
+    let rest = rest.split(['?', '#']).next().unwrap_or_default();
+    let (authority, path) = match rest.find('/') {
+        Some(i) => rest.split_at(i),
+        None => (rest, ""),
+    };
+    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    format!("{scheme}{host}{path}")
+}
+
+/// `text` with every URL in it redacted: an HTTP client's error names the URL it called.
+pub(crate) fn scrub_urls(text: &str) -> String {
+    text.split_inclusive(char::is_whitespace)
+        .map(|piece| {
+            let tok = piece.trim_end();
+            match tok.find("://") {
+                Some(i) => {
+                    let start = tok[..i]
+                        .rfind(|c: char| !(c.is_ascii_alphanumeric() || "+-.".contains(c)))
+                        .map_or(0, |p| p + 1);
+                    format!(
+                        "{}{}{}",
+                        &tok[..start],
+                        redact_url(&tok[start..]),
+                        &piece[tok.len()..]
+                    )
+                }
+                None => piece.to_string(),
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod embedding_naming_tests {
+    use super::{redact_url, scrub_urls, vector_model_tag};
+
+    #[test]
+    fn vectors_are_filed_under_the_models_own_name() {
+        // the bundled default keeps the name existing indexes already use
+        assert_eq!(vector_model_tag(""), "all-MiniLM-L6-v2");
+        assert_eq!(
+            vector_model_tag("sentence-transformers/all-MiniLM-L6-v2"),
+            "all-MiniLM-L6-v2"
+        );
+        // an endpoint's model keeps the bare name it always had
+        assert_eq!(
+            vector_model_tag("http:nomic-embed-text"),
+            "nomic-embed-text"
+        );
+        // any other local model is told apart from the default (same size, other meaning)
+        assert_eq!(
+            vector_model_tag("sentence-transformers/multi-qa-MiniLM-L6-cos-v1"),
+            "sentence-transformers/multi-qa-MiniLM-L6-cos-v1"
+        );
+    }
+
+    #[test]
+    fn a_url_is_shown_without_credentials_query_or_fragment() {
+        assert_eq!(
+            redact_url("http://user:pw@host:11434/v1/x?api-key=abc#frag"),
+            "http://host:11434/v1/x"
+        );
+        assert_eq!(
+            redact_url("http://localhost:11434"),
+            "http://localhost:11434"
+        );
+        assert_eq!(redact_url("host:80/p@q"), "host:80/p@q"); // an @ in the path is not userinfo
+        assert_eq!(redact_url("https://a@b@host/x"), "https://host/x");
+    }
+
+    #[test]
+    fn urls_inside_an_error_message_are_scrubbed() {
+        let e = "error sending request for url (http://u:p@svc:1/v1/embeddings?k=s): Connection refused";
+        let s = scrub_urls(e);
+        assert!(!s.contains("u:p") && !s.contains("k=s"), "{s}");
+        assert!(
+            s.contains("svc:1") && s.contains("Connection refused"),
+            "{s}"
+        );
+        assert_eq!(scrub_urls("no url here"), "no url here");
+    }
+}

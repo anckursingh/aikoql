@@ -14,13 +14,70 @@ pub(crate) enum TrustMode {
 }
 
 /// One token → identity mapping.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct TcpIdentity {
     pub(crate) tenant: Option<String>,
     pub(crate) roles: Vec<String>,
     /// MEM-AGENT: the agent this token is (`agent=NAME` in the role list);
     /// `tcp-agent` when the token names none.
     pub(crate) agent: String,
+}
+
+/// What one poll of the token file did. It never carries the file's text: a malformed spec's error message quotes the token.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Reload {
+    Unchanged,
+    /// the table now holds this many tokens
+    Reloaded(usize),
+    /// the file changed but is empty or has a malformed line: the previous table stays
+    Refused,
+}
+
+/// One poll of a token file (AK-5): read it, and when its text differs from the last good text replace the table. An unreadable file, an empty one and a
+/// malformed one change nothing, and their text is not remembered, so the next good file is picked up.
+pub(crate) fn reload_token_file_once(
+    path: &str,
+    table: &TcpAuthTable,
+    last_good: &mut String,
+    last_refused: &mut String,
+) -> Reload {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Reload::Unchanged; // e.g. mid-rotation: keep serving the old table
+    };
+    if text == *last_good || text == *last_refused {
+        return Reload::Unchanged; // nothing new (a refused file is reported once, not every poll)
+    }
+    let specs = TcpAuthTable::specs_from_file_text(&text);
+    if specs.is_empty() || table.replace_from_specs(&specs).is_err() {
+        *last_refused = text;
+        return Reload::Refused;
+    }
+    *last_good = text;
+    last_refused.clear();
+    Reload::Reloaded(specs.len())
+}
+
+/// Poll the token file every two seconds for the life of the server and apply changes to the shared table, so a tenant's token can be added or revoked
+/// without a restart. (Polling works the same on every platform and across the symlink swap a Kubernetes Secret update performs.)
+/// `parsed_text` is the file's text as the configuration parsed it, so a change between that read and this thread's start is not missed.
+pub(crate) fn watch_token_file(
+    path: String,
+    parsed_text: String,
+    table: std::sync::Arc<TcpAuthTable>,
+) {
+    let mut last_good = parsed_text;
+    let mut last_refused = String::new();
+    let spawned = std::thread::Builder::new().name("token-file-watch".into()).spawn(move || loop {
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        match reload_token_file_once(&path, &table, &mut last_good, &mut last_refused) {
+            Reload::Unchanged => {}
+            Reload::Reloaded(n) => tracing::info!(tokens = n, "token file reloaded"),
+            Reload::Refused => tracing::warn!("token file changed but was not applied (empty or a malformed line); the previous tokens stay in force"),
+        }
+    });
+    if spawned.is_err() {
+        tracing::warn!("could not start the token file watcher; tokens change only on restart");
+    }
 }
 
 /// The agent a TCP token is when it names none.
@@ -31,11 +88,25 @@ pub(crate) const DEFAULT_TCP_AGENT: &str = "tcp-agent";
 /// `agent=NAME` entry names the token's agent and is not a role; it rides
 /// the role list because roles may contain `:` (`scope:read`).
 pub(crate) struct TcpAuthTable {
-    by_token: HashMap<String, TcpIdentity>,
+    /// Replaced whole, never edited: a token file reload swaps the map under the write lock (AK-5), so a reader sees the old table or the new one.
+    by_token: std::sync::RwLock<HashMap<String, TcpIdentity>>,
 }
 
 impl TcpAuthTable {
     pub(crate) fn parse(specs: &[String]) -> Result<Self, String> {
+        Ok(Self {
+            by_token: std::sync::RwLock::new(Self::build(specs)?),
+        })
+    }
+
+    /// Replace every token with those of `specs` (a token file reload). All or nothing: a malformed spec leaves the table as it was.
+    pub(crate) fn replace_from_specs(&self, specs: &[String]) -> Result<(), String> {
+        let next = Self::build(specs)?;
+        *self.by_token.write().unwrap_or_else(|e| e.into_inner()) = next;
+        Ok(())
+    }
+
+    fn build(specs: &[String]) -> Result<HashMap<String, TcpIdentity>, String> {
         let mut by_token = HashMap::new();
         for spec in specs {
             let mut parts = spec.splitn(3, ':');
@@ -100,11 +171,31 @@ impl TcpAuthTable {
                 return Err(format!("'{spec}' repeats a token already defined"));
             }
         }
-        Ok(Self { by_token })
+        Ok(by_token)
     }
 
-    pub(crate) fn lookup(&self, token: &str) -> Option<&TcpIdentity> {
-        self.by_token.get(token)
+    pub(crate) fn lookup(&self, token: &str) -> Option<TcpIdentity> {
+        self.by_token
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(token)
+            .cloned()
+    }
+
+    /// Token specs from the text of a token file: one `TOKEN[:TENANT[:ROLES]]` per line; blank lines and lines starting with `#` are skipped. (A file of one
+    /// spec is the form this variable always had.)
+    pub(crate) fn specs_from_file_text(text: &str) -> Vec<String> {
+        text.lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .map(String::from)
+            .collect()
+    }
+
+    /// Is `token` still the identity a connection was admitted as? False once it is revoked or re-issued with other roles, tenant or agent: an open
+    /// connection checks this before each request, so revoking a token ends the sessions it opened, not only new ones.
+    pub(crate) fn still_holds(&self, token: &str, admitted_as: &TcpIdentity) -> bool {
+        self.lookup(token).as_ref() == Some(admitted_as)
     }
 }
 
@@ -409,6 +500,121 @@ mod tests {
 
     fn specs(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// AK-5: a tenant's token can be added and revoked on a running server. The table is replaced as a whole from new specs; a malformed replacement
+    /// changes nothing; `still_holds` is how an open connection learns its token was revoked or re-issued with other roles.
+    #[test]
+    fn the_token_table_is_replaced_whole_and_a_bad_replacement_changes_nothing() {
+        let t = TcpAuthTable::parse(&specs(&["tok-a:acme:agent", "tok-b:globex:agent"])).unwrap();
+        let a = t.lookup("tok-a").unwrap();
+        assert!(t.still_holds("tok-a", &a));
+        // add a tenant, revoke another, change a third's roles in one replacement
+        t.replace_from_specs(&specs(&["tok-a:acme:agent,extra", "tok-c:initech:agent"]))
+            .unwrap();
+        assert!(
+            t.lookup("tok-b").is_none(),
+            "a revoked token must stop resolving"
+        );
+        assert!(t.lookup("tok-c").is_some(), "a new token must resolve");
+        assert!(
+            !t.still_holds("tok-a", &a),
+            "a token re-issued with other roles is not the identity the connection was admitted as"
+        );
+        assert!(!t.still_holds("tok-b", &t.lookup("tok-c").unwrap()));
+        // a malformed replacement is refused and the table is untouched
+        let before = t.lookup("tok-c").unwrap();
+        assert!(t.replace_from_specs(&specs(&["tok-d:acme:"])).is_err());
+        assert!(t
+            .replace_from_specs(&specs(&["same:a:agent", "same:b:agent"]))
+            .is_err());
+        assert_eq!(t.lookup("tok-c").unwrap(), before);
+        assert!(t.lookup("tok-d").is_none() && t.lookup("same").is_none());
+        // an empty replacement is allowed (every token revoked)
+        t.replace_from_specs(&[]).unwrap();
+        assert!(t.lookup("tok-c").is_none());
+    }
+
+    /// AK-5: the token file is read again while the server runs. One poll: unchanged text does nothing, a good change replaces the table, a malformed,
+    /// empty or unreadable file changes nothing (a half-written file must never revoke every tenant).
+    #[test]
+    fn the_token_file_is_reloaded_and_a_bad_file_is_ignored() {
+        let dir = std::env::temp_dir().join(format!("aikoql-tokfile-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("tokens");
+        let path = f.to_str().unwrap();
+        std::fs::write(&f, "# tenants\ntok-a:acme:agent\n\ntok-b:globex:agent\n").unwrap();
+        let text = std::fs::read_to_string(&f).unwrap();
+        let table = TcpAuthTable::parse(&TcpAuthTable::specs_from_file_text(&text)).unwrap();
+        let mut last = text;
+        let mut refused = String::new();
+        assert!(table.lookup("tok-a").is_some() && table.lookup("tok-b").is_some());
+        assert_eq!(
+            reload_token_file_once(path, &table, &mut last, &mut refused),
+            Reload::Unchanged
+        );
+        // add one tenant, revoke another
+        std::fs::write(&f, "tok-a:acme:agent\ntok-c:initech:agent\n").unwrap();
+        assert_eq!(
+            reload_token_file_once(path, &table, &mut last, &mut refused),
+            Reload::Reloaded(2)
+        );
+        assert!(table.lookup("tok-b").is_none() && table.lookup("tok-c").is_some());
+        // a malformed line, an empty file and a missing file leave the table as it was; the text of the file is not in the outcome
+        for bad in [
+            "tok-d:acme:\n",
+            "",
+            "# only a comment\n",
+            "dup:a:agent\ndup:b:agent\n",
+        ] {
+            std::fs::write(&f, bad).unwrap();
+            let out = reload_token_file_once(path, &table, &mut last, &mut refused);
+            assert!(
+                matches!(out, Reload::Refused | Reload::Unchanged),
+                "{bad:?}: {out:?}"
+            );
+            assert!(!format!("{out:?}").contains("dup") && !format!("{out:?}").contains("tok-d"));
+            assert!(
+                table.lookup("tok-a").is_some() && table.lookup("tok-c").is_some(),
+                "{bad:?} changed the table"
+            );
+        }
+        // the same bad file is reported once, not on every poll
+        std::fs::write(&f, "tok-d:acme:\n").unwrap();
+        assert_eq!(
+            reload_token_file_once(path, &table, &mut last, &mut refused),
+            Reload::Refused
+        );
+        assert_eq!(
+            reload_token_file_once(path, &table, &mut last, &mut refused),
+            Reload::Unchanged
+        );
+        std::fs::remove_file(&f).unwrap();
+        assert_eq!(
+            reload_token_file_once(path, &table, &mut last, &mut refused),
+            Reload::Unchanged
+        );
+        assert!(table.lookup("tok-a").is_some());
+        // a good file again is picked up after the bad ones (the bad text was not remembered as the last good one)
+        std::fs::write(&f, "tok-z:zeta:agent\n").unwrap();
+        assert_eq!(
+            reload_token_file_once(path, &table, &mut last, &mut refused),
+            Reload::Reloaded(1)
+        );
+        assert!(table.lookup("tok-z").is_some() && table.lookup("tok-a").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn token_file_text_is_one_spec_per_line() {
+        let t = TcpAuthTable::specs_from_file_text("  tok:acme:agent  \n# c\n\n\tother::admin\n");
+        assert_eq!(t, ["tok:acme:agent", "other::admin"]);
+        assert_eq!(
+            TcpAuthTable::specs_from_file_text("tok::admin"),
+            ["tok::admin"],
+            "the one-spec file this variable always took"
+        );
     }
 
     #[test]

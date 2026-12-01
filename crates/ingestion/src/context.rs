@@ -119,7 +119,6 @@ pub fn compile_context_semantic(
         ir,
         token_budget,
         semantic,
-        SEMANTIC_WEIGHT,
         SEMANTIC_MIN,
         RELATION_BOOST_FACTOR,
         None,
@@ -140,7 +139,6 @@ pub fn compile_context_semantic_with(
     ir: &KnowledgeIr,
     token_budget: usize,
     semantic: Option<&HashMap<String, f32>>,
-    semantic_weight: f32,
     semantic_min: f32,
     relation_boost: f32,
     stale: Option<&HashSet<String>>,
@@ -158,11 +156,14 @@ pub fn compile_context_semantic_with(
         .filter(|w| !w.is_empty())
         .collect();
 
+    let weights = word_weights(&task_words, &ir.entities);
+
     // Score entities by name overlap + mention overlap + semantic similarity
     // §34–36: any_lexical records whether the lexical instrument contributed
     // at all — the distinction between a healthy empty pack (unknown) and a
     // semantic-only pack (lexical degrade fallback).
     let mut any_lexical = false;
+    let mut parts: Vec<(f32, f32, f32)> = Vec::new(); // (lexical, cosine, multiplier)
     let mut entities: Vec<RankedEntity> = ir
         .entities
         .iter()
@@ -171,7 +172,7 @@ pub fn compile_context_semantic_with(
             // Raw case preserved: keyword_score matches case-insensitively
             // but ident_parts needs the camelCase boundaries ("TimeoutPolicy"
             // → timeout/policy) that to_lowercase() destroys.
-            let name_score = keyword_score(&e.name, &task_words);
+            let name_score = keyword_score_w(&e.name, &task_words, Some(&weights));
             let mut mention_score: f32 = 0.0;
             let mut matched_mentions = Vec::new();
             for mention in &e.mentions {
@@ -182,7 +183,7 @@ pub fn compile_context_semantic_with(
                 if stale.contains(&format!("f:{mention}")) {
                     continue;
                 }
-                let ms = keyword_score(mention, &task_words) * 0.5;
+                let ms = keyword_score_w(mention, &task_words, Some(&weights)) * 0.5;
                 if ms > 0.0 {
                     matched_mentions.push(mention.clone());
                 }
@@ -203,19 +204,18 @@ pub fn compile_context_semantic_with(
             if lexical > 0.0 {
                 any_lexical = true;
             }
-            let mut score = lexical + semantic_score * semantic_weight;
-            // Semantic-only matches must clear a floor to enter the package —
-            // below it the similarity is noise, not signal.
-            if lexical <= 0.0 && semantic_score < semantic_min {
-                score = 0.0;
-            }
+            // Keyword score alone is the whole ranking; with semantic scores `fuse_ranks` re-scores below.
+            let mut score = lexical;
             score *= 1.0 + (e.mentions.len() as f32 * 0.1).min(0.5);
+            let mut mult = 1.0 + (e.mentions.len() as f32 * 0.1).min(0.5);
             // Doc-section entities (headings from markdown, never code) are
             // orientation, not implementation — they must not outrank code
             // entities in a coding task and soak the whole budget.
             if PROSE_TYPES.contains(&e.type_hint.as_deref().unwrap_or("")) {
                 score *= 0.5;
+                mult *= 0.5;
             }
+            parts.push((lexical, semantic_score, mult));
 
             let justification = if name_score > 0.0 {
                 format!(
@@ -258,12 +258,20 @@ pub fn compile_context_semantic_with(
         })
         .collect();
 
+    if semantic.is_some() {
+        fuse_ranks(&mut entities, &parts, semantic_min);
+    }
+
     // Relation-aware boost: when an entity ranks, its direct neighbors
     // (depends_on / tested_by / implements / contains) get a slice of its
     // score, so a fix location follows its ranked anchor into the fold at
     // low token budgets.
     let mut adjacency: HashMap<&str, Vec<(&str, &str)>> = HashMap::new();
     for r in &ir.relations {
+        // a superseded edge must not boost its neighbour either (the output drops it too)
+        if stale.contains(&format!("r:{}|{}|{}", r.subject, r.predicate, r.object)) {
+            continue;
+        }
         let pred_lower = r.predicate.to_lowercase();
         if !RELATION_PREDICATES.contains(&pred_lower.as_str()) {
             continue;
@@ -796,14 +804,52 @@ const PROSE_TYPES: &[&str] = &[
 const MAX_MENTIONS: usize = 2;
 const MAX_MENTION_CHARS: usize = 200;
 
-/// Semantic fusion weight (× cosine) and the minimum cosine a
-/// semantically-only matched entity needs to enter the package.
-// Semantic fusion weight: cosine × this is added to the lexical score.
-// 3.0 is the offline-tuned value from probe_rank sweeps (see
-// crates/services/api/mcp/examples/probe_rank.rs): at 2.0 a symptom task's
-// exact fix location (doc-less fn, cosine ~0.38) sits below rank 40 of 47;
-// at 3.0 semantic proximity visibly reorders without flipping the top fold.
-const SEMANTIC_WEIGHT: f32 = 3.0;
+// Reciprocal rank fusion of the keyword and the semantic ranking (0.5.2; it replaced
+// `lexical + 3 x cosine`, whose two terms are on unrelated scales). An entity scores
+// 1/(RRF_K + rank) in each ranking it is in. Chosen by sweep on 13k code entities with the
+// model on, on questions written from function bodies (hit rate at 2000 tokens, 64
+// questions): weighted sum 0.50, RRF k=60 0.56, k=20 0.58, k=10 0.56; k=20 also kept
+// generated-question hit rate and cost a few points of MRR. RRF_SCALE brings the fused
+// score into the range the relation boost and the budget cut already expect.
+const RRF_K: f32 = 20.0;
+const RRF_SCALE: f32 = 120.0;
+
+/// Re-score every entity by reciprocal rank fusion of its keyword rank (any keyword credit)
+/// and its semantic rank (cosine at or above `semantic_min`): a strong match on either side
+/// is as good as a strong match on the other, whatever the scores' scales.
+fn fuse_ranks(entities: &mut [RankedEntity], parts: &[(f32, f32, f32)], semantic_min: f32) {
+    fn ranks(values: &[f32], keep: impl Fn(f32) -> bool) -> Vec<usize> {
+        let mut idx: Vec<usize> = (0..values.len()).filter(|&i| keep(values[i])).collect();
+        idx.sort_by(|&a, &b| {
+            values[b]
+                .partial_cmp(&values[a])
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        // equal values share a rank: a tie in either ranking stays a tie (RET-003 names a tie
+        // group it cannot fit instead of picking one member by its position in the IR)
+        let mut r = vec![0usize; values.len()];
+        let mut first = 0;
+        for (pos, &i) in idx.iter().enumerate() {
+            if pos > 0 && values[i] != values[idx[pos - 1]] {
+                first = pos;
+            }
+            r[i] = first + 1;
+        }
+        r
+    }
+    let lexical: Vec<f32> = parts.iter().map(|p| p.0).collect();
+    let cosine: Vec<f32> = parts.iter().map(|p| p.1).collect();
+    let lex = ranks(&lexical, |v| v > 0.0);
+    let den = ranks(&cosine, |v| v >= semantic_min);
+    for (i, e) in entities.iter_mut().enumerate() {
+        let fused: f32 = [lex[i], den[i]]
+            .iter()
+            .filter(|&&r| r > 0)
+            .map(|&r| 1.0 / (RRF_K + r as f32))
+            .sum();
+        e.score = fused * RRF_SCALE * parts[i].2;
+    }
+}
 // 0.35 (was 0.30): at 0.30 one gibberish task leaked a junk cosine
 // ("impl ChaCha20Poly1305", embedding text tokenizes to subword junk, cos
 // 0.315 vs "xq9 wm3 blorp zzzq"). Tokenizer-degenerate embeddings wander
@@ -812,6 +858,7 @@ const SEMANTIC_WEIGHT: f32 = 3.0;
 // skipped — the degenerate case is tokenizer-level (camelCase split), not
 // lexical, so a word filter would catch a different class. The compile-time
 // gate here is the fix, not a stopgap.
+/// The minimum cosine a semantically-only matched entity needs to enter the package.
 const SEMANTIC_MIN: f32 = 0.35;
 
 /// Compile with a temporal-validity boundary: candidates whose key appears in
@@ -834,7 +881,6 @@ pub fn compile_context_with_validity(
         ir,
         token_budget,
         semantic,
-        SEMANTIC_WEIGHT,
         SEMANTIC_MIN,
         RELATION_BOOST_FACTOR,
         Some(stale),
@@ -874,10 +920,33 @@ fn pack_mentions(mentions: &[String]) -> Vec<String> {
 /// leak — a question's "the"/"what"/"does" full-matches inside almost
 /// every mention, so every entity ranked for every task and the entity
 /// gate became a no-op on natural-language questions.
+/// The words of `text` that carry meaning for a keyword match: function words and words under three letters are
+/// dropped, order kept. A keyword leg that counts "of" and "the" pulls the wrong memory to the top of a paraphrased
+/// question, so fusion feeds it these only.
+pub fn content_words(text: &str) -> String {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .filter(|w| w.len() >= 3 && !STOPWORDS.contains(&w.as_str()))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 const STOPWORDS: &[&str] = &[
     "the", "and", "for", "are", "was", "were", "who", "what", "when", "where", "which", "how",
     "does", "did", "that", "this", "with", "from", "into",
 ];
+
+/// An entity name as lowercase words: "tool_remember" → "tool remember". A
+/// sentence-embedding model reads words, not identifiers, and embedding the raw
+/// name left a function with no doc comment represented by one unreadable token.
+pub fn spoken_name(name: &str) -> String {
+    name.split_whitespace()
+        .flat_map(ident_parts)
+        .map(str::to_lowercase)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
 
 /// Split an identifier-style chunk into its word parts on camelCase
 /// boundaries and non-alphanumeric separators: "TimeoutPolicy" →
@@ -920,8 +989,31 @@ fn ident_parts(chunk: &str) -> Vec<&str> {
 /// unrelated tokens.
 fn token_match(text: &str, word: &str) -> bool {
     text.split_whitespace().any(|chunk| {
-        chunk.to_lowercase() == word || ident_parts(chunk).iter().any(|p| p.to_lowercase() == word)
+        // Either test needs `word` inside the chunk: ruling that out first spares the
+        // lowercase copy and the parts vector, which dominated a query on a big index.
+        maybe_contains_ci(chunk, word)
+            && (chunk.to_lowercase() == word
+                || ident_parts(chunk).iter().any(|p| p.to_lowercase() == word))
     })
+}
+
+/// "`hay` may contain `needle`, ignoring ASCII case": a cheap filter in front of the
+/// exact tests. Non-ASCII input answers `true`, so the exact test always decides there.
+fn maybe_contains_ci(hay: &str, needle: &str) -> bool {
+    if !hay.is_ascii() || !needle.is_ascii() {
+        return true;
+    }
+    let (h, n) = (hay.as_bytes(), needle.as_bytes());
+    n.is_empty() || h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n))
+}
+
+/// As [`maybe_contains_ci`], for a prefix.
+fn maybe_starts_with_ci(hay: &str, prefix: &str) -> bool {
+    if !hay.is_ascii() || !prefix.is_ascii() {
+        return true;
+    }
+    let (h, p) = (hay.as_bytes(), prefix.as_bytes());
+    h.len() >= p.len() && h[..p.len()].eq_ignore_ascii_case(p)
 }
 
 /// Coverage-gate explanation: exact token_match, or a shared prefix of
@@ -969,16 +1061,83 @@ fn is_id_token(chunk: &str) -> bool {
     letters && digits
 }
 
+/// How much each question word is worth, by how few entity names contain it:
+/// ln((N+1)/(df+1)) / ln(N+1), never below 0.2. A word in 200 names ("tool",
+/// "memory") is weak evidence; a word in one name picks the answer out. Below 50
+/// entities a document frequency says nothing, so every word keeps full weight.
+fn word_weights(task_words: &[&str], entities: &[crate::ir::EntityCandidate]) -> Vec<f32> {
+    let n = entities.len();
+    if n < 50 {
+        return vec![1.0; task_words.len()];
+    }
+    let top = ((n + 1) as f32).ln();
+    let mut df = vec![0usize; task_words.len()];
+    for e in entities {
+        let lower = e.name.to_lowercase();
+        for (d, w) in df.iter_mut().zip(task_words) {
+            if could_match(&lower, w) && keyword_score_full(&e.name, &[w], None) > 0.0 {
+                *d += 1;
+            }
+        }
+    }
+    df.iter()
+        .map(|&d| (((n + 1) as f32 / (d + 1) as f32).ln() / top).max(0.2))
+        .collect()
+}
+
+/// A word can score against a lowercased text only if the text holds its first
+/// four chars (or all of it, if shorter): the cheap exit in front of the full scorer.
+fn could_match(lower: &str, w: &str) -> bool {
+    w.len() >= 3
+        && !STOPWORDS.contains(&w)
+        && lower.contains(w.char_indices().nth(4).map_or(w, |(i, _)| &w[..i]))
+}
+
 /// Score a text against task keywords. Each exact token match adds 1.0,
 /// partial (shared-prefix ≥4 chars) match adds 0.3.
+///
+/// Almost every entity matches nothing, and the full scorer splits and
+/// lowercases every chunk per task word. Any credit needs the word's first
+/// four chars (or the whole word, if shorter) inside the lowercased text, so
+/// one `contains` per word rules out the common case at a fraction of the cost.
+// shortcut: lowercasing the whole text can differ from lowercasing one part (Greek final sigma), so such a word may
+// miss the exit and be scored as 0.0 only if it also fails the full scorer's own test; revisit if non-Latin names matter.
 fn keyword_score(text: &str, task_words: &[&str]) -> f32 {
+    keyword_score_w(text, task_words, None)
+}
+
+/// [`keyword_score`] with each task word's credit multiplied by its weight.
+fn keyword_score_w(text: &str, task_words: &[&str], weights: Option<&[f32]>) -> f32 {
+    let lower = text.to_lowercase();
+    if task_words.iter().any(|w| could_match(&lower, w)) {
+        keyword_score_lowered(text, &lower, task_words, weights)
+    } else {
+        0.0
+    }
+}
+
+fn keyword_score_full(text: &str, task_words: &[&str], weights: Option<&[f32]>) -> f32 {
+    keyword_score_lowered(text, &text.to_lowercase(), task_words, weights)
+}
+
+/// The scorer proper. `lower` is `text.to_lowercase()`, passed in so a caller that already has it does not make it
+/// again. A word that cannot match this text is skipped without a token scan: with a long question almost every text
+/// passes the first filter on some word, and scanning it for all of the other words cost about 9 ms per word over a
+/// 36,000-entity index.
+fn keyword_score_lowered(
+    text: &str,
+    lower: &str,
+    task_words: &[&str],
+    weights: Option<&[f32]>,
+) -> f32 {
     let mut score: f32 = 0.0;
-    for &word in task_words {
-        if word.len() < 3 || STOPWORDS.contains(&word) {
-            continue; // skip short words and function words
+    for (wi, &word) in task_words.iter().enumerate() {
+        let wt = weights.map_or(1.0, |w| w[wi]);
+        if word.len() < 3 || STOPWORDS.contains(&word) || !could_match(lower, word) {
+            continue; // skip short words, function words and words this text cannot match
         }
         if token_match(text, word) {
-            score += 1.0;
+            score += wt;
         } else {
             // Partial match: shared prefix ≥4 chars ("truncate"/"truncation").
             // Stopword chunks ("a", "of") share no 4-char prefix, so they stop
@@ -994,7 +1153,17 @@ fn keyword_score(text: &str, task_words: &[&str]) -> f32 {
             // ("architecture" → "archv3" — w3_temp_001's only credit for
             // ArchV3), so skip only when the shared prefix covers all of
             // the chunk's letters.
+            // A partial match needs the first four chars in common, so a shorter
+            // word never scores here and a chunk that cannot start with them is skipped
+            // before its lowercase copy is made.
+            let prefix: String = word.chars().take(4).collect();
+            if prefix.chars().count() < 4 {
+                continue;
+            }
             for chunk in text.split_whitespace() {
+                if !maybe_starts_with_ci(chunk, &prefix) {
+                    continue;
+                }
                 let cl = chunk.to_lowercase();
                 let shared = cl
                     .chars()
@@ -1007,7 +1176,7 @@ fn keyword_score(text: &str, task_words: &[&str]) -> f32 {
                     continue;
                 }
                 if shared >= 4 {
-                    score += 0.3;
+                    score += 0.3 * wt;
                     break;
                 }
             }
@@ -1354,7 +1523,17 @@ pub fn compile_context_cached_semantic(
         fp,
         semantic_fingerprint(semantic)
     );
+    cached_compile(cache_key, fp, ttl_secs, || {
+        compile_context_semantic(task, ir, token_budget, semantic)
+    })
+}
 
+fn cached_compile(
+    cache_key: String,
+    fp: u64,
+    ttl_secs: u64,
+    compile: impl FnOnce() -> ContextPackage,
+) -> ContextPackage {
     // Check cache
     {
         // justified: Mutex poison is unrecoverable
@@ -1369,7 +1548,7 @@ pub fn compile_context_cached_semantic(
     }
 
     // Cache miss — compile fresh
-    let pkg = compile_context_semantic(task, ir, token_budget, semantic);
+    let pkg = compile();
 
     // Store in cache
     {
@@ -1684,6 +1863,199 @@ mod tests {
     }
 
     #[test]
+    fn spoken_name_turns_identifiers_into_lowercase_words() {
+        assert_eq!(spoken_name("tool_remember"), "tool remember");
+        assert_eq!(spoken_name("TimeoutPolicy"), "timeout policy");
+        assert_eq!(
+            spoken_name("impl KnowledgeObject::verified_event"),
+            "impl knowledge object verified event"
+        );
+        assert_eq!(spoken_name("plain words"), "plain words");
+        assert_eq!(spoken_name(""), "");
+    }
+
+    // The scorer as it was before the allocation-free prefilters: the oracle the
+    // optimized one must match on every input.
+    fn reference_token_match(text: &str, word: &str) -> bool {
+        text.split_whitespace().any(|chunk| {
+            chunk.to_lowercase() == word
+                || ident_parts(chunk).iter().any(|p| p.to_lowercase() == word)
+        })
+    }
+
+    fn reference_keyword_score(text: &str, task_words: &[&str], weights: Option<&[f32]>) -> f32 {
+        let mut score: f32 = 0.0;
+        for (wi, &word) in task_words.iter().enumerate() {
+            let wt = weights.map_or(1.0, |w| w[wi]);
+            if word.len() < 3 || STOPWORDS.contains(&word) {
+                continue; // skip short words and function words
+            }
+            if reference_token_match(text, word) {
+                score += wt;
+            } else {
+                // Partial match: shared prefix ≥4 chars ("truncate"/"truncation").
+                // Stopword chunks ("a", "of") share no 4-char prefix, so they stop
+                // handing every mention fake lexical credit — which had drowned
+                // the semantic-only recall path (lexical was never 0).
+                // ID-style tokens take partial credit only if the match gets
+                // past their letters: the digits carry the identity, so a
+                // prefix that stops inside the letter family ("cust" → every
+                // "custNNNN" sibling) ranked the whole family and the RET-003
+                // tie-group rendered thousands of unbudgeted tokens
+                // (W31-SCALE-002 baseline: 3041 tokens, 999 names). But the
+                // letters still count when the word outruns them
+                // ("architecture" → "archv3" — w3_temp_001's only credit for
+                // ArchV3), so skip only when the shared prefix covers all of
+                // the chunk's letters.
+                for chunk in text.split_whitespace() {
+                    let cl = chunk.to_lowercase();
+                    let shared = cl
+                        .chars()
+                        .zip(word.chars())
+                        .take_while(|(a, b)| a == b)
+                        .count();
+                    if is_id_token(&cl)
+                        && shared >= cl.chars().take_while(|c| c.is_alphabetic()).count()
+                    {
+                        continue;
+                    }
+                    if shared >= 4 {
+                        score += 0.3 * wt;
+                        break;
+                    }
+                }
+            }
+        }
+        score
+    }
+
+    #[test]
+    fn the_optimised_scorer_equals_the_reference_on_random_text() {
+        let vocab = [
+            "TimeoutPolicy",
+            "timeout",
+            "timeouts",
+            "policies",
+            "cust0042",
+            "cust0043",
+            "customer",
+            "ArchV3",
+            "architecture",
+            "ledger_entry",
+            "validate",
+            "validation",
+            "validates",
+            "log",
+            "catalog",
+            "the",
+            "of",
+            "Ünïcode",
+            "straße",
+            "İstanbul",
+            "fn",
+            "compile_context",
+            "ContextPackage",
+            "idle",
+            "decommission",
+            "truncate",
+            "truncation",
+            "a",
+            "ab",
+            "HTTPServer",
+            "x86_64",
+            "e2e",
+            "snake_case_name",
+            "kebab-case",
+            "path/to/file.rs",
+            "Σίγμα",
+            "ΣΑΣ",
+            "memory",
+            "memories",
+            "token",
+            "tokenize",
+            "ToKeN",
+        ];
+        let mut x: u64 = 0x2545_F491_4F6C_DD1D;
+        let mut next = || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        for _ in 0..20_000 {
+            let n = 1 + next() % 8;
+            let text: Vec<&str> = (0..n)
+                .map(|_| vocab[(next() % vocab.len() as u64) as usize])
+                .collect();
+            let text = text.join(if next() % 2 == 0 { " " } else { "\n" });
+            let words: Vec<String> = (0..1 + next() % 5)
+                .map(|_| vocab[(next() % vocab.len() as u64) as usize].to_lowercase())
+                .collect();
+            let words: Vec<&str> = words.iter().map(String::as_str).collect();
+            let weights: Vec<f32> = words
+                .iter()
+                .map(|_| 0.2 + (next() % 9) as f32 / 10.0)
+                .collect();
+            for w in [None, Some(weights.as_slice())] {
+                assert_eq!(
+                    keyword_score_full(&text, &words, w),
+                    reference_keyword_score(&text, &words, w),
+                    "text={text:?} words={words:?} weights={w:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn keyword_score_fast_path_equals_full_scorer() {
+        // Seeded fuzz: the cheap "no task word can match" exit must never
+        // change a score. Words mix camelCase, snake_case, ids and prefixes.
+        let vocab = [
+            "TimeoutPolicy",
+            "timeout",
+            "policies",
+            "cust0042",
+            "customer",
+            "ledger_entry",
+            "validate",
+            "validation",
+            "log",
+            "catalog",
+            "the",
+            "of",
+            "Ünïcode",
+            "straße",
+            "fn",
+            "compile_context",
+            "ContextPackage",
+            "idle",
+            "decommission",
+        ];
+        let mut x: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut next = || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        for _ in 0..5000 {
+            let text: Vec<&str> = (0..1 + next() % 6)
+                .map(|_| vocab[(next() % vocab.len() as u64) as usize])
+                .collect();
+            let text = text.join(if next() % 2 == 0 { " " } else { "  " });
+            let words: Vec<String> = (0..1 + next() % 4)
+                .map(|_| vocab[(next() % vocab.len() as u64) as usize].to_lowercase())
+                .collect();
+            let words: Vec<&str> = words.iter().map(String::as_str).collect();
+            assert_eq!(
+                keyword_score(&text, &words),
+                keyword_score_full(&text, &words, None),
+                "text={text:?} words={words:?}"
+            );
+        }
+    }
+
+    #[test]
     fn keyword_score_ignores_stopword_chunks() {
         // Stopwords must never match task words — the old bidirectional
         // containment rule gave every mention fake credit
@@ -1901,6 +2273,134 @@ mod tests {
             confidence: 0.8,
             evidence: Evidence::default(),
         }
+    }
+
+    fn fusion_ir(names: &[&str]) -> KnowledgeIr {
+        KnowledgeIr {
+            entities: names.iter().map(|n| ent(n, "Function", vec![])).collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn fusion_lets_a_strong_semantic_only_match_into_the_top_two() {
+        // Keyword scores (6, 5, 4) are on another scale than a cosine: ranking by
+        // rank, the best semantic-only match is as good as the best keyword match.
+        let ir = fusion_ir(&[
+            "alphaBravoCharlieDeltaEchoFoxtrot",
+            "alphaBravoCharlieDeltaEcho",
+            "alphaBravoCharlieDelta",
+            "Quokka",
+        ]);
+        let sem = HashMap::from([("::Quokka".to_string(), 0.7_f32)]);
+        let pkg =
+            compile_context_semantic("alpha bravo charlie delta echo foxtrot", &ir, 0, Some(&sem));
+        let pos = pkg.entities.iter().position(|e| e.name == "Quokka");
+        assert!(
+            matches!(pos, Some(0 | 1)),
+            "{:?}",
+            pkg.entities
+                .iter()
+                .map(|e| (&e.name, e.score))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn fusion_needs_both_signals_to_lead() {
+        // A: best keyword match, and the model half agrees (0.4). B: no keyword match, the model's
+        // favourite (0.7). C: a weaker keyword match the model knows nothing about. Both
+        // rankings count: A leads on two, B is the model's pick, C holds its keyword rank.
+        let ir = fusion_ir(&["alphaBravoCharlie", "alphaBravo", "Quokka"]);
+        let sem = HashMap::from([
+            ("::alphaBravoCharlie".to_string(), 0.4_f32),
+            ("::Quokka".to_string(), 0.7_f32),
+        ]);
+        let pkg = compile_context_semantic("alpha bravo charlie", &ir, 0, Some(&sem));
+        let order: Vec<&str> = pkg.entities.iter().map(|e| e.name.as_str()).collect();
+        // drop the semantic ranking and Quokka vanishes; drop the keyword ranking and
+        // alphaBravo does, and alphaBravoCharlie falls behind Quokka
+        assert_eq!(
+            order,
+            ["alphaBravoCharlie", "Quokka", "alphaBravo"],
+            "{order:?}"
+        );
+    }
+
+    #[test]
+    fn an_ambiguous_tie_is_reported_the_same_with_or_without_a_semantic_map() {
+        // RET-003: equally-matched candidates rank equally and, when they cannot all fit, are
+        // named as an ambiguity, never packed as an arbitrary pick. Fusing by rank must not
+        // break such a tie by position in the IR when neither side has a reason to prefer one.
+        let ir = fusion_ir(&["appleInc", "appleRecords", "appleBank"]);
+        // a model is present but has nothing to say about these (cosines under the floor)
+        let weak = HashMap::from([("::unrelated".to_string(), 0.1_f32)]);
+        for sem in [None, Some(&weak)] {
+            let all = compile_context_semantic("apple", &ir, 0, sem);
+            let s0 = all.entities[0].score;
+            assert!(
+                all.entities.iter().all(|e| e.score == s0),
+                "equal matches must score equally (semantic: {}): {:?}",
+                sem.is_some(),
+                all.entities
+                    .iter()
+                    .map(|e| (&e.name, e.score))
+                    .collect::<Vec<_>>()
+            );
+            let tight = compile_context_semantic("apple", &ir, 40, sem);
+            assert!(
+                tight.entities.is_empty(),
+                "no arbitrary pick packed (semantic: {})",
+                sem.is_some()
+            );
+            assert_eq!(
+                tight.ambiguous_entities.len(),
+                3,
+                "the group is named (semantic: {})",
+                sem.is_some()
+            );
+        }
+    }
+
+    #[test]
+    fn a_rare_question_word_outranks_a_common_one() {
+        // "common" is in 200 names, "rare" in one: matching the rare word is
+        // the better evidence, so RareWidget must lead (it used to tie, and
+        // 200 common-word entities drowned it).
+        let mut entities: Vec<EntityCandidate> = (0..200)
+            .map(|i| ent(&format!("CommonThing{i}"), "Function", vec![]))
+            .collect();
+        entities.push(ent("RareWidget", "Function", vec![]));
+        let ir = KnowledgeIr {
+            entities,
+            facts: vec![],
+            relations: vec![],
+            ..Default::default()
+        };
+        let pkg = compile_context("common rare", &ir, 0);
+        assert_eq!(pkg.entities[0].name, "RareWidget");
+    }
+
+    #[test]
+    fn rarity_weighting_leaves_a_small_corpus_alone() {
+        // Under 50 entities a document frequency says nothing: every word
+        // keeps full weight, as before.
+        let mut entities: Vec<EntityCandidate> = (0..10)
+            .map(|i| ent(&format!("CommonThing{i}"), "Function", vec![]))
+            .collect();
+        entities.push(ent("RareWidget", "Function", vec![]));
+        let ir = KnowledgeIr {
+            entities,
+            facts: vec![],
+            relations: vec![],
+            ..Default::default()
+        };
+        let pkg = compile_context("common rare", &ir, 0);
+        let scores: Vec<f32> = pkg.entities.iter().map(|e| e.score).collect();
+        assert!(
+            scores.iter().all(|s| (*s - scores[0]).abs() < 1e-6),
+            "{scores:?}"
+        );
     }
 
     fn rel(subject: &str, predicate: &str, object: &str) -> RelationCandidate {
@@ -2604,5 +3104,27 @@ mod tests {
         // behavior — this assert pins the difference).
         let unfiltered = compile_context("retry limit", &ir, 0);
         assert_eq!(unfiltered.entities[0].mentions.len(), 2);
+    }
+}
+
+#[cfg(test)]
+mod content_words_tests {
+    use super::content_words;
+
+    #[test]
+    fn function_words_and_short_words_are_dropped_and_order_is_kept() {
+        assert_eq!(
+            content_words("gradual canary delivery of software updates"),
+            "gradual canary delivery software updates"
+        );
+        assert_eq!(
+            content_words("What did Alice see? quokka"),
+            "alice see quokka"
+        );
+    }
+
+    #[test]
+    fn a_question_of_only_function_words_has_no_content() {
+        assert_eq!(content_words("what is it of the"), "");
     }
 }

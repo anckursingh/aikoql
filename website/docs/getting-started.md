@@ -71,13 +71,13 @@ aikoql ships as a single, self-contained binary. No dependencies, no installers.
 
 **Windows:**
 ```bash
-curl -LO https://github.com/anckursingh/aikoql/releases/download/v0.5.1/aikoql.exe
+curl -LO https://github.com/anckursingh/aikoql/releases/download/v0.5.2/aikoql.exe
 .\aikoql.exe --help
 ```
 
 **Linux (static musl — any distro):**
 ```bash
-curl -LO https://github.com/anckursingh/aikoql/releases/download/v0.5.1/aikoql-linux-musl
+curl -LO https://github.com/anckursingh/aikoql/releases/download/v0.5.2/aikoql-linux-musl
 chmod +x aikoql-linux-musl && mv aikoql-linux-musl /usr/local/bin/aikoql
 ```
 
@@ -86,29 +86,29 @@ A glibc build (`aikoql-linux`) is also available for distros that prefer dynamic
 **macOS (Apple Silicon / Intel):**
 ```bash
 # Apple Silicon
-curl -LO https://github.com/anckursingh/aikoql/releases/download/v0.5.1/aikoql-macos-arm64
+curl -LO https://github.com/anckursingh/aikoql/releases/download/v0.5.2/aikoql-macos-arm64
 chmod +x aikoql-macos-arm64 && mv aikoql-macos-arm64 /usr/local/bin/aikoql
 
 # Intel
-curl -LO https://github.com/anckursingh/aikoql/releases/download/v0.5.1/aikoql-macos
+curl -LO https://github.com/anckursingh/aikoql/releases/download/v0.5.2/aikoql-macos
 chmod +x aikoql-macos && mv aikoql-macos /usr/local/bin/aikoql
 ```
 
 ### Docker (multi-arch: amd64 + arm64)
 
 ```bash
-docker pull ghcr.io/anckursingh/aikoql:0.5.1
+docker pull ghcr.io/anckursingh/aikoql:0.5.2
 
 docker run -d --name aikoql \
   -e AIKOQL_TCP_TOKEN=changeme:acme:admin \
   -v aikoql_data:/data \
-  ghcr.io/anckursingh/aikoql:0.5.1
+  ghcr.io/anckursingh/aikoql:0.5.2
 ```
 
 `AIKOQL_TCP_TOKEN` is required — TCP auth is fail-closed
 (`TOKEN[:TENANT[:ROLES]]`). State lives under the `/data` volume (the
 `aikoql-v2` database directory, models in `/data/models`, agent memory in
-`/data/memory`). Tags: `0.5.1` (pin this), `0.3`, `latest`.
+`/data/memory`). Tags: `0.5.2` (pin this), `0.3`, `latest`.
 
 Without TLS the server binds loopback-only inside the container (plaintext
 bearer tokens never leave it), so published ports don't reach it — probe and
@@ -117,11 +117,11 @@ use it from inside:
 ```bash
 docker exec aikoql curl -fsS http://127.0.0.1:9091/health
 docker exec aikoql aikoql --version
-docker exec aikoql aikoql model install --model-dir /data/models   # optional: offline embeddings
+docker exec aikoql aikoql model install --model-dir /data/models   # optional: the default models, offline (about 424 MB)
 ```
 
 Or start the container with `-e AIKOQL_MODEL_AUTO_INSTALL=1` and it fetches
-the model into `/data/models` (the volume) on first start. Images up to
+the default models into `/data/models` (the volume) on first start. Images up to
 0.2.3 ignore `--model-dir` in `model install` without a model id — there,
 use `aikoql model install sentence-transformers/all-MiniLM-L6-v2 --model-dir /data/models`.
 
@@ -134,7 +134,7 @@ docker run -d --name aikoql -p 9090:9090 \
   -e AIKOQL_TLS_CERT=/certs/server.pem -e AIKOQL_TLS_KEY=/certs/server.key \
   -e AIKOQL_TCP_TOKEN=changeme:acme:admin \
   -v aikoql_data:/data \
-  ghcr.io/anckursingh/aikoql:0.5.1
+  ghcr.io/anckursingh/aikoql:0.5.2
 ```
 
 Clients connect over TLS (Rust `Client::dial_tls`, Python `tls=`, Go
@@ -153,7 +153,7 @@ stdio from the host, use the npm binary instead. A compose file
 
 ```bash
 aikoql --version
-# aikoql 0.5.1
+# aikoql 0.5.2
 ```
 
 ## 5-Second Start
@@ -253,15 +253,15 @@ aikoql> .help
 ## Embeddings (Optional)
 
 Semantic search (`MATCH ... USING EMBEDDING`) runs fully offline — the server
-never downloads models at runtime unless you ask it to. Install the bundled
-model once:
+never downloads models at runtime unless you ask it to. Install the default
+models once (the embedder, a reranker and an entity tagger, about 424 MB; `aikoql model install ORG/NAME` installs just one):
 
 ```bash
 aikoql model install
 ```
 
 or let `serve` fetch it on its first start with `AIKOQL_MODEL_AUTO_INSTALL=1`
-(a missing default model is downloaded once; later starts load it locally).
+(missing default models are downloaded once; later starts load them locally).
 Downloads honour `HF_ENDPOINT` (a mirror) and `HF_HOME` (the cache).
 Without an installed model, `serve` still starts and `/health` reports
 `semantic: {"state": "unavailable"}` together with the install command (or,

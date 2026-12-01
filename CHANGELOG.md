@@ -5,7 +5,193 @@ Format: <https://keepachangelog.com/>-inspired, but terser. This file starts
 at v0.1.19 (the last pre-launch tag); older history lives in the git tags
 (`git log v0.1.0..v0.1.19`).
 
-## [Unreleased]
+## [0.5.2] - 2026-11-18
+
+### Known gap: `forget` with `mode: "erase"` is a logical removal
+
+An erased object is unreachable in the live store and in a restore, and the audit chain records the erasure, but its original bytes stay in the storage engine's write-ahead log, and so in every archive snapshot, until the log
+is rotated by a memtable flush (a small store never does; a checkpoint, a compaction and a restart do not), even after `aikoql archive-prune --keep 1`. The tool description now says so. Removing a whole tenant's data, backups
+included, means destroying its instance and its archive. A physical purge needs a storage-engine change (flush and rotate on erase, or per-tenant keys). Pinned by a test in `replication_failover.rs`; see `docs/CRM-MULTI-TENANT.md`.
+
+### Tokens are added and revoked while the server runs
+
+`AIKOQL_TCP_TOKEN_FILE` now holds one token spec per line (a file of one spec works as before; blank lines and lines starting with `#` are skipped) and is re-read every two seconds while the server
+runs. Add a line and that token is admitted; remove it and it is refused, and what it already opened ends: MCP over HTTP looks the token up on every request and closes its event stream at the next wake (at most the 15 s keep-alive); the line TCP and
+native protocols check before each request and every 200 ms while idle, so a client that only listens is closed too; the replication leader checks on every pass of its send loop, so a standby whose token is
+removed stops receiving the database and is refused when it reconnects. A malformed, empty or unreadable file changes nothing and the log says only that it was not applied, never the file's text. One table serves every transport
+(it was parsed three times). A file that is bad is reported once, not every two seconds. Not reloaded: tokens given as `--tcp-token` flags (use the file), and the token a standby presents to its leader
+(`AIKOQL_REPLICATION_TOKEN`, set at its start). OAuth grants over MCP-HTTP were not examined here.
+
+### Tenant isolation: a tenant-isolation probe found and fixed six problems (breaking for tenant tokens that used server-wide tools)
+
+A new integration suite, `crates/services/api/mcp/tests/tenant_probe.rs`, runs a real server with two tenants and an operator and has one tenant call every tool in the registry against the other's data. It
+found, and this release fixes: (1) `memory_search` with `memory_dir` set to the server's own memory directory read every tenant's memory files past the access control, so a tenant could read another tenant's
+private memories; (2) every tenant's memory files shared one directory keyed by name, so two tenants' same-named memories shared a file (the later write replaced the first tenant's file, a delete removed it); (3)
+`backup`, `restore`, `list_backups`, `verify_backup`, `storage_stats`, `storage_compact`, `storage_checkpoint`, `constraint_diagnostics`, `metrics`, `audit_report`, `compliance_report` and `evidence_pack` answered a
+tenant-scoped token (a tenant's `admin` listed every tenant's object ids, a tenant's `operator` could restore the whole database); (4) `register_schema` and `index_create` let any tenant change store-wide
+registries (an enforced check blocked another tenant's writes, a unique constraint answered "does this value exist in another tenant", an index reported another tenant's row count); (5) agents of one tenant could read each other's private memories through the raw file search (`memory_dir`), copy them with `memory_update`, and delete each other's mirror files; a network caller no longer uses the file search or the file fallback, and deletes only memories it owns; (6) `health` returned the store-wide
+object count to a tenant (it keeps `journal_seq` and `audit_hash`: `AS_OF JOURNAL` and a client's knowledge revision are built from them, so those two stay a documented residual). Also: `check_triggers` (it replayed the whole journal and fired every tenant's triggers) is now a server-wide tool, and a trigger's program runs as
+the tenant that deployed it, firing only for that tenant's objects (it used to run as an unscoped admin whoever deployed it).
+
+**Behaviour changes.** A tenant-scoped token (`--tcp-token TOKEN:TENANT:ROLES`) is now refused the tools listed in (3) and (4), and `check_triggers`, whatever its roles; use an untenanted operator token for them. `health` for a tenant
+omits `object_count`. A tenant's memory files are written to `<memory dir>/tenants/t-<tenant>/` (the tenant id is percent-encoded to a safe directory name; the `t-` keeps a tenant named `con` or `nul` from being a Windows device name), and a network tenant
+naming `memory_dir` is confined to that directory; a caller with no tenant keeps `<memory dir>/<name>.md`. **Upgrading:** files that tenants wrote under an older version stay at the top level of the memory
+directory, are no longer written by tenants, and are imported at start as untenanted memories that no tenant can read (checked). `docs/CRM-MULTI-TENANT.md` has the token model, what was probed on which
+transport, and the residuals.
+
+### `memory_search` takes an optional `mmr_lambda`
+
+`mmr_lambda` (a number from 0 to 1; anything else is an error) sets the diversification for one call: 1 keeps score order, 0 is pure novelty (a near-duplicate of a memory already returned is pushed down). Without it nothing changes: MMR at 0.7 where it applies (no reranker, and the entity walk did not reorder), none after a rerank or a walk reorder. Through the server on HippoRAG's sets, forcing 0.7 on top of the shipped ranking lowered recall@2 by 6.0 points on HotpotQA (p < 0.0001), 2.0 on 2Wiki (p = 0.0001) and 1.2 on MuSiQue (p = 0.07), and on LongMemEval-S it cost the strong tier 8 questions of 120 at all-evidence-in-top-5 (p = 0.008) and the default tier 3 (p = 0.25); 0.3 cost 7.5 to 9.4 points of 2Wiki recall@2. So the default skip is kept. What MMR is for, keeping near-duplicate memories from crowding out distinct ones, is not measured by any of these sets (`benchmarks/results/hipporag-comparison/paired-recall-tests.txt`, `longmemeval-three-tiers.txt`).
+
+### Entity vectors in a snapshot are stored as half-precision binary
+
+Indexes made from now on keep entity embeddings as an `entity_embeddings_f16` binary property (2 bytes a float, instead of about 11 as JSON text): the vector data is at least 5x smaller, and indexing `crates/ingestion` produced a 14.8 MB database against 33.7 MB. Rankings were identical on 15 of 15 test questions. Older indexes still load; a server older than this version reads a new index as keyword-only.
+
+### Embedding models that pool with the first token (bge) now work: `--embedding-model BAAI/bge-small-en-v1.5`
+
+The local embedder mean-pooled only. `model install` now reads a sentence-transformers model's `1_Pooling/config.json` and records
+`pooling` (`mean` or `cls`) in the install's manifest; the embedder uses it (an install without the record stays mean-pooled). Checked
+against sentence-transformers' own vectors for `BAAI/bge-small-en-v1.5`. The default embedder is unchanged (all-MiniLM-L6-v2): with the
+reranker and the entity walk in front, bge-small, bge-base, bge-large and gte-base all land within about 1 point of MiniLM on recall@5
+(dev split, `benchmarks/results/hipporag-comparison`), so a bigger default would cost compute for no gain. A strong embedder matters for the
+reranker-free tier below. A first-token-pooled install is filed under its own identity (`BAAI/bge-small-en-v1.5@cls`), so its vectors never
+mix with mean-pooled ones (re-embedding happens at the next start); `model install` fails, rather than guessing the mean, when a
+sentence-transformers repo's pooling config cannot be read or names a pooling the engine does not implement.
+
+### A strong-embedder tier without a reranker: `--text-weight`, and the entity walk with no reranker
+
+`--text-weight W` (`AIKOQL_TEXT_WEIGHT`, `[embedding].text_weight`; default 1.0, which is the unchanged fusion; 0 = vectors only; negative or
+non-finite is a config error) sets how much the keyword list counts when a search fuses it with the vector list. With no reranker the
+entity walk still runs: the first stage's top three stay, the walk's best find is fourth, the next two hits follow, and below them the first
+stage's order is fused with the walk's, so a ten-result search keeps its recall. Recipe: `aikoql model install BAAI/bge-large-en-v1.5`, then
+`serve --embedding-model BAAI/bge-large-en-v1.5 --rerank-model none --text-weight 0`, on a GPU build for the cost below. On HippoRAG's test
+questions through the server (R@2 / R@5 / R@10) it scores HotpotQA 73.8 / 87.3 / 96.1 against 71.0 / 85.9 / 95.2 for the default tier, 2Wiki
+62.4 / 75.5 / 85.4 against 63.5 / 74.9 / 89.5, and MuSiQue 41.5 / 57.4 / 69.5 against 43.7 / 58.4 / 68.8: equal on average recall@5 (73.4 against 73.1) but not uniformly: paired, it is better on HotpotQA at every rank (p < 0.05), worse on MuSiQue at recall@2 (p = 0.0006) and on 2Wiki at recall@10 (p < 0.0001). With a reader (DeepSeek, top-5 passages, 3,000 questions) its answers score F1 59.2 against 57.9 for the default tier (+1.3, 95% interval +0.1 to +2.5; EM p = 0.08): a small, borderline gain, from HotpotQA and 2Wiki, none on MuSiQue. On LongMemEval-S (120 questions) it is not significantly different from the default tier (all@5 90.8 against 89.2, all@10 95.0 against 98.3, p = 0.75 and 0.13). What it
+changes is the cost. On the same Mac GPU (2Wiki, through the server) the default tier takes a median 400 ms a search and 59 ms a store and
+the strong tier 110 ms and about 183 ms: searches 3.6 times faster, stores about 3 times slower (110-143 ms a search across the three sets, 183-211 ms a
+store). On a loaded CPU the default tier's search took 0.9-1.1 s.
+`recall` goes through the same retrieval, so the weight and `--rerank-model none` change it too; that was not measured. The reranker-free path with the small default embedder is much worse than the default tier (R@5 79.0 / 52.0 / 70.1 against 85.9 / 58.4 / 74.9, p < 0.0001 on every set): drop the reranker only together with a strong embedder. Not measured: the strong tier on a CPU. `docs/RETRIEVAL-TIERS.md` has the settings and the evidence.
+
+### The local models can run on a GPU (opt-in build): `--device`, `aikoql model bench`
+
+A build with `--features cuda` (NVIDIA, needs the CUDA toolkit) or `--features metal` (Mac) runs the embedder, reranker and entity
+tagger on the GPU: `--device auto|cpu|cuda|metal`, `[embedding].device`, `AIKOQL_DEVICE` (default `auto`: the GPU if the build and the
+machine have one, else the CPU; an explicit GPU that cannot be used is an error). The default binary is unchanged and CPU only.
+`aikoql model bench` times each model on the CPU and the device and checks the device gives the same answers. Tested on Metal (an
+Apple GPU: identical embeddings, rerank scores and entities to the CPU) and on an NVIDIA A10G under Linux (CUDA 12.8, compute capability 8.6: the same agreement, and per-call timings of 2.4 ms embed, 14.7 ms rerank over 30 passages and 2.3 ms tag, against 59.7, 648 and 68.1 ms on the CPU). CUDA needs a GPU of compute capability 8.0 or higher (RTX 30-series and newer); older cards do not build with the current candle. Windows is untested.
+Models share a GPU one at a time, because overlapping them gave wrong entities on Metal. See `docs/GPU.md`.
+
+### Entity linking for `memory_search` (installed by default, optional): a search can follow an entity two memories share
+
+A bare `aikoql model install` now installs the embedder, the reranker and a small local entity tagger (`anckursingh/aikoql`, Apache-2.0, on
+Hugging Face); `aikoql model install ORG/NAME` still installs just one model, so a user can install only some or another. A default install
+therefore turns the reranker on (a search takes about 0.6 s longer; `--rerank-model none` turns it off and entity linking keeps working).
+`AIKOQL_MODEL_AUTO_INSTALL=1` fetches the same defaults at server start, except a model you turned off or named yourself. The tagger is a
+DistilBERT run locally on the CPU (or a GPU): no LLM, nothing leaves the machine; `--entity-model`, `entity_model` in the TOML, `none` turns
+it off; with no model installed nothing changes. With it, `memory_store` and `memory_update` record the entities each memory mentions (as
+integer ids in the same write, invisible to text search, the embedder and the reranker), and `memory_search` walks from the question's entities
+and the best five hits: the reranker's top three stay, the walk's best find is fourth, and the walk's other finds are fused in below. Only
+memories the caller may read and that are valid now take part (a superseded or expired memory neither returns nor carries the walk). Through
+the server on HippoRAG's own test questions (R@2 / R@5 / R@10), against the reranker alone: HotpotQA 71.0 / 85.9 / 95.2 against 71.0 / 85.1 / 92.2,
+2Wiki 63.5 / 74.9 / 89.5 against 63.1 / 70.4 / 73.1, MuSiQue 43.7 / 58.4 / 68.8 against 43.2 / 57.2 / 63.8: the top two barely move (one MuSiQue question lost), recall@5
+rises on every set (significantly on 2Wiki and MuSiQue, not on HotpotQA, p = 0.19), and recall@10 (what a default call returns) rises by 3 to 16 points
+(p < 0.0001 on all three). With a reader (DeepSeek, top-5 passages, 3,000 questions) the better recall does not become significantly better answers:
+F1 57.9 against 57.4 for the reranker alone (interval -0.5 to +1.4, p = 0.66), while both beat BM25 by 5.5 to 6.0 F1 points (p < 0.0001) and sit about 20
+points below reading the gold passages. On LongMemEval-S (120 questions, a different file from the first gate) it made no significant difference (all@5
+89.2 against 92.5, better on 2 and worse on 6 questions, p = 0.29; all@10 98.3 against 96.7). Memories stored before the model was installed get their entities when the memory directory is next
+imported (at start). `recall` and `compile_context` do not use it. The tagger was trained on one source (HotpotQA paragraphs labelled by
+DeepSeek). HippoRAG's own LLM extraction (GPT-4o-mini, Llama-3.3-70B) put through the same walk scored within 0.2 points of the tagger on
+MuSiQue recall@5, so an LLM at ingestion adds nothing for retrieval here. `docs/RETRIEVAL-ASSESSMENT.md` item 7 and
+`docs/HIPPORAG-COMPARISON.md` have the whole study, including what failed.
+
+### Optional cross-encoder reranking for `memory_search` and `recall`
+
+`aikoql model install cross-encoder/ms-marco-MiniLM-L-6-v2` enables a reranking stage (`--rerank-model`, `rerank_model` in
+the TOML, `none` turns it off; with no model installed nothing changes). It re-scores the top 30 fused hits. On HotpotQA
+both gold paragraphs in the top 5 rose from 58.6% to 70.2% (top 10: 76.4% to 87.2%) at a median 600 ms per search against
+57 ms; on LongMemEval-S all@5 was 93.3% against 90.0% without it (5 questions gained, 1 lost, p = 0.22: no loss, not a significant gain). Responses now carry `semantic` and `reranked_by`. MMR is skipped after a rerank. macOS builds use Accelerate.
+Not shown for code or enterprise data; the model was trained on web passages.
+
+### `memory_search` and `recall` fuse keywords and vectors, and match hybrid retrieval
+
+Both tools ranked embedded memories by the vector list alone and used keywords only for memories with no embedding yet.
+On HotpotQA (500 questions, 4,896 paragraphs pooled, the same text for every system) that found both supporting
+paragraphs in the top 5 for 49.4% of questions against 58.6% for plain BM25+dense hybrid retrieval (paired test p < 0.001).
+The two lists are now fused by reciprocal rank, with the keyword side given content words only (counting "of" and "the"
+pulled the wrong memory up on paraphrased questions), and a memory with no vector yet still competes at its text rank,
+so an agent still reads its own writes. Result: 58.6% against hybrid's 58.6% (p = 1.0), top 10 76.6% against 76.4%; on
+LongMemEval-S (120 questions) all-evidence-in-top-5 went from 85.0% to 90.8% (dense 90.0%, hybrid 89.2%). Scores returned
+by these tools are now fused rank scores, at most 1.0 and non-increasing. This brings memory retrieval level with hybrid
+RAG; it does not put it ahead. An optional cross-encoder reranking stage (next entry) reached 70.2% on the same questions
+(`benchmarks/results/rag-baselines/`, `docs/RETRIEVAL-ASSESSMENT.md`).
+
+### `compile_context` finds more, four times faster, and says when it is keyword-only
+
+Measured on AIKOQL's own 13,000-entity source at the default 2,000-token answer, on questions never used to tune
+anything, with 0.5.1 and this build indexing the same frozen copy of the source and answering the same questions
+(compared question by question): with the embedding model on, the right function is in the answer **64% of the time
+instead of 44%** on 50 questions written from function bodies (10 found that 0.5.1 missed, none lost), and **97-98%
+instead of 91-93%** on 600 questions generated from doc comments (41 gained, none lost). Without the model: 36%
+instead of 30%, and 86-88% instead of 81-83% (32 gained, 1 lost). A new question takes **165-184 ms at the median
+instead of 668-727 ms** (124-136 ms instead of 570-683 ms keyword-only). Indexing with the model takes the same time
+(489 s against 486 s, side by side).
+Task level, which is what an agent user cares about: a headless Claude Sonnet agent asked to find 24 functions from a
+plain-English description, one run each, with file tools alone against file tools plus the `code` profile. Both found 22
+of 24. With AIKOQL the median run took 2.0 round trips instead of 3.5, 34,000 tokens instead of 41,000 and 6.7 s instead
+of 8.2 s, and cost 13% **more** in dollars per run (each run starts cold and writes the extra tool definitions to the
+prompt cache). With the default 111-tool profile the median was 76,000 tokens and 21 of 24 found, which is why the
+`code` profile exists. So on a 750-file project this is fewer round trips at equal accuracy, not a saving in dollars;
+whether it pays on projects ten times larger is not measured (`benchmarks/results/agent-ab/`).
+On SWE-bench Verified (25 issues in Django, SymPy and scikit-learn, 36,000-entity indexes) it did **not** help: finding the gold
+file took 23/25 with file tools alone, 20/25 with the lookup at 2,000-token answers and 22/25 at 800 (all within noise),
+and cost 24% more tokens at 2,000. So agents are now told to ask for 800 tokens and raise it only when needed. When the
+tool was merely connected with no instruction, the agent used it in 1 of 25 runs, so the benefit is unproven there
+(`benchmarks/results/swe-bench-localization/`). Long lookups are also 2.3x faster (2,115 to 928 ms) with identical ranks, the
+`code` profile's description says what the tool is for, and `koid` is optional when one project is indexed.
+What changed: (1) a question word found in few entity names counts for more than one found in hundreds ("tool",
+"memory"); (2) the keyword ranking and the semantic ranking are fused by reciprocal rank (k=20) instead of adding
+`lexical + 3 x cosine`, whose terms are on unrelated scales, so a strong match on either side is found; (3) a function
+with no doc comment is embedded with where it lives, the types it takes, what it calls and the messages it carries,
+and every entity by its name as words ("tool remember"), not the raw identifier; (4) the keyword scorer rules out
+non-matching text without allocating (checked against the previous scorer on 20,000 random inputs: identical ranks).
+**Re-run `ingest-dir` into a fresh directory** to get (3) and to make an older index readable by an agent at all (see the next section: older indexes belong to `ingest-dir`, not to the agent session).
+Limits: one machine and one project (AIKOQL's Rust source; Python and TypeScript are not measured); the "blind" sets
+are questions I wrote from function bodies, not real agent traffic; a third of those 50 questions still miss, mostly
+functions whose body says little (a registry entry, a one-line wrapper); and I looked at the blind-B accuracy of the
+final configuration once, mid-way, while timing it (no choice followed from it). A review then found that fusing by
+rank gave equally-matched candidates different scores by their position, which silently disabled RET-003's rule
+against an arbitrary pick inside a tie whenever a model was loaded; that is fixed (equal values share a rank), and the
+figures here are from after the fix. Every number, with per-question
+ranks, is in `benchmarks/results/code-kb/` (README there); `benchmarks/scripts/code_kb_bench.py` reproduces them.
+A 0.5.1 server also dropped semantic ranking without a word when a question arrived while its model was busy with
+background work: the first questions after a start could be keyword-only. It now waits briefly and retries, and every
+keyword-only answer carries `semantic_note` saying why.
+
+### The embedding model is the user's choice
+
+Optional (without one, matching is by keywords) and configurable: any installed local model
+(`aikoql model install ORG/NAME`, then `--embedding-model ORG/NAME` on both `ingest-dir` and `serve`), or an Ollama /
+OpenAI-compatible endpoint (`--embedding-provider http --embedding-base-url URL --embedding-model NAME`, key from
+`AIKOQL_EMBEDDING_API_KEY`). The default stays `all-MiniLM-L6-v2` (`nomic-embed-text` for the http provider). Fixed:
+the http provider was compiled out of the shipped binary although `--help` advertised it; `serve` rejected an installed
+non-default model as "not installed"; `ingest-dir` could use only the default. A model you name that is missing is an
+error before any work, never a quiet substitute. The index now records which model made its embeddings, and serving it
+with a different one falls back to keywords with a reason (the same size of model gives plausible, meaningless
+similarities). The server also files each model's vectors under the model's own name (the default keeps its old one, so nothing is re-embedded on upgrade) and `recall` / `find_similar` search only the running model's, so a switch cannot mix two models' vectors in one search. An endpoint is identified by its model, never its URL: a URL can carry credentials, and the same model at another address is still the same model; the startup status and error notes show URLs without credentials or query. `--help` now states both defaults. On this project `multi-qa-MiniLM-L6-cos-v1` was within noise of the
+default on questions written from bodies, so nothing was changed for it.
+
+### The knowledge base `ingest-dir` builds is now usable by the agent that asks for it
+
+Found by using AIKOQL as the code graph of its own projects. (1) `ingest-dir` stored everything under the
+identity `ingest-dir`, while an MCP session runs as `mcp-agent`, so the first `compile_context` answered
+`ACCESS_DENIED` and `find_similar` returned nothing: the ingested knowledge is now owned by `mcp-agent`.
+Knowledge ingested by an earlier version stays owned by `ingest-dir`: re-run `ingest-dir` into a fresh directory.
+(2) `compile_context` returned the useful markdown plus a structured `package` about three times its size:
+`include_package: false` returns only the markdown (the default is unchanged). (3) The hint printed after
+`ingest-dir` told you to run `compile_context` in `aikoql shell`, which only takes AikoQL queries: it now names the MCP
+tool. New: `docs/AGENT-SETUP.md`, a guide any coding agent can follow to install, wire and index AIKOQL and use it
+to look code up instead of grepping (the same usage rules ship as the plugin skill `skills/aikoql`).
+
 
 ## [0.5.1] - 2026-11-18
 

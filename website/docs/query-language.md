@@ -267,7 +267,7 @@ strategy — `Scan → FullScan`, `AnnSearch → VectorIndex`,
 Property indexes are declared out of band, on the tool surface rather than
 in the language:
 
-- MCP tool `index_create` — declare a property index and analyze behind it
+- MCP tool `index_create` — declare a property index and analyze behind it (a store-wide change: a tenant-scoped token is refused; use the operator's token)
 - CLI `aikoql index [DB]` — storage/index statistics
 
 ## CREATE

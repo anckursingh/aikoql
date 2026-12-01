@@ -847,7 +847,8 @@ fn h019_http_sampling_capability_does_not_leak_to_the_stdio_transport() {
             .expect("spawn aikoql serve"),
         db,
     );
-    let deadline = Instant::now() + Duration::from_secs(20);
+    // a server with every default model installed (embedder, reranker, entity tagger) takes several seconds to start, more under a parallel test run
+    let deadline = Instant::now() + Duration::from_secs(90);
     while TcpStream::connect(("127.0.0.1", port)).is_err() {
         assert!(Instant::now() < deadline, "server never listened on {port}");
         std::thread::sleep(Duration::from_millis(50));

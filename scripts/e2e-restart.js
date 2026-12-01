@@ -56,7 +56,7 @@ function assert(cond, msg) {
 (async () => {
   const c = client();
   await c.call('initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'e2e-restart', version: '0' } }).catch(() => {});
-  const subject = 'ingest-dir';
+  const subject = 'mcp-agent'; // who ingest-dir stores as (43cebfe9)
   const ql = async (query) => (await c.call('aikoql', { subject, query })).results;
 
   // The dogfood's final committed state: generation 2 current with its v2

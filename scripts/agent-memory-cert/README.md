@@ -24,7 +24,7 @@ their own directory.
 
 ## What it covers
 
-32 checks against a 55-section suite. These are the **model-free** checks:
+33 checks against a 55-section suite. These are the **model-free** checks:
 what the memory store itself guarantees. The suite's baselines (LLM-only,
 vector RAG, graph RAG) are not run here.
 
@@ -43,7 +43,7 @@ C5's real evidence is model-in-the-loop: the Vedas Ask run (`docs/CHAT.md`).
 
 ## Results (2026-11-14, branch `fix/index-checkpoint-resume`, debug build)
 
-Three runs on the original branch: **29 checks pass 3/3, none flaky.** After the rebase onto `main` and the review fixes below the harness has 32 checks and passed **32/32 in one run** (the three-run repeat was not re-run).
+Three runs on the original branch: **29 checks pass 3/3, none flaky.** After the rebase onto `main` and the review fixes below the harness had 32 checks and passed 32/32 in one run. On 0.5.2 (2026-11-19) it has 33 and passed **33/33 in each of three runs, none flaky**. Running it against 0.5.2 found one stale check: CHAT-MEM-004 named a memory directory outside the server's, which the 0.5.1 path-confinement fix now refuses over TCP; it uses the configured directory, and a new check (AUTH-003) pins the refusal.
 
 Running the harness found eight defects, and the review of the branch four more (below the table). All are fixed on that branch,
 each with a test that fails first:

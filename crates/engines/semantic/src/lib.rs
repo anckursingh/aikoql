@@ -22,14 +22,24 @@ use std::time::Duration;
 // Embedding providers
 // ---------------------------------------------------------------------------
 
+#[cfg(feature = "embedding-candle")]
+pub mod device;
+pub mod entities;
 pub mod provider;
+pub mod rerank;
 
+#[cfg(feature = "embedding-candle")]
+pub use entities::CandleEntityExtractor;
+pub use entities::{normalize_entity, EntityExtractor, MockEntityExtractor};
 #[cfg(feature = "embedding-candle")]
 pub use provider::CandleEmbedding;
 pub use provider::EmbeddingEnricher;
 pub use provider::MockEmbeddingProvider;
 #[cfg(feature = "embedding-openai")]
 pub use provider::OpenAiEmbeddingProvider;
+#[cfg(feature = "embedding-candle")]
+pub use rerank::CandleCrossEncoder;
+pub use rerank::{MockReranker, Reranker};
 
 // ---------------------------------------------------------------------------
 // AI Provider plugin interface
@@ -53,6 +63,13 @@ pub trait AiProvider: Send + Sync {
     /// content. `model` is the requested model (the catalog binding) —
     /// providers holding a single configured model may ignore it.
     fn enrich(&self, ko: &KnowledgeObject, model: Option<&str>) -> KResult<EnrichmentResult>;
+
+    /// The model this provider embeds with when no type is bound to one. When it is known, an
+    /// entry made by any other model is re-embedded, so a server whose model changed never
+    /// serves a mix. `None` (the default): any existing enrichment stays.
+    fn default_model(&self) -> Option<String> {
+        None
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -96,11 +113,14 @@ impl SemanticEngine {
         }
         // AG-23b2: the bound model is the enrichment target — skip only when
         // the KO already carries it (that skip IS the migration: a KO under
-        // any other model, or none, gets re-embedded). Unbound collections
-        // keep the old rule: any existing enrichment stays.
+        // any other model, or none, gets re-embedded). An unbound collection's
+        // target is the model this server embeds with, when the provider says
+        // which; a provider that cannot say keeps the old rule: any existing
+        // enrichment stays.
         let bound = kernel.catalog_type_model(&ko.metadata.type_name)?;
+        let target = bound.clone().or_else(|| self.provider.default_model());
         if let Some(s) = &ko.semantic {
-            let matches = match &bound {
+            let matches = match &target {
                 Some(m) => s.embedding_model.as_deref() == Some(m.as_str()),
                 None => true,
             };
@@ -162,10 +182,21 @@ impl SchedulerJob for SemanticEngine {
         // Catch-up: enrich all existing KOs that lack semantic blocks.
         // Enumerate actual types — a hardcoded whitelist misses ingested
         // directories, connectors, programs, etc. (dogfood ingest found this).
+        // A query that arrives as the server starts holds the model for a moment: retry in place
+        // (as the live path does) and never let one entry that still fails end the pass for the
+        // rest. Such an entry is picked up by the next start's catch-up.
+        let mut left_for_next_start = 0usize;
         for type_name in kernel.list_types()? {
             for ko in kernel.scan_by_type(&subject, &type_name)? {
-                self.enrich_one(kernel, &ko)?;
+                if !self.enrich_retrying(kernel, &ko) {
+                    left_for_next_start += 1;
+                }
             }
+        }
+        if left_for_next_start > 0 {
+            eprintln!(
+                "semantic-engine: {left_for_next_start} entries could not be embedded now; the next start retries them"
+            );
         }
 
         // Subscribe to live events so new remember+embed:true calls get processed.
@@ -542,6 +573,125 @@ mod tests {
             "the provider must have been asked for the bound model: {:?}",
             provider.requested()
         );
+    }
+
+    /// A provider that embeds with one configured model, and says which.
+    struct ServerModelProvider {
+        model: String,
+        asked: std::sync::Mutex<usize>,
+    }
+
+    impl AiProvider for ServerModelProvider {
+        fn enrich(&self, _ko: &KnowledgeObject, _model: Option<&str>) -> KResult<EnrichmentResult> {
+            // justified: Mutex poison is unrecoverable
+            *self.asked.lock().unwrap() += 1;
+            Ok(EnrichmentResult {
+                embedding_model: Some(self.model.clone()),
+                embedding: Some(vec![0.9; 8]),
+                summary: None,
+                confidence: None,
+            })
+        }
+        fn default_model(&self) -> Option<String> {
+            Some(self.model.clone())
+        }
+    }
+
+    fn enriched_under(k: &Kernel, subj: &Subject, text: &str, model: &str) -> aikoql_kernel::KOID {
+        let koid = remember_body(k, subj, "fact", text);
+        k.attach_semantic(
+            subj.clone(),
+            koid,
+            SemanticBlock {
+                embedding_model: Some(model.into()),
+                embedding: Some(vec![0.5; 8]),
+                confidence: None,
+                source: Some("test".into()),
+                summary: None,
+            },
+            Some(1),
+        )
+        .unwrap();
+        koid
+    }
+
+    /// The server's model changed (an operator chose another one): entries embedded by
+    /// the previous model are re-embedded by the current one, so a search never mixes
+    /// two models' vectors. Entries already under the current model are left alone.
+    #[test]
+    fn a_changed_server_model_reembeds_entries_made_by_the_old_one() {
+        let k = mk();
+        let subj = Subject::new("semantic-engine");
+        let old = enriched_under(&k, &subj, "made by the old model", "old-model");
+        let current = enriched_under(&k, &subj, "made by the current model", "new-model");
+
+        let provider = Arc::new(ServerModelProvider {
+            model: "new-model".into(),
+            asked: std::sync::Mutex::new(0),
+        });
+        let sched = Scheduler::new();
+        sched.register(Arc::new(SemanticEngine::new(provider.clone())));
+        sched.start_all(&k).unwrap();
+
+        let model_of = |id| {
+            k.get(&subj, &id)
+                .unwrap()
+                .semantic
+                .and_then(|s| s.embedding_model)
+        };
+        assert_eq!(model_of(old).as_deref(), Some("new-model"));
+        assert_eq!(model_of(current).as_deref(), Some("new-model"));
+        // only the entry from the old model cost an embedding
+        assert_eq!(*provider.asked.lock().unwrap(), 1);
+    }
+
+    /// A provider whose model is busy for its first calls (a query holds it), then free.
+    struct BusyThenFree {
+        busy_for: std::sync::Mutex<usize>,
+    }
+
+    impl AiProvider for BusyThenFree {
+        fn enrich(&self, _ko: &KnowledgeObject, _model: Option<&str>) -> KResult<EnrichmentResult> {
+            // justified: Mutex poison is unrecoverable
+            let mut left = self.busy_for.lock().unwrap();
+            if *left > 0 {
+                *left -= 1;
+                return Err(KError::Retryable("embedding model busy".into()));
+            }
+            Ok(EnrichmentResult {
+                embedding_model: Some("m".into()),
+                embedding: Some(vec![0.7; 8]),
+                summary: None,
+                confidence: None,
+            })
+        }
+        fn default_model(&self) -> Option<String> {
+            Some("m".into())
+        }
+    }
+
+    /// The startup catch-up must wait out a busy model, not give up the whole pass on the first
+    /// "busy" (a query that arrives as the server starts holds the model for a moment).
+    #[test]
+    fn the_startup_catch_up_waits_out_a_busy_model() {
+        let k = mk();
+        let subj = Subject::new("semantic-engine");
+        let a = remember_body(&k, &subj, "fact", "first entry to embed");
+        let b = remember_body(&k, &subj, "fact", "second entry to embed");
+        let engine = Arc::new(SemanticEngine::new(Arc::new(BusyThenFree {
+            busy_for: std::sync::Mutex::new(2),
+        })));
+        let sched = Scheduler::new();
+        sched.register(engine);
+        sched
+            .start_all(&k)
+            .expect("a busy model must not fail the start");
+        for id in [a, b] {
+            assert!(
+                k.get(&subj, &id).unwrap().semantic.is_some(),
+                "every entry is embedded once the model frees up"
+            );
+        }
     }
 
     /// Binding (or re-binding) a type migrates its existing KOs: the catch-up

@@ -66,6 +66,22 @@ pub(crate) const TOOL_GROUPS: &[(&str, &str, &[&str])] = &[
 
 /// AG-01: set once at serve start from `--tool-profile` (unset = full).
 pub(crate) static CORE_PROFILE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+/// The `code` profile: a coding agent that only looks code up. Every tool definition is paid for on every
+/// turn, so this lists four (about 600 tokens) where the full surface is 111 (about 14,000).
+pub(crate) static CODE_PROFILE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+pub(crate) const CODE_TOOLS: &[&str] =
+    &["compile_context", "memory_search", "memory_store", "health"];
+
+/// What an agent sees about the lookup. The general description ("from a knowledge document ... (MRFC-0070-A6)") never says it
+/// finds code, and a connected agent never reached for it (0 of 24 runs); this says what it is for.
+const CODE_LOOKUP_DESCRIPTION: &str = "Find where something is implemented in this project's code. Describe the problem in the words the code would use; \
+returns a ranked map of the functions, classes and files it concerns (names and paths with a short note, not code). Use it before \
+searching the files, then open only what it names. If the function you expect is missing, ask again with different words.";
+
+pub(crate) fn code_profile() -> bool {
+    CODE_PROFILE.get().copied().unwrap_or(false)
+}
 
 /// AG-04: outputSchema for the core tools. The three stable-object shapes
 /// get real schemas; the rest of the core surface declares the honest
@@ -99,6 +115,22 @@ pub(crate) fn core_profile() -> bool {
 /// core, CORE_TOOLS + the session's enabled groups + tools_more.
 pub(crate) fn tools_list_for(session: &McpSession) -> J {
     let mut all = tools_list();
+    if code_profile() {
+        let tools: Vec<J> = std::mem::take(&mut all["tools"])
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|t| CODE_TOOLS.contains(&t["name"].as_str().unwrap_or("")))
+            .cloned()
+            .map(|mut t| {
+                if t["name"] == "compile_context" {
+                    t["description"] = json!(CODE_LOOKUP_DESCRIPTION);
+                }
+                t
+            })
+            .collect();
+        return json!({ "tools": tools });
+    }
     if !core_profile() {
         return all;
     }
@@ -167,7 +199,7 @@ pub(crate) fn tools_list() -> J {
     let mut all = json!({
         "tools": [
             {"name": "remember", "description": "Commit a knowledge object (or new version) with provenance. Set embed:true for auto-embedding via SemanticEngine (MRFC-0040). Returns KOID+version.", "inputSchema": {"type": "object", "properties": {"subject": subj, "type_name": {"type": "string"}, "koid": koid, "properties": {"type": "object"}, "semantic": {"type": "object"}, "embed": {"type": "boolean", "description": "Request auto-embedding via configured AI provider (MRFC-0040)"}, "expected_version": {"type": "integer"}, "idempotency_key": {"type": "string"}, "note": {"type": "string"}, "trust": trust_prop, "visibility": {"type": "string", "enum": ["private", "shared"], "description": "private: only you (the default for new objects); shared: everyone in your tenant may read, only you write. Omit to keep the current visibility"}, "retention_ms": {"type": "integer", "description": "Declare automatic expiry: the kernel stamps valid_to = now + retention_ms (ms). Expired memory drops out of default-time retrieval but stays readable via get/lineage."}, "valid_from": {"type": "integer", "description": "Validity start (epoch millis) of the claim in the world (T-60): same surface as extensions.valid_from, which wins when both are given"}}, "required": ["type_name"]}},
-            {"name": "forget", "description": "Tombstone or legally erase a knowledge object (audit-preserving).", "inputSchema": {"type": "object", "properties": {"subject": subj, "koid": koid, "mode": {"type": "string", "enum": ["tombstone", "erase"]}}, "required": ["koid"]}},
+            {"name": "forget", "description": "Tombstone a knowledge object, or erase it (mode erase): an erased object is unreachable and the audit chain records the erasure, but its stored bytes can remain in the write-ahead log and in archive snapshots until those are rotated out, so erase is a logical removal, not a physical purge.", "inputSchema": {"type": "object", "properties": {"subject": subj, "koid": koid, "mode": {"type": "string", "enum": ["tombstone", "erase"]}}, "required": ["koid"]}},
             {"name": "summarize_conversation", "description": "Summarize a conversation into a structured summary KO (G13 §38-39). Deterministic verbatim extraction — never invents facts. Buckets: facts/decisions/actions/open_issues/constraints/outcomes/entities, each item carrying speaker + message range + timestamp provenance.", "inputSchema": {"type": "object", "properties": {"subject": subj, "conversation_id": {"type": "string", "description": "Identity of the conversation being summarized (the provenance root)"}, "messages": {"type": "array", "items": {"type": "object", "properties": {"speaker": {"type": "string"}, "ts_ms": {"type": "integer"}, "text": {"type": "string"}}}}, "evidence": {"type": "array", "items": {"type": "object"}, "description": "Canonical evidence entries: {source_artifact, method, location?, revision?, confidence?} — mandatory"}, "note": {"type": "string"}}, "required": ["conversation_id", "messages", "evidence"]}},
             {"name": "evolve", "description": "Transition a knowledge object along its lifecycle (draft->active->verified->archived->deleted).", "inputSchema": {"type": "object", "properties": {"subject": subj, "koid": koid, "to": {"type": "string"}}, "required": ["koid", "to"]}},
             {"name": "derive", "description": "Derive a knowledge object from premise KOs (first-class lineage). Validates every source, wires DERIVED_FROM edges, and stamps a derivation record answering WHY (reason) / FROM WHAT (sources) / DERIVED HOW (operation, model) / BY WHOM (actor) / WHEN (timestamp) / WITH WHICH EVIDENCE.", "inputSchema": {"type": "object", "properties": {"subject": subj, "type_name": {"type": "string"}, "properties": {"type": "object"}, "sources": {"type": "array", "items": {"type": "string"}, "description": "Premise KOIDs (hex)"}, "operation": {"type": "string", "description": "Derivation operation (rule_fired, inference, merge, extraction…)"}, "actor": {"type": "string", "description": "Who performed the derivation (default: subject)"}, "model": {"type": "string", "description": "Model used, if model-assisted"}, "reason": {"type": "string", "description": "Human-readable justification (the WHY)"}, "evidence": {"type": "array", "items": {"type": "object"}, "description": "Canonical evidence entries: {source_artifact, method, location?, revision?, confidence?}"}, "confidence": {"type": "object", "description": "Confidence context override: {score, confirmations, last_verified?}; default derives a baseline from the sources"}}, "required": ["type_name"]}},
@@ -253,7 +285,7 @@ pub(crate) fn tools_list() -> J {
             {"name": "document_commit", "description": "Save an ingested document into the knowledge base, whole: every page (the text itself), fragment, chunk, entity, relation and fact becomes a queryable object linked to the document. Runs in the background; poll document_status for graph.status (saving, saved, failed) and graph.manifest, which compares planned against stored per kind and says complete only when every count matches. Compile is only a preview; this is what makes the knowledge available.", "inputSchema": {"type": "object", "properties": {"koid": {"type": "string"}, "subject": {"type": "string"}}, "required": ["koid"]}},
             {"name": "document_uncommit", "description": "Remove a document's saved knowledge from the knowledge base (the document itself stays ingested).", "inputSchema": {"type": "object", "properties": {"koid": {"type": "string"}, "subject": {"type": "string"}}, "required": ["koid"]}},
             {"name": "document_objects", "description": "List the saved objects of one kind (page, chunk, fragment, entity, fact) of a saved document, paged and complete: total is exact and next_offset is null only at the end. q filters by text.", "inputSchema": {"type": "object", "properties": {"koid": {"type": "string"}, "kind": {"type": "string", "enum": ["page", "chunk", "fragment", "entity", "fact"]}, "q": {"type": "string"}, "offset": {"type": "integer", "minimum": 0}, "limit": {"type": "integer", "minimum": 1, "maximum": 1000, "default": 50}, "subject": {"type": "string"}}, "required": ["koid"]}},
-            {"name": "compile_context", "description": "Compile a minimum sufficient context package for an agent task from a knowledge document. Takes a task description and returns ranked entities, facts, and relationships under a token budget. (MRFC-0070-A6)", "inputSchema": {"type": "object", "properties": {"koid": {"type": "string"}, "task": {"type": "string", "description": "Natural language task description"}, "token_budget": {"type": "integer", "default": 2000, "description": "Max tokens for the context package"}, "subject": {"type": "string"}}, "required": ["koid", "task"]}},
+            {"name": "compile_context", "description": "Compile a minimum sufficient context package for an agent task from a knowledge document. Takes a task description and returns ranked entities, facts, and relationships under a token budget. (MRFC-0070-A6)", "inputSchema": {"type": "object", "properties": {"include_package": {"type": "boolean", "description": "Default true. false returns only context_markdown (about a third of the size): what an agent reading the answer needs"}, "koid": {"type": "string", "description": "The indexed project; optional when the server has exactly one"}, "task": {"type": "string", "description": "Natural language task description"}, "token_budget": {"type": "integer", "default": 2000, "description": "Max tokens for the context package"}, "subject": {"type": "string"}}, "required": ["task"]}},
             {"name": "reconcile", "description": "Reconcile changed files against a knowledge document. Given a list of changed file paths (e.g., from git diff), returns affected entities, potentially stale facts, and an impact report. (MRFC-0070-A8)", "inputSchema": {"type": "object", "properties": {"koid": {"type": "string"}, "files": {"type": "array", "items": {"type": "string"}, "description": "List of changed file paths (e.g., from git diff --name-only)"}, "subject": {"type": "string"}}, "required": ["koid", "files"]}},
             {"name": "connector_bridge", "description": "Convert connector schema metadata into KnowledgeIr. Provide connector_type (postgres/sqlite/mongodb/neo4j), label, and optional tables/references arrays. Each table needs name and fields (array of {name, data_type, is_primary_key, nullable, is_unique}). Each reference needs from_container, from_fields, to_container, to_fields, and optional name. (MRFC-0070-A9)", "inputSchema": {"type": "object", "properties": {"connector_type": {"type": "string"}, "label": {"type": "string"}, "tables": {"type": "array"}, "references": {"type": "array"}}, "required": ["connector_type"]}},
             {"name": "filter_secrets", "description": "Scan a knowledge document for secrets, API keys, tokens, emails, credit cards, and PII. Returns a list of findings with type, location, and redacted text. (MRFC-0070-A7)", "inputSchema": {"type": "object", "properties": {"koid": {"type": "string"}, "subject": {"type": "string"}}, "required": ["koid"]}},
@@ -271,7 +303,7 @@ pub(crate) fn tools_list() -> J {
             {"name": "batch", "description": "Atomic batch of remember/relate/forget operations. Use $N.koid to reference previous results. (MRFC-0040)", "inputSchema": {"type": "object", "properties": {"operations": {"type": "array"}}, "required": ["operations"]}},
             {"name": "session_init", "description": "Establish agent session identity. Subsequent calls in this connection inherit agent_id, run_id, tenant, roles. (MRFC-0040)", "inputSchema": {"type": "object", "properties": {"agent_id": {"type": "string"}, "run_id": {"type": "string"}, "tenant": {"type": "string"}, "roles": {"type": "array", "items": {"type": "string"}}}, "required": ["agent_id"]}},
             {"name": "decide", "description": "Record an agent decision on a Knowledge Object with rationale and confidence. Creates a provenance-tagged version. (MRFC-0040)", "inputSchema": {"type": "object", "properties": {"koid": {"type": "string"}, "decision": {"type": "string"}, "rationale": {"type": "string"}, "confidence": {"type": "number"}}, "required": ["koid", "decision"]}},
-            {"name": "memory_search", "description": "Search the agent memory directory for knowledge fragments. Returns ranked results with name, description, snippet, and relevance. The memory directory contains Markdown files with YAML frontmatter — each file is one memory. (MRFC-0070)", "inputSchema": {"type": "object", "properties": {"query": {"type": "string", "description": "Search query — matched against memory names, descriptions, and body content"}, "max_results": {"type": "integer", "default": 10, "description": "Maximum number of results to return"}, "memory_dir": {"type": "string", "description": "Override the memory directory path (default: server --memory-dir). Over the network it must be inside the server's own memory directory"}, "trust": trust_filter}, "required": ["query"]}},
+            {"name": "memory_search", "description": "Search the agent memory directory for knowledge fragments. Returns ranked results with name, description, snippet, and relevance. The memory directory contains Markdown files with YAML frontmatter — each file is one memory. (MRFC-0070)", "inputSchema": {"type": "object", "properties": {"query": {"type": "string", "description": "Search query — matched against memory names, descriptions, and body content"}, "max_results": {"type": "integer", "default": 10, "description": "Maximum number of results to return"}, "mmr_lambda": {"type": "number", "minimum": 0, "maximum": 1, "description": "Optional. Diversification of the results: 1 keeps score order, 0 is pure novelty (a near-duplicate of a memory already returned is pushed down). Default: 0.7 where diversification applies (no reranker and no entity walk change), none after a rerank"}, "memory_dir": {"type": "string", "description": "Override the memory directory path (default: server --memory-dir). Over the network it must be inside the server's own memory directory"}, "trust": trust_filter}, "required": ["query"]}},
             {"name": "memory_store", "description": "Store a new memory as a Markdown file with YAML frontmatter in the memory directory. Auto-generates the filename from the name slug. The memory is indexed in MEMORY.md. (MRFC-0070)", "inputSchema": {"type": "object", "properties": {"name": {"type": "string", "description": "Short kebab-case slug for this memory (e.g. 'mrf-0070-phase-a1-complete')"}, "description": {"type": "string", "description": "One-line summary used to decide relevance during recall"}, "content": {"type": "string", "description": "Body of the memory — the fact, decision, or knowledge to persist"}, "type": {"type": "string", "enum": ["user", "feedback", "project", "reference"], "default": "project", "description": "Memory type"}, "trust": trust_prop, "scope": {"type": "string", "enum": ["private", "shared", "session"], "description": "private (default): only you; shared: everyone in your tenant may read; session: only you, in this session (session_init run_id). Kept on update unless given"}, "memory_dir": {"type": "string", "description": "Override the memory directory path (default: server --memory-dir). Over the network it must be inside the server's own memory directory"}}, "required": ["name", "description", "content"]}},
         {"name": "memory_update", "description": "Update an existing memory's frontmatter fields and/or body content. Only provided fields are changed — omitted fields keep their current values. Updates the modified timestamp. (MRFC-0070)", "inputSchema": {"type": "object", "properties": {"name": {"type": "string", "description": "Name slug of the memory to update"}, "description": {"type": "string", "description": "New one-line summary (omit to keep current)"}, "content": {"type": "string", "description": "New body content (omit to keep current)"}, "type": {"type": "string", "enum": ["user", "feedback", "project", "reference"], "description": "New memory type (omit to keep current)"}, "scope": {"type": "string", "enum": ["private", "shared", "session"], "description": "private (default): only you; shared: everyone in your tenant may read; session: only you, in this session (session_init run_id). Kept on update unless given"}, "memory_dir": {"type": "string", "description": "Override the memory directory path. Over the network it must be inside the server's own memory directory"}}, "required": ["name"]}},
         {"name": "memory_delete", "description": "Delete a memory file from the memory directory and remove its entry from MEMORY.md. Returns the deleted memory's name and path. (MRFC-0070)", "inputSchema": {"type": "object", "properties": {"name": {"type": "string", "description": "Name slug of the memory to delete"}, "memory_dir": {"type": "string", "description": "Override the memory directory path. Over the network it must be inside the server's own memory directory"}}, "required": ["name"]}},
@@ -386,6 +418,16 @@ pub(crate) fn call_tool(
         audit_log(db_path, &session.agent_id, name, "denied:capability", &e.1);
         return Err(e);
     }
+    if let Err(e) = crate::authz::check_server_wide(session.tenant.as_deref(), name) {
+        audit_log(
+            db_path,
+            &session.agent_id,
+            name,
+            "denied:tenant-scope",
+            &e.1,
+        );
+        return Err(e);
+    }
     if let Err(e) = crate::authz::check_scope(&session.roles, name, args) {
         audit_log(db_path, &session.agent_id, name, "denied:scope", &e.1);
         return Err(e);
@@ -479,7 +521,7 @@ pub(crate) fn call_tool(
         "propose_update" => tool_propose_update(k, args, db_path),
         "discover_schema" => tool_discover_schema(k, args),
         "discover_ontology" => tool_discover_ontology(k, args),
-        "health" => tool_health(k),
+        "health" => tool_health(k).map(|h| crate::tools::admin::health_for(args, h)),
         "agent_memory" => tool_agent_memory(k, args),
         "memory_search" => tool_memory_search(k, args),
         "memory_store" => tool_memory_store(k, args),

@@ -29,7 +29,7 @@ pub(crate) fn print_usage() {
         "  import <SOURCE> [ARGS]  Import from DB (postgres, pgvector, sqlite, mongodb, neo4j)\n",
         "  ingest-dir [PATH] [DB] [--parallel] [--incremental] [--model-dir DIR] Ingest directory into knowledge base\n",
         "  report [PATH]          Print knowledge report for directory\n",
-        "  model install [MODEL]  Install an embedding model into the local store (offline use)\n",
+        "  model install [MODEL]  Install models into the local store for offline use: with no MODEL the embedder, the reranker and the entity tagger; with one, only that model\n",
         "  key rotate [DB]        Rotate the master key of an encrypted database (offline; rewraps, no re-encryption)\n",
         "  key change-passphrase NEW [DB]  Re-wrap the master key under a new passphrase (offline; the key itself does not change)\n",
         "  key roll-deks [DB]    Mint fresh tenant data keys and re-encrypt every encrypted field (offline)\n",
@@ -47,7 +47,10 @@ pub(crate) fn print_usage() {
         "  --native-port ADDR     D-15 framed native protocol listener (loopback-only; requires --tcp-token)\n",
         "  --tcp-token SPEC       TCP auth: TOKEN[:TENANT[:ROLE1,ROLE2[,agent=NAME]]] (repeatable, required with --listen)\n",
         "                         (dev-only: tokens hit the process list — set AIKOQL_TCP_TOKEN or\n",
-        "                         AIKOQL_TCP_TOKEN_FILE in production instead; env replaces flags)\n",
+        "                         AIKOQL_TCP_TOKEN_FILE in production instead; env replaces flags.\n",
+        "                         The file holds one token spec per line and is re-read while the\n",
+        "                         server runs: add or remove a line to add or revoke a token, no\n",
+        "                         restart; a malformed or empty file changes nothing)\n",
         "  --metrics-addr ADDR    HTTP metrics + health endpoint (e.g., 127.0.0.1:9091)\n",
         "  --trusted-proxy IP     Trust X-Forwarded-For from this proxy IP (per-IP login layer, AG-52)\n",
         "  --replicate-listen ADDR  Replication stream for standbys (admin --tcp-token; loopback-only without TLS)\n",
@@ -59,9 +62,14 @@ pub(crate) fn print_usage() {
         "  --follow HOST:PORT       Serve as a read replica of that leader (writes answer NOT_LEADER)\n",
         "  --archive DIR|s3://BUCKET[/PREFIX] [--archive-log-ms MS] [--archive-snapshot-secs S] [--archive-keep N]  Continuous archive (PITR)\n",
         "  --ha-lease PATH|s3://BUCKET/KEY|k8s://NS/NAME --ha-node ID [--ha-ttl-ms MS]  Automatic failover on a shared lease\n",
+        "  --tool-profile P        Tools listed to agents: \"full\" (default, 111 tools, ~14,000 tokens a turn), \"core\" (13) or \"code\" (4: a code lookup, ~900)\n",
         "  --embedding-provider P  Embedding provider: \"candle\" (default), \"http\", or \"ollama\"\n",
         "  --embedding-base-url U  OpenAI-compatible base URL (default: http://localhost:11434)\n",
-        "  --embedding-model M     Model name (default: nomic-embed-text)\n",
+        "  --embedding-model M     Model id: a local model installed with `model install` (default: sentence-transformers/all-MiniLM-L6-v2), or with the http provider an endpoint model (default: nomic-embed-text)\n",
+        "  --rerank-model M        Cross-encoder that re-scores memory_search and recall candidates: an installed local model id, \"none\" to turn it off (default: cross-encoder/ms-marco-MiniLM-L-6-v2 when installed, as `model install` does)\n",
+        "  --device D              Where the local models run: auto (a GPU when this build has one and the machine has one, else the CPU), cpu, cuda or metal; a GPU needs a build with --features cuda or --features metal (default: auto)\n",
+        "  --text-weight W         How much the keyword list counts when a memory search fuses it with the vector list: 1.0 is the plain fusion (default), 0 uses the vector list alone (best with a strong embedder such as bge-large)\n",
+        "  --entity-model M        Entity-tagging model that links memories by the entities they mention, so a search can follow a shared entity to a second memory: an installed local model id, \"none\" to turn it off (default: anckursingh/aikoql when installed, as `model install` does)\n",
         "  --embedding-api-key K   API key for remote endpoints (omit for Ollama)\n",
         "  --model-dir DIR         Local embedding model store (default: ~/.aikoql/models)\n",
         "  --config PATH           TOML config file (auto: ./aikoql.toml, then /etc/aikoql/aikoql.toml)\n",
@@ -407,7 +415,7 @@ pub(crate) fn dispatch(args: &[String], subcmd: Option<&str>, subcmd_idx: Option
         Some("ingest-dir") => {
             let Some(idx) = subcmd_idx else {
                 eprintln!(
-                    "Usage: aikoql ingest-dir [PATH] [DB] [--parallel] [--incremental] [--model-dir DIR]"
+                    "Usage: aikoql ingest-dir [PATH] [DB] [--parallel] [--incremental] [--model-dir DIR] [--device auto|cpu|cuda|metal]\n         [--embedding-model ID] [--embedding-provider candle|http|ollama] [--embedding-base-url URL]"
                 );
                 std::process::exit(2);
             };
@@ -416,6 +424,12 @@ pub(crate) fn dispatch(args: &[String], subcmd: Option<&str>, subcmd_idx: Option
             let mut parallel = false;
             let mut incremental = false;
             let mut model_dir: Option<String> = None;
+            let mut device: Option<String> = None;
+            let (mut emb_provider, mut emb_url, mut emb_model): (
+                Option<String>,
+                Option<String>,
+                Option<String>,
+            ) = (None, None, None);
             let tail_args: Vec<&str> = args.iter().skip(idx + 2).map(String::as_str).collect();
             let mut ti = 0;
             while ti < tail_args.len() {
@@ -436,10 +450,54 @@ pub(crate) fn dispatch(args: &[String], subcmd: Option<&str>, subcmd_idx: Option
                         }
                         ti += 2;
                     }
+                    "--device" => {
+                        let Some(v) = tail_args.get(ti + 1).map(|s| s.to_string()) else {
+                            eprintln!("--device requires a value");
+                            std::process::exit(2);
+                        };
+                        device = Some(v);
+                        ti += 2;
+                    }
+                    flag @ ("--embedding-provider"
+                    | "--embedding-base-url"
+                    | "--embedding-model") => {
+                        let Some(v) = tail_args.get(ti + 1).map(|s| s.to_string()) else {
+                            eprintln!("{flag} requires a value");
+                            std::process::exit(2);
+                        };
+                        match flag {
+                            "--embedding-provider" => emb_provider = Some(v),
+                            "--embedding-base-url" => emb_url = Some(v),
+                            _ => emb_model = Some(v),
+                        }
+                        ti += 2;
+                    }
                     _ => ti += 1,
                 }
             }
-            run_ingest_dir(path, db, parallel, incremental, model_dir.as_deref());
+            let wanted = device
+                .or_else(|| std::env::var("AIKOQL_DEVICE").ok())
+                .unwrap_or_else(|| "auto".into());
+            let device_name = crate::init_device(&wanted);
+            if device_name != "cpu" {
+                eprintln!("models run on {device_name}");
+            }
+            let choice = match crate::ingest::EmbedChoice::resolve(emb_provider, emb_url, emb_model)
+            {
+                Ok(c) => c,
+                Err(msg) => {
+                    eprintln!("Error: {msg}");
+                    std::process::exit(2);
+                }
+            };
+            run_ingest_dir(
+                path,
+                db,
+                parallel,
+                incremental,
+                model_dir.as_deref(),
+                &choice,
+            );
             true
         }
         Some("model") => {
@@ -450,17 +508,40 @@ pub(crate) fn dispatch(args: &[String], subcmd: Option<&str>, subcmd_idx: Option
             let tail_args: Vec<&str> = args.iter().skip(idx + 2).map(String::as_str).collect();
             match tail_args.first().copied() {
                 Some("install") => {
-                    let (model_id, model_dir) = match model_install_args(&tail_args) {
+                    let (models, model_dir) = match model_install_args(&tail_args) {
                         Ok(a) => a,
                         Err(e) => {
                             eprintln!("{e}");
                             std::process::exit(2);
                         }
                     };
-                    run_model_install(model_id, model_dir);
+                    run_model_install(&models, model_dir);
+                }
+                Some("bench") => {
+                    let (mut device, mut model_dir, mut runs) = ("auto".to_string(), None, 5usize);
+                    let mut it = tail_args.iter().skip(1);
+                    while let Some(a) = it.next() {
+                        let mut value = || {
+                            it.next().map(|s| s.to_string()).unwrap_or_else(|| {
+                                eprintln!("{a} requires a value");
+                                std::process::exit(2);
+                            })
+                        };
+                        match *a {
+                            "--device" => device = value(),
+                            "--model-dir" => model_dir = Some(value()),
+                            "--runs" => runs = value().parse().unwrap_or(5),
+                            other => {
+                                eprintln!("unknown option {other}");
+                                std::process::exit(2);
+                            }
+                        }
+                    }
+                    crate::model::run_model_bench(&device, model_dir.as_deref(), runs);
                 }
                 _ => {
                     eprintln!("Usage: aikoql model install [MODEL_ID] [--model-dir DIR]");
+                    eprintln!("       aikoql model bench [--device auto|cpu|cuda|metal] [--model-dir DIR] [--runs N]");
                     eprintln!(
                         "Installs an embedding model into the local store for offline use. The"
                     );
@@ -908,15 +989,15 @@ fn argon2_hash_password(password: &str) -> Result<String, String> {
         .map_err(|e| e.to_string())
 }
 
-/// `model install [MODEL_ID] [--model-dir DIR]`, from the args after `model`.
+/// `model install [MODEL_ID] [--model-dir DIR]`, from the args after `model`: the models to install and the store. With
+/// no MODEL_ID that is the default set; with one, only that model.
 pub(crate) fn model_install_args<'a>(
     tail_args: &[&'a str],
-) -> Result<(&'a str, Option<&'a str>), String> {
-    let model_id = tail_args
-        .get(1)
-        .copied()
-        .filter(|s| !s.starts_with("--"))
-        .unwrap_or(aikoql_semantic::provider::DEFAULT_MODEL_ID);
+) -> Result<(Vec<&'a str>, Option<&'a str>), String> {
+    let models = match tail_args.get(1).copied().filter(|s| !s.starts_with("--")) {
+        Some(id) => vec![id],
+        None => aikoql_semantic::provider::DEFAULT_MODEL_SET.to_vec(),
+    };
     let mut model_dir = None;
     // from 1: MODEL_ID is optional, so a flag may sit in its slot
     let mut ti = 1;
@@ -932,5 +1013,5 @@ pub(crate) fn model_install_args<'a>(
             ti += 1;
         }
     }
-    Ok((model_id, model_dir))
+    Ok((models, model_dir))
 }

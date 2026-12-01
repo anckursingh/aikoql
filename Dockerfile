@@ -60,7 +60,7 @@ ENTRYPOINT ["docker-entrypoint.sh"]
 # AIKOQL_ALLOW_REMOTE_HTTP=1 and a login (AIKOQL_ADMIN_PASSWORD or [auth]).
 # Container contract: everything mutable lives under the /data volume —
 # the aikoql-v2 database directory, memory dir, and the local embedding model store (PRR-3 installs
-# there via `docker exec aikoql aikoql model install`; the image itself stays
+# there via `docker exec aikoql aikoql model install`, about 424 MB for the default set; the image itself stays
 # stateless, no model baked in). CLI args win over aikoql.toml, so the paths
 # below are authoritative in the container.
 CMD ["serve", "/data/aikoql", "--listen", "127.0.0.1:9090", "--metrics-addr", "127.0.0.1:9091", "--model-dir", "/data/models"]

@@ -1,0 +1,91 @@
+# Item 7 without an LLM: ablations and the local entity model (HotpotQA, 500 questions each, paired exact tests vs the reranked baseline)
+# Baseline = hybrid top 30 re-scored by the shipped cross-encoder. 'bridge all@10' = both gold paragraphs in the top 10 (bridge questions).
+
+## LLM graph, query seeds from rule NER (no LLM at query time)
+baseline (rerank pool 30)    pool-has-both  89.4 | all@5  69.6 all@10  85.8 | bridge all@5  62.7 all@10  82.0
+ppr                          pool-has-both  97.6 | all@5  70.8 all@10  88.2 | bridge all@5  64.2 all@10  85.0
+ppr-rrf                      pool-has-both  97.8 | all@5  69.6 all@10  92.0 | bridge all@5  62.7 all@10  90.1
+paired ppr vs baseline on all@5: gained 7 lost 1 p=0.0703
+paired ppr vs baseline on all@10: gained 12 lost 0 p=0.0005
+paired ppr vs baseline on bridge all@10: gained 12 lost 0 p=0.0005
+paired ppr-rrf vs baseline on all@5: gained 0 lost 0 p=1.0000
+paired ppr-rrf vs baseline on all@10: gained 36 lost 5 p=0.0000
+paired ppr-rrf vs baseline on bridge all@10: gained 36 lost 4 p=0.0000
+
+## LLM graph, no query entities (seeds = reranked top 5)
+ppr                          pool-has-both  97.8 | all@5  71.0 all@10  88.4 | bridge all@5  64.5 all@10  85.3
+ppr-rrf                      pool-has-both  98.0 | all@5  69.6 all@10  90.6 | bridge all@5  62.7 all@10  88.3
+paired ppr vs baseline on all@5: gained 8 lost 1 p=0.0391
+paired ppr vs baseline on all@10: gained 13 lost 0 p=0.0002
+paired ppr vs baseline on bridge all@10: gained 13 lost 0 p=0.0002
+paired ppr-rrf vs baseline on all@5: gained 0 lost 0 p=1.0000
+paired ppr-rrf vs baseline on all@10: gained 30 lost 6 p=0.0001
+paired ppr-rrf vs baseline on bridge all@10: gained 30 lost 5 p=0.0000
+
+## LLM entities only, relations dropped (rule query seeds)
+ppr                          pool-has-both  97.4 | all@5  70.8 all@10  88.2 | bridge all@5  64.2 all@10  85.0
+ppr-rrf                      pool-has-both  97.8 | all@5  69.8 all@10  91.4 | bridge all@5  62.7 all@10  89.3
+paired ppr vs baseline on all@5: gained 7 lost 1 p=0.0703
+paired ppr vs baseline on all@10: gained 12 lost 0 p=0.0005
+paired ppr vs baseline on bridge all@10: gained 12 lost 0 p=0.0005
+paired ppr-rrf vs baseline on all@5: gained 1 lost 0 p=1.0000
+paired ppr-rrf vs baseline on all@10: gained 35 lost 7 p=0.0000
+paired ppr-rrf vs baseline on bridge all@10: gained 35 lost 6 p=0.0000
+
+## LLM-free: paragraph kNN graph and a second retrieval round (graph_free.py)
+knn-ppr / hop2 did not beat the baseline; fused variants were worse (see paired lines)
+
+## Stock NER (dslim/bert-base-NER)
+ppr                          pool-has-both  94.8 | all@5  70.6 all@10  87.2 | bridge all@5  64.0 all@10  83.8
+ppr-rrf                      pool-has-both  95.0 | all@5  69.6 all@10  87.4 | bridge all@5  62.7 all@10  84.0
+paired ppr vs baseline on all@5: gained 6 lost 1 p=0.1250
+paired ppr vs baseline on all@10: gained 8 lost 1 p=0.0391
+paired ppr vs baseline on bridge all@10: gained 8 lost 1 p=0.0391
+paired ppr-rrf vs baseline on all@5: gained 0 lost 0 p=1.0000
+paired ppr-rrf vs baseline on all@10: gained 18 lost 10 p=0.1849
+paired ppr-rrf vs baseline on bridge all@10: gained 18 lost 10 p=0.1849
+
+## dslim + rule union
+ppr                          pool-has-both  95.0 | all@5  70.8 all@10  87.4 | bridge all@5  64.2 all@10  84.0
+ppr-rrf                      pool-has-both  95.6 | all@5  70.0 all@10  88.2 | bridge all@5  63.2 all@10  85.0
+paired ppr vs baseline on all@5: gained 7 lost 1 p=0.0703
+paired ppr vs baseline on all@10: gained 9 lost 1 p=0.0215
+paired ppr vs baseline on bridge all@10: gained 9 lost 1 p=0.0215
+paired ppr-rrf vs baseline on all@5: gained 3 lost 1 p=0.6250
+paired ppr-rrf vs baseline on all@10: gained 24 lost 12 p=0.0652
+paired ppr-rrf vs baseline on bridge all@10: gained 24 lost 12 p=0.0652
+
+## Distilled DistilBERT (labels from the LLM), 2-fold cross-fit, questions 0-499
+ppr                          pool-has-both  97.2 | all@5  70.8 all@10  88.2 | bridge all@5  64.2 all@10  85.0
+ppr-rrf                      pool-has-both  97.2 | all@5  69.6 all@10  90.6 | bridge all@5  62.7 all@10  88.1
+paired ppr vs baseline on all@5: gained 7 lost 1 p=0.0703
+paired ppr vs baseline on all@10: gained 12 lost 0 p=0.0005
+paired ppr vs baseline on bridge all@10: gained 12 lost 0 p=0.0005
+paired ppr-rrf vs baseline on all@5: gained 0 lost 0 p=1.0000
+paired ppr-rrf vs baseline on all@10: gained 30 lost 6 p=0.0001
+paired ppr-rrf vs baseline on bridge all@10: gained 30 lost 6 p=0.0001
+
+## Distilled model held out: trained on questions 0-499, entities for questions 500-999 (Python)
+baseline (rerank pool 30)    pool-has-both  90.4 | all@5  71.6 all@10  86.0 | bridge all@5  65.3 all@10  82.4
+ppr                          pool-has-both  97.8 | all@5  73.0 all@10  89.2 | bridge all@5  67.1 all@10  86.4
+ppr-rrf                      pool-has-both  98.0 | all@5  71.8 all@10  91.6 | bridge all@5  65.6 all@10  89.4
+paired ppr vs baseline on all@5: gained 8 lost 1 p=0.0391
+paired ppr vs baseline on all@10: gained 16 lost 0 p=0.0000
+paired ppr vs baseline on bridge all@10: gained 16 lost 0 p=0.0000
+paired ppr-rrf vs baseline on all@5: gained 1 lost 0 p=1.0000
+paired ppr-rrf vs baseline on all@10: gained 33 lost 5 p=0.0000
+paired ppr-rrf vs baseline on bridge all@10: gained 33 lost 5 p=0.0000
+
+## The Rust extractor (aikoql-semantic, CandleEntityExtractor), held out, questions 500-999
+4941 paragraphs in 109.3s (22 ms each)
+baseline (rerank pool 30)    pool-has-both  90.4 | all@5  71.6 all@10  86.0 | bridge all@5  65.3 all@10  82.4
+ppr                          pool-has-both  97.8 | all@5  72.8 all@10  89.2 | bridge all@5  66.8 all@10  86.4
+ppr-rrf                      pool-has-both  98.0 | all@5  71.8 all@10  91.8 | bridge all@5  65.6 all@10  89.7
+paired ppr vs baseline on all@5: gained 7 lost 1 p=0.0703
+paired ppr vs baseline on all@10: gained 16 lost 0 p=0.0000
+paired ppr vs baseline on bridge all@10: gained 16 lost 0 p=0.0000
+paired ppr-rrf vs baseline on all@5: gained 1 lost 0 p=1.0000
+paired ppr-rrf vs baseline on all@10: gained 33 lost 4 p=0.0000
+paired ppr-rrf vs baseline on bridge all@10: gained 33 lost 4 p=0.0000
+
+## Shared-entity rate, bridge questions (entity_overlap.py): rule 67.0%, LLM 86.0%, dslim 90.4%, union 93.4%, distilled 85.8%

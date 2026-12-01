@@ -445,6 +445,274 @@ fn path_to_string(path: &syn::Path) -> String {
         .join("::")
 }
 
+/// What a function does, in words, for retrieval: where it lives, the types it
+/// takes and returns, what it calls and the messages it carries. A function with
+/// no doc comment is otherwise known by its name and signature alone. Keyed by
+/// entity name (`name`, or `impl Type::name` for methods); nothing here is a
+/// mention, so it never changes how an answer is rendered or scored by count.
+pub fn rust_entity_context(path: &str) -> std::collections::HashMap<String, String> {
+    match std::fs::read_to_string(path) {
+        Ok(src) => rust_entity_context_from_source(&src, Some(path)),
+        Err(_) => std::collections::HashMap::new(),
+    }
+}
+
+/// [`rust_entity_context`] over source text; `file_hint` names the place words.
+pub fn rust_entity_context_from_source(
+    src: &str,
+    file_hint: Option<&str>,
+) -> std::collections::HashMap<String, String> {
+    let mut all = Vec::new();
+    if let Ok(file) = syn::parse_file(src) {
+        context_items(&file.items, &place_words(file_hint), &mut all);
+    }
+    // Entities are keyed by bare name: a name two functions share would hand each
+    // the other's words, so neither gets any.
+    let mut count: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for (name, _) in &all {
+        *count.entry(name.as_str()).or_default() += 1;
+    }
+    let unique: std::collections::HashSet<String> = count
+        .into_iter()
+        .filter(|(_, n)| *n == 1)
+        .map(|(name, _)| name.to_string())
+        .collect();
+    all.into_iter()
+        .filter(|(n, _)| unique.contains(n))
+        .collect()
+}
+
+fn context_items(items: &[syn::Item], place: &str, out: &mut Vec<(String, String)>) {
+    for item in items {
+        match item {
+            syn::Item::Fn(f) if doc_lines(&f.attrs).is_empty() => {
+                out.push((
+                    f.sig.ident.to_string(),
+                    describe_fn(&f.sig, &f.block, None, place),
+                ));
+            }
+            syn::Item::Impl(imp) => {
+                let ty = type_or_trait_name(imp);
+                for inner in &imp.items {
+                    if let syn::ImplItem::Fn(m) = inner {
+                        if !doc_lines(&m.attrs).is_empty() {
+                            continue;
+                        }
+                        out.push((
+                            format!("{}::{}", ty, m.sig.ident),
+                            describe_fn(&m.sig, &m.block, Some(&ty), place),
+                        ));
+                    }
+                }
+            }
+            syn::Item::Mod(m) => {
+                if let Some((_, inner)) = &m.content {
+                    context_items(inner, place, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// "crates/services/api/mcp/src/tools/knowledge.rs" → "tools knowledge".
+fn place_words(file_hint: Option<&str>) -> String {
+    let Some(p) = file_hint else {
+        return String::new();
+    };
+    let parts: Vec<&str> = p
+        .split(['/', '\\'])
+        .filter(|c| !c.is_empty() && *c != "src" && *c != "mod.rs" && *c != "lib.rs")
+        .collect();
+    let tail = &parts[parts.len().saturating_sub(2)..];
+    crate::context::spoken_name(&tail.join(" ").replace(".rs", ""))
+}
+
+/// Calls so common they say nothing about what a function is for.
+const NOISE_CALLS: &[&str] = &[
+    "unwrap",
+    "expect",
+    "clone",
+    "to_string",
+    "to_owned",
+    "into",
+    "from",
+    "new",
+    "default",
+    "ok",
+    "err",
+    "map",
+    "map_err",
+    "and_then",
+    "ok_or",
+    "ok_or_else",
+    "unwrap_or",
+    "unwrap_or_else",
+    "unwrap_or_default",
+    "as_str",
+    "as_ref",
+    "as_bytes",
+    "get",
+    "iter",
+    "collect",
+    "push",
+    "len",
+    "is_empty",
+    "insert",
+    "contains",
+    "format",
+    "join",
+    "split",
+    "filter",
+    "cloned",
+    "copied",
+    "lock",
+    "read",
+    "write",
+    "drop",
+    "some",
+    "none",
+    "eprintln",
+    "println",
+    "assert",
+    "assert_eq",
+    "vec",
+    "json",
+    "matches",
+    "if",
+    "while",
+    "match",
+    "for",
+    "return",
+    "let",
+    "loop",
+    "in",
+    "fn",
+    "pub",
+    "mut",
+    "as",
+    "else",
+    "move",
+    "ref",
+    "dyn",
+    "impl",
+    "where",
+];
+
+/// Words in a signature that name nothing.
+const NOISE_TYPES: &[&str] = &[
+    "fn", "pub", "crate", "self", "Self", "mut", "str", "dyn", "impl", "where", "async", "const",
+    "unsafe", "Result", "Option", "Vec", "String", "Box", "Arc", "Rc", "Some", "None", "Ok", "Err",
+    "u8", "u16", "u32", "u64", "usize", "i32", "i64", "f32", "f64", "bool", "mut", "ref", "static",
+];
+
+fn idents(tokens: &str) -> Vec<(usize, &str)> {
+    let mut out = Vec::new();
+    let b = tokens.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i].is_ascii_alphabetic() || b[i] == b'_' {
+            let start = i;
+            while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
+                i += 1;
+            }
+            out.push((start, &tokens[start..i]));
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+fn describe_fn(
+    sig: &syn::Signature,
+    block: &syn::Block,
+    parent: Option<&str>,
+    place: &str,
+) -> String {
+    let own = sig.ident.to_string();
+    let mut parts: Vec<String> = Vec::new();
+    if !place.is_empty() {
+        parts.push(place.to_string());
+    }
+    if let Some(p) = parent {
+        parts.push(crate::context::spoken_name(p));
+    }
+    // Signature: parameter names and the type names around them.
+    let sig_tokens = sig.to_token_stream().to_string();
+    let mut seen = std::collections::HashSet::new();
+    let sig_words: Vec<String> = idents(&sig_tokens)
+        .into_iter()
+        .map(|(_, w)| w)
+        .filter(|w| *w != own && !NOISE_TYPES.contains(w) && seen.insert(*w))
+        .take(10)
+        .map(crate::context::spoken_name)
+        .collect();
+    if !sig_words.is_empty() {
+        parts.push(sig_words.join(" "));
+    }
+    // Body: what it calls (an identifier directly before `(`) and its messages.
+    let body = block.to_token_stream().to_string();
+    let mut calls: Vec<String> = Vec::new();
+    for (start, w) in idents(&body) {
+        let after = body[start + w.len()..].trim_start();
+        let first = w.chars().next().unwrap_or('_');
+        if after.starts_with('(')
+            && first.is_lowercase()
+            && !NOISE_CALLS.contains(&w)
+            && !calls.iter().any(|c| c == w)
+        {
+            calls.push(w.to_string());
+        }
+    }
+    if !calls.is_empty() {
+        let list: Vec<String> = calls
+            .iter()
+            .take(12)
+            .map(|c| crate::context::spoken_name(c))
+            .collect();
+        parts.push(list.join(" "));
+    }
+    let mut lits: Vec<String> = Vec::new();
+    let mut rest = body.as_str();
+    while let Some(open) = rest.find('"') {
+        let after = &rest[open + 1..];
+        let mut end = None;
+        let mut esc = false;
+        for (i, c) in after.char_indices() {
+            if esc {
+                esc = false;
+            } else if c == '\\' {
+                esc = true;
+            } else if c == '"' {
+                end = Some(i);
+                break;
+            }
+        }
+        let Some(end) = end else { break };
+        let lit = &after[..end];
+        let letters = lit.chars().filter(|c| c.is_alphabetic()).count();
+        if (6..=80).contains(&lit.len())
+            && letters >= 5
+            && lits.len() < 5
+            && !lits.iter().any(|l| l == lit)
+        {
+            lits.push(lit.to_string());
+        }
+        rest = &after[end + 1..];
+    }
+    parts.extend(lits);
+    let mut text = parts.join(". ");
+    if text.len() > 600 {
+        let mut cut = 600;
+        while !text.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        text.truncate(cut);
+    }
+    text
+}
+
 fn type_or_trait_name(imp: &syn::ItemImpl) -> String {
     // impl TraitName for TypeName { ... } or impl TypeName { ... }
     if let Some((_, trait_path, _)) = &imp.trait_ {
@@ -487,6 +755,72 @@ fn use_tree_to_string(tree: &syn::UseTree) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn entity_context_describes_functions_that_have_no_doc_comment() {
+        let src = r#"
+pub(crate) fn tool_remember(k: &Kernel, args: &J) -> Result<J, String> {
+    let koid = commit_object(k, args)?;
+    audit_line("committed a knowledge object with provenance");
+    Ok(json!({"koid": koid}))
+}
+impl Store {
+    pub fn save_row(&self, key: &RowKey) {
+        self.write_row(key.clone());
+    }
+}
+mod inner {
+    fn nested_helper() { fetch_by_idem_key(); }
+}
+"#;
+        let ctx = rust_entity_context_from_source(
+            src,
+            Some("crates/services/api/mcp/src/tools/knowledge.rs"),
+        );
+        let f = &ctx["tool_remember"];
+        for want in [
+            "commit object",
+            "audit line",
+            "committed a knowledge object with provenance",
+            "kernel",
+            "tools knowledge",
+        ] {
+            assert!(f.contains(want), "{want:?} missing from {f:?}");
+        }
+        assert!(!f.contains("clone"), "common std calls are noise: {f:?}");
+        let m = &ctx["impl Store::save_row"];
+        for want in ["store", "write row", "row key"] {
+            assert!(m.contains(want), "{want:?} missing from {m:?}");
+        }
+        assert!(
+            ctx["nested_helper"].contains("fetch by idem key"),
+            "{ctx:?}"
+        );
+        assert!(
+            f.len() <= 600,
+            "bounded for the embedding model: {}",
+            f.len()
+        );
+    }
+
+    #[test]
+    fn entity_context_is_only_for_functions_without_a_doc_comment() {
+        // A doc line is the best description; extra words only dilute it.
+        let src = "/// Reads the ledger. See `fn mention` for the rest.\nfn documented() { fetch_rows(); }\nfn bare() { fetch_rows(); }";
+        let ctx = rust_entity_context_from_source(src, None);
+        assert!(!ctx.contains_key("documented"), "{ctx:?}");
+        assert!(ctx.contains_key("bare"));
+    }
+
+    #[test]
+    fn entity_context_is_dropped_for_a_name_that_two_functions_share() {
+        // Entities are keyed by bare name, so two inline modules with a `helper`
+        // would each get the other's words: neither gets any.
+        let src = "mod a { fn helper() { read_the_ledger(); } } mod b { fn helper() { send_the_mail(); } } fn unique_one() { fetch_rows(); }";
+        let ctx = rust_entity_context_from_source(src, None);
+        assert!(!ctx.contains_key("helper"), "{ctx:?}");
+        assert!(ctx["unique_one"].contains("fetch rows"));
+    }
 
     #[test]
     fn parse_struct_with_doc() {

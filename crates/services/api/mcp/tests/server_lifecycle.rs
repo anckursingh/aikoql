@@ -283,6 +283,18 @@ impl Client {
         }
     }
 
+    /// Like `call`, but the server closing the connection instead of answering is a normal outcome (None).
+    fn call_or_eof(&mut self, method: &str, params: J) -> Option<J> {
+        let id = self.next_id;
+        self.next_id += 1;
+        let frame = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        // a connection the server already closed refuses the write: that is the same outcome as an EOF
+        if writeln!(self.stream, "{frame}").is_err() || self.stream.flush().is_err() {
+            return None;
+        }
+        self.recv()
+    }
+
     fn init(&mut self, token: &str) {
         let r = self.call("initialize", json!({"token": token}));
         assert!(r.get("result").is_some(), "initialize failed: {r}");
@@ -819,8 +831,9 @@ fn sv010b_a_network_token_cannot_reach_server_paths_outside_its_directories() {
         "---\nname: planted\ndescription: should never be read over the network\ntype: project\n---\nbody\n",
     )
     .unwrap();
-    let mut server = Server::spawn(&db, &["tok1:tenA:admin"], &[]);
+    let mut server = Server::spawn(&db, &["tok1:tenA:admin", "tok2::admin"], &[]);
     let mut c = Client::new(server.port(), "tok1");
+    let mut op = Client::new(server.port(), "tok2");
     let out_s = out.to_str().unwrap();
     // an admin token, a real TCP session: every path tool refuses the outside directory
     for (tool, args) in [
@@ -840,8 +853,6 @@ fn sv010b_a_network_token_cannot_reach_server_paths_outside_its_directories() {
             "memory_delete",
             json!({"name": "planted", "memory_dir": out_s}),
         ),
-        ("verify_backup", json!({"backup": out_s})),
-        ("restore", json!({"backup": out_s})),
     ] {
         let r = c.call("tools/call", json!({"name": tool, "arguments": args}));
         assert!(r.to_string().contains("outside"), "{tool} must refuse: {r}");
@@ -849,6 +860,18 @@ fn sv010b_a_network_token_cannot_reach_server_paths_outside_its_directories() {
             !r.to_string().contains("should never be read"),
             "{tool} leaked: {r}"
         );
+    }
+    // the backup tools act on the whole store: the tenant-scoped token is refused outright, and the untenanted network admin token is held to the same
+    // directories
+    for tool in ["verify_backup", "restore"] {
+        let args = json!({"backup": out_s});
+        let r = c.call("tools/call", json!({"name": tool, "arguments": args}));
+        assert!(
+            r.to_string().contains("tenant-scoped"),
+            "{tool} must refuse a tenant token: {r}"
+        );
+        let r = op.call("tools/call", json!({"name": tool, "arguments": args}));
+        assert!(r.to_string().contains("outside"), "{tool} must refuse: {r}");
     }
     // nothing was written, changed or deleted out there
     assert!(!out.join("pwned.md").exists());
@@ -858,6 +881,155 @@ fn sv010b_a_network_token_cannot_reach_server_paths_outside_its_directories() {
     server.stop("sv010b server");
     let _ = std::fs::remove_dir_all(&home);
     let _ = std::fs::remove_dir_all(&out);
+}
+
+// --- sv010c — AK-5: a tenant's token is added and revoked on a running server -----------------------------
+
+/// Is `token` admitted by the server right now? (a fresh connection: initialize and read the answer)
+fn admitted(port: u16, token: &str) -> bool {
+    let mut s = connect(port);
+    let frame =
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"token": token}});
+    if writeln!(s, "{frame}").is_err() {
+        return false;
+    }
+    let mut line = String::new();
+    BufReader::new(s).read_line(&mut line).is_ok_and(|n| n > 0)
+        && serde_json::from_str::<J>(line.trim()).is_ok_and(|f| f.get("result").is_some())
+}
+
+fn wait_until(what: &str, mut cond: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !cond() {
+        assert!(Instant::now() < deadline, "{what}: not true after 20 s");
+        std::thread::sleep(Duration::from_millis(300));
+    }
+}
+
+#[test]
+fn sv010c_tokens_are_added_and_revoked_while_the_server_runs() {
+    let home = std::env::temp_dir().join(format!("aikoql-sv010c-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let file = home.join("tokens");
+    std::fs::write(&file, "# one spec per line\ntok-a:acme:agent\n").unwrap();
+    let mut server = Server::spawn_env(
+        &home.join("kb"),
+        &[],
+        &[],
+        &[("AIKOQL_TCP_TOKEN_FILE", file.to_str().unwrap())],
+    );
+    let port = server.port();
+    let mut a = Client::new(port, "tok-a");
+    let mut listener = Client::new(port, "tok-a"); // sends nothing after it is admitted
+    assert!(!admitted(port, "tok-b"), "tok-b is not in the file yet");
+
+    // a tenant is added: no restart, the connection that exists is untouched
+    std::fs::write(&file, "tok-a:acme:agent\ntok-b:globex:agent\n").unwrap();
+    wait_until("tok-b admitted after the file gained it", || {
+        admitted(port, "tok-b")
+    });
+    assert!(a
+        .call(
+            "tools/call",
+            json!({"name": "list_programs", "arguments": {}})
+        )
+        .get("result")
+        .is_some());
+
+    // a malformed or empty file revokes nothing
+    for bad in ["tok-a:acme:\n", "", "# nothing\n"] {
+        std::fs::write(&file, bad).unwrap();
+        std::thread::sleep(Duration::from_millis(2600));
+        assert!(
+            admitted(port, "tok-b"),
+            "a bad token file ({bad:?}) must not revoke tokens"
+        );
+    }
+
+    // a tenant is removed: new connections are refused, and the connection it already opened stops working
+    std::fs::write(&file, "tok-b:globex:agent\n").unwrap();
+    wait_until("tok-a refused after the file dropped it", || {
+        !admitted(port, "tok-a")
+    });
+    let reply = a.call_or_eof(
+        "tools/call",
+        json!({"name": "list_programs", "arguments": {}}),
+    );
+    assert!(
+        reply.as_ref().is_none_or(|f| f.get("result").is_none()),
+        "a revoked token's open connection still works: {reply:?}"
+    );
+    assert!(
+        listener.recv().is_none(),
+        "a connection that only listens must be closed once its token is revoked"
+    );
+    assert!(admitted(port, "tok-b"));
+    server.crash("sv010c");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// One native frame out: header, payload, CRC (the same layout the server reads).
+fn nat_send(s: &mut TcpStream, request_id: u64, msg_type: u16, payload: &[u8]) {
+    use aikoql_native as nat;
+    let mut frame = nat::header_bytes(0, request_id, msg_type, payload.len() as u32).to_vec();
+    frame.extend_from_slice(payload);
+    frame.extend_from_slice(&nat::crc32(&frame).to_le_bytes());
+    s.write_all(&frame).expect("write native frame");
+}
+
+/// One native frame in: its type, or None when the server closed the connection.
+fn nat_recv(s: &mut TcpStream) -> Option<u16> {
+    use aikoql_native as nat;
+    let mut h = [0u8; nat::HEADER_LEN];
+    s.read_exact(&mut h).ok()?;
+    let parsed = nat::parse_header(&h).ok()?;
+    let mut rest = vec![0u8; parsed.payload_len + 4];
+    s.read_exact(&mut rest).ok()?;
+    Some(parsed.msg_type)
+}
+
+#[test]
+fn sv010d_a_revoked_token_ends_its_native_connection() {
+    use aikoql_native as nat;
+    let home = std::env::temp_dir().join(format!("aikoql-sv010d-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let file = home.join("tokens");
+    std::fs::write(&file, "tok-a:acme:agent\ntok-b:globex:agent\n").unwrap();
+    let native_port = free_port();
+    let native_arg = format!("127.0.0.1:{native_port}");
+    let mut server = Server::spawn_env(
+        &home.join("kb"),
+        &[],
+        &["--native-port", &native_arg],
+        &[("AIKOQL_TCP_TOKEN_FILE", file.to_str().unwrap())],
+    );
+    let mut n = connect(native_port);
+    nat_send(&mut n, 1, nat::HELLO, b"{\"protocol_version\":1,\"capabilities\":[],\"client\":{\"name\":\"sv010d\",\"version\":\"0\"}}");
+    assert_eq!(nat_recv(&mut n), Some(nat::HELLO));
+    nat_send(&mut n, 2, nat::AUTH, b"{\"token\":\"tok-a\"}");
+    assert_eq!(nat_recv(&mut n), Some(nat::AUTH), "tok-a authenticates");
+    nat_send(&mut n, 3, nat::PING, b"{}");
+    assert_eq!(
+        nat_recv(&mut n),
+        Some(nat::PING),
+        "an authenticated connection is served"
+    );
+
+    std::fs::write(&file, "tok-b:globex:agent\n").unwrap();
+    wait_until(
+        "tok-a refused on the line transport once the file dropped it",
+        || !admitted(server.port(), "tok-a"),
+    );
+    // the client sends nothing: the server closes the connection by itself (the idle read wakes every 200 ms)
+    let reply = nat_recv(&mut n);
+    assert!(
+        reply.is_none(),
+        "a revoked token's native connection was still open and answered: {reply:?}"
+    );
+    server.crash("sv010d");
+    let _ = std::fs::remove_dir_all(&home);
 }
 
 // --- sv011 — the MCP transaction tools (P5-M10 deferral) ---------------------------------

@@ -9,11 +9,48 @@ use crate::{
 use std::sync::LazyLock;
 
 use crate::session::*;
+/// The one indexed project, for a lookup that does not name it: an agent cannot be expected to know a 32-character id.
+/// Nothing indexed, or several, is an error that says what to do.
+fn only_indexed_project(k: &Kernel, args: &J) -> Result<String, String> {
+    let snaps = k
+        .scan_by_type(&subject_of(args), "aikoql:ingested-directory")
+        .map_err(|e| e.to_string())?;
+    match snaps.as_slice() {
+        [] => Err("no project is indexed here: run `aikoql ingest-dir . <db>` first (see docs/AGENT-SETUP.md)".into()),
+        [one] => Ok(one.koid.to_hex()),
+        many => Err(format!(
+            "several projects are indexed here, pass `koid`: {}",
+            many.iter()
+                .map(|ko| format!(
+                    "{} ({})",
+                    ko.koid.to_hex(),
+                    match ko.properties.get("source_path") {
+                        Some(Value::Text(t)) => t.as_str(),
+                        _ => "?",
+                    }
+                ))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+    }
+}
+
 pub(crate) fn tool_compile_context(k: &Kernel, args: &J, db_path: &str) -> Result<J, String> {
-    let hex = args
-        .get("koid")
-        .and_then(|v| v.as_str())
-        .ok_or("missing: koid")?;
+    // `koid` is optional when exactly one project is indexed
+    let found;
+    let (args, hex) = match args.get("koid").and_then(|v| v.as_str()) {
+        Some(h) => (args, h),
+        None => {
+            found = only_indexed_project(k, args)?;
+            let mut with = args.clone();
+            with["koid"] = json!(found);
+            return tool_compile_context_inner(k, &with, db_path, &found);
+        }
+    };
+    tool_compile_context_inner(k, args, db_path, hex)
+}
+
+fn tool_compile_context_inner(k: &Kernel, args: &J, db_path: &str, hex: &str) -> Result<J, String> {
     let task = args
         .get("task")
         .and_then(|v| v.as_str())
@@ -23,7 +60,19 @@ pub(crate) fn tool_compile_context(k: &Kernel, args: &J, db_path: &str) -> Resul
         .and_then(|v| v.as_u64())
         .unwrap_or(2000) as usize;
 
-    let ir = get_ir_for_koid(k, args, db_path)?;
+    // The snapshot object is read once (it holds the whole IR and every embedding: decoding it costs tens of ms).
+    let snapshot = KOID::from_hex(hex)
+        .ok()
+        .and_then(|koid| k.get(KnowledgeContext::from(subject_of(args)), &koid).ok());
+    let ir = match &snapshot {
+        Some(ko) => cache_get_or_load(
+            &IR_CACHE,
+            (ir_cache_key(hex, &subject_of(args)), ko.commit_ts),
+            2,
+            || get_ir_for_koid(k, args, db_path),
+        )?,
+        None => Arc::new(get_ir_for_koid(k, args, db_path)?),
+    };
     // v0.3 K5: append matched agent experiences — prior runs the caller is
     // allowed to read, gated by reuse conditions and ranked by confidence.
     // Bounded by `limit`; the IR budget governs the core package.
@@ -45,24 +94,50 @@ pub(crate) fn tool_compile_context(k: &Kernel, args: &J, db_path: &str) -> Resul
     // do (ingest alone writes them). Skip the embed otherwise: a scalar-CPU
     // forward pass (~seconds) inside the caller's socket budget is pure
     // waste (device-eval: embed ran, scored nothing, client timed out).
-    let semantic_possible = KOID::from_hex(hex)
-        .ok()
-        .and_then(|koid| k.get(KnowledgeContext::from(subject_of(args)), &koid).ok())
-        .and_then(|ko| match ko.properties.get("entity_embeddings") {
-            Some(Value::Text(t)) if !t.is_empty() => Some(()),
-            _ => None,
-        })
-        .is_some();
-    let (semantic, semantic_ran) = if semantic_possible {
-        match k.embed_text(task, None) {
-            Ok(task_emb) if !task_emb.is_empty() => match semantic_scores(k, args, &task_emb) {
-                Some(scores) => (Some(scores), true),
-                None => (None, false),
-            },
-            _ => (None, false),
-        }
+    let semantic_possible = snapshot
+        .as_ref()
+        .is_some_and(|ko| entity_embedding_bytes(ko).is_some_and(|b| !b.is_empty()));
+    // The model that made this index's embeddings (absent on indexes from before it was recorded).
+    let recorded_model =
+        snapshot
+            .as_ref()
+            .and_then(|ko| match ko.properties.get("embedding_model") {
+                Some(Value::Text(t)) => Some(t.clone()),
+                _ => None,
+            });
+    // Why the answer is keyword-only, when it is: never leave the caller guessing.
+    let (semantic, semantic_ran, semantic_note) = if !semantic_possible {
+        (
+            None,
+            false,
+            Some(
+                "this index has no embeddings (it was ingested without an embedding model)"
+                    .to_string(),
+            ),
+        )
+    } else if let Err(why) =
+        semantic_compatibility(recorded_model.as_deref(), k.embedding_identity().as_deref())
+    {
+        (None, false, Some(why))
     } else {
-        (None, false)
+        match crate::tools::query::embed_query(k, task) {
+            (Some(task_emb), _) if !task_emb.is_empty() => {
+                match semantic_scores(k, args, &task_emb) {
+                    Some(scores) => (Some(scores), true, None),
+                    None => (
+                        None,
+                        false,
+                        Some("the index's stored embeddings could not be read".to_string()),
+                    ),
+                }
+            }
+            (Some(_), _) => (
+                None,
+                false,
+                Some("the embedding model returned an empty vector".to_string()),
+            ),
+            (None, why) => (None, false, why),
+        }
     };
 
     // Compile context package — cached per (task, budget, knowledge hash,
@@ -110,16 +185,41 @@ pub(crate) fn tool_compile_context(k: &Kernel, args: &J, db_path: &str) -> Resul
         md.push_str(&section);
     }
 
-    let pkg_json = serde_json::to_value(&pkg).map_err(|e| format!("serialize package: {}", e))?;
-    Ok(serde_json::json!({
+    let mut out = serde_json::json!({
         "context_markdown": md,
-        "package": pkg_json,
         "koid": hex,
         "task": task,
         "token_budget": token_budget,
         "semantic": semantic_ran,
         "experiences": experience_json,
-    }))
+    });
+    if let Some(note) = semantic_note {
+        out["semantic_note"] = serde_json::Value::String(note);
+    }
+    // An index lags the working tree: say what this answer was built from and when, so the agent can
+    // decide whether to trust it (compare `source_revision` with the checkout's HEAD, or re-index).
+    if let Some(ko) = &snapshot {
+        let text = |key: &str| match ko.properties.get(key) {
+            Some(Value::Text(t)) => json!(t),
+            _ => J::Null,
+        };
+        out["index"] = json!({
+            "source_path": text("source_path"),
+            "source_revision": text("source_revision"),
+            "indexed_at_ms": crate::helpers::commit_ts_millis(ko.commit_ts),
+        });
+    }
+    // the structured package is about three times the size of the markdown and an
+    // agent reading the markdown does not need it: `include_package: false` leaves it out
+    if args
+        .get("include_package")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true)
+    {
+        out["package"] =
+            serde_json::to_value(&pkg).map_err(|e| format!("serialize package: {}", e))?;
+    }
+    Ok(out)
 }
 
 /// Cosine similarity of every stored entity embedding against the task
@@ -128,6 +228,18 @@ pub(crate) fn tool_compile_context(k: &Kernel, args: &J, db_path: &str) -> Resul
 /// KO and cached in-process (parsing a ~10MB JSON string per call would
 /// dominate the request).
 pub(crate) type EmbeddingMap = HashMap<String, Vec<f32>>;
+
+/// The snapshot's entity vectors: the binary property, or the JSON text older snapshots carry.
+fn entity_embedding_bytes(ko: &aikoql_kernel::knowledge::kom::KnowledgeObject) -> Option<&[u8]> {
+    match (
+        ko.properties.get("entity_embeddings_f16"),
+        ko.properties.get("entity_embeddings"),
+    ) {
+        (Some(Value::Bytes(b)), _) => Some(b),
+        (_, Some(Value::Text(t))) => Some(t.as_bytes()),
+        _ => None,
+    }
+}
 
 pub(crate) fn semantic_scores(
     k: &Kernel,
@@ -148,11 +260,8 @@ pub(crate) fn semantic_scores(
     let koid = KOID::from_hex(hex).ok()?;
     let ctx = KnowledgeContext::from(subject_of(args));
     let ko = k.get(ctx, &koid).ok()?;
-    let txt = match ko.properties.get("entity_embeddings") {
-        Some(Value::Text(t)) => t,
-        _ => return None, // snapshot predates semantic ingest → lexical-only
-    };
-    let parsed: HashMap<String, Vec<f32>> = serde_json::from_str(txt).ok()?;
+    // none: snapshot predates semantic ingest → lexical-only
+    let parsed = aikoql_ingestion::decode_embeddings(entity_embedding_bytes(&ko)?)?;
     let arc = Arc::new(parsed);
     EMB_CACHE
         .lock()
@@ -161,6 +270,59 @@ pub(crate) fn semantic_scores(
         .insert(hex.to_string(), arc.clone());
     Some(score_map(arc, task_emb))
 }
+
+/// An index is scored only with the model that made its embeddings: another
+/// model of the same size gives plausible-looking, meaningless similarities.
+/// An unrecorded or unknown identity (older index, provider that cannot say) is allowed.
+fn semantic_compatibility(recorded: Option<&str>, served: Option<&str>) -> Result<(), String> {
+    match (recorded.filter(|r| !r.is_empty()), served.filter(|s| !s.is_empty())) {
+        (Some(r), Some(s)) if r != s => Err(format!(
+            "keyword-only: this index was embedded with {r} but the server embeds questions with {s}; \
+             serve with {r}, or re-ingest with {s}"
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// Cached values by (name, version), oldest first.
+pub(crate) type KeyedCache<T> = Mutex<Vec<((String, u64), Arc<T>)>>;
+
+/// A small most-recent-first cache keyed by (name, version): a hit returns the stored value, a different version
+/// loads again, and at most `cap` entries are kept (the oldest goes first). A failed load stores nothing.
+pub(crate) fn cache_get_or_load<T>(
+    cache: &KeyedCache<T>,
+    key: (String, u64),
+    cap: usize,
+    load: impl FnOnce() -> Result<T, String>,
+) -> Result<Arc<T>, String> {
+    // justified: Mutex poison is unrecoverable
+    if let Some((_, v)) = cache.lock().unwrap().iter().find(|(k, _)| *k == key) {
+        return Ok(v.clone());
+    }
+    let value = Arc::new(load()?);
+    // justified: Mutex poison is unrecoverable
+    let mut c = cache.lock().unwrap();
+    c.push((key, value.clone()));
+    while c.len() > cap {
+        c.remove(0);
+    }
+    Ok(value)
+}
+
+/// The parsed IR of a snapshot, kept per (koid, commit time): parsing a 36,000-entity IR cost about 85 ms on every
+/// lookup. Any re-ingest or update changes the commit time, so the cache can never serve older knowledge.
+/// The parsed-index cache is process-wide, so its key names the caller as well as the project: an entry one subject loaded is never served to another (the
+/// lookup is already gated on the caller being able to read the snapshot; this keeps it right if that gate ever moves).
+pub(crate) fn ir_cache_key(hex: &str, subject: &crate::Subject) -> String {
+    format!(
+        "{hex}\u{1}{}\u{1}{}",
+        subject.tenant.as_deref().unwrap_or(""),
+        subject.name
+    )
+}
+
+static IR_CACHE: LazyLock<KeyedCache<aikoql_ingestion::KnowledgeIr>> =
+    LazyLock::new(|| Mutex::new(Vec::new()));
 
 pub(crate) fn score_map(map: Arc<EmbeddingMap>, task_emb: &[f32]) -> HashMap<String, f32> {
     map.iter()
@@ -738,4 +900,89 @@ pub(crate) fn tool_save_ontology(k: &Kernel, args: &J) -> Result<J, String> {
         "source": "manual",
         "namespace": def.namespace,
     }))
+}
+
+#[cfg(test)]
+mod embedding_identity_tests {
+    use super::semantic_compatibility;
+
+    #[test]
+    fn an_index_from_another_model_is_not_scored_with_this_one() {
+        // Same dimension, different model: the cosines would be noise.
+        let e = semantic_compatibility(Some("a/model-one"), Some("b/model-two")).unwrap_err();
+        assert!(
+            e.contains("a/model-one") && e.contains("b/model-two"),
+            "{e}"
+        );
+        assert!(e.contains("re-ingest"), "says how to fix it: {e}");
+    }
+
+    #[test]
+    fn matching_unknown_or_unrecorded_identities_are_compatible() {
+        assert!(semantic_compatibility(Some("m"), Some("m")).is_ok());
+        // an index from before identities were recorded, or a provider that cannot say:
+        assert!(semantic_compatibility(None, Some("m")).is_ok());
+        assert!(semantic_compatibility(Some("m"), None).is_ok());
+        assert!(semantic_compatibility(Some(""), Some("m")).is_ok());
+        assert!(semantic_compatibility(Some("m"), Some("")).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod keyed_cache_tests {
+    use super::cache_get_or_load;
+    use std::sync::{Arc, Mutex};
+
+    /// Codex review: the parsed-index cache is process-wide; its key names the caller as well as the project, so one subject's entry is never served to another.
+    #[test]
+    fn the_ir_cache_key_names_the_caller() {
+        use super::ir_cache_key;
+        let alice = crate::Subject::with_roles("alice", &["agent"]).in_tenant("acme");
+        let bob = crate::Subject::with_roles("bob", &["agent"]).in_tenant("acme");
+        let bob_other = crate::Subject::with_roles("bob", &["agent"]).in_tenant("globex");
+        let k = |h: &str, s: &crate::Subject| ir_cache_key(h, s);
+        assert_eq!(k("abc", &alice), k("abc", &alice));
+        assert_ne!(
+            k("abc", &alice),
+            k("abc", &bob),
+            "two subjects of one tenant"
+        );
+        assert_ne!(
+            k("abc", &bob),
+            k("abc", &bob_other),
+            "one name in two tenants"
+        );
+        assert_ne!(k("abc", &alice), k("abd", &alice), "two projects");
+    }
+
+    #[test]
+    fn a_cached_value_is_reused_until_its_version_changes_and_the_oldest_is_evicted() {
+        let cache: super::KeyedCache<String> = Mutex::new(Vec::new());
+        let loads = Mutex::new(0u32);
+        let load = |v: &str| {
+            let loads = &loads;
+            let v = v.to_string();
+            move || {
+                *loads.lock().unwrap() += 1;
+                Ok::<String, String>(v)
+            }
+        };
+        let a1 = cache_get_or_load(&cache, ("kb".into(), 1), 2, load("v1")).unwrap();
+        let a2 = cache_get_or_load(&cache, ("kb".into(), 1), 2, load("never loaded")).unwrap();
+        assert!(
+            Arc::ptr_eq(&a1, &a2) && *loads.lock().unwrap() == 1,
+            "same key: no second load"
+        );
+        // the snapshot was re-ingested: a new commit time must not serve the old value
+        let b = cache_get_or_load(&cache, ("kb".into(), 2), 2, load("v2")).unwrap();
+        assert_eq!(*b, "v2");
+        cache_get_or_load(&cache, ("other".into(), 1), 2, load("o")).unwrap();
+        assert_eq!(cache.lock().unwrap().len(), 2, "bounded");
+        // ("kb", 1) was the oldest: gone, so it loads again
+        cache_get_or_load(&cache, ("kb".into(), 1), 2, load("v1 again")).unwrap();
+        assert_eq!(*loads.lock().unwrap(), 4);
+        // a failed load is an error and caches nothing
+        let err = cache_get_or_load::<String>(&cache, ("bad".into(), 9), 2, || Err("boom".into()));
+        assert!(err.is_err() && cache.lock().unwrap().iter().all(|((k, _), _)| k != "bad"));
+    }
 }

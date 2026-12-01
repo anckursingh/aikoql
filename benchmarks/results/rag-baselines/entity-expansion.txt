@@ -1,0 +1,4 @@
+pool 30 (no expansion)             pool-has-both  89.4 | all@5  69.6 all@10  85.8 | bridge all@5  62.7 all@10  82.0
++ entities of top-3, add 10        pool-has-both  92.4 | all@5  70.8 all@10  87.2 | bridge all@5  64.2 all@10  83.8
++ entities of top-5, add 10        pool-has-both  91.6 | all@5  70.4 all@10  86.8 | bridge all@5  63.7 all@10  83.2
++ entities of top-5, add 20        pool-has-both  92.6 | all@5  71.0 all@10  87.6 | bridge all@5  64.5 all@10  84.3

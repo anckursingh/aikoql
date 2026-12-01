@@ -22,8 +22,18 @@ sha2 = { version = "0.10", optional = true }
 # has no musl build in the cross image. tokio+rustls-tls is pure Rust (ring).
 hf-hub = { version = "0.4.3", optional = true, default-features = false, features = ["tokio", "rustls-tls"] }
 
+# macOS: matrix multiplication through the Accelerate framework (Apple's BLAS), the same library PyTorch uses there.
+# Without it the CPU math is several times slower. Linux and Windows builds are unchanged.
+[target.'cfg(target_os = "macos")'.dependencies]
+candle-core = { version = "0.9", optional = true, features = ["accelerate"] }
+accelerate-src = { version = "0.3", optional = true }
+
 [features]
 default = ["embedding-candle"]
 embedding-openai = ["dep:ureq"]
+# GPU builds, opt-in: the default build is CPU only and portable. `cuda` needs the NVIDIA CUDA toolkit (nvcc) at build time
+# and CUDA_COMPUTE_CAP set for the card; `metal` is macOS only.
+cuda = ["embedding-candle", "candle-core/cuda", "candle-nn/cuda", "candle-transformers/cuda"]
+metal = ["embedding-candle", "candle-core/metal", "candle-nn/metal", "candle-transformers/metal"]
 embedding-candle = ["dep:candle-core", "dep:candle-nn", "dep:tokio", "dep:sha2",
                     "dep:candle-transformers", "dep:tokenizers", "dep:hf-hub"]

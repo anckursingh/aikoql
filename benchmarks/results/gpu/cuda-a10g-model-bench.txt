@@ -1,0 +1,43 @@
+# Hugging Face Jobs, flavor a10g-small (NVIDIA A10G, compute capability 8.6), nvidia/cuda:12.8.1-devel-ubuntu24.04, release build with --features cuda.
+# CPU rows are the same machine's 4 vCPUs. Job runtime 776 s (about $0.22). Compile lines removed.
+
+=== GPU
+name, compute_cap, memory.total [MiB], driver_version
+NVIDIA A10G, 8.6, 23028 MiB, 620.70.06
+=== nvcc
+Cuda compilation tools, release 12.8, V12.8.93
+Build cuda_12.8.r12.8/compiler.35583870_0
+=== rustc 1.100.0 (0ef1bc386 2026-11-09)
+=== build: --features cuda, CUDA_COMPUTE_CAP=86  (12:13:21)
+    Finished `release` profile [optimized] target(s) in 8m 43s
+=== build exit done (12:22:05)
+=== model install
+Installed sentence-transformers/all-MiniLM-L6-v2 into /root/.aikoql/models/all-MiniLM-L6-v2
+Installed cross-encoder/ms-marco-MiniLM-L-6-v2 into /root/.aikoql/models/ms-marco-MiniLM-L-6-v2
+Installed anckursingh/aikoql into /root/.aikoql/models/aikoql
+The server and ingest-dir will pick them up on their next start.
+=== model bench --device cuda
+models on cuda:0 against the cpu (5 runs each, median)
+embedder   cpu     59.7 ms | cuda:0      2.4 ms | cosine to the cpu vector 1.00000
+reranker   cpu    648.2 ms | cuda:0     14.7 ms | 30 passages, largest score difference 0.0000, same ranking: yes
+entities   cpu     68.1 ms | cuda:0      2.3 ms | same entities: yes (7 found)
+tagger     5 varied texts x3 identical to the cpu: yes
+overlap    all three at once on cuda:0: 27 embeddings, 24 rerankings and 9 tagger runs checked against the cpu, 0 mismatches
+ok: cuda:0 agrees with the cpu
+bench exit code: 0
+=== model bench --device cpu (the same machine's CPU, for scale)
+embedder   cpu     60.1 ms | cpu     60.9 ms | cosine to the cpu vector 1.00000
+reranker   cpu    706.8 ms | cpu    707.4 ms | 30 passages, largest score difference 0.0000, same ranking: yes
+entities   cpu     66.8 ms | cpu     67.2 ms | same entities: yes (7 found)
+tagger     5 varied texts x3 identical to the cpu: yes
+the device is the cpu: this compared the cpu with itself (a GPU needs a build with --features cuda or metal)
+ok: cpu agrees with the cpu
+=== GPU tests in aikoql-semantic (all three models at once)
+test device::tests::the_cpu_needs_no_lock_and_a_gpu_lock_is_exclusive_and_try_never_waits ... ok
+test device::tests::auto_never_fails_and_a_gpu_the_build_lacks_is_an_error_that_says_how_to_build_it ... ok
+overlap: 9 embeds and 12 reranks agreed with the CPU while the tagger ran
+test entities::tests::all_three_models_at_once_on_a_gpu_each_give_the_cpus_answer ... ok
+test entities::tests::a_gpu_gives_the_cpus_entities_for_short_and_long_texts_every_time ... ok
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 48 filtered out; finished in 2.40s
+=== DONE (12:25:50)
+Hint: If the job is still running, use `hf jobs logs -f anckursingh/6b057e65aba0b0fd660a9818` to stream new logs until it completes.

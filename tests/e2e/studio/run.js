@@ -21,6 +21,7 @@ const os = require('os');
 const path = require('path');
 
 const ROOT = path.resolve(__dirname, '../../..');
+// an installed embedding model in the user's home would change the Ask fallback (vector hits for an unknowable question): the run uses none
 const BIN = process.env.AIKOQL_BIN || path.join(ROOT, 'target/debug/aikoql');
 const PW = 'e2e-pw-12345';
 const HOSTILE = '<img src=x onerror=window.__pwned=1>';
@@ -85,7 +86,7 @@ async function checkChatDisabledNotice(browser) {
   const port = await freePort();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aikoql-studio-e2e-nochat-'));
   const server = spawn(BIN, ['serve', '--metrics-addr', `127.0.0.1:${port}`, path.join(dir, 'db')], {
-    env: { ...process.env, AIKOQL_ADMIN_PASSWORD: PW }, stdio: 'ignore',
+    env: { ...process.env, AIKOQL_ADMIN_PASSWORD: PW, AIKOQL_MODEL_DIR: path.join(dir, 'no-models') }, stdio: 'ignore',
   });
   try {
     const base = `http://127.0.0.1:${port}`;
@@ -118,7 +119,7 @@ async function main() {
   const chatStub = await startChatStub(chatState);
   fs.writeFileSync(path.join(dir, 'aikoql.toml'), `[ingestion]\nmax_pages = 2\n[chat]\nurl = "http://127.0.0.1:${chatStub.address().port}"\nmodel = "e2e-stub"\n\n` + sourcesToml);
   const server = spawn(BIN, ['serve', '--config', path.join(dir, 'aikoql.toml'), '--metrics-addr', `127.0.0.1:${port}`, path.join(dir, 'db')], {
-    env: { ...process.env, AIKOQL_ADMIN_PASSWORD: PW, E2E_CRM_DB: crmDb, E2E_SHOP_DB: shopDb, E2E_WEIRD_DB: weirdDb }, stdio: ['ignore', 'ignore', 'pipe'],
+    env: { ...process.env, AIKOQL_MODEL_DIR: path.join(dir, 'no-models'), AIKOQL_ADMIN_PASSWORD: PW, E2E_CRM_DB: crmDb, E2E_SHOP_DB: shopDb, E2E_WEIRD_DB: weirdDb }, stdio: ['ignore', 'ignore', 'pipe'],
   });
   let serverLog = ''; server.stderr.on('data', d => { serverLog += d; });
   let browser;

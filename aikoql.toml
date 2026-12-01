@@ -83,10 +83,19 @@ base_url = "http://localhost:11434"
 model = "all-MiniLM-L6-v2"
 # API key for remote services (omit for Ollama — no auth needed).
 # api_key = "sk-..."
-# Candle: download all-MiniLM-L6-v2 at serve start when it is not installed
-# (once; later starts load it locally). Off by default — the server never
-# downloads unasked. Env: AIKOQL_MODEL_AUTO_INSTALL=1 (overrides this).
+# Candle: download the default models (all-MiniLM-L6-v2, the reranker and the
+# entity tagger, about 424 MB together) at serve start when they are not
+# installed (once; later starts load them locally). A reranker or entity model
+# you turned off ("none") or named yourself is not fetched. Off by default —
+# the server never downloads unasked. Env: AIKOQL_MODEL_AUTO_INSTALL=1 (overrides this).
 # auto_install = true
+# The optional stages. Empty = the default model when installed; "none" = off; or another
+# installed model. Env: AIKOQL_RERANK_MODEL, AIKOQL_ENTITY_MODEL.
+# rerank_model = ""
+# entity_model = ""
+# How much the keyword list counts when a memory search fuses it with the vector list. 1.0 = the plain
+# fusion (default); 0 = the vector list alone, which suits a strong embedder (bge-large). Env: AIKOQL_TEXT_WEIGHT.
+# text_weight = 1.0
 
 [logging]
 # Log level: trace, debug, info, warn, error

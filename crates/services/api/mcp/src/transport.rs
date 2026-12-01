@@ -155,6 +155,9 @@ pub(crate) fn handle_tcp_client(
     // P5-M11: connection-scoped transaction handles (sv011).
     let txns: TxnRegistry = Mutex::new(HashMap::new());
     let mut authenticated = false;
+    // AK-5: the token and identity this connection was admitted as; checked before every request, so revoking or re-issuing the token ends the
+    // sessions it opened and not only new ones
+    let mut admitted_as: Option<(String, crate::session::TcpIdentity)> = None;
     // P5-M11: capped frame reads — an oversized line drops the connection
     // (bounded allocation, never a crash), and a trickling line can still
     // complete. `reader.lines()` reads unbounded, so this replaces it.
@@ -175,6 +178,13 @@ pub(crate) fn handle_tcp_client(
                 {
                     if SHUTDOWN_FLAG.load(Ordering::Relaxed) {
                         break 'conn;
+                    }
+                    // AK-5: a connection that only listens (a live-query subscriber) is dropped too once its token is revoked
+                    if let Some((token, ident)) = &admitted_as {
+                        if !auth.still_holds(token, ident) {
+                            warn!(%peer, "TCP client dropped: its token was revoked or changed");
+                            break 'conn;
+                        }
                     }
                     continue;
                 }
@@ -230,6 +240,7 @@ pub(crate) fn handle_tcp_client(
                         session.tenant = ident.tenant.clone();
                         session.roles = ident.roles.clone();
                         authenticated = true;
+                        admitted_as = Some((token.to_string(), ident));
                         info!(%peer, roles = %session.roles.join(","), "TCP client authenticated");
                     }
                     None => {
@@ -261,6 +272,23 @@ pub(crate) fn handle_tcp_client(
                     );
                 }
                 warn!(%peer, method = %method, "TCP client rejected: unauthenticated");
+                break 'conn;
+            }
+        }
+        if let Some((token, ident)) = &admitted_as {
+            if !auth.still_holds(token, ident) {
+                let mut out = writer.lock().unwrap(); // justified: Mutex poison is unrecoverable
+                if let Some(id) = msg.get("id").cloned() {
+                    write_frame(
+                        &mut *out,
+                        err_frame(
+                            &id,
+                            -32001,
+                            "token revoked or changed: connect again with a current token",
+                        ),
+                    );
+                }
+                warn!(%peer, "TCP client dropped: its token was revoked or changed");
                 break 'conn;
             }
         }
@@ -571,13 +599,13 @@ mod tcp_auth_tests {
         let init = c.init("user1");
         assert!(init.get("error").is_none(), "expected auth ok, got {init}");
         for _ in 0..3 {
-            let r = c.call("metrics", json!({}));
+            let r = c.call("list_programs", json!({}));
             assert!(
                 r.get("error").is_none(),
                 "call under limit must pass, got {r}"
             );
         }
-        let r = c.call("metrics", json!({}));
+        let r = c.call("list_programs", json!({}));
         let msg = r
             .get("error")
             .and_then(|e| e.get("message"))
@@ -585,7 +613,7 @@ mod tcp_auth_tests {
             .unwrap_or_default();
         assert!(msg.contains("rate limit exceeded"), "got {r}");
         // Error frame, not a drop — the next call is also rejected, not EOF.
-        assert!(c.call("metrics", json!({})).get("error").is_some());
+        assert!(c.call("list_programs", json!({})).get("error").is_some());
     }
 
     #[test]
@@ -602,13 +630,13 @@ mod tcp_auth_tests {
         }
         for _ in 0..2 {
             assert!(
-                a.call("metrics", json!({})).get("error").is_none(),
+                a.call("list_programs", json!({})).get("error").is_none(),
                 "conn A under limit"
             );
         }
         // Conn B shares the same principal budget — one call fills it.
         assert!(
-            b.call("metrics", json!({})).get("error").is_none(),
+            b.call("list_programs", json!({})).get("error").is_none(),
             "conn B shares the remaining budget"
         );
         // Budget exhausted: BOTH connections are now rejected.
@@ -620,7 +648,7 @@ mod tcp_auth_tests {
             .unwrap_or_default()
             .to_string();
         assert!(msg.contains("rate limit exceeded"), "got {msg}");
-        assert!(a.call("metrics", json!({})).get("error").is_some());
+        assert!(a.call("list_programs", json!({})).get("error").is_some());
     }
 
     #[test]
@@ -685,8 +713,11 @@ mod tcp_auth_tests {
             "per-call admin roles must not elevate: {r}"
         );
         // Non-privileged tool works.
-        let r = c.call("metrics", json!({}));
-        assert!(r.get("result").is_some(), "metrics should succeed: {r}");
+        let r = c.call("list_programs", json!({}));
+        assert!(
+            r.get("result").is_some(),
+            "list_programs should succeed: {r}"
+        );
     }
 
     #[test]

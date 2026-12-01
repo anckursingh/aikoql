@@ -1,0 +1,262 @@
+[
+ {
+  "instance_id": "django__django-12754",
+  "arm": "B",
+  "answer": "FILES: django/db/migrations/autodetector.py\nFUNCTIONS: MigrationAutodetector.generate_created_models\n\nThis checkout already seems to contain the fix. `generate_created_models` (lines 564-573) already adds a dependency on the base model's `RemoveField` when the new subclass redeclares that field. `te",
+  "file_hit": true,
+  "all_files": true,
+  "function_hit": true,
+  "lookups": [
+   {
+    "task": "autodetector generate_removed_fields RemoveField ordering dependency when creating model subclass with field moved from base class (CreateModel before RemoveField)",
+    "file_rank": 2,
+    "fn_rank": null,
+    "bullets": 21,
+    "top": [
+     "- **AutodetectorTests::test_add_model_with_field_removed_from_base_model** (Method) [`/tmp",
+     "- **MigrationAutodetector::_generate_removed_field** (Method) [`/tmp/swe/repos/django/djan",
+     "- **MigrationAutodetector::generate_removed_fields** (Method) [`/tmp/swe/repos/django/djan"
+    ]
+   }
+  ],
+  "tokens": 119868,
+  "cost_usd": 0.1026186,
+  "turns": 7,
+  "wall_s": 34.2,
+  "fp": "f71ce8b3983c"
+ },
+ {
+  "instance_id": "django__django-13028",
+  "arm": "B",
+  "answer": "FILES: django/db/models/sql/query.py\nFUNCTIONS: Query.check_filterable",
+  "file_hit": true,
+  "all_files": true,
+  "function_hit": true,
+  "lookups": [
+   {
+    "task": "check_filterable raises NotSupportedError disallowed in the filter clause when value has filterable=False attribute",
+    "file_rank": 2,
+    "fn_rank": 2,
+    "bullets": 21,
+    "top": [
+     "- **ModelAdminChecks::_check_list_filter_item** (Method) [`/tmp/swe/repos/django/django/co",
+     "- **Query::check_filterable** (Method) [`/tmp/swe/repos/django/django/db/models/sql/query.",
+     "- **/tmp/swe/repos/django/django/contrib/admin/checks.py** (file) [`/tmp/swe/repos/django/"
+    ]
+   }
+  ],
+  "tokens": 54471,
+  "cost_usd": 0.0629892,
+  "turns": 4,
+  "wall_s": 13.9,
+  "fp": "f71ce8b3983c"
+ },
+ {
+  "instance_id": "django__django-13089",
+  "arm": "B",
+  "answer": "FILES: django/core/cache/backends/db.py\nFUNCTIONS: DatabaseCache._cull\n\nNote: in this checkout `_cull` already has an `if last_cache_key:` guard around the second `cursor.execute` (lines 270-275). The code the issue describes, `cursor.fetchone()[0]` passed straight into the DELETE, is not present he",
+  "file_hit": true,
+  "all_files": true,
+  "function_hit": true,
+  "lookups": [
+   {
+    "task": "database cache backend _cull fetchone returns None 'NoneType' object is not subscriptable cache_key_culling_sql",
+    "file_rank": 5,
+    "fn_rank": 5,
+    "bullets": 24,
+    "top": [
+     "- **BaseDatabaseOperations::cache_key_culling_sql** (Method) [`/tmp/swe/repos/django/djang",
+     "- **DatabaseOperations::cache_key_culling_sql** (Method) [`/tmp/swe/repos/django/django/db",
+     "- **BaseCache::get_or_set** (Method) [`/tmp/swe/repos/django/django/core/cache/backends/ba"
+    ]
+   }
+  ],
+  "tokens": 53265,
+  "cost_usd": 0.063588,
+  "turns": 4,
+  "wall_s": 16.6,
+  "fp": "f71ce8b3983c"
+ },
+ {
+  "instance_id": "django__django-13112",
+  "arm": "B",
+  "answer": "FILES: django/db/models/fields/related.py\nFUNCTIONS: ForeignObject.deconstruct\n\n`ForeignObject.deconstruct` is at `django/db/models/fields/related.py:576`. When the target is a model class, line 591 sets `kwargs['to'] = self.remote_field.model._meta.label_lower`, and that lowercases the app label to",
+  "file_hit": true,
+  "all_files": true,
+  "function_hit": true,
+  "lookups": [
+   {
+    "task": "lazy reference to 'dj_reglogin.category' but app isn't installed; ForeignKey mixed-case app label lowercased; ModelState / field deconstruct / lazy_related_operation",
+    "file_rank": 5,
+    "fn_rank": null,
+    "bullets": 20,
+    "top": [
+     "- **_check_lazy_references** (Function) [`/tmp/swe/repos/django/django/core/checks/model_c",
+     "- **Apps::lazy_model_operation** (Method) [`/tmp/swe/repos/django/django/apps/registry.py`",
+     "- **StateTests::test_reference_mixed_case_app_label** (Method) [`/tmp/swe/repos/django/tes"
+    ]
+   }
+  ],
+  "tokens": 93390,
+  "cost_usd": 0.0734737,
+  "turns": 6,
+  "wall_s": 18.6,
+  "fp": "f71ce8b3983c"
+ },
+ {
+  "instance_id": "django__django-13128",
+  "arm": "B",
+  "answer": "FILES: django/db/models/expressions.py\nFUNCTIONS: CombinedExpression._resolve_output_field, CombinedExpression.resolve_expression\n\nI read the code but did not reproduce the error, so this location is unconfirmed. I could not see which step raises \"mixed types\" for `F('end') - F('start') + Value(time",
+  "file_hit": true,
+  "all_files": true,
+  "function_hit": true,
+  "lookups": [
+   {
+    "task": "CombinedExpression temporal subtraction DateTimeField DurationField mixed types output_field _resolve_output_field",
+    "file_rank": 1,
+    "fn_rank": null,
+    "bullets": 26,
+    "top": [
+     "- **BaseExpression::_resolve_output_field** (Method) [`/tmp/swe/repos/django/django/db/mod",
+     "- **DateTimeTransform::output_field** (Method) [`/tmp/swe/repos/django/tests/custom_lookup",
+     "- **CombinedExpression::_resolve_output_field** (Method) [`/tmp/swe/repos/django/django/db"
+    ]
+   }
+  ],
+  "tokens": 97031,
+  "cost_usd": 0.09642719999999999,
+  "turns": 5,
+  "wall_s": 32.6,
+  "fp": "f71ce8b3983c"
+ },
+ {
+  "instance_id": "django__django-13195",
+  "arm": "B",
+  "answer": "FILES: django/http/response.py\nFUNCTIONS: HttpResponseBase.delete_cookie\n\nThis checkout already has a `samesite` argument on `HttpResponseBase.delete_cookie` (`django/http/response.py:246`). It also sets `secure` when `samesite` is \"none\". The two callers, `CookieStorage._update_cookie` in `django/c",
+  "file_hit": true,
+  "all_files": false,
+  "function_hit": true,
+  "lookups": [
+   {
+    "task": "HttpResponseBase.delete_cookie should preserve samesite; set_cookie samesite secure",
+    "file_rank": 4,
+    "fn_rank": 4,
+    "bullets": 25,
+    "top": [
+     "- **DeleteCookieTests::test_delete_cookie_secure_prefix** (Method) [`/tmp/swe/repos/django",
+     "- **DeleteCookieTests::test_delete_cookie_secure_samesite_none** (Method) [`/tmp/swe/repos",
+     "- **DeleteCookieTests::test_delete_cookie_samesite** (Method) [`/tmp/swe/repos/django/test"
+    ]
+   }
+  ],
+  "tokens": 78541,
+  "cost_usd": 0.08206770000000001,
+  "turns": 7,
+  "wall_s": 19.1,
+  "fp": "f71ce8b3983c"
+ },
+ {
+  "instance_id": "django__django-13279",
+  "arm": "B",
+  "answer": "FILES: django/contrib/sessions/backends/base.py\nFUNCTIONS: SessionBase.encode\n\nIn this checkout, `SessionBase.encode` (line 109) already has the change the issue proposes. When `DEFAULT_HASHING_ALGORITHM == 'sha1'`, it returns `self._legacy_encode(session_dict)`. `SessionBase.decode` and `SessionBas",
+  "file_hit": true,
+  "all_files": true,
+  "function_hit": true,
+  "lookups": [
+   {
+    "task": "session data encode decode legacy format DEFAULT_HASHING_ALGORITHM sha1 SessionBase.encode legacy_decode",
+    "file_rank": 1,
+    "fn_rank": 11,
+    "bullets": 29,
+    "top": [
+     "- **SessionBase::_legacy_decode** (Method) [`/tmp/swe/repos/django/django/contrib/sessions",
+     "- **SessionTestsMixin::test_default_hashing_algorith_legacy_decode** (Method) [`/tmp/swe/r",
+     "- **SessionBase::_legacy_encode** (Method) [`/tmp/swe/repos/django/django/contrib/sessions"
+    ]
+   }
+  ],
+  "tokens": 75483,
+  "cost_usd": 0.0793445,
+  "turns": 5,
+  "wall_s": 19.8,
+  "fp": "f71ce8b3983c"
+ },
+ {
+  "instance_id": "django__django-13315",
+  "arm": "B",
+  "answer": "I'm checking where duplicates can still come from. The formfield path already uses `Exists()`, so I looked at the other places that apply `limit_choices_to` with a join, and `get_choices` is the one that doesn't.\n\nFILES: django/db/models/fields/__init__.py, django/db/models/fields/reverse_related.py",
+  "file_hit": false,
+  "all_files": false,
+  "function_hit": false,
+  "lookups": [
+   {
+    "task": "limit_choices_to Q object on ForeignKey with join renders duplicate options in formfield; apply_limit_choices_to_to_formfield",
+    "file_rank": 2,
+    "fn_rank": 2,
+    "bullets": 24,
+    "top": [
+     "- **RelatedField::get_limit_choices_to** (Method) [`/tmp/swe/repos/django/django/db/models",
+     "- **apply_limit_choices_to_to_formfield** (Function) [`/tmp/swe/repos/django/django/forms/",
+     "- **ModelChoiceField::get_limit_choices_to** (Method) [`/tmp/swe/repos/django/django/forms"
+    ]
+   }
+  ],
+  "tokens": 114260,
+  "cost_usd": 0.08734910000000001,
+  "turns": 8,
+  "wall_s": 26.6,
+  "fp": "f71ce8b3983c"
+ },
+ {
+  "instance_id": "django__django-13344",
+  "arm": "B",
+  "answer": "I haven't found a defect that explains the issue, so this answer is low-confidence. I read `MiddlewareMixin`, `BaseHandler.load_middleware`/`adapt_method_mode`/`_get_response_async`, `convert_exception_to_response` and `ASGIHandler`, and each one looks correct on its own.\n\nThe reproduction uses a `M",
+  "file_hit": false,
+  "all_files": false,
+  "function_hit": false,
+  "lookups": [
+   {
+    "task": "first middleware process_response receives coroutine instead of HttpResponse in ASGI; MiddlewareMixin __call__ / __acall__, adapt_method_mode, load_middleware",
+    "file_rank": 1,
+    "fn_rank": null,
+    "bullets": 23,
+    "top": [
+     "- **UpdateCacheMiddleware** (Class) [`/tmp/swe/repos/django/django/middleware/cache.py`]: ",
+     "- **FullMiddleware::process_response** (Method) [`/tmp/swe/repos/django/tests/utils_tests/",
+     "- **MiddlewareTests::test_templateresponse_from_process_view_rendered** (Method) [`/tmp/sw"
+    ]
+   }
+  ],
+  "tokens": 304099,
+  "cost_usd": 0.19956400000000002,
+  "turns": 14,
+  "wall_s": 104.4,
+  "fp": "f71ce8b3983c"
+ },
+ {
+  "instance_id": "django__django-13363",
+  "arm": "B",
+  "answer": "FILES: django/db/models/functions/datetime.py\nFUNCTIONS: TruncDate.as_sql, TruncTime.as_sql\n\nI'm not sure this checkout still has the bug. `TruncDate.as_sql` and `TruncTime.as_sql` (lines 298\u2013316) already call `self.get_tzname()`. `TimezoneMixin.get_tzname` already uses `self.tzinfo` when it is set,",
+  "file_hit": true,
+  "all_files": true,
+  "function_hit": true,
+  "lookups": [
+   {
+    "task": "TruncDate TruncTime as_sql tzinfo get_current_timezone_name TimezoneMixin get_tzname",
+    "file_rank": 3,
+    "fn_rank": null,
+    "bullets": 25,
+    "top": [
+     "- **get_current_timezone_tag** (Function) [`/tmp/swe/repos/django/django/templatetags/tz.p",
+     "- **BaseDatabaseWrapper::timezone** (Method) [`/tmp/swe/repos/django/django/db/backends/ba",
+     "- **TimezoneMixin::get_tzname** (Method) [`/tmp/swe/repos/django/django/db/models/function"
+    ]
+   }
+  ],
+  "tokens": 95853,
+  "cost_usd": 0.0526573,
+  "turns": 6,
+  "wall_s": 23.2,
+  "fp": "f71ce8b3983c"
+ }
+]

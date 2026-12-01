@@ -412,6 +412,61 @@ fn leader_dies_standby_is_promoted_with_every_object() {
     );
 }
 
+/// AK-5: revoking a standby's token ends the stream the leader is already sending it (the whole database, in plaintext, must not keep flowing to a
+/// token the operator removed). The leader re-reads its token file while it runs.
+#[test]
+fn a_revoked_standby_token_stops_the_stream() {
+    let (ldir, sdir) = (tmp("revoke-leader"), tmp("revoke-standby"));
+    let home = std::env::temp_dir().join(format!("repl-e2e-revoke-tokens-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let file = home.join("tokens");
+    std::fs::write(&file, "repl-secret::admin\n").unwrap();
+    let addr = format!("127.0.0.1:{}", free_port());
+    let mut leader = Mcp::start_env(
+        &ldir,
+        &["--replicate-listen", &addr],
+        false,
+        &[(
+            "AIKOQL_TCP_TOKEN_FILE".to_string(),
+            file.to_str().unwrap().to_string(),
+        )],
+    );
+    let mut koids: Vec<String> = (0..5).map(|i| leader.remember(i)).collect();
+    let (_f, rx) = follow(&sdir, &addr);
+    wait_caught_up(&rx);
+    koids.push(leader.remember(5));
+    wait_caught_up(&rx); // the stream is live and flowing
+
+    // the operator removes the standby's token
+    std::fs::write(&file, "someone-else::admin\n").unwrap();
+    std::thread::sleep(Duration::from_millis(4500)); // two polls of the token file
+    for i in 6..9 {
+        leader.remember(i);
+    }
+    // the standby must not report catching up with the writes made after the revocation
+    let mut refused = false;
+    let deadline = std::time::Instant::now() + Duration::from_secs(8);
+    while let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) {
+        match rx.recv_timeout(left) {
+            Ok(line) => {
+                refused |= line.contains("replication refused");
+                assert!(
+                    !line.contains("standby caught up"),
+                    "a standby whose token was revoked still received the leader's writes: {line}"
+                );
+            }
+            Err(_) => break,
+        }
+    }
+    assert!(
+        refused,
+        "the leader never told the standby its token was refused"
+    );
+    let _ = koids;
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 #[test]
 fn replicate_listen_without_a_token_refuses_to_serve() {
     let out = Command::new(bin())
@@ -1687,6 +1742,138 @@ fn archive_retention_keeps_the_newest_snapshots() {
         let got = m.tool("get", json!({"subject": "admin", "koid": koid}));
         assert_eq!(got["properties"]["n"], json!(i), "object {koid}");
     }
+}
+
+/// Every file under `dir` that contains `needle` (bytes), as paths relative to it.
+fn files_containing(dir: &Path, needle: &[u8]) -> Vec<String> {
+    let mut hits = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if std::fs::read(&p).is_ok_and(|b| b.windows(needle.len()).any(|w| w == needle))
+            {
+                hits.push(p.strip_prefix(dir).unwrap().display().to_string());
+            }
+        }
+    }
+    hits
+}
+
+/// The engine half of removing one record from the archive (AK-7, acceptance test 8), as the engine behaves today.
+///
+/// What holds: a legally erased record (`forget` mode `erase`) is unreachable through every tool, in the live store and in a restore from the archive, and the audit chain records the erasure.
+///
+/// KNOWN GAP, pinned here so that fixing it fails this test and forces the documents to change: the erase is logical. The record's original bytes stay in the storage engine's write-ahead log
+/// (`WAL-000001.log`) until the log is rotated by a memtable flush, which a small store never does; `storage_checkpoint` and `storage_compact` do not rotate it, a restart does not, and every archive
+/// snapshot carries the log. So the bytes are still in the archive after `archive-prune --keep 1`. Physical removal needs a storage-engine change (flush and rotate on erase, or per-tenant
+/// encryption with the key destroyed); until then the answer for "remove a tenant's data, backups included" is to destroy the tenant's instance and its archive (see docs/CRM-MULTI-TENANT.md).
+#[test]
+fn an_erased_record_is_unreachable_but_its_bytes_stay_in_the_wal_known_gap() {
+    const CANARY: &str = "CANARY-erase-9f2c41";
+    let (ldir, store, out) = (
+        tmp("erase-leader"),
+        tmp("erase-archive"),
+        tmp("erase-restored"),
+    );
+    let mut leader = Mcp::start(
+        &ldir,
+        &[
+            "--archive",
+            store.to_str().unwrap(),
+            "--archive-log-ms",
+            "200",
+            "--archive-snapshot-secs",
+            "1",
+        ],
+    );
+    let keep = leader.remember(1);
+    let canary = leader.tool(
+        "remember",
+        json!({"subject": "admin", "type_name": "note", "properties": {"n": 2, "secret": CANARY}}),
+    )["koid"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    std::thread::sleep(Duration::from_secs(4)); // a snapshot and the log objects now hold the record
+    assert!(
+        !files_containing(&store, CANARY.as_bytes()).is_empty(),
+        "the test shows nothing if the archive never held the record"
+    );
+    let erased = leader.tool(
+        "forget",
+        json!({"subject": "admin", "koid": canary, "mode": "erase"}),
+    );
+    assert!(
+        erased.get("error").is_none() && erased.get("ok") != Some(&json!(false)),
+        "{erased}"
+    );
+    leader.remember(3); // a write after the erase, so a snapshot is taken after it
+    std::thread::sleep(Duration::from_secs(4));
+    drop(leader);
+
+    let pruned = Command::new(bin())
+        .args([
+            "archive-prune",
+            "--archive",
+            store.to_str().unwrap(),
+            "--keep",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        pruned.status.success(),
+        "{}",
+        String::from_utf8_lossy(&pruned.stderr)
+    );
+
+    // the logical guarantee: a restore from the pruned archive does not return the record, and its neighbour survives
+    let restored = Command::new(bin())
+        .args([
+            "pitr",
+            "--archive",
+            store.to_str().unwrap(),
+            "--to",
+            out.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        restored.status.success(),
+        "{}",
+        String::from_utf8_lossy(&restored.stderr)
+    );
+    let mut m = Mcp::start(&out, &[]);
+    let gone = m.request(
+        "tools/call",
+        json!({"name": "get", "arguments": {"subject": "admin", "koid": canary}}),
+    );
+    assert_eq!(
+        gone["isError"],
+        json!(true),
+        "the restored store still answers for the erased record: {gone}"
+    );
+    assert!(
+        !gone.to_string().contains(CANARY),
+        "the restored store returns the erased record: {gone}"
+    );
+    let kept = m.tool("get", json!({"subject": "admin", "koid": keep}));
+    assert_eq!(
+        kept["properties"]["n"],
+        json!(1),
+        "the other record must survive: {kept}"
+    );
+
+    // the known gap: the bytes are still in the pruned archive (the newest snapshot carries the write-ahead log). When this stops being true, the erase became physical:
+    // update docs/CRM-MULTI-TENANT.md and docs/ASSESSMENT-CRM-AGENT-MEMORY.md, and turn this into the guarantee (no file of the archive or of a restore holds the bytes).
+    let left = files_containing(&store, CANARY.as_bytes());
+    assert!(
+        left.iter().any(|f| f.contains("WAL-")),
+        "the erased bytes left the archive: the erase is physical now, so replace this assertion with the guarantee: {left:?}"
+    );
 }
 
 /// A real kube-apiserver (envtest, `scripts/k8s-it.sh`): the server env

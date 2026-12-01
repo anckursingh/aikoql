@@ -673,6 +673,8 @@ mod tests {
     use crate::sources::{with_test_sources, STALE};
 
     fn two_sources<R>(crm: &std::path::Path, shop: &std::path::Path, f: impl FnOnce() -> R) -> R {
+        // every publish republishes the process-wide ontology slot; the tests in http/api_rest/tests.rs that assert on it take this lock too
+        let _serial = crate::http::ontology_serial();
         with_test_sources(
             vec![sqlite_source("crm", None), sqlite_source("shop", None)],
             vec![("crm".into(), conn(crm)), ("shop".into(), conn(shop))],

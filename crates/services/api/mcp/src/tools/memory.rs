@@ -3,6 +3,7 @@
 
 use crate::helpers::*;
 use crate::session::*;
+use crate::tools::entity_graph;
 use crate::{
     json, ExtensionMap, Kernel, Metadata, Origin, PropertyMap, ReferentialPolicy, RememberRequest,
     SecurityDescriptor, Value, J, MEMORY_DIR,
@@ -164,15 +165,43 @@ fn configured_memory_dir() -> String {
 /// directory; a network caller (the session forces `confine_paths`) may only
 /// name one inside the server's own memory directory.
 pub(crate) fn memory_dir_for(args: &J) -> Result<String, String> {
-    let dir = resolve_memory_dir(args);
     if !crate::confine::is_confined(args) {
-        return Ok(dir);
+        return Ok(tenant_dir(resolve_memory_dir(args), args));
     }
+    // a network caller is confined to the server's memory directory; a tenant-scoped one to its own directory inside it, so naming the server's
+    // directory, or another tenant's, is refused (not nested under the caller's own)
+    let base = std::path::PathBuf::from(tenant_dir(configured_memory_dir(), args));
     match args.get("memory_dir").and_then(|v| v.as_str()) {
-        None => Ok(dir),
-        Some(req) => crate::confine::within(std::path::Path::new(&configured_memory_dir()), req)
-            .map(|p| p.to_string_lossy().into_owned()),
+        None => Ok(base.to_string_lossy().into_owned()),
+        Some(req) => crate::confine::within(&base, req).map(|p| p.to_string_lossy().into_owned()),
     }
+}
+
+/// A tenant-scoped caller's memory files live in their own directory, `<dir>/tenants/t-<encoded tenant>`. A network caller is confined to it (see
+/// `memory_dir_for`); a local caller's `memory_dir` gets the tenant directory appended. Found by the tenant-isolation probe: the files were one directory
+/// keyed by name, so a tenant's write replaced another's file, its delete removed it, and a file search with `memory_dir` set to the server's directory
+/// read every tenant's memories past the knowledge base's access control. An untenanted caller keeps `<dir>/<name>.md`.
+fn tenant_dir(dir: String, args: &J) -> String {
+    match args.get("tenant").and_then(|v| v.as_str()) {
+        Some(t) if !t.is_empty() => std::path::PathBuf::from(dir)
+            .join("tenants")
+            .join(tenant_segment(t))
+            .to_string_lossy()
+            .into_owned(),
+        _ => dir,
+    }
+}
+
+/// A tenant id as one safe directory name, `t-` then: lowercase letters, digits, `_` and `-` stay; every other byte (uppercase, `.`, `/`, a space, non-ASCII) becomes
+/// `%XX`. Injective, never `.` or `..`, and the same on a case-insensitive file system.
+fn tenant_segment(t: &str) -> String {
+    // the `t-` prefix keeps a tenant named like a Windows device (con, nul, aux, com1 ...) from becoming a directory name that cannot exist there
+    std::iter::once("t-".to_string())
+        .chain(t.bytes().map(|b| match b {
+            b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        }))
+        .collect()
 }
 
 pub(crate) fn resolve_memory_dir(args: &J) -> String {
@@ -442,14 +471,23 @@ fn mirror(
     } else {
         String::new()
     };
-    let props = json!({"name": name, "description": description, "content": content,
+    let mut props = json!({"name": name, "description": description, "content": content,
         "memory_type": mtype, "scope": scope, "session": session});
+    // the entities this memory mentions, when a model is loaded: ids, not names, so no text path (search, embedding,
+    // reranking) reads them. A memory with none from the current model is stored again to get them.
+    let extractor = crate::tools::query::entity_extractor();
+    let model = extractor
+        .as_ref()
+        .map(|e| entity_graph::model_key(&e.model_id()));
     let mut req = args.clone();
     if let Some(ko) = &existing {
         let same = ["description", "content", "memory_type", "scope", "session"]
             .iter()
             .all(|key| text_prop(ko, key) == props[*key].as_str().unwrap_or(""))
-            && ko.trust_class() == trust;
+            && ko.trust_class() == trust
+            && model.is_none_or(|m| {
+                ko.properties.get(entity_graph::ENTITIES_MODEL) == Some(&Value::Int(m))
+            });
         if same {
             return Ok(json!({
                 "koid": ko.koid.to_hex(), "version": ko.version, "scope": scope,
@@ -460,6 +498,22 @@ fn mirror(
         req["expected_version"] = json!(ko.version);
     }
     req["type_name"] = json!(MEMORY_TYPE);
+    if let (Some(ex), Some(model)) = (&extractor, model) {
+        let text = format!("{description}\n{content}");
+        match ex.extract(&text) {
+            Ok(found) => {
+                let mut ids: Vec<i64> = found
+                    .iter()
+                    .filter_map(|e| entity_graph::entity_key(e))
+                    .collect();
+                ids.dedup();
+                props[entity_graph::ENTITIES] = json!(ids);
+                props[entity_graph::ENTITIES_MODEL] = json!(model);
+            }
+            // a memory is stored without entities rather than not at all; the next store tries again
+            Err(e) => tracing::warn!(error = %e, "entities could not be extracted"),
+        }
+    }
     req["properties"] = props;
     req["trust"] = json!(trust);
     // AG-61: embed at write time — an agent searches what it just stored,
@@ -549,7 +603,12 @@ fn slug(args: &J) -> Result<&str, String> {
 /// directory outside the knowledge base: that one is searched as files.
 pub(crate) fn tool_memory_search(k: &Kernel, args: &J) -> Result<J, String> {
     if args.get("memory_dir").is_some() {
-        return search_memory_files(args);
+        if !crate::confine::is_confined(args) {
+            return search_memory_files(args);
+        }
+        // a network caller: the path is checked (outside the server's directories is refused) but never read as files. The file search ignores who owns a
+        // memory, so over the shared directory it would show an agent every other agent's private memories; the knowledge base answers with the caller's own.
+        memory_dir_for(args)?;
     }
     let query = args
         .get("query")
@@ -566,6 +625,17 @@ pub(crate) fn tool_memory_search(k: &Kernel, args: &J) -> Result<J, String> {
             .and_then(|v| v.as_u64())
             .unwrap_or(1000),
     );
+    let mmr_lambda = match args.get("mmr_lambda") {
+        None => None,
+        Some(v) => match v.as_f64() {
+            Some(l) if (0.0..=1.0).contains(&l) => Some(l),
+            _ => {
+                return Err(
+                    "mmr_lambda must be a number from 0 (pure novelty) to 1 (score order)".into(),
+                )
+            }
+        },
+    };
     let (vector, _) = crate::tools::query::embed_query(k, query);
     let semantic = vector.is_some();
     let q = crate::SimilarityQuery {
@@ -574,7 +644,11 @@ pub(crate) fn tool_memory_search(k: &Kernel, args: &J) -> Result<J, String> {
         text: Some(query.to_string()),
         vector,
         embedding_model: None,
-        k: max_results * 3,
+        k: if semantic && crate::tools::query::reranker().is_some() {
+            (max_results * 3).max(crate::tools::query::RERANK_POOL * 2)
+        } else {
+            max_results * 3
+        },
         fusion: crate::Fusion::TextOnly,
     };
     // MEM-RYW: semantic-led, a memory not yet embedded ranked by its text
@@ -589,18 +663,61 @@ pub(crate) fn tool_memory_search(k: &Kernel, args: &J) -> Result<J, String> {
     let fence = Fence::new();
     // AG-22: diversify the oversampled candidates before the cut — filter
     // first (a dropped hit must not eat a diversity slot), then MMR.
-    let hits = mmr_rerank(
-        hits.into_iter()
-            .filter(|h| {
-                h.score > 0.0
-                    && h.ko.metadata.type_name == MEMORY_TYPE
-                    && in_this_session(&h.ko, args)
-                    && trust_want.is_none_or(|w| h.ko.trust_class() == w)
-            })
-            .collect(),
-        max_results,
-        MMR_LAMBDA,
-    );
+    let hits: Vec<_> = hits
+        .into_iter()
+        .filter(|h| {
+            h.score > 0.0
+                && h.ko.metadata.type_name == MEMORY_TYPE
+                && in_this_session(&h.ko, args)
+                && trust_want.is_none_or(|w| h.ko.trust_class() == w)
+        })
+        .collect();
+    // a cross-encoder re-scores the fused candidates before diversification; with an entity model the memories the
+    // best hits share entities with join its pool
+    let mut graph_info = J::Null;
+    let mut walked = false;
+    let hits = match (semantic, crate::tools::query::reranker()) {
+        // no first-stage hits: nothing to walk from, so no scan to build the graph from either
+        (true, _) if hits.is_empty() => hits,
+        (true, reranker) => {
+            let t0 = std::time::Instant::now();
+            let leg = entity_leg(k, args, query, trust_want);
+            let build_ms = t0.elapsed().as_millis() as u64;
+            if let Some(l) = &leg {
+                graph_info = json!({
+                    "model": crate::tools::query::entity_extractor().map(|e| e.model_id()),
+                    "memories": l.total, "memories_with_entities": l.with_entities, "build_ms": build_ms
+                });
+            }
+            match (reranker, leg) {
+                (Some(r), leg) => {
+                    crate::tools::query::rerank_hits_graph(&*r, query, hits, leg.as_ref())
+                }
+                // no reranker: the walk still places its best find fourth (a strong embedder needs no cross-encoder)
+                (None, Some(l)) => {
+                    let before: Vec<_> = hits.iter().map(|h| h.ko.koid).collect();
+                    let after = crate::tools::query::promote_walk_find(hits, &l);
+                    // MMR is skipped only when the walk changed the answer; a walk that found nothing leaves the ordinary path alone
+                    walked = after.iter().map(|h| h.ko.koid).ne(before.iter().copied());
+                    after
+                }
+                (None, None) => hits,
+            }
+        }
+        _ => hits,
+    };
+    // After a rerank the list is already ordered by relevance to the question, and MMR's novelty penalty only costs
+    // recall: on HotpotQA it cut both-gold-in-the-top-10 from 87.2% to 77.6%, because the two supporting passages of a
+    // bridge question share words. Diversify only a list the cross-encoder has not seen.
+    // A call can name its own `mmr_lambda` (0 = pure novelty ... 1 = score order): it applies MMR on whatever path ran, which is
+    // how its effect is measured on each; without one the rule above stands.
+    let hits = if let Some(lambda) = mmr_lambda {
+        mmr_rerank(hits, max_results, lambda)
+    } else if semantic && (crate::tools::query::reranker().is_some() || walked) {
+        hits.into_iter().take(max_results).collect()
+    } else {
+        mmr_rerank(hits, max_results, MMR_LAMBDA)
+    };
     let results: Vec<J> = hits
         .iter()
         .map(|h| {
@@ -629,8 +746,51 @@ pub(crate) fn tool_memory_search(k: &Kernel, args: &J) -> Result<J, String> {
         })
         .collect();
     let mut out = json!({"results": results, "count": results.len(), "query": query});
+    out["semantic"] = json!(semantic);
+    out["reranked_by"] = match (semantic, crate::tools::query::reranker()) {
+        (true, Some(r)) => json!(r.model_id()),
+        _ => J::Null,
+    };
+    out["entity_graph"] = graph_info;
+    out["text_weight"] = json!(crate::tools::query::text_weight());
     out["fence"] = fence.json();
     Ok(out)
+}
+
+/// The entity graph over the memories the caller may read, for this question; `None` without an entity model.
+fn entity_leg(
+    k: &Kernel,
+    args: &J,
+    query: &str,
+    trust_want: Option<&str>,
+) -> Option<entity_graph::EntityLeg> {
+    let ex = crate::tools::query::entity_extractor()?;
+    // shortcut: the graph is rebuilt from a full scan of the caller's memories on every search (9-21 ms at 1k-5k memories,
+    // linear after that), upgrade to a graph cached per caller and invalidated by the journal head when that shows up in a profile
+    // current truth, as the first stage answers: a superseded or expired memory (its valid time ended) neither returns
+    // nor carries the walk, and neither does one the caller may not read (the scan is access-checked)
+    let now = k.clock_now();
+    let kos: Vec<_> = k
+        .scan_by_type(&subject_of(args), MEMORY_TYPE)
+        .ok()?
+        .into_iter()
+        .filter(|ko| {
+            ko.valid_at(now)
+                && in_this_session(ko, args)
+                && trust_want.is_none_or(|w| ko.trust_class() == w)
+        })
+        .collect();
+    let question = ex
+        .extract(query)
+        .ok()?
+        .iter()
+        .filter_map(|e| entity_graph::entity_key(e))
+        .collect();
+    Some(entity_graph::EntityLeg::new(
+        kos,
+        entity_graph::model_key(&ex.model_id()),
+        question,
+    ))
 }
 
 pub(crate) fn tool_memory_store(k: &Kernel, args: &J) -> Result<J, String> {
@@ -685,7 +845,12 @@ pub(crate) fn tool_memory_update(k: &Kernel, args: &J) -> Result<J, String> {
             text_prop(&ko, "memory_type"),
             args.get("trust").and_then(|v| v.as_str()).map(String::from),
         ),
-        None if filepath.exists() && !someone_elses(k, args, name)? => {
+        // the file fallback is for a local user's own hand-edited files; for a network caller a file of that name is some agent's mirror, and `someone_elses`
+        // only sees the memories the caller can read, so adopting it would copy another agent's private text into the caller's own memory
+        None if filepath.exists()
+            && !crate::confine::is_confined(args)
+            && !someone_elses(k, args, name)? =>
+        {
             let raw = std::fs::read_to_string(&filepath)
                 .map_err(|e| format!("cannot read '{}': {}", filepath.display(), e))?;
             let (_, desc, mtype, trust) = parse_memory_frontmatter(&raw).unwrap_or_default();
@@ -742,6 +907,10 @@ pub(crate) fn tool_memory_delete(k: &Kernel, args: &J) -> Result<J, String> {
     let filename = format!("{}.md", name);
     let filepath = std::path::PathBuf::from(&dir).join(&filename);
     let ko = memory_ko(k, args, name)?;
+    if ko.is_none() && crate::confine::is_confined(args) {
+        // a network caller deletes only a memory it owns: a file of that name may be another agent's mirror, and removing it is not this caller's to do
+        return Err(format!("memory '{name}' not found among your memories"));
+    }
     if ko.is_none() && !filepath.exists() {
         return Err(format!(
             "memory '{}' not found at {}",
@@ -912,5 +1081,441 @@ mod tests {
         let read = tool_agent_memory(&k, &who).unwrap();
         assert_eq!(read["count"], 0, "expired 2 s after it was stored: {read}");
         assert_eq!(read["expired_dropped"], 1, "{read}");
+    }
+
+    use crate::tools::query::TEST_STATICS as EXTRACTOR;
+
+    fn store(k: &Kernel, dir: &std::path::Path, content: &str) -> J {
+        tool_memory_store(
+            k,
+            &json!({"subject": "alice", "name": "ed", "description": "a note", "content": content,
+                    "memory_dir": dir.to_str().unwrap()}),
+        )
+        .unwrap()
+    }
+
+    fn entities_of(k: &Kernel, r: &J) -> (Option<Value>, Option<Value>) {
+        let koid = KOID::from_hex(r["koid"].as_str().unwrap()).unwrap();
+        let ko = k
+            .get(subject_of(&json!({"subject": "alice"})), &koid)
+            .unwrap();
+        (
+            ko.properties.get("entities").cloned(),
+            ko.properties.get("entities_model").cloned(),
+        )
+    }
+
+    #[test]
+    fn a_stored_memory_carries_its_entities_and_a_memory_without_them_is_rewritten_once_a_model_is_loaded(
+    ) {
+        let _g = EXTRACTOR.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("aikoql-ent-{}", std::process::id()));
+        let k = Kernel::open(
+            Arc::new(MemoryEngine::new()),
+            Arc::new(ManualClock::new(10_000)),
+            7,
+        )
+        .unwrap();
+        // no model: no entities, as before
+        crate::tools::query::set_entity_extractor(None);
+        let plain = store(&k, &dir, "Ed Wood met Bela Lugosi");
+        assert_eq!(entities_of(&k, &plain), (None, None));
+        // a model arrives: the unchanged memory is stored again, once, with its entities
+        crate::tools::query::set_entity_extractor(Some(Arc::new(
+            aikoql_semantic::MockEntityExtractor,
+        )));
+        let with = store(&k, &dir, "Ed Wood met Bela Lugosi");
+        assert_eq!(with["koid"], plain["koid"]);
+        assert_ne!(
+            with["version"], plain["version"],
+            "a memory with no entities is rewritten"
+        );
+        let (ents, model) = entities_of(&k, &with);
+        let key = crate::tools::entity_graph::entity_key;
+        assert_eq!(
+            ents,
+            Some(Value::List(vec![
+                Value::Int(key("Ed Wood").unwrap()),
+                Value::Int(key("Bela Lugosi").unwrap())
+            ]))
+        );
+        assert_eq!(
+            model,
+            Some(Value::Int(crate::tools::entity_graph::model_key(
+                "mock-capitalised"
+            )))
+        );
+        // stored again unchanged: nothing is written
+        let again = store(&k, &dir, "Ed Wood met Bela Lugosi");
+        assert_eq!(again["version"], with["version"]);
+        // changed text: the entities follow it
+        let changed = store(&k, &dir, "Paris has the Eiffel Tower");
+        assert_ne!(changed["version"], with["version"]);
+        assert_eq!(
+            entities_of(&k, &changed).0,
+            Some(Value::List(vec![
+                Value::Int(key("Paris").unwrap()),
+                Value::Int(key("Eiffel Tower").unwrap())
+            ]))
+        );
+        crate::tools::query::set_entity_extractor(None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A provider whose vector says whether a text is about a film: enough to make one memory invisible to the question.
+    struct FilmOrNot;
+    impl aikoql_kernel::embedding::EmbeddingProvider for FilmOrNot {
+        fn embed(&self, t: &str, _m: Option<&str>) -> aikoql_kernel::KResult<Vec<f32>> {
+            Ok(if t.contains("film") {
+                vec![1.0, 0.0]
+            } else {
+                vec![0.0, 1.0]
+            })
+        }
+    }
+
+    #[test]
+    fn memory_search_brings_in_a_memory_that_shares_an_entity_with_the_best_hit_and_says_so() {
+        let _g = EXTRACTOR.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("aikoql-ent-search-{}", std::process::id()));
+        let k = Kernel::open(
+            Arc::new(MemoryEngine::new()),
+            Arc::new(ManualClock::new(10_000)),
+            7,
+        )
+        .unwrap()
+        .with_embedding_provider(Arc::new(FilmOrNot));
+        let put = |name: &str, content: &str| {
+            tool_memory_store(
+                &k,
+                &json!({"subject": "alice", "name": name, "description": "note", "content": content,
+                        "trust": "user", "memory_dir": dir.to_str().unwrap()}),
+            )
+            .unwrap()
+        };
+        crate::tools::query::set_reranker(Some(Arc::new(aikoql_semantic::MockReranker)));
+        crate::tools::query::set_entity_extractor(Some(Arc::new(
+            aikoql_semantic::MockEntityExtractor,
+        )));
+        put(
+            "a",
+            "the film was directed by Ed Wood and starred Bela Lugosi",
+        );
+        put("b", "Bela Lugosi became famous as Dracula");
+        put("c", "Paris has a tower");
+        let ask = |who: &str| {
+            tool_memory_search(&k, &json!({"subject": who, "query": "which film did Ed Wood direct", "max_results": 5}))
+                .unwrap()
+        };
+        let names = |r: &J| -> Vec<String> {
+            r["results"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|h| h["name"].as_str().unwrap().to_string())
+                .collect()
+        };
+        let with = ask("alice");
+        assert_eq!(with["semantic"], true, "{with}");
+        assert_eq!(names(&with)[0], "a");
+        assert!(
+            names(&with).contains(&"b".to_string()),
+            "b shares Bela Lugosi with a: {with}"
+        );
+        assert!(!names(&with).contains(&"c".to_string()), "{with}");
+        assert_eq!(with["entity_graph"]["memories"], 3);
+        assert_eq!(with["entity_graph"]["memories_with_entities"], 3);
+        assert_eq!(
+            with["entity_graph"]["model"], "mock-capitalised",
+            "the response names the entity model, as reranked_by names the reranker"
+        );
+        // a memory that is superseded, or deleted, is not walked to (the first stage already leaves it out)
+        let koid_of = |name: &str| {
+            with["results"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|h| h["name"] == name)
+                .and_then(|h| h["koid"].as_str().map(String::from))
+                .unwrap()
+        };
+        let (a_koid, b_koid) = (koid_of("a"), koid_of("b"));
+        put("d", "Bela Lugosi was born in Lugos");
+        let with_d = ask("alice");
+        assert!(
+            names(&with_d).contains(&"d".to_string()),
+            "d shares Bela Lugosi too: {with_d}"
+        );
+        crate::tools::tool_supersede(
+            &k,
+            &json!({"subject": "alice", "old": b_koid, "superseded_by": a_koid, "type_name": "Memory",
+                    "evidence": [{"source_artifact": "test", "method": "agent_analysis"}]}),
+        )
+        .unwrap();
+        tool_memory_delete(
+            &k,
+            &json!({"subject": "alice", "name": "d", "memory_dir": dir.to_str().unwrap()}),
+        )
+        .unwrap();
+        let after = ask("alice");
+        assert!(
+            !names(&after).contains(&"b".to_string()),
+            "a superseded memory is not walked to: {after}"
+        );
+        assert!(
+            !names(&after).contains(&"d".to_string()),
+            "a deleted memory is not walked to: {after}"
+        );
+        assert_eq!(names(&after), ["a"], "{after}");
+        // another caller cannot read alice's private memories: nothing of them is walked
+        let other = ask("bob");
+        assert!(names(&other).is_empty(), "{other}");
+        // no entity model: the first stage's answer, and the response says there was no graph
+        crate::tools::query::set_entity_extractor(None);
+        let without = ask("alice");
+        assert!(!names(&without).contains(&"b".to_string()), "{without}");
+        assert!(without["entity_graph"].is_null());
+        crate::tools::query::set_reranker(None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A search with no reranker still follows a shared entity to a second memory, and says there was no reranker.
+    #[test]
+    fn memory_search_without_a_reranker_follows_a_shared_entity() {
+        let _g = EXTRACTOR.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("aikoql-ent-norr-{}", std::process::id()));
+        let k = Kernel::open(
+            Arc::new(MemoryEngine::new()),
+            Arc::new(ManualClock::new(10_000)),
+            7,
+        )
+        .unwrap()
+        .with_embedding_provider(Arc::new(FilmOrNot));
+        let put = |name: &str, content: &str| {
+            tool_memory_store(
+                &k,
+                &json!({"subject": "alice", "name": name, "description": "note", "content": content,
+                        "trust": "user", "memory_dir": dir.to_str().unwrap()}),
+            )
+            .unwrap()
+        };
+        crate::tools::query::set_reranker(None);
+        crate::tools::query::set_entity_extractor(Some(Arc::new(
+            aikoql_semantic::MockEntityExtractor,
+        )));
+        put(
+            "a",
+            "the film was directed by Ed Wood and starred Bela Lugosi",
+        );
+        put("b", "Bela Lugosi became famous as Dracula");
+        put("c", "Paris has a tower");
+        let ask = || {
+            tool_memory_search(&k, &json!({"subject": "alice", "query": "which film did Ed Wood direct", "max_results": 5})).unwrap()
+        };
+        let names = |r: &J| -> Vec<String> {
+            r["results"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|h| h["name"].as_str().unwrap().to_string())
+                .collect()
+        };
+        let with = ask();
+        assert_eq!(with["semantic"], true, "{with}");
+        assert!(with["reranked_by"].is_null(), "no reranker ran: {with}");
+        assert_eq!(
+            names(&with),
+            ["a", "b"],
+            "b shares Bela Lugosi with a: {with}"
+        );
+        assert_eq!(with["entity_graph"]["memories_with_entities"], 3);
+        crate::tools::query::set_entity_extractor(None);
+        let without = ask();
+        assert_eq!(names(&without), ["a"], "{without}");
+        assert!(without["entity_graph"].is_null());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The keyword list's weight: at 0 a memory only the keywords find is out of the answer; at the default 1.0 it is in.
+    #[test]
+    fn a_zero_text_weight_leaves_out_what_only_the_keywords_find() {
+        let _g = EXTRACTOR.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("aikoql-textw-{}", std::process::id()));
+        let k = Kernel::open(
+            Arc::new(MemoryEngine::new()),
+            Arc::new(ManualClock::new(10_000)),
+            7,
+        )
+        .unwrap()
+        .with_embedding_provider(Arc::new(FilmOrNot));
+        let put = |name: &str, content: &str| {
+            tool_memory_store(
+                &k,
+                &json!({"subject": "alice", "name": name, "description": "note", "content": content,
+                        "trust": "user", "memory_dir": dir.to_str().unwrap()}),
+            )
+            .unwrap()
+        };
+        crate::tools::query::set_reranker(None);
+        crate::tools::query::set_entity_extractor(None);
+        put("a", "a film about quokkas");
+        put("z", "the quokka rota"); // no 'film': its vector is orthogonal to the question's, only its words match
+        let ask = || {
+            tool_memory_search(
+                &k,
+                &json!({"subject": "alice", "query": "film quokka", "max_results": 5}),
+            )
+            .unwrap()
+        };
+        let names = |r: &J| -> Vec<String> {
+            r["results"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|h| h["name"].as_str().unwrap().to_string())
+                .collect()
+        };
+        crate::tools::query::set_text_weight(1.0);
+        assert!(
+            names(&ask()).contains(&"z".to_string()),
+            "weight 1.0 is the plain fusion"
+        );
+        crate::tools::query::set_text_weight(0.0);
+        let r = ask();
+        crate::tools::query::set_text_weight(1.0);
+        assert_eq!(
+            names(&r),
+            ["a"],
+            "weight 0: only the vector list counts: {r}"
+        );
+        assert_eq!(r["text_weight"], 0.0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `mmr_lambda` on a call overrides the diversification: 1.0 keeps score order (duplicates stay together), 0.0 is pure novelty (a
+    /// distinct memory goes ahead of a near-duplicate), and anything outside 0..=1 is refused.
+    #[test]
+    fn memory_search_takes_an_optional_mmr_lambda() {
+        let _g = EXTRACTOR.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("aikoql-mmr-{}", std::process::id()));
+        let k = Kernel::open(
+            Arc::new(MemoryEngine::new()),
+            Arc::new(ManualClock::new(10_000)),
+            7,
+        )
+        .unwrap()
+        .with_embedding_provider(Arc::new(FilmOrNot));
+        let put = |name: &str, content: &str| {
+            tool_memory_store(
+                &k,
+                &json!({"subject": "alice", "name": name, "description": "note", "content": content,
+                        "trust": "user", "memory_dir": dir.to_str().unwrap()}),
+            )
+            .unwrap()
+        };
+        crate::tools::query::set_reranker(None);
+        crate::tools::query::set_entity_extractor(None);
+        put("a1", "film one two three four");
+        put("a2", "film one two three four"); // a duplicate of a1
+        put("c", "film other words entirely");
+        let ask = |lambda: Option<f64>| {
+            let mut args =
+                json!({"subject": "alice", "query": "film one two three four", "max_results": 5});
+            if let Some(l) = lambda {
+                args["mmr_lambda"] = json!(l);
+            }
+            tool_memory_search(&k, &args)
+        };
+        let names = |r: &J| -> Vec<String> {
+            r["results"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|h| h["name"].as_str().unwrap().to_string())
+                .collect()
+        };
+        let by_score = names(&ask(Some(1.0)).unwrap());
+        assert_eq!(by_score.len(), 3, "{by_score:?}");
+        assert_eq!(
+            &by_score[..2],
+            ["a1", "a2"],
+            "score order keeps the duplicates together: {by_score:?}"
+        );
+        let by_novelty = names(&ask(Some(0.0)).unwrap());
+        assert_eq!(
+            by_novelty[1], "c",
+            "pure novelty puts the distinct memory ahead of the duplicate: {by_novelty:?}"
+        );
+        for bad in [json!(1.5), json!(-0.1), json!("x")] {
+            let mut args = json!({"subject": "alice", "query": "film", "max_results": 5});
+            args["mmr_lambda"] = bad;
+            assert!(tool_memory_search(&k, &args)
+                .unwrap_err()
+                .contains("mmr_lambda"));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Tenant isolation (probe finding): the memory files are a mirror in one directory keyed by name, so two tenants storing "customer-notes"
+    /// shared one file: the second write replaced the first tenant's file, and a delete removed it. A tenant-scoped caller's files now live in
+    /// `tenants/t-<encoded tenant>/`; an untenanted caller keeps `<dir>/<name>.md`.
+    #[test]
+    fn tenants_with_the_same_memory_name_do_not_share_a_file() {
+        let _g = EXTRACTOR.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("aikoql-tenant-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let k = Kernel::open(
+            Arc::new(MemoryEngine::new()),
+            Arc::new(ManualClock::new(10_000)),
+            7,
+        )
+        .unwrap();
+        let call = |tenant: Option<&str>, content: &str| {
+            let mut a = json!({"name": "customer-notes", "description": "d", "content": content, "trust": "user", "memory_dir": dir.to_str().unwrap()});
+            if let Some(t) = tenant {
+                a["tenant"] = json!(t);
+            }
+            a
+        };
+        let read = |rel: &str| std::fs::read_to_string(dir.join(rel)).unwrap_or_default();
+        tool_memory_store(&k, &call(Some("acme"), "ACME only")).unwrap();
+        tool_memory_store(&k, &call(Some("globex"), "GLOBEX only")).unwrap();
+        tool_memory_store(&k, &call(None, "UNTENANTED only")).unwrap();
+        assert!(read("tenants/t-acme/customer-notes.md").contains("ACME only"));
+        assert!(read("tenants/t-globex/customer-notes.md").contains("GLOBEX only"));
+        assert!(read("customer-notes.md").contains("UNTENANTED only"));
+        assert!(!read("tenants/t-acme/customer-notes.md").contains("GLOBEX"));
+        // an update and a delete by one tenant leave the others' files alone
+        let mut upd = call(Some("globex"), "GLOBEX changed");
+        upd["content"] = json!("GLOBEX changed");
+        tool_memory_update(&k, &upd).unwrap();
+        assert!(read("tenants/t-acme/customer-notes.md").contains("ACME only"));
+        tool_memory_delete(&k, &call(Some("globex"), "")).unwrap();
+        assert!(!dir.join("tenants/t-globex/customer-notes.md").exists());
+        assert!(
+            read("tenants/t-acme/customer-notes.md").contains("ACME only"),
+            "globex's delete removed acme's file"
+        );
+        assert!(read("customer-notes.md").contains("UNTENANTED only"));
+        // a tenant that is a path ("../x", "a/b", ".") cannot leave its own directory or collide with another
+        for t in ["../x", "a/b", ".", "..", "Acme", "acme ", "con", "nul"] {
+            let mut a = call(Some(t), "odd tenant");
+            a["name"] = json!("odd");
+            tool_memory_store(&k, &a).unwrap();
+        }
+        // Windows device names (con, nul, com1 ...) cannot be a directory name there: every tenant directory carries a prefix
+        assert!(dir.join("tenants/t-con").is_dir() && dir.join("tenants/t-nul").is_dir());
+        assert!(!dir.join("odd.md").exists() && !dir.parent().unwrap().join("x").exists());
+        let entries: Vec<_> = std::fs::read_dir(dir.join("tenants"))
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            entries.len(),
+            2 + 8,
+            "acme, globex and eight distinct odd tenants: {entries:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -167,7 +167,9 @@ pub use ontology::{
 };
 
 mod embedding;
+mod embedding_codec;
 pub use embedding::{cosine_similarity, EmbeddingProvider, MockEmbeddingProvider};
+pub use embedding_codec::{decode_embeddings, encode_embeddings};
 mod multimodal_embedding;
 pub use multimodal_embedding::{
     MockMultimodalEmbeddingProvider, MultimodalEmbeddingInput, MultimodalEmbeddingProvider,
@@ -236,7 +238,9 @@ pub use markdown::{
 // Phase A2: Code-to-Knowledge Compiler
 mod code;
 mod code_tree_sitter;
-pub use code::{compile_rust_file, compile_rust_source};
+pub use code::{
+    compile_rust_file, compile_rust_source, rust_entity_context, rust_entity_context_from_source,
+};
 pub use code_tree_sitter::{
     compile_java_file, compile_java_source, compile_python_file, compile_python_source,
     compile_ts_file, compile_ts_source,
@@ -255,9 +259,9 @@ mod context;
 pub use context::{
     compile_context, compile_context_cached, compile_context_cached_semantic,
     compile_context_semantic, compile_context_semantic_with, compile_context_with_validity,
-    context_cache_stats, expand_entity, expand_relationship, expand_source,
-    invalidate_context_cache, render_context_markdown, ContextPackage, EntityExpansion,
-    RankedEntity, RankedFact, RankedRelation, RetrievalStatus,
+    content_words, context_cache_stats, expand_entity, expand_relationship, expand_source,
+    invalidate_context_cache, render_context_markdown, spoken_name, ContextPackage,
+    EntityExpansion, RankedEntity, RankedFact, RankedRelation, RetrievalStatus,
 };
 
 mod reconcile;

@@ -1,0 +1,7 @@
+# SUPERSEDED by longmemeval-three-tiers.txt: this gate used a version of longmemeval_s (sha256 b96a8534...) that can no longer be downloaded, so its numbers are not mixed with the newer file's (sha256 08d8dad4...).
+# It also lacks the strong tier. Kept as the record of the first check.
+# LongMemEval-S, 120 questions, through the server, default tier with the shipped ranking (promote) against the reranker alone (lme-aikoql-rerank.json), paired exact test.
+recall_all@5   promote  92.5   reranker only  93.3   better on 1, worse on 2, p=1.000
+recall_all@10  promote  96.7   reranker only  95.8   better on 1, worse on 0, p=1.000
+recall_any@5   promote  98.3   reranker only  98.3   better on 0, worse on 0, p=1.000
+# The strong tier was NOT run on LongMemEval.

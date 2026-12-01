@@ -548,8 +548,9 @@ fn serve_standby(
     let hello: serde_json::Value = serde_json::from_slice(&read_line(&mut w)?)
         .map_err(|e| std::io::Error::new(ErrorKind::InvalidData, e))?;
     let token = hello["token"].as_str().unwrap_or_default();
-    let admin = auth
-        .lookup(token)
+    let admitted_as = auth.lookup(token);
+    let admin = admitted_as
+        .as_ref()
         .is_some_and(|i| i.roles.iter().any(|r| r == "admin"));
     let after = hello["after"].as_u64();
     let their_term = hello["term"].as_u64().unwrap_or(0);
@@ -623,6 +624,16 @@ fn serve_standby(
     let mut shipped_water = None;
     let mut last_ckpt_look = Instant::now() - CHECKPOINT_POLL;
     while !stop.load(Ordering::Relaxed) {
+        // AK-5: the stream is the whole database; a token the operator removed (or re-issued with other roles) ends it, it does not outlive its token
+        if let Some(i) = &admitted_as {
+            if !auth.still_holds(token, i) {
+                warn!(
+                    standby = id,
+                    "replication stream ended: the standby's token was revoked or changed"
+                );
+                return Ok(());
+            }
+        }
         // justified: Mutex poison is unrecoverable
         let slowest = acked.slowest();
         if slowest > released {

@@ -1,0 +1,59 @@
+# HippoRAG's own 1,000 questions and corpora per dataset (github.com/OSU-NLP-Group/HippoRAG, reproduce/dataset), HippoRAG's recall metric.
+# Offline Python replica of the pipeline (hipporag_compare.py), shape at the time: reranker top 5 kept. 'only the N questions...' = no gold passage the entity tagger trained on.
+
+hotpotqa (1000 questions, 9811 passages): passage recall, HippoRAG's metric
+  bm25                             R@2  54.9  R@5  70.9  R@10  83.2
+  dense                            R@2  58.8  R@5  73.7  R@10  80.3
+  hybrid                           R@2  59.2  R@5  77.1  R@10  85.8
+  hybrid+rerank                    R@2  70.9  R@5  84.8  R@10  91.4
+  AIKOQL (rerank + entity walk)    R@2  71.1  R@5  85.4  R@10  95.2
+  walk, reranker top 3 kept        R@2  71.1  R@5  85.3  R@10  95.2
+  walk, reranker top 2 kept        R@2  71.1  R@5  85.3  R@10  95.2
+  walk fused into everything       R@2  65.1  R@5  85.2  R@10  95.2
+  only the 914 questions with no gold passage the tagger trained on:
+  bm25                             R@2  54.8  R@5  70.7  R@10  83.3
+  dense                            R@2  58.7  R@5  73.5  R@10  80.3
+  hybrid                           R@2  59.1  R@5  77.2  R@10  85.8
+  hybrid+rerank                    R@2  70.8  R@5  84.8  R@10  91.5
+  AIKOQL (rerank + entity walk)    R@2  71.0  R@5  85.3  R@10  95.0
+  walk, reranker top 3 kept        R@2  71.0  R@5  85.3  R@10  95.0
+  walk, reranker top 2 kept        R@2  71.0  R@5  85.3  R@10  95.0
+  walk fused into everything       R@2  65.2  R@5  85.2  R@10  95.0
+
+2wikimultihopqa (1000 questions, 6119 passages): passage recall, HippoRAG's metric
+  bm25                             R@2  53.3  R@5  63.9  R@10  69.5
+  dense                            R@2  51.6  R@5  61.5  R@10  65.9
+  hybrid                           R@2  56.5  R@5  66.3  R@10  70.8
+  hybrid+rerank                    R@2  63.5  R@5  70.9  R@10  73.5
+  AIKOQL (rerank + entity walk)    R@2  63.8  R@5  72.0  R@10  90.1
+  walk, reranker top 3 kept        R@2  63.8  R@5  71.6  R@10  90.1
+  walk, reranker top 2 kept        R@2  63.8  R@5  71.6  R@10  90.1
+  walk fused into everything       R@2  63.7  R@5  71.5  R@10  90.1
+  only the 980 questions with no gold passage the tagger trained on:
+  bm25                             R@2  53.4  R@5  64.1  R@10  69.7
+  dense                            R@2  51.7  R@5  61.6  R@10  66.1
+  hybrid                           R@2  56.6  R@5  66.5  R@10  71.1
+  hybrid+rerank                    R@2  63.6  R@5  71.1  R@10  73.7
+  AIKOQL (rerank + entity walk)    R@2  63.9  R@5  72.2  R@10  90.1
+  walk, reranker top 3 kept        R@2  63.9  R@5  71.8  R@10  90.1
+  walk, reranker top 2 kept        R@2  63.9  R@5  71.8  R@10  90.1
+  walk fused into everything       R@2  63.8  R@5  71.7  R@10  90.1
+
+musique (1000 questions, 11656 passages): passage recall, HippoRAG's metric
+  bm25                             R@2  31.0  R@5  40.6  R@10  48.2
+  dense                            R@2  36.6  R@5  48.6  R@10  56.9
+  hybrid                           R@2  36.4  R@5  48.9  R@10  57.7
+  hybrid+rerank                    R@2  43.4  R@5  57.0  R@10  63.8
+  AIKOQL (rerank + entity walk)    R@2  43.7  R@5  57.7  R@10  69.1
+  walk, reranker top 3 kept        R@2  43.7  R@5  58.1  R@10  69.1
+  walk, reranker top 2 kept        R@2  43.7  R@5  58.1  R@10  69.1
+  walk fused into everything       R@2  41.7  R@5  58.0  R@10  69.1
+  only the 983 questions with no gold passage the tagger trained on:
+  bm25                             R@2  31.2  R@5  40.8  R@10  48.4
+  dense                            R@2  36.7  R@5  48.7  R@10  57.1
+  hybrid                           R@2  36.6  R@5  49.1  R@10  58.0
+  hybrid+rerank                    R@2  43.6  R@5  57.4  R@10  64.1
+  AIKOQL (rerank + entity walk)    R@2  43.9  R@5  58.1  R@10  69.4
+  walk, reranker top 3 kept        R@2  43.9  R@5  58.4  R@10  69.4
+  walk, reranker top 2 kept        R@2  43.9  R@5  58.4  R@10  69.4
+  walk fused into everything       R@2  42.0  R@5  58.4  R@10  69.4

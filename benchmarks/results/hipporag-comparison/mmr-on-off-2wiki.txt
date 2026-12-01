@@ -1,0 +1,17 @@
+# MMR on and off, through the real server (release build, Metal), HippoRAG's 2WikiMultiHopQA test questions (1,000; 6,119 passages stored once per tier).
+# memory_search with the per-call mmr_lambda (1.0 = score order = MMR off; 0.7 = the server's fixed value where it applies; 0.3 = strong diversification).
+# "default" = the server's own rule: MMR is skipped after a rerank and after the entity walk reorders the list.
+# R@2 / R@5 / R@10, median search ms.
+default tier (MiniLM + reranker + tagger):
+  default  63.5 / 74.9 / 89.5   400 ms
+  1.0      63.5 / 74.9 / 89.5   432 ms
+  0.7      61.5 / 75.1 / 89.1   434 ms
+  0.3      54.1 / 71.0 / 87.1   437 ms
+strong tier (bge-large, no reranker, --text-weight 0):
+  default  62.4 / 75.5 / 85.4   109 ms
+  1.0      62.4 / 75.5 / 85.4   138 ms
+  0.7      59.7 / 71.9 / 83.4   140 ms
+  0.3      54.9 / 69.2 / 77.0   143 ms
+# Reading (2Wiki only, no paired test: per-question results were not saved; on the default tier 0.7 raised R@5 by 0.2): on a multi-hop set MMR mostly costs recall (the two supporting passages of a bridge question share words). The server's rule, which skips it, equals
+# MMR off. What MMR is for (near-duplicate memories crowding out distinct ones) is not measured by this benchmark; it is unmeasured, not shown useless.
+# Not measured: the reranker-free default-MiniLM path (offline it had no MMR), HotpotQA and MuSiQue, LongMemEval.

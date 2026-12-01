@@ -1,8 +1,8 @@
 //! Offline ranking probe: run compile_context against a live db's dir snapshot
-//! with tunable fusion weights — no serve, no re-ingest for weight sweeps.
+//! with a tunable semantic floor — no serve, no re-ingest for sweeps.
 //!
 //! Usage:
-//!   cargo run -p aikoql --example probe_rank -- <db> "<task>" <target> [sem_weight] [sem_min]
+//!   cargo run -p aikoql --example probe_rank -- <db> "<task>" <target> [sem_min]
 //!
 //! Prints the top 15 entities, then the target entity's rank, score, cosine,
 //! and mention count (the components behind its final score).
@@ -17,44 +17,48 @@ use std::sync::Arc;
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 3 {
-        eprintln!("usage: probe_rank <db> \"<task>\" <target-substring> [sem_weight] [sem_min]");
+        eprintln!("usage: probe_rank <db> \"<task>\" <target-substring> [sem_min]");
         std::process::exit(2);
     }
     let db = &args[1];
     let task = &args[2];
     let target = &args[3];
-    let weight: f32 = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(3.0);
-    let min: f32 = args.get(5).and_then(|s| s.parse().ok()).unwrap_or(0.30);
+    let min: f32 = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(0.35);
 
     let engine =
         aikoql_storage_v2::AikoqlStorageEngineV2::open(std::path::Path::new(db)).expect("open db");
     let k = Kernel::open(Arc::new(engine), Arc::new(SystemClock), 0).expect("kernel");
-    let ctx = KnowledgeContext::from(&Subject::with_roles("ingest-dir", &["admin"]));
+    let ctx = KnowledgeContext::from(&Subject::with_roles("mcp-agent", &["admin"]));
 
     // Find the ingested-directory snapshot KO and pull its two JSON blobs.
-    let mut snap: Option<(String, String)> = None;
+    let mut snap: Option<(String, Vec<u8>)> = None;
     for (koid, ..) in k.scan_heads().expect("scan heads") {
         if let Ok(ko) = k.get(ctx.clone(), &koid) {
             if ko.metadata.type_name != "aikoql:ingested-directory" {
                 continue;
             }
-            let prop = |name: &str| {
-                ko.properties.get(name).and_then(|v| match v {
-                    Value::Text(t) => Some(t.clone()),
-                    _ => None,
-                })
+            let text = |name: &str| match ko.properties.get(name) {
+                Some(Value::Text(t)) => Some(t.clone()),
+                _ => None,
             };
-            if let (Some(ir), Some(emb)) = (prop("ir_json"), prop("entity_embeddings")) {
+            let emb = match (
+                ko.properties.get("entity_embeddings_f16"),
+                ko.properties.get("entity_embeddings"),
+            ) {
+                (Some(Value::Bytes(b)), _) => Some(b.clone()),
+                (_, Some(Value::Text(t))) => Some(t.clone().into_bytes()),
+                _ => None,
+            };
+            if let (Some(ir), Some(emb)) = (text("ir_json"), emb) {
                 snap = Some((ir, emb));
                 break;
             }
         }
     }
-    let (ir_json, embeddings_json) = snap.expect("no dir snapshot in db");
+    let (ir_json, embeddings) = snap.expect("no dir snapshot in db");
 
     let ir: KnowledgeIr = serde_json::from_str(&ir_json).expect("parse ir_json");
-    let stored: HashMap<String, Vec<f32>> =
-        serde_json::from_str(&embeddings_json).expect("parse entity_embeddings");
+    let stored = aikoql_ingestion::decode_embeddings(&embeddings).expect("parse entity_embeddings");
 
     let p = CandleEmbedding::new().expect("candle model");
     let task_emb = p.embed(task, None).expect("embed task");
@@ -66,7 +70,7 @@ fn main() {
     // Candidate embedding-text experiments: any extra args are texts to embed
     // and cosine against the task — answers "what would this text score?"
     // without a re-ingest.
-    for cand in args.iter().skip(6) {
+    for cand in args.iter().skip(5) {
         let emb = p.embed(cand, None).expect("embed candidate");
         println!(
             "candidate {:.3}  {}",
@@ -76,13 +80,11 @@ fn main() {
     }
 
     // relation_boost: production default (0.65) — probes must mirror prod.
-    let pkg =
-        compile_context_semantic_with(task, &ir, 2500, Some(&semantic), weight, min, 0.65, None);
+    let pkg = compile_context_semantic_with(task, &ir, 2500, Some(&semantic), min, 0.65, None);
 
     println!(
-        "task: {}\nweight={} min={} entities={}\n",
+        "task: {}\nmin={} entities={}\n",
         task,
-        weight,
         min,
         pkg.entities.len()
     );

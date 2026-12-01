@@ -1,0 +1,227 @@
+[
+ {
+  "instance_id": "django__django-12754",
+  "repo": "django/django",
+  "form": "title",
+  "file_rank": null,
+  "fn_rank": null,
+  "bullets": 25,
+  "ms": 1103
+ },
+ {
+  "instance_id": "django__django-13028",
+  "repo": "django/django",
+  "form": "title",
+  "file_rank": 20,
+  "fn_rank": null,
+  "bullets": 23,
+  "ms": 607
+ },
+ {
+  "instance_id": "django__django-13089",
+  "repo": "django/django",
+  "form": "title",
+  "file_rank": 1,
+  "fn_rank": 1,
+  "bullets": 25,
+  "ms": 610
+ },
+ {
+  "instance_id": "django__django-13112",
+  "repo": "django/django",
+  "form": "title",
+  "file_rank": 16,
+  "fn_rank": null,
+  "bullets": 20,
+  "ms": 695
+ },
+ {
+  "instance_id": "django__django-13128",
+  "repo": "django/django",
+  "form": "title",
+  "file_rank": 1,
+  "fn_rank": 3,
+  "bullets": 29,
+  "ms": 541
+ },
+ {
+  "instance_id": "django__django-13195",
+  "repo": "django/django",
+  "form": "title",
+  "file_rank": 3,
+  "fn_rank": 3,
+  "bullets": 26,
+  "ms": 524
+ },
+ {
+  "instance_id": "django__django-13279",
+  "repo": "django/django",
+  "form": "title",
+  "file_rank": 6,
+  "fn_rank": null,
+  "bullets": 25,
+  "ms": 541
+ },
+ {
+  "instance_id": "django__django-13315",
+  "repo": "django/django",
+  "form": "title",
+  "file_rank": 1,
+  "fn_rank": 1,
+  "bullets": 23,
+  "ms": 509
+ },
+ {
+  "instance_id": "django__django-13344",
+  "repo": "django/django",
+  "form": "title",
+  "file_rank": 6,
+  "fn_rank": null,
+  "bullets": 24,
+  "ms": 537
+ },
+ {
+  "instance_id": "django__django-13363",
+  "repo": "django/django",
+  "form": "title",
+  "file_rank": 5,
+  "fn_rank": null,
+  "bullets": 21,
+  "ms": 475
+ },
+ {
+  "instance_id": "sympy__sympy-13031",
+  "repo": "sympy/sympy",
+  "form": "title",
+  "file_rank": null,
+  "fn_rank": null,
+  "bullets": 24,
+  "ms": 902
+ },
+ {
+  "instance_id": "sympy__sympy-13091",
+  "repo": "sympy/sympy",
+  "form": "title",
+  "file_rank": 20,
+  "fn_rank": null,
+  "bullets": 22,
+  "ms": 635
+ },
+ {
+  "instance_id": "sympy__sympy-13372",
+  "repo": "sympy/sympy",
+  "form": "title",
+  "file_rank": 15,
+  "fn_rank": 15,
+  "bullets": 30,
+  "ms": 515
+ },
+ {
+  "instance_id": "sympy__sympy-13480",
+  "repo": "sympy/sympy",
+  "form": "title",
+  "file_rank": 13,
+  "fn_rank": null,
+  "bullets": 25,
+  "ms": 538
+ },
+ {
+  "instance_id": "sympy__sympy-13551",
+  "repo": "sympy/sympy",
+  "form": "title",
+  "file_rank": 1,
+  "fn_rank": 9,
+  "bullets": 26,
+  "ms": 920
+ },
+ {
+  "instance_id": "sympy__sympy-13615",
+  "repo": "sympy/sympy",
+  "form": "title",
+  "file_rank": 1,
+  "fn_rank": 22,
+  "bullets": 23,
+  "ms": 455
+ },
+ {
+  "instance_id": "sympy__sympy-13647",
+  "repo": "sympy/sympy",
+  "form": "title",
+  "file_rank": 1,
+  "fn_rank": null,
+  "bullets": 28,
+  "ms": 446
+ },
+ {
+  "instance_id": "sympy__sympy-13798",
+  "repo": "sympy/sympy",
+  "form": "title",
+  "file_rank": 2,
+  "fn_rank": null,
+  "bullets": 24,
+  "ms": 428
+ },
+ {
+  "instance_id": "sympy__sympy-13852",
+  "repo": "sympy/sympy",
+  "form": "title",
+  "file_rank": 1,
+  "fn_rank": 12,
+  "bullets": 27,
+  "ms": 422
+ },
+ {
+  "instance_id": "sympy__sympy-13878",
+  "repo": "sympy/sympy",
+  "form": "title",
+  "file_rank": 20,
+  "fn_rank": 20,
+  "bullets": 25,
+  "ms": 439
+ },
+ {
+  "instance_id": "scikit-learn__scikit-learn-14141",
+  "repo": "scikit-learn/scikit-learn",
+  "form": "title",
+  "file_rank": 14,
+  "fn_rank": null,
+  "bullets": 26,
+  "ms": 255
+ },
+ {
+  "instance_id": "scikit-learn__scikit-learn-14629",
+  "repo": "scikit-learn/scikit-learn",
+  "form": "title",
+  "file_rank": null,
+  "fn_rank": null,
+  "bullets": 22,
+  "ms": 229
+ },
+ {
+  "instance_id": "scikit-learn__scikit-learn-14710",
+  "repo": "scikit-learn/scikit-learn",
+  "form": "title",
+  "file_rank": 1,
+  "fn_rank": 12,
+  "bullets": 21,
+  "ms": 209
+ },
+ {
+  "instance_id": "scikit-learn__scikit-learn-14983",
+  "repo": "scikit-learn/scikit-learn",
+  "form": "title",
+  "file_rank": 1,
+  "fn_rank": null,
+  "bullets": 22,
+  "ms": 189
+ },
+ {
+  "instance_id": "scikit-learn__scikit-learn-15100",
+  "repo": "scikit-learn/scikit-learn",
+  "form": "title",
+  "file_rank": 1,
+  "fn_rank": 1,
+  "bullets": 22,
+  "ms": 200
+ }
+]

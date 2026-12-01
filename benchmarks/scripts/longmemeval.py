@@ -84,6 +84,16 @@ class Mcp:
         except ValueError:
             return text
 
+    def wait_idle(self, quiet_s=6, limit_s=600):
+        """Each store writes the memory and, later, its embedding: wait until the journal stops growing, so a query
+        never runs while embeddings are still being written (it would silently fall back to keywords)."""
+        last, still, t0 = -1, 0.0, time.time()
+        while still < quiet_s and time.time() - t0 < limit_s:
+            seq = self.tool("health", {}).get("journal_seq")
+            still = still + 2 if seq == last else 0.0
+            last = seq
+            time.sleep(2)
+
     def close(self):
         self.p.stdin.close()
         self.p.wait(timeout=60)
@@ -113,7 +123,7 @@ def ndcg(ranked, gold, k):
 
 
 def summary(sel):
-    keys = [k for k in sel[0] if k != "type"]
+    keys = [k for k in sel[0] if k not in ("id", "type", "semantic", "reranked_by")]
     return {"n": len(sel), **{k: round(sum(r[k] for r in sel) / len(sel), 4) for k in keys}}
 
 
@@ -128,7 +138,9 @@ def run(args):
     questions = questions[args.shard::args.shards]
     work = tempfile.mkdtemp(prefix="aikoql-lme-")
     mcp = Mcp(args.binary, os.path.join(work, "db"), os.path.join(work, "memory"))
-    rows, stored, t0 = [], 0, time.time()
+    lams = args.mmr_lambdas.split(",")
+    rows_by = {lam: [] for lam in lams}
+    rows, stored, t0 = rows_by[lams[0]], 0, time.time()
     try:
         for qi, q in enumerate(questions):
             subject = f"lme-{q['question_id']}"
@@ -143,32 +155,35 @@ def run(args):
                         "content": turn["content"],
                     })
                     stored += 1
-            hits = mcp.tool("memory_search", {
-                "subject": subject,
-                "query": q["question"],
-                "max_results": 50,
-                "wait_for_freshness_ms": 60000,
-            })
-            fence = hits.get("fence", {})
-            ranked = []
-            for h in hits.get("results", []):
-                sid = unfence(h["name"], fence).rsplit("-t", 1)[0][2:]
-                if sid not in ranked:
-                    ranked.append(sid)
-            gold = set(q["answer_session_ids"])
-            row = {"type": q["question_type"]}
-            for k in KS:
-                top = set(ranked[:k])
-                row[f"recall_any@{k}"] = float(bool(top & gold))
-                row[f"recall_all@{k}"] = float(gold <= top)
-                row[f"ndcg@{k}"] = ndcg(ranked, gold, k)
-            rows.append(row)
+            mcp.wait_idle()
+            for lam in lams:
+                call = {"subject": subject, "query": q["question"], "max_results": 50, "wait_for_freshness_ms": 60000}
+                if lam != "default":
+                    call["mmr_lambda"] = float(lam)
+                hits = mcp.tool("memory_search", call)
+                fence = hits.get("fence", {})
+                ranked = []
+                for h in hits.get("results", []):
+                    sid = unfence(h["name"], fence).rsplit("-t", 1)[0][2:]
+                    if sid not in ranked:
+                        ranked.append(sid)
+                gold = set(q["answer_session_ids"])
+                row = {"id": q["question_id"], "type": q["question_type"], "semantic": hits.get("semantic"), "reranked_by": hits.get("reranked_by")}
+                for k in KS:
+                    top = set(ranked[:k])
+                    row[f"recall_any@{k}"] = float(bool(top & gold))
+                    row[f"recall_all@{k}"] = float(gold <= top)
+                    row[f"ndcg@{k}"] = ndcg(ranked, gold, k)
+                rows_by[lam].append(row)
             if (qi + 1) % 25 == 0:
                 print(f"  {qi + 1}/{len(questions)} questions, {stored} turns, {time.time() - t0:.0f}s", file=sys.stderr)
     finally:
         mcp.close()
         shutil.rmtree(work, ignore_errors=True)
 
+    sem = sum(1 for r in rows if r.get("semantic"))
+    print(f"semantic leg ran on {sem}/{len(rows)} questions; reranked_by {sorted({str(r.get('reranked_by')) for r in rows})}",
+          file=sys.stderr)
     by_type = {"overall": summary(rows)}
     for t in sorted({r["type"] for r in rows}):
         by_type[t] = summary([r for r in rows if r["type"] == t])
@@ -179,7 +194,8 @@ def run(args):
                     "sha256": hashlib.sha256(open(args.data, "rb").read()).hexdigest()},
         "system": {"binary": version, "path": "memory_store / memory_search over MCP stdio",
                    "granularity": "user turns, collapsed to sessions",
-                   "embedding": "all-MiniLM-L6-v2 (local)",
+                   "embedding": os.environ.get("AIKOQL_EMBEDDING_MODEL", "all-MiniLM-L6-v2") + " (local)",
+                   "env": {k: v for k, v in os.environ.items() if k in ("AIKOQL_RERANK_MODEL", "AIKOQL_ENTITY_MODEL", "AIKOQL_TEXT_WEIGHT", "AIKOQL_DEVICE", "AIKOQL_EMBEDDING_MODEL")},
                    "config": "[rate_limit] enabled = false (bulk load); everything else default"},
         "machine": f"{platform.system()} {platform.machine()} {platform.processor()}",
         "turns_stored": stored,
@@ -188,6 +204,7 @@ def run(args):
         "shard": args.shard,
         "rows": rows,
         "results": by_type,
+        "variants": {lam: {"rows": r, "overall": summary(r)} for lam, r in rows_by.items()},
     }
     for t, s in by_type.items():
         print(json.dumps({"type": t, **s}))
@@ -201,6 +218,7 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("data")
     ap.add_argument("--limit", type=int, default=None)
+    ap.add_argument("--mmr-lambdas", default="default", help="comma list (\"default\" = the server's own rule); the haystack is stored once and searched once per value")
     ap.add_argument("--out")
     ap.add_argument("--binary", default="target/release/aikoql")
     ap.add_argument("--shards", type=int, default=1)

@@ -172,6 +172,134 @@ pub(crate) fn semantic_status_snapshot() -> SemanticStatus {
         })
 }
 
+/// The cross-encoder that re-scores retrieval candidates. `none` is off; empty is the bundled default
+/// (`cross-encoder/ms-marco-MiniLM-L-6-v2`), which is simply off when it is not installed (reranking is an upgrade, not
+/// a requirement); a model the user named that cannot be loaded is an error, because the choice is theirs.
+pub(crate) fn load_reranker(
+    wanted: &str,
+    model_dir_flag: Option<&str>,
+) -> Result<Option<Arc<dyn aikoql_semantic::Reranker>>, String> {
+    #[cfg(feature = "embedding-candle")]
+    {
+        use aikoql_semantic::provider::model_slug;
+        const DEFAULT: &str = aikoql_semantic::provider::DEFAULT_RERANK_MODEL_ID;
+        if wanted == "none" {
+            return Ok(None);
+        }
+        let explicit = !wanted.is_empty();
+        let id = if explicit { wanted } else { DEFAULT };
+        let dir = model_store_dir(model_dir_flag).join(model_slug(id));
+        if !explicit && !dir.is_dir() {
+            return Ok(None);
+        }
+        match aikoql_semantic::CandleCrossEncoder::from_local(&dir) {
+            Ok(r) => Ok(Some(Arc::new(r))),
+            Err(e) if explicit => Err(format!(
+                "reranking model {id} could not be loaded from {} ({e}): run `aikoql model install {id}`",
+                dir.display()
+            )),
+            Err(e) => {
+                tracing::warn!(model = id, "reranking is off: {e}");
+                Ok(None)
+            }
+        }
+    }
+    #[cfg(not(feature = "embedding-candle"))]
+    {
+        let _ = (wanted, model_dir_flag);
+        Ok(None)
+    }
+}
+
+/// Choose the device every model loads on (`--device`, `[embedding].device`, `AIKOQL_DEVICE`) and return its name. An
+/// explicit GPU the build or the machine cannot provide exits with the reason; `auto` falls back to the CPU.
+pub(crate) fn init_device(wanted: &str) -> String {
+    #[cfg(feature = "embedding-candle")]
+    {
+        use aikoql_semantic::device::{name, select, set_current, DevicePref};
+        let device = wanted
+            .parse::<DevicePref>()
+            .and_then(select)
+            .unwrap_or_else(|e| {
+                eprintln!("{e}");
+                std::process::exit(2);
+            });
+        let n = name(&device);
+        set_current(device);
+        n
+    }
+    #[cfg(not(feature = "embedding-candle"))]
+    {
+        // no local models in this build, so nothing to place: a GPU asked for by name is an error, never ignored
+        if !matches!(
+            wanted.trim().to_ascii_lowercase().as_str(),
+            "" | "auto" | "cpu"
+        ) {
+            eprintln!("this build has no local models, so --device {wanted} cannot apply: build with the embedding-candle feature");
+            std::process::exit(2);
+        }
+        "cpu".into()
+    }
+}
+
+/// The default optional models (reranker, entity tagger) `AIKOQL_MODEL_AUTO_INSTALL` should fetch: only those the user left
+/// at the default (an empty setting; `none` or a model they named is their choice) and that are not installed yet.
+pub(crate) fn extras_to_auto_install(
+    auto_install: bool,
+    rerank_model: &str,
+    entity_model: &str,
+    installed: &dyn Fn(&str) -> bool,
+) -> Vec<&'static str> {
+    use aikoql_semantic::provider::{DEFAULT_ENTITY_MODEL_ID, DEFAULT_RERANK_MODEL_ID};
+    [
+        (rerank_model, DEFAULT_RERANK_MODEL_ID),
+        (entity_model, DEFAULT_ENTITY_MODEL_ID),
+    ]
+    .into_iter()
+    .filter(|(wanted, id)| auto_install && wanted.is_empty() && !installed(id))
+    .map(|(_, id)| id)
+    .collect()
+}
+
+/// The entity-tagging model that links memories by the entities they mention. `none` is off; empty is the bundled
+/// default, simply off when it is not installed (an upgrade, not a requirement); a model the user named that cannot be
+/// loaded is an error, because the choice is theirs.
+pub(crate) fn load_entity_extractor(
+    wanted: &str,
+    model_dir_flag: Option<&str>,
+) -> Result<Option<Arc<dyn aikoql_semantic::EntityExtractor>>, String> {
+    #[cfg(feature = "embedding-candle")]
+    {
+        use aikoql_semantic::provider::model_slug;
+        const DEFAULT: &str = aikoql_semantic::provider::DEFAULT_ENTITY_MODEL_ID;
+        if wanted == "none" {
+            return Ok(None);
+        }
+        let explicit = !wanted.is_empty();
+        let id = if explicit { wanted } else { DEFAULT };
+        let dir = model_store_dir(model_dir_flag).join(model_slug(id));
+        if !explicit && !dir.is_dir() {
+            return Ok(None);
+        }
+        match aikoql_semantic::CandleEntityExtractor::from_local(&dir) {
+            Ok(r) => Ok(Some(Arc::new(r))),
+            Err(e) if explicit => Err(format!(
+                "entity model {id} could not be loaded from {} ({e}): run `aikoql model install {id}`",
+                dir.display()
+            )),
+            Err(e) => {
+                tracing::warn!(model = id, "entity linking is off: {e}");
+                Ok(None)
+            }
+        }
+    }
+    #[cfg(not(feature = "embedding-candle"))]
+    {
+        let _ = (wanted, model_dir_flag);
+        Ok(None)
+    }
+}
+
 /// PRR-3: local model store — `--model-dir` wins, else `~/.aikoql/models`.
 pub(crate) fn model_store_dir(flag: Option<&str>) -> std::path::PathBuf {
     match flag {
@@ -301,6 +429,12 @@ fn main() {
     let replicate_listen = cfg.replicate_listen;
     let metrics_addr = cfg.metrics_addr;
     let tcp_tokens = cfg.tcp_tokens;
+    // ONE token table for every transport (MCP over HTTP, line TCP, the native protocol, the replication gate): a token file change reaches all of them
+    let tcp_auth: Result<Arc<TcpAuthTable>, String> =
+        TcpAuthTable::parse(&tcp_tokens).map(Arc::new);
+    if let (Some(path), Ok(table)) = (cfg.tcp_token_file.clone(), &tcp_auth) {
+        crate::session::watch_token_file(path, cfg.tcp_token_text.clone(), table.clone());
+    }
     let db_path = cfg.db_path;
     let memory_dir = cfg.memory_dir;
     // PRR-4: [rate_limit] config — per-connection on MCP tools/call, per-token
@@ -327,12 +461,18 @@ fn main() {
     // PRR-3: local model store override (default ~/.aikoql/models).
     // AG-01: once per process (serve runs once)
     crate::tool_registry::CORE_PROFILE.get_or_init(|| cfg.tool_profile == "core");
+    crate::tool_registry::CODE_PROFILE.get_or_init(|| cfg.tool_profile == "code");
     crate::tools::ingestion::INGEST_POLICY.get_or_init(|| cfg.ingestion_policy.clone());
     crate::sources::install(&cfg.sources);
     if let Some(chat) = &cfg.chat {
         let _ = crate::chat::client::CHAT_CONFIG.set(chat.clone());
     }
     let model_dir_flag = cfg.model_dir;
+    crate::tools::query::set_text_weight(cfg.text_weight);
+    let device_name = init_device(&cfg.device);
+    info!(device = %device_name, "local models run on");
+    let rerank_model = cfg.rerank_model;
+    let entity_model = cfg.entity_model;
     let model_auto_install = cfg.model_auto_install;
     MEMORY_DIR.set(memory_dir).ok();
     // AG-30: a server meant to sign never runs unsigned — an unusable key exits
@@ -690,6 +830,53 @@ fn main() {
         embedding_model.clone()
     };
 
+    // AIKOQL_MODEL_AUTO_INSTALL also fetches the default reranker and entity tagger the user did not turn off; they are
+    // optional, so a failure to fetch one is a warning and the server runs without it
+    #[cfg(feature = "embedding-candle")]
+    for id in extras_to_auto_install(model_auto_install, &rerank_model, &entity_model, &|id| {
+        model_store_dir(model_dir_flag.as_deref())
+            .join(aikoql_semantic::provider::model_slug(id))
+            .is_dir()
+    }) {
+        info!(
+            model = id,
+            "AIKOQL_MODEL_AUTO_INSTALL: installing an optional model"
+        );
+        if let Err(e) = aikoql_semantic::provider::CandleEmbedding::install(
+            id,
+            &model_store_dir(model_dir_flag.as_deref()),
+        ) {
+            warn!(
+                model = id,
+                "optional model could not be installed, running without it: {e}"
+            );
+        }
+    }
+    // the entity model that links memories by the entities they mention (see `load_entity_extractor`)
+    match load_entity_extractor(&entity_model, model_dir_flag.as_deref()) {
+        Ok(Some(e)) => {
+            info!(model = %e.model_id(), "entity linking on");
+            crate::tools::query::set_entity_extractor(Some(e));
+        }
+        Ok(None) => {}
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(2);
+        }
+    }
+    // the cross-encoder that re-scores memory_search and recall candidates (see `load_reranker`)
+    match load_reranker(&rerank_model, model_dir_flag.as_deref()) {
+        Ok(Some(r)) => {
+            info!(model = %r.model_id(), "reranking on");
+            crate::tools::query::set_reranker(Some(r));
+        }
+        Ok(None) => {}
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(2);
+        }
+    }
+
     // Build provider Arc first so we can share it with the enrichment engine.
     // PRR-3: the runtime NEVER downloads — candle loads from the local model
     // store only; a missing install degrades to lexical-only recall with a
@@ -701,7 +888,10 @@ fn main() {
                 let p = OpenAiEmbeddingProvider::new(&url, &model, embedding_api_key.as_deref());
                 set_semantic_status(
                     "initializing",
-                    format!("openai-compatible endpoint {url} (model {model})"),
+                    format!(
+                        "openai-compatible endpoint {} (model {model})",
+                        helpers::redact_url(&url)
+                    ),
                 );
                 Some(Arc::new(p))
             }
@@ -717,29 +907,31 @@ fn main() {
         _ => {
             #[cfg(feature = "embedding-candle")]
             {
-                let candle_dir = model_store_dir(model_dir_flag.as_deref()).join(
-                    aikoql_semantic::provider::model_slug(
-                        aikoql_semantic::provider::DEFAULT_MODEL_ID,
-                    ),
-                );
-                // Model identity is explicit: a non-default --embedding-model
-                // names a candle model that isn't installed, so we reject it
-                // instead of silently swapping in all-MiniLM-L6-v2.
-                if !embedding_model.is_empty() && embedding_model != "all-MiniLM-L6-v2" {
-                    set_semantic_status(
-                        "unavailable",
-                        format!(
-                            "model '{embedding_model}' is not installed — run `aikoql model install {embedding_model}`, or omit --embedding-model for the bundled all-MiniLM-L6-v2"
-                        ),
-                    );
-                    None
+                use aikoql_semantic::provider::{model_slug, DEFAULT_MODEL_ID};
+                // The model is the user's choice: any installed local model, by id.
+                // None given = the bundled default. It is never swapped for another.
+                let wanted = if embedding_model.is_empty() {
+                    DEFAULT_MODEL_ID
                 } else {
+                    embedding_model.as_str()
+                };
+                let is_default =
+                    wanted == DEFAULT_MODEL_ID || wanted == model_slug(DEFAULT_MODEL_ID);
+                let candle_dir =
+                    model_store_dir(model_dir_flag.as_deref()).join(model_slug(wanted));
+                {
                     use aikoql_semantic::provider::{CandleEmbedding, DEFAULT_MODEL_ID};
                     // the one opt-in exception to PRR-3 ([embedding].auto_install /
                     // AIKOQL_MODEL_AUTO_INSTALL): a missing default model is
                     // downloaded once, at start
                     let auto_install = model_auto_install;
                     let loaded = CandleEmbedding::from_local(&candle_dir).or_else(|e| {
+                        if !is_default {
+                            return Err(format!(
+                                "embedding model {wanted} could not be loaded from {} ({e}) — run `aikoql model install {wanted}`",
+                                candle_dir.display()
+                            ));
+                        }
                         if !auto_install {
                             return Err(format!(
                                 "{e} — run `aikoql model install` to install all-MiniLM-L6-v2 into {}, \
@@ -768,7 +960,7 @@ fn main() {
                             };
                             set_semantic_status(
                                 "initializing",
-                                "local model loaded; background enrichment running",
+                                format!("local model loaded on {device_name}; background enrichment running"),
                             );
                             Some(Arc::new(p))
                         }
@@ -858,13 +1050,10 @@ fn main() {
     // PRR-3: enrichment runs on a worker thread — serve comes up immediately
     // and /health reports semantic readiness while the scan runs.
     if let Some(enrichment_provider) = emb_provider {
-        // Record the real model: candle always loads all-MiniLM-L6-v2; the
-        // --embedding-model flag only names the OpenAI-compatible endpoint.
-        let enrichment_model = if embedding_provider.as_deref() == Some("openai") {
-            model.clone()
-        } else {
-            "all-MiniLM-L6-v2".to_string()
-        };
+        // File the vectors under the real model, so a model switch never mixes two models'
+        // vectors in one shard (the bundled default keeps its old name).
+        let enrichment_model = helpers::vector_model_tag(&enrichment_provider.identity());
+        let _ = helpers::VECTOR_MODEL.set(enrichment_model.clone());
         let kernel_work = kernel.clone();
         thread::spawn(move || {
             let enricher = EmbeddingEnricher::new(enrichment_provider, &enrichment_model);
@@ -874,7 +1063,7 @@ fn main() {
             match sched.start_all(&kernel_work) {
                 Ok(()) => set_semantic_status(
                     "ready",
-                    format!("embeddings live (model {enrichment_model})"),
+                    format!("embeddings live (model {enrichment_model}, on {device_name})"),
                 ),
                 Err(e) => set_semantic_status("unavailable", format!("enrichment failed: {e}")),
             }
@@ -967,16 +1156,12 @@ fn main() {
                         kernel.system_store(),
                     ))
                 });
-                TcpAuthTable::parse(&tcp_tokens)
+                tcp_auth
+                    .as_ref()
                     .ok()
+                    .cloned()
                     .filter(|_| !tcp_tokens.is_empty() || oauth.is_some())
-                    .map(|t| {
-                        Arc::new(mcp_http::McpHttp::new(
-                            Arc::new(t),
-                            oauth,
-                            cfg.request_timeout_secs,
-                        ))
-                    })
+                    .map(|t| Arc::new(mcp_http::McpHttp::new(t, oauth, cfg.request_timeout_secs)))
             },
         );
     }
@@ -1066,8 +1251,8 @@ fn main() {
             eprintln!("--replicate-listen requires a --tcp-token with the admin role for standbys");
             std::process::exit(2);
         }
-        let auth = match TcpAuthTable::parse(&tcp_tokens) {
-            Ok(t) => Arc::new(t),
+        let auth = match &tcp_auth {
+            Ok(t) => t.clone(),
             Err(e) => {
                 eprintln!("invalid --tcp-token: {e}");
                 std::process::exit(2);
@@ -1130,8 +1315,8 @@ fn main() {
             );
             std::process::exit(2);
         }
-        let auth = match TcpAuthTable::parse(&tcp_tokens) {
-            Ok(t) => Arc::new(t),
+        let auth = match &tcp_auth {
+            Ok(t) => t.clone(),
             Err(e) => {
                 eprintln!("invalid --tcp-token: {e}");
                 std::process::exit(2);

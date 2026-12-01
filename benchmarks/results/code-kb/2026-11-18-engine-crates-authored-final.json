@@ -1,0 +1,286 @@
+{
+  "meta": {
+    "binary": "aikoql 0.5.2",
+    "repo": "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb",
+    "subdir": "crates",
+    "questions": 24,
+    "seed": 1,
+    "budgets": [
+      800,
+      2000,
+      3000
+    ],
+    "questions_source": "benchmarks/code-kb-authored-questions.json",
+    "token_estimate": "bytes/4",
+    "machine": "arm64 Darwin",
+    "date": "2026-11-18"
+  },
+  "results": [
+    {
+      "config": "embed",
+      "ingest_s": 470.49,
+      "koid": "01a1efde15f90000000000000000a9c9",
+      "disk_mb": 178.6,
+      "entities": 13099,
+      "files": 746,
+      "relationships": 18837,
+      "embedded": "13099/13099",
+      "embed_s": 380.243742917,
+      "budget": 800,
+      "server_start_ms": 503,
+      "first_query_ms": 498,
+      "warm_median_ms": 273,
+      "warm_p95_ms": 325,
+      "warm_max_ms": 446,
+      "questions": 24,
+      "hit_rate": 0.333,
+      "mrr": 0.162,
+      "hit_at_3": 0.208,
+      "answer_tokens_median": 742,
+      "grep_tokens_median": 56535,
+      "grep_found_file": 1.0
+    },
+    {
+      "config": "embed",
+      "ingest_s": 470.49,
+      "koid": "01a1efde15f90000000000000000a9c9",
+      "disk_mb": 178.6,
+      "entities": 13099,
+      "files": 746,
+      "relationships": 18837,
+      "embedded": "13099/13099",
+      "embed_s": 380.243742917,
+      "budget": 2000,
+      "server_start_ms": 503,
+      "first_query_ms": 341,
+      "warm_median_ms": 257,
+      "warm_p95_ms": 325,
+      "warm_max_ms": 447,
+      "questions": 24,
+      "hit_rate": 0.417,
+      "mrr": 0.19,
+      "hit_at_3": 0.208,
+      "answer_tokens_median": 1809,
+      "grep_tokens_median": 56535,
+      "grep_found_file": 1.0
+    },
+    {
+      "config": "embed",
+      "ingest_s": 470.49,
+      "koid": "01a1efde15f90000000000000000a9c9",
+      "disk_mb": 178.6,
+      "entities": 13099,
+      "files": 746,
+      "relationships": 18837,
+      "embedded": "13099/13099",
+      "embed_s": 380.243742917,
+      "budget": 3000,
+      "server_start_ms": 503,
+      "first_query_ms": 335,
+      "warm_median_ms": 271,
+      "warm_p95_ms": 336,
+      "warm_max_ms": 495,
+      "questions": 24,
+      "hit_rate": 0.5,
+      "mrr": 0.194,
+      "hit_at_3": 0.208,
+      "answer_tokens_median": 2714,
+      "grep_tokens_median": 56535,
+      "grep_found_file": 1.0
+    },
+    {
+      "config": "noembed",
+      "ingest_s": 88.26,
+      "koid": "01a1efe0232f0000000000000000a9c9",
+      "disk_mb": 61.6,
+      "entities": 13099,
+      "files": 746,
+      "relationships": 18837,
+      "embedded": "none",
+      "embed_s": 0.0,
+      "budget": 800,
+      "server_start_ms": 226,
+      "first_query_ms": 322,
+      "warm_median_ms": 196,
+      "warm_p95_ms": 260,
+      "warm_max_ms": 400,
+      "questions": 24,
+      "hit_rate": 0.208,
+      "mrr": 0.125,
+      "hit_at_3": 0.167,
+      "answer_tokens_median": 753,
+      "grep_tokens_median": 56535,
+      "grep_found_file": 1.0
+    },
+    {
+      "config": "noembed",
+      "ingest_s": 88.26,
+      "koid": "01a1efe0232f0000000000000000a9c9",
+      "disk_mb": 61.6,
+      "entities": 13099,
+      "files": 746,
+      "relationships": 18837,
+      "embedded": "none",
+      "embed_s": 0.0,
+      "budget": 2000,
+      "server_start_ms": 226,
+      "first_query_ms": 278,
+      "warm_median_ms": 197,
+      "warm_p95_ms": 262,
+      "warm_max_ms": 382,
+      "questions": 24,
+      "hit_rate": 0.25,
+      "mrr": 0.128,
+      "hit_at_3": 0.167,
+      "answer_tokens_median": 1779,
+      "grep_tokens_median": 56535,
+      "grep_found_file": 1.0
+    },
+    {
+      "config": "noembed",
+      "ingest_s": 88.26,
+      "koid": "01a1efe0232f0000000000000000a9c9",
+      "disk_mb": 61.6,
+      "entities": 13099,
+      "files": 746,
+      "relationships": 18837,
+      "embedded": "none",
+      "embed_s": 0.0,
+      "budget": 3000,
+      "server_start_ms": 226,
+      "first_query_ms": 278,
+      "warm_median_ms": 196,
+      "warm_p95_ms": 268,
+      "warm_max_ms": 382,
+      "questions": 24,
+      "hit_rate": 0.25,
+      "mrr": 0.128,
+      "hit_at_3": 0.167,
+      "answer_tokens_median": 2629,
+      "grep_tokens_median": 56535,
+      "grep_found_file": 1.0
+    }
+  ],
+  "questions": [
+    {
+      "name": "is_confined",
+      "file": "crates/services/api/mcp/src/confine.rs",
+      "question": "check whether a tool call must be restricted to the directory the server serves"
+    },
+    {
+      "name": "resolve_backup_confined",
+      "file": "crates/services/api/mcp/src/tools/admin.rs",
+      "question": "work out the backup path a caller gave and refuse one outside the server directory"
+    },
+    {
+      "name": "memory_dir_for",
+      "file": "crates/services/api/mcp/src/tools/memory.rs",
+      "question": "decide which memory directory a call is allowed to use"
+    },
+    {
+      "name": "fill_identity",
+      "file": "crates/services/api/mcp/src/session.rs",
+      "question": "put the caller's agent id and tenant into the tool arguments"
+    },
+    {
+      "name": "inject_session_forced",
+      "file": "crates/services/api/mcp/src/session.rs",
+      "question": "force the identity of a network session so a client cannot pretend to be someone else"
+    },
+    {
+      "name": "compile_context_cached_semantic",
+      "file": "crates/ingestion/src/context.rs",
+      "question": "cache the context answer when the same question is asked again"
+    },
+    {
+      "name": "ir_fingerprint",
+      "file": "crates/ingestion/src/context.rs",
+      "question": "a hash of the knowledge so a cached answer is dropped when the knowledge changes"
+    },
+    {
+      "name": "keyword_score",
+      "file": "crates/ingestion/src/context.rs",
+      "question": "score a piece of text against the words of the question"
+    },
+    {
+      "name": "token_match",
+      "file": "crates/ingestion/src/context.rs",
+      "question": "does a word equal a whole token of the text rather than part of a longer word"
+    },
+    {
+      "name": "get_ir_for_koid",
+      "file": "crates/services/api/mcp/src/tools/agent_knowledge.rs",
+      "question": "load the parsed knowledge of an ingested document from its id"
+    },
+    {
+      "name": "tool_compile_context",
+      "file": "crates/services/api/mcp/src/tools/agent_knowledge.rs",
+      "question": "the tool that returns the code context relevant to a task within a token budget"
+    },
+    {
+      "name": "tool_record_experience",
+      "file": "crates/services/api/mcp/src/tools/knowledge.rs",
+      "question": "save what an agent tried and whether it worked"
+    },
+    {
+      "name": "tool_find_experiences",
+      "file": "crates/services/api/mcp/src/tools/knowledge.rs",
+      "question": "look up earlier agent runs that are relevant to a new task"
+    },
+    {
+      "name": "tool_agent_memory",
+      "file": "crates/services/api/mcp/src/tools/memory.rs",
+      "question": "store a short lived value for an agent that expires after a while"
+    },
+    {
+      "name": "scope_arg",
+      "file": "crates/services/api/mcp/src/tools/memory.rs",
+      "question": "validate that a memory scope is one of private shared or session"
+    },
+    {
+      "name": "tool_memory_search",
+      "file": "crates/services/api/mcp/src/tools/memory.rs",
+      "question": "search the markdown memory files for a query"
+    },
+    {
+      "name": "tool_memory_store",
+      "file": "crates/services/api/mcp/src/tools/memory.rs",
+      "question": "write a new memory as a markdown file with front matter"
+    },
+    {
+      "name": "tool_remember",
+      "file": "crates/services/api/mcp/src/tools/knowledge.rs",
+      "question": "commit a knowledge object together with where it came from"
+    },
+    {
+      "name": "tool_recall",
+      "file": "crates/services/api/mcp/src/tools/query.rs",
+      "question": "answer what is known about a question using text and meaning together"
+    },
+    {
+      "name": "tool_find_similar",
+      "file": "crates/services/api/mcp/src/tools/query.rs",
+      "question": "find entries that are similar to a given text by meaning"
+    },
+    {
+      "name": "tool_deploy_policy",
+      "file": "crates/services/api/mcp/src/tools/deployment.rs",
+      "question": "deploy a policy that allows or denies actions"
+    },
+    {
+      "name": "with_principal",
+      "file": "crates/services/api/mcp/src/api_rest.rs",
+      "question": "attach the logged in user to a REST request before calling a tool"
+    },
+    {
+      "name": "tool_restore",
+      "file": "crates/services/api/mcp/src/tools/admin.rs",
+      "question": "restore the database from a backup"
+    },
+    {
+      "name": "tool_verify_backup",
+      "file": "crates/services/api/mcp/src/tools/admin.rs",
+      "question": "check that a backup file is intact before restoring it"
+    }
+  ]
+}

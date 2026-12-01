@@ -78,6 +78,10 @@ pub(crate) struct RuntimeConfig {
     pub sources: Vec<crate::sources::SourceConfig>,
     pub metrics_addr: Option<String>,
     pub tcp_tokens: Vec<String>,
+    /// `AIKOQL_TCP_TOKEN_FILE`, when it supplied the tokens: the server re-reads it while running (one token spec per line)
+    pub tcp_token_file: Option<String>,
+    /// the text of that file as it was parsed
+    pub tcp_token_text: String,
     /// P3-M1 (§53): HTTP login users ([auth].users), plus the
     /// AIKOQL_ADMIN_PASSWORD bootstrap (plaintext in config only — hashed
     /// once into the AuthResolver at serve start).
@@ -98,6 +102,17 @@ pub(crate) struct RuntimeConfig {
     pub embedding_provider: Option<String>,
     pub embedding_base_url: String,
     pub embedding_model: String,
+    /// The cross-encoder that re-scores retrieval candidates: empty = the bundled one when installed, "none" = off.
+    pub rerank_model: String,
+    /// The entity-tagging model that links memories by the entities they mention: empty = the bundled one when
+    /// installed, "none" = off.
+    pub entity_model: String,
+    /// Where the local models run: auto (a GPU when the build has one and the machine has one, else the CPU), cpu, cuda
+    /// or metal. A GPU needs a build with the `cuda` or `metal` feature.
+    pub device: String,
+    /// How much the keyword list counts in a memory search's fusion, against 1.0 for the vector list. 1.0 (the default) is the plain
+    /// fusion; a strong embedder does better with less (0 = vectors only). Must be a number of at least 0.
+    pub text_weight: f32,
     pub embedding_api_key: Option<String>,
     /// None = default store (~/.aikoql/models).
     pub model_dir: Option<String>,
@@ -244,6 +259,10 @@ struct TomlEmbedding {
     provider: Option<String>,
     base_url: Option<String>,
     model: Option<String>,
+    rerank_model: Option<String>,
+    entity_model: Option<String>,
+    device: Option<String>,
+    text_weight: Option<f32>,
     api_key: Option<String>,
     auto_install: Option<bool>,
 }
@@ -261,8 +280,10 @@ const LOG_LEVELS: &[&str] = &["trace", "debug", "info", "warn", "error"];
 /// AG-01: the listed tool surface, validated at every layer.
 fn tool_profile(v: &str) -> Result<String, String> {
     match v {
-        "core" | "full" => Ok(v.into()),
-        _ => Err(format!("tool_profile must be core or full, got {v:?}")),
+        "core" | "code" | "full" => Ok(v.into()),
+        _ => Err(format!(
+            "tool_profile must be core, code or full, got {v:?}"
+        )),
     }
 }
 
@@ -369,6 +390,8 @@ pub(crate) fn load(
         sources: Vec::new(),
         metrics_addr: None,
         tcp_tokens: Vec::new(),
+        tcp_token_file: None,
+        tcp_token_text: String::new(),
         auth_users: Vec::new(),
         admin_password: None,
         auth_session_ttl_secs: 86_400,
@@ -378,6 +401,10 @@ pub(crate) fn load(
         embedding_provider: None,
         embedding_base_url: "http://localhost:11434".into(),
         embedding_model: String::new(),
+        rerank_model: String::new(),
+        entity_model: String::new(),
+        device: "auto".into(),
+        text_weight: 1.0,
         embedding_api_key: None,
         model_dir: None,
         model_auto_install: false,
@@ -493,6 +520,18 @@ pub(crate) fn load(
             if let Some(v) = e.model {
                 cfg.embedding_model = v;
             }
+            if let Some(v) = e.rerank_model {
+                cfg.rerank_model = v;
+            }
+            if let Some(v) = e.entity_model {
+                cfg.entity_model = v;
+            }
+            if let Some(v) = e.device {
+                cfg.device = v;
+            }
+            if let Some(v) = e.text_weight {
+                cfg.text_weight = valid_text_weight(v)?;
+            }
             cfg.embedding_api_key = e.api_key;
             if let Some(v) = e.auto_install {
                 cfg.model_auto_install = v;
@@ -548,11 +587,14 @@ pub(crate) fn load(
     if let Some(path) = env_opt("AIKOQL_TCP_TOKEN_FILE") {
         match std::fs::read_to_string(&path) {
             Ok(v) => {
-                let v = v.trim().to_string();
-                if v.is_empty() {
+                // one token spec per line (a file of one spec is the form this variable always took); the server re-reads the file while running
+                let specs = crate::session::TcpAuthTable::specs_from_file_text(&v);
+                if specs.is_empty() {
                     return Err(format!("AIKOQL_TCP_TOKEN_FILE {path}: file is empty"));
                 }
-                cfg.tcp_tokens = vec![v];
+                cfg.tcp_tokens = specs;
+                cfg.tcp_token_file = Some(path.clone());
+                cfg.tcp_token_text = v;
             }
             Err(e) => return Err(format!("AIKOQL_TCP_TOKEN_FILE {path}: {e}")),
         }
@@ -571,6 +613,21 @@ pub(crate) fn load(
     }
     if let Some(v) = env_opt("AIKOQL_EMBEDDING_MODEL") {
         cfg.embedding_model = v;
+    }
+    if let Some(v) = env_opt("AIKOQL_RERANK_MODEL") {
+        cfg.rerank_model = v;
+    }
+    if let Some(v) = env_opt("AIKOQL_ENTITY_MODEL") {
+        cfg.entity_model = v;
+    }
+    if let Some(v) = env_opt("AIKOQL_DEVICE") {
+        cfg.device = v;
+    }
+    if let Some(v) = env_opt("AIKOQL_TEXT_WEIGHT") {
+        cfg.text_weight = valid_text_weight(
+            v.parse()
+                .map_err(|_| format!("AIKOQL_TEXT_WEIGHT must be a number, got {v:?}"))?,
+        )?;
     }
     if let Some(v) = env_opt("AIKOQL_EMBEDDING_API_KEY") {
         cfg.embedding_api_key = Some(v);
@@ -729,7 +786,7 @@ pub(crate) fn load(
                     cfg.tool_profile = tool_profile(v).map_err(|e| format!("--{e}"))?;
                     i += 2;
                 }
-                None => return Err("--tool-profile requires core or full".into()),
+                None => return Err("--tool-profile requires core, code or full".into()),
             },
             "--ha-ttl-ms" => match args.get(i + 1) {
                 Some(v) => {
@@ -799,6 +856,35 @@ pub(crate) fn load(
                     .get(i + 1)
                     .cloned()
                     .unwrap_or_else(|| "http://localhost:11434".into());
+                i += 2;
+            }
+            "--rerank-model" => {
+                cfg.rerank_model = args
+                    .get(i + 1)
+                    .cloned()
+                    .ok_or("--rerank-model requires a value")?;
+                i += 2;
+            }
+            "--text-weight" => {
+                let v = args.get(i + 1).ok_or("--text-weight requires a value")?;
+                cfg.text_weight = valid_text_weight(
+                    v.parse()
+                        .map_err(|_| format!("--text-weight must be a number, got {v:?}"))?,
+                )?;
+                i += 2;
+            }
+            "--device" => {
+                cfg.device = args
+                    .get(i + 1)
+                    .cloned()
+                    .ok_or("--device requires a value")?;
+                i += 2;
+            }
+            "--entity-model" => {
+                cfg.entity_model = args
+                    .get(i + 1)
+                    .cloned()
+                    .ok_or("--entity-model requires a value")?;
                 i += 2;
             }
             "--embedding-model" => {
@@ -889,6 +975,17 @@ pub(crate) fn load(
 /// Serializes env-mutating tests (process-global state). Shared with
 /// engine.rs's startup-path test, which also reads process env through
 /// load().
+/// The keyword weight must be a finite number of at least 0 (0 = the vector list alone).
+fn valid_text_weight(v: f32) -> Result<f32, String> {
+    if v.is_finite() && v >= 0.0 {
+        Ok(v)
+    } else {
+        Err(format!(
+            "text_weight must be a number of at least 0, got {v}"
+        ))
+    }
+}
+
 #[cfg(test)]
 pub(crate) static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -997,6 +1094,84 @@ level = "debug"
         assert_eq!(cfg.embedding_model, "mxbai");
         assert_eq!(cfg.log_level, "debug");
         assert_eq!(cfg.config_path.as_deref(), Some(p.as_str()));
+    }
+
+    #[test]
+    fn the_rerank_model_is_a_flag_a_toml_key_and_empty_by_default() {
+        let cfg = load_t(&argv(&["aikoql"]), None, None).unwrap();
+        assert_eq!(
+            cfg.rerank_model, "",
+            "empty: the bundled cross-encoder when it is installed"
+        );
+        let cfg = load_t(&argv(&["aikoql", "--rerank-model", "none"]), None, None).unwrap();
+        assert_eq!(cfg.rerank_model, "none");
+        let p = tmp_toml("[embedding]\nrerank_model = \"my/cross-encoder\"\n");
+        let cfg = load_t(&argv(&["aikoql", "--config", &p]), None, None).unwrap();
+        assert_eq!(cfg.rerank_model, "my/cross-encoder");
+    }
+
+    #[test]
+    fn the_entity_model_is_a_flag_a_toml_key_and_empty_by_default() {
+        let cfg = load_t(&argv(&["aikoql"]), None, None).unwrap();
+        assert_eq!(
+            cfg.entity_model, "",
+            "empty: the bundled entity model when it is installed"
+        );
+        let cfg = load_t(&argv(&["aikoql", "--entity-model", "none"]), None, None).unwrap();
+        assert_eq!(cfg.entity_model, "none");
+        let p = tmp_toml("[embedding]\nentity_model = \"my/entities\"\n");
+        let cfg = load_t(&argv(&["aikoql", "--config", &p]), None, None).unwrap();
+        assert_eq!(cfg.entity_model, "my/entities");
+    }
+
+    #[test]
+    fn the_device_is_a_flag_a_toml_key_and_auto_by_default() {
+        let cfg = load_t(&argv(&["aikoql"]), None, None).unwrap();
+        assert_eq!(
+            cfg.device, "auto",
+            "auto: a GPU when the build has one, else the CPU"
+        );
+        let cfg = load_t(&argv(&["aikoql", "--device", "cpu"]), None, None).unwrap();
+        assert_eq!(cfg.device, "cpu");
+        let p = tmp_toml("[embedding]\ndevice = \"cuda\"\n");
+        let cfg = load_t(&argv(&["aikoql", "--config", &p]), None, None).unwrap();
+        assert_eq!(cfg.device, "cuda");
+    }
+
+    #[test]
+    fn the_text_weight_is_a_flag_a_toml_key_one_by_default_and_must_be_a_number_of_at_least_zero() {
+        let cfg = load_t(&argv(&["aikoql"]), None, None).unwrap();
+        assert_eq!(
+            cfg.text_weight, 1.0,
+            "1.0: the plain fusion of keywords and vectors"
+        );
+        let cfg = load_t(&argv(&["aikoql", "--text-weight", "0.25"]), None, None).unwrap();
+        assert_eq!(cfg.text_weight, 0.25);
+        let p = tmp_toml("[embedding]\ntext_weight = 0.0\n");
+        let cfg = load_t(&argv(&["aikoql", "--config", &p]), None, None).unwrap();
+        assert_eq!(cfg.text_weight, 0.0);
+        // a TOML integer is a number too
+        for (text, want) in [("text_weight = 0", 0.0), ("text_weight = 1", 1.0)] {
+            let p = tmp_toml(&format!("[embedding]\n{text}\n"));
+            let cfg = load_t(&argv(&["aikoql", "--config", &p]), None, None).unwrap();
+            assert_eq!(cfg.text_weight, want, "{text}");
+        }
+        assert!(load_t(
+            &argv(&[
+                "aikoql",
+                "--config",
+                &tmp_toml("[embedding]\ntext_weight = -0.5\n")
+            ]),
+            None,
+            None
+        )
+        .is_err());
+        for bad in ["-1", "nan", "inf", "x"] {
+            assert!(
+                load_t(&argv(&["aikoql", "--text-weight", bad]), None, None).is_err(),
+                "{bad}"
+            );
+        }
     }
 
     #[test]

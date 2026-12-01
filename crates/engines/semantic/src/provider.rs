@@ -33,6 +33,10 @@ impl EmbeddingEnricher {
 }
 
 impl crate::AiProvider for EmbeddingEnricher {
+    fn default_model(&self) -> Option<String> {
+        Some(self.model.clone())
+    }
+
     fn enrich(
         &self,
         ko: &KnowledgeObject,
@@ -123,6 +127,12 @@ impl OpenAiEmbeddingProvider {
 
 #[cfg(feature = "embedding-openai")]
 impl EmbeddingProvider for OpenAiEmbeddingProvider {
+    fn identity(&self) -> String {
+        // the model, never the URL: it can carry credentials, and the same model behind another
+        // address (a container, a service name) is still the same model
+        format!("http:{}", self.model)
+    }
+
     fn embed(&self, text: &str, model: Option<&str>) -> KResult<Vec<f32>> {
         let body = serde_json::json!({
             "model": model.unwrap_or(&self.model),
@@ -162,6 +172,7 @@ pub struct CandleEmbedding {
     model: std::sync::Mutex<candle_transformers::models::bert::BertModel>,
     tokenizer: tokenizers::Tokenizer,
     device: candle_core::Device,
+    pooling: Pooling,
     // Test hook (P5-M11 park pattern): when `AIKOQL_EMBED_PARK_AT` names
     // this instance's Nth embed, that embed parks holding the model lock so
     // a deterministic pin can prove callers fail fast instead of queueing.
@@ -169,10 +180,103 @@ pub struct CandleEmbedding {
     // and must never park.
     park_at: Option<usize>,
     park_count: std::sync::atomic::AtomicUsize,
+    /// The model id recorded in the install's manifest (empty if unknown).
+    identity: String,
+}
+
+/// How a sentence-embedding model turns its per-token outputs into one vector: the mean over the real tokens (MiniLM, gte,
+/// e5) or the first token (bge). Read from the model's own `1_Pooling/config.json` at install time and recorded in its
+/// manifest; an install without the record is the mean, which is what every earlier install used.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Pooling {
+    #[default]
+    Mean,
+    Cls,
+}
+
+impl Pooling {
+    /// A sentence-transformers `1_Pooling/config.json`. Strict: exactly one supported mode must be on. A mode the engine does not
+    /// implement (max, last token, weighted mean ...), several modes at once, none, or a file that is not JSON is an error,
+    /// because reading any of them as the mean would give wrong vectors that pass every integrity check.
+    pub fn parse(json: &str) -> Result<Pooling, String> {
+        let v: serde_json::Value = serde_json::from_str(json)
+            .map_err(|e| format!("the pooling config is not JSON: {e}"))?;
+        let on = |k: &str| v.get(k).and_then(|b| b.as_bool()).unwrap_or(false);
+        let modes: Vec<&str> = v
+            .as_object()
+            .map(|o| {
+                o.keys()
+                    .map(String::as_str)
+                    .filter(|k| k.starts_with("pooling_mode_") && on(k))
+                    .collect()
+            })
+            .unwrap_or_default();
+        match modes.as_slice() {
+            ["pooling_mode_cls_token"] => Ok(Pooling::Cls),
+            ["pooling_mode_mean_tokens"] => Ok(Pooling::Mean),
+            [] => Err("the pooling config turns no pooling mode on".into()),
+            other => Err(format!(
+                "unsupported pooling ({}): only cls_token or mean_tokens alone are implemented",
+                other.join(", ")
+            )),
+        }
+    }
+
+    pub fn from_name(name: &str) -> Pooling {
+        if name == "cls" {
+            Pooling::Cls
+        } else {
+            Pooling::Mean
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Pooling::Mean => "mean",
+            Pooling::Cls => "cls",
+        }
+    }
+}
+
+/// Whether a sentence-transformers `modules.json` includes a Pooling module (so the model's `1_Pooling/config.json` matters).
+fn lists_pooling_module(modules_json: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(modules_json)
+        .ok()
+        .and_then(|v| v.as_array().cloned())
+        .is_some_and(|mods| {
+            mods.iter().any(|m| {
+                m.get("type")
+                    .and_then(|t| t.as_str())
+                    .is_some_and(|t| t.ends_with(".Pooling"))
+            })
+        })
+}
+
+/// The identity vectors are filed under. A first-token-pooled install carries `@cls`, so its vectors can never share a shard
+/// with mean-pooled vectors of the same model (they live in different vector spaces). An empty id stays empty: such an install
+/// is refused elsewhere.
+fn pooled_identity(model_id: &str, pooling: Pooling) -> String {
+    match (model_id.is_empty(), pooling) {
+        (false, Pooling::Cls) => format!("{model_id}@cls"),
+        _ => model_id.to_string(),
+    }
 }
 
 /// Model id of the bundled offline embedding model (PRR-3).
 pub const DEFAULT_MODEL_ID: &str = "sentence-transformers/all-MiniLM-L6-v2";
+
+/// The cross-encoder `memory_search` and `recall` rerank with when it is installed.
+pub const DEFAULT_RERANK_MODEL_ID: &str = "cross-encoder/ms-marco-MiniLM-L-6-v2";
+/// The entity tagger `memory_store` and `memory_search` link memories with when it is installed.
+pub const DEFAULT_ENTITY_MODEL_ID: &str = "anckursingh/aikoql";
+/// What a bare `aikoql model install` installs: the embedder, the reranker and the entity tagger (the entity walk needs
+/// the reranker). `model install <id>` installs only that one, and `--rerank-model` / `--entity-model` choose or turn off
+/// each at run time.
+pub const DEFAULT_MODEL_SET: [&str; 3] = [
+    DEFAULT_MODEL_ID,
+    DEFAULT_RERANK_MODEL_ID,
+    DEFAULT_ENTITY_MODEL_ID,
+];
 
 /// Local-store directory name for a model id (its last path segment).
 pub fn model_slug(model_id: &str) -> &str {
@@ -184,7 +288,12 @@ pub fn model_slug(model_id: &str) -> &str {
 #[cfg(feature = "embedding-candle")]
 fn hf_download(
     model_id: &str,
-) -> KResult<(std::path::PathBuf, std::path::PathBuf, std::path::PathBuf)> {
+) -> KResult<(
+    std::path::PathBuf,
+    std::path::PathBuf,
+    std::path::PathBuf,
+    Option<String>,
+)> {
     // hf-hub 0.4 tokio API (rustls) — the sync API pulls native-tls/openssl.
     let rt =
         tokio::runtime::Runtime::new().map_err(|e| KError::Store(format!("tokio-runtime: {e}")))?;
@@ -204,8 +313,32 @@ fn hf_download(
             repo.get("model.safetensors")
                 .await
                 .map_err(|e| KError::Store(format!("hf-weights: {e}")))?,
+            // sentence-transformers repos list their modules; one that includes a Pooling module must have a readable
+            // pooling config, or the install fails (a CLS model silently mean-pooled gives wrong vectors). A repo with no
+            // modules.json (a cross-encoder, the entity tagger) has no pooling to read and is mean-pooled.
+            match fetch_optional(&repo, "modules.json").await? {
+                Some(m) if lists_pooling_module(&m) => Some(
+                    fetch_optional(&repo, "1_Pooling/config.json")
+                        .await?
+                        .ok_or_else(|| KError::Store(format!("{model_id} lists a Pooling module but has no 1_Pooling/config.json")))?,
+                ),
+                _ => None,
+            },
         ))
     })
+}
+
+/// A repo file's text, `None` when the Hub confirms it is not there (404), an error for any other failure: a flaky network must
+/// never read as "this file does not exist".
+#[cfg(feature = "embedding-candle")]
+async fn fetch_optional(repo: &hf_hub::api::tokio::ApiRepo, name: &str) -> KResult<Option<String>> {
+    match repo.get(name).await {
+        Ok(path) => std::fs::read_to_string(&path)
+            .map(Some)
+            .map_err(|e| KError::Store(format!("read {name}: {e}"))),
+        Err(e) if e.to_string().contains("404") => Ok(None),
+        Err(e) => Err(KError::Store(format!("hf-{name}: {e}"))),
+    }
 }
 
 #[cfg(feature = "embedding-candle")]
@@ -218,14 +351,40 @@ fn sha256_hex(path: &std::path::Path) -> KResult<String> {
 
 /// R6 (review round 3): install-time integrity record — model id, embedding
 /// dimension (from config.json `hidden_size`), and sha256 per model file.
+/// The model id an install's manifest records; empty if there is no readable manifest.
 #[cfg(feature = "embedding-candle")]
-fn write_manifest(dir: &std::path::Path, model_id: &str) -> KResult<()> {
+pub(crate) fn manifest_model_id(dir: &std::path::Path) -> String {
+    std::fs::read_to_string(dir.join("manifest.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        .and_then(|m| m.get("model_id").and_then(|v| v.as_str()).map(String::from))
+        .unwrap_or_default()
+}
+
+/// The pooling an install's manifest records; the mean if it records none (an install from before pooling was recorded).
+#[cfg(feature = "embedding-candle")]
+pub(crate) fn manifest_pooling(dir: &std::path::Path) -> Pooling {
+    std::fs::read_to_string(dir.join("manifest.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        .and_then(|m| {
+            m.get("pooling")
+                .and_then(|v| v.as_str())
+                .map(Pooling::from_name)
+        })
+        .unwrap_or_default()
+}
+
+#[cfg(feature = "embedding-candle")]
+fn write_manifest(dir: &std::path::Path, model_id: &str, pooling: Pooling) -> KResult<()> {
     let config_raw = std::fs::read_to_string(dir.join("config.json"))
         .map_err(|e| KError::Store(format!("read config.json: {e}")))?;
     let config: serde_json::Value = serde_json::from_str(&config_raw)
         .map_err(|e| KError::Store(format!("parse config.json: {e}")))?;
+    // DistilBERT calls its width `dim`
     let hidden_size = config
         .get("hidden_size")
+        .or_else(|| config.get("dim"))
         .and_then(|v| v.as_u64())
         .ok_or_else(|| KError::Store("config.json has no hidden_size".into()))?;
     let mut files = serde_json::Map::new();
@@ -239,6 +398,7 @@ fn write_manifest(dir: &std::path::Path, model_id: &str) -> KResult<()> {
         "format": 1,
         "model_id": model_id,
         "embedding_dimension": hidden_size,
+        "pooling": pooling.name(),
         "files": files,
     });
     let pretty = serde_json::to_string_pretty(&manifest)
@@ -252,7 +412,7 @@ fn write_manifest(dir: &std::path::Path, model_id: &str) -> KResult<()> {
 /// manifest's own keys) — a crafted manifest cannot point the hash check at
 /// arbitrary paths.
 #[cfg(feature = "embedding-candle")]
-fn verify_install(dir: &std::path::Path) -> KResult<()> {
+pub(crate) fn verify_install(dir: &std::path::Path) -> KResult<()> {
     let manifest_path = dir.join("manifest.json");
     let raw = std::fs::read_to_string(&manifest_path).map_err(|e| {
         KError::Store(format!(
@@ -288,6 +448,7 @@ fn verify_install(dir: &std::path::Path) -> KResult<()> {
         .map_err(|e| KError::Store(format!("parse config.json: {e}")))?;
     let hidden_size = config
         .get("hidden_size")
+        .or_else(|| config.get("dim")) // DistilBERT
         .and_then(|v| v.as_u64())
         .ok_or_else(|| KError::Store("config.json has no hidden_size".into()))?;
     let recorded = m.get("embedding_dimension").and_then(|v| v.as_u64());
@@ -306,8 +467,13 @@ impl CandleEmbedding {
     /// it. Explicit install/test path only — the runtime must use
     /// `from_local` and never downloads (PRR-3).
     pub fn new() -> KResult<Self> {
-        let (config_path, tokenizer_path, weights_path) = hf_download(DEFAULT_MODEL_ID)?;
-        Self::from_files(&config_path, &tokenizer_path, &weights_path)
+        let (config_path, tokenizer_path, weights_path, _) = hf_download(DEFAULT_MODEL_ID)?;
+        Self::from_files(
+            &config_path,
+            &tokenizer_path,
+            &weights_path,
+            &crate::device::current(),
+        )
     }
 
     /// Load an installed model from a local directory containing
@@ -316,12 +482,29 @@ impl CandleEmbedding {
     /// verified first — a tampered or half-written install fails here with a
     /// remediation message instead of loading silently.
     pub fn from_local(dir: &std::path::Path) -> KResult<Self> {
+        Self::from_local_on(dir, &crate::device::current())
+    }
+
+    /// `from_local` on a chosen device (the CPU, or a GPU in a build that has one).
+    pub fn from_local_on(dir: &std::path::Path, device: &candle_core::Device) -> KResult<Self> {
         verify_install(dir)?;
-        Self::from_files(
+        // fail closed: a model that cannot name itself could not be told apart from another
+        let identity = manifest_model_id(dir);
+        if identity.is_empty() {
+            return Err(KError::Store(format!(
+                "model at {} has no model_id in its manifest.json — reinstall with `aikoql model install`",
+                dir.display()
+            )));
+        }
+        let mut p = Self::from_files(
             &dir.join("config.json"),
             &dir.join("tokenizer.json"),
             &dir.join("model.safetensors"),
-        )
+            device,
+        )?;
+        p.pooling = manifest_pooling(dir);
+        p.identity = pooled_identity(&identity, p.pooling);
+        Ok(p)
     }
 
     /// Install a model into the local store (`store/<slug>/`). Returns the
@@ -331,7 +514,7 @@ impl CandleEmbedding {
     /// aside only for the instant the rename runs; a crash mid-install leaves
     /// the previous install intact.
     pub fn install(model_id: &str, store: &std::path::Path) -> KResult<std::path::PathBuf> {
-        let (config_path, tokenizer_path, weights_path) = hf_download(model_id)?;
+        let (config_path, tokenizer_path, weights_path, pooling_config) = hf_download(model_id)?;
         let slug = model_slug(model_id);
         let dir = store.join(slug);
         let tmp = store.join(format!(".tmp-{slug}"));
@@ -347,7 +530,13 @@ impl CandleEmbedding {
             std::fs::copy(src, tmp.join(name))
                 .map_err(|e| KError::Store(format!("install {name}: {e}")))?;
         }
-        write_manifest(&tmp, model_id)?;
+        let pooling = match pooling_config.as_deref() {
+            Some(cfg) => {
+                Pooling::parse(cfg).map_err(|e| KError::Store(format!("{model_id}: {e}")))?
+            }
+            None => Pooling::Mean,
+        };
+        write_manifest(&tmp, model_id, pooling)?;
         if dir.exists() {
             let _ = std::fs::remove_dir_all(&old);
             std::fs::rename(&dir, &old)
@@ -365,6 +554,7 @@ impl CandleEmbedding {
         config_path: &std::path::Path,
         tokenizer_path: &std::path::Path,
         weights_path: &std::path::Path,
+        device: &candle_core::Device,
     ) -> KResult<Self> {
         let config_raw = std::fs::read_to_string(config_path)
             .map_err(|e| KError::Store(format!("read config: {e}")))?;
@@ -383,7 +573,7 @@ impl CandleEmbedding {
             .with_truncation(Some(tp))
             .map_err(|e| KError::Store(format!("tokenizer truncation: {e}")))?;
 
-        let device = candle_core::Device::Cpu;
+        let device = device.clone();
         let vb = unsafe {
             candle_nn::VarBuilder::from_mmaped_safetensors(
                 &[weights_path],
@@ -399,8 +589,10 @@ impl CandleEmbedding {
             model: std::sync::Mutex::new(model),
             tokenizer,
             device,
+            pooling: Pooling::Mean,
             park_at: None,
             park_count: std::sync::atomic::AtomicUsize::new(0),
+            identity: String::new(),
         })
     }
 }
@@ -418,6 +610,10 @@ impl CandleEmbedding {
 
 #[cfg(feature = "embedding-candle")]
 impl EmbeddingProvider for CandleEmbedding {
+    fn identity(&self) -> String {
+        self.identity.clone()
+    }
+
     fn embed(&self, text: &str, model: Option<&str>) -> KResult<Vec<f32>> {
         // Candle provider ignores model override — we only have one loaded.
         let _ = model;
@@ -426,19 +622,6 @@ impl EmbeddingProvider for CandleEmbedding {
             .tokenizer
             .encode(text, true)
             .map_err(|e| KError::Store(format!("tokenize: {e}")))?;
-
-        let ids = candle_core::Tensor::new(tokens.get_ids(), &self.device)
-            .map_err(|e| KError::Store(format!("ids tensor: {e}")))?
-            .unsqueeze(0)
-            .map_err(|e| KError::Store(format!("ids batch: {e}")))?;
-        let mask = candle_core::Tensor::new(tokens.get_attention_mask(), &self.device)
-            .map_err(|e| KError::Store(format!("mask tensor: {e}")))?
-            .unsqueeze(0)
-            .map_err(|e| KError::Store(format!("mask batch: {e}")))?;
-        let type_ids = candle_core::Tensor::new(tokens.get_type_ids(), &self.device)
-            .map_err(|e| KError::Store(format!("typeids tensor: {e}")))?
-            .unsqueeze(0)
-            .map_err(|e| KError::Store(format!("typeids batch: {e}")))?;
 
         // NB: forward(input_ids, token_type_ids, attention_mask) — swapping
         // mask and type_ids feeds an all-zero attention mask, making every
@@ -457,6 +640,22 @@ impl EmbeddingProvider for CandleEmbedding {
                 panic!("embedding model mutex poisoned")
             }
         };
+        // on a GPU the models take turns (see `device::exclusive`); a busy GPU degrades a query to keywords, as a busy model does
+        let _gpu = crate::device::try_exclusive(&self.device)
+            .map_err(|_| KError::Retryable("embedding model busy".into()))?;
+        // the input tensors are made on the device, so inside the GPU lock too
+        let ids = candle_core::Tensor::new(tokens.get_ids(), &self.device)
+            .map_err(|e| KError::Store(format!("ids tensor: {e}")))?
+            .unsqueeze(0)
+            .map_err(|e| KError::Store(format!("ids batch: {e}")))?;
+        let mask = candle_core::Tensor::new(tokens.get_attention_mask(), &self.device)
+            .map_err(|e| KError::Store(format!("mask tensor: {e}")))?
+            .unsqueeze(0)
+            .map_err(|e| KError::Store(format!("mask batch: {e}")))?;
+        let type_ids = candle_core::Tensor::new(tokens.get_type_ids(), &self.device)
+            .map_err(|e| KError::Store(format!("typeids tensor: {e}")))?
+            .unsqueeze(0)
+            .map_err(|e| KError::Store(format!("typeids batch: {e}")))?;
         if let Some(n) = self.park_at {
             let seen = self
                 .park_count
@@ -475,25 +674,35 @@ impl EmbeddingProvider for CandleEmbedding {
         let output = guard
             .forward(&ids, &type_ids, Some(&mask))
             .map_err(|e| KError::Store(format!("forward: {e}")))?;
-        // Mean-pool over sequence dim, masked by attention to exclude padding.
-        let mask_f32 = mask
-            .to_dtype(candle_core::DType::F32)
-            .map_err(|e| KError::Store(format!("mask cast: {e}")))?;
-        let mask_expanded = mask_f32
-            .unsqueeze(2)
-            .map_err(|e| KError::Store(format!("mask unsq: {e}")))?;
-        let masked = output
-            .broadcast_mul(&mask_expanded)
-            .map_err(|e| KError::Store(format!("mask mul: {e}")))?;
-        let sum = masked
-            .sum(1)
-            .map_err(|e| KError::Store(format!("sum: {e}")))?;
-        let count = mask_f32
-            .sum(1)
-            .map_err(|e| KError::Store(format!("count: {e}")))?;
-        let pooled = sum
-            .broadcast_div(&count)
-            .map_err(|e| KError::Store(format!("div: {e}")))?;
+        let pooled = match self.pooling {
+            // the first token ([CLS]) carries the sentence for models trained that way (bge)
+            Pooling::Cls => output
+                .narrow(1, 0, 1)
+                .and_then(|t| t.squeeze(1))
+                .and_then(|t| t.contiguous())
+                .map_err(|e| KError::Store(format!("cls pool: {e}")))?,
+            Pooling::Mean => {
+                let mask_f32 = mask
+                    .to_dtype(candle_core::DType::F32)
+                    .map_err(|e| KError::Store(format!("mask cast: {e}")))?;
+                let mask_expanded = mask_f32
+                    .unsqueeze(2)
+                    .map_err(|e| KError::Store(format!("mask unsq: {e}")))?;
+                let masked = output
+                    .broadcast_mul(&mask_expanded)
+                    .map_err(|e| KError::Store(format!("mask mul: {e}")))?;
+                let sum = masked
+                    .sum(1)
+                    .map_err(|e| KError::Store(format!("sum: {e}")))?;
+                let count = mask_f32
+                    .sum(1)
+                    .map_err(|e| KError::Store(format!("count: {e}")))?;
+                let pooled = sum
+                    .broadcast_div(&count)
+                    .map_err(|e| KError::Store(format!("div: {e}")))?;
+                pooled
+            }
+        };
 
         // L2 normalize.
         let sqr = pooled
@@ -592,13 +801,75 @@ mod tests {
         .unwrap();
         std::fs::write(dir.join("tokenizer.json"), "{}").unwrap();
         std::fs::write(dir.join("model.safetensors"), b"fake-weights").unwrap();
-        write_manifest(dir, "test-model").unwrap();
+        write_manifest(dir, "test-model", Pooling::Mean).unwrap();
     }
 
     fn temp_install_dir(tag: &str) -> std::path::PathBuf {
         let p = std::env::temp_dir().join(format!("aikoql-semantic-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&p);
         p
+    }
+
+    #[test]
+    #[cfg(feature = "embedding-candle")]
+    fn a_distilbert_config_installs_its_width_is_called_dim() {
+        // DistilBERT names its width `dim`, not `hidden_size`: an entity-tagging model built on it must install
+        let dir = temp_install_dir("distilbert");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("config.json"), r#"{"dim":768}"#).unwrap();
+        std::fs::write(dir.join("tokenizer.json"), "{}").unwrap();
+        std::fs::write(dir.join("model.safetensors"), b"fake-weights").unwrap();
+        write_manifest(&dir, "test-ner", Pooling::Mean).unwrap();
+        let m: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("manifest.json")).unwrap())
+                .unwrap();
+        assert_eq!(m["embedding_dimension"], 768);
+        verify_install(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[cfg(feature = "embedding-candle")]
+    fn an_installed_model_reports_the_id_its_manifest_records() {
+        let dir = temp_install_dir("identity");
+        write_fake_install(&dir, 384);
+        assert_eq!(manifest_model_id(&dir), "test-model");
+        assert_eq!(manifest_model_id(&dir.join("nowhere")), "");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[cfg(feature = "embedding-candle")]
+    fn a_local_model_that_cannot_name_itself_is_refused() {
+        // Without an identity an index could not tell which model made its vectors, and the query
+        // check would let a different model score them. A manifest with no model_id fails closed.
+        let dir = temp_install_dir("no-identity");
+        write_fake_install(&dir, 384);
+        let mut m: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("manifest.json")).unwrap())
+                .unwrap();
+        m.as_object_mut().unwrap().remove("model_id");
+        std::fs::write(dir.join("manifest.json"), m.to_string()).unwrap();
+        let msg = match CandleEmbedding::from_local(&dir) {
+            Ok(_) => panic!("must not load a model with no identity"),
+            Err(e) => e.to_string(),
+        };
+        assert!(msg.contains("model_id"), "says what is missing: {msg}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[cfg(feature = "embedding-openai")]
+    fn a_remote_endpoint_names_itself_by_model_never_by_its_url() {
+        let p = OpenAiEmbeddingProvider::new(
+            "http://user:secret@localhost:11434/?key=abc",
+            "nomic-embed-text",
+            None,
+        );
+        assert_eq!(p.identity(), "http:nomic-embed-text");
+        let same_model_elsewhere =
+            OpenAiEmbeddingProvider::new("http://ollama.svc:80", "nomic-embed-text", None);
+        assert_eq!(p.identity(), same_model_elsewhere.identity());
     }
 
     #[test]
@@ -768,5 +1039,178 @@ mod tests {
         // No text properties → no embedding.
         assert!(result.embedding.is_none());
         assert!(result.embedding_model.is_none());
+    }
+
+    #[test]
+    fn pooling_is_read_strictly_from_a_sentence_transformers_pooling_config() {
+        let cfg = |cls: bool, mean: bool, extra: &str| {
+            format!(
+                r#"{{"pooling_mode_cls_token": {cls}, "pooling_mode_mean_tokens": {mean}{extra}}}"#
+            )
+        };
+        assert_eq!(Pooling::parse(&cfg(true, false, "")), Ok(Pooling::Cls));
+        assert_eq!(Pooling::parse(&cfg(false, true, "")), Ok(Pooling::Mean));
+        // a mode the engine does not implement is refused, never read as the mean
+        for mode in [
+            "pooling_mode_max_tokens",
+            "pooling_mode_lasttoken",
+            "pooling_mode_weightedmean_tokens",
+            "pooling_mode_mean_sqrt_len_tokens",
+        ] {
+            let e =
+                Pooling::parse(&cfg(false, false, &format!(r#", "{mode}": true"#))).unwrap_err();
+            assert!(e.contains(mode), "{e}");
+        }
+        // two modes at once (concatenated vectors) is not supported either
+        assert!(Pooling::parse(&cfg(true, true, "")).is_err());
+        // silent, empty or unreadable is an error too: the caller decides what an absent file means
+        assert!(Pooling::parse(&cfg(false, false, "")).is_err());
+        assert!(Pooling::parse("{}").is_err());
+        assert!(Pooling::parse("not json").is_err());
+        assert!(Pooling::parse("").is_err());
+        assert_eq!(Pooling::from_name("cls"), Pooling::Cls);
+        assert_eq!(Pooling::from_name("mean"), Pooling::Mean);
+        assert_eq!(Pooling::from_name("something else"), Pooling::Mean);
+    }
+
+    #[test]
+    fn a_repo_declares_a_pooling_module_in_modules_json() {
+        let st = r#"[{"idx":0,"name":"0","path":"","type":"sentence_transformers.models.Transformer"},
+                     {"idx":1,"name":"1","path":"1_Pooling","type":"sentence_transformers.models.Pooling"}]"#;
+        assert!(lists_pooling_module(st));
+        assert!(!lists_pooling_module(
+            r#"[{"idx":0,"path":"","type":"sentence_transformers.models.Transformer"}]"#
+        ));
+        assert!(!lists_pooling_module("not json"));
+        assert!(!lists_pooling_module("[]"));
+    }
+
+    #[test]
+    fn a_cls_pooled_install_has_its_own_identity_so_it_never_shares_vectors_with_a_mean_pooled_one()
+    {
+        assert_eq!(
+            pooled_identity("BAAI/bge-small-en-v1.5", Pooling::Mean),
+            "BAAI/bge-small-en-v1.5"
+        );
+        assert_eq!(
+            pooled_identity("BAAI/bge-small-en-v1.5", Pooling::Cls),
+            "BAAI/bge-small-en-v1.5@cls"
+        );
+        assert_eq!(
+            pooled_identity("", Pooling::Cls),
+            "",
+            "an install that cannot name itself stays refused"
+        );
+    }
+
+    #[test]
+    #[cfg(feature = "embedding-candle")]
+    fn the_manifest_records_the_pooling_and_an_old_manifest_without_one_is_the_mean() {
+        let dir = temp_install_dir("pooling");
+        write_fake_install(&dir, 384);
+        assert_eq!(
+            manifest_pooling(&dir),
+            Pooling::Mean,
+            "a manifest from before pooling existed"
+        );
+        write_manifest(&dir, "test-model", Pooling::Cls).unwrap();
+        assert_eq!(manifest_pooling(&dir), Pooling::Cls);
+        verify_install(&dir).unwrap(); // the extra key does not disturb the integrity check
+        assert_eq!(manifest_pooling(&dir.join("nowhere")), Pooling::Mean);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A CLS-pooled model (bge) must give sentence-transformers' vectors, not mean-pooled ones. Needs `BAAI/bge-small-en-v1.5`
+    /// installed (`aikoql model install BAAI/bge-small-en-v1.5`); `AIKOQL_BGE_TEST_MODEL` names its directory.
+    #[test]
+    #[cfg(feature = "embedding-candle")]
+    fn a_cls_pooled_model_gives_the_reference_vectors() {
+        let Some(dir) = std::env::var_os("AIKOQL_BGE_TEST_MODEL")
+            .map(std::path::PathBuf::from)
+            .filter(|d| d.is_dir())
+        else {
+            eprintln!("[SKIP] AIKOQL_BGE_TEST_MODEL not set");
+            return;
+        };
+        let m = CandleEmbedding::from_local(&dir).unwrap();
+        // sentence-transformers 5.x, normalize_embeddings=True, first 8 of 384 dimensions
+        let golden: [(&str, [f32; 8]); 3] = [
+            (
+                "Ed Wood directed Plan 9 from Outer Space, starring Bela Lugosi.",
+                [
+                    -0.05614, 0.00841, -0.04225, -0.05015, -0.0045, 0.03153, -0.0238, -0.03612,
+                ],
+            ),
+            (
+                "Paris is the capital of France.",
+                [
+                    0.00052, -0.00788, 0.00754, 0.00417, 0.01519, 0.03933, 0.02387, 0.04403,
+                ],
+            ),
+            (
+                "Who directed Plan 9 from Outer Space?",
+                [
+                    -0.05115, 0.01343, -0.05782, -0.05984, -0.00564, 0.03835, -0.07031, -0.01113,
+                ],
+            ),
+        ];
+        for (text, want) in golden {
+            let v = m.embed(text, None).unwrap();
+            assert_eq!(v.len(), 384);
+            assert!(
+                (v.iter().map(|x| x * x).sum::<f32>().sqrt() - 1.0).abs() < 1e-4,
+                "unit length"
+            );
+            for (got, want) in v.iter().zip(want) {
+                assert!(
+                    (got - want).abs() < 2e-3,
+                    "{text:?}: {got} vs the reference {want}"
+                );
+            }
+        }
+    }
+
+    /// Any embedding model on a GPU must agree with the CPU, not only the default one (a larger model, CLS pooling). Runs in a GPU
+    /// build (`--features metal` or `cuda`) when `AIKOQL_EMBED_TEST_MODEL` names an installed model's directory.
+    #[test]
+    #[cfg(all(feature = "embedding-candle", any(feature = "metal", feature = "cuda")))]
+    fn an_embedding_model_on_a_gpu_agrees_with_the_cpu() {
+        use crate::device::{select, DevicePref};
+        let Some(dir) = std::env::var_os("AIKOQL_EMBED_TEST_MODEL")
+            .map(std::path::PathBuf::from)
+            .filter(|d| d.is_dir())
+        else {
+            eprintln!("[SKIP] AIKOQL_EMBED_TEST_MODEL not set");
+            return;
+        };
+        let gpu = match select(DevicePref::Auto) {
+            Ok(d) if !d.is_cpu() => d,
+            _ => {
+                eprintln!("[SKIP] no GPU on this machine");
+                return;
+            }
+        };
+        let cpu = CandleEmbedding::from_local_on(&dir, &candle_core::Device::Cpu).unwrap();
+        let on_gpu = CandleEmbedding::from_local_on(&dir, &gpu).unwrap();
+        let long = "the weather was mild and nothing happened. ".repeat(40);
+        for text in [
+            "Ed Wood directed Plan 9 from Outer Space, starring Bela Lugosi.",
+            "Paris is the capital of France.",
+            "a",
+            "Zoë Kravitz met 日本語 speakers in Zürich.",
+            long.as_str(),
+        ] {
+            let (a, b) = (
+                cpu.embed(text, None).unwrap(),
+                on_gpu.embed(text, None).unwrap(),
+            );
+            assert_eq!(a.len(), b.len());
+            let dot: f32 = a.iter().zip(&b).map(|(x, y)| x * y).sum();
+            assert!(
+                dot > 0.9995,
+                "cosine {dot} on {:?}",
+                text.chars().take(30).collect::<String>()
+            );
+        }
     }
 }
