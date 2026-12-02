@@ -1127,6 +1127,12 @@ pub(crate) fn tool_document_uncommit(k: &Kernel, args: &J) -> Result<J, String> 
     // the caller must be able to change this document (the kernel checks) before anything is removed
     set_graph_checked(k, &koid, &subject, &[("graph_message", text(""))])?;
     let r = remove_knowledge(k, &ko, &subject)?;
+    let left = r["unremovable"].as_u64().unwrap_or(0);
+    let message = if left > 0 {
+        format!("{left} saved object(s) owned by someone else could not be removed with your permissions")
+    } else {
+        String::new()
+    };
     set_graph(
         k,
         &koid,
@@ -1134,7 +1140,7 @@ pub(crate) fn tool_document_uncommit(k: &Kernel, args: &J) -> Result<J, String> 
         &[
             ("graph_status", text("not_saved")),
             ("graph_manifest", text("")),
-            ("graph_message", text("")),
+            ("graph_message", text(&message)),
         ],
     );
     Ok(
