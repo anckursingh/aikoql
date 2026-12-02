@@ -84,7 +84,7 @@ copy one through `memory_update`, and delete each other's mirror files. Triggers
 - **Triggers:** a trigger program's result is discarded, so a firing cannot be observed through the API. The identity a trigger runs as and the events it may see are tested as rules (`knowledge_runtime.rs`), not by watching a
   firing end to end.
 - On restart, legacy top-level memory files are imported as the operator's own (untenanted) memories; no tenant can read them (probed).
-- Not probed: Studio screens; the native protocol on its own; OIDC and multi-user sign-in; behaviour under failover.
+- Not probed: the native protocol on its own; OIDC and multi-user sign-in; behaviour under failover.
 
 ## The report's acceptance tests
 
@@ -92,7 +92,7 @@ copy one through `memory_update`, and delete each other's mirror files. Triggers
 |---|---|---|
 | 1 | Cross-tenant probes through every interface find and change nothing | **Passed** for MCP over HTTP, `batch`, memory files and REST; native protocol shares the dispatch; Studio not probed |
 | 2 | A tenant is added and removed on a running server | **Passed** for a token file over MCP-HTTP, line TCP and the native protocol, and for a replication standby (a revoked token's sessions end; see "Tenant tokens on a running server"). Not covered: `--tcp-token` flags, the standby's own token and OAuth grants, which need a restart or were not examined |
-| 3 | Web screens and REST sessions cannot be reached by tenants | **Passed** for REST (tenant tokens refused); Studio not probed |
+| 3 | Web screens and REST sessions cannot be reached by tenants | **Passed**: REST refuses tenant tokens; Studio's data routes (`/api/graph`, `/api/v1/…`) answer 401 to a tenant token sent as a bearer header or as the session cookie, for an agent, a developer and a tenant admin, and neither they nor the Studio page carry the tenant's data (`tenant_probe.rs` `studio_screens_and_their_data_routes_refuse_every_tenant_token`): the HTTP API takes only login sessions, which carry no tenant |
 | 4 | Killing the leader promotes the standby with every acknowledged write, and clients reconnect | not run |
 | 5 | `restore-drill` from S3 passes on a fresh machine | not run |
 | 6 | Context lookup stays inside the agent's time budget and memory inside its limit | **Measured for one workload** (below); the budget and the limit are yours to set, and a larger store is not measured |

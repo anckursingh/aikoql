@@ -889,3 +889,60 @@ fn no_tool_returns_or_changes_another_tenants_data() {
         "acme lost a memory to another tenant's probe"
     );
 }
+
+/// Acceptance test 3 (CRM-MULTI-TENANT.md): the web screens. Studio's pages are a static shell; its data comes from the
+/// HTTP API, which takes only a login session. A tenant's bearer token, sent as a header or as Studio's session cookie,
+/// reaches none of it, and no answer carries the tenant's data.
+#[test]
+fn studio_screens_and_their_data_routes_refuse_every_tenant_token() {
+    let srv = serve("studio");
+    let (mut a, mut dev) = (Cl::new(srv.port, "a-tok"), Cl::new(srv.port, "a-dev"));
+    assert!(
+        !seed_acme(&mut a, &mut dev).is_empty(),
+        "the tenant has data to leak, or the probe shows nothing"
+    );
+    let get = |path: &str, header: &str| -> String {
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", srv.port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        write!(
+            s,
+            "GET {path} HTTP/1.1\r\nHost: x\r\n{header}Connection: close\r\n\r\n"
+        )
+        .unwrap();
+        let mut out = String::new();
+        let _ = s.read_to_string(&mut out);
+        out
+    };
+    let data = [
+        "/api/graph",
+        "/api/graph?detail=1",
+        "/api/v1/audit",
+        "/api/v1/sources",
+        "/api/v1/backups",
+    ];
+    for tok in ["a-tok", "a-dev", "b-adm"] {
+        for header in [
+            format!("Authorization: Bearer {tok}\r\n"),
+            format!("Cookie: aikoql_session={tok}\r\n"),
+        ] {
+            for path in data {
+                let r = get(path, &header);
+                let status = r.split_whitespace().nth(1).unwrap_or("");
+                assert!(
+                    status == "401" || status == "403",
+                    "{path} with a tenant token ({header:?}) answered {status}: {}",
+                    r.lines().next().unwrap_or("")
+                );
+                assert!(
+                    !r.contains(SECRET),
+                    "{path} returned tenant data to a tenant token"
+                );
+            }
+            let page = get("/studio", &header);
+            assert!(
+                !page.contains(SECRET),
+                "the Studio page carried tenant data"
+            );
+        }
+    }
+}
