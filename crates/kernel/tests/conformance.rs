@@ -574,6 +574,54 @@ fn t10f_an_update_that_keeps_an_edge_to_an_erased_record_does_not_write_it_back_
 }
 
 #[test]
+fn t10g_an_edge_to_a_record_created_again_at_an_erased_koid_is_indexed() {
+    // fixed koids (a document saved again, identity_koid) come back after an erase: their edges must index
+    let (k, _c) = mk();
+    let b = create_fact(&k, &alice(), "b");
+    erase(&k, &b);
+    let mut again = RememberRequest::create(alice(), meta("b"));
+    again.koid = Some(b);
+    again.expected_version = Some(0);
+    k.remember(again).unwrap();
+    let mut ra = RememberRequest::create(alice(), meta("a"));
+    ra.relationships.push(RelationshipRef {
+        rel_type: "cites".into(),
+        target: b,
+        direction: Direction::Outbound,
+    });
+    let a = k.remember(ra).unwrap().koid;
+    assert!(
+        k.inbound_edges(&b, None)
+            .unwrap()
+            .iter()
+            .any(|(_, s)| *s == a),
+        "the edge to the record created again was not indexed"
+    );
+}
+
+#[test]
+fn t10h_a_transaction_that_keeps_an_edge_to_an_erased_record_does_not_index_it() {
+    let (k, _c) = mk();
+    let b = create_fact(&k, &alice(), "b");
+    let edge = || RelationshipRef {
+        rel_type: "cites".into(),
+        target: b,
+        direction: Direction::Outbound,
+    };
+    let mut ra = RememberRequest::create(alice(), meta("a"));
+    ra.relationships.push(edge());
+    let a = k.remember(ra).unwrap().koid;
+    erase(&k, &b);
+    let mut upd = RememberRequest::update(alice(), a, meta("a"));
+    upd.relationships.push(edge());
+    k.transact(vec![TransactionOp::new(alice(), upd)]).unwrap();
+    assert!(
+        k.inbound_edges(&b, None).unwrap().is_empty(),
+        "the transaction wrote the edge to the erased record back"
+    );
+}
+
+#[test]
 fn t10e_a_program_name_can_be_deployed_again_after_its_record_is_erased() {
     // natural idempotency keys (deploy-program-{name}, ingest-file:{path}) must not be blocked for good by an erase
     let (k, _c) = mk();

@@ -1868,8 +1868,7 @@ impl Kernel {
         // and inbound index entry keyed by (src, rel_type, dst). Idempotent
         // — re-writing the same edge is a no-op at the KV level.
         for rel in &ko.relationships {
-            // AK-7: an edge to an erased record stays out of the index, though this KO's own list still names it
-            if self.repo.get_tombstone(&rel.target)?.is_some() {
+            if self.erased_target(&rel.target)? {
                 continue;
             }
             let (src, dst) = match rel.direction {
@@ -3219,6 +3218,9 @@ impl Kernel {
             // the same batch as the version row, so the index can never
             // drift from the head, across a crash or otherwise.
             for rel in &ko.relationships {
+                if self.erased_target(&rel.target)? {
+                    continue;
+                }
                 let (src, dst) = match rel.direction {
                     Direction::Outbound => (koid, rel.target),
                     Direction::Inbound => (rel.target, koid),
@@ -3515,6 +3517,12 @@ impl Kernel {
     }
 
     // ---- forget (MRFC-0011 §6.2) -------------------------------------------
+
+    /// AK-7: an edge to an erased record stays out of the relationship index, though the writer's own list still
+    /// names it; a record created again at that koid (a fixed id) has a head, and its edges index as usual.
+    fn erased_target(&self, target: &KOID) -> KResult<bool> {
+        Ok(self.head_object(target)?.is_none() && self.repo.get_tombstone(target)?.is_some())
+    }
 
     pub fn forget(
         &self,
