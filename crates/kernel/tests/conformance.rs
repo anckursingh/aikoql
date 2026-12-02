@@ -622,6 +622,54 @@ fn t10h_a_transaction_that_keeps_an_edge_to_an_erased_record_does_not_index_it()
 }
 
 #[test]
+fn t10i_a_record_created_again_at_an_erased_koid_and_linked_in_the_same_transaction_is_indexed() {
+    let (k, _c) = mk();
+    let b = create_fact(&k, &alice(), "b");
+    erase(&k, &b);
+    let mut again = RememberRequest::create(alice(), meta("b"));
+    again.koid = Some(b);
+    again.expected_version = Some(0);
+    let mut ra = RememberRequest::create(alice(), meta("a"));
+    ra.relationships.push(RelationshipRef {
+        rel_type: "cites".into(),
+        target: b,
+        direction: Direction::Outbound,
+    });
+    let res = k
+        .transact(vec![
+            TransactionOp::new(alice(), again),
+            TransactionOp::new(alice(), ra),
+        ])
+        .unwrap();
+    assert!(
+        k.inbound_edges(&b, None)
+            .unwrap()
+            .iter()
+            .any(|(_, s)| *s == res[1].koid),
+        "the edge to the record created again in the same transaction was not indexed"
+    );
+}
+
+#[test]
+fn t10j_rebuilding_the_derived_indexes_does_not_restore_an_edge_to_an_erased_record() {
+    let (k, _c) = mk();
+    let b = create_fact(&k, &alice(), "b");
+    let mut ra = RememberRequest::create(alice(), meta("a"));
+    ra.relationships.push(RelationshipRef {
+        rel_type: "cites".into(),
+        target: b,
+        direction: Direction::Outbound,
+    });
+    k.remember(ra).unwrap();
+    erase(&k, &b);
+    k.rebuild_derived_indexes().unwrap();
+    assert!(
+        k.inbound_edges(&b, None).unwrap().is_empty(),
+        "the rebuild restored the edge to the erased record"
+    );
+}
+
+#[test]
 fn t10e_a_program_name_can_be_deployed_again_after_its_record_is_erased() {
     // natural idempotency keys (deploy-program-{name}, ingest-file:{path}) must not be blocked for good by an erase
     let (k, _c) = mk();

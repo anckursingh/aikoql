@@ -3218,7 +3218,8 @@ impl Kernel {
             // the same batch as the version row, so the index can never
             // drift from the head, across a crash or otherwise.
             for rel in &ko.relationships {
-                if self.erased_target(&rel.target)? {
+                // a target this transaction writes has no head yet, but it is not erased
+                if !new_koids.contains(&rel.target) && self.erased_target(&rel.target)? {
                     continue;
                 }
                 let (src, dst) = match rel.direction {

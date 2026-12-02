@@ -498,11 +498,16 @@ impl KnowledgeRepository {
         let mut type_rows = 0usize;
         let heads = self.scan_heads()?;
         let heads_scanned = heads.len();
+        let live: HashSet<KOID> = heads.iter().map(|h| h.0).collect();
         for (koid, _version, ts, _state) in heads {
             let Some(ko) = self.get_object_version(&koid, ts)? else {
                 continue; // head without a version row — canonical corruption, not derivable
             };
             for rel in &ko.relationships {
+                // AK-7: as the writers do, an edge to an erased record (no head, a tombstone) is not indexed
+                if !live.contains(&rel.target) && self.get_tombstone(&rel.target)?.is_some() {
+                    continue;
+                }
                 let (src, dst) = match rel.direction {
                     Direction::Outbound => (koid, rel.target),
                     Direction::Inbound => (rel.target, koid),

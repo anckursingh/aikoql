@@ -334,7 +334,7 @@ impl S3 {
                         Ok(fresh) => {
                             let left = fresh.1.saturating_sub(now_secs());
                             *creds.lock().unwrap_or_else(|p| p.into_inner()) = fresh;
-                            REFRESH_RETRY_SECS.min(left / 2)
+                            REFRESH_RETRY_SECS.min(left / 2).max(1)
                         }
                         Err(_) => REFRESH_RETRY_SECS,
                     };
