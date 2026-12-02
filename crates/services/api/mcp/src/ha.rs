@@ -277,10 +277,8 @@ impl K8sLease {
         let token = String::from_utf8_lossy(&read("token")?).trim().to_string();
         let tls =
             crate::tls::client_config(&read("ca.crt")?).map_err(|e| format!("cluster CA: {e}"))?;
-        let agent = ureq::AgentBuilder::new()
-            .timeout(timeout)
-            .tls_config(tls)
-            .build();
+        // the connect too: a lease renewal must not wait for ureq's 30 s connect default
+        let agent = crate::tls::agent_builder(timeout).tls_config(tls).build();
         let host = if host.contains(':') {
             format!("[{host}]")
         } else {

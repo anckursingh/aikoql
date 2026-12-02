@@ -60,12 +60,8 @@ const REFRESH_RETRY_SECS: u64 = 30;
 /// The longest one credential request may take, connect included.
 const CRED_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// ureq's `timeout` does not cover the connect, whose own default is 30 s: both are set, the connect never above that default.
 fn agent_with(timeout: Duration) -> ureq::Agent {
-    ureq::AgentBuilder::new()
-        .timeout_connect(timeout.min(Duration::from_secs(30)))
-        .timeout(timeout)
-        .build()
+    crate::tls::agent_builder(timeout).build()
 }
 
 fn cred_agent(timeout: Duration) -> ureq::Agent {

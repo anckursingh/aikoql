@@ -215,6 +215,7 @@ impl ClickHouseConnector {
         let (base, user, password) = split_url(url)?;
         let limit = Duration::from_millis(timeout_ms.unwrap_or(15_000).max(1));
         let agent = ureq::AgentBuilder::new()
+            .timeout_connect(limit.min(Duration::from_secs(30))) // ureq's `timeout` leaves the connect at 30 s
             .timeout(limit)
             .redirects(0)
             .build();

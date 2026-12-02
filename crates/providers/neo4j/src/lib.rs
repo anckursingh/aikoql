@@ -155,7 +155,9 @@ impl Neo4jConnector {
     ) -> Result<Self, String> {
         let base_url = uri.trim_end_matches('/').to_string();
         let agent = match timeout_ms {
+            // the connect too: ureq's `timeout` leaves it at its own 30 s default
             Some(ms) => ureq::AgentBuilder::new()
+                .timeout_connect(std::time::Duration::from_millis(ms.min(30_000)))
                 .timeout(std::time::Duration::from_millis(ms))
                 .build(),
             None => ureq::Agent::new(),

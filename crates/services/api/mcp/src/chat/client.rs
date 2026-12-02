@@ -108,7 +108,7 @@ impl Generate for HttpModel {
         };
         let limit = Duration::from_secs(self.cfg.timeout_secs);
         let started = std::time::Instant::now();
-        let mut req = ureq::AgentBuilder::new().timeout(limit).build().post(&url);
+        let mut req = crate::tls::agent_builder(limit).build().post(&url);
         if let Some(name) = &self.cfg.api_key_env {
             let key = std::env::var(name)
                 .map_err(|_| format!("model api key env var {name} is not set"))?;

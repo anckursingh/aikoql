@@ -10,6 +10,14 @@ fn provider() -> Arc<rustls::crypto::CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }
 
+/// An HTTP client whose every request, connect included, ends within `timeout`.
+/// ureq's `timeout` does not cover the connect, whose own default is 30 s: both are set, the connect never above that default.
+pub(crate) fn agent_builder(timeout: std::time::Duration) -> ureq::AgentBuilder {
+    ureq::AgentBuilder::new()
+        .timeout_connect(timeout.min(std::time::Duration::from_secs(30)))
+        .timeout(timeout)
+}
+
 /// A client that trusts exactly the CA certificates in `ca_pem`.
 pub(crate) fn client_config(ca_pem: &[u8]) -> Result<Arc<rustls::ClientConfig>, String> {
     let mut roots = rustls::RootCertStore::empty();
@@ -173,5 +181,26 @@ pub(crate) fn split(
             let (r, w) = accept(sock, cfg.clone())?;
             Ok((Box::new(r), Box::new(w)))
         }
+    }
+}
+
+#[cfg(test)]
+mod agent_tests {
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_host_that_never_answers_the_connect_is_given_up_within_the_timeout() {
+        // 192.0.2.1 is TEST-NET-1 (RFC 5737): routed nowhere, so the connect hangs rather than being refused
+        let started = Instant::now();
+        let r = super::agent_builder(Duration::from_millis(300))
+            .build()
+            .get("http://192.0.2.1:81/")
+            .call();
+        assert!(r.is_err());
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "took {:?}",
+            started.elapsed()
+        );
     }
 }

@@ -130,9 +130,7 @@ impl HttpOidcProvider {
         let client_secret = need("AIKOQL_OIDC_CLIENT_SECRET")?;
         let redirect_uri = need("AIKOQL_OIDC_REDIRECT_URI")?;
         let roles_claim = env("AIKOQL_OIDC_ROLES_CLAIM").unwrap_or_else(|| "roles".into());
-        let agent = ureq::AgentBuilder::new()
-            .timeout(Duration::from_secs(10))
-            .build();
+        let agent = crate::tls::agent_builder(Duration::from_secs(10)).build();
         let discovery = get_json(
             &agent,
             &format!("{issuer}/.well-known/openid-configuration"),
