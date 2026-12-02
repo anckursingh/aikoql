@@ -43,6 +43,11 @@ pub(crate) fn start(kernel: Arc<Kernel>, admin: Arc<dyn StorageAdminApi>) {
     });
 }
 
+/// The newest erase seq whose bytes this node has purged (the archive snapshots again after it moves).
+pub(crate) fn purged() -> u64 {
+    PURGED.load(Ordering::Acquire)
+}
+
 /// `purge_status`: the newest erase, the newest purged erase, and whether a purge is still due.
 pub(crate) fn tool_purge_status(k: &Kernel) -> Result<J, String> {
     let erased = k.last_erase_seq().map_err(|e| e.to_string())?;

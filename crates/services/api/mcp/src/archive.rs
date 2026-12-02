@@ -363,8 +363,9 @@ impl Archiver {
 
     pub(crate) fn run(mut self, log_every: Duration, snap_every: Duration) {
         let (mut last_snap, mut reported) = (Instant::now(), 0);
-        // a snapshot of an unchanged db adds nothing: skip it
-        let mut snapped = None;
+        // a snapshot of an unchanged db adds nothing: skip it, unless a purge ran since (AK-7: the newest snapshot must
+        // not predate the purge, or it still carries the erased bytes)
+        let (mut snapped, mut snapped_purge) = (None, crate::purge::purged());
         // PROD-5: every outcome below is also a fact for /status and the
         // scrape — an archive that only logs its failures is invisible
         let deps = &crate::node::DEPS;
@@ -384,12 +385,16 @@ impl Archiver {
                     warn!("{e}");
                 }
             }
-            if last_snap.elapsed() >= snap_every && snapped != Some(self.source.last_seq()) {
+            let purged = crate::purge::purged();
+            if last_snap.elapsed() >= snap_every
+                && (snapped != Some(self.source.last_seq()) || purged > snapped_purge)
+            {
                 match self.snapshot() {
                     Ok(seq) => {
                         deps.archive_snapshotted(seq);
                         eprintln!("archive: snapshot at seq {seq}");
                         snapped = Some(seq);
+                        snapped_purge = purged;
                     }
                     Err(e) => {
                         deps.archive_failed();

@@ -1230,6 +1230,17 @@ impl Db {
                 })?;
             }
         }
+        // AK-7: the newest file goes too once its last frame is released (it may hold an erased record's write; the
+        // active WAL resumes right after it, and a consumer further behind re-bootstraps from a snapshot)
+        if let Some((first, path)) = files.last().filter(|(first, _)| *first <= upto) {
+            let bytes = std::fs::read(path)
+                .map_err(|e| FormatError::Io(format!("read {}: {e}", path.display())))?;
+            let last = replay_frames(&bytes)?.0.last().map_or(*first, |f| f.seq);
+            if last <= upto {
+                std::fs::remove_file(path)
+                    .map_err(|e| FormatError::Io(format!("release {}: {e}", path.display())))?;
+            }
+        }
         Ok(())
     }
 

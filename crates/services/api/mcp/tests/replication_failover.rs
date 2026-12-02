@@ -1902,16 +1902,95 @@ fn an_erased_record_leaves_no_bytes_in_the_leaders_storage_files() {
     );
 }
 
-/// The engine half of removing one record from the archive (AK-7, acceptance test 8), as the engine behaves today.
-///
-/// What holds: a legally erased record (`forget` mode `erase`) is unreachable through every tool, in the live store and in a restore from the archive, and the audit chain records the erasure.
-///
-/// KNOWN GAP, pinned here so that fixing it fails this test and forces the documents to change: the erase is logical. The record's original bytes stay in the storage engine's write-ahead log
-/// (`WAL-000001.log`) until the log is rotated by a memtable flush, which a small store never does; `storage_checkpoint` and `storage_compact` do not rotate it, a restart does not, and every archive
-/// snapshot carries the log. So the bytes are still in the archive after `archive-prune --keep 1`. Physical removal needs a storage-engine change (flush and rotate on erase, or per-tenant
-/// encryption with the key destroyed); until then the answer for "remove a tenant's data, backups included" is to destroy the tenant's instance and its archive (see docs/CRM-MULTI-TENANT.md).
+/// Wait until a node's purge has covered the erase seq `at` (or later).
+fn wait_purged_to(m: &mut Mcp, at: u64) {
+    let until = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let st = m.tool("purge_status", json!({"subject": "admin"}));
+        if st["purged"].as_u64().unwrap_or(0) >= at && st["pending"] == json!(false) {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < until,
+            "the node never purged up to {at}: {st}"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// AK-7 step 3: a standby purges its own files when the erase reaches it (the erase seq replicates with the erase), and the
+/// leader's retained replication log drops the record's frames once the standby has them.
 #[test]
-fn an_erased_record_is_unreachable_but_its_bytes_stay_in_the_wal_known_gap() {
+fn a_standby_purges_an_erased_record_from_its_own_files() {
+    const CANARY: &str = "CANARY-standby-7a3e19";
+    let (ldir, sdir) = (tmp("purge-standby-leader"), tmp("purge-standby"));
+    let repl = format!("127.0.0.1:{}", free_port());
+    let mut leader = Mcp::start(
+        &ldir,
+        &[
+            "--replicate-listen",
+            &repl,
+            "--tcp-token",
+            "repl-secret::admin",
+        ],
+    );
+    let env = [(
+        "AIKOQL_REPLICATION_TOKEN".to_string(),
+        "repl-secret".to_string(),
+    )];
+    let mut standby = Mcp::start_env(&sdir, &["--follow", &repl], false, &env);
+    let canary = leader.tool(
+        "remember",
+        json!({"subject": "admin", "type_name": "note", "properties": {"secret": CANARY}}),
+    )["koid"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let decoy = leader.remember(1);
+    leader.tool(
+        "forget",
+        json!({"subject": "admin", "koid": decoy, "mode": "erase"}),
+    );
+    let first = wait_purged(&mut leader)["erased"].as_u64().unwrap();
+    wait_purged_to(&mut standby, first);
+    let before = files_containing(&sdir, CANARY.as_bytes());
+    assert!(
+        before.iter().any(|f| f.ends_with(".seg")),
+        "the test shows nothing unless a standby table file holds the canary: {before:?}"
+    );
+
+    leader.tool(
+        "forget",
+        json!({"subject": "admin", "koid": canary, "mode": "erase"}),
+    );
+    let second = wait_purged(&mut leader)["erased"].as_u64().unwrap();
+    assert!(second > first);
+    wait_purged_to(&mut standby, second);
+    let left = files_containing(&sdir, CANARY.as_bytes());
+    assert!(
+        left.is_empty(),
+        "the erased bytes are still in the standby's files: {left:?}"
+    );
+    leader.remember(2); // the standby acks past the erase, so the leader can release the log
+    let until = std::time::Instant::now() + Duration::from_secs(20);
+    while !files_containing(&ldir, CANARY.as_bytes()).is_empty() {
+        assert!(
+            std::time::Instant::now() < until,
+            "the leader kept the erased bytes: {:?}",
+            files_containing(&ldir, CANARY.as_bytes())
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// Removing one record from the archive (AK-7, acceptance test 8).
+///
+/// A legally erased record (`forget` mode `erase`) is unreachable at once through every tool, in the live store and in a restore from the archive, and the audit
+/// chain records the erasure. After the purge (AK-7 steps 2-3) its bytes are in no file of the leader's directory, of the archive once `archive-prune --keep 1`
+/// has removed the snapshots taken before the erase, or of a restore from it: the purge flushes and compacts, the archive takes a fresh snapshot after a purge,
+/// and the leader's retained replication log drops a file once every consumer has it.
+#[test]
+fn an_erased_record_leaves_no_bytes_in_the_leader_the_archive_or_a_restore() {
     const CANARY: &str = "CANARY-erase-9f2c41";
     let (ldir, store, out) = (
         tmp("erase-leader"),
@@ -1950,8 +2029,14 @@ fn an_erased_record_is_unreachable_but_its_bytes_stay_in_the_wal_known_gap() {
         erased.get("error").is_none() && erased.get("ok") != Some(&json!(false)),
         "{erased}"
     );
-    leader.remember(3); // a write after the erase, so a snapshot is taken after it
-    std::thread::sleep(Duration::from_secs(4));
+    leader.remember(3); // a write after the erase
+    wait_purged(&mut leader);
+    std::thread::sleep(Duration::from_secs(4)); // the archive snapshots after the purge and releases the shipped log
+    let in_leader = files_containing(&ldir, CANARY.as_bytes());
+    assert!(
+        in_leader.is_empty(),
+        "the erased bytes are still in the leader's directory: {in_leader:?}"
+    );
     drop(leader);
 
     let pruned = Command::new(bin())
@@ -1986,6 +2071,12 @@ fn an_erased_record_is_unreachable_but_its_bytes_stay_in_the_wal_known_gap() {
         "{}",
         String::from_utf8_lossy(&restored.stderr)
     );
+    // before any server opens it (its own purge would hide a leftover)
+    let in_restore = files_containing(&out, CANARY.as_bytes());
+    assert!(
+        in_restore.is_empty(),
+        "the erased bytes are in a restore from the archive: {in_restore:?}"
+    );
     let mut m = Mcp::start(&out, &[]);
     let gone = m.request(
         "tools/call",
@@ -2007,12 +2098,10 @@ fn an_erased_record_is_unreachable_but_its_bytes_stay_in_the_wal_known_gap() {
         "the other record must survive: {kept}"
     );
 
-    // the known gap: the bytes are still in the pruned archive (the newest snapshot carries the write-ahead log). When this stops being true, the erase became physical:
-    // update docs/CRM-MULTI-TENANT.md and docs/ASSESSMENT-CRM-AGENT-MEMORY.md, and turn this into the guarantee (no file of the archive or of a restore holds the bytes).
-    let left = files_containing(&store, CANARY.as_bytes());
+    let in_archive = files_containing(&store, CANARY.as_bytes());
     assert!(
-        left.iter().any(|f| f.contains("WAL-")),
-        "the erased bytes left the archive: the erase is physical now, so replace this assertion with the guarantee: {left:?}"
+        in_archive.is_empty(),
+        "the erased bytes are still in the pruned archive: {in_archive:?}"
     );
 }
 
