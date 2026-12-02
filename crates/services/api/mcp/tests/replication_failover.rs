@@ -2187,6 +2187,58 @@ fn a_restore_to_before_an_erase_erases_it_again_and_a_cut_ledger_is_refused() {
     assert!(!none.exists(), "a refused restore left a directory behind");
 }
 
+/// AK-7 step 5: the archive's first snapshot is taken before the ledger is attached; the newest snapshot must still
+/// record the ledger, or a ledger cut before the next snapshot would pass a restore. And a restore never goes into,
+/// nor removes, a directory that already holds something.
+#[test]
+fn the_newest_archive_snapshot_records_the_ledger_and_a_restore_leaves_a_used_directory_alone() {
+    let (ldir, store) = (tmp("ledger-first-leader"), tmp("ledger-first-archive"));
+    let leader = Mcp::start(
+        &ldir,
+        &[
+            "--archive",
+            store.to_str().unwrap(),
+            "--archive-snapshot-secs",
+            "3600",
+        ],
+    );
+    drop(leader);
+    let mut snaps: Vec<PathBuf> = std::fs::read_dir(store.join("term-0000000000").join("snap"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.join("COMPLETE").exists())
+        .collect();
+    snaps.sort();
+    let newest = snaps.last().expect("the archive starts with a snapshot");
+    assert!(
+        newest.join("LEDGER").exists(),
+        "the newest snapshot records no ledger: {newest:?}"
+    );
+
+    let used = tmp("ledger-used-target");
+    std::fs::create_dir_all(&used).unwrap();
+    std::fs::write(used.join("keep-me"), b"x").unwrap();
+    let r = Command::new(bin())
+        .args([
+            "pitr",
+            "--archive",
+            store.to_str().unwrap(),
+            "--to",
+            used.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        !r.status.success(),
+        "a restore into a directory that holds something was allowed"
+    );
+    assert!(
+        used.join("keep-me").exists(),
+        "a refused restore removed what was already there"
+    );
+}
+
 /// Removing one record from the archive (AK-7, acceptance test 8).
 ///
 /// A legally erased record (`forget` mode `erase`) is unreachable at once through every tool, in the live store and in a restore from the archive, and the audit

@@ -239,6 +239,42 @@ const LEDGER: &str = "erasures/";
 /// The file a restore leaves in the restored store: koids the next start erases before it serves.
 pub(crate) const PENDING_ERASURES: &str = "ERASURES.pending";
 
+/// Erase every koid a restore left in `{dir}/ERASURES.pending` (one hex koid per line), then drop the file; returns how
+/// many were erased (0 when there is no file). A koid the restored point never had, or already erased, is skipped; any
+/// other failure leaves the file, so the next start tries again and nothing is served meanwhile.
+pub(crate) fn apply_pending_erasures(
+    kernel: &aikoql_kernel::Kernel,
+    dir: &Path,
+) -> Result<usize, String> {
+    let path = dir.join(PENDING_ERASURES);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    let ctx = aikoql_kernel::KnowledgeContext::from(aikoql_kernel::Subject::with_roles(
+        "aikoql:system",
+        &["admin"],
+    ));
+    let mut erased = 0;
+    for hex in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let koid = aikoql_kernel::KOID::from_hex(hex).map_err(|e| format!("{hex}: {e}"))?;
+        match kernel.forget(
+            ctx.clone(),
+            &koid,
+            aikoql_kernel::ForgetMode::Erase,
+            None,
+            None,
+        ) {
+            Ok(_) => erased += 1,
+            Err(aikoql_kernel::KError::NotFound(_)) => {}
+            Err(e) => return Err(format!("erase {hex}: {e}")),
+        }
+    }
+    std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(erased)
+}
+
 /// The ledger's keys, oldest erase first (zero-padded seqs sort by key).
 fn ledger(store: &dyn ObjectStore) -> Result<Vec<String>, String> {
     store
@@ -401,6 +437,15 @@ impl Archiver {
             .unwrap_or(0);
         self.erasures = Some(k);
         self.sync_ledger()?;
+        // the newest snapshot must record the ledger (Archiver::start may have taken one before it was attached), or
+        // a ledger cut before the next snapshot would pass a restore's check
+        let newest = Timeline::read_all(&*self.store, "")?
+            .into_values()
+            .flat_map(|tl| tl.snaps)
+            .max_by_key(|s| (s.seq, s.ms));
+        if newest.is_none_or(|s| self.store.get(&format!("{}/LEDGER", s.key)).is_err()) {
+            self.snapshot()?;
+        }
         Ok(self)
     }
 
@@ -664,10 +709,24 @@ pub(crate) fn restore(
     until: Until,
     scratch: &Path,
 ) -> Result<(u64, u64), String> {
+    if std::fs::read_dir(target).is_ok_and(|mut d| d.next().is_some()) {
+        return Err(format!(
+            "{} is not empty: a restore goes into a new or empty directory",
+            target.display()
+        ));
+    }
+    let created = !target.exists();
     let r = restore_inner(store, target, until, scratch);
     if r.is_err() {
-        // a refused or failed restore leaves no directory that looks usable
-        let _ = std::fs::remove_dir_all(target);
+        // a refused or failed restore leaves no directory that looks usable; one the operator made stays, emptied
+        if created {
+            let _ = std::fs::remove_dir_all(target);
+        } else if let Ok(entries) = std::fs::read_dir(target) {
+            for e in entries.flatten() {
+                let _ =
+                    std::fs::remove_dir_all(e.path()).or_else(|_| std::fs::remove_file(e.path()));
+            }
+        }
     }
     r
 }
