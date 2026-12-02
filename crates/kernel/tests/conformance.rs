@@ -689,12 +689,14 @@ fn t10k_an_erase_records_its_seq_so_a_purge_knows_it_is_due() {
     let second = k.last_erase_seq().unwrap();
     assert!(second > first, "a later erase moves it forward");
     drop(k);
+    let k = Kernel::open(store, clock, 0xC0FFEE).unwrap();
+    assert_eq!(k.last_erase_seq().unwrap(), second);
+    let mut erased = k.erasures().unwrap();
+    erased.sort_by_key(|e| e.1);
     assert_eq!(
-        Kernel::open(store, clock, 0xC0FFEE)
-            .unwrap()
-            .last_erase_seq()
-            .unwrap(),
-        second
+        erased,
+        vec![(a, first), (b, second)],
+        "the ledger source lists each erase once, with its seq"
     );
 }
 

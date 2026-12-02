@@ -966,6 +966,18 @@ impl KnowledgeRepository {
         batch.put(K_ERASE_SEQ.to_vec(), seq.to_be_bytes().to_vec());
     }
 
+    /// AK-7: every legally erased koid with its erase's journal seq (the archive's erasure ledger is built from these).
+    pub fn erasures(&self) -> KResult<Vec<(KOID, u64)>> {
+        let mut out = Vec::new();
+        for (k, v) in self.engine().scan(P_TOMB)? {
+            let id: [u8; KOID_LEN] = k[P_TOMB.len()..]
+                .try_into()
+                .map_err(|_| KError::Codec("tomb/ key is not one koid".into()))?;
+            out.push((KOID::from_bytes(id), decode_tomb(&v)?.1));
+        }
+        Ok(out)
+    }
+
     /// AK-7: the journal seq of the newest legal erase (0 = none); a purge is due while the bytes of erases up to it may remain.
     pub fn last_erase_seq(&self) -> KResult<u64> {
         Ok(match self.engine().get(K_ERASE_SEQ)? {

@@ -3519,6 +3519,11 @@ impl Kernel {
 
     // ---- forget (MRFC-0011 §6.2) -------------------------------------------
 
+    /// AK-7: every legally erased koid with its erase's journal seq.
+    pub fn erasures(&self) -> KResult<Vec<(KOID, u64)>> {
+        self.repo.erasures()
+    }
+
     /// AK-7: the journal seq of the newest legal erase (0 = none); the server purges the bytes of erases up to it.
     pub fn last_erase_seq(&self) -> KResult<u64> {
         self.repo.last_erase_seq()

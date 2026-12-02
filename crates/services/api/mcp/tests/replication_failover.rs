@@ -2067,6 +2067,126 @@ fn an_erased_record_is_not_found_by_search_nor_kept_in_the_index_checkpoint() {
     }
 }
 
+/// AK-7 step 5: the erasure ledger lives next to the archive, outside its snapshots. A restore to a point before an erase
+/// re-applies it (the record is erased again before the restored store serves, and purged), and a restore refuses when
+/// the ledger is shorter than the newest snapshot recorded or gone, leaving no directory that looks usable.
+#[test]
+fn a_restore_to_before_an_erase_erases_it_again_and_a_cut_ledger_is_refused() {
+    const CANARY: &str = "CANARY-ledger-41c7b2";
+    let (ldir, store) = (tmp("ledger-leader"), tmp("ledger-archive"));
+    let mut leader = Mcp::start(
+        &ldir,
+        &[
+            "--archive",
+            store.to_str().unwrap(),
+            "--archive-log-ms",
+            "200",
+            "--archive-snapshot-secs",
+            "1",
+        ],
+    );
+    let keep = leader.remember(1);
+    let canary = leader.tool(
+        "remember",
+        json!({"subject": "admin", "type_name": "note", "properties": {"n": 2, "secret": CANARY}}),
+    )["koid"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let decoy = leader.remember(3);
+    std::thread::sleep(Duration::from_secs(3)); // a snapshot holds the record
+    let before_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    std::thread::sleep(Duration::from_millis(300));
+    for koid in [&decoy, &canary] {
+        let gone = leader.tool(
+            "forget",
+            json!({"subject": "admin", "koid": koid, "mode": "erase"}),
+        );
+        assert!(
+            gone.get("error").is_none() && gone.get("koid").is_some(),
+            "{gone}"
+        );
+    }
+    leader.remember(4);
+    wait_purged(&mut leader);
+    std::thread::sleep(Duration::from_secs(4)); // the ledger, the log and a snapshot after the erases are archived
+    drop(leader);
+    let ledger: Vec<PathBuf> = std::fs::read_dir(store.join("erasures"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .collect();
+    assert_eq!(ledger.len(), 2, "one ledger entry per erase: {ledger:?}");
+
+    let pitr = |to: &Path, until: Option<u64>| {
+        let mut c = Command::new(bin());
+        c.args([
+            "pitr",
+            "--archive",
+            store.to_str().unwrap(),
+            "--to",
+            to.to_str().unwrap(),
+        ]);
+        if let Some(ms) = until {
+            c.args(["--until-ms", &ms.to_string()]);
+        }
+        c.output().unwrap()
+    };
+    // a point before the erases: the record is erased again before the restored store serves, then purged
+    let out = tmp("ledger-restored");
+    let r = pitr(&out, Some(before_ms));
+    assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+    let mut m = Mcp::start(&out, &[]);
+    let got = m.request(
+        "tools/call",
+        json!({"name": "get", "arguments": {"subject": "admin", "koid": canary}}),
+    );
+    assert_eq!(
+        got["isError"],
+        json!(true),
+        "a restore to before the erase serves the erased record: {got}"
+    );
+    assert_eq!(
+        m.tool("get", json!({"subject": "admin", "koid": keep}))["properties"]["n"],
+        json!(1)
+    );
+    wait_purged(&mut m);
+    let left = files_containing(&out, CANARY.as_bytes());
+    assert!(
+        left.is_empty(),
+        "the restored store keeps the erased bytes: {left:?}"
+    );
+    drop(m);
+
+    // the newest ledger entry removed: shorter than the newest snapshot recorded
+    let mut sorted = ledger.clone();
+    sorted.sort();
+    let held = std::fs::read(sorted.last().unwrap()).unwrap();
+    std::fs::remove_file(sorted.last().unwrap()).unwrap();
+    let cut = tmp("ledger-cut");
+    let r = pitr(&cut, Some(before_ms));
+    assert!(
+        !r.status.success(),
+        "a restore over a cut ledger was allowed"
+    );
+    assert!(!cut.exists(), "a refused restore left a directory behind");
+    std::fs::write(sorted.last().unwrap(), held).unwrap();
+
+    // the whole ledger gone
+    std::fs::remove_dir_all(store.join("erasures")).unwrap();
+    let none = tmp("ledger-none");
+    let r = pitr(&none, None);
+    assert!(
+        !r.status.success(),
+        "a restore without its ledger was allowed"
+    );
+    assert!(!none.exists(), "a refused restore left a directory behind");
+}
+
 /// Removing one record from the archive (AK-7, acceptance test 8).
 ///
 /// A legally erased record (`forget` mode `erase`) is unreachable at once through every tool, in the live store and in a restore from the archive, and the audit

@@ -357,6 +357,36 @@ fn use_ansi() -> bool {
 /// PROD-2: the writer's user-store startup — import a pre-PROD-2 users.db,
 /// then make sure an admin exists. Exits on failure: serve never runs with
 /// an unverifiable store (1) or with no admin to seed or claim (2).
+/// Erase every koid the restore listed (one hex koid per line), then drop the list. A koid the restored point never
+/// had, or already erased, is skipped.
+fn apply_pending_erasures(
+    kernel: &aikoql_kernel::Kernel,
+    path: &std::path::Path,
+) -> Result<usize, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let ctx = aikoql_kernel::KnowledgeContext::from(aikoql_kernel::Subject::with_roles(
+        "aikoql:system",
+        &["admin"],
+    ));
+    let mut erased = 0;
+    for hex in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let koid = aikoql_kernel::KOID::from_hex(hex).map_err(|e| format!("{hex}: {e}"))?;
+        match kernel.forget(
+            ctx.clone(),
+            &koid,
+            aikoql_kernel::ForgetMode::Erase,
+            None,
+            None,
+        ) {
+            Ok(_) => erased += 1,
+            Err(aikoql_kernel::KError::NotFound(_)) => {}
+            Err(e) => return Err(format!("erase {hex}: {e}")),
+        }
+    }
+    std::fs::remove_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(erased)
+}
+
 fn seed_users(store: &users::UserStore, db_path: &str, admin_password: Option<&str>) {
     let legacy = std::path::PathBuf::from(format!("{db_path}/users.db"));
     match store.import_legacy(&legacy) {
@@ -756,6 +786,21 @@ fn main() {
                 std::process::exit(1);
             }
         };
+    // AK-7 step 5: a restore left the archive's erasure ledger: erase those records again before anything is served
+    // (the start-up purge then removes their bytes). A store that cannot apply it does not serve.
+    let pending = std::path::Path::new(&db_path).join(archive::PENDING_ERASURES);
+    if !serving_standby && pending.exists() {
+        match apply_pending_erasures(&kernel, &pending) {
+            Ok(n) => info!(
+                erased = n,
+                "the archive's erasure ledger re-applied to the restored store"
+            ),
+            Err(e) => {
+                eprintln!("the restored store's erasure ledger cannot be applied, so it does not serve: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
     // Enterprise multi-user (Task 3; PROD-2): only a verified multi-user
     // license opens the user store — community mode never writes a user
     // row. The rows live in the kernel's system store, so they replicate
@@ -1206,7 +1251,13 @@ fn main() {
                         std::time::Duration::from_millis(cfg.archive_log_ms),
                         std::time::Duration::from_secs(cfg.archive_snapshot_secs),
                     );
-                    let a = a.keeping(cfg.archive_keep);
+                    let a = match a.keeping(cfg.archive_keep).with_ledger(kernel.clone()) {
+                        Ok(a) => a,
+                        Err(e) => {
+                            eprintln!("--archive: the erasure ledger: {e}");
+                            std::process::exit(1);
+                        }
+                    };
                     thread::spawn(move || a.run(log_every, snap_every));
                 }
                 Err(e) => {

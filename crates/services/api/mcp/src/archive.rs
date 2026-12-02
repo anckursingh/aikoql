@@ -232,6 +232,27 @@ fn term_dir(term: u64) -> String {
     format!("term-{term:010}")
 }
 
+/// AK-7 step 5 — the erasure ledger: one object per legal erase, `erasures/{seq:020}-{koid hex}`, next to the term
+/// directories and outside every snapshot (`prune` only removes `term-*` keys). A restore re-applies it, so a point
+/// before an erase cannot bring the record back.
+const LEDGER: &str = "erasures/";
+/// The file a restore leaves in the restored store: koids the next start erases before it serves.
+pub(crate) const PENDING_ERASURES: &str = "ERASURES.pending";
+
+/// The ledger's keys, oldest erase first (zero-padded seqs sort by key).
+fn ledger(store: &dyn ObjectStore) -> Result<Vec<String>, String> {
+    store
+        .list(LEDGER)
+        .map_err(|e| format!("the erasure ledger cannot be read: {e}"))
+}
+
+/// What a snapshot records of the ledger: its length and a hash of its keys.
+fn ledger_record(keys: &[String]) -> String {
+    let digest = aikoql_kernel::knowledge::kom::sha256(keys.join("\n").as_bytes());
+    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    format!("{} {hex}", keys.len())
+}
+
 /// Frames per log object.
 const LOG_BATCH: usize = 4096;
 /// The archiver's entry in `Acked` (connection ids count up from 0).
@@ -249,6 +270,9 @@ pub(crate) struct Archiver {
     archived: u64,
     /// retention: prune to this many snapshots after each one (`prune`)
     keep: Option<usize>,
+    /// AK-7: where the erasures come from (the serving kernel), and the newest erase seq already in the ledger
+    erasures: Option<Arc<aikoql_kernel::Kernel>>,
+    ledger_high: u64,
 }
 
 impl Archiver {
@@ -277,6 +301,8 @@ impl Archiver {
             scratch,
             archived: 0,
             keep: None,
+            erasures: None,
+            ledger_high: 0,
         };
         a.archived = match resume {
             Some(seq) => seq,
@@ -290,6 +316,10 @@ impl Archiver {
     /// slowest consumer. A log that no longer holds `archived` (released
     /// while the archive was away) restarts the timeline from a snapshot.
     pub(crate) fn pass(&mut self) -> Result<u64, String> {
+        // AK-7: the ledger holds every erase committed by `upto` before any frame past the last pass is shipped, so a crash
+        // between the two can never leave an archived erase the ledger does not know
+        let upto = self.source.last_seq();
+        self.sync_ledger()?;
         loop {
             let frames = match self.source.log_since(self.archived, LOG_BATCH) {
                 Ok(f) => f,
@@ -301,6 +331,7 @@ impl Archiver {
                 }
                 Err(e) => return Err(format!("archive: read the log: {e}")),
             };
+            let frames: Vec<_> = frames.into_iter().filter(|f| f.seq <= upto).collect();
             let (Some(first), Some(last)) = (frames.first(), frames.last()) else {
                 break;
             };
@@ -328,6 +359,7 @@ impl Archiver {
     /// Snapshot the storage and upload it (files, then COMPLETE); returns
     /// the seq it holds.
     pub(crate) fn snapshot(&mut self) -> Result<u64, String> {
+        self.sync_ledger()?;
         let tmp = self.scratch.join("snap");
         let _ = std::fs::remove_dir_all(&tmp);
         let info = self
@@ -348,9 +380,48 @@ impl Archiver {
             let body = std::fs::read(&path).map_err(|e| format!("archive snapshot: {e}"))?;
             self.store.put(&format!("{key}/{rel}"), &body)?;
         }
+        if self.erasures.is_some() {
+            // the ledger as it stood: a restore refuses a ledger shorter than, or different from, this
+            self.store.put(
+                &format!("{key}/LEDGER"),
+                ledger_record(&ledger(&*self.store)?).as_bytes(),
+            )?;
+        }
         self.store.put(&format!("{key}/COMPLETE"), b"")?;
         let _ = std::fs::remove_dir_all(&tmp);
         Ok(info.last_seq)
+    }
+
+    /// AK-7: keep the erasure ledger from the serving kernel; resumes from what the ledger already holds.
+    pub(crate) fn with_ledger(mut self, k: Arc<aikoql_kernel::Kernel>) -> Result<Self, String> {
+        self.ledger_high = ledger(&*self.store)?
+            .iter()
+            .filter_map(|key| key[LEDGER.len()..].split('-').next()?.parse::<u64>().ok())
+            .max()
+            .unwrap_or(0);
+        self.erasures = Some(k);
+        self.sync_ledger()?;
+        Ok(self)
+    }
+
+    /// Put every erase newer than the ledger's newest into it (one object each).
+    fn sync_ledger(&mut self) -> Result<(), String> {
+        let Some(k) = &self.erasures else {
+            return Ok(());
+        };
+        if k.last_erase_seq().map_err(|e| e.to_string())? <= self.ledger_high {
+            return Ok(());
+        }
+        let mut high = self.ledger_high;
+        for (koid, seq) in k.erasures().map_err(|e| e.to_string())? {
+            if seq > self.ledger_high {
+                self.store
+                    .put(&format!("{LEDGER}{seq:020}-{}", koid.to_hex()), b"")?;
+                high = high.max(seq);
+            }
+        }
+        self.ledger_high = high;
+        Ok(())
     }
 
     /// The archiver thread: a log pass every `log_every`, a snapshot every
@@ -593,7 +664,54 @@ pub(crate) fn restore(
     until: Until,
     scratch: &Path,
 ) -> Result<(u64, u64), String> {
+    let r = restore_inner(store, target, until, scratch);
+    if r.is_err() {
+        // a refused or failed restore leaves no directory that looks usable
+        let _ = std::fs::remove_dir_all(target);
+    }
+    r
+}
+
+/// AK-7: the ledger must be readable and at least what the newest snapshot recorded (a deleted or cut ledger must not
+/// look like "no erasures"); returns its koids.
+fn checked_ledger(
+    store: &dyn ObjectStore,
+    timelines: &BTreeMap<u64, Timeline>,
+) -> Result<Vec<String>, String> {
+    let keys = ledger(store)?;
+    let mut snaps: Vec<&Snap> = timelines.values().flat_map(|tl| tl.snaps.iter()).collect();
+    snaps.sort_by_key(|s| std::cmp::Reverse((s.seq, s.ms)));
+    if let Some(recorded) = snaps
+        .iter()
+        .find_map(|s| store.get(&format!("{}/LEDGER", s.key)).ok())
+    {
+        let recorded = String::from_utf8_lossy(&recorded).into_owned();
+        let n: usize = recorded
+            .split(' ')
+            .next()
+            .and_then(|n| n.parse().ok())
+            .ok_or("a snapshot's ledger record is unreadable")?;
+        if keys.len() < n || ledger_record(&keys[..n]) != recorded {
+            return Err(format!(
+                "the erasure ledger holds {} entries where the newest snapshot recorded {recorded:?}: it was cut or changed, so a restore could bring erased records back — refused",
+                keys.len()
+            ));
+        }
+    }
+    Ok(keys
+        .iter()
+        .filter_map(|k| k.rsplit('-').next().map(String::from))
+        .collect())
+}
+
+fn restore_inner(
+    store: &dyn ObjectStore,
+    target: &Path,
+    until: Until,
+    scratch: &Path,
+) -> Result<(u64, u64), String> {
     let timelines = Timeline::read_all(store, "")?;
+    let erased = checked_ledger(store, &timelines)?;
     for (term, tl) in timelines.iter().rev() {
         let fits_snap = |s: &&Snap| match until {
             Until::Latest => true,
@@ -636,6 +754,11 @@ pub(crate) fn restore(
                 "the archive reaches seq {} of {goal}: a log object is missing",
                 db.last_seq()
             ));
+        }
+        if !erased.is_empty() {
+            // the next start erases these before it serves (and purges them)
+            std::fs::write(target.join(PENDING_ERASURES), erased.join("\n"))
+                .map_err(|e| format!("write the pending erasures: {e}"))?;
         }
         return Ok((goal, *term));
     }
