@@ -573,6 +573,55 @@ pub(crate) fn remove_artifacts(k: &Kernel, db_path: &str, sha: &str) -> Result<u
     Ok(removed)
 }
 
+/// AK-7: remove the files in `{db}.artifacts` that no live document references (an erase on a path that does not
+/// cascade, such as the scheduler's compaction of a soft-deleted document, leaves its upload). A file younger than
+/// `min_age` stays: an upload writes its file before its document record. Returns how many were removed.
+pub(crate) fn sweep_orphan_artifacts(
+    k: &Kernel,
+    db_path: &str,
+    min_age: std::time::Duration,
+) -> Result<usize, String> {
+    let dir = std::path::PathBuf::from(format!("{db_path}.artifacts"));
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return Ok(0); // no artifacts yet
+    };
+    let live: HashSet<String> = k
+        .scan_by_type(&admin(None), "aikoql:document")
+        .map_err(|e| e.to_string())?
+        .iter()
+        .filter_map(|d| match d.properties.get("sha256") {
+            Some(Value::Text(s)) => Some(s.clone()),
+            _ => None,
+        })
+        .collect();
+    let mut removed = 0;
+    for e in entries.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let sha = name.split('.').next().unwrap_or("");
+        if sha.is_empty() || live.contains(sha) {
+            continue;
+        }
+        let young = e
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_none_or(|age| age < min_age);
+        if young {
+            continue;
+        }
+        let p = e.path();
+        let r = if p.is_dir() {
+            std::fs::remove_dir_all(&p)
+        } else {
+            std::fs::remove_file(&p)
+        };
+        r.map_err(|e| format!("{}: {e}", p.display()))?;
+        removed += 1;
+    }
+    Ok(removed)
+}
+
 fn sha_of(ko: &KnowledgeObject) -> Result<String, String> {
     match ko.properties.get("sha256") {
         Some(Value::Text(s)) if !s.is_empty() => Ok(s.clone()),
@@ -2079,6 +2128,68 @@ mod tests {
         assert!(
             dir.join("abc123def456").exists(),
             "a different hash sharing the prefix was removed"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A document soft-deleted and later erased by the scheduler (no cascade on that path) left its upload behind: the
+    /// purge pass sweeps artifact files no live document references (younger files are left: an upload in progress
+    /// writes its file before its record), and keeps every live document's own.
+    #[test]
+    fn the_sweep_removes_artifacts_no_live_document_references() {
+        use base64::Engine;
+        let k = kernel();
+        let db = std::env::temp_dir().join(format!("ak7-doc-sweep-{}", std::process::id()));
+        let dir = std::path::PathBuf::from(format!("{}.artifacts", db.display()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let up = |text: &str| {
+            let r = tool_document_ingest(
+                &k,
+                &json!({"filename": "a.txt", "mime_type": "text/plain",
+                        "content_base64": base64::engine::general_purpose::STANDARD.encode(text)}),
+                db.to_str().unwrap(),
+            )
+            .unwrap();
+            (
+                aikoql_kernel::KOID::from_hex(r["koid"].as_str().unwrap()).unwrap(),
+                r["sha256"].as_str().unwrap().to_string(),
+            )
+        };
+        let ((gone, gone_sha), (_live, live_sha)) =
+            (up("CANARY-soft-deleted upload"), up("a live upload"));
+        let admin = crate::Subject::with_roles("t", &["admin"]);
+        k.forget(
+            crate::KnowledgeContext::from(admin.clone()),
+            &gone,
+            aikoql_kernel::ForgetMode::Tombstone,
+            None,
+            None,
+        )
+        .unwrap();
+        k.erase_many(crate::KnowledgeContext::from(admin), &[gone]); // the scheduler's path: no cascade
+        assert!(
+            dir.join(&gone_sha).exists(),
+            "the scheduler path left the upload: the test shows something"
+        );
+        // an upload in progress is younger than the minimum age and stays
+        assert_eq!(
+            sweep_orphan_artifacts(
+                &k,
+                db.to_str().unwrap(),
+                std::time::Duration::from_secs(3600)
+            )
+            .unwrap(),
+            0
+        );
+        let n =
+            sweep_orphan_artifacts(&k, db.to_str().unwrap(), std::time::Duration::ZERO).unwrap();
+        assert!(
+            n >= 1 && !dir.join(&gone_sha).exists(),
+            "the erased document's upload stayed"
+        );
+        assert!(
+            dir.join(&live_sha).exists(),
+            "a live document lost its upload"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
