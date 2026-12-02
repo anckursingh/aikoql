@@ -61,7 +61,13 @@ The owner picks the numbers; the time from an erase until no copy of the bytes i
 - **the archive:** the next archive snapshot after the purge (`--archive-snapshot-secs`), then the snapshots taken before it must be pruned: with `--archive-keep N`, N more snapshots;
 - **older backups:** local `backup` directories and archive snapshots kept outside the server's retention age out only under the owner's own retention.
 
-`purge_status` reports `purged_at_ms` so the purge part can be measured. Time-based retention of archive snapshots is not added: it deletes backups, so it must be an explicit owner choice, never a default.
+`purge_status` reports `purged_at_ms` so the purge part can be measured.
+
+**Recommended settings (market practice; the defaults where noted):**
+- purge interval 15 minutes (the default; `AIKOQL_PURGE_MS`);
+- archive logs shipped continuously, snapshots daily (`--archive-snapshot-secs 86400`), plus the snapshot every purge takes;
+- archive retention 30 days by age (`--archive-retention-days 30`: off by default in the open-source build because it deletes backups; the Cloud deployment sets it); managed databases quote retention in days (for example 1–35);
+- the public statement this supports: **"Erased data is removed from live systems within 1 hour and from all backups within 30 days"**, inside GDPR's one-month response window (Art. 12(3)). The worst case for backups is the last snapshot before the purge plus the retention window, so the retention runs from the purge, not the request. Have counsel review the wording before customers rely on it.
 
 ## Interface
 
