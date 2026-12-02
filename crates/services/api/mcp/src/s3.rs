@@ -3,7 +3,8 @@
 
 use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha256};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 #[derive(Clone)]
@@ -22,10 +23,16 @@ pub(crate) struct S3 {
     bucket_path: String,
     region: String,
     /// the credentials in use and when they expire (Unix seconds; `u64::MAX` for fixed keys)
-    creds: Mutex<(Creds, u64)>,
+    creds: Arc<Mutex<(Creds, u64)>>,
     /// where role credentials come from; `None` for fixed keys
-    source: Option<Source>,
+    source: Option<Arc<Source>>,
+    /// no background refresh is started before this (Unix seconds)
+    retry_at: Arc<AtomicU64>,
+    /// a background refresh is running
+    refreshing: Arc<AtomicBool>,
     agent: ureq::Agent,
+    /// credential fetches only, connect included
+    cred_agent: ureq::Agent,
 }
 
 /// Where temporary role credentials come from: the AWS default chain minus the shared config files, in its order.
@@ -48,6 +55,22 @@ pub(crate) enum Source {
 
 /// Refresh this long before the credentials expire.
 const REFRESH_MARGIN_SECS: u64 = 300;
+/// After a failed background refresh, wait this long before the next one.
+const REFRESH_RETRY_SECS: u64 = 30;
+/// The longest one credential request may take, connect included.
+const CRED_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// ureq's `timeout` does not cover the connect, whose own default is 30 s: both are set, the connect never above that default.
+fn agent_with(timeout: Duration) -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .timeout_connect(timeout.min(Duration::from_secs(30)))
+        .timeout(timeout)
+        .build()
+}
+
+fn cred_agent(timeout: Duration) -> ureq::Agent {
+    agent_with(timeout.min(CRED_TIMEOUT))
+}
 
 fn now_secs() -> u64 {
     std::time::SystemTime::now()
@@ -86,7 +109,9 @@ fn allowed(url: &str) -> Result<(), String> {
     }
     let host = url
         .strip_prefix("http://")
-        .map(|r| r.split(['/', '?']).next().unwrap_or(""));
+        .map(|r| r.split(['/', '?', '#', '\\']).next().unwrap_or(""))
+        // `user@host`: the request goes to the host after the `@`, so nothing before it may vouch for it
+        .filter(|h| !h.contains('@'));
     let host = host.map(|h| {
         if h.starts_with('[') {
             h.split(']').next().map_or(h, |x| &x[1..])
@@ -274,25 +299,51 @@ impl S3 {
             host,
             bucket_path,
             region,
-            creds: Mutex::new((creds, u64::MAX)),
+            creds: Arc::new(Mutex::new((creds, u64::MAX))),
             source: None,
-            agent: ureq::AgentBuilder::new().timeout(timeout).build(),
+            retry_at: Arc::new(AtomicU64::new(0)),
+            refreshing: Arc::new(AtomicBool::new(false)),
+            agent: agent_with(timeout),
+            cred_agent: cred_agent(timeout),
         }
     }
 
-    /// The credentials to sign with now: role credentials are fetched again when within five minutes of expiry.
+    /// The credentials to sign with now. Within five minutes of expiry, role credentials are refreshed on a background
+    /// thread while requests go on with the ones in hand (a slow metadata service must not hold a lease renewal);
+    /// a request waits for a fetch only once they have expired.
     pub(crate) fn current_creds(&self) -> Result<Creds, String> {
         let mut g = self.creds.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(src) = &self.source {
-            if g.1 <= now_secs() + REFRESH_MARGIN_SECS {
-                match src.fetch(&self.agent) {
-                    Ok(fresh) => *g = fresh,
-                    // the credentials in hand are still valid for a few minutes: a metadata-service blip must not fail a lease renewal
-                    Err(_) if g.1 > now_secs() => {}
-                    Err(e) => return Err(e),
-                }
-            }
+        let Some(src) = &self.source else {
+            return Ok(g.0.clone());
+        };
+        let now = now_secs();
+        if g.1 > now + REFRESH_MARGIN_SECS {
+            return Ok(g.0.clone());
         }
+        if g.1 > now {
+            if now >= self.retry_at.load(Ordering::Relaxed)
+                && !self.refreshing.swap(true, Ordering::AcqRel)
+            {
+                let (src, creds, retry_at, busy, agent) = (
+                    src.clone(),
+                    self.creds.clone(),
+                    self.retry_at.clone(),
+                    self.refreshing.clone(),
+                    self.cred_agent.clone(),
+                );
+                std::thread::spawn(move || {
+                    match src.fetch(&agent) {
+                        Ok(fresh) => *creds.lock().unwrap_or_else(|p| p.into_inner()) = fresh,
+                        Err(_) => {
+                            retry_at.store(now_secs() + REFRESH_RETRY_SECS, Ordering::Relaxed)
+                        }
+                    }
+                    busy.store(false, Ordering::Release);
+                });
+            }
+            return Ok(g.0.clone());
+        }
+        *g = src.fetch(&self.cred_agent)?;
         Ok(g.0.clone())
     }
 
@@ -317,13 +368,10 @@ impl S3 {
         let Some(creds) = fixed else {
             let src = Source::detect(&env, &region).ok_or("an s3:// location needs AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, or a role (AWS_WEB_IDENTITY_TOKEN_FILE, AWS_CONTAINER_CREDENTIALS_*)")?;
             // a short timeout for the metadata service so a host without a role fails fast
-            let probe = ureq::AgentBuilder::new()
-                .timeout(timeout.min(Duration::from_secs(3)))
-                .build();
-            let first = src.fetch(&probe).map_err(|e| format!("an s3:// location needs AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY or a role: {e}"))?;
+            let first = src.fetch(&cred_agent(timeout)).map_err(|e| format!("an s3:// location needs AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY or a role: {e}"))?;
             let mut s3 = Self::new(endpoint, bucket, region, first.0.clone(), timeout);
-            s3.source = Some(src);
-            *s3.creds.get_mut().unwrap_or_else(|p| p.into_inner()) = first;
+            s3.source = Some(Arc::new(src));
+            *s3.creds.lock().unwrap_or_else(|p| p.into_inner()) = first;
             return Ok(s3);
         };
         Ok(Self::new(endpoint, bucket, region, creds, timeout))
@@ -796,11 +844,11 @@ mod tests {
             creds(),
             Duration::from_secs(1),
         );
-        s3.source = Some(Source::Container {
+        s3.source = Some(Arc::new(Source::Container {
             url: format!("{base}/c"),
             auth: None,
             auth_file: None,
-        });
+        }));
         *s3.creds.lock().unwrap() = (creds(), 0); // expired
         assert_eq!(s3.current_creds().unwrap().akid, "ROLEAKID");
         assert_eq!(s3.current_creds().unwrap().akid, "ROLEAKID");
@@ -811,11 +859,11 @@ mod tests {
         );
         let soon = json("Token", "2000-01-01T00:00:00Z"); // already past: every call refreshes
         let (base, seen) = fake(vec![("GET /c", soon)]);
-        s3.source = Some(Source::Container {
+        s3.source = Some(Arc::new(Source::Container {
             url: format!("{base}/c"),
             auth: None,
             auth_file: None,
-        });
+        }));
         *s3.creds.lock().unwrap() = (creds(), 0);
         s3.current_creds().unwrap();
         s3.current_creds().unwrap();
@@ -853,15 +901,98 @@ mod tests {
             creds(),
             Duration::from_secs(1),
         );
-        s3.source = Some(Source::Container {
+        s3.source = Some(Arc::new(Source::Container {
             url: format!("{base}/c"),
             auth: None,
             auth_file: None,
-        });
+        }));
         *s3.creds.lock().unwrap() = (creds(), now_secs() + 60); // inside the refresh margin, not yet expired
         assert_eq!(s3.current_creds().unwrap().akid, "AKID");
         *s3.creds.lock().unwrap() = (creds(), now_secs().saturating_sub(1));
         assert!(s3.current_creds().is_err());
+    }
+
+    #[test]
+    fn a_hanging_credential_endpoint_neither_holds_a_request_for_the_s3_timeout_nor_is_asked_again_at_once(
+    ) {
+        // accepts and never answers: the metadata service hanging, not refusing
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let accepted = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let n = accepted.clone();
+        std::thread::spawn(move || {
+            let mut held = Vec::new();
+            for c in l.incoming().flatten() {
+                n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                held.push(c);
+            }
+        });
+        let mut s3 = S3::new(
+            None,
+            "b".into(),
+            "r".into(),
+            creds(),
+            Duration::from_secs(60), // the S3 request timeout: a refresh must not take this long
+        );
+        s3.source = Some(Arc::new(Source::Container {
+            url: format!("{base}/c"),
+            auth: None,
+            auth_file: None,
+        }));
+        *s3.creds.lock().unwrap() = (creds(), now_secs() + 60); // inside the refresh margin, still valid
+        let t = std::time::Instant::now();
+        assert_eq!(s3.current_creds().unwrap().akid, "AKID");
+        assert_eq!(s3.current_creds().unwrap().akid, "AKID");
+        assert!(
+            t.elapsed() < Duration::from_secs(1),
+            "valid credentials never wait on a refresh: {:?}",
+            t.elapsed()
+        );
+        // the one background refresh connects, hangs, and gives up within the credential timeout
+        let until = std::time::Instant::now() + Duration::from_secs(8);
+        while s3.refreshing.load(Ordering::SeqCst) && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(
+            !s3.refreshing.load(Ordering::SeqCst),
+            "the refresh is bounded"
+        );
+        assert_eq!(s3.current_creds().unwrap().akid, "AKID");
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(
+            accepted.load(Ordering::SeqCst),
+            1,
+            "one refresh at a time, and a failed one is not retried at once"
+        );
+    }
+
+    #[test]
+    fn a_background_refresh_replaces_credentials_close_to_expiry() {
+        let (base, seen) = fake(vec![("GET /c", json("Token", "2099-01-01T00:00:00Z"))]);
+        let mut s3 = S3::new(
+            None,
+            "b".into(),
+            "r".into(),
+            creds(),
+            Duration::from_secs(5),
+        );
+        s3.source = Some(Arc::new(Source::Container {
+            url: format!("{base}/c"),
+            auth: None,
+            auth_file: None,
+        }));
+        *s3.creds.lock().unwrap() = (creds(), now_secs() + 60);
+        assert_eq!(
+            s3.current_creds().unwrap().akid,
+            "AKID",
+            "the ones in hand, at once"
+        );
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        while s3.current_creds().unwrap().akid != "ROLEAKID" && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(s3.current_creds().unwrap().akid, "ROLEAKID");
+        assert_eq!(seen.lock().unwrap().len(), 1);
     }
 
     #[test]
@@ -883,6 +1014,18 @@ mod tests {
         seen_none(Source::Imds {
             base: "http://10.0.0.5".into(),
         });
+        // what comes before an `@` is a user name: the request goes to the host after it
+        for userinfo in [
+            "http://127.0.0.1:1@evil.example/c",
+            "http://localhost@evil.example/c",
+            "http://169.254.170.2:80@evil.example",
+        ] {
+            seen_none(Source::Container {
+                url: userinfo.into(),
+                auth: Some("Bearer T".into()),
+                auth_file: None,
+            });
+        }
         seen_none(Source::WebIdentity {
             token_file: "/none".into(),
             role_arn: "a".into(),
