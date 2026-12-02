@@ -713,6 +713,38 @@ pub(crate) fn restore(
     until: Until,
     scratch: &Path,
 ) -> Result<(u64, u64), String> {
+    // one restore per target: a lock beside it (inside, it would make the target non-empty), so a second restore cannot
+    // start into the same directory and its cleanup can never remove the first's files
+    let lock = PathBuf::from(format!("{}.restore-lock", target.display()));
+    if let Some(parent) = lock.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    }
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&lock)
+    {
+        Ok(_) => {}
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+            return Err(format!(
+                "another restore holds {} ({} exists)",
+                target.display(),
+                lock.display()
+            ))
+        }
+        Err(e) => return Err(format!("{}: {e}", lock.display())),
+    }
+    let r = restore_locked(store, target, until, scratch);
+    let _ = std::fs::remove_file(&lock);
+    r
+}
+
+fn restore_locked(
+    store: &dyn ObjectStore,
+    target: &Path,
+    until: Until,
+    scratch: &Path,
+) -> Result<(u64, u64), String> {
     if std::fs::read_dir(target).is_ok_and(|mut d| d.next().is_some()) {
         return Err(format!(
             "{} is not empty: a restore goes into a new or empty directory",
@@ -1371,5 +1403,29 @@ mod tests {
             store.list("").unwrap().iter().any(|k| k == wip),
             "an in-flight upload was pruned"
         );
+    }
+
+    /// Two restores into the same target: the second is refused at once (a lock beside the target), so its cleanup can
+    /// never empty the first's files.
+    #[test]
+    fn a_second_restore_into_the_same_target_is_refused_while_the_first_holds_it() {
+        let store = DirStore::new(tmp("race-store"));
+        let target = tmp("race-target");
+        let lock = PathBuf::from(format!("{}.restore-lock", target.display()));
+        std::fs::write(&lock, b"").unwrap(); // another restore holds the target
+        let r = restore(&store, &target, Until::Latest, &tmp("race-scratch"));
+        assert!(
+            r.as_ref().is_err_and(|e| e.contains("another restore")),
+            "{r:?}"
+        );
+        assert!(
+            lock.exists(),
+            "the refused restore removed the holder's lock"
+        );
+        std::fs::remove_file(&lock).unwrap();
+        // a failed restore releases its own lock
+        let r = restore(&store, &target, Until::Latest, &tmp("race-scratch2"));
+        assert!(r.is_err(), "an empty archive restores nothing");
+        assert!(!lock.exists(), "a failed restore left its lock behind");
     }
 }
