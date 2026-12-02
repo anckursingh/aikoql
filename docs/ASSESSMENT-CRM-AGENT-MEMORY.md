@@ -79,9 +79,9 @@ Windows developer machine. **Code:** read, not run. **Docs:** this repository's 
 
 ### AK-6. The S3 client accepts only credentials from environment variables
 
-- **Known by:** Code. `S3::from_env` in `s3.rs` requires `AWS_ACCESS_KEY_ID` and
-  `AWS_SECRET_ACCESS_KEY` (session token optional); no instance or task role. Temporary
-  credentials therefore cannot be refreshed without a restart (inferred).
+- **Known by:** Code. `S3::from_env` in `s3.rs` required `AWS_ACCESS_KEY_ID` and
+  `AWS_SECRET_ACCESS_KEY` (session token optional); no instance or task role.
+- **Now:** fixed keys still win; otherwise web identity, the container endpoint, then the EC2 instance profile (IMDSv2). Role credentials are fetched at start and again five minutes before expiry; a failed refresh keeps the credentials in hand until they really expire. Credential endpoints from the environment must be HTTPS, or HTTP to loopback or an AWS link-local address. The container token file is read at every refresh.
 - **Done when:** role credentials work and refresh.
 
 ### AK-7. No per-tenant removal from the archive
@@ -98,7 +98,7 @@ Windows developer machine. **Code:** read, not run. **Docs:** this repository's 
   10, 14 and 17, and no measured data-loss or recovery time. There is no quorum replication. MCP
   sessions do not survive a promotion: clients reconnect and initialise again.
 - Key rotation and a KMS outage have not been examined with replication.
-- **Done when:** rows 9 and 15 are tested, and loss and interruption are measured.
+- **Done:** rows 9 and 15 are tested, and loss and interruption are measured for one local setup (see the table at the end).
 
 ### AK-9. No memory or latency figure for a serving node
 
@@ -144,7 +144,7 @@ HTTP, the native protocol, OIDC and multi-user sign-in were not exercised.
 | AK-3 1M gate ratio | Not fixed. Write-up with options for the owner: `docs/GATE5-SAME-RUNNER-PROPOSAL.md`. |
 | AK-4 shared multi-tenant mode | Not declared supported. Isolation probed and hardened (`tests/tenant_probe.rs`): memory-file read via `memory_dir`, shared same-name files, server-wide tools open to tenant tokens, shared schema and index registries, trigger identity, `health` object count. Cloud decision (one instance per project) parked in aikoql-cloud. See `CRM-MULTI-TENANT.md`. |
 | AK-5 token add and revoke | Done in the engine: token file re-read while running; revocation ends open sessions, listeners, event streams and replication streams. Not covered: `--tcp-token` flags, the standby's own token, OAuth grants. Secret mount and rotation parked for aikoql-cloud. |
-| AK-6 S3 role credentials | Engine backlog, **not done** (needed only for self-hosted on AWS; hosted snapshots are taken outside the pod). |
+| AK-6 S3 role credentials | **Built** (`s3.rs`): fixed keys first, else web identity (IRSA), the container endpoint, then the EC2 instance profile through IMDSv2; role credentials refresh five minutes before expiry. Unit-tested against fake endpoints, and **run on a real EC2 instance profile** (2026-12-01, t4g.small, Ubuntu 24.04 arm64, IMDSv2 required, no static keys in the environment, eu-north-1): `a_role_signs_a_real_put_get_delete` (`AIKOQL_TEST_S3_ROLE_BUCKET`) passed. Web identity and the container endpoint were tested against fakes only. |
 | AK-7 per-record removal from the archive | Engine half investigated: an erase is logical; the bytes stay in the write-ahead log and so in every archive snapshot (pinned by a test). Not fixed: needs a storage-engine change. Tenant deletion for Cloud = destroy the project and its snapshot prefix (parked). |
-| AK-8 failover rows 9 and 15, measured loss | Engine backlog, **not done**; HA tier decision parked in aikoql-cloud. |
+| AK-8 failover rows 9 and 15, measured loss | Rows 9 and 15 **tested** (row 9 found and fixed a start that failed after a crash between the swap and clearing the record). **Measured** (`benchmarks/results/ha-failover-measured.txt`, one machine, lease TTL 3 s, 5 trials, leader SIGKILLed right after 200 acked writes): async replication (default) lost 1 to 3 of the acked writes, `--replicate-sync-ms` lost none; no leader for about 6 s (async) and 5.6 s (sync). A sync leader refuses writes after a failover until a standby rejoins. Not measured: other hosts, network partitions with load, a real cluster. HA tier decision parked in aikoql-cloud. |
 | AK-9 steady-state memory and latency | Measured for one workload (10 tenants x 1,000 memories, CPU, default tier): 446 MiB at start, 744 MiB steady, 892 MiB after searches; `memory_search` p50 571 ms and p95 814 ms idle (667 ms with a writer). One store size only; growth not established. `benchmarks/results/serving-node-profile-10x1000.txt`. |

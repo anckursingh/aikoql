@@ -1034,6 +1034,10 @@ pub(crate) fn finish_rebootstrap(dir: &Path) -> Result<(), String> {
     };
     let v: serde_json::Value =
         serde_json::from_str(&body).map_err(|e| format!("{}: {e}", pending.display()))?;
+    // the shipped snapshot is removed last, after the swap: with it gone the swap already happened (a crash before the record was cleared), so only the record is left to remove
+    if !sibling(dir, "rejoin").exists() {
+        return std::fs::remove_file(&pending).map_err(|e| format!("{}: {e}", pending.display()));
+    }
     let term = v["term"].as_u64().unwrap_or(0);
     let history: History = serde_json::from_value(v["history"].clone()).unwrap_or_default();
     rebootstrap(dir, term, &history)?;
@@ -1527,6 +1531,82 @@ mod tests {
             "nothing streamed to a refused standby"
         );
         l.stop.store(true, Ordering::SeqCst);
+    }
+
+    /// HA_FAILURE_MATRIX row 9 — a standby that dies at each step of a snapshot bootstrap recovers at its next start, and never serves a mix of two histories.
+    #[test]
+    fn a_crash_at_any_step_of_a_bootstrap_is_finished_or_discarded_at_the_next_start() {
+        let leader_dir = tmp("r9-leader");
+        let leader = Db::open(Config::new(leader_dir.clone())).unwrap();
+        leader.put(b"fresh", b"from-the-leader").unwrap();
+        let rows = |d: &Path| {
+            Db::open(Config::new(d.to_path_buf()))
+                .unwrap()
+                .scan(b"")
+                .unwrap()
+        };
+        let want = leader.scan(b"").unwrap();
+        let history = [(1u64, 0u64)];
+        // each case: which directories a crash leaves behind (the standby's own, a half-built `.new`, the old copy, the pending record, the shipped snapshot)
+        for (case, keep_dir, keep_new, keep_old, keep_snap) in [
+            ("before the swap", true, true, false, true),
+            ("between the two renames", false, true, true, true),
+            (
+                "after the swap, before the snapshot is removed",
+                true,
+                false,
+                false,
+                true,
+            ),
+        ] {
+            let dir = tmp(&format!("r9-{}", case.len()));
+            let snap = sibling(&dir, "rejoin");
+            leader.snapshot_to(&snap).unwrap();
+            if keep_dir {
+                let stale = Db::open(Config::new(dir.clone())).unwrap();
+                stale.put(b"stale", b"old-history").unwrap();
+            }
+            if keep_new {
+                std::fs::create_dir_all(sibling(&dir, "new")).unwrap();
+                std::fs::write(sibling(&dir, "new").join("partial"), b"half written").unwrap();
+            }
+            if keep_old {
+                let old = Db::open(Config::new(sibling(&dir, "old"))).unwrap();
+                old.put(b"stale", b"old-history").unwrap();
+            }
+            if !keep_snap {
+                std::fs::remove_dir_all(&snap).unwrap();
+            }
+            std::fs::write(
+                sibling(&dir, "rejoin.json"),
+                serde_json::json!({"term": 1, "history": history}).to_string(),
+            )
+            .unwrap();
+            finish_rebootstrap(&dir).unwrap_or_else(|e| panic!("{case}: {e}"));
+            assert_eq!(
+                rows(&dir),
+                want,
+                "{case}: the standby must hold exactly the leader's snapshot"
+            );
+            for leftover in ["new", "old", "rejoin", "rejoin.json"] {
+                assert!(
+                    !sibling(&dir, leftover).exists(),
+                    "{case}: {leftover} was left behind"
+                );
+            }
+        }
+        // the last window of the swap: the standby already holds the new history and the shipped snapshot is gone; the pending record alone must not wedge the next start
+        let dir = tmp("r9-done");
+        leader.snapshot_to(&sibling(&dir, "rejoin")).unwrap();
+        rebootstrap(&dir, 1, &history).unwrap();
+        std::fs::write(
+            sibling(&dir, "rejoin.json"),
+            serde_json::json!({"term": 1, "history": history}).to_string(),
+        )
+        .unwrap();
+        finish_rebootstrap(&dir).expect("a bootstrap that finished before the record was cleared");
+        assert_eq!(rows(&dir), want);
+        assert!(!sibling(&dir, "rejoin.json").exists());
     }
 
     #[test]

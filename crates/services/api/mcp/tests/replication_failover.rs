@@ -1124,6 +1124,82 @@ fn split_brain_a_leader_killed_mid_write_loses_no_acked_write() {
     );
 }
 
+/// AK-8 — one trial: a leader acks `burst` writes, is killed, and the standby takes over. Returns how many acked writes the new leader lacks and how long
+/// the cluster was unavailable (the kill until the new leader answered `initialize`; a sync leader then refuses writes until a standby rejoins).
+fn failover_trial(tag: &str, sync: bool, burst: usize) -> (usize, u128) {
+    let lease = tmp(&format!("m-{tag}-lease")).join("lease.json");
+    let (adir, bdir) = (tmp(&format!("m-{tag}-a")), tmp(&format!("m-{tag}-b")));
+    let (ra, rb) = (
+        format!("127.0.0.1:{}", free_port()),
+        format!("127.0.0.1:{}", free_port()),
+    );
+    let extra: Vec<String> = if sync {
+        vec!["--replicate-sync-ms".into(), "3000".into()]
+    } else {
+        vec![]
+    };
+    let mut a = Mcp::start(
+        &adir,
+        &strs(&[ha_args(&lease, "a", &ra), extra.clone()].concat()),
+    );
+    let b_args = [ha_args(&lease, "b", &rb), extra].concat();
+    let mut b = Mcp::spawn_raw(&bdir, &strs(&b_args), true);
+    let mut blog = b.log.take().unwrap();
+    wait_line(&blog, "standby caught up");
+    let acked: Vec<String> = (0..burst).map(|i| a.remember(i)).collect();
+    let t0 = std::time::Instant::now();
+    let _ = a.child.kill();
+    let _ = a.child.wait();
+    wait_line(&blog, "won the lease");
+    promoted(&mut b, &mut blog, || {
+        Mcp::spawn_raw(&bdir, &strs(&b_args), true)
+    });
+    b.init();
+    let interruption = t0.elapsed().as_millis();
+    let lost = acked
+        .iter()
+        .filter(|k| {
+            b.request(
+                "tools/call",
+                json!({"name": "get", "arguments": {"subject": "admin", "koid": k}}),
+            )["isError"]
+                != json!(false)
+        })
+        .count();
+    (lost, interruption)
+}
+
+/// AK-8 measurement, not a regression test: `cargo test --test replication_failover measure_failover -- --ignored --nocapture`. Writes the table to `$AIKOQL_FAILOVER_OUT` when set.
+#[test]
+#[ignore]
+fn measure_failover_loss_and_interruption() {
+    let (trials, burst) = (5, 200);
+    let mut out = format!("failover on one machine, lease TTL 3 s, {trials} trials each, leader killed (SIGKILL) right after {burst} acked writes\n");
+    for (name, sync) in [
+        ("async (default)", false),
+        ("sync (--replicate-sync-ms 3000)", true),
+    ] {
+        let runs: Vec<(usize, u128)> = (0..trials)
+            .map(|i| failover_trial(&format!("{}{i}", sync as u8), sync, burst))
+            .collect();
+        let lost: Vec<usize> = runs.iter().map(|r| r.0).collect();
+        let mut ms: Vec<u128> = runs.iter().map(|r| r.1).collect();
+        ms.sort();
+        out += &format!("{name:34} acked writes missing per trial {lost:?}; no leader for {} ms (median), {} ms (max)\n", ms[trials / 2], ms[trials - 1]);
+        if sync {
+            assert!(
+                lost.iter().all(|l| *l == 0),
+                "a sync leader lost an acked write: {lost:?}"
+            );
+        }
+    }
+    out += "after the failover a sync leader has no standby, so its writes fail (\"no standby acked seq N within 3000 ms\") until one rejoins; an async leader accepts writes at once\n";
+    eprintln!("{out}");
+    if let Ok(path) = std::env::var("AIKOQL_FAILOVER_OUT") {
+        std::fs::write(path, out).unwrap();
+    }
+}
+
 /// R5c — a skewed clock: AWS rejects a request whose SigV4 date is too
 /// far off (403 RequestTimeTooSkewed). The agent never compares wall
 /// clocks, so skew can only surface as a store that refuses the leader —
