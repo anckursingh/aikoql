@@ -1221,7 +1221,11 @@ fn main() {
                         std::time::Duration::from_millis(cfg.archive_log_ms),
                         std::time::Duration::from_secs(cfg.archive_snapshot_secs),
                     );
-                    let a = match a.keeping(cfg.archive_keep).with_ledger(kernel.clone()) {
+                    let a = match a
+                        .keeping(cfg.archive_keep)
+                        .retaining_days(cfg.archive_retention_days)
+                        .with_ledger(kernel.clone())
+                    {
                         Ok(a) => a,
                         Err(e) => {
                             eprintln!("--archive: the erasure ledger: {e}");

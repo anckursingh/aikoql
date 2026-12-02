@@ -47,6 +47,9 @@ pub(crate) struct RuntimeConfig {
     /// MRFC-0080 R6 retention: keep the newest N snapshots
     /// (`--archive-keep`, pruned after each snapshot); unset keeps all.
     pub archive_keep: Option<usize>,
+    /// AK-7 retention: prune archive snapshots older than N days after each snapshot (`--archive-retention-days`); off
+    /// by default because it deletes backups (Cloud sets 30). Older snapshots keep erased records' bytes until then.
+    pub archive_retention_days: Option<u64>,
     /// MRFC-0080 R3c: TLS on the replication stream — the leader's
     /// certificate chain and key (`--replicate-tls-cert/-key`, both or
     /// neither; with them the listener may bind any interface), the CA a
@@ -376,6 +379,7 @@ pub(crate) fn load(
         archive_log_ms: 5_000,
         archive_snapshot_secs: 3_600,
         archive_keep: None,
+        archive_retention_days: None,
         replicate_tls_cert: None,
         replicate_tls_key: None,
         replicate_tls_ca: None,
@@ -744,6 +748,15 @@ pub(crate) fn load(
                 }
                 None => return Err("--archive requires a directory or s3:// URL".into()),
             },
+            "--archive-retention-days" => {
+                let n = args
+                    .get(i + 1)
+                    .and_then(|v| v.parse::<u64>().ok())
+                    .filter(|n| *n > 0)
+                    .ok_or("--archive-retention-days requires a positive number of days")?;
+                cfg.archive_retention_days = Some(n);
+                i += 2;
+            }
             "--archive-keep" => {
                 let n = args
                     .get(i + 1)
@@ -995,6 +1008,20 @@ mod tests {
 
     fn argv(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn archive_retention_days_is_off_by_default_and_takes_a_positive_number() {
+        assert_eq!(
+            load_bare(&argv(&["aikoql"]))
+                .unwrap()
+                .archive_retention_days,
+            None,
+            "it deletes backups: off unless set"
+        );
+        let cfg = load_bare(&argv(&["aikoql", "--archive-retention-days", "30"])).unwrap();
+        assert_eq!(cfg.archive_retention_days, Some(30));
+        assert!(load_bare(&argv(&["aikoql", "--archive-retention-days", "0"])).is_err());
     }
 
     fn load_bare(args: &[String]) -> Result<RuntimeConfig, String> {

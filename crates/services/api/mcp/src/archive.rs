@@ -321,6 +321,8 @@ pub(crate) struct Archiver {
     archived: u64,
     /// retention: prune to this many snapshots after each one (`prune`)
     keep: Option<usize>,
+    /// retention: prune the snapshots older than this many days after each one (`keep_for_days`)
+    retention_days: Option<u64>,
     /// AK-7: where the erasures come from (the serving kernel), the koids the ledger already lists, and the newest
     /// erase seq at the last sync. By koid, not by seq: a store restored to an earlier point erases again with seqs
     /// from its shorter journal, at or below what the ledger already holds.
@@ -355,6 +357,7 @@ impl Archiver {
             scratch,
             archived: 0,
             keep: None,
+            retention_days: None,
             erasures: None,
             ledgered: Default::default(),
             synced_at: None,
@@ -496,6 +499,12 @@ impl Archiver {
         self
     }
 
+    /// Also prune snapshots older than `days` (off when None: it deletes backups, an owner's choice).
+    pub(crate) fn retaining_days(mut self, days: Option<u64>) -> Self {
+        self.retention_days = days;
+        self
+    }
+
     pub(crate) fn run(mut self, log_every: Duration, snap_every: Duration) {
         let (mut last_snap, mut reported) = (Instant::now(), 0);
         // a snapshot of an unchanged db adds nothing: skip it, unless a purge ran since (AK-7: the newest snapshot must
@@ -536,7 +545,21 @@ impl Archiver {
                         warn!("{e}");
                     }
                 }
-                if let Some(keep) = self.keep {
+                let by_days = match self.retention_days.map(|d| keep_for_days(&*self.store, d)) {
+                    Some(Ok(n)) => Some(n),
+                    Some(Err(e)) => {
+                        deps.archive_failed();
+                        warn!("archive: retention: {e}");
+                        None
+                    }
+                    None => None,
+                };
+                // the stricter of the two limits
+                let keep = match (self.keep, by_days) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
+                };
+                if let Some(keep) = keep {
                     match prune(&*self.store, keep) {
                         Ok(0) => {}
                         Ok(n) => {
@@ -708,6 +731,18 @@ pub(crate) fn prune(store: &dyn ObjectStore, keep: usize) -> Result<usize, Strin
         store.delete(key)?;
     }
     Ok(doomed.len())
+}
+
+/// Time-based retention: how many of the newest complete snapshots were taken within the last `days` (at least 1, so the
+/// newest always stays); `prune` with it drops the older ones and the log objects they cover.
+pub(crate) fn keep_for_days(store: &dyn ObjectStore, days: u64) -> Result<usize, String> {
+    let cutoff = now_ms().saturating_sub(days.saturating_mul(86_400_000));
+    let recent = Timeline::read_all(store, "")?
+        .values()
+        .flat_map(|tl| tl.snaps.iter())
+        .filter(|s| s.ms >= cutoff)
+        .count();
+    Ok(recent.max(1))
 }
 
 /// How far a restore replays.
@@ -1442,5 +1477,31 @@ mod tests {
         let r = restore(&store, &target, Until::Latest, &tmp("race-scratch2"));
         assert!(r.is_err(), "an empty archive restores nothing");
         assert!(!lock.exists(), "a failed restore left its lock behind");
+    }
+
+    /// Time-based retention (`--archive-retention-days`): snapshots older than N days go, the newest always stays.
+    #[test]
+    fn retention_by_days_drops_snapshots_older_than_the_window_and_always_keeps_the_newest() {
+        let store = DirStore::new(tmp("retention-days"));
+        let day = 86_400_000u64;
+        let now = now_ms();
+        for (seq, ms) in [(1u64, now - 40 * day), (2, now - 10 * day), (3, now)] {
+            store
+                .put(
+                    &format!("term-0000000000/snap/{seq:020}-{ms:013}/COMPLETE"),
+                    b"",
+                )
+                .unwrap();
+        }
+        assert_eq!(keep_for_days(&store, 30).unwrap(), 2);
+        prune(&store, keep_for_days(&store, 30).unwrap()).unwrap();
+        let snaps = store.list("term-0000000000/snap/").unwrap();
+        assert_eq!(snaps.len(), 2, "{snaps:?}");
+        assert!(
+            !snaps.iter().any(|k| k.contains("00000000000000000001-")),
+            "the 40-day-old snapshot stayed"
+        );
+        // every snapshot older than the window: the newest still stays
+        assert_eq!(keep_for_days(&store, 1).unwrap(), 1);
     }
 }
