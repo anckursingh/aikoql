@@ -328,12 +328,11 @@ impl S3 {
                     self.cred_agent.clone(),
                 );
                 std::thread::spawn(move || {
-                    match src.fetch(&agent) {
-                        Ok(fresh) => *creds.lock().unwrap_or_else(|p| p.into_inner()) = fresh,
-                        Err(_) => {
-                            retry_at.store(now_secs() + REFRESH_RETRY_SECS, Ordering::Relaxed)
-                        }
+                    if let Ok(fresh) = src.fetch(&agent) {
+                        *creds.lock().unwrap_or_else(|p| p.into_inner()) = fresh;
                     }
+                    // after a failure, and after credentials that are themselves close to expiry, wait before asking again
+                    retry_at.store(now_secs() + REFRESH_RETRY_SECS, Ordering::Relaxed);
                     busy.store(false, Ordering::Release);
                 });
             }
@@ -989,6 +988,44 @@ mod tests {
         }
         assert_eq!(s3.current_creds().unwrap().akid, "ROLEAKID");
         assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_refresh_that_returns_short_lived_credentials_is_not_repeated_on_every_request() {
+        // the endpoint keeps answering with credentials inside the refresh margin: ask again only after the retry pause
+        let a = amz_date(now_secs() + 60);
+        let iso = format!(
+            "{}-{}-{}T{}:{}:{}Z",
+            &a[0..4],
+            &a[4..6],
+            &a[6..8],
+            &a[9..11],
+            &a[11..13],
+            &a[13..15]
+        );
+        let (base, seen) = fake(vec![("GET /c", json("Token", &iso))]);
+        let mut s3 = S3::new(
+            None,
+            "b".into(),
+            "r".into(),
+            creds(),
+            Duration::from_secs(5),
+        );
+        s3.source = Some(Arc::new(Source::Container {
+            url: format!("{base}/c"),
+            auth: None,
+            auth_file: None,
+        }));
+        *s3.creds.lock().unwrap() = (creds(), now_secs() + 60);
+        for _ in 0..50 {
+            s3.current_creds().unwrap();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(
+            seen.lock().unwrap().len(),
+            1,
+            "asked again on every request"
+        );
     }
 
     #[test]
