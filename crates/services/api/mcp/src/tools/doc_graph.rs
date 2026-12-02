@@ -553,7 +553,13 @@ pub(crate) fn remove_artifacts(k: &Kernel, db_path: &str, sha: &str) -> Result<u
     let dir = std::path::PathBuf::from(format!("{db_path}.artifacts"));
     let mut removed = 0;
     for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-        if e.file_name().to_string_lossy().starts_with(sha) {
+        // the artifact itself, or a file derived from it (`{sha}.batches.json`, `{sha}.batch-…`): never another hash
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name == sha
+            || name
+                .strip_prefix(sha)
+                .is_some_and(|rest| rest.starts_with('.'))
+        {
             let p = e.path();
             let r = if p.is_dir() {
                 std::fs::remove_dir_all(&p)
@@ -2054,5 +2060,26 @@ mod tests {
             "the other tenant's document lost its bytes"
         );
         let _ = std::fs::remove_dir_all(&artifacts);
+    }
+
+    /// Only the erased hash's own files go: another hash that merely starts with it stays.
+    #[test]
+    fn artifact_cleanup_removes_the_hashs_own_files_and_never_a_longer_hash() {
+        let k = kernel();
+        let db = std::env::temp_dir().join(format!("ak7-doc-prefix-{}", std::process::id()));
+        let dir = std::path::PathBuf::from(format!("{}.artifacts", db.display()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sha = "abc123";
+        for name in [sha, "abc123.batches.json", "abc123def456"] {
+            std::fs::write(dir.join(name), b"x").unwrap();
+        }
+        let n = remove_artifacts(&k, db.to_str().unwrap(), sha).unwrap();
+        assert_eq!(n, 2);
+        assert!(
+            dir.join("abc123def456").exists(),
+            "a different hash sharing the prefix was removed"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
