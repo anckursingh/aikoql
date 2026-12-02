@@ -3561,12 +3561,41 @@ impl Kernel {
         let is_auth_meta = self.head_object(koid)?.is_some_and(|h| {
             h.metadata.type_name == ROLE_TYPE || h.metadata.type_name == POLICY_TYPE
         });
-        let out = self.forget_locked(ctx, koid, mode, expected_version, note)?;
+        let out = self.forget_locked(ctx, koid, mode, expected_version, note, None)?;
         // POLICY-ENF: forgetting a policy or role lifts it at once
         if is_auth_meta {
             self.refresh_auth_cache()?;
         }
         Ok(out)
+    }
+
+    /// Erase many records (the scheduler's compaction): one scan of the idempotency rows for the whole batch instead
+    /// of one per erase; each record otherwise exactly as `forget` with `ForgetMode::Erase`. A row written for one of
+    /// these koids after the scan is not seen (a deleted record takes no new writes).
+    pub fn erase_many(
+        &self,
+        ctx: impl Into<KnowledgeContext>,
+        koids: &[KOID],
+    ) -> Vec<(KOID, KResult<Forgotten>)> {
+        let ctx = ctx.into();
+        let idem = match self.repo.idem_rows_by_koid() {
+            Ok(m) => m,
+            Err(e) => return koids.iter().map(|k| (*k, Err(e.clone()))).collect(),
+        };
+        koids
+            .iter()
+            .map(|k| {
+                let auth_meta = self.head_object(k).ok().flatten().is_some_and(|h| {
+                    h.metadata.type_name == ROLE_TYPE || h.metadata.type_name == POLICY_TYPE
+                });
+                let r =
+                    self.forget_locked(ctx.clone(), k, ForgetMode::Erase, None, None, Some(&idem));
+                if r.is_ok() && auth_meta {
+                    let _ = self.refresh_auth_cache();
+                }
+                (*k, r)
+            })
+            .collect()
     }
 
     fn forget_locked(
@@ -3576,6 +3605,7 @@ impl Kernel {
         mode: ForgetMode,
         expected_version: Option<u64>,
         note: Option<String>,
+        idem: Option<&std::collections::HashMap<KOID, Vec<Vec<u8>>>>,
     ) -> KResult<Forgotten> {
         let ctx = ctx.into();
         let mut pipe = self.pipe.lock().unwrap();
@@ -3714,7 +3744,16 @@ impl Kernel {
                     self.relationships
                         .delete_index(&mut batch, &src, &rel_type, koid);
                 }
-                self.repo.delete_idem_for(&mut batch, koid)?;
+                match idem {
+                    Some(rows) => {
+                        for key in rows.get(koid).into_iter().flatten() {
+                            batch.del(key.clone());
+                        }
+                    }
+                    None => {
+                        self.repo.delete_idem_for(&mut batch, koid)?;
+                    }
+                }
                 self.repo.write_batch(&batch)?;
                 // AG-32: legal erasure removes the head — its tenant's
                 // live count follows.

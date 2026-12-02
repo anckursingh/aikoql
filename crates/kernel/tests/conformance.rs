@@ -740,6 +740,30 @@ fn t10l_an_erase_removes_the_notes_of_the_records_earlier_writes_and_the_chain_s
 }
 
 #[test]
+fn t10m_erase_many_erases_each_record_like_forget_with_one_idempotency_scan() {
+    // the scheduler's compaction erases many deleted records at once: one scan of the idempotency rows, not one each
+    let (k, _c) = mk();
+    let mut koids = Vec::new();
+    for i in 0..3 {
+        let mut r = RememberRequest::create(alice(), meta("note"));
+        r.idempotency_key = Some(format!("many-{i}"));
+        koids.push(k.remember(r).unwrap().koid);
+    }
+    let keep = create_fact(&k, &alice(), "note");
+    let out = k.erase_many(alice(), &koids);
+    assert!(out.iter().all(|(_, r)| r.is_ok()), "{out:?}");
+    for (i, x) in koids.iter().enumerate() {
+        assert!(k.get(alice(), x).is_err());
+        assert!(k
+            .resolve_idempotency_scoped(None, &format!("many-{i}"))
+            .unwrap()
+            .is_none());
+    }
+    assert!(k.get(alice(), &keep).is_ok());
+    assert_eq!(k.erasures().unwrap().len(), 3);
+}
+
+#[test]
 fn t10e_a_program_name_can_be_deployed_again_after_its_record_is_erased() {
     // natural idempotency keys (deploy-program-{name}, ingest-file:{path}) must not be blocked for good by an erase
     let (k, _c) = mk();
