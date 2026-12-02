@@ -5274,7 +5274,8 @@ impl Kernel {
     /// Return the ABI version of this kernel. Adapters can check this to
     /// refuse incompatible versions. Bumped on any breaking syscall change.
     pub fn abi_version(&self) -> u32 {
-        1
+        // 2: events carry note_hash and the audit chain binds it instead of the note's text (AK-7)
+        2
     }
 
     // ---- Offline-verifiable prove (MRFC-0011 §6.7) ------------------------

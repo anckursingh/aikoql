@@ -781,7 +781,7 @@ pub fn decode_ke(buf: &[u8]) -> KResult<KnowledgeEvent> {
             None
         },
     };
-    d.finish()?;
+    // forward compatible: fields a newer binary appends are ignored (rejecting them made a format change one-way)
     Ok(ke)
 }
 
@@ -1458,6 +1458,14 @@ mod tests {
         };
         let bytes = encode_ke(&ke);
         assert_eq!(ke, decode_ke(&bytes).expect("decode"));
+        // A row from a newer binary, with fields appended after the ones known here, still decodes (forward compatible).
+        let mut newer = bytes.clone();
+        newer.extend_from_slice(&[7u8, 1, 2, 3]);
+        assert_eq!(
+            decode_ke(&newer).expect("a newer row decodes"),
+            ke,
+            "unknown trailing fields are ignored"
+        );
         // A row written before AK-7's note hash (one trailing tag byte, None) decodes with none.
         let pre_ak7 = decode_ke(&bytes[..bytes.len() - 1]).expect("a pre-AK-7 row decodes");
         assert_eq!(pre_ak7, ke, "a row without the note hash decodes as before");
