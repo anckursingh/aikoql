@@ -311,6 +311,9 @@ pub(crate) struct State {
     /// only — a kill mid-snapshot leaves the files as harmless leftovers
     /// (the tolerated deletion-failure class).
     pub(crate) snapshot_pins: HashSet<String>,
+    /// AK-7 — obsolete segments a compaction kept because a snapshot pinned them; `remove_pin_skipped` deletes them once
+    /// unpinned (their ids were live, so a later flush never reuses them). In-memory: a restart leaves them as orphans.
+    pub(crate) pin_skipped: Vec<PathBuf>,
 }
 
 /// One queued batch waiting on its group: the ops plus the ack channel
@@ -892,6 +895,7 @@ impl Db {
             replica_chain: manifest.replica_chain,
             placement_chain: manifest.placement_chain,
             snapshot_pins: HashSet::new(),
+            pin_skipped: Vec::new(),
         }));
         let fsyncs = Arc::new(AtomicU64::new(0));
         // P5-M38 — the flush pipe (see the Db field): one per store, shared
@@ -2536,6 +2540,36 @@ impl Db {
         self.compact_with(&KeepAll)
     }
 
+    /// AK-7 — delete the obsolete segments a snapshot pin kept alive through a compaction; returns how many remain
+    /// (still pinned, or a deletion that failed).
+    pub fn remove_pin_skipped(&self) -> Result<usize, FormatError> {
+        let mut st = self.state.write().unwrap();
+        let mut left = Vec::new();
+        for p in std::mem::take(&mut st.pin_skipped) {
+            let pinned = p
+                .file_name()
+                .is_some_and(|n| st.snapshot_pins.contains(n.to_string_lossy().as_ref()));
+            if pinned {
+                left.push(p);
+                continue;
+            }
+            match std::fs::remove_file(&p) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    eprintln!(
+                        "aikoql-v2: obsolete segment {} not removed: {e}",
+                        p.display()
+                    );
+                    left.push(p);
+                }
+            }
+        }
+        let n = left.len();
+        st.pin_skipped = left;
+        Ok(n)
+    }
+
     /// Compact with a retention policy (SE2-M5): KEEP/DROP/ARCHIVE per
     /// key class. The policy is an input — the caller asserts which rows
     /// are genuinely obsolete (superseded heads, tombstoned keys); the
@@ -2987,6 +3021,7 @@ fn compact_impl(
         if p.file_name()
             .is_some_and(|n| st.snapshot_pins.contains(n.to_string_lossy().as_ref()))
         {
+            st.pin_skipped.push(p.clone());
             continue;
         }
         if let Err(e) = std::fs::remove_file(p) {
