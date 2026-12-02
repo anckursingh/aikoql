@@ -241,6 +241,10 @@ pub(crate) struct State {
     /// Shared with a running flush: a flushed memtable stays here, readable, until phase C attaches its segment and
     /// drops it in the same lock (a read never falls between the two).
     immutables: Vec<Arc<Memtable>>,
+    /// Set when a flush failed in phase C, after it began changing the state (pending identity records taken,
+    /// segment records appended): a retry of the same memtables could drop or duplicate them, so no flush runs
+    /// again until the store is reopened, which rebuilds from the WAL (never truncated past an unpublished flush).
+    flush_broken: Option<String>,
     /// Manifest order, oldest first. SE2-M10 — arc-vectored: a get clones
     /// the whole vec under the read guard and probes lock-free, so a cold
     /// disk read never holds the state lock (the W8 write-stall). Readers
@@ -878,6 +882,7 @@ impl Db {
         let state = Arc::new(RwLock::new(State {
             active,
             immutables: vec![],
+            flush_broken: None,
             segments: Arc::new(segments),
             segment_records: manifest.segments,
             l0_count,
@@ -2250,6 +2255,11 @@ impl Db {
         state: &Arc<RwLock<State>>,
     ) -> Result<Option<FlushPlan>, FormatError> {
         let mut state = state.write().unwrap();
+        if let Some(why) = &state.flush_broken {
+            return Err(FormatError::Invalid(format!(
+                "an earlier flush failed while publishing ({why}): reopen the store, the WAL recovers it"
+            )));
+        }
         if !state.active.is_empty() {
             let fresh = std::mem::take(&mut state.active);
             state.immutables.push(Arc::new(fresh));
@@ -3420,7 +3430,13 @@ fn flush_entry(
     let build = Db::flush_phase_b(config, cache, stats, plan)?;
     let io = b_t.elapsed().as_nanos() as u64;
     let c_t = Instant::now();
-    Db::flush_phase_c(config, wal, state, wstats, build, wal_truncate_len)?;
+    if let Err(e) = Db::flush_phase_c(config, wal, state, wstats, build, wal_truncate_len) {
+        state
+            .write()
+            .unwrap_or_else(|p| p.into_inner())
+            .flush_broken = Some(e.to_string());
+        return Err(e);
+    }
     let publish = c_t.elapsed().as_nanos() as u64;
     wstats
         .flush_total_ns

@@ -36,7 +36,7 @@
 
 mod common;
 
-use aikoql_storage_v2::db::{Config, Db, DurabilityMode};
+use aikoql_storage_v2::db::{manifest_path, Config, Db, DurabilityMode};
 use aikoql_storage_v2::format::Current;
 use common::dir;
 use std::collections::BTreeMap;
@@ -347,6 +347,8 @@ fn fsc005_reads_during_the_parked_io_see_the_memtable_being_flushed() {
                 db.get(b"k00002").unwrap(),
                 db.get(b"only-in-memory").unwrap(),
                 db.scan(b"").unwrap().len(),
+                db.get_many(&[b"k00001", b"k00002", b"only-in-memory"])
+                    .unwrap(),
             );
             *seen.lock().unwrap() = format!("{got:?}");
         }
@@ -361,12 +363,87 @@ fn fsc005_reads_during_the_parked_io_see_the_memtable_being_flushed() {
             Some(b"newer".to_vec()),
             None::<Vec<u8>>,
             Some(b"m".to_vec()),
-            100usize
+            100usize,
+            vec![Some(b"newer".to_vec()), None, Some(b"m".to_vec())],
         )
     );
+
     assert_eq!(
         *seen.lock().unwrap(),
         want,
         "a read during the flush's I/O saw a different state"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// fsc006 — a flush that fails while publishing stops further flushes until a reopen
+// ---------------------------------------------------------------------------
+
+/// Phase C changes the state (pending identity records taken, segment records appended) before its fallible
+/// publication steps. Since fsc005 the flushed memtables stay in the state after a failure, so a retry would write
+/// them again from a half-changed state (identity records dropped, segment records duplicated). After a phase-C
+/// failure no flush runs until a reopen, reads keep answering, and the reopen recovers every value from the WAL.
+#[test]
+fn fsc006_a_flush_that_fails_while_publishing_stops_further_flushes_until_a_reopen() {
+    let _serial = park_lock();
+    let d = dir("fsc006-broken-publish");
+    let db = Arc::new(open_quiet(&d));
+    put_range(&db, 0, 50);
+    db.flush().unwrap();
+    put_range(&db, 50, 100);
+    std::env::set_var("AIKOQL_V2_FLUSH_PARK", "after_identity");
+    let flush_t = {
+        let db = Arc::clone(&db);
+        std::thread::spawn(move || db.flush())
+    };
+    let marker = d.join("after_identity");
+    let start = Instant::now();
+    while !marker.exists() {
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "the flush never reached its publication"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::env::remove_var("AIKOQL_V2_FLUSH_PARK");
+    // a directory where the next manifest must go: the publication fails
+    let blockers: Vec<_> = (0..64)
+        .map(|g| manifest_path(&d, g))
+        .filter(|p| !p.exists())
+        .collect();
+    for b in &blockers {
+        std::fs::create_dir_all(b.join("blocker")).unwrap();
+    }
+    std::fs::remove_file(&marker).unwrap();
+    assert!(
+        flush_t.join().unwrap().is_err(),
+        "the manifest could not be written: the flush must fail"
+    );
+    let again = db.flush();
+    assert!(
+        again
+            .as_ref()
+            .is_err_and(|e| e.to_string().contains("reopen")),
+        "a flush after a failed publication must refuse: {again:?}"
+    );
+    assert_eq!(
+        db.get(b"k00075").unwrap().as_deref(),
+        Some(&b"v75"[..]),
+        "reads keep answering"
+    );
+    drop(db);
+    for b in &blockers {
+        std::fs::remove_dir_all(b).unwrap();
+    }
+    let db = open_quiet(&d);
+    let all = walk(&db);
+    assert_eq!(
+        all.len(),
+        100,
+        "the reopen recovers every value from the WAL"
+    );
+    assert_eq!(
+        all.get(b"k00075".as_slice()).map(|v| v.as_slice()),
+        Some(&b"v75"[..])
     );
 }
