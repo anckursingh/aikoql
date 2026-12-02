@@ -36,20 +36,21 @@ fn files_holding(dir: &Path, needle: &[u8]) -> Vec<String> {
     hits
 }
 
-fn open(d: &Path) -> AikoqlStorageEngineV2 {
+fn open(d: &Path, retain: bool) -> AikoqlStorageEngineV2 {
     let mut cfg = Config::new(d.to_path_buf());
+    cfg.retain_log = retain; // a leader with consumers: flushed frames go to rlog/ first
     cfg.memtable_bytes = 512; // many flushes: values spread over many segments before the purge
     AikoqlStorageEngineV2::open_with_config(cfg).unwrap()
 }
 
-fn run(seed: u64) {
+fn run(seed: u64, retain: bool) {
     use aikoql_kernel::storage::store::{StorageEngine, WriteBatch};
-    let d = common::dir(&format!("purge-fuzz-{seed}"));
+    let d = common::dir(&format!("purge-fuzz-{seed}-{retain}"));
     let mut next = rng(seed);
     let mut live: HashMap<Vec<u8>, Vec<u8>> = HashMap::new();
     let mut dead: Vec<Vec<u8>> = Vec::new();
     {
-        let e = open(&d);
+        let e = open(&d, retain);
         for n in 0..400u64 {
             let key = format!("k{:02}", next() % 40).into_bytes();
             let mut b = WriteBatch::new();
@@ -74,6 +75,9 @@ fn run(seed: u64) {
             }
         }
         e.storage_purge().unwrap();
+        if retain {
+            e.db().release_log(e.db().last_seq()).unwrap(); // every consumer has every frame
+        }
         for v in &dead {
             let held = files_holding(&d, v);
             assert!(
@@ -90,7 +94,7 @@ fn run(seed: u64) {
             );
         }
     }
-    let e = open(&d);
+    let e = open(&d, retain);
     for (k, v) in &live {
         assert_eq!(
             e.get(k).unwrap().as_ref(),
@@ -112,7 +116,7 @@ fn a_purge_leaves_no_deleted_or_overwritten_value_in_any_file_and_keeps_every_li
         .ok()
         .and_then(|s| s.parse().ok())
     {
-        Some(seed) => run(seed),
-        None => (1..=12).for_each(run),
+        Some(seed) => [false, true].into_iter().for_each(|r| run(seed, r)),
+        None => (1..=12).for_each(|seed| [false, true].into_iter().for_each(|r| run(seed, r))),
     }
 }

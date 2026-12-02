@@ -553,8 +553,18 @@ impl Db {
         // manifest/CURRENT, or compaction leftovers): reported and ignored.
         // They are unreferenced data — a later flush may reuse the id,
         // which is safe because nothing references the orphan.
+        // AK-7: deleted, not left behind — one may be a merge's input a snapshot pin kept, holding an erased value. Safe at
+        // open: no flush or merge is writing yet, and nothing references it (the WAL holds whatever it had unpublished).
         for id in orphan_segments(&config.dir, &manifest) {
-            eprintln!("aikoql-v2: orphan segment SEGMENT-{id:06}.seg ignored (not in manifest)");
+            let p = segment_path(&config.dir, id);
+            match std::fs::remove_file(&p) {
+                Ok(()) => eprintln!(
+                    "aikoql-v2: orphan segment SEGMENT-{id:06}.seg removed (not in manifest)"
+                ),
+                Err(e) => {
+                    eprintln!("aikoql-v2: orphan segment SEGMENT-{id:06}.seg not removed: {e}")
+                }
+            }
         }
 
         // SE2-M30 — identity/replica directories: apply every delta log at

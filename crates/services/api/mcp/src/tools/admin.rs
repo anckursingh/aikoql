@@ -328,6 +328,8 @@ pub(crate) fn tool_restore(
     let admin = admin.ok_or("storage admin unavailable on this backend")?;
     snapshot_marker_in(&backup).ok_or("not a v2-native backup: no SNAPSHOT marker")?;
     let info = admin.restore_from(&backup).map_err(|e| e.to_string())?;
+    // AK-7: the restored files may hold erases the purge already counted for the old ones
+    crate::purge::reset();
     let pitr_seq = meta.get("journal_seq").and_then(|v| v.as_u64());
     let pitr_ts = meta.get("timestamp").and_then(|v| v.as_u64());
     Ok(json!({

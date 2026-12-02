@@ -28,7 +28,9 @@ pub(crate) fn purge_once(k: &Kernel, admin: &dyn StorageAdminApi) -> Result<u64,
 }
 
 /// Start the purge loop (every `AIKOQL_PURGE_MS`, default 1000); the first pass purges when anything was ever erased.
-/// shortcut: one process-wide purged seq, so one served store per process (serve runs one).
+/// shortcut: one process-wide purged seq, so one served store per process (serve runs one). And once anything was ever
+/// erased, every start runs a full compaction plus (with --archive) a fresh snapshot: minutes on a large store at each
+/// restart or failover. Keep the purged seq inside the store directory if that cost shows up.
 pub(crate) fn start(kernel: Arc<Kernel>, admin: Arc<dyn StorageAdminApi>) {
     let every = std::env::var("AIKOQL_PURGE_MS")
         .ok()
@@ -46,6 +48,11 @@ pub(crate) fn start(kernel: Arc<Kernel>, admin: Arc<dyn StorageAdminApi>) {
 /// The newest erase seq whose bytes this node has purged (the archive snapshots again after it moves).
 pub(crate) fn purged() -> u64 {
     PURGED.load(Ordering::Acquire)
+}
+
+/// After the store's files were replaced (an in-process restore): purge again whatever was ever erased.
+pub(crate) fn reset() {
+    PURGED.store(0, Ordering::Release);
 }
 
 /// `purge_status`: the newest erase, the newest purged erase, and whether a purge is still due.

@@ -1938,7 +1938,12 @@ fn a_standby_purges_an_erased_record_from_its_own_files() {
         "AIKOQL_REPLICATION_TOKEN".to_string(),
         "repl-secret".to_string(),
     )];
-    let mut standby = Mcp::start_env(&sdir, &["--follow", &repl], false, &env);
+    let mut standby = Mcp::start_env(
+        &sdir,
+        &["--follow", &repl, "--index-checkpoint-secs", "1"],
+        false,
+        &env,
+    );
     let canary = leader.tool(
         "remember",
         json!({"subject": "admin", "type_name": "note", "properties": {"secret": CANARY}}),
@@ -1947,9 +1952,13 @@ fn a_standby_purges_an_erased_record_from_its_own_files() {
         .unwrap()
         .to_string();
     let decoy = leader.remember(1);
-    leader.tool(
+    let gone = leader.tool(
         "forget",
         json!({"subject": "admin", "koid": decoy, "mode": "erase"}),
+    );
+    assert!(
+        gone.get("error").is_none() && gone.get("koid").is_some(),
+        "{gone}"
     );
     let first = wait_purged(&mut leader)["erased"].as_u64().unwrap();
     wait_purged_to(&mut standby, first);
@@ -1959,17 +1968,33 @@ fn a_standby_purges_an_erased_record_from_its_own_files() {
         "the test shows nothing unless a standby table file holds the canary: {before:?}"
     );
 
-    leader.tool(
+    let gone = leader.tool(
         "forget",
         json!({"subject": "admin", "koid": canary, "mode": "erase"}),
     );
+    assert!(
+        gone.get("error").is_none() && gone.get("koid").is_some(),
+        "{gone}"
+    );
     let second = wait_purged(&mut leader)["erased"].as_u64().unwrap();
-    assert!(second > first);
+    assert!(second > first, "{first} then {second}");
     wait_purged_to(&mut standby, second);
     let left = files_containing(&sdir, CANARY.as_bytes());
     assert!(
         left.is_empty(),
         "the erased bytes are still in the standby's files: {left:?}"
+    );
+    let sckpt = PathBuf::from(format!("{}.ckpt", sdir.display()));
+    common::register_temp_path(&sckpt);
+    std::thread::sleep(Duration::from_secs(3)); // a timer checkpoint taken after the erase
+    assert!(
+        sckpt.exists(),
+        "the standby wrote no index checkpoint: the check below shows nothing"
+    );
+    let left = files_containing(&sckpt, CANARY.as_bytes());
+    assert!(
+        left.is_empty(),
+        "the standby's index checkpoint keeps the erased record: {left:?}"
     );
     leader.remember(2); // the standby acks past the erase, so the leader can release the log
     let until = std::time::Instant::now() + Duration::from_secs(20);
@@ -2028,6 +2053,18 @@ fn an_erased_record_is_not_found_by_search_nor_kept_in_the_index_checkpoint() {
         left.is_empty(),
         "the index checkpoint keeps the erased record: {left:?}"
     );
+    // nor its id: a vector node is found by the koid, not by text
+    let raw: Vec<u8> = (0..canary.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&canary[i..i + 2], 16).unwrap())
+        .collect();
+    for id in [canary.as_bytes(), raw.as_slice()] {
+        let left = files_containing(&ckpt, id);
+        assert!(
+            left.is_empty(),
+            "the index checkpoint keeps the erased record's id: {left:?}"
+        );
+    }
 }
 
 /// Removing one record from the archive (AK-7, acceptance test 8).

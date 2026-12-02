@@ -268,4 +268,40 @@ mod purge_tests {
         drop(e);
         let _ = std::fs::remove_dir_all(&d);
     }
+
+    #[test]
+    fn a_pinned_leftover_lost_by_a_restart_is_removed_when_the_store_opens() {
+        const CANARY: &[u8] = b"CANARY-restart-leftover";
+        let d = std::env::temp_dir().join(format!("aikoql-v2-purge-reopen-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        {
+            let e = AikoqlStorageEngineV2::open(&d).unwrap();
+            let mut b = WriteBatch::new();
+            b.put(b"a".to_vec(), CANARY.to_vec());
+            e.write_batch(&b).unwrap();
+            e.db().flush().unwrap();
+            let mut b = WriteBatch::new();
+            b.put(b"b".to_vec(), b"other".to_vec());
+            e.write_batch(&b).unwrap();
+            e.db().flush().unwrap();
+            let mut b = WriteBatch::new();
+            b.del(b"a".to_vec());
+            e.write_batch(&b).unwrap();
+            let seg = holding(&d, CANARY)
+                .into_iter()
+                .find(|n| n.ends_with(".seg"))
+                .unwrap();
+            e.db().state.write().unwrap().snapshot_pins.insert(seg);
+            assert!(e.storage_purge().is_err());
+        } // a restart while the leftover is still pinned: its in-memory record is gone
+        let e = AikoqlStorageEngineV2::open(&d).unwrap();
+        assert!(
+            holding(&d, CANARY).is_empty(),
+            "the leftover outlived the restart: {:?}",
+            holding(&d, CANARY)
+        );
+        assert_eq!(e.get(b"b").unwrap().as_deref(), Some(&b"other"[..]));
+        drop(e);
+        let _ = std::fs::remove_dir_all(&d);
+    }
 }

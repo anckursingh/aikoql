@@ -358,14 +358,15 @@ pub(crate) fn tool_forget(k: &Kernel, args: &J) -> Result<J, String> {
         other => return Err(format!("invalid forget mode: {}", other)),
     };
     let koid = koid_of(args)?;
-    // AK-7: an erased memory's file goes with it (read first: the record is gone after the erase)
+    // AK-7: an erased memory's file goes with it (read first: the record is gone after the erase); the directory is the
+    // record's tenant's, not the caller's (an untenanted admin erasing a tenant's memory)
     let memory_file = match mode {
         ForgetMode::Erase => k
             .get(subject_of(args), &koid)
             .ok()
             .filter(|ko| ko.metadata.type_name == crate::tools::memory::MEMORY_TYPE)
             .and_then(|ko| match ko.properties.get("name") {
-                Some(Value::Text(n)) => Some(n.clone()),
+                Some(Value::Text(n)) => Some((n.clone(), ko.metadata.tenant.clone())),
                 _ => None,
             }),
         ForgetMode::Tombstone => None,
@@ -379,8 +380,10 @@ pub(crate) fn tool_forget(k: &Kernel, args: &J) -> Result<J, String> {
             args.get("note").and_then(|n| n.as_str()).map(String::from),
         )
         .map_err(|e| e.to_string())?;
-    if let Some(name) = memory_file {
-        let dir = crate::tools::memory::memory_dir_for(args)?;
+    if let Some((name, tenant)) = memory_file {
+        let mut at = args.clone();
+        at["tenant"] = json!(tenant);
+        let dir = crate::tools::memory::memory_dir_for(&at)?;
         crate::tools::memory::remove_memory_file(&dir, &name).map_err(|e| {
             format!("the record is erased, but its memory file was not removed: {e}")
         })?;

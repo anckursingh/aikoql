@@ -1146,6 +1146,39 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn an_admin_erasing_a_tenants_memory_removes_the_file_in_that_tenants_directory() {
+        let k = Kernel::open(
+            Arc::new(MemoryEngine::new()),
+            Arc::new(ManualClock::new(10_000)),
+            7,
+        )
+        .unwrap();
+        let dir = std::env::temp_dir().join(format!("ak7-memory-tenant-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let r = tool_memory_store(
+            &k,
+            &json!({"subject": "alice", "tenant": "t1", "name": "tenant-note", "description": "d", "content": "CANARY-tenant",
+                    "memory_dir": dir.to_str().unwrap()}),
+        )
+        .unwrap();
+        let file = std::path::PathBuf::from(r["path"].as_str().unwrap());
+        assert!(
+            file.exists() && file.starts_with(dir.join("tenants")),
+            "{r}"
+        );
+        crate::tools::tool_forget(
+            &k,
+            &json!({"subject": "root", "roles": ["admin"], "koid": r["koid"], "mode": "erase", "memory_dir": dir.to_str().unwrap()}),
+        )
+        .unwrap();
+        assert!(
+            !file.exists(),
+            "the tenant's memory file stayed after an admin erased the record"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn entities_of(k: &Kernel, r: &J) -> (Option<Value>, Option<Value>) {
         let koid = KOID::from_hex(r["koid"].as_str().unwrap()).unwrap();
         let ko = k
