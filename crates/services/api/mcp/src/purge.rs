@@ -23,6 +23,16 @@ pub(crate) fn purge_once(k: &Kernel, admin: &dyn StorageAdminApi) -> Result<u64,
         return Ok(PURGED.load(Ordering::Acquire));
     }
     admin.storage_purge().map_err(|e| e.to_string())?;
+    // with no consumer of the retained log (no standby connected, no archive), nothing releases it and it keeps the
+    // erased frames: release it all; a standby that connects later re-bootstraps from a snapshot taken after this purge
+    if crate::replication::LEADER
+        .get()
+        .is_some_and(|a| a.has_no_consumer())
+    {
+        admin
+            .release_log(admin.last_seq())
+            .map_err(|e| e.to_string())?;
+    }
     PURGED.store(erased, Ordering::Release);
     Ok(erased)
 }

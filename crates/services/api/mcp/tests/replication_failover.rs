@@ -2286,6 +2286,89 @@ fn the_newest_archive_snapshot_records_the_ledger_and_a_restore_leaves_a_used_di
     );
 }
 
+/// AK-7: a leader that streams replication with no standby connected (none yet, or all gone) released nothing, so its
+/// retained log kept an erased record's frames. After a purge with no consumer the log is released; a standby that
+/// connects later re-bootstraps from a snapshot taken after the purge and converges.
+#[test]
+fn a_leader_with_no_standby_releases_its_log_after_a_purge_and_a_late_standby_still_converges() {
+    const CANARY: &str = "CANARY-no-standby-2b6f90";
+    let (ldir, sdir) = (tmp("nostandby-leader"), tmp("nostandby-standby"));
+    let repl = format!("127.0.0.1:{}", free_port());
+    let mut leader = Mcp::start(
+        &ldir,
+        &[
+            "--replicate-listen",
+            &repl,
+            "--tcp-token",
+            "repl-secret::admin",
+        ],
+    );
+    let keep = leader.remember(1);
+    let canary = leader.tool(
+        "remember",
+        json!({"subject": "admin", "type_name": "note", "properties": {"secret": CANARY}}),
+    )["koid"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let gone = leader.tool(
+        "forget",
+        json!({"subject": "admin", "koid": canary, "mode": "erase"}),
+    );
+    assert!(
+        gone.get("error").is_none() && gone.get("koid").is_some(),
+        "{gone}"
+    );
+    wait_purged(&mut leader);
+    let left = files_containing(&ldir, CANARY.as_bytes());
+    assert!(
+        left.is_empty(),
+        "a leader with no standby kept the erased bytes: {left:?}"
+    );
+
+    let env = [(
+        "AIKOQL_REPLICATION_TOKEN".to_string(),
+        "repl-secret".to_string(),
+    )];
+    // the leader no longer holds the early frames: it ships a snapshot, and the serving standby exits to re-bootstrap on
+    // its restart (a supervisor restarts it)
+    let mut first = Mcp::start_env(&sdir, &["--follow", &repl], false, &env);
+    let until = std::time::Instant::now() + Duration::from_secs(30);
+    while first.child.try_wait().unwrap().is_none() {
+        assert!(
+            std::time::Instant::now() < until,
+            "the standby never asked for a re-bootstrap"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(
+        first.stderr_text().contains("re-bootstrap"),
+        "the standby stopped for another reason"
+    );
+    drop(first);
+    let mut standby = Mcp::start_env(&sdir, &["--follow", &repl], false, &env);
+    let until = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let got = standby.request(
+            "tools/call",
+            json!({"name": "get", "arguments": {"subject": "admin", "koid": keep}}),
+        );
+        if got["isError"] == json!(false) {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < until,
+            "the late standby never converged: {got}"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let left = files_containing(&sdir, CANARY.as_bytes());
+    assert!(
+        left.is_empty(),
+        "the late standby received the erased bytes: {left:?}"
+    );
+}
+
 /// Removing one record from the archive (AK-7, acceptance test 8).
 ///
 /// A legally erased record (`forget` mode `erase`) is unreachable at once through every tool, in the live store and in a restore from the archive, and the audit
