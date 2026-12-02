@@ -238,7 +238,9 @@ impl Config {
 #[derive(Debug)]
 pub(crate) struct State {
     active: Memtable,
-    immutables: Vec<Memtable>,
+    /// Shared with a running flush: a flushed memtable stays here, readable, until phase C attaches its segment and
+    /// drops it in the same lock (a read never falls between the two).
+    immutables: Vec<Arc<Memtable>>,
     /// Manifest order, oldest first. SE2-M10 — arc-vectored: a get clones
     /// the whole vec under the read guard and probes lock-free, so a cold
     /// disk read never holds the state lock (the W8 write-stall). Readers
@@ -2220,7 +2222,7 @@ impl Db {
             return;
         }
         let fresh = std::mem::take(&mut state.active);
-        state.immutables.push(fresh);
+        state.immutables.push(Arc::new(fresh));
     }
 
     pub fn flush(&self) -> Result<(), FormatError> {
@@ -2250,12 +2252,14 @@ impl Db {
         let mut state = state.write().unwrap();
         if !state.active.is_empty() {
             let fresh = std::mem::take(&mut state.active);
-            state.immutables.push(fresh);
+            state.immutables.push(Arc::new(fresh));
         }
         if state.immutables.is_empty() {
             return Ok(None);
         }
-        let immutables: Vec<Memtable> = std::mem::take(&mut state.immutables);
+        // shared, not taken: readers keep finding these until phase C attaches their segments (the flush pipe
+        // serializes flushes, so every immutable here is one no other flush is writing)
+        let immutables: Vec<Arc<Memtable>> = state.immutables.clone();
         let mut segment_ids = Vec::with_capacity(immutables.len());
         for _ in 0..immutables.len() {
             let id = state.next_segment_id;
@@ -2290,6 +2294,7 @@ impl Db {
         let mut new_segments = Vec::with_capacity(plan.immutables.len());
         let mut records = Vec::with_capacity(plan.immutables.len());
         let mut anchors: HashMap<ReplicaId, (u64, SegmentId, BlockId, u32)> = HashMap::new();
+        let flushed = plan.immutables.clone();
         for (mem, id) in plan.immutables.into_iter().zip(plan.segment_ids) {
             let path = segment_path(&plan.dir, id);
             // SE2-M34/M39 — identity-carrying immutables become v4 blocks
@@ -2301,15 +2306,12 @@ impl Db {
             } else {
                 SegmentWriter::new_v2(config.block_target)
             };
-            // into_entries: the flushed table is consumed — keys/values
-            // move into the writer, no second copy (SE2-M15). TDD-STOR-006:
-            // `into_parts` splits the row on the enum — byte rows report
-            // replica 0, object rows their owning replica. The iteration
-            // order is the memtable's own (key asc, seq asc), so the
-            // sorted-input publish consumes it directly (M29): each key's
-            // version run is reversed in place, no whole-buffer sort.
-            for ((key, seq), e) in mem.into_entries() {
-                let (value, replica_id) = e.into_parts();
+            // by reference: the memtable stays readable in the state until phase C, so keys and values are copied
+            // (this gives up SE2-M15's move; a read that misses or sees an older value during a flush is worse).
+            // TDD-STOR-006: byte rows report replica 0, object rows their owning replica. The iteration order is
+            // the memtable's own (key asc, seq asc), so the sorted-input publish consumes it directly (M29).
+            for (key, seq, e) in mem.entries() {
+                let (key, value, replica_id) = (key.to_vec(), e.value().cloned(), e.replica_id());
                 let flags = if value.is_some() {
                     FLAG_PUT
                 } else {
@@ -2354,6 +2356,7 @@ impl Db {
             new_segments,
             records,
             anchors,
+            flushed,
         })
     }
     /// P5-M38 — phase C: a SHORT generation-checked publication lock.
@@ -2376,6 +2379,7 @@ impl Db {
             new_segments,
             records,
             anchors,
+            flushed,
         } = build;
         // P5-M40 — flushes publish L0 only: fold the records into the
         // authoritative backlog (O(flushed), never O(all segments)).
@@ -2526,6 +2530,10 @@ impl Db {
         // make_mut: in-flight gets holding a clone keep their snapshot —
         // the new segments land in the fresh vec only.
         Arc::make_mut(&mut state.segments).extend(new_segments);
+        // in the same lock as the attach: the flushed memtables leave only now (a rotate behind them stays)
+        state
+            .immutables
+            .retain(|m| !flushed.iter().any(|f| Arc::ptr_eq(f, m)));
         // SE2-M40 — the checkpoint rides AFTER CURRENT (it adds no crash
         // state — see checkpoint.rs): the flush that crossed the trigger
         // publishes the live directories and prunes the subsumed history.
@@ -3364,7 +3372,7 @@ fn merge_replica(
 /// not cover). Nothing here borrows `state`.
 struct FlushPlan {
     dir: PathBuf,
-    immutables: Vec<Memtable>,
+    immutables: Vec<Arc<Memtable>>,
     segment_ids: Vec<u64>,
     wal_truncate_len: u64,
 }
@@ -3375,6 +3383,8 @@ struct FlushBuild {
     new_segments: Vec<Arc<SegmentReader>>,
     records: Vec<SegmentRecord>,
     anchors: HashMap<ReplicaId, (u64, SegmentId, BlockId, u32)>,
+    /// the memtables these segments replace: phase C drops them from the state as it attaches the segments
+    flushed: Vec<Arc<Memtable>>,
 }
 
 /// P5-M38 (R4-P0-01) — the flush entry point, shared by every caller

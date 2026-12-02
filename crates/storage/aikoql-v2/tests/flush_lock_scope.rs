@@ -319,3 +319,54 @@ fn fsc004_a_second_flush_cannot_publish_while_the_first_is_in_io() {
         "both flushes' data survives the reopen"
     );
 }
+
+// ---------------------------------------------------------------------------
+// fsc005 — reads while the flush is parked in segment I/O see the flushing memtable
+// ---------------------------------------------------------------------------
+
+/// The split left a window: phase A took the immutables out of the state, phase B wrote them unlocked, so a read in
+/// between found a key in neither the memtables nor the segments — a live key read as missing, an overwritten key as
+/// its older value from disk (found by AK-7: a purge's flush under the kernel's reads). The flushing memtable stays
+/// readable until phase C attaches its segment.
+#[test]
+fn fsc005_reads_during_the_parked_io_see_the_memtable_being_flushed() {
+    let _serial = park_lock();
+    let d = dir("fsc005-visibility");
+    let db = Arc::new(open_quiet(&d));
+    put_range(&db, 0, 100);
+    db.flush().unwrap(); // the old versions are on disk
+    db.put(b"k00001", b"newer").unwrap();
+    db.delete(b"k00002").unwrap();
+    db.put(b"only-in-memory", b"m").unwrap();
+    let seen = Arc::new(Mutex::new(String::new()));
+    let completed = complete_while_parked(&db, &d, {
+        let (db, seen) = (Arc::clone(&db), Arc::clone(&seen));
+        move || {
+            let got = (
+                db.get(b"k00001").unwrap(),
+                db.get(b"k00002").unwrap(),
+                db.get(b"only-in-memory").unwrap(),
+                db.scan(b"").unwrap().len(),
+            );
+            *seen.lock().unwrap() = format!("{got:?}");
+        }
+    });
+    assert!(
+        completed,
+        "the reads must complete while the flush is parked"
+    );
+    let want = format!(
+        "{:?}",
+        (
+            Some(b"newer".to_vec()),
+            None::<Vec<u8>>,
+            Some(b"m".to_vec()),
+            100usize
+        )
+    );
+    assert_eq!(
+        *seen.lock().unwrap(),
+        want,
+        "a read during the flush's I/O saw a different state"
+    );
+}
