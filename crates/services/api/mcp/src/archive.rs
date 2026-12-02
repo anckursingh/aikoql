@@ -306,9 +306,12 @@ pub(crate) struct Archiver {
     archived: u64,
     /// retention: prune to this many snapshots after each one (`prune`)
     keep: Option<usize>,
-    /// AK-7: where the erasures come from (the serving kernel), and the newest erase seq already in the ledger
+    /// AK-7: where the erasures come from (the serving kernel), the koids the ledger already lists, and the newest
+    /// erase seq at the last sync. By koid, not by seq: a store restored to an earlier point erases again with seqs
+    /// from its shorter journal, at or below what the ledger already holds.
     erasures: Option<Arc<aikoql_kernel::Kernel>>,
-    ledger_high: u64,
+    ledgered: std::collections::HashSet<String>,
+    synced_at: Option<u64>,
 }
 
 impl Archiver {
@@ -338,7 +341,8 @@ impl Archiver {
             archived: 0,
             keep: None,
             erasures: None,
-            ledger_high: 0,
+            ledgered: Default::default(),
+            synced_at: None,
         };
         a.archived = match resume {
             Some(seq) => seq,
@@ -430,11 +434,10 @@ impl Archiver {
 
     /// AK-7: keep the erasure ledger from the serving kernel; resumes from what the ledger already holds.
     pub(crate) fn with_ledger(mut self, k: Arc<aikoql_kernel::Kernel>) -> Result<Self, String> {
-        self.ledger_high = ledger(&*self.store)?
+        self.ledgered = ledger(&*self.store)?
             .iter()
-            .filter_map(|key| key[LEDGER.len()..].split('-').next()?.parse::<u64>().ok())
-            .max()
-            .unwrap_or(0);
+            .filter_map(|key| key.rsplit('-').next().map(String::from))
+            .collect();
         self.erasures = Some(k);
         self.sync_ledger()?;
         // the newest snapshot must record the ledger (Archiver::start may have taken one before it was attached), or
@@ -454,18 +457,19 @@ impl Archiver {
         let Some(k) = &self.erasures else {
             return Ok(());
         };
-        if k.last_erase_seq().map_err(|e| e.to_string())? <= self.ledger_high {
+        let at = k.last_erase_seq().map_err(|e| e.to_string())?;
+        if self.synced_at == Some(at) {
             return Ok(());
         }
-        let mut high = self.ledger_high;
+        // shortcut: lists every tombstone whenever the newest erase seq moves; keep a per-erase journal when erases grow large
         for (koid, seq) in k.erasures().map_err(|e| e.to_string())? {
-            if seq > self.ledger_high {
-                self.store
-                    .put(&format!("{LEDGER}{seq:020}-{}", koid.to_hex()), b"")?;
-                high = high.max(seq);
+            let hex = koid.to_hex();
+            if !self.ledgered.contains(&hex) {
+                self.store.put(&format!("{LEDGER}{seq:020}-{hex}"), b"")?;
+                self.ledgered.insert(hex);
             }
         }
-        self.ledger_high = high;
+        self.synced_at = Some(at);
         Ok(())
     }
 

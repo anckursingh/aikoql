@@ -2110,7 +2110,20 @@ fn a_restore_to_before_an_erase_erases_it_again_and_a_cut_ledger_is_refused() {
             "{gone}"
         );
     }
-    leader.remember(4);
+    // more history after the erases than a restore to before them replays, then a late erase: the ledger's newest seq
+    // ends up above any seq the restored store reaches
+    for n in 10..16 {
+        leader.remember(n);
+    }
+    let late = leader.remember(4);
+    let gone = leader.tool(
+        "forget",
+        json!({"subject": "admin", "koid": late, "mode": "erase"}),
+    );
+    assert!(
+        gone.get("error").is_none() && gone.get("koid").is_some(),
+        "{gone}"
+    );
     wait_purged(&mut leader);
     std::thread::sleep(Duration::from_secs(4)); // the ledger, the log and a snapshot after the erases are archived
     drop(leader);
@@ -2120,7 +2133,7 @@ fn a_restore_to_before_an_erase_erases_it_again_and_a_cut_ledger_is_refused() {
         .flatten()
         .map(|e| e.path())
         .collect();
-    assert_eq!(ledger.len(), 2, "one ledger entry per erase: {ledger:?}");
+    assert_eq!(ledger.len(), 3, "one ledger entry per erase: {ledger:?}");
 
     let pitr = |to: &Path, until: Option<u64>| {
         let mut c = Command::new(bin());
@@ -2161,6 +2174,40 @@ fn a_restore_to_before_an_erase_erases_it_again_and_a_cut_ledger_is_refused() {
         "the restored store keeps the erased bytes: {left:?}"
     );
     drop(m);
+
+    // served again with the same archive: an erase on the restored store reaches the ledger, though its seq comes from
+    // the restored, shorter journal (at or below the ledger's newest)
+    let mut m = Mcp::start(
+        &out,
+        &[
+            "--archive",
+            store.to_str().unwrap(),
+            "--archive-log-ms",
+            "200",
+            "--archive-snapshot-secs",
+            "3600",
+        ],
+    );
+    let third = m.remember(5);
+    let gone = m.tool(
+        "forget",
+        json!({"subject": "admin", "koid": third, "mode": "erase"}),
+    );
+    assert!(
+        gone.get("error").is_none() && gone.get("koid").is_some(),
+        "{gone}"
+    );
+    std::thread::sleep(Duration::from_secs(2));
+    drop(m);
+    let names: Vec<String> = std::fs::read_dir(store.join("erasures"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        names.iter().any(|n| n.ends_with(&third)),
+        "the restored store's erase is not in the ledger: {names:?}"
+    );
 
     // the newest ledger entry removed: shorter than the newest snapshot recorded
     let mut sorted = ledger.clone();
