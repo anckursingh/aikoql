@@ -268,7 +268,7 @@ fn route_inner(
         }
         ("POST", "/api/v1/forget") => {
             need_auth()?;
-            tool_forget(k, &args())
+            crate::tools::knowledge::tool_forget_at(k, &args(), Some(db_path))
         }
         ("POST", "/api/v1/evolve") => {
             need_auth()?;

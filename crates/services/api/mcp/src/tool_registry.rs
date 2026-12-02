@@ -321,7 +321,7 @@ pub(crate) fn tools_list() -> J {
     }
     all
 }
-pub(crate) fn tool_batch(k: &Kernel, args: &J) -> Result<J, String> {
+pub(crate) fn tool_batch(k: &Kernel, args: &J, db_path: &str) -> Result<J, String> {
     let ops = args
         .get("operations")
         .and_then(|v| v.as_array())
@@ -361,7 +361,7 @@ pub(crate) fn tool_batch(k: &Kernel, args: &J) -> Result<J, String> {
         let r: Result<J, String> = match name {
             "remember" => tool_remember(k, &resolved_op),
             "relate" => tool_relate(k, &resolved_op),
-            "forget" => tool_forget(k, &resolved_op),
+            "forget" => crate::tools::knowledge::tool_forget_at(k, &resolved_op, Some(db_path)),
             // T-57 (P3-008): ordered replay carries corrections/retractions
             // as supersede ops; per-op idempotency_key makes the whole batch
             // converge on re-send.
@@ -437,7 +437,7 @@ pub(crate) fn call_tool(
     let res = match name {
         "remember" => tool_remember(k, args),
         "summarize_conversation" => tool_summarize_conversation(k, args),
-        "forget" => tool_forget(k, args),
+        "forget" => crate::tools::knowledge::tool_forget_at(k, args, Some(db_path)),
         "evolve" => tool_evolve(k, args),
         "derive" => tool_derive(k, args),
         "observe" => tool_observe(k, args),
@@ -528,7 +528,7 @@ pub(crate) fn call_tool(
         "memory_store" => tool_memory_store(k, args),
         "memory_update" => tool_memory_update(k, args),
         "memory_delete" => tool_memory_delete(k, args),
-        "batch" => tool_batch(k, args),
+        "batch" => tool_batch(k, args, db_path),
         // P5-M11 (ND-11): the P5-M10-deferred transaction tools — the
         // handle registry is connection-scoped (sv011).
         "txn_begin" | "txn_stage" | "txn_commit" | "txn_rollback" => {

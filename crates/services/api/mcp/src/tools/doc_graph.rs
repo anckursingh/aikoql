@@ -527,6 +527,46 @@ fn saved(k: &Kernel, ty: &str, doc_ko: &KnowledgeObject) -> Vec<KnowledgeObject>
         .collect()
 }
 
+/// AK-7: every live object saved from this document (pages, fragments, chunks, entities, facts).
+pub(crate) fn saved_koids(k: &Kernel, doc_ko: &KnowledgeObject) -> Vec<KOID> {
+    DOC_TYPES
+        .iter()
+        .flat_map(|ty| saved(k, ty, doc_ko))
+        .map(|o| o.koid)
+        .collect()
+}
+
+/// AK-7: remove an erased document's uploaded bytes and their derived files (`{db}.artifacts/{sha}*`) unless a live
+/// document in any tenant still has the same content (artifacts are shared by hash). Returns how many were removed.
+pub(crate) fn remove_artifacts(k: &Kernel, db_path: &str, sha: &str) -> Result<usize, String> {
+    if sha.is_empty() {
+        return Ok(0);
+    }
+    let shared = k
+        .scan_by_type(&admin(None), "aikoql:document")
+        .map_err(|e| e.to_string())?
+        .iter()
+        .any(|d| matches!(d.properties.get("sha256"), Some(Value::Text(s)) if s == sha));
+    if shared {
+        return Ok(0);
+    }
+    let dir = std::path::PathBuf::from(format!("{db_path}.artifacts"));
+    let mut removed = 0;
+    for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+        if e.file_name().to_string_lossy().starts_with(sha) {
+            let p = e.path();
+            let r = if p.is_dir() {
+                std::fs::remove_dir_all(&p)
+            } else {
+                std::fs::remove_file(&p)
+            };
+            r.map_err(|e| format!("{}: {e}", p.display()))?;
+            removed += 1;
+        }
+    }
+    Ok(removed)
+}
+
 fn sha_of(ko: &KnowledgeObject) -> Result<String, String> {
     match ko.properties.get("sha256") {
         Some(Value::Text(s)) if !s.is_empty() => Ok(s.clone()),
@@ -1911,5 +1951,108 @@ mod tests {
                 && !after.properties.contains_key("graph_message"),
             "document fields were written onto an object that is not a document"
         );
+    }
+
+    /// AK-7: erasing a document erases what was saved from it (pages, chunks, fragments, entities, facts hold its text)
+    /// and removes its uploaded bytes from the artifact directory, unless another live document has the same content.
+    #[test]
+    fn erasing_a_document_erases_its_saved_objects_and_its_uploaded_bytes() {
+        use base64::Engine;
+        const CANARY: &str = "CANARY-document-bytes-77ab";
+        let (k, doc) = (kernel(), document());
+        let cr = compiled(&doc);
+        let db = std::env::temp_dir().join(format!("ak7-doc-erase-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&db);
+        let artifacts = std::path::PathBuf::from(format!("{}.artifacts", db.display()));
+        let _ = std::fs::remove_dir_all(&artifacts);
+        let args = json!({
+            "filename": "secret.txt", "mime_type": "text/plain",
+            "content_base64": base64::engine::general_purpose::STANDARD.encode(format!("the {CANARY} text")),
+        });
+        let r = tool_document_ingest(&k, &args, db.to_str().unwrap()).unwrap();
+        let koid = aikoql_kernel::KOID::from_hex(r["koid"].as_str().unwrap()).unwrap();
+        let admin = crate::Subject::with_roles("t", &["admin"]);
+        let ko = k
+            .get(crate::KnowledgeContext::from(admin.clone()), &koid)
+            .unwrap();
+        save(&k, &ko, &doc, &cr);
+        let holding = || {
+            std::fs::read_dir(&artifacts)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter(|e| {
+                    std::fs::read(e.path())
+                        .is_ok_and(|b| b.windows(CANARY.len()).any(|w| w == CANARY.as_bytes()))
+                })
+                .count()
+        };
+        assert!(
+            holding() > 0,
+            "the upload is not in the artifact directory: the test shows nothing"
+        );
+        let pages: Vec<_> = live(&k, T_PAGE, None).into_iter().map(|o| o.koid).collect();
+        assert!(!pages.is_empty());
+
+        let out = crate::tools::knowledge::tool_forget_at(
+            &k,
+            &json!({"subject": "t", "roles": ["admin"], "koid": koid.to_hex(), "mode": "erase"}),
+            Some(db.to_str().unwrap()),
+        )
+        .unwrap();
+        assert_eq!(
+            holding(),
+            0,
+            "the uploaded bytes stayed in the artifact directory: {out}"
+        );
+        let erased: Vec<_> = k.erasures().unwrap().into_iter().map(|e| e.0).collect();
+        assert!(
+            pages.iter().all(|p| erased.contains(p)),
+            "a saved page was not erased: {out}"
+        );
+        for ty in DOC_TYPES {
+            assert!(
+                live(&k, ty, None).is_empty(),
+                "{ty} objects of the erased document remain"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&artifacts);
+    }
+
+    /// Artifacts are shared by content hash: erasing one tenant's copy keeps the bytes another tenant's document needs.
+    #[test]
+    fn erasing_a_document_keeps_an_artifact_another_document_still_uses() {
+        use base64::Engine;
+        let k = kernel();
+        let db = std::env::temp_dir().join(format!("ak7-doc-shared-{}", std::process::id()));
+        let artifacts = std::path::PathBuf::from(format!("{}.artifacts", db.display()));
+        let _ = std::fs::remove_dir_all(&artifacts);
+        let body =
+            base64::engine::general_purpose::STANDARD.encode("the same bytes in two tenants");
+        let up = |tenant: &str| {
+            let r = tool_document_ingest(
+                &k,
+                &json!({"filename": "a.txt", "mime_type": "text/plain", "content_base64": body, "tenant": tenant}),
+                db.to_str().unwrap(),
+            )
+            .unwrap();
+            (
+                r["koid"].as_str().unwrap().to_string(),
+                r["sha256"].as_str().unwrap().to_string(),
+            )
+        };
+        let ((one, sha), (two, _)) = (up("t1"), up("t2"));
+        assert_ne!(one, two, "two tenants, two documents");
+        crate::tools::knowledge::tool_forget_at(
+            &k,
+            &json!({"subject": "t", "roles": ["admin"], "tenant": "t1", "koid": one, "mode": "erase"}),
+            Some(db.to_str().unwrap()),
+        )
+        .unwrap();
+        assert!(
+            artifacts.join(&sha).exists(),
+            "the other tenant's document lost its bytes"
+        );
+        let _ = std::fs::remove_dir_all(&artifacts);
     }
 }

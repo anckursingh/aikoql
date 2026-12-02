@@ -2156,3 +2156,65 @@ fn restoring_a_local_backup_erases_again_what_the_live_store_had_erased() {
     let _ = std::fs::remove_dir_all(&root);
     let _ = std::fs::remove_dir_all(bk["backup"].as_str().unwrap());
 }
+
+/// AK-7 step 4: erasing a record erases what was derived from it alone (down the chain), and keeps a record that still
+/// has another premise; the reply lists what was erased with it.
+#[test]
+fn erasing_a_record_erases_what_was_derived_only_from_it() {
+    use aikoql_kernel::{DeriveRequest, KnowledgeContext, Metadata, RememberRequest, Subject};
+    let k = crate::Kernel::open(
+        std::sync::Arc::new(aikoql_kernel::MemoryEngine::new()),
+        std::sync::Arc::new(crate::SystemClock),
+        0,
+    )
+    .unwrap();
+    let who = Subject::with_roles("t", &["admin"]);
+    let meta = |t: &str| Metadata {
+        type_name: t.into(),
+        tenant: None,
+        schema_version: 1,
+        tags: vec![],
+    };
+    let make = |t: &str| {
+        k.remember(RememberRequest::create(
+            KnowledgeContext::from(who.clone()),
+            meta(t),
+        ))
+        .unwrap()
+        .koid
+    };
+    let derive = |sources: Vec<aikoql_kernel::KOID>| {
+        let mut r = DeriveRequest::new(who.clone(), "fact");
+        r.sources = sources;
+        r.operation = "inference".into();
+        r.actor = "t".into();
+        r.evidence = vec![aikoql_kernel::Evidence::new(
+            "doc/x.md",
+            aikoql_kernel::EvidenceMethod::DocExtraction,
+        )];
+        k.derive(r).unwrap().koid
+    };
+    let (a, b) = (make("note"), make("note"));
+    let d = derive(vec![a]);
+    let f = derive(vec![d]);
+    let e = derive(vec![a, b]);
+    let out = crate::tools::tool_forget(
+        &k,
+        &serde_json::json!({"subject": "t", "roles": ["admin"], "koid": a.to_hex(), "mode": "erase"}),
+    )
+    .unwrap();
+    let ctx = KnowledgeContext::from(who);
+    assert!(
+        k.get(ctx.clone(), &d).is_err() && k.get(ctx.clone(), &f).is_err(),
+        "derived only from the erased record: {out}"
+    );
+    assert!(
+        k.get(ctx, &e).is_ok(),
+        "a record with another premise stays"
+    );
+    let cascaded = out["cascaded"].to_string();
+    assert!(
+        cascaded.contains(&d.to_hex()) && cascaded.contains(&f.to_hex()),
+        "{out}"
+    );
+}
