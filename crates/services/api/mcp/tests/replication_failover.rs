@@ -1983,6 +1983,53 @@ fn a_standby_purges_an_erased_record_from_its_own_files() {
     }
 }
 
+/// AK-7 step 4: search does not find an erased record, and the index checkpoint (the timer one) holds none of it.
+#[test]
+fn an_erased_record_is_not_found_by_search_nor_kept_in_the_index_checkpoint() {
+    const CANARY: &str = "canaryzebrafjordsecret";
+    let ldir = tmp("purge-index");
+    let ckpt = PathBuf::from(format!("{}.ckpt", ldir.display()));
+    common::register_temp_path(&ckpt);
+    let mut leader = Mcp::start(&ldir, &["--index-checkpoint-secs", "1"]);
+    leader.remember(1);
+    let canary = leader.tool(
+        "remember",
+        json!({"subject": "admin", "type_name": "note", "properties": {"text": format!("the {CANARY} lives here")}}),
+    )["koid"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let items = |m: &mut Mcp| {
+        m.tool("recall", json!({"subject": "admin", "query": CANARY}))["items"].to_string()
+    };
+    let until = std::time::Instant::now() + Duration::from_secs(20);
+    while !items(&mut leader).contains(&canary)
+        || files_containing(&ckpt, CANARY.as_bytes()).is_empty()
+    {
+        assert!(
+            std::time::Instant::now() < until,
+            "search and the index checkpoint never held the record: the test shows nothing"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    leader.tool(
+        "forget",
+        json!({"subject": "admin", "koid": canary, "mode": "erase"}),
+    );
+    wait_purged(&mut leader);
+    let after = items(&mut leader);
+    assert!(
+        !after.contains(&canary) && !after.contains(CANARY),
+        "search still finds the erased record: {after}"
+    );
+    std::thread::sleep(Duration::from_secs(3)); // timer checkpoints taken after the erase
+    let left = files_containing(&ckpt, CANARY.as_bytes());
+    assert!(
+        left.is_empty(),
+        "the index checkpoint keeps the erased record: {left:?}"
+    );
+}
+
 /// Removing one record from the archive (AK-7, acceptance test 8).
 ///
 /// A legally erased record (`forget` mode `erase`) is unreachable at once through every tool, in the live store and in a restore from the archive, and the audit

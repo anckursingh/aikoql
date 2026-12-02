@@ -357,15 +357,34 @@ pub(crate) fn tool_forget(k: &Kernel, args: &J) -> Result<J, String> {
         "erase" => ForgetMode::Erase,
         other => return Err(format!("invalid forget mode: {}", other)),
     };
+    let koid = koid_of(args)?;
+    // AK-7: an erased memory's file goes with it (read first: the record is gone after the erase)
+    let memory_file = match mode {
+        ForgetMode::Erase => k
+            .get(subject_of(args), &koid)
+            .ok()
+            .filter(|ko| ko.metadata.type_name == crate::tools::memory::MEMORY_TYPE)
+            .and_then(|ko| match ko.properties.get("name") {
+                Some(Value::Text(n)) => Some(n.clone()),
+                _ => None,
+            }),
+        ForgetMode::Tombstone => None,
+    };
     let f = k
         .forget(
             subject_of(args),
-            &koid_of(args)?,
+            &koid,
             mode,
             args.get("expected_version").and_then(|v| v.as_u64()),
             args.get("note").and_then(|n| n.as_str()).map(String::from),
         )
         .map_err(|e| e.to_string())?;
+    if let Some(name) = memory_file {
+        let dir = crate::tools::memory::memory_dir_for(args)?;
+        crate::tools::memory::remove_memory_file(&dir, &name).map_err(|e| {
+            format!("the record is erased, but its memory file was not removed: {e}")
+        })?;
+    }
     Ok(
         json!({"koid": f.koid.to_hex(), "version": f.version, "commit_ts": commit_ts_millis(f.commit_ts)}),
     )
