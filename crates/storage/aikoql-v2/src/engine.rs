@@ -39,6 +39,9 @@ pub trait StorageAdminApi: Send + Sync {
     fn storage_stats(&self) -> KResult<DbStats>;
     fn storage_compact(&self) -> KResult<CompactStats>;
     fn storage_checkpoint(&self) -> KResult<CheckpointInfo>;
+    /// AK-7: physically remove deleted values: flush (the write-ahead log is truncated) and merge every
+    /// segment, so a value shadowed by a delete is in no file. `compact()` skips a single segment; this does not.
+    fn storage_purge(&self) -> KResult<CompactStats>;
     fn snapshot_to(&self, dir: &Path) -> KResult<SnapshotInfo>;
     fn restore_from(&self, dir: &Path) -> KResult<RestoreInfo>;
     /// MRFC-0080 R3a — the leader side of the replication stream (see
@@ -112,6 +115,14 @@ impl StorageAdminApi for AikoqlStorageEngineV2 {
 
     fn storage_checkpoint(&self) -> KResult<CheckpointInfo> {
         self.db.checkpoint_now().map_err(se)
+    }
+
+    fn storage_purge(&self) -> KResult<CompactStats> {
+        self.db.flush().map_err(se)?;
+        // shortcut: merges the whole store per purge; merge only the segments that held the erased keys when stores grow large
+        self.db
+            .compact_with(&crate::compaction::KeepAll)
+            .map_err(se)
     }
 
     fn snapshot_to(&self, dir: &Path) -> KResult<SnapshotInfo> {

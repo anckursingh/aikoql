@@ -53,7 +53,7 @@ pub(crate) const TOOL_GROUPS: &[(&str, &str, &[&str])] = &[
     ("coordination", "task claiming, leases and handoffs between agents (AG-41)", &["claim_task", "release_task", "handoff_task"]),
     ("compliance", "audit, compliance and evidence-pack reports", &["audit_report", "compliance_report", "evidence_pack"]),
     ("admin", "backups, storage, indexes, schemas, metrics, jobs", &[
-        "backup", "restore", "list_backups", "verify_backup", "storage_stats", "storage_compact", "storage_checkpoint",
+        "backup", "restore", "list_backups", "verify_backup", "storage_stats", "storage_compact", "storage_checkpoint", "purge_status",
         "index_create", "constraint_diagnostics", "register_schema", "metrics", "job_status", "approve_job", "abi_version",
     ]),
     ("programs", "deployable programs, policies, workflows, triggers, agents, connectors, views, reports", &[
@@ -231,6 +231,7 @@ pub(crate) fn tools_list() -> J {
             {"name": "aikoql", "description": "Execute an aikoql query (text-based knowledge query language). Supports MATCH, WHERE, SIMILAR TO, TRAVERSE, AS_OF, BETWEEN, HISTORICAL, EPISTEMIC, RETURN, CREATE, UPDATE, DELETE.", "inputSchema": {"type": "object", "properties": {"params": {"type": "object", "description": "Values for :name placeholders in the query; bound by the server as data (a string holding a double quote is refused)"}, "query": {"type": "string", "description": "aikoql query text"}, "subject": {"type": "string", "description": "Calling principal for ACL (default: query-user)"}}, "required": ["query"]}},
             {"name": "backup", "description": "Create a timestamped backup of the database.", "inputSchema": {"type": "object", "properties": {}}},
             {"name": "restore", "description": "Restore the database from a backup directory.", "inputSchema": {"type": "object", "properties": {"backup": {"type": "string", "description": "Backup path (as returned by `backup`) or entry name from `list_backups`; over the network it must be next to the database file"}}, "required": ["backup"]}},
+            {"name": "purge_status", "description": "AK-7: the newest legal erase, the newest one whose bytes are physically purged from this node's storage files, and whether a purge is still pending.", "inputSchema": {"type": "object", "properties": {}}},
             {"name": "storage_stats", "description": "Design §22 storage admin: write-path, segment, and cache statistics from the storage engine (v2 only).", "inputSchema": {"type": "object", "properties": {}}},
             {"name": "storage_compact", "description": "Design §22 storage admin: trigger a storage-engine compaction and report segment deltas (v2 only).", "inputSchema": {"type": "object", "properties": {}}},
             {"name": "index_create", "description": "Declare a property index over a type's properties (P5-M17b): registers it, rebuilds it from committed state, waits for the maintainer to catch up, then analyzes statistics so the query optimizer can use it. Idempotent: re-declaring the same shape refreshes statistics. An index changes plans, never answers.", "inputSchema": {"type": "object", "properties": {"name": {"type": "string", "description": "Index name (unique)"}, "type_name": {"type": "string", "description": "Type the index covers"}, "properties": {"type": "array", "items": {"type": "string"}, "description": "Property names the index keys on"}}, "required": ["name", "type_name", "properties"]}},
@@ -545,6 +546,7 @@ pub(crate) fn call_tool(
         "constraint_diagnostics" => tool_constraint_diagnostics(k, args),
         "register_schema" => tool_register_schema(k, args),
         "storage_stats" => tool_storage_stats(admin),
+        "purge_status" => crate::purge::tool_purge_status(k),
         "storage_compact" => tool_storage_compact(admin),
         "storage_checkpoint" => tool_storage_checkpoint(admin),
         // P5-M17b (ND-14): declare a property index and analyze behind it —

@@ -3519,6 +3519,11 @@ impl Kernel {
 
     // ---- forget (MRFC-0011 §6.2) -------------------------------------------
 
+    /// AK-7: the journal seq of the newest legal erase (0 = none); the server purges the bytes of erases up to it.
+    pub fn last_erase_seq(&self) -> KResult<u64> {
+        self.repo.last_erase_seq()
+    }
+
     /// AK-7: an edge to an erased record stays out of the relationship index, though the writer's own list still
     /// names it; a record created again at that koid (a fixed id) has a head, and its edges index as usual.
     fn erased_target(&self, target: &KOID) -> KResult<bool> {

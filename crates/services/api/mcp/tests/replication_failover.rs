@@ -1838,6 +1838,70 @@ fn files_containing(dir: &Path, needle: &[u8]) -> Vec<String> {
     hits
 }
 
+/// Wait until the server has physically purged every erase it holds (AK-7 step 2).
+fn wait_purged(m: &mut Mcp) -> J {
+    let until = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let st = m.tool("purge_status", json!({"subject": "admin"}));
+        if st["pending"] == json!(false) && st["erased"].as_u64().unwrap_or(0) > 0 {
+            return st;
+        }
+        assert!(
+            std::time::Instant::now() < until,
+            "the purge never finished: {st}"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// AK-7 step 2: after an erase, the record's bytes leave every file of the leader's storage directory
+/// (write-ahead log and table files written before the erase), and the other records stay.
+#[test]
+fn an_erased_record_leaves_no_bytes_in_the_leaders_storage_files() {
+    const CANARY: &str = "CANARY-purge-5d81e0";
+    let ldir = tmp("purge-leader");
+    let mut leader = Mcp::start(&ldir, &[]);
+    let keep = leader.remember(1);
+    let canary = leader.tool(
+        "remember",
+        json!({"subject": "admin", "type_name": "note", "properties": {"n": 2, "secret": CANARY}}),
+    )["koid"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    // erase another record first: its purge flushes, so the canary now sits in a table file written before its own erase
+    let decoy = leader.remember(3);
+    let gone = leader.tool(
+        "forget",
+        json!({"subject": "admin", "koid": decoy, "mode": "erase"}),
+    );
+    assert!(gone.get("error").is_none(), "{gone}");
+    wait_purged(&mut leader);
+    let before = files_containing(&ldir, CANARY.as_bytes());
+    assert!(
+        before.iter().any(|f| f.ends_with(".seg")),
+        "the test shows nothing unless a table file holds the canary: {before:?}"
+    );
+
+    let gone = leader.tool(
+        "forget",
+        json!({"subject": "admin", "koid": canary, "mode": "erase"}),
+    );
+    assert!(gone.get("error").is_none(), "{gone}");
+    wait_purged(&mut leader);
+    let left = files_containing(&ldir, CANARY.as_bytes());
+    assert!(
+        left.is_empty(),
+        "the erased bytes are still in the leader's storage: {left:?}"
+    );
+    let kept = leader.tool("get", json!({"subject": "admin", "koid": keep}));
+    assert_eq!(
+        kept["properties"]["n"],
+        json!(1),
+        "the other record must survive: {kept}"
+    );
+}
+
 /// The engine half of removing one record from the archive (AK-7, acceptance test 8), as the engine behaves today.
 ///
 /// What holds: a legally erased record (`forget` mode `erase`) is unreachable through every tool, in the live store and in a restore from the archive, and the audit chain records the erasure.

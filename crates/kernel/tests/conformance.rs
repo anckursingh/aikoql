@@ -670,6 +670,35 @@ fn t10j_rebuilding_the_derived_indexes_does_not_restore_an_edge_to_an_erased_rec
 }
 
 #[test]
+fn t10k_an_erase_records_its_seq_so_a_purge_knows_it_is_due() {
+    let (k, store, clock) = mk_with_store();
+    assert_eq!(k.last_erase_seq().unwrap(), 0, "nothing erased yet");
+    let a = create_fact(&k, &alice(), "a");
+    let b = create_fact(&k, &alice(), "b");
+    erase(&k, &a);
+    let first = k.last_erase_seq().unwrap();
+    assert!(first > 0);
+    k.forget(alice(), &b, ForgetMode::Tombstone, None, None)
+        .unwrap();
+    assert_eq!(
+        k.last_erase_seq().unwrap(),
+        first,
+        "a soft delete is not an erase"
+    );
+    erase(&k, &b);
+    let second = k.last_erase_seq().unwrap();
+    assert!(second > first, "a later erase moves it forward");
+    drop(k);
+    assert_eq!(
+        Kernel::open(store, clock, 0xC0FFEE)
+            .unwrap()
+            .last_erase_seq()
+            .unwrap(),
+        second
+    );
+}
+
+#[test]
 fn t10e_a_program_name_can_be_deployed_again_after_its_record_is_erased() {
     // natural idempotency keys (deploy-program-{name}, ingest-file:{path}) must not be blocked for good by an erase
     let (k, _c) = mk();

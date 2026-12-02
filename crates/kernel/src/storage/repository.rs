@@ -47,6 +47,8 @@ const P_REL_IN: &[u8] = b"reli/";
 const P_TYPE: &[u8] = b"type/";
 const K_JOURNAL: &[u8] = b"meta/journal";
 const K_TYPE_INDEX: &[u8] = b"meta/type_index";
+/// AK-7: the journal seq of the newest legal erase. Replicated with the erase, so a standby knows to purge too.
+const K_ERASE_SEQ: &[u8] = b"meta/erase_seq";
 
 fn obj_key(k: &KOID, commit_ts: u64) -> Vec<u8> {
     let mut v = Vec::with_capacity(3 + KOID_LEN + 8);
@@ -961,6 +963,19 @@ impl KnowledgeRepository {
         seq: u64,
     ) {
         batch.put(tomb_key(koid), encode_tomb(payload_hash, seq));
+        batch.put(K_ERASE_SEQ.to_vec(), seq.to_be_bytes().to_vec());
+    }
+
+    /// AK-7: the journal seq of the newest legal erase (0 = none); a purge is due while the bytes of erases up to it may remain.
+    pub fn last_erase_seq(&self) -> KResult<u64> {
+        Ok(match self.engine().get(K_ERASE_SEQ)? {
+            Some(b) => u64::from_be_bytes(
+                b.as_slice()
+                    .try_into()
+                    .map_err(|_| KError::Codec("meta/erase_seq is not 8 bytes".into()))?,
+            ),
+            None => 0,
+        })
     }
 
     pub fn get_tombstone(&self, koid: &KOID) -> KResult<Option<([u8; 32], u64)>> {

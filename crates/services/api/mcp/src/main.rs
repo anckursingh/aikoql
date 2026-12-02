@@ -44,6 +44,7 @@ mod oidc;
 mod params;
 mod prompts;
 mod protocol;
+mod purge;
 mod rate_limiter;
 mod replication;
 mod resources;
@@ -1108,6 +1109,11 @@ fn main() {
             // justified: Mutex poison is unrecoverable
             *server_work.db.maintainer.lock().unwrap() = Some(maintainer);
         });
+    }
+
+    // AK-7 step 2: the physical purge of erased records (a standby purges its own files too)
+    if let Some(a) = admin.clone() {
+        purge::start(kernel.clone(), a, db_path.clone());
     }
 
     // AG-13: the consolidation job runs beside the maintainer, off the
