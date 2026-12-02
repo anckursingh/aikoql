@@ -95,13 +95,13 @@ evidence = "comp001_physical_type_index_answers_in_one_probe"
 
 [[claim]]
 file = "crates/kernel/src/storage/repository.rs"
-line = 746
+line = 751
 text = "/// P4-M4 — bounded predecessor lookup (TDD-KERNEL-002): the newest"
 evidence = "ker002_version_count_sweep_latency_cell"
 
 [[claim]]
 file = "crates/kernel/src/storage/repository.rs"
-line = 884
+line = 909
 text = "/// the first seq past `after_seq` — no whole-journal scan, bounded by"
 evidence = "ker003_event_replay_cell"
 
@@ -131,25 +131,25 @@ evidence = "predecessor_boundary_cases"
 
 [[claim]]
 file = "crates/kernel/src/transaction/kernel.rs"
-line = 351
+line = 360
 text = "/// Retried calls with the same key commit exactly once (MRFC-0011 req 10)."
 evidence = "t06_idempotent_retry_commits_exactly_once"
 
 [[claim]]
 file = "crates/kernel/tests/conformance.rs"
-line = 1504
+line = 1543
 text = "// regression) and every write must land exactly once."
 evidence = "t25b_concurrent_readers_and_writers_see_only_committed_state"
 
 [[claim]]
 file = "crates/kernel/tests/conformance.rs"
-line = 1560
+line = 1599
 text = "// Every write landed exactly once: 1 seed + WRITERS×UPDATES entries,"
 evidence = "t25b_concurrent_readers_and_writers_see_only_committed_state"
 
 [[claim]]
 file = "crates/kernel/tests/conformance.rs"
-line = 4140
+line = 4179
 text = "// Wait for completion (bounded poll — the wait itself never journals)."
 evidence = "t11_class_b_admission_is_audited_and_out_of_the_class_a_stream"
 

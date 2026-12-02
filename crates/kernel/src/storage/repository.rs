@@ -39,6 +39,8 @@ use std::sync::Arc;
 const P_OBJ: &[u8] = b"ko/";
 const P_HEAD: &[u8] = b"head/";
 const P_KE: &[u8] = b"ke/";
+/// AK-7: the text of a hashed event note, by event seq (an erase deletes it).
+const P_KN: &[u8] = b"kn/";
 const P_TOMB: &[u8] = b"tomb/";
 const P_IDEM: &[u8] = b"idem/";
 const P_SUB: &[u8] = b"sub/";
@@ -68,6 +70,9 @@ fn head_key(k: &KOID) -> Vec<u8> {
     v.extend_from_slice(P_HEAD);
     v.extend_from_slice(k.as_bytes());
     v
+}
+fn kn_key(seq: u64) -> Vec<u8> {
+    [P_KN, &seq.to_be_bytes()[..]].concat()
 }
 fn ke_key(seq: u64) -> Vec<u8> {
     let mut v = Vec::with_capacity(3 + 8);
@@ -863,11 +868,31 @@ impl KnowledgeRepository {
 
     pub fn put_event(&self, batch: &mut WriteBatch, seq: u64, ke: &KnowledgeEvent) {
         batch.put(ke_key(seq), codec::encode_ke(ke));
+        if let (Some(_), Some(text)) = (&ke.note_hash, &ke.note) {
+            batch.put(kn_key(seq), text.as_bytes().to_vec());
+        }
+    }
+
+    /// AK-7: drop the text of an event's note (its hash stays in the chain).
+    pub fn delete_note(&self, batch: &mut WriteBatch, seq: u64) {
+        batch.del(kn_key(seq));
+    }
+
+    /// A stored event with its note's text read back from `kn/` ("[erased]" once an erase deleted it).
+    fn event_with_note(&self, bytes: &[u8]) -> KResult<KnowledgeEvent> {
+        let mut ke = codec::decode_ke(bytes)?;
+        if ke.note_hash.is_some() {
+            ke.note = Some(match self.engine().get(&kn_key(ke.seq))? {
+                Some(t) => String::from_utf8_lossy(&t).into_owned(),
+                None => "[erased]".into(),
+            });
+        }
+        Ok(ke)
     }
 
     pub fn get_event(&self, seq: u64) -> KResult<Option<KnowledgeEvent>> {
         match self.engine().get(&ke_key(seq))? {
-            Some(b) => Ok(Some(codec::decode_ke(&b)?)),
+            Some(b) => Ok(Some(self.event_with_note(&b)?)),
             None => Ok(None),
         }
     }
@@ -875,7 +900,7 @@ impl KnowledgeRepository {
     pub fn scan_events(&self) -> KResult<Vec<KnowledgeEvent>> {
         let mut out = Vec::new();
         for (_, v) in self.engine().scan(P_KE)? {
-            out.push(codec::decode_ke(&v)?);
+            out.push(self.event_with_note(&v)?);
         }
         Ok(out)
     }
@@ -890,7 +915,7 @@ impl KnowledgeRepository {
         let start = ke_key(after_seq + 1);
         let mut out = Vec::new();
         for (_, v) in self.engine().scan_from(P_KE, &start)? {
-            out.push(codec::decode_ke(&v)?);
+            out.push(self.event_with_note(&v)?);
         }
         Ok(out)
     }

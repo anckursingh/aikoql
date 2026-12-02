@@ -701,6 +701,45 @@ fn t10k_an_erase_records_its_seq_so_a_purge_knows_it_is_due() {
 }
 
 #[test]
+fn t10l_an_erase_removes_the_notes_of_the_records_earlier_writes_and_the_chain_still_proves() {
+    // AK-7: the chain binds a note's hash; its text lives apart and goes with the erase
+    let (k, _c) = mk();
+    let mut req = RememberRequest::create(alice(), meta("note"));
+    req.note = Some("CANARY-created".into());
+    let victim = k.remember(req).unwrap().koid;
+    let mut upd = RememberRequest::update(alice(), victim, meta("note"));
+    upd.note = Some("CANARY-updated".into());
+    k.remember(upd).unwrap();
+    let witness = create_fact(&k, &alice(), "note");
+    let notes = |k: &Kernel| {
+        k.journal()
+            .unwrap()
+            .into_iter()
+            .filter_map(|e| e.note)
+            .collect::<Vec<_>>()
+    };
+    assert!(
+        notes(&k).iter().any(|n| n == "CANARY-updated"),
+        "a note reads back before the erase"
+    );
+    erase(&k, &victim);
+    let after = notes(&k);
+    assert!(
+        !after.iter().any(|n| n.contains("CANARY")),
+        "a note of the erased record's earlier writes remains: {after:?}"
+    );
+    assert_eq!(
+        after.iter().filter(|n| *n == "[erased]").count(),
+        2,
+        "{after:?}"
+    );
+    assert!(
+        k.prove(alice(), &witness).unwrap().chain_valid,
+        "the chain no longer proves"
+    );
+}
+
+#[test]
 fn t10e_a_program_name_can_be_deployed_again_after_its_record_is_erased() {
     // natural idempotency keys (deploy-program-{name}, ingest-file:{path}) must not be blocked for good by an erase
     let (k, _c) = mk();

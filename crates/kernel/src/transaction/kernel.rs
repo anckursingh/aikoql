@@ -172,6 +172,7 @@ fn audit_hash_of(
     signature: Option<&[u8; 32]>,
     actor: &str,
     note: Option<&str>,
+    note_hash: Option<&[u8; 32]>,
 ) -> [u8; 32] {
     let mut e = Enc::new();
     e.hash256(&prev);
@@ -183,7 +184,15 @@ fn audit_hash_of(
     e.hash256(payload_hash);
     e.opt_hash256(signature);
     e.str(actor);
-    e.opt_str(note);
+    match note_hash {
+        // AK-7: the chain binds the note's hash (tag 2, outside opt_str's 0/1), so the text can be erased later
+        Some(h) => {
+            e.u8(2);
+            e.hash256(h);
+        }
+        // events written before: the text itself, verified as it always was
+        None => e.opt_str(note),
+    }
     sha256(&e.buf)
 }
 
@@ -1833,6 +1842,7 @@ impl Kernel {
         let payload = codec::encode_ko(&ko);
         let payload_hash = sha256(&payload);
         let signature = self.signing_key.map(|key| hmac_sha256(&key, &payload));
+        let note_hash = note.as_deref().map(|t| sha256(t.as_bytes()));
         let audit = audit_hash_of(
             pipe.audit,
             seq,
@@ -1843,7 +1853,8 @@ impl Kernel {
             &payload_hash,
             signature.as_ref(),
             actor,
-            note.as_deref(),
+            None,
+            note_hash.as_ref(),
         );
         let audit_signature = self.sign_audit_event(&pipe.prev_sig, &audit)?;
         let ke = KnowledgeEvent {
@@ -1860,6 +1871,7 @@ impl Kernel {
             signature,
             audit_signature,
             note,
+            note_hash,
         };
         let mut batch = WriteBatch::new();
         self.repo
@@ -3181,6 +3193,7 @@ impl Kernel {
             let payload = codec::encode_ko(&ko);
             let payload_hash = sha256(&payload);
             let signature = self.signing_key.map(|key| hmac_sha256(&key, &payload));
+            let note_hash = note.as_deref().map(|t| sha256(t.as_bytes()));
             let audit = audit_hash_of(
                 prev_audit,
                 seq,
@@ -3191,7 +3204,8 @@ impl Kernel {
                 &payload_hash,
                 signature.as_ref(),
                 &actor,
-                note.as_deref(),
+                None,
+                note_hash.as_ref(),
             );
             let audit_signature = self.sign_audit_event(&prev_sig, &audit)?;
             let ke = KnowledgeEvent {
@@ -3208,6 +3222,7 @@ impl Kernel {
                 signature,
                 audit_signature,
                 note,
+                note_hash,
             };
             self.repo
                 .put_object_version(&mut batch, &koid, commit_ts, &ko);
@@ -3630,6 +3645,7 @@ impl Kernel {
                     .collect();
                 let commit_ts = self.hlc.now(self.clock.as_ref());
                 let seq = pipe.seq + 1;
+                let note_hash = note.as_deref().map(|t| sha256(t.as_bytes()));
                 let audit = audit_hash_of(
                     pipe.audit,
                     seq,
@@ -3640,7 +3656,8 @@ impl Kernel {
                     &head_hash,
                     signature.as_ref(),
                     &ctx.subject.name,
-                    note.as_deref(),
+                    None,
+                    note_hash.as_ref(),
                 );
                 let audit_signature = self.sign_audit_event(&pipe.prev_sig, &audit)?;
                 let ke = KnowledgeEvent {
@@ -3657,6 +3674,7 @@ impl Kernel {
                     signature,
                     audit_signature,
                     note,
+                    note_hash,
                 };
                 let mut batch = WriteBatch::new();
                 self.repo.put_event(&mut batch, seq, &ke);
@@ -3676,6 +3694,10 @@ impl Kernel {
                         .to_vec(),
                 );
                 self.repo.put_tombstone(&mut batch, koid, head_hash, seq);
+                // AK-7: the notes of the record's earlier writes (their hashes stay in the chain)
+                for r in &head.event_refs {
+                    self.repo.delete_note(&mut batch, r.seq);
+                }
                 self.repo.delete_head(&mut batch, koid);
                 // R9: the head is gone — drop the type-index entry with it.
                 self.repo
@@ -4460,6 +4482,7 @@ impl Kernel {
                 ke.signature.as_ref(),
                 &ke.actor,
                 ke.note.as_deref(),
+                ke.note_hash.as_ref(),
             );
             if expect != ke.audit_hash || ke.prev_audit_hash != prev {
                 valid = false;
@@ -5243,6 +5266,7 @@ impl Kernel {
         let mut pipe = self.pipe.lock().unwrap();
         let commit_ts = self.hlc.now(self.clock.as_ref());
         let seq = pipe.seq + 1;
+        let note_hash = sha256(note.as_bytes());
         let audit = audit_hash_of(
             pipe.audit,
             seq,
@@ -5253,7 +5277,8 @@ impl Kernel {
             &[0u8; 32],
             None,
             "kernel",
-            Some(note),
+            None,
+            Some(&note_hash),
         );
         let audit_signature = self.sign_audit_event(&pipe.prev_sig, &audit)?;
         let ke = KnowledgeEvent {
@@ -5270,6 +5295,7 @@ impl Kernel {
             signature: None,
             audit_signature,
             note: Some(note.into()),
+            note_hash: Some(note_hash),
         };
         let mut batch = WriteBatch::new();
         self.repo.put_event(&mut batch, seq, &ke);

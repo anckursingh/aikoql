@@ -741,8 +741,14 @@ pub fn encode_ke(ke: &KnowledgeEvent) -> Vec<u8> {
     e.hash256(&ke.prev_audit_hash);
     e.hash256(&ke.audit_hash);
     e.opt_hash256(ke.signature.as_ref());
-    e.opt_str(ke.note.as_deref());
+    // AK-7: a hashed note's text is not in the event row (repository: `kn/<seq>`)
+    e.opt_str(if ke.note_hash.is_some() {
+        None
+    } else {
+        ke.note.as_deref()
+    });
     e.opt_sig64(ke.audit_signature.as_ref());
+    e.opt_hash256(ke.note_hash.as_ref());
     e.buf
 }
 
@@ -765,6 +771,12 @@ pub fn decode_ke(buf: &[u8]) -> KResult<KnowledgeEvent> {
         // existed decode leniently as None (the P5-M20 pattern).
         audit_signature: if d.remaining() > 0 {
             d.opt_sig64()?
+        } else {
+            None
+        },
+        // AK-7: appended after `audit_signature`; older rows decode as None
+        note_hash: if d.remaining() > 0 {
+            d.opt_hash256()?
         } else {
             None
         },
@@ -1442,11 +1454,15 @@ mod tests {
             signature: Some([4u8; 32]),
             audit_signature: Some([5u8; 64]),
             note: Some("active -> verified".into()),
+            note_hash: None,
         };
         let bytes = encode_ke(&ke);
         assert_eq!(ke, decode_ke(&bytes).expect("decode"));
+        // A row written before AK-7's note hash (one trailing tag byte, None) decodes with none.
+        let pre_ak7 = decode_ke(&bytes[..bytes.len() - 1]).expect("a pre-AK-7 row decodes");
+        assert_eq!(pre_ak7, ke, "a row without the note hash decodes as before");
         // A row written before the appended field (AG-30) decodes leniently.
-        let legacy = &bytes[..bytes.len() - 65];
+        let legacy = &bytes[..bytes.len() - 1 - 65];
         let old = decode_ke(legacy).expect("legacy row decodes");
         assert_eq!(old.audit_signature, None, "no signature in a legacy row");
         assert_eq!(old.audit_hash, ke.audit_hash, "everything else survives");

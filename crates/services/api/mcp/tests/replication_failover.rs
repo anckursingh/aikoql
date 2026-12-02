@@ -2369,6 +2369,63 @@ fn a_leader_with_no_standby_releases_its_log_after_a_purge_and_a_late_standby_st
     );
 }
 
+/// AK-7: the notes on a record's earlier writes (free text a caller gave `remember` and an update) leave every file of the
+/// store and its sidecars once the record is erased and purged.
+#[test]
+fn notes_on_an_erased_records_earlier_writes_leave_every_file() {
+    const CANARY: &str = "CANARY-note-on-earlier-write-5e21";
+    let ldir = tmp("purge-notes");
+    let mut leader = Mcp::start(&ldir, &[]);
+    leader.remember(1);
+    let koid = leader.tool(
+        "remember",
+        json!({"subject": "admin", "type_name": "note", "properties": {"n": 2}, "note": format!("created: {CANARY}")}),
+    )["koid"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    leader.tool(
+        "remember",
+        json!({"subject": "admin", "koid": koid, "type_name": "note", "properties": {"n": 3}, "note": format!("updated: {CANARY}")}),
+    );
+    let gone = leader.tool(
+        "forget",
+        json!({"subject": "admin", "koid": koid, "mode": "erase"}),
+    );
+    assert!(
+        gone.get("error").is_none() && gone.get("koid").is_some(),
+        "{gone}"
+    );
+    wait_purged(&mut leader);
+    drop(leader);
+    let name = ldir.file_name().unwrap().to_string_lossy().to_string();
+    let mut left = files_containing(&ldir, CANARY.as_bytes());
+    for e in std::fs::read_dir(ldir.parent().unwrap()).unwrap().flatten() {
+        let n = e.file_name().to_string_lossy().to_string();
+        if n.starts_with(&format!("{name}."))
+            && !n.ends_with(".stderr")
+            && !n.ends_with(".server.log")
+        {
+            let p = e.path();
+            if p.is_dir() {
+                left.extend(
+                    files_containing(&p, CANARY.as_bytes())
+                        .into_iter()
+                        .map(|f| format!("{n}/{f}")),
+                );
+            } else if std::fs::read(&p)
+                .is_ok_and(|b| b.windows(CANARY.len()).any(|w| w == CANARY.as_bytes()))
+            {
+                left.push(n);
+            }
+        }
+    }
+    assert!(
+        left.is_empty(),
+        "the notes of the erased record's earlier writes remain: {left:?}"
+    );
+}
+
 /// Removing one record from the archive (AK-7, acceptance test 8).
 ///
 /// A legally erased record (`forget` mode `erase`) is unreachable at once through every tool, in the live store and in a restore from the archive, and the audit

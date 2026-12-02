@@ -3248,6 +3248,10 @@ pub struct KnowledgeEvent {
     /// signer, and only for events committed after it was attached.
     pub audit_signature: Option<[u8; 64]>,
     pub note: Option<String>,
+    /// AK-7: the SHA-256 of `note`, which the audit chain binds instead of the text; the text lives in its own row
+    /// (`kn/<seq>`) that an erase of the record deletes, after which reads show "[erased]". None = an event written
+    /// before (its text is in the event and the chain, and stays).
+    pub note_hash: Option<[u8; 32]>,
 }
 
 // ---------------------------------------------------------------------------
