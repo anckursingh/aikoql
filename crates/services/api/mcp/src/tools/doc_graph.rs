@@ -613,7 +613,8 @@ pub(crate) fn commit_knowledge(
                 Some("no longer part of the saved document".into()),
             ) {
                 Ok(_) => pruned += 1,
-                Err(_) => unremovable += 1,
+                Err(aikoql_kernel::KError::AccessDenied { .. }) => unremovable += 1,
+                Err(e) => return Err(e.to_string()),
             }
         }
     }
@@ -687,24 +688,30 @@ pub(crate) fn commit_knowledge(
 }
 
 /// Tombstone everything saved for this document.
-pub(crate) fn remove_knowledge(k: &Kernel, doc_ko: &KnowledgeObject) -> Result<J, String> {
-    let tenant = tenant_of(doc_ko);
-    let ctx = KnowledgeContext::from(admin(tenant.as_deref()));
-    let mut removed = 0usize;
+pub(crate) fn remove_knowledge(
+    k: &Kernel,
+    doc_ko: &KnowledgeObject,
+    caller: &Subject,
+) -> Result<J, String> {
+    // as the caller, like a save: an object someone else owns stays and is counted
+    let ctx = KnowledgeContext::from(caller.clone());
+    let (mut removed, mut unremovable) = (0usize, 0usize);
     for ty in DOC_TYPES {
         for ko in saved(k, ty, doc_ko) {
-            k.forget(
+            match k.forget(
                 ctx.clone(),
                 &ko.koid,
                 ForgetMode::Tombstone,
                 None,
                 Some("removed from the knowledge base".into()),
-            )
-            .map_err(|e| e.to_string())?;
-            removed += 1;
+            ) {
+                Ok(_) => removed += 1,
+                Err(aikoql_kernel::KError::AccessDenied { .. }) => unremovable += 1,
+                Err(e) => return Err(e.to_string()),
+            }
         }
     }
-    Ok(json!({"removed": removed}))
+    Ok(json!({"removed": removed, "unremovable": unremovable}))
 }
 
 /// A complete, paged listing of the document's saved objects of one kind.
@@ -718,6 +725,7 @@ pub(crate) fn list_objects(k: &Kernel, args: &J) -> Result<J, String> {
     let doc_ko = k
         .get(KnowledgeContext::from(subject), &koid)
         .map_err(|e| e.to_string())?;
+    sha_of(&doc_ko)?; // a document, not any object
     let ty = match args.get("kind").and_then(J::as_str).unwrap_or("entity") {
         "page" => T_PAGE,
         "chunk" => T_CHUNK,
@@ -798,6 +806,7 @@ pub(crate) fn document_graph(
     let koid = KOID::from_hex(doc_hex).map_err(|e| format!("bad koid: {e}"))?;
     let ctx = KnowledgeContext::from(subject.clone());
     let doc_ko = k.get(ctx, &koid).map_err(|e| e.to_string())?;
+    sha_of(&doc_ko)?; // a document, not any object
     let tenant = tenant_of(&doc_ko);
     let ty = match kind {
         "page" => T_PAGE,
@@ -1105,6 +1114,7 @@ pub(crate) fn tool_document_uncommit(k: &Kernel, args: &J) -> Result<J, String> 
     let ko = k
         .get(KnowledgeContext::from(subject.clone()), &koid)
         .map_err(|e| e.to_string())?;
+    sha_of(&ko)?; // a document: nothing is written onto any other object
     if SAVING
         .lock()
         .map(|r| r.contains(&hex.to_string()))
@@ -1116,7 +1126,7 @@ pub(crate) fn tool_document_uncommit(k: &Kernel, args: &J) -> Result<J, String> 
     }
     // the caller must be able to change this document (the kernel checks) before anything is removed
     set_graph_checked(k, &koid, &subject, &[("graph_message", text(""))])?;
-    let r = remove_knowledge(k, &ko)?;
+    let r = remove_knowledge(k, &ko, &subject)?;
     set_graph(
         k,
         &koid,
@@ -1127,7 +1137,9 @@ pub(crate) fn tool_document_uncommit(k: &Kernel, args: &J) -> Result<J, String> 
             ("graph_message", text("")),
         ],
     );
-    Ok(json!({"koid": hex, "removed": r["removed"], "graph": {"status": "not_saved"}}))
+    Ok(
+        json!({"koid": hex, "removed": r["removed"], "unremovable": r["unremovable"], "graph": {"status": "not_saved"}}),
+    )
 }
 
 /// `document_objects`: the document's saved objects of one kind, paged; never a sample.
@@ -1337,7 +1349,7 @@ mod tests {
             "an identical save writes nothing: {again}"
         );
         assert_eq!(again["complete"], true);
-        let removed = remove_knowledge(&k, &ko).unwrap();
+        let removed = remove_knowledge(&k, &ko, &writer_for(&ko)).unwrap();
         assert!(removed["removed"].as_u64().unwrap() > 0, "{removed}");
         for ty in DOC_TYPES {
             assert!(
@@ -1366,7 +1378,7 @@ mod tests {
         assert_eq!(live(&k, T_PAGE, Some("t1")).len(), PAGES);
         assert_eq!(live(&k, T_PAGE, Some("t2")).len(), PAGES);
         assert!(live(&k, T_PAGE, None).is_empty());
-        remove_knowledge(&k, &a).unwrap();
+        remove_knowledge(&k, &a, &writer_for(&a)).unwrap();
         assert!(live(&k, T_PAGE, Some("t1")).is_empty());
         assert_eq!(
             live(&k, T_PAGE, Some("t2")).len(),
@@ -1797,7 +1809,23 @@ mod tests {
         let ko = ingest(&k, None, "foreign");
         // a non-admin writer: the document's own owner, no admin role
         let owner = crate::Subject::new(&ko.security.owner);
-        // a leftover naming the document, owned by someone else
+        plant_foreign_leftover(&k, &ko);
+        let m = commit_knowledge(&k, &ko, &doc, &cr, 0, &owner, &|_, _| {})
+            .expect("a leftover that cannot be removed must not fail the save");
+        assert_eq!(m["complete"], false, "{m}");
+        assert!(
+            m["gaps"].to_string().contains("could not be removed"),
+            "named, not hidden: {m}"
+        );
+        assert_eq!(
+            live(&k, T_PAGE, None).len(),
+            PAGES,
+            "everything else was saved: {m}"
+        );
+    }
+
+    /// A leftover naming the document, owned by someone else; returns its koid.
+    fn plant_foreign_leftover(k: &Arc<Kernel>, ko: &KnowledgeObject) -> KOID {
         let mut foreign = ko.security.clone();
         foreign.owner = "someone-else".into();
         let stray = KnowledgeObject {
@@ -1821,25 +1849,61 @@ mod tests {
             },
             extensions: crate::ExtensionMap::new(),
         };
+        let koid = stray.koid;
         crate::imports::ImportSink::new(
-            &k,
+            k,
             "t".into(),
             crate::Subject::with_roles("sys", &["admin"]),
             vec![],
         )
         .put(stray, "t", "stray")
         .unwrap();
-        let m = commit_knowledge(&k, &ko, &doc, &cr, 0, &owner, &|_, _| {})
-            .expect("a leftover that cannot be removed must not fail the save");
-        assert_eq!(m["complete"], false, "{m}");
+        koid
+    }
+
+    #[test]
+    fn removing_runs_as_the_caller_and_leaves_another_users_leftover() {
+        let (k, doc) = (kernel(), document());
+        let cr = compiled(&doc);
+        let ko = ingest(&k, None, "remove-foreign");
+        save(&k, &ko, &doc, &cr);
+        let stray = plant_foreign_leftover(&k, &ko);
+        let owner = crate::Subject::new(&ko.security.owner);
+        let r = remove_knowledge(&k, &ko, &owner).unwrap();
+        assert_eq!(r["unremovable"], 1, "{r}");
         assert!(
-            m["gaps"].to_string().contains("could not be removed"),
-            "named, not hidden: {m}"
+            live(&k, T_CHUNK, None).iter().any(|o| o.koid == stray),
+            "the document owner removed an object someone else owns"
         );
         assert_eq!(
             live(&k, T_PAGE, None).len(),
-            PAGES,
-            "everything else was saved: {m}"
+            0,
+            "the owner's own objects are removed"
+        );
+    }
+
+    #[test]
+    fn the_document_tools_refuse_an_object_that_is_not_a_document() {
+        let k = kernel();
+        let ko = ingest(&k, None, "not-a-doc");
+        let stray = plant_foreign_leftover(&k, &ko).to_hex();
+        let admin = crate::Subject::with_roles("t", &["admin"]);
+        let refused = |r: Result<String, String>| r.is_err_and(|e| e.contains("sha256"));
+        let args = json!({"koid": stray, "subject": "t", "roles": ["admin"]});
+        let r = tool_document_uncommit(&k, &args).map(|j| j.to_string());
+        assert!(refused(r.clone()), "{r:?}");
+        assert!(refused(list_objects(&k, &args).map(|j| j.to_string())));
+        assert!(refused(document_graph(&k, &admin, &stray, "page", 0, 10)));
+        let after = k
+            .get(
+                KnowledgeContext::from(admin),
+                &KOID::from_hex(&stray).unwrap(),
+            )
+            .unwrap();
+        assert!(
+            !after.properties.contains_key("graph_status")
+                && !after.properties.contains_key("graph_message"),
+            "document fields were written onto an object that is not a document"
         );
     }
 }
