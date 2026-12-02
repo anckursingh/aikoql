@@ -1179,6 +1179,44 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn a_memory_file_the_erase_cannot_remove_is_reported_and_the_erase_still_succeeds() {
+        let k = Kernel::open(
+            Arc::new(MemoryEngine::new()),
+            Arc::new(ManualClock::new(10_000)),
+            7,
+        )
+        .unwrap();
+        let dir = std::env::temp_dir().join(format!("ak7-memory-stuck-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let r = tool_memory_store(
+            &k,
+            &json!({"subject": "alice", "name": "stuck", "description": "d", "content": "c", "memory_dir": dir.to_str().unwrap()}),
+        )
+        .unwrap();
+        // a directory where the file was: removing it as a file fails
+        std::fs::remove_file(dir.join("stuck.md")).unwrap();
+        std::fs::create_dir(dir.join("stuck.md")).unwrap();
+        let out = crate::tools::tool_forget(
+            &k,
+            &json!({"subject": "alice", "koid": r["koid"], "mode": "erase", "memory_dir": dir.to_str().unwrap()}),
+        )
+        .expect("the erase happened: it must not read as failed");
+        assert!(
+            out["memory_file_left"]
+                .as_str()
+                .is_some_and(|m| m.contains("stuck.md")),
+            "{out}"
+        );
+        let koid = KOID::from_hex(r["koid"].as_str().unwrap()).unwrap();
+        assert!(
+            k.get(subject_of(&json!({"subject": "alice"})), &koid)
+                .is_err(),
+            "the record must be erased"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn entities_of(k: &Kernel, r: &J) -> (Option<Value>, Option<Value>) {
         let koid = KOID::from_hex(r["koid"].as_str().unwrap()).unwrap();
         let ko = k

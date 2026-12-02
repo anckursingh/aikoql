@@ -371,6 +371,15 @@ pub(crate) fn tool_forget(k: &Kernel, args: &J) -> Result<J, String> {
             }),
         ForgetMode::Tombstone => None,
     };
+    // resolved before the erase: a directory the caller may not use refuses the erase, rather than failing after it
+    let memory_file = match memory_file {
+        Some((name, tenant)) => {
+            let mut at = args.clone();
+            at["tenant"] = json!(tenant);
+            Some((crate::tools::memory::memory_dir_for(&at)?, name))
+        }
+        None => None,
+    };
     let f = k
         .forget(
             subject_of(args),
@@ -380,17 +389,15 @@ pub(crate) fn tool_forget(k: &Kernel, args: &J) -> Result<J, String> {
             args.get("note").and_then(|n| n.as_str()).map(String::from),
         )
         .map_err(|e| e.to_string())?;
-    if let Some((name, tenant)) = memory_file {
-        let mut at = args.clone();
-        at["tenant"] = json!(tenant);
-        let dir = crate::tools::memory::memory_dir_for(&at)?;
-        crate::tools::memory::remove_memory_file(&dir, &name).map_err(|e| {
-            format!("the record is erased, but its memory file was not removed: {e}")
-        })?;
+    let mut out = json!({"koid": f.koid.to_hex(), "version": f.version, "commit_ts": commit_ts_millis(f.commit_ts)});
+    if let Some((dir, name)) = memory_file {
+        // the erase is done and cannot be retried (the record is gone): a file that could not be removed is reported, not an error
+        if let Err(e) = crate::tools::memory::remove_memory_file(&dir, &name) {
+            tracing::warn!(memory = %name, error = %e, "erased memory's file not removed");
+            out["memory_file_left"] = json!(format!("{dir}/{name}.md: {e}"));
+        }
     }
-    Ok(
-        json!({"koid": f.koid.to_hex(), "version": f.version, "commit_ts": commit_ts_millis(f.commit_ts)}),
-    )
+    Ok(out)
 }
 
 pub(crate) fn tool_evolve(k: &Kernel, args: &J) -> Result<J, String> {
