@@ -1304,6 +1304,12 @@ impl Db {
             return Ok(seq);
         }
         let mut state = self.state.write().unwrap();
+        if let Some(why) = &state.flush_broken {
+            // checked under the lock the failed publication held: a write admitted before the fence never commits
+            return Err(FormatError::Stale(format!(
+                "not leader: a flush failed while publishing ({why}): reopen the store, the WAL recovers it"
+            )));
+        }
         let seq = state.next_seq;
         match expected {
             Some(e) if e < seq => return Ok(e), // re-delivery: already applied
@@ -2385,7 +2391,24 @@ impl Db {
         build: FlushBuild,
         wal_truncate_len: u64,
     ) -> Result<(), FormatError> {
-        let mut state = state.write().unwrap();
+        let mut guard = state.write().unwrap();
+        let r =
+            Self::flush_phase_c_locked(config, wal, &mut guard, wstats, build, wal_truncate_len);
+        if let Err(e) = &r {
+            // marked before the lock is let go: a commit waiting on it sees the mark and refuses
+            guard.flush_broken = Some(e.to_string());
+        }
+        r
+    }
+
+    fn flush_phase_c_locked(
+        config: &Config,
+        wal: &Arc<Mutex<File>>,
+        state: &mut State,
+        wstats: &Arc<WriteStats>,
+        build: FlushBuild,
+        wal_truncate_len: u64,
+    ) -> Result<(), FormatError> {
         let FlushBuild {
             new_segments,
             records,
@@ -2551,7 +2574,7 @@ impl Db {
         if config.checkpoint_bytes > 0
             && state.bytes_since_checkpoint >= config.checkpoint_bytes as u64
         {
-            Self::write_checkpoint(config, &mut state, wstats)?;
+            Self::write_checkpoint(config, state, wstats)?;
         }
         Ok(())
     }
@@ -3433,10 +3456,6 @@ fn flush_entry(
     let io = b_t.elapsed().as_nanos() as u64;
     let c_t = Instant::now();
     if let Err(e) = Db::flush_phase_c(config, wal, state, wstats, build, wal_truncate_len) {
-        state
-            .write()
-            .unwrap_or_else(|p| p.into_inner())
-            .flush_broken = Some(e.to_string());
         // no client write commits from now on: each would commit, then fail its flush, and the memtable could not drain
         *fenced.write().unwrap_or_else(|p| p.into_inner()) = Some(format!(
             "a flush failed while publishing ({e}): reopen the store, the WAL recovers it"
@@ -3600,6 +3619,12 @@ fn commit_group(
         let mut wal = wal.lock().unwrap();
         let group_start = wal.seek(SeekFrom::End(0));
         for (ops, _) in group {
+            if let Some(why) = &st.flush_broken {
+                outcome = Err(FormatError::Stale(format!(
+                    "not leader: a flush failed while publishing ({why}): reopen the store, the WAL recovers it"
+                )));
+                break;
+            }
             let seq = st.next_seq;
             st.next_seq += 1;
             seqs.push(seq);

@@ -457,3 +457,72 @@ fn fsc006_a_flush_that_fails_while_publishing_stops_further_flushes_until_a_reop
         Some(&b"v75"[..])
     );
 }
+
+// ---------------------------------------------------------------------------
+// fsc007 — a write waiting on the state lock while the publication fails is refused
+// ---------------------------------------------------------------------------
+
+/// fsc006 covers writes after the failure. A write admitted before it (past the fence check, waiting on the state lock
+/// phase C holds) must not commit either: the failure is marked before phase C lets go of the lock, and every commit
+/// checks the mark under that lock before it appends to the WAL.
+#[test]
+fn fsc007_a_write_waiting_while_the_publication_fails_is_refused() {
+    let _serial = park_lock();
+    let d = dir("fsc007-inflight");
+    let db = Arc::new(open_quiet(&d));
+    put_range(&db, 0, 50);
+    db.flush().unwrap();
+    put_range(&db, 50, 60);
+    std::env::set_var("AIKOQL_V2_FLUSH_PARK", "after_identity");
+    let flush_t = {
+        let db = Arc::clone(&db);
+        std::thread::spawn(move || db.flush())
+    };
+    let marker = d.join("after_identity");
+    let start = Instant::now();
+    while !marker.exists() {
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "the flush never reached its publication"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::env::remove_var("AIKOQL_V2_FLUSH_PARK");
+    // a write admitted now waits on the state lock phase C holds
+    let writer = {
+        let db = Arc::clone(&db);
+        std::thread::spawn(move || db.put(b"in-flight", b"x"))
+    };
+    std::thread::sleep(Duration::from_millis(200));
+    let wal = std::fs::metadata(d.join("WAL-000001.log")).unwrap().len();
+    let blockers: Vec<_> = (0..64)
+        .map(|g| manifest_path(&d, g))
+        .filter(|p| !p.exists())
+        .collect();
+    for b in &blockers {
+        std::fs::create_dir_all(b.join("blocker")).unwrap();
+    }
+    std::fs::remove_file(&marker).unwrap();
+    assert!(
+        flush_t.join().unwrap().is_err(),
+        "the manifest could not be written: the flush must fail"
+    );
+    assert!(
+        writer.join().unwrap().is_err(),
+        "a write waiting while the publication failed was committed"
+    );
+    assert_eq!(
+        std::fs::metadata(d.join("WAL-000001.log")).unwrap().len(),
+        wal,
+        "the refused write reached the WAL"
+    );
+    drop(db);
+    for b in &blockers {
+        std::fs::remove_dir_all(b).unwrap();
+    }
+    assert_eq!(
+        walk(&open_quiet(&d)).len(),
+        60,
+        "the reopen recovers every committed value"
+    );
+}
