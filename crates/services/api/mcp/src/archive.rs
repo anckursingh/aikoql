@@ -742,7 +742,7 @@ pub(crate) fn restore(
         Ok(_) => {}
         Err(e) if e.kind() == ErrorKind::AlreadyExists => {
             return Err(format!(
-                "another restore holds {} ({} exists)",
+                "another restore holds {} ({} exists; if no restore is running, it was left by one that stopped: delete it)",
                 target.display(),
                 lock.display()
             ))

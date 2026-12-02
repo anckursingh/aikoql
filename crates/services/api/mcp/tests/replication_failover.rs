@@ -2406,10 +2406,8 @@ fn notes_on_an_erased_records_earlier_writes_leave_every_file() {
     let mut left = files_containing(&ldir, CANARY.as_bytes());
     for e in std::fs::read_dir(ldir.parent().unwrap()).unwrap().flatten() {
         let n = e.file_name().to_string_lossy().to_string();
-        if n.starts_with(&format!("{name}."))
-            && !n.ends_with(".stderr")
-            && !n.ends_with(".server.log")
-        {
+        // every sidecar, the server's logs included: no request body may be logged at info (design row 10)
+        if n.starts_with(&format!("{name}.")) {
             let p = e.path();
             if p.is_dir() {
                 left.extend(
@@ -2424,6 +2422,10 @@ fn notes_on_an_erased_records_earlier_writes_leave_every_file() {
             }
         }
     }
+    assert!(
+        PathBuf::from(format!("{}.audit.log", ldir.display())).exists(),
+        "the audit sidecar was not written: its scan shows nothing"
+    );
     assert!(
         left.is_empty(),
         "the notes of the erased record's earlier writes remain: {left:?}"
