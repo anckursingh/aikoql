@@ -19,8 +19,6 @@ static PURGED: AtomicU64 = AtomicU64::new(0);
 static PURGED_AT: AtomicU64 = AtomicU64::new(0);
 /// The store directory whose `PURGED` marker this process keeps.
 static DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
-/// An artifact this young stays in the sweep: an upload in progress writes its file before its document record.
-const ARTIFACT_MIN_AGE: Duration = Duration::from_secs(3600);
 /// The marker file inside the store directory.
 pub(crate) const MARKER: &str = "PURGED";
 
@@ -51,14 +49,14 @@ pub(crate) fn purge_once(k: &Kernel, admin: &dyn StorageAdminApi) -> Result<u64,
             .release_log(admin.last_seq())
             .map_err(|e| e.to_string())?;
     }
-    // an erase that did not cascade (the scheduler's compaction of a soft-deleted document) left its upload: sweep the
-    // artifacts no live document references, before this purge counts as done
+    // erased documents' uploads (recorded by the kernel on every erase path): a failure is logged and retried at the
+    // next purge, never holding this one back
     if let Some(dir) = DIR.get() {
-        crate::tools::doc_graph::sweep_orphan_artifacts(
-            k,
-            &dir.to_string_lossy(),
-            ARTIFACT_MIN_AGE,
-        )?;
+        if let Err(e) = crate::tools::doc_graph::sweep_erased_artifacts(k, &dir.to_string_lossy()) {
+            warn!(
+                "ak-7: erased documents' uploads not all removed (retried at the next purge): {e}"
+            );
+        }
     }
     PURGED.store(erased, Ordering::Release);
     PURGED_AT.store(crate::archive::now_ms(), Ordering::Release);

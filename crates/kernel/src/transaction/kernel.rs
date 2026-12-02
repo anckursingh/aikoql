@@ -3534,6 +3534,30 @@ impl Kernel {
 
     // ---- forget (MRFC-0011 §6.2) -------------------------------------------
 
+    /// AK-7: content hashes of erased documents whose uploads the server has yet to remove.
+    pub fn erased_document_shas(&self) -> KResult<Vec<String>> {
+        self.repo.erased_doc_shas()
+    }
+
+    /// AK-7: the upload for this hash has been dealt with.
+    pub fn clear_erased_document_sha(&self, sha: &str) -> KResult<()> {
+        self.repo.clear_erased_doc(sha)
+    }
+
+    /// AK-7: does any live document, in any tenant and whatever its access rules, have this content hash? Read
+    /// without authorization on purpose: an upload is removed only when no document at all still needs it.
+    pub fn document_sha_in_use(&self, sha: &str) -> KResult<bool> {
+        for koid in self.repo.scan_type("aikoql:document")? {
+            if let Some(ko) = self.head_object(&koid)? {
+                // a soft-deleted document is the user's trash (it can come back): it still needs its upload
+                if matches!(ko.properties.get("sha256"), Some(Value::Text(s)) if s == sha) {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
     /// AK-7: every legally erased koid with its erase's journal seq.
     pub fn erasures(&self) -> KResult<Vec<(KOID, u64)>> {
         self.repo.erasures()
@@ -3724,6 +3748,13 @@ impl Kernel {
                         .to_vec(),
                 );
                 self.repo.put_tombstone(&mut batch, koid, head_hash, seq);
+                // AK-7: an erased document's upload is outside the store; record its hash so the server removes it,
+                // whichever path erased it (an explicit forget or the scheduler's compaction)
+                if head.metadata.type_name == "aikoql:document" {
+                    if let Some(Value::Text(sha)) = head.properties.get("sha256") {
+                        self.repo.put_erased_doc(&mut batch, sha);
+                    }
+                }
                 // AK-7: the notes of the record's earlier writes (their hashes stay in the chain)
                 for r in &head.event_refs {
                     self.repo.delete_note(&mut batch, r.seq);

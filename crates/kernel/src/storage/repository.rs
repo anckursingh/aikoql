@@ -39,6 +39,8 @@ use std::sync::Arc;
 const P_OBJ: &[u8] = b"ko/";
 const P_HEAD: &[u8] = b"head/";
 const P_KE: &[u8] = b"ke/";
+/// AK-7: the content hash of an erased document whose uploaded bytes the server still has to remove.
+const P_ERASED_DOC: &[u8] = b"edoc/";
 /// AK-7: the text of a hashed event note, by event seq (an erase deletes it).
 const P_KN: &[u8] = b"kn/";
 const P_TOMB: &[u8] = b"tomb/";
@@ -871,6 +873,28 @@ impl KnowledgeRepository {
         if let (Some(_), Some(text)) = (&ke.note_hash, &ke.note) {
             batch.put(kn_key(seq), text.as_bytes().to_vec());
         }
+    }
+
+    /// AK-7: record an erased document's content hash, so the server removes its upload.
+    pub fn put_erased_doc(&self, batch: &mut WriteBatch, sha: &str) {
+        batch.put([P_ERASED_DOC, sha.as_bytes()].concat(), Vec::new());
+    }
+
+    /// AK-7: the content hashes of erased documents whose uploads are still to be removed.
+    pub fn erased_doc_shas(&self) -> KResult<Vec<String>> {
+        Ok(self
+            .engine()
+            .scan(P_ERASED_DOC)?
+            .into_iter()
+            .map(|(k, _)| String::from_utf8_lossy(&k[P_ERASED_DOC.len()..]).into_owned())
+            .collect())
+    }
+
+    /// AK-7: the upload of an erased document is gone (or still used by a live one).
+    pub fn clear_erased_doc(&self, sha: &str) -> KResult<()> {
+        let mut batch = WriteBatch::new();
+        batch.del([P_ERASED_DOC, sha.as_bytes()].concat());
+        self.write_batch(&batch)
     }
 
     /// AK-7: drop the text of an event's note (its hash stays in the chain).
