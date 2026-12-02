@@ -449,7 +449,7 @@ fn route_inner(
         }
         ("POST", "/api/v1/restore") => {
             need_auth()?;
-            tool_restore(&args(), admin, db_path)
+            tool_restore(k, &args(), admin, db_path)
         }
         ("POST", "/api/v1/verify-backup") => {
             need_auth()?;

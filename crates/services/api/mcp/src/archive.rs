@@ -252,26 +252,41 @@ pub(crate) fn apply_pending_erasures(
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(0),
         Err(e) => return Err(format!("{}: {e}", path.display())),
     };
+    let koids = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(|hex| aikoql_kernel::KOID::from_hex(hex).map_err(|e| format!("{hex}: {e}")))
+        .collect::<Result<Vec<_>, _>>()?;
+    let erased = erase_again(kernel, &koids)?;
+    std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(erased)
+}
+
+/// Erase each koid again (as the system) after a restore; one the restored point never had, or already erased, is
+/// skipped. Returns how many were erased.
+pub(crate) fn erase_again(
+    kernel: &aikoql_kernel::Kernel,
+    koids: &[aikoql_kernel::KOID],
+) -> Result<usize, String> {
     let ctx = aikoql_kernel::KnowledgeContext::from(aikoql_kernel::Subject::with_roles(
         "aikoql:system",
         &["admin"],
     ));
     let mut erased = 0;
-    for hex in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
-        let koid = aikoql_kernel::KOID::from_hex(hex).map_err(|e| format!("{hex}: {e}"))?;
+    for koid in koids {
         match kernel.forget(
             ctx.clone(),
-            &koid,
+            koid,
             aikoql_kernel::ForgetMode::Erase,
             None,
             None,
         ) {
             Ok(_) => erased += 1,
             Err(aikoql_kernel::KError::NotFound(_)) => {}
-            Err(e) => return Err(format!("erase {hex}: {e}")),
+            Err(e) => return Err(format!("erase {}: {e}", koid.to_hex())),
         }
     }
-    std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(erased)
 }
 

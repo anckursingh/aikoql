@@ -310,6 +310,7 @@ pub(crate) fn tool_backup(
 }
 
 pub(crate) fn tool_restore(
+    k: &Kernel,
     args: &J,
     admin: Option<&dyn aikoql_storage_v2::engine::StorageAdminApi>,
     db_path: &str,
@@ -327,13 +328,25 @@ pub(crate) fn tool_restore(
     // format post-S-02.
     let admin = admin.ok_or("storage admin unavailable on this backend")?;
     snapshot_marker_in(&backup).ok_or("not a v2-native backup: no SNAPSHOT marker")?;
+    // AK-7: a local backup does not consult the archive's ledger, but the live store knows what it erased: erase it
+    // again after the restore (an older backup still holds those records)
+    let erased: Vec<_> = k
+        .erasures()
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|(koid, _)| koid)
+        .collect();
     let info = admin.restore_from(&backup).map_err(|e| e.to_string())?;
+    let reapplied = crate::archive::erase_again(k, &erased).map_err(|e| {
+        format!("restored, but the store's erasures could not be applied again: {e}")
+    })?;
     // AK-7: the restored files may hold erases the purge already counted for the old ones
     crate::purge::reset();
     let pitr_seq = meta.get("journal_seq").and_then(|v| v.as_u64());
     let pitr_ts = meta.get("timestamp").and_then(|v| v.as_u64());
     Ok(json!({
         "restored": true,
+        "erasures_reapplied": reapplied,
         "engine": "aikoql-v2",
         "generation": info.generation,
         "rows_restored": info.rows_restored,

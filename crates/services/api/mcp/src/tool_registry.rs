@@ -468,7 +468,7 @@ pub(crate) fn call_tool(
         "aikoql" => tool_aikoql(k, args),
         "backup" => tool_backup(k, db_path, admin),
         "verify_backup" => tool_verify_backup(args, db_path),
-        "restore" => tool_restore(args, admin, db_path),
+        "restore" => tool_restore(k, args, admin, db_path),
         "list_backups" => tool_list_backups(db_path),
         "metrics" => tool_metrics(k),
         "audit_report" => tool_audit_report(k),
