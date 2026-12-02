@@ -149,6 +149,8 @@ impl Mcp {
 
     fn spawn_env(db: &Path, extra: &[&str], logged: bool, env: &[(String, String)]) -> Self {
         let mut child = Command::new(bin())
+            // the purge runs every 15 min by default; the tests wait for it
+            .env("AIKOQL_PURGE_MS", "200")
             .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
             .args(extra)
             .arg(db)

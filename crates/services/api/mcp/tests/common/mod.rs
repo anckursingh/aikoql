@@ -175,6 +175,7 @@ fn spawn_server_inner(
         .env_remove("AIKOQL_OIDC_CLIENT_SECRET")
         .env_remove("AIKOQL_OIDC_REDIRECT_URI")
         .env_remove("AIKOQL_OIDC_ROLES_CLAIM")
+        .env("AIKOQL_PURGE_MS", "200") // the purge runs every 15 min by default
         .envs(envs.iter().copied())
         .stdin(Stdio::null())
         .stdout(Stdio::null())

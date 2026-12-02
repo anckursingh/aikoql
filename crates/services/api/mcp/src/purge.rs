@@ -55,7 +55,10 @@ pub(crate) fn purge_once(k: &Kernel, admin: &dyn StorageAdminApi) -> Result<u64,
     Ok(erased)
 }
 
-/// Start the purge loop (every `AIKOQL_PURGE_MS`, default 1000), resuming from the store's `PURGED` marker.
+/// The default purge interval: a purge is a full compaction (~13 ms/MB), so every 15 minutes; the deletion SLA quotes it.
+pub(crate) const DEFAULT_EVERY: Duration = Duration::from_secs(15 * 60);
+
+/// Start the purge loop (every `AIKOQL_PURGE_MS`, default 15 min), resuming from the store's `PURGED` marker.
 /// shortcut: one process-wide purged seq, so one served store per process (serve runs one).
 pub(crate) fn start(kernel: Arc<Kernel>, admin: Arc<dyn StorageAdminApi>, db_dir: &str) {
     let dir = std::path::PathBuf::from(db_dir);
@@ -72,7 +75,7 @@ pub(crate) fn start(kernel: Arc<Kernel>, admin: Arc<dyn StorageAdminApi>, db_dir
         .ok()
         .and_then(|v| v.parse().ok())
         .map(Duration::from_millis)
-        .unwrap_or(Duration::from_secs(1));
+        .unwrap_or(DEFAULT_EVERY);
     std::thread::spawn(move || loop {
         if let Err(e) = purge_once(&kernel, admin.as_ref()) {
             warn!("ak-7 purge failed (the erased records stay unreachable; retrying): {e}");
