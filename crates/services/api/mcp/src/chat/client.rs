@@ -219,7 +219,12 @@ mod tests {
         let url = format!("http://{}/v1/chat/completions", l.local_addr().unwrap());
         assert!(reachable(&url, Duration::from_secs(2)));
         drop(l);
-        assert!(!reachable(&url, Duration::from_secs(2)));
+        // not the dropped port: an ephemeral one can be taken by another test's server, or by a probe's own local end
+        // (a connect to itself); port 1 is never ephemeral and nothing here listens on it
+        assert!(!reachable(
+            "http://127.0.0.1:1/v1/chat/completions",
+            Duration::from_secs(2)
+        ));
         assert!(!reachable("not a url", Duration::from_secs(1)));
     }
 
