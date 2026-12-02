@@ -1,6 +1,6 @@
 # AK-7: physical erasure of a record (design)
 
-Status: **design for review, no code yet.** Follows `ASSESSMENT-CRM-AGENT-MEMORY.md` (AK-7, acceptance test 8) and the pinned known gap
+Status: **in progress.** Step 1 (the kernel erase batch) is done; the rest is design. Follows `ASSESSMENT-CRM-AGENT-MEMORY.md` (AK-7, acceptance test 8) and the pinned known gap
 `an_erased_record_is_unreachable_but_its_bytes_stay_in_the_wal_known_gap` (`tests/replication_failover.rs`).
 
 ## Today
@@ -26,7 +26,7 @@ backups age out within their retention; and no restore brings the record back.
 | 5 | Vector index (HNSW) and its shipped checkpoint (`.ckpt`) | remove the node and rebuild or re-checkpoint; delete older checkpoints | no vector row for the koid; canary absent from `.ckpt` (bytes cannot show an embedding: check the id) |
 | 6 | Text index (tantivy stored fields) | delete by term and force a merge | search finds nothing; canary absent from the index files |
 | 7 | Derived objects (entities, links, summaries made from the record) | the erase lists them (by provenance) and erases them in the same job | none refers to the koid |
-| 7b | **Relationship-index rows** (one per edge, written separately, not deleted by the erase batch today) and **idempotency rows** (caller-supplied keys that still resolve to the erased koid) | the erase batch deletes both, found by koid; a retry of the original idempotent write after an erase must create nothing and answer "erased" | no relationship or idempotency key names the koid; a replayed idempotency key does not resurrect it (Codex review) |
+| 7b | **Relationship-index rows** (one per edge, written separately, not deleted by the erase batch today) and **idempotency rows** (caller-supplied keys that still resolve to the erased koid) | the erase batch deletes both, found by koid; no marker is left, so a replay of the key is a new write and never returns the erased koid | no relationship or idempotency key names the koid; a replay never returns the erased koid; a program name can be deployed again (conformance t10b-t10e) |
 | 7c | Local `backup` tool outputs (a backup path, not the archive), the storage engine's own `archive/ARCHIVE-*.seg` tier (`Retention::Archive` compaction), rebootstrap leftovers (`.rejoin`, `.new`, `.old`), and **shared derived objects** (an entity linked from other records loses the reference, it is not erased) | the purge sweeps each; backups are listed in the ledger's reach and age out | canary absent from each location after the purge |
 | 8 | Memory mirror files (`memory_dir`) | delete the mirror file of an erased memory | file absent |
 | 9 | Audit chain and journal | hashes and koids only. Notes on the record's *earlier* events (`remember`, `update`) are in the hash chain too: restrict notes everywhere to a reason code, or chain a hash of the note and keep the text where it can be purged. **Decided for now:** an erase event stores no caller `note` (the field is dropped for `erase`, recorded as a fixed reason code), because it is free text that survives in the journal, WAL, replication log and archives (Codex review) | a canary passed as the note is absent from audit, WAL, replication log and archive |
@@ -46,6 +46,13 @@ Old snapshots are not rewritten. Instead:
    prune removes. A restore or PITR to a point *before* an erase would have no ledger inside its own snapshot, so every restore path reads the external ledger and re-applies it **before the database serves**; if the ledger cannot be read, the restore refuses (fail closed). Every snapshot records the ledger's length and hash, and a restore refuses when the external ledger is shorter (a deleted or truncated ledger must not look like \"no erasures\"). (Codex and advisor reviews)
 4. Crypto-erasure (a key per tenant or record, destroyed to erase) is the later upgrade; its key store must itself be physically purgeable.
 
+### Change from the Codex review: no "erased" marker for idempotency keys
+
+The review asked for a hash of each erased key, so a replay would answer "erased". Built and dropped (2026-12-02), because:
+- natural keys (`deploy-program-{name}`, `deploy-document-{sha}`, `ingest-file:{path}`) would be blocked for good, and the scheduler's compaction erases every deleted record;
+- it protects little: a client that still holds the data can resend it without a key;
+- the hash of a guessable key proves the record existed, and nothing would ever purge it.
+
 ## Interface
 
 `forget` `erase` stays synchronous for reachability (the record is gone at once) and returns a `purge` id; the purge runs as a background job (flush, compaction, index removal, log truncation, mirror
@@ -54,7 +61,7 @@ file) and `purge_status` reports `pending`, `done` or `failed`. The time to `don
 ## Order of work (each its own commit set, RED first)
 
 0. Flip the pinned known-gap test to a failing acceptance test (the umbrella).
-1. **Kernel erase batch first** (small, low risk, a live-store bug today): delete the relationship-index and idempotency rows (keeping the idempotency key's hash), store no note; `get_by_idem` must stop resolving to an erased koid. Then the ledger and the acceptance test (the pinned test turned around: erase, purge, snapshot, `archive-prune --keep 1`, the canary is nowhere under leader, standby, `.ckpt`, memory dir or archive).
+1. **Kernel erase batch first** (small, low risk, a live-store bug today): delete the relationship-index and idempotency rows, store no note; `get_by_idem` must stop resolving to an erased koid. **Done.** Then the ledger and the acceptance test (the pinned test turned around: erase, purge, snapshot, `archive-prune --keep 1`, the canary is nowhere under leader, standby, `.ckpt`, memory dir or archive).
 2. WAL flush on erase, and the table-file purge with a drop-policy compaction (the risky one: seeded fuzz, the storage mutation harness, Codex adversarial review and an advisor review of the code).
 3. Replication: purge marker, retained-log truncation, standby purge.
 4. Indexes and derived objects; mirror files; the audit-note rule.

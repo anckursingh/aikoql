@@ -540,6 +540,75 @@ fn t10_forget_erase_removes_versions_but_keeps_proof_possible() {
     );
 }
 
+fn erase(k: &Kernel, koid: &KOID) {
+    k.forget(alice(), koid, ForgetMode::Erase, None, None)
+        .unwrap();
+}
+
+#[test]
+fn t10e_a_program_name_can_be_deployed_again_after_its_record_is_erased() {
+    // natural idempotency keys (deploy-program-{name}, ingest-file:{path}) must not be blocked for good by an erase
+    let (k, _c) = mk();
+    let first = k
+        .deploy_program("p", "RETURN 1", "aikoql", &alice())
+        .unwrap()
+        .koid;
+    erase(&k, &first);
+    let again = k
+        .deploy_program("p", "RETURN 2", "aikoql", &alice())
+        .unwrap()
+        .koid;
+    assert_ne!(again, first);
+    assert!(
+        k.get(alice(), &again).is_ok(),
+        "the redeployed program must be readable"
+    );
+}
+
+#[test]
+fn t10c_a_replayed_idempotency_key_after_an_erase_never_returns_the_erased_record() {
+    // AK-7 step 1: the key stops resolving to the erased koid, also after a restart; a replay is a new write
+    let (k, store, clock) = mk_with_store();
+    let mut req = RememberRequest::create(alice(), meta("secret"));
+    req.idempotency_key = Some("idem-erased-1".into());
+    let victim = k.remember(req.clone()).unwrap().koid;
+    erase(&k, &victim);
+    assert!(k
+        .resolve_idempotency_scoped(None, "idem-erased-1")
+        .unwrap()
+        .is_none());
+    drop(k);
+    let k2 = Kernel::open(store, clock, 0xC0FFEE).unwrap();
+    assert!(k2
+        .resolve_idempotency_scoped(None, "idem-erased-1")
+        .unwrap()
+        .is_none());
+    assert_ne!(
+        k2.remember(req).unwrap().koid,
+        victim,
+        "the replay returned the erased koid"
+    );
+}
+
+#[test]
+fn t10d_a_replayed_supersede_whose_successor_was_erased_never_returns_it() {
+    let (k, _c) = mk();
+    let old = create_fact(&k, &alice(), "fact");
+    let sup = || {
+        let mut r = SupersedeRequest::new(alice(), old, "fact");
+        r.idempotency_key = Some("idem-sup-1".into());
+        r.evidence = vec![Evidence::new("doc/sup.md", EvidenceMethod::DocExtraction)];
+        r
+    };
+    let new = k.supersede(sup()).unwrap().new.expect("a successor");
+    erase(&k, &new);
+    let replay = k.supersede(sup());
+    assert!(
+        !matches!(replay, Ok(SupersedeResult { new: Some(n), .. }) if n == new),
+        "the replay returned the erased successor: {replay:?}"
+    );
+}
+
 #[test]
 fn t10b_forget_erase_leaves_no_edge_idempotency_row_or_caller_note() {
     // AK-7: an erase removes the rows that name the koid (edges both ways, the idempotency row) and keeps no caller text in the audit event

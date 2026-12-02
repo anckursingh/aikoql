@@ -905,7 +905,9 @@ impl KnowledgeRepository {
     }
 
     /// AK-7: delete every idempotency row that resolves to `koid` (a legal erase must not leave the caller's key pointing at it). The rows are keyed by the caller's key, so this
-    /// scans the idempotency rows: an erase is rare, and a bulk purge is batched by its caller.
+    /// scans the idempotency rows. No marker is left: natural keys (`deploy-program-{name}`, `ingest-file:{path}`) must write again after an erase.
+    /// shortcut: scans every idempotency row per erase, and the scheduler's compaction erases one record at a time, so a bulk erase costs
+    /// erases x rows; batch the purge per window (AK-7 step 2) when bulk erases grow.
     pub fn delete_idem_for(&self, batch: &mut WriteBatch, koid: &KOID) -> KResult<usize> {
         let mut n = 0;
         for (k, v) in self.engine().scan(P_IDEM)? {
