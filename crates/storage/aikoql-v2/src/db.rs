@@ -2239,6 +2239,7 @@ impl Db {
             &self.cache,
             &self.stats,
             &self.wstats,
+            &self.fenced,
         )
     }
 
@@ -3415,6 +3416,7 @@ fn flush_entry(
     cache: &Option<Arc<BlockCache>>,
     stats: &Arc<Stats>,
     wstats: &Arc<WriteStats>,
+    fenced: &Arc<RwLock<Option<String>>>,
 ) -> Result<(), FormatError> {
     let _pipe = flush_pipe.lock().unwrap_or_else(|e| e.into_inner());
     let flush_t = Instant::now();
@@ -3435,6 +3437,10 @@ fn flush_entry(
             .write()
             .unwrap_or_else(|p| p.into_inner())
             .flush_broken = Some(e.to_string());
+        // no client write commits from now on: each would commit, then fail its flush, and the memtable could not drain
+        *fenced.write().unwrap_or_else(|p| p.into_inner()) = Some(format!(
+            "a flush failed while publishing ({e}): reopen the store, the WAL recovers it"
+        ));
         return Err(e);
     }
     let publish = c_t.elapsed().as_nanos() as u64;
@@ -3770,7 +3776,7 @@ fn commit_group(
     }
     drop(st);
     if need_flush {
-        if let Err(e) = flush_entry(flush_pipe, config, wal, state, cache, stats, wstats) {
+        if let Err(e) = flush_entry(flush_pipe, config, wal, state, cache, stats, wstats, fenced) {
             outcome = Err(e);
         }
     }

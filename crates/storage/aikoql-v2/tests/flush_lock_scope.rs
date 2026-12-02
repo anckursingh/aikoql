@@ -431,6 +431,16 @@ fn fsc006_a_flush_that_fails_while_publishing_stops_further_flushes_until_a_reop
         Some(&b"v75"[..]),
         "reads keep answering"
     );
+    let wal = std::fs::metadata(d.join("WAL-000001.log")).unwrap().len();
+    assert!(
+        db.put(b"after-the-failure", b"x").is_err(),
+        "a write after a failed publication must be refused, not committed"
+    );
+    assert_eq!(
+        std::fs::metadata(d.join("WAL-000001.log")).unwrap().len(),
+        wal,
+        "the refused write reached the WAL"
+    );
     drop(db);
     for b in &blockers {
         std::fs::remove_dir_all(b).unwrap();
