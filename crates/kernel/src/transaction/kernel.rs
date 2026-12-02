@@ -1868,6 +1868,10 @@ impl Kernel {
         // and inbound index entry keyed by (src, rel_type, dst). Idempotent
         // — re-writing the same edge is a no-op at the KV level.
         for rel in &ko.relationships {
+            // AK-7: an edge to an erased record stays out of the index, though this KO's own list still names it
+            if self.repo.get_tombstone(&rel.target)?.is_some() {
+                continue;
+            }
             let (src, dst) = match rel.direction {
                 Direction::Outbound => (ko.koid, rel.target),
                 Direction::Inbound => (rel.target, ko.koid),

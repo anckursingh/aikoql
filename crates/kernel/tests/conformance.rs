@@ -546,6 +546,34 @@ fn erase(k: &Kernel, koid: &KOID) {
 }
 
 #[test]
+fn t10f_an_update_that_keeps_an_edge_to_an_erased_record_does_not_write_it_back_to_the_index() {
+    // A's stored relationships still name B after B is erased; rewriting A must not restore the index row
+    let (k, _c) = mk();
+    let b = create_fact(&k, &alice(), "b");
+    let edge = || RelationshipRef {
+        rel_type: "cites".into(),
+        target: b,
+        direction: Direction::Outbound,
+    };
+    let mut ra = RememberRequest::create(alice(), meta("a"));
+    ra.relationships.push(edge());
+    let a = k.remember(ra).unwrap().koid;
+    erase(&k, &b);
+    let mut upd = RememberRequest::update(alice(), a, meta("a"));
+    upd.relationships.push(edge());
+    k.remember(upd).unwrap();
+    assert!(
+        k.inbound_edges(&b, None).unwrap().is_empty(),
+        "the edge to the erased record came back"
+    );
+    assert!(k
+        .outbound_edges(&a, None)
+        .unwrap()
+        .iter()
+        .all(|(_, d)| *d != b));
+}
+
+#[test]
 fn t10e_a_program_name_can_be_deployed_again_after_its_record_is_erased() {
     // natural idempotency keys (deploy-program-{name}, ingest-file:{path}) must not be blocked for good by an erase
     let (k, _c) = mk();
