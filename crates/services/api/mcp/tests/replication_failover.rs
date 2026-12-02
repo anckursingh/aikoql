@@ -2153,6 +2153,10 @@ fn a_restore_to_before_an_erase_erases_it_again_and_a_cut_ledger_is_refused() {
     let out = tmp("ledger-restored");
     let r = pitr(&out, Some(before_ms));
     assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+    assert!(
+        !out.join("PURGED").exists(),
+        "a restored store must start without the purge marker, or its purge never runs"
+    );
     let mut m = Mcp::start(&out, &[]);
     let got = m.request(
         "tools/call",
@@ -2423,6 +2427,45 @@ fn notes_on_an_erased_records_earlier_writes_leave_every_file() {
     assert!(
         left.is_empty(),
         "the notes of the erased record's earlier writes remain: {left:?}"
+    );
+}
+
+/// AK-7: a restart does not purge again what was already purged (a full compaction per start is minutes on a large
+/// store): the purged seq is kept in a file inside the store directory, which no snapshot copies, so a restored or
+/// re-created store starts without it and purges once.
+#[test]
+fn a_restart_does_not_purge_again_what_was_already_purged() {
+    let ldir = tmp("purge-restart");
+    let segments = |d: &Path| -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(d)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".seg"))
+            .collect();
+        v.sort();
+        v
+    };
+    {
+        let mut m = Mcp::start(&ldir, &[]);
+        m.remember(1);
+        let x = m.remember(2);
+        m.tool(
+            "forget",
+            json!({"subject": "admin", "koid": x, "mode": "erase"}),
+        );
+        wait_purged(&mut m);
+    }
+    let before = segments(&ldir);
+    assert!(!before.is_empty());
+    let mut m = Mcp::start(&ldir, &[]);
+    std::thread::sleep(Duration::from_secs(3));
+    let st = m.tool("purge_status", json!({"subject": "admin"}));
+    assert_eq!(st["pending"], json!(false), "{st}");
+    assert_eq!(
+        segments(&ldir),
+        before,
+        "the restart purged again (a new table file replaced {before:?})"
     );
 }
 

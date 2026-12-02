@@ -119,7 +119,8 @@ impl StorageAdminApi for AikoqlStorageEngineV2 {
 
     fn storage_purge(&self) -> KResult<CompactStats> {
         self.db.flush().map_err(se)?;
-        // shortcut: merges the whole store per purge; merge only the segments that held the erased keys when stores grow large
+        // shortcut: merges the whole store per purge (measured 0.58 s for 44 MB, release, ~13 ms/MB: about 2 min at 10 GB);
+        // merge only the segments that held the erased keys when stores grow large
         let stats = self
             .db
             .compact_with(&crate::compaction::KeepAll)

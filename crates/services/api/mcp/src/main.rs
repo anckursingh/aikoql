@@ -1128,7 +1128,7 @@ fn main() {
 
     // AK-7 step 2: the physical purge of erased records (a standby purges its own files too)
     if let Some(a) = admin.clone() {
-        purge::start(kernel.clone(), a);
+        purge::start(kernel.clone(), a, &db_path);
     }
 
     // AG-13: the consolidation job runs beside the maintainer, off the

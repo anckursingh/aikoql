@@ -53,6 +53,16 @@ The review asked for a hash of each erased key, so a replay would answer "erased
 - it protects little: a client that still holds the data can resend it without a key;
 - the hash of a guessable key proves the record existed, and nothing would ever purge it.
 
+## Deletion time (the SLA formula)
+
+The owner picks the numbers; the time from an erase until no copy of the bytes is left is the sum of:
+- **the purge:** at most `AIKOQL_PURGE_MS` (default 1 s) until the next pass, plus the purge itself (a full compaction, ~13 ms/MB measured);
+- **standbys:** the replication lag, then their own purge;
+- **the archive:** the next archive snapshot after the purge (`--archive-snapshot-secs`), then the snapshots taken before it must be pruned: with `--archive-keep N`, N more snapshots;
+- **older backups:** local `backup` directories and archive snapshots kept outside the server's retention age out only under the owner's own retention.
+
+`purge_status` reports `purged_at_ms` so the purge part can be measured. Time-based retention of archive snapshots is not added: it deletes backups, so it must be an explicit owner choice, never a default.
+
 ## Interface
 
 `forget` `erase` stays synchronous for reachability (the record is gone at once) and returns a `purge` id; the purge runs as a background job (flush, compaction, index removal, log truncation, mirror

@@ -114,6 +114,8 @@ pub(crate) fn run_restore(backup_dir: &str, target_path: &str) {
             eprintln!("restore: {}", e);
             std::process::exit(1);
         });
+    // the purge marker described the files just replaced (snapshots never carry it, a restore in place keeps it)
+    let _ = std::fs::remove_file(std::path::Path::new(target_path).join(crate::purge::MARKER));
     if let Err(e) = crate::archive::erase_again(&kernel, &erased) {
         eprintln!("restore: restored, but the store's erasures could not be applied again: {e}");
         std::process::exit(1);
