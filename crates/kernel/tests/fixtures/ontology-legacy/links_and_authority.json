@@ -1,0 +1,175 @@
+{
+  "classes": {
+    "List": [
+      {
+        "Map": {
+          "description": {
+            "Text": "Account described"
+          },
+          "name": {
+            "Text": "Account"
+          }
+        }
+      },
+      {
+        "Map": {
+          "description": {
+            "Text": "Device described"
+          },
+          "name": {
+            "Text": "Device"
+          }
+        }
+      }
+    ]
+  },
+  "mappings": {
+    "List": [
+      {
+        "Map": {
+          "class": {
+            "Text": "Device"
+          },
+          "identity": {
+            "List": [
+              {
+                "Text": "visitor_id"
+              }
+            ]
+          },
+          "links": {
+            "List": [
+              {
+                "Map": {
+                  "column": {
+                    "Text": "account_id"
+                  },
+                  "name": {
+                    "Text": "for_account"
+                  },
+                  "target_column": {
+                    "Text": "id"
+                  },
+                  "target_source": {
+                    "Text": "postgres"
+                  },
+                  "target_type": {
+                    "Text": "accounts"
+                  }
+                }
+              }
+            ]
+          },
+          "physical_type": {
+            "Text": "device_activity"
+          },
+          "property_map": {
+            "Map": {}
+          },
+          "source": {
+            "Text": "clickhouse"
+          }
+        }
+      },
+      {
+        "Map": {
+          "asserts": {
+            "List": [
+              {
+                "Map": {
+                  "class": {
+                    "Text": "Account"
+                  },
+                  "key_column": {
+                    "Text": "id"
+                  },
+                  "properties": {
+                    "Map": {
+                      "status": {
+                        "Text": "status"
+                      }
+                    }
+                  },
+                  "rank": {
+                    "Int": 20
+                  }
+                }
+              }
+            ]
+          },
+          "class": {
+            "Text": "Account"
+          },
+          "identity": {
+            "List": [
+              {
+                "Text": "id"
+              }
+            ]
+          },
+          "physical_type": {
+            "Text": "accounts"
+          },
+          "property_map": {
+            "Map": {}
+          },
+          "source": {
+            "Text": "postgres"
+          }
+        }
+      },
+      {
+        "Map": {
+          "asserts": {
+            "List": [
+              {
+                "Map": {
+                  "class": {
+                    "Text": "Account"
+                  },
+                  "key_column": {
+                    "Text": "account_id"
+                  },
+                  "properties": {
+                    "Map": {
+                      "decision": {
+                        "Text": "status"
+                      }
+                    }
+                  },
+                  "rank": {
+                    "Int": 100
+                  }
+                }
+              }
+            ]
+          },
+          "class": {
+            "Text": "Account"
+          },
+          "physical_type": {
+            "Text": "account_risk"
+          },
+          "property_map": {
+            "Map": {}
+          },
+          "source": {
+            "Text": "clickhouse"
+          }
+        }
+      }
+    ]
+  },
+  "namespace": {
+    "Text": "device-intel"
+  },
+  "property_defs": {
+    "List": []
+  },
+  "relationships": {
+    "List": []
+  },
+  "version": {
+    "Text": "1.0"
+  }
+}

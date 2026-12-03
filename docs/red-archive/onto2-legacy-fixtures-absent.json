@@ -1,0 +1,8 @@
+{
+  "id": "onto2-legacy-fixtures-absent",
+  "pre_fix_commit": "e13e7c780ea5f9ab8a7b3761870a1e0e21f34322",
+  "command": "cargo test -q -p aikoql-kernel --test ontology_legacy_codec legacy_fixtures",
+  "captured_at": "2026-12-03T22:27:07Z",
+  "captured_head": "e13e7c780ea5f9ab8a7b3761870a1e0e21f34322",
+  "exit_code": 101
+}

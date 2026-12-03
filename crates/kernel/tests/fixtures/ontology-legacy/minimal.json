@@ -1,0 +1,31 @@
+{
+  "classes": {
+    "List": [
+      {
+        "Map": {
+          "description": {
+            "Text": "Thing described"
+          },
+          "name": {
+            "Text": "Thing"
+          }
+        }
+      }
+    ]
+  },
+  "mappings": {
+    "List": []
+  },
+  "namespace": {
+    "Text": "minimal"
+  },
+  "property_defs": {
+    "List": []
+  },
+  "relationships": {
+    "List": []
+  },
+  "version": {
+    "Text": "1.0"
+  }
+}

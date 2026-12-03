@@ -1,0 +1,58 @@
+{
+  "classes": {
+    "List": [
+      {
+        "Map": {
+          "description": {
+            "Text": "OrderLine described"
+          },
+          "name": {
+            "Text": "OrderLine"
+          }
+        }
+      }
+    ]
+  },
+  "mappings": {
+    "List": [
+      {
+        "Map": {
+          "class": {
+            "Text": "OrderLine"
+          },
+          "identity": {
+            "List": [
+              {
+                "Text": "order_id"
+              },
+              {
+                "Text": "line_no"
+              }
+            ]
+          },
+          "physical_type": {
+            "Text": "order_lines"
+          },
+          "property_map": {
+            "Map": {}
+          },
+          "source": {
+            "Text": "postgres"
+          }
+        }
+      }
+    ]
+  },
+  "namespace": {
+    "Text": "orders"
+  },
+  "property_defs": {
+    "List": []
+  },
+  "relationships": {
+    "List": []
+  },
+  "version": {
+    "Text": "1.0"
+  }
+}

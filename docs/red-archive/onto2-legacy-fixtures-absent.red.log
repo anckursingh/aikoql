@@ -1,0 +1,21 @@
+
+running 2 tests
+i 1/2
+legacy_fixtures_decode_and_reencode_identically --- FAILED
+
+failures:
+
+---- legacy_fixtures_decode_and_reencode_identically stdout ----
+
+thread 'legacy_fixtures_decode_and_reencode_identically' (20358830) panicked at crates/kernel/tests/ontology_legacy_codec.rs:208:33:
+legacy fixture /Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/kernel/tests/fixtures/ontology-legacy/minimal.json unreadable: No such file or directory (os error 2)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    legacy_fixtures_decode_and_reencode_identically
+
+test result: FAILED. 0 passed; 1 failed; 1 ignored; 0 measured; 3 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test ontology_legacy_codec`
+EXIT=101

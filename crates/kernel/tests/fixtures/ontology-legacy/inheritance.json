@@ -1,0 +1,130 @@
+{
+  "classes": {
+    "List": [
+      {
+        "Map": {
+          "description": {
+            "Text": "Employee described"
+          },
+          "name": {
+            "Text": "Employee"
+          },
+          "parent": {
+            "Text": "Person"
+          },
+          "properties": {
+            "List": [
+              {
+                "Text": "name"
+              },
+              {
+                "Text": "salary"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "Map": {
+          "description": {
+            "Text": "Manager described"
+          },
+          "name": {
+            "Text": "Manager"
+          },
+          "parent": {
+            "Text": "Employee"
+          },
+          "properties": {
+            "List": [
+              {
+                "Text": "name"
+              },
+              {
+                "Text": "salary"
+              },
+              {
+                "Text": "reports"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "Map": {
+          "description": {
+            "Text": "Person described"
+          },
+          "name": {
+            "Text": "Person"
+          },
+          "properties": {
+            "List": [
+              {
+                "Text": "name"
+              }
+            ]
+          }
+        }
+      }
+    ]
+  },
+  "mappings": {
+    "List": []
+  },
+  "namespace": {
+    "Text": "inheritance"
+  },
+  "property_defs": {
+    "List": [
+      {
+        "Map": {
+          "name": {
+            "Text": "name"
+          },
+          "required": {
+            "Bool": true
+          },
+          "type": {
+            "Text": "Text"
+          }
+        }
+      },
+      {
+        "Map": {
+          "name": {
+            "Text": "reports"
+          },
+          "required": {
+            "Bool": false
+          },
+          "type": {
+            "Text": "Int"
+          }
+        }
+      },
+      {
+        "Map": {
+          "name": {
+            "Text": "salary"
+          },
+          "nullable": {
+            "Bool": true
+          },
+          "required": {
+            "Bool": false
+          },
+          "type": {
+            "Text": "Float"
+          }
+        }
+      }
+    ]
+  },
+  "relationships": {
+    "List": []
+  },
+  "version": {
+    "Text": "2.3"
+  }
+}
