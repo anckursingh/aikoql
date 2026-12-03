@@ -284,11 +284,16 @@ impl ClickHouseConnector {
                 ));
             }
             Err(ureq::Error::Transport(t)) => {
-                return Err(if is_timeout(&t, started.elapsed(), self.limit) {
-                    "clickhouse timed out".into()
-                } else {
-                    "clickhouse unreachable".into()
-                });
+                // a connect that never completed (refused, or no answer within the limit) is an unreachable host; "timed out" is a server that stalled
+                return Err(
+                    if t.kind() != ureq::ErrorKind::ConnectionFailed
+                        && is_timeout(&t, started.elapsed(), self.limit)
+                    {
+                        "clickhouse timed out".into()
+                    } else {
+                        "clickhouse unreachable".into()
+                    },
+                );
             }
         };
         if resp.status() >= 300 {
@@ -994,6 +999,26 @@ mod tests {
             seen.iter()
                 .map(|r| r.lines().next().unwrap().to_string())
                 .collect::<Vec<_>>()
+        );
+    }
+
+    /// A host that never answers the connect is unreachable, not "timed out" (that is a server that accepted and then stalled). Windows reports a refused connection only
+    /// after ~2 s, past a 1 s connect limit, which made a refusal read as a timeout there; a blackholed address shows the same on every OS.
+    #[test]
+    fn a_connect_that_never_completes_is_unreachable() {
+        let started = std::time::Instant::now();
+        let e =
+            ClickHouseConnector::connect_with_timeout("http://10.255.255.1:8123", "d", Some(500))
+                .err()
+                .unwrap();
+        assert!(
+            e.contains("unreachable"),
+            "{e} after {:?}",
+            started.elapsed()
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "the connect limit holds"
         );
     }
 
