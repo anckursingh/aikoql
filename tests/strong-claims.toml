@@ -479,13 +479,13 @@ evidence = "tdd005_descending_seq_memtable_inserts_keep_the_newest_head"
 
 [[claim]]
 file = "crates/storage/aikoql-v2/tests/allocation_scaling.rs"
-line = 306
+line = 322
 text = "// chain (the plan row's \"O(v) insert\", ~50M element moves here)."
 evidence = "tdd005_descending_seq_memtable_inserts_keep_the_newest_head"
 
 [[claim]]
 file = "crates/storage/aikoql-v2/tests/allocation_scaling.rs"
-line = 315
+line = 331
 text = "// The O(v) path must not corrupt the head: the highest seq answers."
 evidence = "tdd005_descending_seq_memtable_inserts_keep_the_newest_head"
 
