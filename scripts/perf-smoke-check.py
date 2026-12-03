@@ -20,6 +20,7 @@ Baseline shape (artifacts/storage-engine-v2/perf-smoke-baseline.json):
 }
 """
 import json
+import os
 import re
 import sys
 
@@ -43,8 +44,9 @@ FSYNC_BOUND = 8.0
 # cancels out (measured 1.00-1.04 syncs per commit across runs whose
 # absolute wall moved 25%), so it takes a same-machine bound — gate 5's
 # 1.5x — which one extra sync per commit (2.0x) cannot pass.
-SYNC_BOUND = 1.5
-BASE = "artifacts/storage-engine-v2/perf-smoke-baseline.json"
+SYNC_BOUND = 1.35
+# one baseline per runner OS: the Windows file is the default, the Linux job sets PERF_SMOKE_BASELINE
+BASE = os.environ.get("PERF_SMOKE_BASELINE", "artifacts/storage-engine-v2/perf-smoke-baseline.json")
 SMOKE = "artifacts/storage-engine-v2/result-smoke.json"
 HOTHEAD = "artifacts/storage-engine-v2/hot-head.md"
 COMPACT = "artifacts/storage-engine-v2/compact-smoke.json"

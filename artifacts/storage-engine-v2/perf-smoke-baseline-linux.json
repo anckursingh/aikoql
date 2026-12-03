@@ -1,0 +1,15 @@
+{
+  "generated_at": "2026-09-25T07:45:00Z",
+  "machine": "linux/x86_64 GitHub ubuntu-latest (starting values: the laptop reference cells, write_per_sync from darwin's 1.00-1.04 plus ext4 headroom; pin from the first Linux runs)",
+  "note": "AK-3: the Linux perf smoke job's baseline (PERF_SMOKE_BASELINE). Same cells and budgets as the Windows file; write_per_sync 1.2 until the first Linux CI runs measure it, then re-base to their median.",
+  "cells": {
+    "w1_ko_get_p50_ns": 6600.0,
+    "w2_head_get_p50_ns": 6300.0,
+    "write_p50_ns": 747055.0,
+    "write_per_sync": 1.2,
+    "scan_p50_ns": 99300.0,
+    "hot_head_p50_ns": 1300.0,
+    "compact_wall_ms": 37.0,
+    "compact_allocs": 50885.0
+  }
+}

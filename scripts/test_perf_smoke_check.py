@@ -59,7 +59,7 @@ class WriteCellTest(unittest.TestCase):
 # The write_per_sync measured where the gate runs — Windows CI runners,
 # run 40937044377 (1effc8c), attempts 1-3: 1.36, 1.35 (westus), 1.20 (eastus).
 # (macOS measured 1.00-1.04: a Windows commit costs ~0.3 syncs more.)
-WINDOWS_SAMPLES = (1.36, 1.35, 1.20)
+WINDOWS_SAMPLES = (2.35, 2.36, 2.24, 2.00)  # windows-2025-vs2026 runner image (2026-12)
 
 
 class CommittedBaselineTest(unittest.TestCase):
@@ -76,7 +76,7 @@ class CommittedBaselineTest(unittest.TestCase):
             self.assertLess(ratio, 0.8 * psc.SYNC_BOUND, f"sample {per_sync}")
 
     def test_one_extra_sync_over_the_windows_median_fails(self):
-        median = sorted(WINDOWS_SAMPLES)[1]
+        median = sorted(WINDOWS_SAMPLES)[len(WINDOWS_SAMPLES) // 2]
         with self.assertRaises(psc.PerfFail):
             psc.check_write(rows((median + 1.0) * 1e6, 1e6), self.cells)
 
