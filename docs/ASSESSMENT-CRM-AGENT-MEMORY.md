@@ -175,7 +175,7 @@ HTTP, the native protocol, OIDC and multi-user sign-in were not exercised.
 - AK-9: memory and latency at larger stores. Only one store size has been measured.
 - Acceptance test 6 is measured for one workload: 10 tenants of 1,000 memories, with a p95 search time of 814 ms. The CRM agent's real time budget and memory limit are still to be set and checked.
 - Acceptance test 7: answer quality with and without this memory on a fixed test set. It waits on read access to the CRM's Neon Postgres and ClickHouse events data, which the owner will provide.
-- AK-3 remainder: pin the Linux perf-smoke values from the job's first CI run, then make the job blocking.
+- AK-3 remainder: the Linux write and read cells are pinned from three CI runs (write_per_sync 1.88–2.13, pinned at 2.0). The hot-head and compaction cells were never measured on Linux, because every run stopped at the write cell; the checker now measures every cell before failing. Pin those three from the next run, then make the job blocking.
 - Release 0.6.0 after PR #58 merges.
 
 **Parked for aikoql-cloud** (decisions are made in the aikoql-cloud project, not in this engine)

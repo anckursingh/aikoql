@@ -81,6 +81,63 @@ class CommittedBaselineTest(unittest.TestCase):
             psc.check_write(rows((median + 1.0) * 1e6, 1e6), self.cells)
 
 
+# Linux CI runners (ubuntu-latest), runs 47057488844 / 47069617047 / 47076282144 (2026-12-03)
+LINUX_SAMPLES = (2.13, 1.88, 1.95)
+
+
+class LinuxBaselineTest(unittest.TestCase):
+    def setUp(self):
+        import json
+
+        path = HERE.parent / "artifacts/storage-engine-v2/perf-smoke-baseline-linux.json"
+        self.cells = json.loads(path.read_text(encoding="utf-8"))["cells"]
+
+    def test_the_measured_linux_spread_keeps_its_headroom(self):
+        for per_sync in LINUX_SAMPLES:
+            ratio = psc.check_write(rows(per_sync * 1e6, 1e6), self.cells)
+            self.assertLess(ratio, 0.8 * psc.SYNC_BOUND, f"sample {per_sync}")
+
+    def test_one_extra_sync_over_the_linux_median_fails(self):
+        median = sorted(LINUX_SAMPLES)[len(LINUX_SAMPLES) // 2]
+        with self.assertRaises(psc.PerfFail):
+            psc.check_write(rows((median + 1.0) * 1e6, 1e6), self.cells)
+
+
+class EveryCellReportedTest(unittest.TestCase):
+    """Three Linux runs stopped at the write cell, so the hot-head and compaction cells were never measured there:
+    one over-budget cell must not hide the others."""
+
+    def test_an_over_budget_cell_still_reports_the_rest_then_fails(self):
+        import contextlib
+        import io
+        import tempfile
+
+        cells = {"w1_ko_get_p50_ns": 1, "w2_head_get_p50_ns": 1, "scan_p50_ns": 1, "write_p50_ns": 1,
+                 "write_per_sync": 1.0, "hot_head_p50_ns": 1000, "compact_wall_ms": 50, "compact_allocs": 100}
+        fresh = {(BACKEND, "KO get (W1)"): 1.0, (BACKEND, "head get (W2)"): 1.0, (BACKEND, "type scan (W5)"): 1.0,
+                 **rows(3e6, 1e6)}  # 3 syncs per commit: over budget
+        with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as f:
+            f.write("- P50: 900 ns\n")
+        saved = {k: getattr(psc, k) for k in ("validate_smoke_cells", "validate_1m", "load", "check_fresh", "HOTHEAD")}
+        psc.validate_smoke_cells = lambda _p: cells
+        psc.validate_1m = lambda _p, **_k: fresh
+        psc.load = lambda _p: {"cells": {"compact_wall_samples": [40, 41, 42], "compact_allocs": 90}}
+        psc.check_fresh = lambda _p, _d: None
+        psc.HOTHEAD = f.name
+        out, err = io.StringIO(), io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as e:
+                psc.main()
+        finally:
+            for k, v in saved.items():
+                setattr(psc, k, v)
+            Path(f.name).unlink()
+        self.assertEqual(e.exception.code, 1)
+        for line in ("hot_head_p50_ns", "compact_wall_ms", "compact_allocs"):
+            self.assertIn(line, out.getvalue())
+        self.assertIn("ingestion (W6)", err.getvalue())
+
+
 class CompactWallTest(unittest.TestCase):
     """The compaction cell is the median of several merges: c2af329's perf
     run failed on ONE stalled merge (361 ms; the same code reads 49-102 ms,
