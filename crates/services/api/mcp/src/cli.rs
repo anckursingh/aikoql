@@ -199,25 +199,44 @@ pub(crate) fn dispatch(args: &[String], subcmd: Option<&str>, subcmd_idx: Option
             let tail: Vec<&str> = subcmd_idx
                 .map(|i| args.iter().skip(i + 2).map(String::as_str).collect())
                 .unwrap_or_default();
-            let (mut url, mut keep) = (None, None);
+            let (mut url, mut keep, mut days) = (None, None, None);
             let mut it = tail.iter();
             while let Some(a) = it.next() {
                 match *a {
                     "--archive" => url = it.next().map(|s| s.to_string()),
                     "--keep" => keep = it.next().and_then(|v| v.parse::<usize>().ok()),
+                    "--older-than-days" => {
+                        days = it
+                            .next()
+                            .and_then(|v| v.parse::<u64>().ok())
+                            .filter(|d| *d > 0)
+                    }
                     _ => keep = None,
                 }
             }
-            let (Some(url), Some(keep)) = (url, keep.filter(|k| *k > 0)) else {
+            let keep = keep.filter(|k| *k > 0);
+            let (Some(url), true) = (url, keep.is_some() || days.is_some()) else {
                 eprintln!(
-                    "Usage: aikoql archive-prune --archive DIR|s3://BUCKET[/PREFIX] --keep N"
+                    "Usage: aikoql archive-prune --archive DIR|s3://BUCKET[/PREFIX] (--keep N | --older-than-days D)"
                 );
                 std::process::exit(2);
             };
             let pruned = crate::archive::open_store(&url, std::time::Duration::from_secs(60))
-                .and_then(|store| crate::archive::prune(&*store, keep));
+                .and_then(|store| {
+                    // the stricter of the two limits
+                    let by_days = days
+                        .map(|d| crate::archive::keep_for_days(&*store, d))
+                        .transpose()?;
+                    let keep = match (keep, by_days) {
+                        (Some(a), Some(b)) => a.min(b),
+                        (a, b) => a.or(b).unwrap_or(1),
+                    };
+                    crate::archive::prune(&*store, keep).map(|n| (n, keep))
+                });
             match pruned {
-                Ok(n) => eprintln!("pruned {n} objects (keeping the newest {keep} snapshots)"),
+                Ok((n, keep)) => {
+                    eprintln!("pruned {n} objects (keeping the newest {keep} snapshots)")
+                }
                 Err(e) => {
                     eprintln!("archive-prune: {e}");
                     std::process::exit(1);

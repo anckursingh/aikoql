@@ -2059,7 +2059,18 @@ fn a_network_caller_cannot_restore_from_a_directory_outside_the_database_directo
     std::fs::create_dir_all(db.parent().unwrap()).unwrap();
     let net = serde_json::json!({"backup": out.to_str().unwrap(), "confine_paths": true});
     // refused before the storage admin is even consulted
-    let e = crate::tools::tool_restore(&net, None, db.to_str().unwrap()).expect_err("outside");
+    let e = crate::tools::tool_restore(
+        &crate::Kernel::open(
+            std::sync::Arc::new(aikoql_kernel::MemoryEngine::new()),
+            std::sync::Arc::new(crate::SystemClock),
+            0,
+        )
+        .unwrap(),
+        &net,
+        None,
+        db.to_str().unwrap(),
+    )
+    .expect_err("outside");
     assert!(e.contains("outside"), "{e}");
     let _ = std::fs::remove_dir_all(out);
     let _ = std::fs::remove_dir_all(db.parent().unwrap());
@@ -2096,4 +2107,114 @@ fn the_reranker_loads_by_choice_and_is_off_when_the_default_is_not_installed() {
             assert!(r.model_id().contains("ms-marco"));
         }
     }
+}
+
+/// AK-7: a local backup does not consult the archive's ledger, so restoring one taken before an erase brought the record
+/// back. The live store knows its erasures: the restore collects them first and erases them again after.
+#[test]
+fn restoring_a_local_backup_erases_again_what_the_live_store_had_erased() {
+    use aikoql_kernel::{ForgetMode, KnowledgeContext, Metadata, RememberRequest, Subject};
+    let root = std::env::temp_dir().join(format!("aikoql-ak7-localrestore-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let db = root.join("kb");
+    let db_s = db.to_str().unwrap();
+    let (k, admin) = crate::engine::open_kernel_auto(db_s).unwrap();
+    let admin = admin.unwrap();
+    let who = KnowledgeContext::from(Subject::with_roles("t", &["admin"]));
+    let meta = |t: &str| Metadata {
+        type_name: t.into(),
+        tenant: None,
+        schema_version: 1,
+        tags: vec![],
+    };
+    let keep = k
+        .remember(RememberRequest::create(who.clone(), meta("note")))
+        .unwrap()
+        .koid;
+    let canary = k
+        .remember(RememberRequest::create(who.clone(), meta("note")))
+        .unwrap()
+        .koid;
+    let bk = crate::tools::tool_backup(&k, db_s, Some(admin.as_ref())).unwrap();
+    k.forget(who.clone(), &canary, ForgetMode::Erase, None, None)
+        .unwrap();
+    let r = crate::tools::tool_restore(
+        &k,
+        &serde_json::json!({"backup": bk["backup"]}),
+        Some(admin.as_ref()),
+        db_s,
+    )
+    .unwrap();
+    assert!(
+        k.get(who.clone(), &canary).is_err(),
+        "the backup brought the erased record back: {r}"
+    );
+    assert!(k.get(who, &keep).is_ok(), "the other record is restored");
+    assert_eq!(r["erasures_reapplied"], 1, "{r}");
+    drop(k);
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_dir_all(bk["backup"].as_str().unwrap());
+}
+
+/// AK-7 step 4: erasing a record erases what was derived from it alone (down the chain), and keeps a record that still
+/// has another premise; the reply lists what was erased with it.
+#[test]
+fn erasing_a_record_erases_what_was_derived_only_from_it() {
+    use aikoql_kernel::{DeriveRequest, KnowledgeContext, Metadata, RememberRequest, Subject};
+    let k = crate::Kernel::open(
+        std::sync::Arc::new(aikoql_kernel::MemoryEngine::new()),
+        std::sync::Arc::new(crate::SystemClock),
+        0,
+    )
+    .unwrap();
+    let who = Subject::with_roles("t", &["admin"]);
+    let meta = |t: &str| Metadata {
+        type_name: t.into(),
+        tenant: None,
+        schema_version: 1,
+        tags: vec![],
+    };
+    let make = |t: &str| {
+        k.remember(RememberRequest::create(
+            KnowledgeContext::from(who.clone()),
+            meta(t),
+        ))
+        .unwrap()
+        .koid
+    };
+    let derive = |sources: Vec<aikoql_kernel::KOID>| {
+        let mut r = DeriveRequest::new(who.clone(), "fact");
+        r.sources = sources;
+        r.operation = "inference".into();
+        r.actor = "t".into();
+        r.evidence = vec![aikoql_kernel::Evidence::new(
+            "doc/x.md",
+            aikoql_kernel::EvidenceMethod::DocExtraction,
+        )];
+        k.derive(r).unwrap().koid
+    };
+    let (a, b) = (make("note"), make("note"));
+    let d = derive(vec![a]);
+    let f = derive(vec![d]);
+    let e = derive(vec![a, b]);
+    let out = crate::tools::tool_forget(
+        &k,
+        &serde_json::json!({"subject": "t", "roles": ["admin"], "koid": a.to_hex(), "mode": "erase"}),
+    )
+    .unwrap();
+    let ctx = KnowledgeContext::from(who);
+    assert!(
+        k.get(ctx.clone(), &d).is_err() && k.get(ctx.clone(), &f).is_err(),
+        "derived only from the erased record: {out}"
+    );
+    assert!(
+        k.get(ctx, &e).is_ok(),
+        "a record with another premise stays"
+    );
+    let cascaded = out["cascaded"].to_string();
+    assert!(
+        cascaded.contains(&d.to_hex()) && cascaded.contains(&f.to_hex()),
+        "{out}"
+    );
 }

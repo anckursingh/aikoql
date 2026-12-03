@@ -60,12 +60,8 @@ const REFRESH_RETRY_SECS: u64 = 30;
 /// The longest one credential request may take, connect included.
 const CRED_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// ureq's `timeout` does not cover the connect, whose own default is 30 s: both are set, the connect never above that default.
 fn agent_with(timeout: Duration) -> ureq::Agent {
-    ureq::AgentBuilder::new()
-        .timeout_connect(timeout.min(Duration::from_secs(30)))
-        .timeout(timeout)
-        .build()
+    crate::tls::agent_builder(timeout).build()
 }
 
 fn cred_agent(timeout: Duration) -> ureq::Agent {
@@ -332,12 +328,17 @@ impl S3 {
                     self.cred_agent.clone(),
                 );
                 std::thread::spawn(move || {
-                    match src.fetch(&agent) {
-                        Ok(fresh) => *creds.lock().unwrap_or_else(|p| p.into_inner()) = fresh,
-                        Err(_) => {
-                            retry_at.store(now_secs() + REFRESH_RETRY_SECS, Ordering::Relaxed)
+                    // wait before asking again, after a failure and after credentials that are themselves close to
+                    // expiry; never past half of what those have left, so the next refresh comes before they lapse
+                    let pause = match src.fetch(&agent) {
+                        Ok(fresh) => {
+                            let left = fresh.1.saturating_sub(now_secs());
+                            *creds.lock().unwrap_or_else(|p| p.into_inner()) = fresh;
+                            REFRESH_RETRY_SECS.min(left / 2).max(1)
                         }
-                    }
+                        Err(_) => REFRESH_RETRY_SECS,
+                    };
+                    retry_at.store(now_secs() + pause, Ordering::Relaxed);
                     busy.store(false, Ordering::Release);
                 });
             }
@@ -993,6 +994,90 @@ mod tests {
         }
         assert_eq!(s3.current_creds().unwrap().akid, "ROLEAKID");
         assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_refresh_that_returns_short_lived_credentials_is_not_repeated_on_every_request() {
+        // the endpoint keeps answering with credentials inside the refresh margin: ask again only after the retry pause
+        let a = amz_date(now_secs() + 60);
+        let iso = format!(
+            "{}-{}-{}T{}:{}:{}Z",
+            &a[0..4],
+            &a[4..6],
+            &a[6..8],
+            &a[9..11],
+            &a[11..13],
+            &a[13..15]
+        );
+        let (base, seen) = fake(vec![("GET /c", json("Token", &iso))]);
+        let mut s3 = S3::new(
+            None,
+            "b".into(),
+            "r".into(),
+            creds(),
+            Duration::from_secs(5),
+        );
+        s3.source = Some(Arc::new(Source::Container {
+            url: format!("{base}/c"),
+            auth: None,
+            auth_file: None,
+        }));
+        *s3.creds.lock().unwrap() = (creds(), now_secs() + 60);
+        for _ in 0..50 {
+            s3.current_creds().unwrap();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(
+            seen.lock().unwrap().len(),
+            1,
+            "asked again on every request"
+        );
+    }
+
+    #[test]
+    fn the_pause_after_a_refresh_never_outlasts_the_credentials_it_returned() {
+        // credentials valid for 10 s: the next refresh must be allowed before they expire, not 30 s later
+        let a = amz_date(now_secs() + 10);
+        let iso = format!(
+            "{}-{}-{}T{}:{}:{}Z",
+            &a[0..4],
+            &a[4..6],
+            &a[6..8],
+            &a[9..11],
+            &a[11..13],
+            &a[13..15]
+        );
+        let (base, _seen) = fake(vec![("GET /c", json("Token", &iso))]);
+        let mut s3 = S3::new(
+            None,
+            "b".into(),
+            "r".into(),
+            creds(),
+            Duration::from_secs(5),
+        );
+        s3.source = Some(Arc::new(Source::Container {
+            url: format!("{base}/c"),
+            auth: None,
+            auth_file: None,
+        }));
+        *s3.creds.lock().unwrap() = (creds(), now_secs() + 60);
+        s3.current_creds().unwrap();
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        while s3.refreshing.load(Ordering::Acquire) || s3.retry_at.load(Ordering::Relaxed) == 0 {
+            assert!(
+                std::time::Instant::now() < until,
+                "the refresh never finished"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let pause = s3
+            .retry_at
+            .load(Ordering::Relaxed)
+            .saturating_sub(now_secs());
+        assert!(
+            pause < 10,
+            "a pause of {pause} s outlasts credentials valid for 10 s"
+        );
     }
 
     #[test]

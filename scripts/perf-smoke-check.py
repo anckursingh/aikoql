@@ -20,6 +20,7 @@ Baseline shape (artifacts/storage-engine-v2/perf-smoke-baseline.json):
 }
 """
 import json
+import os
 import re
 import sys
 
@@ -43,8 +44,9 @@ FSYNC_BOUND = 8.0
 # cancels out (measured 1.00-1.04 syncs per commit across runs whose
 # absolute wall moved 25%), so it takes a same-machine bound — gate 5's
 # 1.5x — which one extra sync per commit (2.0x) cannot pass.
-SYNC_BOUND = 1.5
-BASE = "artifacts/storage-engine-v2/perf-smoke-baseline.json"
+SYNC_BOUND = 1.35
+# one baseline per runner OS: the Windows file is the default, the Linux job sets PERF_SMOKE_BASELINE
+BASE = os.environ.get("PERF_SMOKE_BASELINE", "artifacts/storage-engine-v2/perf-smoke-baseline.json")
 SMOKE = "artifacts/storage-engine-v2/result-smoke.json"
 HOTHEAD = "artifacts/storage-engine-v2/hot-head.md"
 COMPACT = "artifacts/storage-engine-v2/compact-smoke.json"
@@ -54,6 +56,10 @@ SYNC_REF = "machine sync (ref)"
 
 class PerfFail(Exception):
     pass
+
+
+class OverBudget(PerfFail):
+    """A measured cell over its budget (the others are still measured); a plain PerfFail is missing data."""
 
 
 def die(msg):
@@ -94,7 +100,7 @@ def check_write(fresh, cells):
         f"vs baseline {want:.2f} = {ratio:.2f}x (bound {SYNC_BOUND}x)"
     )
     if ratio > SYNC_BOUND:
-        raise PerfFail(f"ingestion (W6) {ratio:.2f}x per machine sync vs baseline — over the {SYNC_BOUND}x budget")
+        raise OverBudget(f"ingestion (W6) {ratio:.2f}x per machine sync vs baseline — over the {SYNC_BOUND}x budget")
     return ratio
 
 
@@ -109,6 +115,7 @@ def main():
         hint = " (did the run set STORAGE_PERF_SMOKE=1?)" if e.unreadable else ""
         die(f"{e}{hint}")
 
+    over = []  # an over-budget cell is reported and the rest still measured; missing data stops at once
     for key, label in (
         ("w1_ko_get_p50_ns", "KO get (W1)"),
         ("w2_head_get_p50_ns", "head get (W2)"),
@@ -121,7 +128,7 @@ def main():
         ratio = got / want
         print(f"{key}: {got:.0f} ns vs baseline {want:.0f} ns = {ratio:.2f}x (bound {BOUND}x)")
         if ratio > BOUND:
-            die(f"{label} {ratio:.2f}x vs baseline — over the {BOUND}x budget")
+            over.append(f"{label} {ratio:.2f}x vs baseline — over the {BOUND}x budget")
     # review W2 write throughput — judged per machine sync (check_write);
     # the absolute cell is reported, not gated
     write = fresh.get((BACKEND, "ingestion (W6)"))
@@ -130,6 +137,8 @@ def main():
               f"{write / cells['write_p50_ns']:.2f}x (reported; the gate is write_per_sync)")
     try:
         check_write(fresh, cells)
+    except OverBudget as e:
+        over.append(str(e))
     except PerfFail as e:
         die(str(e))
 
@@ -146,7 +155,7 @@ def main():
     ratio = got_ns / want_ns
     print(f"hot_head_p50_ns: {got_ns} ns vs baseline {want_ns:.0f} ns = {ratio:.2f}x (bound {BOUND}x)")
     if ratio > BOUND:
-        die(f"hot-head {ratio:.2f}x vs baseline — over the {BOUND}x budget")
+        over.append(f"hot-head {ratio:.2f}x vs baseline — over the {BOUND}x budget")
 
     try:
         compact = load(COMPACT)
@@ -168,7 +177,9 @@ def main():
         ratio = got / want
         print(f"{key}: {got:.0f} vs baseline {want:.0f} = {ratio:.2f}x (bound {bound}x)")
         if ratio > bound:
-            die(f"{key} {ratio:.2f}x vs baseline — over the {bound}x budget")
+            over.append(f"{key} {ratio:.2f}x vs baseline — over the {bound}x budget")
+    if over:
+        die("; ".join(over))
     print("PERF SMOKE OK")
 
 

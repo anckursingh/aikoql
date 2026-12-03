@@ -242,6 +242,7 @@ fn knowledge_event_strategy() -> impl Strategy<Value = KnowledgeEvent> {
                     signature,
                     audit_signature: None,
                     note,
+                    note_hash: None,
                 }
             },
         )

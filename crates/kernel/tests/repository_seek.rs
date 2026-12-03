@@ -62,6 +62,7 @@ fn ke(seq: u64) -> KnowledgeEvent {
         signature: None,
         audit_signature: None,
         note: None,
+        note_hash: None,
     }
 }
 

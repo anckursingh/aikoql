@@ -373,7 +373,7 @@ fn search_memory_files(args: &J) -> Result<J, String> {
 }
 
 /// AG-10: the KO type a memory is stored as.
-const MEMORY_TYPE: &str = "Memory";
+pub(crate) const MEMORY_TYPE: &str = "Memory";
 
 /// The caller's own current Memory KO named `name` (type scans skip
 /// deleted objects; another principal's shared memory is readable, never
@@ -926,18 +926,29 @@ pub(crate) fn tool_memory_delete(k: &Kernel, args: &J) -> Result<J, String> {
         req["mode"] = json!("tombstone");
         crate::tools::tool_forget(k, &req)?;
     }
+    let from_file = remove_memory_file(&dir, name)?;
+    if description.is_empty() {
+        description = from_file;
+    }
+    Ok(json!({"deleted": true, "name": name, "file": filename, "description": description}))
+}
+
+/// Remove a memory's file and its MEMORY.md line; returns the file's description ("" when there was none).
+/// Also run when a memory's record is legally erased (AK-7): the next start's import would otherwise bring it back.
+pub(crate) fn remove_memory_file(dir: &str, name: &str) -> Result<String, String> {
+    let filename = format!("{}.md", name);
+    let filepath = std::path::PathBuf::from(dir).join(&filename);
+    let mut description = String::new();
     if filepath.exists() {
         let raw = std::fs::read_to_string(&filepath)
             .map_err(|e| format!("cannot read '{}': {}", filepath.display(), e))?;
-        if description.is_empty() {
-            description = parse_memory_frontmatter(&raw)
-                .map(|(_, d, _, _)| d)
-                .unwrap_or_default();
-        }
+        description = parse_memory_frontmatter(&raw)
+            .map(|(_, d, _, _)| d)
+            .unwrap_or_default();
         std::fs::remove_file(&filepath)
             .map_err(|e| format!("cannot delete '{}': {}", filepath.display(), e))?;
     }
-    let index_path = std::path::PathBuf::from(&dir).join("MEMORY.md");
+    let index_path = std::path::PathBuf::from(dir).join("MEMORY.md");
     if index_path.exists() {
         let existing = std::fs::read_to_string(&index_path)
             .map_err(|e| format!("cannot read MEMORY.md: {}", e))?;
@@ -954,7 +965,7 @@ pub(crate) fn tool_memory_delete(k: &Kernel, args: &J) -> Result<J, String> {
         std::fs::write(&index_path, &cleaned)
             .map_err(|e| format!("cannot update MEMORY.md: {}", e))?;
     }
-    Ok(json!({"deleted": true, "name": name, "file": filename, "description": description}))
+    Ok(description)
 }
 
 /// AG-10: import a memory directory into the knowledge base once — a file
@@ -1092,6 +1103,118 @@ mod tests {
                     "memory_dir": dir.to_str().unwrap()}),
         )
         .unwrap()
+    }
+
+    /// AK-7 step 4: erasing a memory's record removes its file and its MEMORY.md line, so the next start's import
+    /// cannot bring it back.
+    #[test]
+    fn erasing_a_memory_removes_its_file_so_an_import_cannot_bring_it_back() {
+        let k = Kernel::open(
+            Arc::new(MemoryEngine::new()),
+            Arc::new(ManualClock::new(10_000)),
+            7,
+        )
+        .unwrap();
+        let dir = std::env::temp_dir().join(format!("ak7-memory-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let r = tool_memory_store(
+            &k,
+            &json!({"subject": "alice", "name": "secret-note", "description": "CANARY-desc", "content": "CANARY-body",
+                    "memory_dir": dir.to_str().unwrap()}),
+        )
+        .unwrap();
+        assert!(dir.join("secret-note.md").exists());
+        crate::tools::tool_forget(
+            &k,
+            &json!({"subject": "alice", "koid": r["koid"], "mode": "erase", "memory_dir": dir.to_str().unwrap()}),
+        )
+        .unwrap();
+        assert!(
+            !dir.join("secret-note.md").exists(),
+            "the erased memory's file stayed"
+        );
+        let index = std::fs::read_to_string(dir.join("MEMORY.md")).unwrap_or_default();
+        assert!(
+            !index.contains("CANARY"),
+            "MEMORY.md still names the erased memory: {index}"
+        );
+        assert_eq!(
+            import_memory_dir(&k, dir.to_str().unwrap()).unwrap(),
+            0,
+            "the import brought it back"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_admin_erasing_a_tenants_memory_removes_the_file_in_that_tenants_directory() {
+        let k = Kernel::open(
+            Arc::new(MemoryEngine::new()),
+            Arc::new(ManualClock::new(10_000)),
+            7,
+        )
+        .unwrap();
+        let dir = std::env::temp_dir().join(format!("ak7-memory-tenant-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let r = tool_memory_store(
+            &k,
+            &json!({"subject": "alice", "tenant": "t1", "name": "tenant-note", "description": "d", "content": "CANARY-tenant",
+                    "memory_dir": dir.to_str().unwrap()}),
+        )
+        .unwrap();
+        let file = std::path::PathBuf::from(r["path"].as_str().unwrap());
+        assert!(
+            file.exists() && file.starts_with(dir.join("tenants")),
+            "{r}"
+        );
+        crate::tools::tool_forget(
+            &k,
+            &json!({"subject": "root", "roles": ["admin"], "koid": r["koid"], "mode": "erase", "memory_dir": dir.to_str().unwrap()}),
+        )
+        .unwrap();
+        assert!(
+            !file.exists(),
+            "the tenant's memory file stayed after an admin erased the record"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_memory_file_the_erase_cannot_remove_is_reported_and_the_erase_still_succeeds() {
+        let k = Kernel::open(
+            Arc::new(MemoryEngine::new()),
+            Arc::new(ManualClock::new(10_000)),
+            7,
+        )
+        .unwrap();
+        let dir = std::env::temp_dir().join(format!("ak7-memory-stuck-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let r = tool_memory_store(
+            &k,
+            &json!({"subject": "alice", "name": "stuck", "description": "d", "content": "c", "memory_dir": dir.to_str().unwrap()}),
+        )
+        .unwrap();
+        // a directory where the file was: removing it as a file fails
+        std::fs::remove_file(dir.join("stuck.md")).unwrap();
+        std::fs::create_dir(dir.join("stuck.md")).unwrap();
+        let out = crate::tools::tool_forget(
+            &k,
+            &json!({"subject": "alice", "koid": r["koid"], "mode": "erase", "memory_dir": dir.to_str().unwrap()}),
+        )
+        .expect("the erase happened: it must not read as failed");
+        assert!(
+            out["memory_file_left"]
+                .as_str()
+                .is_some_and(|m| m.contains("stuck.md")),
+            "{out}"
+        );
+        let koid = KOID::from_hex(r["koid"].as_str().unwrap()).unwrap();
+        assert!(
+            k.get(subject_of(&json!({"subject": "alice"})), &koid)
+                .is_err(),
+            "the record must be erased"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn entities_of(k: &Kernel, r: &J) -> (Option<Value>, Option<Value>) {

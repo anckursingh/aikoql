@@ -6,7 +6,7 @@
 
 use crate::SchedulerJob;
 use aikoql_kernel::knowledge::kom::*;
-use aikoql_kernel::transaction::kernel::{ForgetMode, Kernel, KnowledgeContext, Subject};
+use aikoql_kernel::transaction::kernel::{Kernel, KnowledgeContext, Subject};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
@@ -82,22 +82,17 @@ impl SchedulerJob for CompactionJob {
 
 fn compact(kernel: &Kernel) -> KResult<usize> {
     let heads = kernel.scan_heads()?;
-    let mut count = 0;
-    for (koid, _version, _ts, state) in &heads {
-        if *state == LifecycleState::Deleted
-            && kernel
-                .forget(
-                    KnowledgeContext::new(Subject::new("compaction")),
-                    koid,
-                    ForgetMode::Erase,
-                    None,
-                    Some("periodic compaction".into()),
-                )
-                .is_ok()
-        {
-            count += 1;
-        }
-    }
+    let deleted: Vec<_> = heads
+        .iter()
+        .filter(|(_, _, _, state)| *state == LifecycleState::Deleted)
+        .map(|(koid, ..)| *koid)
+        .collect();
+    // one scan of the idempotency rows for the whole run (AK-7: an erase deletes the rows naming its record)
+    let count = kernel
+        .erase_many(KnowledgeContext::new(Subject::new("compaction")), &deleted)
+        .iter()
+        .filter(|(_, r)| r.is_ok())
+        .count();
     Ok(count)
 }
 

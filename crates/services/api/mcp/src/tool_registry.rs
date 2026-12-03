@@ -53,7 +53,7 @@ pub(crate) const TOOL_GROUPS: &[(&str, &str, &[&str])] = &[
     ("coordination", "task claiming, leases and handoffs between agents (AG-41)", &["claim_task", "release_task", "handoff_task"]),
     ("compliance", "audit, compliance and evidence-pack reports", &["audit_report", "compliance_report", "evidence_pack"]),
     ("admin", "backups, storage, indexes, schemas, metrics, jobs", &[
-        "backup", "restore", "list_backups", "verify_backup", "storage_stats", "storage_compact", "storage_checkpoint",
+        "backup", "restore", "list_backups", "verify_backup", "storage_stats", "storage_compact", "storage_checkpoint", "purge_status",
         "index_create", "constraint_diagnostics", "register_schema", "metrics", "job_status", "approve_job", "abi_version",
     ]),
     ("programs", "deployable programs, policies, workflows, triggers, agents, connectors, views, reports", &[
@@ -199,7 +199,7 @@ pub(crate) fn tools_list() -> J {
     let mut all = json!({
         "tools": [
             {"name": "remember", "description": "Commit a knowledge object (or new version) with provenance. Set embed:true for auto-embedding via SemanticEngine (MRFC-0040). Returns KOID+version.", "inputSchema": {"type": "object", "properties": {"subject": subj, "type_name": {"type": "string"}, "koid": koid, "properties": {"type": "object"}, "semantic": {"type": "object"}, "embed": {"type": "boolean", "description": "Request auto-embedding via configured AI provider (MRFC-0040)"}, "expected_version": {"type": "integer"}, "idempotency_key": {"type": "string"}, "note": {"type": "string"}, "trust": trust_prop, "visibility": {"type": "string", "enum": ["private", "shared"], "description": "private: only you (the default for new objects); shared: everyone in your tenant may read, only you write. Omit to keep the current visibility"}, "retention_ms": {"type": "integer", "description": "Declare automatic expiry: the kernel stamps valid_to = now + retention_ms (ms). Expired memory drops out of default-time retrieval but stays readable via get/lineage."}, "valid_from": {"type": "integer", "description": "Validity start (epoch millis) of the claim in the world (T-60): same surface as extensions.valid_from, which wins when both are given"}}, "required": ["type_name"]}},
-            {"name": "forget", "description": "Tombstone a knowledge object, or erase it (mode erase): an erased object is unreachable and the audit chain records the erasure, but its stored bytes can remain in the write-ahead log and in archive snapshots until those are rotated out, so erase is a logical removal, not a physical purge.", "inputSchema": {"type": "object", "properties": {"subject": subj, "koid": koid, "mode": {"type": "string", "enum": ["tombstone", "erase"]}}, "required": ["koid"]}},
+            {"name": "forget", "description": "Tombstone a knowledge object, or erase it (mode erase): an erased object is unreachable at once and the audit chain records the erasure; a background purge then removes its bytes from this server's storage files, standbys and new archive snapshots (purge_status reports it; older archive snapshots keep them until pruned).", "inputSchema": {"type": "object", "properties": {"subject": subj, "koid": koid, "mode": {"type": "string", "enum": ["tombstone", "erase"]}}, "required": ["koid"]}},
             {"name": "summarize_conversation", "description": "Summarize a conversation into a structured summary KO (G13 §38-39). Deterministic verbatim extraction — never invents facts. Buckets: facts/decisions/actions/open_issues/constraints/outcomes/entities, each item carrying speaker + message range + timestamp provenance.", "inputSchema": {"type": "object", "properties": {"subject": subj, "conversation_id": {"type": "string", "description": "Identity of the conversation being summarized (the provenance root)"}, "messages": {"type": "array", "items": {"type": "object", "properties": {"speaker": {"type": "string"}, "ts_ms": {"type": "integer"}, "text": {"type": "string"}}}}, "evidence": {"type": "array", "items": {"type": "object"}, "description": "Canonical evidence entries: {source_artifact, method, location?, revision?, confidence?} — mandatory"}, "note": {"type": "string"}}, "required": ["conversation_id", "messages", "evidence"]}},
             {"name": "evolve", "description": "Transition a knowledge object along its lifecycle (draft->active->verified->archived->deleted).", "inputSchema": {"type": "object", "properties": {"subject": subj, "koid": koid, "to": {"type": "string"}}, "required": ["koid", "to"]}},
             {"name": "derive", "description": "Derive a knowledge object from premise KOs (first-class lineage). Validates every source, wires DERIVED_FROM edges, and stamps a derivation record answering WHY (reason) / FROM WHAT (sources) / DERIVED HOW (operation, model) / BY WHOM (actor) / WHEN (timestamp) / WITH WHICH EVIDENCE.", "inputSchema": {"type": "object", "properties": {"subject": subj, "type_name": {"type": "string"}, "properties": {"type": "object"}, "sources": {"type": "array", "items": {"type": "string"}, "description": "Premise KOIDs (hex)"}, "operation": {"type": "string", "description": "Derivation operation (rule_fired, inference, merge, extraction…)"}, "actor": {"type": "string", "description": "Who performed the derivation (default: subject)"}, "model": {"type": "string", "description": "Model used, if model-assisted"}, "reason": {"type": "string", "description": "Human-readable justification (the WHY)"}, "evidence": {"type": "array", "items": {"type": "object"}, "description": "Canonical evidence entries: {source_artifact, method, location?, revision?, confidence?}"}, "confidence": {"type": "object", "description": "Confidence context override: {score, confirmations, last_verified?}; default derives a baseline from the sources"}}, "required": ["type_name"]}},
@@ -231,6 +231,7 @@ pub(crate) fn tools_list() -> J {
             {"name": "aikoql", "description": "Execute an aikoql query (text-based knowledge query language). Supports MATCH, WHERE, SIMILAR TO, TRAVERSE, AS_OF, BETWEEN, HISTORICAL, EPISTEMIC, RETURN, CREATE, UPDATE, DELETE.", "inputSchema": {"type": "object", "properties": {"params": {"type": "object", "description": "Values for :name placeholders in the query; bound by the server as data (a string holding a double quote is refused)"}, "query": {"type": "string", "description": "aikoql query text"}, "subject": {"type": "string", "description": "Calling principal for ACL (default: query-user)"}}, "required": ["query"]}},
             {"name": "backup", "description": "Create a timestamped backup of the database.", "inputSchema": {"type": "object", "properties": {}}},
             {"name": "restore", "description": "Restore the database from a backup directory.", "inputSchema": {"type": "object", "properties": {"backup": {"type": "string", "description": "Backup path (as returned by `backup`) or entry name from `list_backups`; over the network it must be next to the database file"}}, "required": ["backup"]}},
+            {"name": "purge_status", "description": "AK-7: the newest legal erase, the newest one whose bytes are physically purged from this node's storage files, and whether a purge is still pending.", "inputSchema": {"type": "object", "properties": {}}},
             {"name": "storage_stats", "description": "Design §22 storage admin: write-path, segment, and cache statistics from the storage engine (v2 only).", "inputSchema": {"type": "object", "properties": {}}},
             {"name": "storage_compact", "description": "Design §22 storage admin: trigger a storage-engine compaction and report segment deltas (v2 only).", "inputSchema": {"type": "object", "properties": {}}},
             {"name": "index_create", "description": "Declare a property index over a type's properties (P5-M17b): registers it, rebuilds it from committed state, waits for the maintainer to catch up, then analyzes statistics so the query optimizer can use it. Idempotent: re-declaring the same shape refreshes statistics. An index changes plans, never answers.", "inputSchema": {"type": "object", "properties": {"name": {"type": "string", "description": "Index name (unique)"}, "type_name": {"type": "string", "description": "Type the index covers"}, "properties": {"type": "array", "items": {"type": "string"}, "description": "Property names the index keys on"}}, "required": ["name", "type_name", "properties"]}},
@@ -320,7 +321,7 @@ pub(crate) fn tools_list() -> J {
     }
     all
 }
-pub(crate) fn tool_batch(k: &Kernel, args: &J) -> Result<J, String> {
+pub(crate) fn tool_batch(k: &Kernel, args: &J, db_path: &str) -> Result<J, String> {
     let ops = args
         .get("operations")
         .and_then(|v| v.as_array())
@@ -360,7 +361,7 @@ pub(crate) fn tool_batch(k: &Kernel, args: &J) -> Result<J, String> {
         let r: Result<J, String> = match name {
             "remember" => tool_remember(k, &resolved_op),
             "relate" => tool_relate(k, &resolved_op),
-            "forget" => tool_forget(k, &resolved_op),
+            "forget" => crate::tools::knowledge::tool_forget_at(k, &resolved_op, Some(db_path)),
             // T-57 (P3-008): ordered replay carries corrections/retractions
             // as supersede ops; per-op idempotency_key makes the whole batch
             // converge on re-send.
@@ -436,7 +437,7 @@ pub(crate) fn call_tool(
     let res = match name {
         "remember" => tool_remember(k, args),
         "summarize_conversation" => tool_summarize_conversation(k, args),
-        "forget" => tool_forget(k, args),
+        "forget" => crate::tools::knowledge::tool_forget_at(k, args, Some(db_path)),
         "evolve" => tool_evolve(k, args),
         "derive" => tool_derive(k, args),
         "observe" => tool_observe(k, args),
@@ -467,7 +468,7 @@ pub(crate) fn call_tool(
         "aikoql" => tool_aikoql(k, args),
         "backup" => tool_backup(k, db_path, admin),
         "verify_backup" => tool_verify_backup(args, db_path),
-        "restore" => tool_restore(args, admin, db_path),
+        "restore" => tool_restore(k, args, admin, db_path),
         "list_backups" => tool_list_backups(db_path),
         "metrics" => tool_metrics(k),
         "audit_report" => tool_audit_report(k),
@@ -527,7 +528,7 @@ pub(crate) fn call_tool(
         "memory_store" => tool_memory_store(k, args),
         "memory_update" => tool_memory_update(k, args),
         "memory_delete" => tool_memory_delete(k, args),
-        "batch" => tool_batch(k, args),
+        "batch" => tool_batch(k, args, db_path),
         // P5-M11 (ND-11): the P5-M10-deferred transaction tools — the
         // handle registry is connection-scoped (sv011).
         "txn_begin" | "txn_stage" | "txn_commit" | "txn_rollback" => {
@@ -545,6 +546,7 @@ pub(crate) fn call_tool(
         "constraint_diagnostics" => tool_constraint_diagnostics(k, args),
         "register_schema" => tool_register_schema(k, args),
         "storage_stats" => tool_storage_stats(admin),
+        "purge_status" => crate::purge::tool_purge_status(k),
         "storage_compact" => tool_storage_compact(admin),
         "storage_checkpoint" => tool_storage_checkpoint(admin),
         // P5-M17b (ND-14): declare a property index and analyze behind it —

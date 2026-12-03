@@ -403,6 +403,12 @@ pub(crate) fn metrics(acked: &Acked, head: u64) -> String {
 impl Acked {
     /// R6 — hold log release at `seq` for a non-connection consumer (the
     /// archiver), shown as `label` in the lag series.
+    /// AK-7: true when no standby (and no archive) holds the log: nothing would ever release it.
+    pub(crate) fn has_no_consumer(&self) -> bool {
+        // justified: Mutex poison is unrecoverable
+        self.standbys.lock().unwrap().is_empty()
+    }
+
     pub(crate) fn hold(&self, id: u64, label: &str, seq: u64) {
         // justified: Mutex poison is unrecoverable
         self.standbys

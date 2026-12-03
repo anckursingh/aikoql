@@ -540,6 +540,352 @@ fn t10_forget_erase_removes_versions_but_keeps_proof_possible() {
     );
 }
 
+fn erase(k: &Kernel, koid: &KOID) {
+    k.forget(alice(), koid, ForgetMode::Erase, None, None)
+        .unwrap();
+}
+
+#[test]
+fn t10f_an_update_that_keeps_an_edge_to_an_erased_record_does_not_write_it_back_to_the_index() {
+    // A's stored relationships still name B after B is erased; rewriting A must not restore the index row
+    let (k, _c) = mk();
+    let b = create_fact(&k, &alice(), "b");
+    let edge = || RelationshipRef {
+        rel_type: "cites".into(),
+        target: b,
+        direction: Direction::Outbound,
+    };
+    let mut ra = RememberRequest::create(alice(), meta("a"));
+    ra.relationships.push(edge());
+    let a = k.remember(ra).unwrap().koid;
+    erase(&k, &b);
+    let mut upd = RememberRequest::update(alice(), a, meta("a"));
+    upd.relationships.push(edge());
+    k.remember(upd).unwrap();
+    assert!(
+        k.inbound_edges(&b, None).unwrap().is_empty(),
+        "the edge to the erased record came back"
+    );
+    assert!(k
+        .outbound_edges(&a, None)
+        .unwrap()
+        .iter()
+        .all(|(_, d)| *d != b));
+}
+
+#[test]
+fn t10g_an_edge_to_a_record_created_again_at_an_erased_koid_is_indexed() {
+    // fixed koids (a document saved again, identity_koid) come back after an erase: their edges must index
+    let (k, _c) = mk();
+    let b = create_fact(&k, &alice(), "b");
+    erase(&k, &b);
+    let mut again = RememberRequest::create(alice(), meta("b"));
+    again.koid = Some(b);
+    again.expected_version = Some(0);
+    k.remember(again).unwrap();
+    let mut ra = RememberRequest::create(alice(), meta("a"));
+    ra.relationships.push(RelationshipRef {
+        rel_type: "cites".into(),
+        target: b,
+        direction: Direction::Outbound,
+    });
+    let a = k.remember(ra).unwrap().koid;
+    assert!(
+        k.inbound_edges(&b, None)
+            .unwrap()
+            .iter()
+            .any(|(_, s)| *s == a),
+        "the edge to the record created again was not indexed"
+    );
+}
+
+#[test]
+fn t10h_a_transaction_that_keeps_an_edge_to_an_erased_record_does_not_index_it() {
+    let (k, _c) = mk();
+    let b = create_fact(&k, &alice(), "b");
+    let edge = || RelationshipRef {
+        rel_type: "cites".into(),
+        target: b,
+        direction: Direction::Outbound,
+    };
+    let mut ra = RememberRequest::create(alice(), meta("a"));
+    ra.relationships.push(edge());
+    let a = k.remember(ra).unwrap().koid;
+    erase(&k, &b);
+    let mut upd = RememberRequest::update(alice(), a, meta("a"));
+    upd.relationships.push(edge());
+    k.transact(vec![TransactionOp::new(alice(), upd)]).unwrap();
+    assert!(
+        k.inbound_edges(&b, None).unwrap().is_empty(),
+        "the transaction wrote the edge to the erased record back"
+    );
+}
+
+#[test]
+fn t10i_a_record_created_again_at_an_erased_koid_and_linked_in_the_same_transaction_is_indexed() {
+    let (k, _c) = mk();
+    let b = create_fact(&k, &alice(), "b");
+    erase(&k, &b);
+    let mut again = RememberRequest::create(alice(), meta("b"));
+    again.koid = Some(b);
+    again.expected_version = Some(0);
+    let mut ra = RememberRequest::create(alice(), meta("a"));
+    ra.relationships.push(RelationshipRef {
+        rel_type: "cites".into(),
+        target: b,
+        direction: Direction::Outbound,
+    });
+    let res = k
+        .transact(vec![
+            TransactionOp::new(alice(), again),
+            TransactionOp::new(alice(), ra),
+        ])
+        .unwrap();
+    assert!(
+        k.inbound_edges(&b, None)
+            .unwrap()
+            .iter()
+            .any(|(_, s)| *s == res[1].koid),
+        "the edge to the record created again in the same transaction was not indexed"
+    );
+}
+
+#[test]
+fn t10j_rebuilding_the_derived_indexes_does_not_restore_an_edge_to_an_erased_record() {
+    let (k, _c) = mk();
+    let b = create_fact(&k, &alice(), "b");
+    let mut ra = RememberRequest::create(alice(), meta("a"));
+    ra.relationships.push(RelationshipRef {
+        rel_type: "cites".into(),
+        target: b,
+        direction: Direction::Outbound,
+    });
+    k.remember(ra).unwrap();
+    erase(&k, &b);
+    k.rebuild_derived_indexes().unwrap();
+    assert!(
+        k.inbound_edges(&b, None).unwrap().is_empty(),
+        "the rebuild restored the edge to the erased record"
+    );
+}
+
+#[test]
+fn t10k_an_erase_records_its_seq_so_a_purge_knows_it_is_due() {
+    let (k, store, clock) = mk_with_store();
+    assert_eq!(k.last_erase_seq().unwrap(), 0, "nothing erased yet");
+    let a = create_fact(&k, &alice(), "a");
+    let b = create_fact(&k, &alice(), "b");
+    erase(&k, &a);
+    let first = k.last_erase_seq().unwrap();
+    assert!(first > 0);
+    k.forget(alice(), &b, ForgetMode::Tombstone, None, None)
+        .unwrap();
+    assert_eq!(
+        k.last_erase_seq().unwrap(),
+        first,
+        "a soft delete is not an erase"
+    );
+    erase(&k, &b);
+    let second = k.last_erase_seq().unwrap();
+    assert!(second > first, "a later erase moves it forward");
+    drop(k);
+    let k = Kernel::open(store, clock, 0xC0FFEE).unwrap();
+    assert_eq!(k.last_erase_seq().unwrap(), second);
+    let mut erased = k.erasures().unwrap();
+    erased.sort_by_key(|e| e.1);
+    assert_eq!(
+        erased,
+        vec![(a, first), (b, second)],
+        "the ledger source lists each erase once, with its seq"
+    );
+}
+
+#[test]
+fn t10l_an_erase_removes_the_notes_of_the_records_earlier_writes_and_the_chain_still_proves() {
+    // AK-7: the chain binds a note's hash; its text lives apart and goes with the erase
+    let (k, _c) = mk();
+    let mut req = RememberRequest::create(alice(), meta("note"));
+    req.note = Some("CANARY-created".into());
+    let victim = k.remember(req).unwrap().koid;
+    let mut upd = RememberRequest::update(alice(), victim, meta("note"));
+    upd.note = Some("CANARY-updated".into());
+    k.remember(upd).unwrap();
+    let witness = create_fact(&k, &alice(), "note");
+    let notes = |k: &Kernel| {
+        k.journal()
+            .unwrap()
+            .into_iter()
+            .filter_map(|e| e.note)
+            .collect::<Vec<_>>()
+    };
+    assert!(
+        notes(&k).iter().any(|n| n == "CANARY-updated"),
+        "a note reads back before the erase"
+    );
+    erase(&k, &victim);
+    let after = notes(&k);
+    assert!(
+        !after.iter().any(|n| n.contains("CANARY")),
+        "a note of the erased record's earlier writes remains: {after:?}"
+    );
+    assert_eq!(
+        after.iter().filter(|n| *n == "[erased]").count(),
+        2,
+        "{after:?}"
+    );
+    assert!(
+        k.prove(alice(), &witness).unwrap().chain_valid,
+        "the chain no longer proves"
+    );
+}
+
+#[test]
+fn t10m_erase_many_erases_each_record_like_forget_with_one_idempotency_scan() {
+    // the scheduler's compaction erases many deleted records at once: one scan of the idempotency rows, not one each
+    let (k, _c) = mk();
+    let mut koids = Vec::new();
+    for i in 0..3 {
+        let mut r = RememberRequest::create(alice(), meta("note"));
+        r.idempotency_key = Some(format!("many-{i}"));
+        koids.push(k.remember(r).unwrap().koid);
+    }
+    let keep = create_fact(&k, &alice(), "note");
+    let out = k.erase_many(alice(), &koids);
+    assert!(out.iter().all(|(_, r)| r.is_ok()), "{out:?}");
+    for (i, x) in koids.iter().enumerate() {
+        assert!(k.get(alice(), x).is_err());
+        assert!(k
+            .resolve_idempotency_scoped(None, &format!("many-{i}"))
+            .unwrap()
+            .is_none());
+    }
+    assert!(k.get(alice(), &keep).is_ok());
+    assert_eq!(k.erasures().unwrap().len(), 3);
+}
+
+#[test]
+fn t10e_a_program_name_can_be_deployed_again_after_its_record_is_erased() {
+    // natural idempotency keys (deploy-program-{name}, ingest-file:{path}) must not be blocked for good by an erase
+    let (k, _c) = mk();
+    let first = k
+        .deploy_program("p", "RETURN 1", "aikoql", &alice())
+        .unwrap()
+        .koid;
+    erase(&k, &first);
+    let again = k
+        .deploy_program("p", "RETURN 2", "aikoql", &alice())
+        .unwrap()
+        .koid;
+    assert_ne!(again, first);
+    assert!(
+        k.get(alice(), &again).is_ok(),
+        "the redeployed program must be readable"
+    );
+}
+
+#[test]
+fn t10c_a_replayed_idempotency_key_after_an_erase_never_returns_the_erased_record() {
+    // AK-7 step 1: the key stops resolving to the erased koid, also after a restart; a replay is a new write
+    let (k, store, clock) = mk_with_store();
+    let mut req = RememberRequest::create(alice(), meta("secret"));
+    req.idempotency_key = Some("idem-erased-1".into());
+    let victim = k.remember(req.clone()).unwrap().koid;
+    erase(&k, &victim);
+    assert!(k
+        .resolve_idempotency_scoped(None, "idem-erased-1")
+        .unwrap()
+        .is_none());
+    drop(k);
+    let k2 = Kernel::open(store, clock, 0xC0FFEE).unwrap();
+    assert!(k2
+        .resolve_idempotency_scoped(None, "idem-erased-1")
+        .unwrap()
+        .is_none());
+    assert_ne!(
+        k2.remember(req).unwrap().koid,
+        victim,
+        "the replay returned the erased koid"
+    );
+}
+
+#[test]
+fn t10d_a_replayed_supersede_whose_successor_was_erased_never_returns_it() {
+    let (k, _c) = mk();
+    let old = create_fact(&k, &alice(), "fact");
+    let sup = || {
+        let mut r = SupersedeRequest::new(alice(), old, "fact");
+        r.idempotency_key = Some("idem-sup-1".into());
+        r.evidence = vec![Evidence::new("doc/sup.md", EvidenceMethod::DocExtraction)];
+        r
+    };
+    let new = k.supersede(sup()).unwrap().new.expect("a successor");
+    erase(&k, &new);
+    let replay = k.supersede(sup());
+    assert!(
+        !matches!(replay, Ok(SupersedeResult { new: Some(n), .. }) if n == new),
+        "the replay returned the erased successor: {replay:?}"
+    );
+}
+
+#[test]
+fn t10b_forget_erase_leaves_no_edge_idempotency_row_or_caller_note() {
+    // AK-7: an erase removes the rows that name the koid (edges both ways, the idempotency row) and keeps no caller text in the audit event
+    let (k, _c) = mk();
+    let other = create_fact(&k, &alice(), "other");
+    let mut req = RememberRequest::create(alice(), meta("secret"));
+    req.idempotency_key = Some("idem-secret-1".into());
+    req.relationships.push(RelationshipRef {
+        rel_type: "mentions".into(),
+        target: other,
+        direction: Direction::Outbound,
+    });
+    let victim = k.remember(req).unwrap().koid;
+    let mut back = RememberRequest::create(alice(), meta("pointer"));
+    back.relationships.push(RelationshipRef {
+        rel_type: "cites".into(),
+        target: victim,
+        direction: Direction::Outbound,
+    });
+    k.remember(back).unwrap();
+    assert!(!k.outbound_edges(&victim, None).unwrap().is_empty());
+    assert!(!k.inbound_edges(&victim, None).unwrap().is_empty());
+    assert!(k
+        .resolve_idempotency_scoped(None, "idem-secret-1")
+        .unwrap()
+        .is_some());
+
+    k.forget(
+        alice(),
+        &victim,
+        ForgetMode::Erase,
+        None,
+        Some("CANARY-note-text".into()),
+    )
+    .unwrap();
+
+    assert!(
+        k.outbound_edges(&victim, None).unwrap().is_empty(),
+        "outbound edge rows of the erased koid remain"
+    );
+    assert!(
+        k.inbound_edges(&victim, None).unwrap().is_empty(),
+        "inbound edge rows of the erased koid remain"
+    );
+    assert!(
+        k.resolve_idempotency_scoped(None, "idem-secret-1")
+            .unwrap()
+            .is_none(),
+        "the idempotency key still resolves to the erased koid"
+    );
+    let events = k.journal().unwrap();
+    assert!(
+        events
+            .iter()
+            .all(|e| e.note.as_deref() != Some("CANARY-note-text")),
+        "the caller's note was kept in the audit event"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // MVP-QA-001 MVP-KO-003: delete a KO; no dangling relationship is exposed
 // ---------------------------------------------------------------------------

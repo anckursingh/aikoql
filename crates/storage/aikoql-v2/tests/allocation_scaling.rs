@@ -45,18 +45,28 @@ use std::time::Instant;
 // live bytes would net out inside a loop and hide the per-op cost).
 static ALLOCS: AtomicUsize = AtomicUsize::new(0);
 
+thread_local! {
+    // the same count for the calling thread only (const-initialised: no allocation inside the allocator)
+    static MINE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn count() {
+    ALLOCS.fetch_add(1, Ordering::Relaxed);
+    let _ = MINE.try_with(|c| c.set(c.get() + 1));
+}
+
 struct Counting;
 
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        ALLOCS.fetch_add(1, Ordering::Relaxed);
+        count();
         unsafe { System.alloc(layout) }
     }
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
         unsafe { System.dealloc(ptr, layout) }
     }
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        ALLOCS.fetch_add(1, Ordering::Relaxed);
+        count();
         unsafe { System.realloc(ptr, layout, new_size) }
     }
 }
@@ -66,6 +76,12 @@ static A: Counting = Counting;
 
 fn allocs() -> usize {
     ALLOCS.load(Ordering::Relaxed)
+}
+
+/// Allocations made by the calling thread only. The process-wide count also takes the async WAL writer's, whose wake-ups vary with machine load: on a busy machine
+/// that read 13 then 29 per put (1k vs 10k versions) where the writing thread itself makes 7 at every size.
+fn my_allocs() -> usize {
+    MINE.with(|c| c.get())
 }
 
 /// Serial guard: the alloc counter is process-wide; a sibling running
@@ -256,7 +272,7 @@ fn tdd005_reverse_sequence_versions_newest_wins_and_records() {
     for n in [10u64, 100, 1_000, 10_000] {
         let d = dir(&format!("vs001-{n}"));
         let db = open_big(&d);
-        let before = allocs();
+        let before = my_allocs();
         let t0 = Instant::now();
         let mut lat_ns = Vec::with_capacity(n as usize);
         // Reverse sequence order: the newest-labeled version lands FIRST
@@ -268,7 +284,7 @@ fn tdd005_reverse_sequence_versions_newest_wins_and_records() {
             lat_ns.push(s.elapsed().as_nanos() as f64);
         }
         let wall = t0.elapsed();
-        let delta = allocs() - before;
+        let delta = my_allocs() - before;
         record_trio("tdd005-vs001", n, wall, delta, lat_ns);
         assert_eq!(
             db.get(b"k").unwrap().as_deref(),

@@ -39,6 +39,9 @@ pub trait StorageAdminApi: Send + Sync {
     fn storage_stats(&self) -> KResult<DbStats>;
     fn storage_compact(&self) -> KResult<CompactStats>;
     fn storage_checkpoint(&self) -> KResult<CheckpointInfo>;
+    /// AK-7: physically remove deleted values: flush (the write-ahead log is truncated) and merge every
+    /// segment, so a value shadowed by a delete is in no file. `compact()` skips a single segment; this does not.
+    fn storage_purge(&self) -> KResult<CompactStats>;
     fn snapshot_to(&self, dir: &Path) -> KResult<SnapshotInfo>;
     fn restore_from(&self, dir: &Path) -> KResult<RestoreInfo>;
     /// MRFC-0080 R3a — the leader side of the replication stream (see
@@ -114,6 +117,23 @@ impl StorageAdminApi for AikoqlStorageEngineV2 {
         self.db.checkpoint_now().map_err(se)
     }
 
+    fn storage_purge(&self) -> KResult<CompactStats> {
+        self.db.flush().map_err(se)?;
+        // shortcut: merges the whole store per purge (measured 0.58 s for 44 MB, release, ~13 ms/MB: about 2 min at 10 GB);
+        // merge only the segments that held the erased keys when stores grow large
+        let stats = self
+            .db
+            .compact_with(&crate::compaction::KeepAll)
+            .map_err(se)?;
+        // a segment a running snapshot pinned outlived the merge: not done until it is gone (the caller retries)
+        match self.db.remove_pin_skipped().map_err(se)? {
+            0 => Ok(stats),
+            n => Err(KError::Retryable(format!(
+                "{n} obsolete segment(s) still pinned by a running snapshot"
+            ))),
+        }
+    }
+
     fn snapshot_to(&self, dir: &Path) -> KResult<SnapshotInfo> {
         self.db.snapshot_to(dir).map_err(se)
     }
@@ -182,5 +202,107 @@ impl StorageEngine for AikoqlStorageEngineV2 {
         }
         self.db.write(&ops).map_err(se)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod purge_tests {
+    use super::*;
+    use aikoql_kernel::storage::store::{StorageEngine, WriteBatch};
+
+    fn holding(dir: &Path, needle: &[u8]) -> Vec<String> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| {
+                std::fs::read(e.path()).is_ok_and(|b| b.windows(needle.len()).any(|w| w == needle))
+            })
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn a_segment_a_snapshot_pinned_during_the_purge_is_removed_once_the_pin_is_gone() {
+        const CANARY: &[u8] = b"CANARY-pinned-segment";
+        let d = std::env::temp_dir().join(format!("aikoql-v2-purge-pin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let e = AikoqlStorageEngineV2::open(&d).unwrap();
+        let put = |k: &[u8], v: &[u8]| {
+            let mut b = WriteBatch::new();
+            b.put(k.to_vec(), v.to_vec());
+            e.write_batch(&b).unwrap();
+        };
+        put(b"a", CANARY);
+        e.db().flush().unwrap();
+        put(b"b", b"other");
+        e.db().flush().unwrap();
+        let mut b = WriteBatch::new();
+        b.del(b"a".to_vec());
+        e.write_batch(&b).unwrap();
+        let seg = holding(&d, CANARY)
+            .into_iter()
+            .find(|n| n.ends_with(".seg"))
+            .expect("a table file holds the canary");
+        e.db()
+            .state
+            .write()
+            .unwrap()
+            .snapshot_pins
+            .insert(seg.clone());
+        let pinned = e.storage_purge();
+        assert!(
+            pinned.is_err(),
+            "a purge that could not remove a pinned file reported done: {pinned:?}"
+        );
+        assert!(
+            d.join(&seg).exists(),
+            "a file a running snapshot still pins was deleted"
+        );
+        e.db().state.write().unwrap().snapshot_pins.remove(&seg);
+        e.storage_purge().unwrap();
+        assert!(
+            holding(&d, CANARY).is_empty(),
+            "the pinned file was never removed: {:?}",
+            holding(&d, CANARY)
+        );
+        assert_eq!(e.get(b"b").unwrap().as_deref(), Some(&b"other"[..]));
+        drop(e);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_pinned_leftover_lost_by_a_restart_is_removed_when_the_store_opens() {
+        const CANARY: &[u8] = b"CANARY-restart-leftover";
+        let d = std::env::temp_dir().join(format!("aikoql-v2-purge-reopen-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        {
+            let e = AikoqlStorageEngineV2::open(&d).unwrap();
+            let mut b = WriteBatch::new();
+            b.put(b"a".to_vec(), CANARY.to_vec());
+            e.write_batch(&b).unwrap();
+            e.db().flush().unwrap();
+            let mut b = WriteBatch::new();
+            b.put(b"b".to_vec(), b"other".to_vec());
+            e.write_batch(&b).unwrap();
+            e.db().flush().unwrap();
+            let mut b = WriteBatch::new();
+            b.del(b"a".to_vec());
+            e.write_batch(&b).unwrap();
+            let seg = holding(&d, CANARY)
+                .into_iter()
+                .find(|n| n.ends_with(".seg"))
+                .unwrap();
+            e.db().state.write().unwrap().snapshot_pins.insert(seg);
+            assert!(e.storage_purge().is_err());
+        } // a restart while the leftover is still pinned: its in-memory record is gone
+        let e = AikoqlStorageEngineV2::open(&d).unwrap();
+        assert!(
+            holding(&d, CANARY).is_empty(),
+            "the leftover outlived the restart: {:?}",
+            holding(&d, CANARY)
+        );
+        assert_eq!(e.get(b"b").unwrap().as_deref(), Some(&b"other"[..]));
+        drop(e);
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

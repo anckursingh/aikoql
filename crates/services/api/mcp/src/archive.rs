@@ -232,6 +232,78 @@ fn term_dir(term: u64) -> String {
     format!("term-{term:010}")
 }
 
+/// AK-7 step 5 — the erasure ledger: one object per legal erase, `erasures/{seq:020}-{koid hex}`, next to the term
+/// directories and outside every snapshot (`prune` only removes `term-*` keys). A restore re-applies it, so a point
+/// before an erase cannot bring the record back.
+const LEDGER: &str = "erasures/";
+/// The file a restore leaves in the restored store: koids the next start erases before it serves.
+pub(crate) const PENDING_ERASURES: &str = "ERASURES.pending";
+
+/// Erase every koid a restore left in `{dir}/ERASURES.pending` (one hex koid per line), then drop the file; returns how
+/// many were erased (0 when there is no file). A koid the restored point never had, or already erased, is skipped; any
+/// other failure leaves the file, so the next start tries again and nothing is served meanwhile.
+pub(crate) fn apply_pending_erasures(
+    kernel: &aikoql_kernel::Kernel,
+    dir: &Path,
+) -> Result<usize, String> {
+    let path = dir.join(PENDING_ERASURES);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    let koids = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(|hex| aikoql_kernel::KOID::from_hex(hex).map_err(|e| format!("{hex}: {e}")))
+        .collect::<Result<Vec<_>, _>>()?;
+    let erased = erase_again(kernel, &koids)?;
+    std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(erased)
+}
+
+/// Erase each koid again (as the system) after a restore; one the restored point never had, or already erased, is
+/// skipped. Returns how many were erased.
+pub(crate) fn erase_again(
+    kernel: &aikoql_kernel::Kernel,
+    koids: &[aikoql_kernel::KOID],
+) -> Result<usize, String> {
+    let ctx = aikoql_kernel::KnowledgeContext::from(aikoql_kernel::Subject::with_roles(
+        "aikoql:system",
+        &["admin"],
+    ));
+    let mut erased = 0;
+    for koid in koids {
+        match kernel.forget(
+            ctx.clone(),
+            koid,
+            aikoql_kernel::ForgetMode::Erase,
+            None,
+            None,
+        ) {
+            Ok(_) => erased += 1,
+            Err(aikoql_kernel::KError::NotFound(_)) => {}
+            Err(e) => return Err(format!("erase {}: {e}", koid.to_hex())),
+        }
+    }
+    Ok(erased)
+}
+
+/// The ledger's keys, oldest erase first (zero-padded seqs sort by key).
+fn ledger(store: &dyn ObjectStore) -> Result<Vec<String>, String> {
+    store
+        .list(LEDGER)
+        .map_err(|e| format!("the erasure ledger cannot be read: {e}"))
+}
+
+/// What a snapshot records of the ledger: its length and a hash of its keys.
+fn ledger_record(keys: &[String]) -> String {
+    let digest = aikoql_kernel::knowledge::kom::sha256(keys.join("\n").as_bytes());
+    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    format!("{} {hex}", keys.len())
+}
+
 /// Frames per log object.
 const LOG_BATCH: usize = 4096;
 /// The archiver's entry in `Acked` (connection ids count up from 0).
@@ -249,6 +321,14 @@ pub(crate) struct Archiver {
     archived: u64,
     /// retention: prune to this many snapshots after each one (`prune`)
     keep: Option<usize>,
+    /// retention: prune the snapshots older than this many days after each one (`keep_for_days`)
+    retention_days: Option<u64>,
+    /// AK-7: where the erasures come from (the serving kernel), the koids the ledger already lists, and the newest
+    /// erase seq at the last sync. By koid, not by seq: a store restored to an earlier point erases again with seqs
+    /// from its shorter journal, at or below what the ledger already holds.
+    erasures: Option<Arc<aikoql_kernel::Kernel>>,
+    ledgered: std::collections::HashSet<String>,
+    synced_at: Option<u64>,
 }
 
 impl Archiver {
@@ -277,6 +357,10 @@ impl Archiver {
             scratch,
             archived: 0,
             keep: None,
+            retention_days: None,
+            erasures: None,
+            ledgered: Default::default(),
+            synced_at: None,
         };
         a.archived = match resume {
             Some(seq) => seq,
@@ -290,6 +374,10 @@ impl Archiver {
     /// slowest consumer. A log that no longer holds `archived` (released
     /// while the archive was away) restarts the timeline from a snapshot.
     pub(crate) fn pass(&mut self) -> Result<u64, String> {
+        // AK-7: the ledger holds every erase committed by `upto` before any frame past the last pass is shipped, so a crash
+        // between the two can never leave an archived erase the ledger does not know
+        let upto = self.source.last_seq();
+        self.sync_ledger()?;
         loop {
             let frames = match self.source.log_since(self.archived, LOG_BATCH) {
                 Ok(f) => f,
@@ -301,6 +389,7 @@ impl Archiver {
                 }
                 Err(e) => return Err(format!("archive: read the log: {e}")),
             };
+            let frames: Vec<_> = frames.into_iter().filter(|f| f.seq <= upto).collect();
             let (Some(first), Some(last)) = (frames.first(), frames.last()) else {
                 break;
             };
@@ -328,6 +417,7 @@ impl Archiver {
     /// Snapshot the storage and upload it (files, then COMPLETE); returns
     /// the seq it holds.
     pub(crate) fn snapshot(&mut self) -> Result<u64, String> {
+        self.sync_ledger()?;
         let tmp = self.scratch.join("snap");
         let _ = std::fs::remove_dir_all(&tmp);
         let info = self
@@ -348,9 +438,57 @@ impl Archiver {
             let body = std::fs::read(&path).map_err(|e| format!("archive snapshot: {e}"))?;
             self.store.put(&format!("{key}/{rel}"), &body)?;
         }
+        if self.erasures.is_some() {
+            // the ledger as it stood: a restore refuses a ledger shorter than, or different from, this
+            self.store.put(
+                &format!("{key}/LEDGER"),
+                ledger_record(&ledger(&*self.store)?).as_bytes(),
+            )?;
+        }
         self.store.put(&format!("{key}/COMPLETE"), b"")?;
         let _ = std::fs::remove_dir_all(&tmp);
         Ok(info.last_seq)
+    }
+
+    /// AK-7: keep the erasure ledger from the serving kernel; resumes from what the ledger already holds.
+    pub(crate) fn with_ledger(mut self, k: Arc<aikoql_kernel::Kernel>) -> Result<Self, String> {
+        self.ledgered = ledger(&*self.store)?
+            .iter()
+            .filter_map(|key| key.rsplit('-').next().map(String::from))
+            .collect();
+        self.erasures = Some(k);
+        self.sync_ledger()?;
+        // the newest snapshot must record the ledger (Archiver::start may have taken one before it was attached), or
+        // a ledger cut before the next snapshot would pass a restore's check
+        let newest = Timeline::read_all(&*self.store, "")?
+            .into_values()
+            .flat_map(|tl| tl.snaps)
+            .max_by_key(|s| (s.seq, s.ms));
+        if newest.is_none_or(|s| self.store.get(&format!("{}/LEDGER", s.key)).is_err()) {
+            self.snapshot()?;
+        }
+        Ok(self)
+    }
+
+    /// Put every erase newer than the ledger's newest into it (one object each).
+    fn sync_ledger(&mut self) -> Result<(), String> {
+        let Some(k) = &self.erasures else {
+            return Ok(());
+        };
+        let at = k.last_erase_seq().map_err(|e| e.to_string())?;
+        if self.synced_at == Some(at) {
+            return Ok(());
+        }
+        // shortcut: lists every tombstone whenever the newest erase seq moves; keep a per-erase journal when erases grow large
+        for (koid, seq) in k.erasures().map_err(|e| e.to_string())? {
+            let hex = koid.to_hex();
+            if !self.ledgered.contains(&hex) {
+                self.store.put(&format!("{LEDGER}{seq:020}-{hex}"), b"")?;
+                self.ledgered.insert(hex);
+            }
+        }
+        self.synced_at = Some(at);
+        Ok(())
     }
 
     /// The archiver thread: a log pass every `log_every`, a snapshot every
@@ -361,10 +499,17 @@ impl Archiver {
         self
     }
 
+    /// Also prune snapshots older than `days` (off when None: it deletes backups, an owner's choice).
+    pub(crate) fn retaining_days(mut self, days: Option<u64>) -> Self {
+        self.retention_days = days;
+        self
+    }
+
     pub(crate) fn run(mut self, log_every: Duration, snap_every: Duration) {
         let (mut last_snap, mut reported) = (Instant::now(), 0);
-        // a snapshot of an unchanged db adds nothing: skip it
-        let mut snapped = None;
+        // a snapshot of an unchanged db adds nothing: skip it, unless a purge ran since (AK-7: the newest snapshot must
+        // not predate the purge, or it still carries the erased bytes)
+        let (mut snapped, mut snapped_purge) = (None, crate::purge::purged());
         // PROD-5: every outcome below is also a fact for /status and the
         // scrape — an archive that only logs its failures is invisible
         let deps = &crate::node::DEPS;
@@ -384,19 +529,37 @@ impl Archiver {
                     warn!("{e}");
                 }
             }
-            if last_snap.elapsed() >= snap_every && snapped != Some(self.source.last_seq()) {
+            let purged = crate::purge::purged();
+            if last_snap.elapsed() >= snap_every
+                && (snapped != Some(self.source.last_seq()) || purged > snapped_purge)
+            {
                 match self.snapshot() {
                     Ok(seq) => {
                         deps.archive_snapshotted(seq);
                         eprintln!("archive: snapshot at seq {seq}");
                         snapped = Some(seq);
+                        snapped_purge = purged;
                     }
                     Err(e) => {
                         deps.archive_failed();
                         warn!("{e}");
                     }
                 }
-                if let Some(keep) = self.keep {
+                let by_days = match self.retention_days.map(|d| keep_for_days(&*self.store, d)) {
+                    Some(Ok(n)) => Some(n),
+                    Some(Err(e)) => {
+                        deps.archive_failed();
+                        warn!("archive: retention: {e}");
+                        None
+                    }
+                    None => None,
+                };
+                // the stricter of the two limits
+                let keep = match (self.keep, by_days) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
+                };
+                if let Some(keep) = keep {
                     match prune(&*self.store, keep) {
                         Ok(0) => {}
                         Ok(n) => {
@@ -570,6 +733,18 @@ pub(crate) fn prune(store: &dyn ObjectStore, keep: usize) -> Result<usize, Strin
     Ok(doomed.len())
 }
 
+/// Time-based retention: how many of the newest complete snapshots were taken within the last `days` (at least 1, so the
+/// newest always stays); `prune` with it drops the older ones and the log objects they cover.
+pub(crate) fn keep_for_days(store: &dyn ObjectStore, days: u64) -> Result<usize, String> {
+    let cutoff = now_ms().saturating_sub(days.saturating_mul(86_400_000));
+    let recent = Timeline::read_all(store, "")?
+        .values()
+        .flat_map(|tl| tl.snaps.iter())
+        .filter(|s| s.ms >= cutoff)
+        .count();
+    Ok(recent.max(1))
+}
+
 /// How far a restore replays.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Until {
@@ -588,7 +763,100 @@ pub(crate) fn restore(
     until: Until,
     scratch: &Path,
 ) -> Result<(u64, u64), String> {
+    // one restore per target: a lock beside it (inside, it would make the target non-empty), so a second restore cannot
+    // start into the same directory and its cleanup can never remove the first's files
+    let lock = PathBuf::from(format!("{}.restore-lock", target.display()));
+    if let Some(parent) = lock.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    }
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&lock)
+    {
+        Ok(_) => {}
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+            return Err(format!(
+                "another restore holds {} ({} exists; if no restore is running, it was left by one that stopped: delete it)",
+                target.display(),
+                lock.display()
+            ))
+        }
+        Err(e) => return Err(format!("{}: {e}", lock.display())),
+    }
+    let r = restore_locked(store, target, until, scratch);
+    let _ = std::fs::remove_file(&lock);
+    r
+}
+
+fn restore_locked(
+    store: &dyn ObjectStore,
+    target: &Path,
+    until: Until,
+    scratch: &Path,
+) -> Result<(u64, u64), String> {
+    if std::fs::read_dir(target).is_ok_and(|mut d| d.next().is_some()) {
+        return Err(format!(
+            "{} is not empty: a restore goes into a new or empty directory",
+            target.display()
+        ));
+    }
+    let created = !target.exists();
+    let r = restore_inner(store, target, until, scratch);
+    if r.is_err() {
+        // a refused or failed restore leaves no directory that looks usable; one the operator made stays, emptied
+        if created {
+            let _ = std::fs::remove_dir_all(target);
+        } else if let Ok(entries) = std::fs::read_dir(target) {
+            for e in entries.flatten() {
+                let _ =
+                    std::fs::remove_dir_all(e.path()).or_else(|_| std::fs::remove_file(e.path()));
+            }
+        }
+    }
+    r
+}
+
+/// AK-7: the ledger must be readable and at least what the newest snapshot recorded (a deleted or cut ledger must not
+/// look like "no erasures"); returns its koids.
+fn checked_ledger(
+    store: &dyn ObjectStore,
+    timelines: &BTreeMap<u64, Timeline>,
+) -> Result<Vec<String>, String> {
+    let keys = ledger(store)?;
+    let mut snaps: Vec<&Snap> = timelines.values().flat_map(|tl| tl.snaps.iter()).collect();
+    snaps.sort_by_key(|s| std::cmp::Reverse((s.seq, s.ms)));
+    if let Some(recorded) = snaps
+        .iter()
+        .find_map(|s| store.get(&format!("{}/LEDGER", s.key)).ok())
+    {
+        let recorded = String::from_utf8_lossy(&recorded).into_owned();
+        let n: usize = recorded
+            .split(' ')
+            .next()
+            .and_then(|n| n.parse().ok())
+            .ok_or("a snapshot's ledger record is unreadable")?;
+        if keys.len() < n || ledger_record(&keys[..n]) != recorded {
+            return Err(format!(
+                "the erasure ledger holds {} entries where the newest snapshot recorded {recorded:?}: it was cut or changed, so a restore could bring erased records back — refused",
+                keys.len()
+            ));
+        }
+    }
+    Ok(keys
+        .iter()
+        .filter_map(|k| k.rsplit('-').next().map(String::from))
+        .collect())
+}
+
+fn restore_inner(
+    store: &dyn ObjectStore,
+    target: &Path,
+    until: Until,
+    scratch: &Path,
+) -> Result<(u64, u64), String> {
     let timelines = Timeline::read_all(store, "")?;
+    let erased = checked_ledger(store, &timelines)?;
     for (term, tl) in timelines.iter().rev() {
         let fits_snap = |s: &&Snap| match until {
             Until::Latest => true,
@@ -631,6 +899,11 @@ pub(crate) fn restore(
                 "the archive reaches seq {} of {goal}: a log object is missing",
                 db.last_seq()
             ));
+        }
+        if !erased.is_empty() {
+            // the next start erases these before it serves (and purges them)
+            std::fs::write(target.join(PENDING_ERASURES), erased.join("\n"))
+                .map_err(|e| format!("write the pending erasures: {e}"))?;
         }
         return Ok((goal, *term));
     }
@@ -1180,5 +1453,55 @@ mod tests {
             store.list("").unwrap().iter().any(|k| k == wip),
             "an in-flight upload was pruned"
         );
+    }
+
+    /// Two restores into the same target: the second is refused at once (a lock beside the target), so its cleanup can
+    /// never empty the first's files.
+    #[test]
+    fn a_second_restore_into_the_same_target_is_refused_while_the_first_holds_it() {
+        let store = DirStore::new(tmp("race-store"));
+        let target = tmp("race-target");
+        let lock = PathBuf::from(format!("{}.restore-lock", target.display()));
+        std::fs::write(&lock, b"").unwrap(); // another restore holds the target
+        let r = restore(&store, &target, Until::Latest, &tmp("race-scratch"));
+        assert!(
+            r.as_ref().is_err_and(|e| e.contains("another restore")),
+            "{r:?}"
+        );
+        assert!(
+            lock.exists(),
+            "the refused restore removed the holder's lock"
+        );
+        std::fs::remove_file(&lock).unwrap();
+        // a failed restore releases its own lock
+        let r = restore(&store, &target, Until::Latest, &tmp("race-scratch2"));
+        assert!(r.is_err(), "an empty archive restores nothing");
+        assert!(!lock.exists(), "a failed restore left its lock behind");
+    }
+
+    /// Time-based retention (`--archive-retention-days`): snapshots older than N days go, the newest always stays.
+    #[test]
+    fn retention_by_days_drops_snapshots_older_than_the_window_and_always_keeps_the_newest() {
+        let store = DirStore::new(tmp("retention-days"));
+        let day = 86_400_000u64;
+        let now = now_ms();
+        for (seq, ms) in [(1u64, now - 40 * day), (2, now - 10 * day), (3, now)] {
+            store
+                .put(
+                    &format!("term-0000000000/snap/{seq:020}-{ms:013}/COMPLETE"),
+                    b"",
+                )
+                .unwrap();
+        }
+        assert_eq!(keep_for_days(&store, 30).unwrap(), 2);
+        prune(&store, keep_for_days(&store, 30).unwrap()).unwrap();
+        let snaps = store.list("term-0000000000/snap/").unwrap();
+        assert_eq!(snaps.len(), 2, "{snaps:?}");
+        assert!(
+            !snaps.iter().any(|k| k.contains("00000000000000000001-")),
+            "the 40-day-old snapshot stayed"
+        );
+        // every snapshot older than the window: the newest still stays
+        assert_eq!(keep_for_days(&store, 1).unwrap(), 1);
     }
 }

@@ -65,7 +65,7 @@ the architect review.
 - **Rust guidance**: `.claude/skills/rust-coding/SKILL.md` (invoked as
   `/rust-coding` in Claude Code) — error classification, optimization
   discipline, scalability patterns, the verified trap ledger.
-- **Pushing**: commits are made locally; the user pushes.
+- **Pushing**: commits are made locally; an agent asks the user before every push, each time.
 - **Residue**: commit-message files and smoke sidecars are deleted after
   the commit lands; `scripts/clean-residue.sh` exists for target/ sweeps.
 

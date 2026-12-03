@@ -527,6 +527,62 @@ fn saved(k: &Kernel, ty: &str, doc_ko: &KnowledgeObject) -> Vec<KnowledgeObject>
         .collect()
 }
 
+/// AK-7: every live object saved from this document (pages, fragments, chunks, entities, facts).
+pub(crate) fn saved_koids(k: &Kernel, doc_ko: &KnowledgeObject) -> Vec<KOID> {
+    DOC_TYPES
+        .iter()
+        .flat_map(|ty| saved(k, ty, doc_ko))
+        .map(|o| o.koid)
+        .collect()
+}
+
+/// AK-7: remove an erased document's uploaded bytes and their derived files (`{db}.artifacts/{sha}*`) unless a live
+/// or soft-deleted document, in any tenant and whatever its access rules, still has the same content (artifacts are shared by
+/// hash). Returns how many were removed.
+pub(crate) fn remove_artifacts(k: &Kernel, db_path: &str, sha: &str) -> Result<usize, String> {
+    if sha.is_empty() {
+        return Ok(0);
+    }
+    // unfiltered by access rules: only when no document at all still has this content
+    if k.document_sha_in_use(sha).map_err(|e| e.to_string())? {
+        return Ok(0);
+    }
+    let dir = std::path::PathBuf::from(format!("{db_path}.artifacts"));
+    let mut removed = 0;
+    for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+        // the artifact itself, or a file derived from it (`{sha}.batches.json`, `{sha}.batch-…`): never another hash
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name == sha
+            || name
+                .strip_prefix(sha)
+                .is_some_and(|rest| rest.starts_with('.'))
+        {
+            let p = e.path();
+            let r = if p.is_dir() {
+                std::fs::remove_dir_all(&p)
+            } else {
+                std::fs::remove_file(&p)
+            };
+            r.map_err(|e| format!("{}: {e}", p.display()))?;
+            removed += 1;
+        }
+    }
+    Ok(removed)
+}
+
+/// AK-7: remove the uploads of erased documents (the kernel records each erased document's content hash, whichever path
+/// erased it), unless a live or soft-deleted document still has the same content; each recorded hash is then cleared.
+/// Only recorded hashes are touched: an upload in progress, or a document access rules hide, is never at risk.
+pub(crate) fn sweep_erased_artifacts(k: &Kernel, db_path: &str) -> Result<usize, String> {
+    let mut removed = 0;
+    for sha in k.erased_document_shas().map_err(|e| e.to_string())? {
+        removed += remove_artifacts(k, db_path, &sha)?;
+        // a standby refuses writes: its row is cleared when the leader's clear replicates
+        let _ = k.clear_erased_document_sha(&sha);
+    }
+    Ok(removed)
+}
+
 fn sha_of(ko: &KnowledgeObject) -> Result<String, String> {
     match ko.properties.get("sha256") {
         Some(Value::Text(s)) if !s.is_empty() => Ok(s.clone()),
@@ -613,7 +669,8 @@ pub(crate) fn commit_knowledge(
                 Some("no longer part of the saved document".into()),
             ) {
                 Ok(_) => pruned += 1,
-                Err(_) => unremovable += 1,
+                Err(aikoql_kernel::KError::AccessDenied { .. }) => unremovable += 1,
+                Err(e) => return Err(e.to_string()),
             }
         }
     }
@@ -687,24 +744,30 @@ pub(crate) fn commit_knowledge(
 }
 
 /// Tombstone everything saved for this document.
-pub(crate) fn remove_knowledge(k: &Kernel, doc_ko: &KnowledgeObject) -> Result<J, String> {
-    let tenant = tenant_of(doc_ko);
-    let ctx = KnowledgeContext::from(admin(tenant.as_deref()));
-    let mut removed = 0usize;
+pub(crate) fn remove_knowledge(
+    k: &Kernel,
+    doc_ko: &KnowledgeObject,
+    caller: &Subject,
+) -> Result<J, String> {
+    // as the caller, like a save: an object someone else owns stays and is counted
+    let ctx = KnowledgeContext::from(caller.clone());
+    let (mut removed, mut unremovable) = (0usize, 0usize);
     for ty in DOC_TYPES {
         for ko in saved(k, ty, doc_ko) {
-            k.forget(
+            match k.forget(
                 ctx.clone(),
                 &ko.koid,
                 ForgetMode::Tombstone,
                 None,
                 Some("removed from the knowledge base".into()),
-            )
-            .map_err(|e| e.to_string())?;
-            removed += 1;
+            ) {
+                Ok(_) => removed += 1,
+                Err(aikoql_kernel::KError::AccessDenied { .. }) => unremovable += 1,
+                Err(e) => return Err(e.to_string()),
+            }
         }
     }
-    Ok(json!({"removed": removed}))
+    Ok(json!({"removed": removed, "unremovable": unremovable}))
 }
 
 /// A complete, paged listing of the document's saved objects of one kind.
@@ -718,6 +781,7 @@ pub(crate) fn list_objects(k: &Kernel, args: &J) -> Result<J, String> {
     let doc_ko = k
         .get(KnowledgeContext::from(subject), &koid)
         .map_err(|e| e.to_string())?;
+    sha_of(&doc_ko)?; // a document, not any object
     let ty = match args.get("kind").and_then(J::as_str).unwrap_or("entity") {
         "page" => T_PAGE,
         "chunk" => T_CHUNK,
@@ -798,6 +862,7 @@ pub(crate) fn document_graph(
     let koid = KOID::from_hex(doc_hex).map_err(|e| format!("bad koid: {e}"))?;
     let ctx = KnowledgeContext::from(subject.clone());
     let doc_ko = k.get(ctx, &koid).map_err(|e| e.to_string())?;
+    sha_of(&doc_ko)?; // a document, not any object
     let tenant = tenant_of(&doc_ko);
     let ty = match kind {
         "page" => T_PAGE,
@@ -1105,6 +1170,7 @@ pub(crate) fn tool_document_uncommit(k: &Kernel, args: &J) -> Result<J, String> 
     let ko = k
         .get(KnowledgeContext::from(subject.clone()), &koid)
         .map_err(|e| e.to_string())?;
+    sha_of(&ko)?; // a document: nothing is written onto any other object
     if SAVING
         .lock()
         .map(|r| r.contains(&hex.to_string()))
@@ -1116,7 +1182,13 @@ pub(crate) fn tool_document_uncommit(k: &Kernel, args: &J) -> Result<J, String> 
     }
     // the caller must be able to change this document (the kernel checks) before anything is removed
     set_graph_checked(k, &koid, &subject, &[("graph_message", text(""))])?;
-    let r = remove_knowledge(k, &ko)?;
+    let r = remove_knowledge(k, &ko, &subject)?;
+    let left = r["unremovable"].as_u64().unwrap_or(0);
+    let message = if left > 0 {
+        format!("{left} saved object(s) owned by someone else could not be removed with your permissions")
+    } else {
+        String::new()
+    };
     set_graph(
         k,
         &koid,
@@ -1124,10 +1196,12 @@ pub(crate) fn tool_document_uncommit(k: &Kernel, args: &J) -> Result<J, String> 
         &[
             ("graph_status", text("not_saved")),
             ("graph_manifest", text("")),
-            ("graph_message", text("")),
+            ("graph_message", text(&message)),
         ],
     );
-    Ok(json!({"koid": hex, "removed": r["removed"], "graph": {"status": "not_saved"}}))
+    Ok(
+        json!({"koid": hex, "removed": r["removed"], "unremovable": r["unremovable"], "graph": {"status": "not_saved"}}),
+    )
 }
 
 /// `document_objects`: the document's saved objects of one kind, paged; never a sample.
@@ -1337,7 +1411,7 @@ mod tests {
             "an identical save writes nothing: {again}"
         );
         assert_eq!(again["complete"], true);
-        let removed = remove_knowledge(&k, &ko).unwrap();
+        let removed = remove_knowledge(&k, &ko, &writer_for(&ko)).unwrap();
         assert!(removed["removed"].as_u64().unwrap() > 0, "{removed}");
         for ty in DOC_TYPES {
             assert!(
@@ -1366,7 +1440,7 @@ mod tests {
         assert_eq!(live(&k, T_PAGE, Some("t1")).len(), PAGES);
         assert_eq!(live(&k, T_PAGE, Some("t2")).len(), PAGES);
         assert!(live(&k, T_PAGE, None).is_empty());
-        remove_knowledge(&k, &a).unwrap();
+        remove_knowledge(&k, &a, &writer_for(&a)).unwrap();
         assert!(live(&k, T_PAGE, Some("t1")).is_empty());
         assert_eq!(
             live(&k, T_PAGE, Some("t2")).len(),
@@ -1797,7 +1871,23 @@ mod tests {
         let ko = ingest(&k, None, "foreign");
         // a non-admin writer: the document's own owner, no admin role
         let owner = crate::Subject::new(&ko.security.owner);
-        // a leftover naming the document, owned by someone else
+        plant_foreign_leftover(&k, &ko);
+        let m = commit_knowledge(&k, &ko, &doc, &cr, 0, &owner, &|_, _| {})
+            .expect("a leftover that cannot be removed must not fail the save");
+        assert_eq!(m["complete"], false, "{m}");
+        assert!(
+            m["gaps"].to_string().contains("could not be removed"),
+            "named, not hidden: {m}"
+        );
+        assert_eq!(
+            live(&k, T_PAGE, None).len(),
+            PAGES,
+            "everything else was saved: {m}"
+        );
+    }
+
+    /// A leftover naming the document, owned by someone else; returns its koid.
+    fn plant_foreign_leftover(k: &Arc<Kernel>, ko: &KnowledgeObject) -> KOID {
         let mut foreign = ko.security.clone();
         foreign.owner = "someone-else".into();
         let stray = KnowledgeObject {
@@ -1821,25 +1911,256 @@ mod tests {
             },
             extensions: crate::ExtensionMap::new(),
         };
+        let koid = stray.koid;
         crate::imports::ImportSink::new(
-            &k,
+            k,
             "t".into(),
             crate::Subject::with_roles("sys", &["admin"]),
             vec![],
         )
         .put(stray, "t", "stray")
         .unwrap();
-        let m = commit_knowledge(&k, &ko, &doc, &cr, 0, &owner, &|_, _| {})
-            .expect("a leftover that cannot be removed must not fail the save");
-        assert_eq!(m["complete"], false, "{m}");
+        koid
+    }
+
+    #[test]
+    fn removing_runs_as_the_caller_and_leaves_another_users_leftover() {
+        let (k, doc) = (kernel(), document());
+        let cr = compiled(&doc);
+        let ko = ingest(&k, None, "remove-foreign");
+        save(&k, &ko, &doc, &cr);
+        let stray = plant_foreign_leftover(&k, &ko);
+        let owner = crate::Subject::new(&ko.security.owner);
+        let r = remove_knowledge(&k, &ko, &owner).unwrap();
+        assert_eq!(r["unremovable"], 1, "{r}");
         assert!(
-            m["gaps"].to_string().contains("could not be removed"),
-            "named, not hidden: {m}"
+            live(&k, T_CHUNK, None).iter().any(|o| o.koid == stray),
+            "the document owner removed an object someone else owns"
         );
         assert_eq!(
             live(&k, T_PAGE, None).len(),
-            PAGES,
-            "everything else was saved: {m}"
+            0,
+            "the owner's own objects are removed"
         );
+    }
+
+    #[test]
+    fn the_document_tools_refuse_an_object_that_is_not_a_document() {
+        let k = kernel();
+        let ko = ingest(&k, None, "not-a-doc");
+        let stray = plant_foreign_leftover(&k, &ko).to_hex();
+        let admin = crate::Subject::with_roles("t", &["admin"]);
+        let refused = |r: Result<String, String>| r.is_err_and(|e| e.contains("sha256"));
+        let args = json!({"koid": stray, "subject": "t", "roles": ["admin"]});
+        let r = tool_document_uncommit(&k, &args).map(|j| j.to_string());
+        assert!(refused(r.clone()), "{r:?}");
+        assert!(refused(list_objects(&k, &args).map(|j| j.to_string())));
+        assert!(refused(document_graph(&k, &admin, &stray, "page", 0, 10)));
+        let after = k
+            .get(
+                KnowledgeContext::from(admin),
+                &KOID::from_hex(&stray).unwrap(),
+            )
+            .unwrap();
+        assert!(
+            !after.properties.contains_key("graph_status")
+                && !after.properties.contains_key("graph_message"),
+            "document fields were written onto an object that is not a document"
+        );
+    }
+
+    /// AK-7: erasing a document erases what was saved from it (pages, chunks, fragments, entities, facts hold its text)
+    /// and removes its uploaded bytes from the artifact directory, unless another live document has the same content.
+    #[test]
+    fn erasing_a_document_erases_its_saved_objects_and_its_uploaded_bytes() {
+        use base64::Engine;
+        const CANARY: &str = "CANARY-document-bytes-77ab";
+        let (k, doc) = (kernel(), document());
+        let cr = compiled(&doc);
+        let db = std::env::temp_dir().join(format!("ak7-doc-erase-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&db);
+        let artifacts = std::path::PathBuf::from(format!("{}.artifacts", db.display()));
+        let _ = std::fs::remove_dir_all(&artifacts);
+        let args = json!({
+            "filename": "secret.txt", "mime_type": "text/plain",
+            "content_base64": base64::engine::general_purpose::STANDARD.encode(format!("the {CANARY} text")),
+        });
+        let r = tool_document_ingest(&k, &args, db.to_str().unwrap()).unwrap();
+        let koid = aikoql_kernel::KOID::from_hex(r["koid"].as_str().unwrap()).unwrap();
+        let admin = crate::Subject::with_roles("t", &["admin"]);
+        let ko = k
+            .get(crate::KnowledgeContext::from(admin.clone()), &koid)
+            .unwrap();
+        save(&k, &ko, &doc, &cr);
+        let holding = || {
+            std::fs::read_dir(&artifacts)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter(|e| {
+                    std::fs::read(e.path())
+                        .is_ok_and(|b| b.windows(CANARY.len()).any(|w| w == CANARY.as_bytes()))
+                })
+                .count()
+        };
+        assert!(
+            holding() > 0,
+            "the upload is not in the artifact directory: the test shows nothing"
+        );
+        let pages: Vec<_> = live(&k, T_PAGE, None).into_iter().map(|o| o.koid).collect();
+        assert!(!pages.is_empty());
+
+        let out = crate::tools::knowledge::tool_forget_at(
+            &k,
+            &json!({"subject": "t", "roles": ["admin"], "koid": koid.to_hex(), "mode": "erase"}),
+            Some(db.to_str().unwrap()),
+        )
+        .unwrap();
+        assert_eq!(
+            holding(),
+            0,
+            "the uploaded bytes stayed in the artifact directory: {out}"
+        );
+        let erased: Vec<_> = k.erasures().unwrap().into_iter().map(|e| e.0).collect();
+        assert!(
+            pages.iter().all(|p| erased.contains(p)),
+            "a saved page was not erased: {out}"
+        );
+        for ty in DOC_TYPES {
+            assert!(
+                live(&k, ty, None).is_empty(),
+                "{ty} objects of the erased document remain"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&artifacts);
+    }
+
+    /// Artifacts are shared by content hash: erasing one tenant's copy keeps the bytes another tenant's document needs.
+    #[test]
+    fn erasing_a_document_keeps_an_artifact_another_document_still_uses() {
+        use base64::Engine;
+        let k = kernel();
+        let db = std::env::temp_dir().join(format!("ak7-doc-shared-{}", std::process::id()));
+        let artifacts = std::path::PathBuf::from(format!("{}.artifacts", db.display()));
+        let _ = std::fs::remove_dir_all(&artifacts);
+        let body =
+            base64::engine::general_purpose::STANDARD.encode("the same bytes in two tenants");
+        let up = |tenant: &str| {
+            let r = tool_document_ingest(
+                &k,
+                &json!({"filename": "a.txt", "mime_type": "text/plain", "content_base64": body, "tenant": tenant}),
+                db.to_str().unwrap(),
+            )
+            .unwrap();
+            (
+                r["koid"].as_str().unwrap().to_string(),
+                r["sha256"].as_str().unwrap().to_string(),
+            )
+        };
+        let ((one, sha), (two, _)) = (up("t1"), up("t2"));
+        assert_ne!(one, two, "two tenants, two documents");
+        crate::tools::knowledge::tool_forget_at(
+            &k,
+            &json!({"subject": "t", "roles": ["admin"], "tenant": "t1", "koid": one, "mode": "erase"}),
+            Some(db.to_str().unwrap()),
+        )
+        .unwrap();
+        assert!(
+            artifacts.join(&sha).exists(),
+            "the other tenant's document lost its bytes"
+        );
+        let _ = std::fs::remove_dir_all(&artifacts);
+    }
+
+    /// Only the erased hash's own files go: another hash that merely starts with it stays.
+    #[test]
+    fn artifact_cleanup_removes_the_hashs_own_files_and_never_a_longer_hash() {
+        let k = kernel();
+        let db = std::env::temp_dir().join(format!("ak7-doc-prefix-{}", std::process::id()));
+        let dir = std::path::PathBuf::from(format!("{}.artifacts", db.display()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sha = "abc123";
+        for name in [sha, "abc123.batches.json", "abc123def456"] {
+            std::fs::write(dir.join(name), b"x").unwrap();
+        }
+        let n = remove_artifacts(&k, db.to_str().unwrap(), sha).unwrap();
+        assert_eq!(n, 2);
+        assert!(
+            dir.join("abc123def456").exists(),
+            "a different hash sharing the prefix was removed"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A document soft-deleted and later erased by the scheduler (no cascade on that path) left its upload behind. The
+    /// kernel records an erased document's hash on every path, and the purge's sweep removes the uploads of recorded hashes
+    /// only: a live document's upload, and a file no document has claimed yet (an upload in progress), stay.
+    #[test]
+    fn the_sweep_removes_the_uploads_of_erased_documents_only() {
+        use base64::Engine;
+        let k = kernel();
+        let db = std::env::temp_dir().join(format!("ak7-doc-sweep-{}", std::process::id()));
+        let dir = std::path::PathBuf::from(format!("{}.artifacts", db.display()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let up = |text: &str| {
+            let r = tool_document_ingest(
+                &k,
+                &json!({"filename": "a.txt", "mime_type": "text/plain",
+                        "content_base64": base64::engine::general_purpose::STANDARD.encode(text)}),
+                db.to_str().unwrap(),
+            )
+            .unwrap();
+            (
+                aikoql_kernel::KOID::from_hex(r["koid"].as_str().unwrap()).unwrap(),
+                r["sha256"].as_str().unwrap().to_string(),
+            )
+        };
+        let ((gone, gone_sha), (_live, live_sha)) =
+            (up("CANARY-soft-deleted upload"), up("a live upload"));
+        std::fs::write(
+            dir.join("f00d"),
+            b"an upload whose record is not written yet",
+        )
+        .unwrap();
+        let admin = crate::Subject::with_roles("t", &["admin"]);
+        k.forget(
+            crate::KnowledgeContext::from(admin.clone()),
+            &gone,
+            aikoql_kernel::ForgetMode::Tombstone,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            sweep_erased_artifacts(&k, db.to_str().unwrap()).unwrap(),
+            0,
+            "a soft-deleted document keeps its upload"
+        );
+        assert!(dir.join(&gone_sha).exists());
+        k.erase_many(crate::KnowledgeContext::from(admin), &[gone]); // the scheduler's path: no cascade
+        assert_eq!(
+            k.erased_document_shas().unwrap(),
+            vec![gone_sha.clone()],
+            "the erase recorded the hash"
+        );
+        assert!(sweep_erased_artifacts(&k, db.to_str().unwrap()).unwrap() >= 1);
+        assert!(
+            !dir.join(&gone_sha).exists(),
+            "the erased document's upload stayed"
+        );
+        assert!(
+            dir.join(&live_sha).exists(),
+            "a live document lost its upload"
+        );
+        assert!(
+            dir.join("f00d").exists(),
+            "a file no document has claimed yet was removed"
+        );
+        assert!(
+            k.erased_document_shas().unwrap().is_empty(),
+            "the hash is cleared once dealt with"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

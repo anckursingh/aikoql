@@ -543,7 +543,8 @@ fn real_world_agent_workflow() {
     // ── Phase 10: ABI Version ────────────────────────────────────────────
 
     let abi = c.call("abi_version", &json!({}));
-    assert_eq!(abi["abi_version"], 1);
+    // 2: events carry note_hash and the chain binds it (AK-7); an offline verifier needs the matching preimage
+    assert_eq!(abi["abi_version"], 2);
     assert_eq!(abi["audit_chain_exportable"], true);
 
     // ── Phase 11: Metrics ────────────────────────────────────────────────

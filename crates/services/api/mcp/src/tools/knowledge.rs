@@ -348,6 +348,13 @@ conversation and answer with a JSON array only, no prose. Each fact: \
 — the 1-based numbers of the messages the fact rests on.";
 
 pub(crate) fn tool_forget(k: &Kernel, args: &J) -> Result<J, String> {
+    tool_forget_at(k, args, None)
+}
+
+/// `forget`, with the store path for an erased document's uploaded bytes (`{db}.artifacts`). AK-7: an erase also erases
+/// what was derived from the record alone (down the chain; one with another premise stays) and, for a document, every
+/// object saved from it; all as the caller, and what the caller may not erase is listed, not forced.
+pub(crate) fn tool_forget_at(k: &Kernel, args: &J, db_path: Option<&str>) -> Result<J, String> {
     let mode = match args
         .get("mode")
         .and_then(|m| m.as_str())
@@ -357,18 +364,153 @@ pub(crate) fn tool_forget(k: &Kernel, args: &J) -> Result<J, String> {
         "erase" => ForgetMode::Erase,
         other => return Err(format!("invalid forget mode: {}", other)),
     };
+    let koid = koid_of(args)?;
+    // AK-7: an erased memory's file goes with it (read first: the record is gone after the erase); the directory is the
+    // record's tenant's, not the caller's (an untenanted admin erasing a tenant's memory)
+    let memory_file = match mode {
+        ForgetMode::Erase => k
+            .get(subject_of(args), &koid)
+            .ok()
+            .filter(|ko| ko.metadata.type_name == crate::tools::memory::MEMORY_TYPE)
+            .and_then(|ko| match ko.properties.get("name") {
+                Some(Value::Text(n)) => Some((n.clone(), ko.metadata.tenant.clone())),
+                _ => None,
+            }),
+        ForgetMode::Tombstone => None,
+    };
+    // resolved before the erase: a directory the caller may not use refuses the erase, rather than failing after it
+    let memory_file = match memory_file {
+        Some((name, tenant)) => {
+            let mut at = args.clone();
+            at["tenant"] = json!(tenant);
+            Some((crate::tools::memory::memory_dir_for(&at)?, name))
+        }
+        None => None,
+    };
+    // read before the erase: its edges and the document go with it
+    let (derived, document) = match mode {
+        ForgetMode::Erase => (
+            k.outbound_edges(&koid, Some(aikoql_kernel::DERIVED_FROM))
+                .map_err(|e| e.to_string())?
+                .into_iter()
+                .map(|(_, d)| d)
+                .collect::<Vec<_>>(),
+            k.get(subject_of(args), &koid)
+                .ok()
+                .filter(|ko| ko.metadata.type_name == "aikoql:document")
+                .map(|ko| {
+                    let sha = match ko.properties.get("sha256") {
+                        Some(Value::Text(s)) => s.clone(),
+                        _ => String::new(),
+                    };
+                    (crate::tools::doc_graph::saved_koids(k, &ko), sha)
+                }),
+        ),
+        ForgetMode::Tombstone => (vec![], None),
+    };
     let f = k
         .forget(
             subject_of(args),
-            &koid_of(args)?,
+            &koid,
             mode,
             args.get("expected_version").and_then(|v| v.as_u64()),
             args.get("note").and_then(|n| n.as_str()).map(String::from),
         )
         .map_err(|e| e.to_string())?;
-    Ok(
-        json!({"koid": f.koid.to_hex(), "version": f.version, "commit_ts": commit_ts_millis(f.commit_ts)}),
-    )
+    let mut out = json!({"koid": f.koid.to_hex(), "version": f.version, "commit_ts": commit_ts_millis(f.commit_ts)});
+    if matches!(mode, ForgetMode::Erase) {
+        let (mut cascaded, mut not_erased) = (Vec::new(), Vec::new());
+        // the primary erase is done and cannot be retried (the record is gone): a later failure is reported with what
+        // was erased so far, never returned as if nothing had happened
+        let r = erase_cascade(
+            k,
+            args,
+            derived,
+            document,
+            db_path,
+            &mut cascaded,
+            &mut not_erased,
+        );
+        out["cascaded"] = json!(cascaded);
+        if !not_erased.is_empty() {
+            out["not_erased"] = json!(not_erased);
+        }
+        match r {
+            Ok(Some(n)) => out["artifacts_removed"] = json!(n),
+            Ok(None) => {}
+            Err(e) => {
+                tracing::warn!(koid = %koid.to_hex(), error = %e, "erase cascade incomplete");
+                out["cascade_error"] = json!(e);
+            }
+        }
+    }
+    if let Some((dir, name)) = memory_file {
+        // the erase is done and cannot be retried (the record is gone): a file that could not be removed is reported, not an error
+        if let Err(e) = crate::tools::memory::remove_memory_file(&dir, &name) {
+            tracing::warn!(memory = %name, error = %e, "erased memory's file not removed");
+            out["memory_file_left"] = json!(format!("{dir}/{name}.md: {e}"));
+        }
+    }
+    Ok(out)
+}
+
+/// AK-7: after an erase, erase what was derived from the record alone (down the chain, a visited set against cycles)
+/// and, for a document, every object saved from it, then its uploaded bytes; all as the caller. Returns the number
+/// of artifact files removed (None when there was no document or no store path).
+fn erase_cascade(
+    k: &Kernel,
+    args: &J,
+    derived: Vec<aikoql_kernel::KOID>,
+    document: Option<(Vec<aikoql_kernel::KOID>, String)>,
+    db_path: Option<&str>,
+    cascaded: &mut Vec<String>,
+    not_erased: &mut Vec<String>,
+) -> Result<Option<usize>, String> {
+    let mut erase = |x: &aikoql_kernel::KOID| -> Result<bool, String> {
+        match k.forget(subject_of(args), x, ForgetMode::Erase, None, None) {
+            Ok(_) => {
+                cascaded.push(x.to_hex());
+                Ok(true)
+            }
+            Err(aikoql_kernel::KError::AccessDenied { .. }) => {
+                not_erased.push(x.to_hex());
+                Ok(false)
+            }
+            Err(aikoql_kernel::KError::NotFound(_)) => Ok(false),
+            Err(e) => Err(format!("erasing {} failed: {e}", x.to_hex())),
+        }
+    };
+    // derived from the erased record alone: its premise edges went with the erase, so none left means none live
+    let (mut todo, mut seen) = (derived, std::collections::HashSet::new());
+    while let Some(d) = todo.pop() {
+        if !seen.insert(d)
+            || !k
+                .inbound_edges(&d, Some(aikoql_kernel::DERIVED_FROM))
+                .map_err(|e| e.to_string())?
+                .is_empty()
+        {
+            continue;
+        }
+        let next: Vec<_> = k
+            .outbound_edges(&d, Some(aikoql_kernel::DERIVED_FROM))
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .map(|(_, x)| x)
+            .collect();
+        if erase(&d)? {
+            todo.extend(next);
+        }
+    }
+    let Some((saved, sha)) = document else {
+        return Ok(None);
+    };
+    for s in &saved {
+        erase(s)?;
+    }
+    match db_path {
+        Some(db) => crate::tools::doc_graph::remove_artifacts(k, db, &sha).map(Some),
+        None => Ok(None),
+    }
 }
 
 pub(crate) fn tool_evolve(k: &Kernel, args: &J) -> Result<J, String> {

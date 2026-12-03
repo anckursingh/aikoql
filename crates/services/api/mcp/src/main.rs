@@ -44,6 +44,7 @@ mod oidc;
 mod params;
 mod prompts;
 mod protocol;
+mod purge;
 mod rate_limiter;
 mod replication;
 mod resources;
@@ -755,6 +756,21 @@ fn main() {
                 std::process::exit(1);
             }
         };
+    // AK-7 step 5: a restore left the archive's erasure ledger: erase those records again before anything is served
+    // (the start-up purge then removes their bytes). A store that cannot apply it does not serve.
+    if !serving_standby {
+        match archive::apply_pending_erasures(&kernel, std::path::Path::new(&db_path)) {
+            Ok(0) => {}
+            Ok(n) => info!(
+                erased = n,
+                "the archive's erasure ledger re-applied to the restored store"
+            ),
+            Err(e) => {
+                eprintln!("the restored store's erasure ledger cannot be applied, so it does not serve: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
     // Enterprise multi-user (Task 3; PROD-2): only a verified multi-user
     // license opens the user store — community mode never writes a user
     // row. The rows live in the kernel's system store, so they replicate
@@ -1110,6 +1126,11 @@ fn main() {
         });
     }
 
+    // AK-7 step 2: the physical purge of erased records (a standby purges its own files too)
+    if let Some(a) = admin.clone() {
+        purge::start(kernel.clone(), a, &db_path);
+    }
+
     // AG-13: the consolidation job runs beside the maintainer, off the
     // commit path. The thread detaches and dies with the process, exactly
     // like the maintainer's (serve never joins background jobs).
@@ -1200,7 +1221,17 @@ fn main() {
                         std::time::Duration::from_millis(cfg.archive_log_ms),
                         std::time::Duration::from_secs(cfg.archive_snapshot_secs),
                     );
-                    let a = a.keeping(cfg.archive_keep);
+                    let a = match a
+                        .keeping(cfg.archive_keep)
+                        .retaining_days(cfg.archive_retention_days)
+                        .with_ledger(kernel.clone())
+                    {
+                        Ok(a) => a,
+                        Err(e) => {
+                            eprintln!("--archive: the erasure ledger: {e}");
+                            std::process::exit(1);
+                        }
+                    };
                     thread::spawn(move || a.run(log_every, snap_every));
                 }
                 Err(e) => {

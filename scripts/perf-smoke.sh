@@ -20,7 +20,8 @@
 #                        force oracle at N=10001 — no budget row needed
 #
 # The budget comparison (scripts/perf-smoke-check.py) reads the fresh
-# artifacts against artifacts/storage-engine-v2/perf-smoke-baseline.json.
+# artifacts against artifacts/storage-engine-v2/perf-smoke-baseline.json
+# (or the file PERF_SMOKE_BASELINE names: the Linux job uses perf-smoke-baseline-linux.json).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

@@ -36,7 +36,7 @@
 
 mod common;
 
-use aikoql_storage_v2::db::{Config, Db, DurabilityMode};
+use aikoql_storage_v2::db::{manifest_path, Config, Db, DurabilityMode};
 use aikoql_storage_v2::format::Current;
 use common::dir;
 use std::collections::BTreeMap;
@@ -317,5 +317,212 @@ fn fsc004_a_second_flush_cannot_publish_while_the_first_is_in_io() {
         walk(&reopened).len(),
         200,
         "both flushes' data survives the reopen"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// fsc005 — reads while the flush is parked in segment I/O see the flushing memtable
+// ---------------------------------------------------------------------------
+
+/// The split left a window: phase A took the immutables out of the state, phase B wrote them unlocked, so a read in
+/// between found a key in neither the memtables nor the segments — a live key read as missing, an overwritten key as
+/// its older value from disk (found by AK-7: a purge's flush under the kernel's reads). The flushing memtable stays
+/// readable until phase C attaches its segment.
+#[test]
+fn fsc005_reads_during_the_parked_io_see_the_memtable_being_flushed() {
+    let _serial = park_lock();
+    let d = dir("fsc005-visibility");
+    let db = Arc::new(open_quiet(&d));
+    put_range(&db, 0, 100);
+    db.flush().unwrap(); // the old versions are on disk
+    db.put(b"k00001", b"newer").unwrap();
+    db.delete(b"k00002").unwrap();
+    db.put(b"only-in-memory", b"m").unwrap();
+    let seen = Arc::new(Mutex::new(String::new()));
+    let completed = complete_while_parked(&db, &d, {
+        let (db, seen) = (Arc::clone(&db), Arc::clone(&seen));
+        move || {
+            let got = (
+                db.get(b"k00001").unwrap(),
+                db.get(b"k00002").unwrap(),
+                db.get(b"only-in-memory").unwrap(),
+                db.scan(b"").unwrap().len(),
+                db.get_many(&[b"k00001", b"k00002", b"only-in-memory"])
+                    .unwrap(),
+            );
+            *seen.lock().unwrap() = format!("{got:?}");
+        }
+    });
+    assert!(
+        completed,
+        "the reads must complete while the flush is parked"
+    );
+    let want = format!(
+        "{:?}",
+        (
+            Some(b"newer".to_vec()),
+            None::<Vec<u8>>,
+            Some(b"m".to_vec()),
+            100usize,
+            vec![Some(b"newer".to_vec()), None, Some(b"m".to_vec())],
+        )
+    );
+
+    assert_eq!(
+        *seen.lock().unwrap(),
+        want,
+        "a read during the flush's I/O saw a different state"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// fsc006 — a flush that fails while publishing stops further flushes until a reopen
+// ---------------------------------------------------------------------------
+
+/// Phase C changes the state (pending identity records taken, segment records appended) before its fallible
+/// publication steps. Since fsc005 the flushed memtables stay in the state after a failure, so a retry would write
+/// them again from a half-changed state (identity records dropped, segment records duplicated). After a phase-C
+/// failure no flush runs until a reopen, reads keep answering, and the reopen recovers every value from the WAL.
+#[test]
+fn fsc006_a_flush_that_fails_while_publishing_stops_further_flushes_until_a_reopen() {
+    let _serial = park_lock();
+    let d = dir("fsc006-broken-publish");
+    let db = Arc::new(open_quiet(&d));
+    put_range(&db, 0, 50);
+    db.flush().unwrap();
+    put_range(&db, 50, 100);
+    std::env::set_var("AIKOQL_V2_FLUSH_PARK", "after_identity");
+    let flush_t = {
+        let db = Arc::clone(&db);
+        std::thread::spawn(move || db.flush())
+    };
+    let marker = d.join("after_identity");
+    let start = Instant::now();
+    while !marker.exists() {
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "the flush never reached its publication"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::env::remove_var("AIKOQL_V2_FLUSH_PARK");
+    // a directory where the next manifest must go: the publication fails
+    let blockers: Vec<_> = (0..64)
+        .map(|g| manifest_path(&d, g))
+        .filter(|p| !p.exists())
+        .collect();
+    for b in &blockers {
+        std::fs::create_dir_all(b.join("blocker")).unwrap();
+    }
+    std::fs::remove_file(&marker).unwrap();
+    assert!(
+        flush_t.join().unwrap().is_err(),
+        "the manifest could not be written: the flush must fail"
+    );
+    let again = db.flush();
+    assert!(
+        again
+            .as_ref()
+            .is_err_and(|e| e.to_string().contains("reopen")),
+        "a flush after a failed publication must refuse: {again:?}"
+    );
+    assert_eq!(
+        db.get(b"k00075").unwrap().as_deref(),
+        Some(&b"v75"[..]),
+        "reads keep answering"
+    );
+    let wal = std::fs::metadata(d.join("WAL-000001.log")).unwrap().len();
+    assert!(
+        db.put(b"after-the-failure", b"x").is_err(),
+        "a write after a failed publication must be refused, not committed"
+    );
+    assert_eq!(
+        std::fs::metadata(d.join("WAL-000001.log")).unwrap().len(),
+        wal,
+        "the refused write reached the WAL"
+    );
+    drop(db);
+    for b in &blockers {
+        std::fs::remove_dir_all(b).unwrap();
+    }
+    let db = open_quiet(&d);
+    let all = walk(&db);
+    assert_eq!(
+        all.len(),
+        100,
+        "the reopen recovers every value from the WAL"
+    );
+    assert_eq!(
+        all.get(b"k00075".as_slice()).map(|v| v.as_slice()),
+        Some(&b"v75"[..])
+    );
+}
+
+// ---------------------------------------------------------------------------
+// fsc007 — a write waiting on the state lock while the publication fails is refused
+// ---------------------------------------------------------------------------
+
+/// fsc006 covers writes after the failure. A write admitted before it (past the fence check, waiting on the state lock
+/// phase C holds) must not commit either: the failure is marked before phase C lets go of the lock, and every commit
+/// checks the mark under that lock before it appends to the WAL.
+#[test]
+fn fsc007_a_write_waiting_while_the_publication_fails_is_refused() {
+    let _serial = park_lock();
+    let d = dir("fsc007-inflight");
+    let db = Arc::new(open_quiet(&d));
+    put_range(&db, 0, 50);
+    db.flush().unwrap();
+    put_range(&db, 50, 60);
+    std::env::set_var("AIKOQL_V2_FLUSH_PARK", "after_identity");
+    let flush_t = {
+        let db = Arc::clone(&db);
+        std::thread::spawn(move || db.flush())
+    };
+    let marker = d.join("after_identity");
+    let start = Instant::now();
+    while !marker.exists() {
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "the flush never reached its publication"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::env::remove_var("AIKOQL_V2_FLUSH_PARK");
+    // a write admitted now waits on the state lock phase C holds
+    let writer = {
+        let db = Arc::clone(&db);
+        std::thread::spawn(move || db.put(b"in-flight", b"x"))
+    };
+    std::thread::sleep(Duration::from_millis(200));
+    let wal = std::fs::metadata(d.join("WAL-000001.log")).unwrap().len();
+    let blockers: Vec<_> = (0..64)
+        .map(|g| manifest_path(&d, g))
+        .filter(|p| !p.exists())
+        .collect();
+    for b in &blockers {
+        std::fs::create_dir_all(b.join("blocker")).unwrap();
+    }
+    std::fs::remove_file(&marker).unwrap();
+    assert!(
+        flush_t.join().unwrap().is_err(),
+        "the manifest could not be written: the flush must fail"
+    );
+    assert!(
+        writer.join().unwrap().is_err(),
+        "a write waiting while the publication failed was committed"
+    );
+    assert_eq!(
+        std::fs::metadata(d.join("WAL-000001.log")).unwrap().len(),
+        wal,
+        "the refused write reached the WAL"
+    );
+    drop(db);
+    for b in &blockers {
+        std::fs::remove_dir_all(b).unwrap();
+    }
+    assert_eq!(
+        walk(&open_quiet(&d)).len(),
+        60,
+        "the reopen recovers every committed value"
     );
 }

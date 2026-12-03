@@ -228,6 +228,11 @@ elif ! grep -q '3x' "$SMOKE"; then
   echo "ARCH: the perf-smoke job must declare the 3x budget" >&2
   fail=1
 fi
+# AK-3: the Linux perf smoke reads its own baseline; without the env it would silently compare against the Windows one
+if ! awk '/^  perf-smoke-linux:/{on=1;next} on&&/^  [a-z]/{on=0} on' "$SMOKE" | grep -q 'PERF_SMOKE_BASELINE: artifacts/storage-engine-v2/perf-smoke-baseline-linux.json'; then
+  echo "ARCH: the perf-smoke-linux job must set PERF_SMOKE_BASELINE to the Linux baseline" >&2
+  fail=1
+fi
 for gone in perf-smoke coverage-floor; do
   if [ -f ".github/workflows/$gone.yml" ]; then
     echo "ARCH: .github/workflows/$gone.yml still exists — CI-03 folds it into ci.yml" >&2

@@ -87,7 +87,7 @@ pub(crate) fn run_restore(backup_dir: &str, target_path: &str) {
         }
     }
     // Launch S-02: engine-native restore — verify, materialize, swap rows.
-    let (_kernel, admin) = match engine::open_kernel_auto(target_path) {
+    let (kernel, admin) = match engine::open_kernel_auto(target_path) {
         Ok(v) => v,
         Err(e) => {
             eprintln!("open kernel: {}", e);
@@ -98,12 +98,28 @@ pub(crate) fn run_restore(backup_dir: &str, target_path: &str) {
         eprintln!("storage admin unavailable on this backend");
         std::process::exit(1);
     };
+    // AK-7: what the store being replaced erased is erased again in the restored one (a local backup has no ledger)
+    let erased: Vec<_> = kernel
+        .erasures()
+        .unwrap_or_else(|e| {
+            eprintln!("restore: read the store's erasures: {e}");
+            std::process::exit(1);
+        })
+        .into_iter()
+        .map(|(koid, _)| koid)
+        .collect();
     let info = admin
         .restore_from(std::path::Path::new(backup_dir))
         .unwrap_or_else(|e| {
             eprintln!("restore: {}", e);
             std::process::exit(1);
         });
+    // the purge marker described the files just replaced (snapshots never carry it, a restore in place keeps it)
+    let _ = std::fs::remove_file(std::path::Path::new(target_path).join(crate::purge::MARKER));
+    if let Err(e) = crate::archive::erase_again(&kernel, &erased) {
+        eprintln!("restore: restored, but the store's erasures could not be applied again: {e}");
+        std::process::exit(1);
+    }
     println!(
         "Restored to: {} ({} rows, generation {})",
         target_path, info.rows_restored, info.generation

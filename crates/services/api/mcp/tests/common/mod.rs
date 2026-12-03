@@ -58,19 +58,17 @@ use std::net::{TcpListener, TcpStream};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// A port no other helper in this test process has handed out (the server
-/// may bind it the moment it is returned).
+/// A port for a server to bind that no other helper in this test process has handed out, below every OS ephemeral
+/// range (Linux 32768+, macOS/Windows 49152+). One from bind(:0) is ephemeral: before the server binds it, any client
+/// connection can take it as its local port (the server then fails to bind), and a probe of it can connect to itself.
+/// Each process starts in its own slot of the range, so parallel test binaries rarely meet.
 pub fn free_port() -> u16 {
-    static GIVEN: std::sync::Mutex<Vec<u16>> = std::sync::Mutex::new(Vec::new());
+    use std::sync::atomic::{AtomicU16, Ordering};
+    static NEXT: AtomicU16 = AtomicU16::new(0);
+    let base = (std::process::id() % 100) as u16 * 100;
     loop {
-        let port = TcpListener::bind("127.0.0.1:0")
-            .expect("bind :0")
-            .local_addr()
-            .unwrap()
-            .port();
-        let mut given = GIVEN.lock().unwrap();
-        if !given.contains(&port) {
-            given.push(port);
+        let port = 20_000 + (base + NEXT.fetch_add(1, Ordering::Relaxed)) % 10_000;
+        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
             return port;
         }
     }
@@ -177,6 +175,7 @@ fn spawn_server_inner(
         .env_remove("AIKOQL_OIDC_CLIENT_SECRET")
         .env_remove("AIKOQL_OIDC_REDIRECT_URI")
         .env_remove("AIKOQL_OIDC_ROLES_CLAIM")
+        .env("AIKOQL_PURGE_MS", "200") // the purge runs every 15 min by default
         .envs(envs.iter().copied())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -212,11 +211,14 @@ pub fn http_get(port: u16) -> Result<String, String> {
     )
 }
 
-/// Poll /health until the server answers (panics past `deadline`).
+/// Poll /health until the server answers with HTTP (panics past `deadline`). An empty reply is not an answer: a
+/// connection that closes without a word (a probe that connected to itself, a listener on its way down) is retried.
 pub fn wait_health(port: u16, deadline: Instant) -> String {
     loop {
         if let Ok(resp) = http_get(port) {
-            return resp;
+            if resp.starts_with("HTTP/") {
+                return resp;
+            }
         }
         assert!(Instant::now() < deadline, "server never served /health");
         std::thread::sleep(Duration::from_millis(100));

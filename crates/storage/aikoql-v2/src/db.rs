@@ -238,7 +238,13 @@ impl Config {
 #[derive(Debug)]
 pub(crate) struct State {
     active: Memtable,
-    immutables: Vec<Memtable>,
+    /// Shared with a running flush: a flushed memtable stays here, readable, until phase C attaches its segment and
+    /// drops it in the same lock (a read never falls between the two).
+    immutables: Vec<Arc<Memtable>>,
+    /// Set when a flush failed in phase C, after it began changing the state (pending identity records taken,
+    /// segment records appended): a retry of the same memtables could drop or duplicate them, so no flush runs
+    /// again until the store is reopened, which rebuilds from the WAL (never truncated past an unpublished flush).
+    flush_broken: Option<String>,
     /// Manifest order, oldest first. SE2-M10 — arc-vectored: a get clones
     /// the whole vec under the read guard and probes lock-free, so a cold
     /// disk read never holds the state lock (the W8 write-stall). Readers
@@ -311,6 +317,9 @@ pub(crate) struct State {
     /// only — a kill mid-snapshot leaves the files as harmless leftovers
     /// (the tolerated deletion-failure class).
     pub(crate) snapshot_pins: HashSet<String>,
+    /// AK-7 — obsolete segments a compaction kept because a snapshot pinned them; `remove_pin_skipped` deletes them once
+    /// unpinned (their ids were live, so a later flush never reuses them). In-memory: a restart leaves them as orphans.
+    pub(crate) pin_skipped: Vec<PathBuf>,
 }
 
 /// One queued batch waiting on its group: the ops plus the ack channel
@@ -550,8 +559,18 @@ impl Db {
         // manifest/CURRENT, or compaction leftovers): reported and ignored.
         // They are unreferenced data — a later flush may reuse the id,
         // which is safe because nothing references the orphan.
+        // AK-7: deleted, not left behind — one may be a merge's input a snapshot pin kept, holding an erased value. Safe at
+        // open: no flush or merge is writing yet, and nothing references it (the WAL holds whatever it had unpublished).
         for id in orphan_segments(&config.dir, &manifest) {
-            eprintln!("aikoql-v2: orphan segment SEGMENT-{id:06}.seg ignored (not in manifest)");
+            let p = segment_path(&config.dir, id);
+            match std::fs::remove_file(&p) {
+                Ok(()) => eprintln!(
+                    "aikoql-v2: orphan segment SEGMENT-{id:06}.seg removed (not in manifest)"
+                ),
+                Err(e) => {
+                    eprintln!("aikoql-v2: orphan segment SEGMENT-{id:06}.seg not removed: {e}")
+                }
+            }
         }
 
         // SE2-M30 — identity/replica directories: apply every delta log at
@@ -863,6 +882,7 @@ impl Db {
         let state = Arc::new(RwLock::new(State {
             active,
             immutables: vec![],
+            flush_broken: None,
             segments: Arc::new(segments),
             segment_records: manifest.segments,
             l0_count,
@@ -892,6 +912,7 @@ impl Db {
             replica_chain: manifest.replica_chain,
             placement_chain: manifest.placement_chain,
             snapshot_pins: HashSet::new(),
+            pin_skipped: Vec::new(),
         }));
         let fsyncs = Arc::new(AtomicU64::new(0));
         // P5-M38 — the flush pipe (see the Db field): one per store, shared
@@ -1226,6 +1247,17 @@ impl Db {
                 })?;
             }
         }
+        // AK-7: the newest file goes too once its last frame is released (it may hold an erased record's write; the
+        // active WAL resumes right after it, and a consumer further behind re-bootstraps from a snapshot)
+        if let Some((first, path)) = files.last().filter(|(first, _)| *first <= upto) {
+            let bytes = std::fs::read(path)
+                .map_err(|e| FormatError::Io(format!("read {}: {e}", path.display())))?;
+            let last = replay_frames(&bytes)?.0.last().map_or(*first, |f| f.seq);
+            if last <= upto {
+                std::fs::remove_file(path)
+                    .map_err(|e| FormatError::Io(format!("release {}: {e}", path.display())))?;
+            }
+        }
         Ok(())
     }
 
@@ -1272,6 +1304,12 @@ impl Db {
             return Ok(seq);
         }
         let mut state = self.state.write().unwrap();
+        if let Some(why) = &state.flush_broken {
+            // checked under the lock the failed publication held: a write admitted before the fence never commits
+            return Err(FormatError::Stale(format!(
+                "not leader: a flush failed while publishing ({why}): reopen the store, the WAL recovers it"
+            )));
+        }
         let seq = state.next_seq;
         match expected {
             Some(e) if e < seq => return Ok(e), // re-delivery: already applied
@@ -2195,7 +2233,7 @@ impl Db {
             return;
         }
         let fresh = std::mem::take(&mut state.active);
-        state.immutables.push(fresh);
+        state.immutables.push(Arc::new(fresh));
     }
 
     pub fn flush(&self) -> Result<(), FormatError> {
@@ -2207,6 +2245,7 @@ impl Db {
             &self.cache,
             &self.stats,
             &self.wstats,
+            &self.fenced,
         )
     }
 
@@ -2223,14 +2262,21 @@ impl Db {
         state: &Arc<RwLock<State>>,
     ) -> Result<Option<FlushPlan>, FormatError> {
         let mut state = state.write().unwrap();
+        if let Some(why) = &state.flush_broken {
+            return Err(FormatError::Invalid(format!(
+                "an earlier flush failed while publishing ({why}): reopen the store, the WAL recovers it"
+            )));
+        }
         if !state.active.is_empty() {
             let fresh = std::mem::take(&mut state.active);
-            state.immutables.push(fresh);
+            state.immutables.push(Arc::new(fresh));
         }
         if state.immutables.is_empty() {
             return Ok(None);
         }
-        let immutables: Vec<Memtable> = std::mem::take(&mut state.immutables);
+        // shared, not taken: readers keep finding these until phase C attaches their segments (the flush pipe
+        // serializes flushes, so every immutable here is one no other flush is writing)
+        let immutables: Vec<Arc<Memtable>> = state.immutables.clone();
         let mut segment_ids = Vec::with_capacity(immutables.len());
         for _ in 0..immutables.len() {
             let id = state.next_segment_id;
@@ -2265,6 +2311,7 @@ impl Db {
         let mut new_segments = Vec::with_capacity(plan.immutables.len());
         let mut records = Vec::with_capacity(plan.immutables.len());
         let mut anchors: HashMap<ReplicaId, (u64, SegmentId, BlockId, u32)> = HashMap::new();
+        let flushed = plan.immutables.clone();
         for (mem, id) in plan.immutables.into_iter().zip(plan.segment_ids) {
             let path = segment_path(&plan.dir, id);
             // SE2-M34/M39 — identity-carrying immutables become v4 blocks
@@ -2276,15 +2323,12 @@ impl Db {
             } else {
                 SegmentWriter::new_v2(config.block_target)
             };
-            // into_entries: the flushed table is consumed — keys/values
-            // move into the writer, no second copy (SE2-M15). TDD-STOR-006:
-            // `into_parts` splits the row on the enum — byte rows report
-            // replica 0, object rows their owning replica. The iteration
-            // order is the memtable's own (key asc, seq asc), so the
-            // sorted-input publish consumes it directly (M29): each key's
-            // version run is reversed in place, no whole-buffer sort.
-            for ((key, seq), e) in mem.into_entries() {
-                let (value, replica_id) = e.into_parts();
+            // by reference: the memtable stays readable in the state until phase C, so keys and values are copied
+            // (this gives up SE2-M15's move; a read that misses or sees an older value during a flush is worse).
+            // TDD-STOR-006: byte rows report replica 0, object rows their owning replica. The iteration order is
+            // the memtable's own (key asc, seq asc), so the sorted-input publish consumes it directly (M29).
+            for (key, seq, e) in mem.entries() {
+                let (key, value, replica_id) = (key.to_vec(), e.value().cloned(), e.replica_id());
                 let flags = if value.is_some() {
                     FLAG_PUT
                 } else {
@@ -2329,6 +2373,7 @@ impl Db {
             new_segments,
             records,
             anchors,
+            flushed,
         })
     }
     /// P5-M38 — phase C: a SHORT generation-checked publication lock.
@@ -2346,11 +2391,29 @@ impl Db {
         build: FlushBuild,
         wal_truncate_len: u64,
     ) -> Result<(), FormatError> {
-        let mut state = state.write().unwrap();
+        let mut guard = state.write().unwrap();
+        let r =
+            Self::flush_phase_c_locked(config, wal, &mut guard, wstats, build, wal_truncate_len);
+        if let Err(e) = &r {
+            // marked before the lock is let go: a commit waiting on it sees the mark and refuses
+            guard.flush_broken = Some(e.to_string());
+        }
+        r
+    }
+
+    fn flush_phase_c_locked(
+        config: &Config,
+        wal: &Arc<Mutex<File>>,
+        state: &mut State,
+        wstats: &Arc<WriteStats>,
+        build: FlushBuild,
+        wal_truncate_len: u64,
+    ) -> Result<(), FormatError> {
         let FlushBuild {
             new_segments,
             records,
             anchors,
+            flushed,
         } = build;
         // P5-M40 — flushes publish L0 only: fold the records into the
         // authoritative backlog (O(flushed), never O(all segments)).
@@ -2501,13 +2564,17 @@ impl Db {
         // make_mut: in-flight gets holding a clone keep their snapshot —
         // the new segments land in the fresh vec only.
         Arc::make_mut(&mut state.segments).extend(new_segments);
+        // in the same lock as the attach: the flushed memtables leave only now (a rotate behind them stays)
+        state
+            .immutables
+            .retain(|m| !flushed.iter().any(|f| Arc::ptr_eq(f, m)));
         // SE2-M40 — the checkpoint rides AFTER CURRENT (it adds no crash
         // state — see checkpoint.rs): the flush that crossed the trigger
         // publishes the live directories and prunes the subsumed history.
         if config.checkpoint_bytes > 0
             && state.bytes_since_checkpoint >= config.checkpoint_bytes as u64
         {
-            Self::write_checkpoint(config, &mut state, wstats)?;
+            Self::write_checkpoint(config, state, wstats)?;
         }
         Ok(())
     }
@@ -2534,6 +2601,36 @@ impl Db {
             return Ok(CompactStats::default());
         }
         self.compact_with(&KeepAll)
+    }
+
+    /// AK-7 — delete the obsolete segments a snapshot pin kept alive through a compaction; returns how many remain
+    /// (still pinned, or a deletion that failed).
+    pub fn remove_pin_skipped(&self) -> Result<usize, FormatError> {
+        let mut st = self.state.write().unwrap();
+        let mut left = Vec::new();
+        for p in std::mem::take(&mut st.pin_skipped) {
+            let pinned = p
+                .file_name()
+                .is_some_and(|n| st.snapshot_pins.contains(n.to_string_lossy().as_ref()));
+            if pinned {
+                left.push(p);
+                continue;
+            }
+            match std::fs::remove_file(&p) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    eprintln!(
+                        "aikoql-v2: obsolete segment {} not removed: {e}",
+                        p.display()
+                    );
+                    left.push(p);
+                }
+            }
+        }
+        let n = left.len();
+        st.pin_skipped = left;
+        Ok(n)
     }
 
     /// Compact with a retention policy (SE2-M5): KEEP/DROP/ARCHIVE per
@@ -2987,6 +3084,7 @@ fn compact_impl(
         if p.file_name()
             .is_some_and(|n| st.snapshot_pins.contains(n.to_string_lossy().as_ref()))
         {
+            st.pin_skipped.push(p.clone());
             continue;
         }
         if let Err(e) = std::fs::remove_file(p) {
@@ -3308,7 +3406,7 @@ fn merge_replica(
 /// not cover). Nothing here borrows `state`.
 struct FlushPlan {
     dir: PathBuf,
-    immutables: Vec<Memtable>,
+    immutables: Vec<Arc<Memtable>>,
     segment_ids: Vec<u64>,
     wal_truncate_len: u64,
 }
@@ -3319,6 +3417,8 @@ struct FlushBuild {
     new_segments: Vec<Arc<SegmentReader>>,
     records: Vec<SegmentRecord>,
     anchors: HashMap<ReplicaId, (u64, SegmentId, BlockId, u32)>,
+    /// the memtables these segments replace: phase C drops them from the state as it attaches the segments
+    flushed: Vec<Arc<Memtable>>,
 }
 
 /// P5-M38 (R4-P0-01) — the flush entry point, shared by every caller
@@ -3339,6 +3439,7 @@ fn flush_entry(
     cache: &Option<Arc<BlockCache>>,
     stats: &Arc<Stats>,
     wstats: &Arc<WriteStats>,
+    fenced: &Arc<RwLock<Option<String>>>,
 ) -> Result<(), FormatError> {
     let _pipe = flush_pipe.lock().unwrap_or_else(|e| e.into_inner());
     let flush_t = Instant::now();
@@ -3354,7 +3455,13 @@ fn flush_entry(
     let build = Db::flush_phase_b(config, cache, stats, plan)?;
     let io = b_t.elapsed().as_nanos() as u64;
     let c_t = Instant::now();
-    Db::flush_phase_c(config, wal, state, wstats, build, wal_truncate_len)?;
+    if let Err(e) = Db::flush_phase_c(config, wal, state, wstats, build, wal_truncate_len) {
+        // no client write commits from now on: each would commit, then fail its flush, and the memtable could not drain
+        *fenced.write().unwrap_or_else(|p| p.into_inner()) = Some(format!(
+            "a flush failed while publishing ({e}): reopen the store, the WAL recovers it"
+        ));
+        return Err(e);
+    }
     let publish = c_t.elapsed().as_nanos() as u64;
     wstats
         .flush_total_ns
@@ -3512,6 +3619,12 @@ fn commit_group(
         let mut wal = wal.lock().unwrap();
         let group_start = wal.seek(SeekFrom::End(0));
         for (ops, _) in group {
+            if let Some(why) = &st.flush_broken {
+                outcome = Err(FormatError::Stale(format!(
+                    "not leader: a flush failed while publishing ({why}): reopen the store, the WAL recovers it"
+                )));
+                break;
+            }
             let seq = st.next_seq;
             st.next_seq += 1;
             seqs.push(seq);
@@ -3688,7 +3801,7 @@ fn commit_group(
     }
     drop(st);
     if need_flush {
-        if let Err(e) = flush_entry(flush_pipe, config, wal, state, cache, stats, wstats) {
+        if let Err(e) = flush_entry(flush_pipe, config, wal, state, cache, stats, wstats, fenced) {
             outcome = Err(e);
         }
     }

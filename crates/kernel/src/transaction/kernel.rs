@@ -172,6 +172,7 @@ fn audit_hash_of(
     signature: Option<&[u8; 32]>,
     actor: &str,
     note: Option<&str>,
+    note_hash: Option<&[u8; 32]>,
 ) -> [u8; 32] {
     let mut e = Enc::new();
     e.hash256(&prev);
@@ -183,7 +184,15 @@ fn audit_hash_of(
     e.hash256(payload_hash);
     e.opt_hash256(signature);
     e.str(actor);
-    e.opt_str(note);
+    match note_hash {
+        // AK-7: the chain binds the note's hash (tag 2, outside opt_str's 0/1), so the text can be erased later
+        Some(h) => {
+            e.u8(2);
+            e.hash256(h);
+        }
+        // events written before: the text itself, verified as it always was
+        None => e.opt_str(note),
+    }
     sha256(&e.buf)
 }
 
@@ -1833,6 +1842,7 @@ impl Kernel {
         let payload = codec::encode_ko(&ko);
         let payload_hash = sha256(&payload);
         let signature = self.signing_key.map(|key| hmac_sha256(&key, &payload));
+        let note_hash = note.as_deref().map(|t| sha256(t.as_bytes()));
         let audit = audit_hash_of(
             pipe.audit,
             seq,
@@ -1843,7 +1853,8 @@ impl Kernel {
             &payload_hash,
             signature.as_ref(),
             actor,
-            note.as_deref(),
+            None,
+            note_hash.as_ref(),
         );
         let audit_signature = self.sign_audit_event(&pipe.prev_sig, &audit)?;
         let ke = KnowledgeEvent {
@@ -1860,6 +1871,7 @@ impl Kernel {
             signature,
             audit_signature,
             note,
+            note_hash,
         };
         let mut batch = WriteBatch::new();
         self.repo
@@ -1868,6 +1880,9 @@ impl Kernel {
         // and inbound index entry keyed by (src, rel_type, dst). Idempotent
         // — re-writing the same edge is a no-op at the KV level.
         for rel in &ko.relationships {
+            if self.erased_target(&rel.target)? {
+                continue;
+            }
             let (src, dst) = match rel.direction {
                 Direction::Outbound => (ko.koid, rel.target),
                 Direction::Inbound => (rel.target, ko.koid),
@@ -3178,6 +3193,7 @@ impl Kernel {
             let payload = codec::encode_ko(&ko);
             let payload_hash = sha256(&payload);
             let signature = self.signing_key.map(|key| hmac_sha256(&key, &payload));
+            let note_hash = note.as_deref().map(|t| sha256(t.as_bytes()));
             let audit = audit_hash_of(
                 prev_audit,
                 seq,
@@ -3188,7 +3204,8 @@ impl Kernel {
                 &payload_hash,
                 signature.as_ref(),
                 &actor,
-                note.as_deref(),
+                None,
+                note_hash.as_ref(),
             );
             let audit_signature = self.sign_audit_event(&prev_sig, &audit)?;
             let ke = KnowledgeEvent {
@@ -3205,6 +3222,7 @@ impl Kernel {
                 signature,
                 audit_signature,
                 note,
+                note_hash,
             };
             self.repo
                 .put_object_version(&mut batch, &koid, commit_ts, &ko);
@@ -3215,6 +3233,10 @@ impl Kernel {
             // the same batch as the version row, so the index can never
             // drift from the head, across a crash or otherwise.
             for rel in &ko.relationships {
+                // a target this transaction writes has no head yet, but it is not erased
+                if !new_koids.contains(&rel.target) && self.erased_target(&rel.target)? {
+                    continue;
+                }
                 let (src, dst) = match rel.direction {
                     Direction::Outbound => (koid, rel.target),
                     Direction::Inbound => (rel.target, koid),
@@ -3512,6 +3534,46 @@ impl Kernel {
 
     // ---- forget (MRFC-0011 §6.2) -------------------------------------------
 
+    /// AK-7: content hashes of erased documents whose uploads the server has yet to remove.
+    pub fn erased_document_shas(&self) -> KResult<Vec<String>> {
+        self.repo.erased_doc_shas()
+    }
+
+    /// AK-7: the upload for this hash has been dealt with.
+    pub fn clear_erased_document_sha(&self, sha: &str) -> KResult<()> {
+        self.repo.clear_erased_doc(sha)
+    }
+
+    /// AK-7: does any live document, in any tenant and whatever its access rules, have this content hash? Read
+    /// without authorization on purpose: an upload is removed only when no document at all still needs it.
+    pub fn document_sha_in_use(&self, sha: &str) -> KResult<bool> {
+        for koid in self.repo.scan_type("aikoql:document")? {
+            if let Some(ko) = self.head_object(&koid)? {
+                // a soft-deleted document is the user's trash (it can come back): it still needs its upload
+                if matches!(ko.properties.get("sha256"), Some(Value::Text(s)) if s == sha) {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    /// AK-7: every legally erased koid with its erase's journal seq.
+    pub fn erasures(&self) -> KResult<Vec<(KOID, u64)>> {
+        self.repo.erasures()
+    }
+
+    /// AK-7: the journal seq of the newest legal erase (0 = none); the server purges the bytes of erases up to it.
+    pub fn last_erase_seq(&self) -> KResult<u64> {
+        self.repo.last_erase_seq()
+    }
+
+    /// AK-7: an edge to an erased record stays out of the relationship index, though the writer's own list still
+    /// names it; a record created again at that koid (a fixed id) has a head, and its edges index as usual.
+    fn erased_target(&self, target: &KOID) -> KResult<bool> {
+        Ok(self.head_object(target)?.is_none() && self.repo.get_tombstone(target)?.is_some())
+    }
+
     pub fn forget(
         &self,
         ctx: impl Into<KnowledgeContext>,
@@ -3523,12 +3585,41 @@ impl Kernel {
         let is_auth_meta = self.head_object(koid)?.is_some_and(|h| {
             h.metadata.type_name == ROLE_TYPE || h.metadata.type_name == POLICY_TYPE
         });
-        let out = self.forget_locked(ctx, koid, mode, expected_version, note)?;
+        let out = self.forget_locked(ctx, koid, mode, expected_version, note, None)?;
         // POLICY-ENF: forgetting a policy or role lifts it at once
         if is_auth_meta {
             self.refresh_auth_cache()?;
         }
         Ok(out)
+    }
+
+    /// Erase many records (the scheduler's compaction): one scan of the idempotency rows for the whole batch instead
+    /// of one per erase; each record otherwise exactly as `forget` with `ForgetMode::Erase`. A row written for one of
+    /// these koids after the scan is not seen (a deleted record takes no new writes).
+    pub fn erase_many(
+        &self,
+        ctx: impl Into<KnowledgeContext>,
+        koids: &[KOID],
+    ) -> Vec<(KOID, KResult<Forgotten>)> {
+        let ctx = ctx.into();
+        let idem = match self.repo.idem_rows_by_koid() {
+            Ok(m) => m,
+            Err(e) => return koids.iter().map(|k| (*k, Err(e.clone()))).collect(),
+        };
+        koids
+            .iter()
+            .map(|k| {
+                let auth_meta = self.head_object(k).ok().flatten().is_some_and(|h| {
+                    h.metadata.type_name == ROLE_TYPE || h.metadata.type_name == POLICY_TYPE
+                });
+                let r =
+                    self.forget_locked(ctx.clone(), k, ForgetMode::Erase, None, None, Some(&idem));
+                if r.is_ok() && auth_meta {
+                    let _ = self.refresh_auth_cache();
+                }
+                (*k, r)
+            })
+            .collect()
     }
 
     fn forget_locked(
@@ -3538,6 +3629,7 @@ impl Kernel {
         mode: ForgetMode,
         expected_version: Option<u64>,
         note: Option<String>,
+        idem: Option<&std::collections::HashMap<KOID, Vec<Vec<u8>>>>,
     ) -> KResult<Forgotten> {
         let ctx = ctx.into();
         let mut pipe = self.pipe.lock().unwrap();
@@ -3594,6 +3686,8 @@ impl Kernel {
             ForgetMode::Erase => {
                 // Legal erasure: remove all versions + head; keep journal and a
                 // hash-only stub so `prove` can still verify the chain (GDPR-class).
+                // AK-7: the caller's note is free text that would stay in the journal, the WAL, the replication log and every archive: an erase records none.
+                let note: Option<String> = None;
                 let head_payload = codec::encode_ko(&head);
                 let head_hash = sha256(&head_payload);
                 let signature = self.signing_key.map(|key| hmac_sha256(&key, &head_payload));
@@ -3605,6 +3699,7 @@ impl Kernel {
                     .collect();
                 let commit_ts = self.hlc.now(self.clock.as_ref());
                 let seq = pipe.seq + 1;
+                let note_hash = note.as_deref().map(|t| sha256(t.as_bytes()));
                 let audit = audit_hash_of(
                     pipe.audit,
                     seq,
@@ -3615,7 +3710,8 @@ impl Kernel {
                     &head_hash,
                     signature.as_ref(),
                     &ctx.subject.name,
-                    note.as_deref(),
+                    None,
+                    note_hash.as_ref(),
                 );
                 let audit_signature = self.sign_audit_event(&pipe.prev_sig, &audit)?;
                 let ke = KnowledgeEvent {
@@ -3632,6 +3728,7 @@ impl Kernel {
                     signature,
                     audit_signature,
                     note,
+                    note_hash,
                 };
                 let mut batch = WriteBatch::new();
                 self.repo.put_event(&mut batch, seq, &ke);
@@ -3651,12 +3748,42 @@ impl Kernel {
                         .to_vec(),
                 );
                 self.repo.put_tombstone(&mut batch, koid, head_hash, seq);
+                // AK-7: an erased document's upload is outside the store; record its hash so the server removes it,
+                // whichever path erased it (an explicit forget or the scheduler's compaction)
+                if head.metadata.type_name == "aikoql:document" {
+                    if let Some(Value::Text(sha)) = head.properties.get("sha256") {
+                        self.repo.put_erased_doc(&mut batch, sha);
+                    }
+                }
+                // AK-7: the notes of the record's earlier writes (their hashes stay in the chain)
+                for r in &head.event_refs {
+                    self.repo.delete_note(&mut batch, r.seq);
+                }
                 self.repo.delete_head(&mut batch, koid);
                 // R9: the head is gone — drop the type-index entry with it.
                 self.repo
                     .delete_type_index(&mut batch, &head.metadata.type_name, koid);
                 for ts in versions {
                     self.repo.delete_object_version(&mut batch, koid, ts);
+                }
+                // AK-7: the edge index rows (both directions) and the idempotency rows name the koid too
+                for (rel_type, dst) in self.relationships.outbound(koid, None)? {
+                    self.relationships
+                        .delete_index(&mut batch, koid, &rel_type, &dst);
+                }
+                for (rel_type, src) in self.relationships.inbound(koid, None)? {
+                    self.relationships
+                        .delete_index(&mut batch, &src, &rel_type, koid);
+                }
+                match idem {
+                    Some(rows) => {
+                        for key in rows.get(koid).into_iter().flatten() {
+                            batch.del(key.clone());
+                        }
+                    }
+                    None => {
+                        self.repo.delete_idem_for(&mut batch, koid)?;
+                    }
                 }
                 self.repo.write_batch(&batch)?;
                 // AG-32: legal erasure removes the head — its tenant's
@@ -4425,6 +4552,7 @@ impl Kernel {
                 ke.signature.as_ref(),
                 &ke.actor,
                 ke.note.as_deref(),
+                ke.note_hash.as_ref(),
             );
             if expect != ke.audit_hash || ke.prev_audit_hash != prev {
                 valid = false;
@@ -5177,7 +5305,8 @@ impl Kernel {
     /// Return the ABI version of this kernel. Adapters can check this to
     /// refuse incompatible versions. Bumped on any breaking syscall change.
     pub fn abi_version(&self) -> u32 {
-        1
+        // 2: events carry note_hash and the audit chain binds it instead of the note's text (AK-7)
+        2
     }
 
     // ---- Offline-verifiable prove (MRFC-0011 §6.7) ------------------------
@@ -5208,6 +5337,7 @@ impl Kernel {
         let mut pipe = self.pipe.lock().unwrap();
         let commit_ts = self.hlc.now(self.clock.as_ref());
         let seq = pipe.seq + 1;
+        let note_hash = sha256(note.as_bytes());
         let audit = audit_hash_of(
             pipe.audit,
             seq,
@@ -5218,7 +5348,8 @@ impl Kernel {
             &[0u8; 32],
             None,
             "kernel",
-            Some(note),
+            None,
+            Some(&note_hash),
         );
         let audit_signature = self.sign_audit_event(&pipe.prev_sig, &audit)?;
         let ke = KnowledgeEvent {
@@ -5235,6 +5366,7 @@ impl Kernel {
             signature: None,
             audit_signature,
             note: Some(note.into()),
+            note_hash: Some(note_hash),
         };
         let mut batch = WriteBatch::new();
         self.repo.put_event(&mut batch, seq, &ke);

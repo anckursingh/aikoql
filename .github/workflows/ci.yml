@@ -724,7 +724,7 @@ jobs:
           fi
           if [ -n "$base" ] && [ "$base" != "0000000000000000000000000000000000000000" ] && \
              git fetch --depth=1 origin "$base" >/dev/null 2>&1; then
-            if ! git diff --name-only "$base...HEAD" | grep -qE '^crates/storage/|^crates/kernel/|^crates/engines/vector/|^scripts/perf-smoke|^scripts/artifact_schema\.py|^scripts/test_artifact_schema\.py|^artifacts/storage-engine-v2/perf-smoke-baseline\.json'; then
+            if ! git diff --name-only "$base...HEAD" | grep -qE '^crates/storage/|^crates/kernel/|^crates/engines/vector/|^scripts/perf-smoke|^scripts/artifact_schema\.py|^scripts/test_artifact_schema\.py|^artifacts/storage-engine-v2/perf-smoke-baseline'; then
               echo "no perf-smoke path changed — fast exit"
               exit 0
             fi
@@ -743,6 +743,47 @@ jobs:
           python scripts/test_perf_smoke_check.py
       - name: Perf smoke cells + budget check
         shell: bash
+        run: bash scripts/perf-smoke.sh
+
+  # AK-3: the same smoke on Linux, against its own baseline (pinned from the Linux CI runs); it blocks like the Windows one.
+  perf-smoke-linux:
+    name: Perf smoke Linux (W1–W5, 3x budget)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fast exit — no smoke path changed
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            base="${{ github.event.pull_request.base.sha }}"
+          else
+            base="${{ github.event.before }}"
+          fi
+          if [ -n "$base" ] && [ "$base" != "0000000000000000000000000000000000000000" ] && \
+             git fetch --depth=1 origin "$base" >/dev/null 2>&1; then
+            if ! git diff --name-only "$base...HEAD" | grep -qE '^crates/storage/|^crates/kernel/|^crates/engines/vector/|^scripts/perf-smoke|^scripts/artifact_schema\.py|^scripts/test_artifact_schema\.py|^artifacts/storage-engine-v2/perf-smoke-baseline'; then
+              echo "no perf-smoke path changed — fast exit"
+              exit 0
+            fi
+          fi
+          echo "perf-smoke path changed — running the full smoke"
+      - uses: dtolnay/rust-toolchain@stable
+      # CI-05: cargo cache in every build job (default key = OS + rust
+      # version + Cargo.lock).
+      - uses: Swatinem/rust-cache@v2
+      # P5-M47: the checker scripts validate their evidence schema and the
+      # artifact freshness stamp — the pins must hold before the gate runs.
+      - name: Checker schema pins
+        shell: bash
+        run: |
+          python scripts/test_artifact_schema.py
+          python scripts/test_perf_smoke_check.py
+      - name: Perf smoke cells + budget check
+        shell: bash
+        env:
+          PERF_SMOKE_BASELINE: artifacts/storage-engine-v2/perf-smoke-baseline-linux.json
         run: bash scripts/perf-smoke.sh
 
   # PR6-F7 (P1-7) → CI-03: the codec/replay coverage floor folded into

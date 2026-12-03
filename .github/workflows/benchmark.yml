@@ -428,7 +428,9 @@ jobs:
           cargo test -p aikoql-storage-v2 --release --test kse_m7_v2_workloads
       - name: Gate-5 ratio check
         shell: bash
-        run: python scripts/gate5-check.py
+        # AK-3: this job runs on Windows; it compares against the Windows baseline (the runner image measures
+        # ~1.4x the laptop on point reads; the bound stays 1.5x)
+        run: python scripts/gate5-check.py --baseline artifacts/storage-engine-v2/result-1m-aikoql-v2-windows.json
       # P5-M47 (R4-P2-07): the fresh artifact IS the next-baseline evidence —
       # always uploaded (a red gate is exactly when the evidence is needed),
       # freshness-stamped by the gate check above. Nothing is committed from

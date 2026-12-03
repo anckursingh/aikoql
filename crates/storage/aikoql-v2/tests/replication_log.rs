@@ -244,3 +244,41 @@ fn a_standby_that_cannot_append_does_not_advance_what_it_acks() {
     assert_eq!(follower.last_seq(), leader.last_seq());
     assert_eq!(follower.get(b"k").unwrap(), Some(b"v".to_vec()));
 }
+
+/// AK-7 step 3 — once every consumer has a frame, no retained log file keeps it: the newest file goes too when all of its
+/// frames are released (it may hold an erased record's write), a consumer at the release point keeps reading without a
+/// gap, and one further behind gets a gap (it re-bootstraps from a snapshot).
+#[test]
+fn releasing_every_frame_leaves_no_retained_log_file() {
+    let d = dir("repl-release-all");
+    let leader = Db::open(leader_config(d.clone())).unwrap();
+    seed(&leader);
+    leader.flush().unwrap();
+    let upto = leader.last_seq();
+    leader.release_log(upto).unwrap();
+    let rlog: Vec<_> = std::fs::read_dir(d.join("rlog"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.file_name())
+        .collect();
+    assert!(
+        rlog.is_empty(),
+        "a fully released log file stayed: {rlog:?}"
+    );
+    leader.put(b"after", b"x").unwrap();
+    let next = leader.log_since(upto, usize::MAX).unwrap();
+    assert_eq!(
+        next.first().map(|f| f.seq),
+        Some(upto + 1),
+        "a consumer at the release point must read on"
+    );
+    assert!(
+        leader
+            .log_since(upto - 5, usize::MAX)
+            .unwrap_err()
+            .to_string()
+            .contains("gap"),
+        "a consumer behind the release point must be told to re-bootstrap"
+    );
+}

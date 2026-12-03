@@ -149,6 +149,8 @@ impl Mcp {
 
     fn spawn_env(db: &Path, extra: &[&str], logged: bool, env: &[(String, String)]) -> Self {
         let mut child = Command::new(bin())
+            // the purge runs every 15 min by default; the tests wait for it
+            .env("AIKOQL_PURGE_MS", "200")
             .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
             .args(extra)
             .arg(db)
@@ -1124,6 +1126,166 @@ fn split_brain_a_leader_killed_mid_write_loses_no_acked_write() {
     );
 }
 
+/// A network client that knows both nodes: it sends to one, and on a refused connection or an error it moves to the
+/// other node (opening a new MCP session there) and retries, until a deadline. What a client of an HA pair does.
+struct HaClient {
+    ports: [u16; 2],
+    at: usize,
+    sid: Option<String>,
+    n: u64,
+}
+
+impl HaClient {
+    fn post(port: u16, sid: Option<&str>, body: &J) -> Option<(J, Option<String>)> {
+        let body = body.to_string();
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).ok()?;
+        s.set_read_timeout(Some(Duration::from_secs(30))).ok()?;
+        let mut req = format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAccept: application/json, text/event-stream\r\n\
+             Content-Type: application/json\r\nAuthorization: Bearer repl-secret\r\nContent-Length: {}\r\nConnection: close\r\n",
+            body.len()
+        );
+        if let Some(sid) = sid {
+            req.push_str(&format!("Mcp-Session-Id: {sid}\r\n"));
+        }
+        req.push_str("\r\n");
+        s.write_all(req.as_bytes()).ok()?;
+        s.write_all(body.as_bytes()).ok()?;
+        let mut raw = String::new();
+        let _ = std::io::Read::read_to_string(&mut s, &mut raw);
+        let (head, payload) = raw.split_once("\r\n\r\n")?;
+        let sid = head
+            .lines()
+            .filter_map(|l| l.split_once(':'))
+            .find(|(k, _)| k.trim().eq_ignore_ascii_case("mcp-session-id"))
+            .map(|(_, v)| v.trim().to_string());
+        Some((serde_json::from_str(payload).ok()?, sid))
+    }
+
+    /// A tool call that succeeds on whichever node serves it, moving between the two until `deadline`.
+    fn call(&mut self, tool: &str, args: J, deadline: std::time::Instant) -> J {
+        loop {
+            let port = self.ports[self.at];
+            if self.sid.is_none() {
+                let init = json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": "2025-06-18",
+                    "capabilities": {}, "clientInfo": {"name": "ha-client", "version": "0"}}});
+                self.sid = Self::post(port, None, &init).and_then(|(_, sid)| sid);
+            }
+            self.n += 1;
+            let req = json!({"jsonrpc": "2.0", "id": self.n, "method": "tools/call", "params": {"name": tool, "arguments": args}});
+            let answer = self
+                .sid
+                .clone()
+                .and_then(|sid| Self::post(port, Some(&sid), &req));
+            if let Some((r, _)) = answer {
+                if r["result"]["isError"] == json!(false) {
+                    let text = r["result"]["content"][0]["text"].as_str().unwrap_or("{}");
+                    return serde_json::from_str(text).unwrap_or(json!({}));
+                }
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "no node served {tool}"
+            );
+            // refused, down, or not the leader: the other node, a new session
+            self.at = 1 - self.at;
+            self.sid = None;
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+}
+
+/// Acceptance test 4 (CRM-MULTI-TENANT.md): killing the leader promotes the standby with every acknowledged write
+/// (synchronous replication), and a network client reconnects: it reads every write back from the new leader, and once
+/// the old leader has rejoined as a standby it writes again.
+#[test]
+fn killing_the_leader_keeps_every_acked_write_and_the_client_reconnects() {
+    let lease = tmp("acc4-lease").join("lease.json");
+    let (adir, bdir) = (tmp("acc4-a"), tmp("acc4-b"));
+    let (ra, rb) = (
+        format!("127.0.0.1:{}", free_port()),
+        format!("127.0.0.1:{}", free_port()),
+    );
+    let (pa, pb) = (free_port(), free_port());
+    let sync = ["--replicate-sync-ms".to_string(), "3000".to_string()];
+    let a_args = [
+        ha_args(&lease, "a", &ra),
+        sync.to_vec(),
+        vec!["--metrics-addr".into(), format!("127.0.0.1:{pa}")],
+    ]
+    .concat();
+    let b_args = [
+        ha_args(&lease, "b", &rb),
+        sync.to_vec(),
+        vec!["--metrics-addr".into(), format!("127.0.0.1:{pb}")],
+    ]
+    .concat();
+    // HTTP only: with --metrics-addr the node serves MCP over HTTP, not on stdin
+    let mut a = Mcp::spawn_raw(&adir, &strs(&a_args), true);
+    let alog = a.log.take().unwrap();
+    wait_line(&alog, "metrics HTTP server listening");
+    let mut b = Mcp::spawn_raw(&bdir, &strs(&b_args), true);
+    let blog = b.log.take().unwrap();
+    wait_line(&blog, "standby caught up");
+
+    let mut client = HaClient {
+        ports: [pa, pb],
+        at: 0,
+        sid: None,
+        n: 0,
+    };
+    let soon = || std::time::Instant::now() + Duration::from_secs(60);
+    let acked: Vec<String> = (0..30)
+        .map(|i| {
+            client.call(
+                "remember",
+                json!({"subject": "admin", "type_name": "note", "properties": {"n": i}}),
+                soon(),
+            )["koid"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        })
+        .collect();
+    let _ = a.child.kill();
+    let _ = a.child.wait();
+    wait_line(&blog, "won the lease");
+    // elsewhere promotion exits for a restart (unix re-executes in place); kept alive to the end of the test
+    let _restarted = (!cfg!(unix)).then(|| {
+        assert_eq!(b.child.wait().unwrap().code(), Some(75), "promotion exit");
+        Mcp::spawn_raw(&bdir, &strs(&b_args), true)
+    });
+    // every acked write, read through the client after it reconnected
+    for (i, koid) in acked.iter().enumerate() {
+        let got = client.call("get", json!({"subject": "admin", "koid": koid}), soon());
+        assert_eq!(
+            got["properties"]["n"],
+            json!(i),
+            "acked write {koid} lost in the failover"
+        );
+    }
+    assert_eq!(
+        client.ports[client.at], pb,
+        "the client is on the promoted node"
+    );
+
+    // a sync leader takes writes once a standby is back: the old leader rejoins as one
+    let _old = Mcp::spawn_raw(&adir, &strs(&a_args), true);
+    let after = client.call(
+        "remember",
+        json!({"subject": "admin", "type_name": "note", "properties": {"n": 99}}),
+        soon(),
+    );
+    let koid = after["koid"]
+        .as_str()
+        .expect("a write after the failover")
+        .to_string();
+    assert_eq!(
+        client.call("get", json!({"subject": "admin", "koid": koid}), soon())["properties"]["n"],
+        json!(99)
+    );
+}
+
 /// AK-8 — one trial: a leader acks `burst` writes, is killed, and the standby takes over. Returns how many acked writes the new leader lacks and how long
 /// the cluster was unavailable (the kill until the new leader answered `initialize`; a sync leader then refuses writes until a standby rejoins).
 fn failover_trial(tag: &str, sync: bool, burst: usize) -> (usize, u128) {
@@ -1838,16 +2000,647 @@ fn files_containing(dir: &Path, needle: &[u8]) -> Vec<String> {
     hits
 }
 
-/// The engine half of removing one record from the archive (AK-7, acceptance test 8), as the engine behaves today.
-///
-/// What holds: a legally erased record (`forget` mode `erase`) is unreachable through every tool, in the live store and in a restore from the archive, and the audit chain records the erasure.
-///
-/// KNOWN GAP, pinned here so that fixing it fails this test and forces the documents to change: the erase is logical. The record's original bytes stay in the storage engine's write-ahead log
-/// (`WAL-000001.log`) until the log is rotated by a memtable flush, which a small store never does; `storage_checkpoint` and `storage_compact` do not rotate it, a restart does not, and every archive
-/// snapshot carries the log. So the bytes are still in the archive after `archive-prune --keep 1`. Physical removal needs a storage-engine change (flush and rotate on erase, or per-tenant
-/// encryption with the key destroyed); until then the answer for "remove a tenant's data, backups included" is to destroy the tenant's instance and its archive (see docs/CRM-MULTI-TENANT.md).
+/// Wait until the server has physically purged every erase it holds (AK-7 step 2).
+fn wait_purged(m: &mut Mcp) -> J {
+    let until = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let st = m.tool("purge_status", json!({"subject": "admin"}));
+        if st["pending"] == json!(false) && st["erased"].as_u64().unwrap_or(0) > 0 {
+            return st;
+        }
+        assert!(
+            std::time::Instant::now() < until,
+            "the purge never finished: {st}"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// AK-7 step 2: after an erase, the record's bytes leave every file of the leader's storage directory
+/// (write-ahead log and table files written before the erase), and the other records stay.
 #[test]
-fn an_erased_record_is_unreachable_but_its_bytes_stay_in_the_wal_known_gap() {
+fn an_erased_record_leaves_no_bytes_in_the_leaders_storage_files() {
+    const CANARY: &str = "CANARY-purge-5d81e0";
+    let ldir = tmp("purge-leader");
+    let mut leader = Mcp::start(&ldir, &[]);
+    let keep = leader.remember(1);
+    let canary = leader.tool(
+        "remember",
+        json!({"subject": "admin", "type_name": "note", "properties": {"n": 2, "secret": CANARY}}),
+    )["koid"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    // erase another record first: its purge flushes, so the canary now sits in a table file written before its own erase
+    let decoy = leader.remember(3);
+    let gone = leader.tool(
+        "forget",
+        json!({"subject": "admin", "koid": decoy, "mode": "erase"}),
+    );
+    assert!(gone.get("error").is_none(), "{gone}");
+    wait_purged(&mut leader);
+    let before = files_containing(&ldir, CANARY.as_bytes());
+    assert!(
+        before.iter().any(|f| f.ends_with(".seg")),
+        "the test shows nothing unless a table file holds the canary: {before:?}"
+    );
+
+    let gone = leader.tool(
+        "forget",
+        json!({"subject": "admin", "koid": canary, "mode": "erase"}),
+    );
+    assert!(gone.get("error").is_none(), "{gone}");
+    wait_purged(&mut leader);
+    let left = files_containing(&ldir, CANARY.as_bytes());
+    assert!(
+        left.is_empty(),
+        "the erased bytes are still in the leader's storage: {left:?}"
+    );
+    let kept = leader.tool("get", json!({"subject": "admin", "koid": keep}));
+    assert_eq!(
+        kept["properties"]["n"],
+        json!(1),
+        "the other record must survive: {kept}"
+    );
+}
+
+/// Wait until a node's purge has covered the erase seq `at` (or later).
+fn wait_purged_to(m: &mut Mcp, at: u64) {
+    let until = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let st = m.tool("purge_status", json!({"subject": "admin"}));
+        if st["purged"].as_u64().unwrap_or(0) >= at && st["pending"] == json!(false) {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < until,
+            "the node never purged up to {at}: {st}"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// AK-7 step 3: a standby purges its own files when the erase reaches it (the erase seq replicates with the erase), and the
+/// leader's retained replication log drops the record's frames once the standby has them.
+#[test]
+fn a_standby_purges_an_erased_record_from_its_own_files() {
+    const CANARY: &str = "CANARY-standby-7a3e19";
+    let (ldir, sdir) = (tmp("purge-standby-leader"), tmp("purge-standby"));
+    let repl = format!("127.0.0.1:{}", free_port());
+    let mut leader = Mcp::start(
+        &ldir,
+        &[
+            "--replicate-listen",
+            &repl,
+            "--tcp-token",
+            "repl-secret::admin",
+        ],
+    );
+    let env = [(
+        "AIKOQL_REPLICATION_TOKEN".to_string(),
+        "repl-secret".to_string(),
+    )];
+    let mut standby = Mcp::start_env(
+        &sdir,
+        &["--follow", &repl, "--index-checkpoint-secs", "1"],
+        false,
+        &env,
+    );
+    let canary = leader.tool(
+        "remember",
+        json!({"subject": "admin", "type_name": "note", "properties": {"secret": CANARY}}),
+    )["koid"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let decoy = leader.remember(1);
+    let gone = leader.tool(
+        "forget",
+        json!({"subject": "admin", "koid": decoy, "mode": "erase"}),
+    );
+    assert!(
+        gone.get("error").is_none() && gone.get("koid").is_some(),
+        "{gone}"
+    );
+    let first = wait_purged(&mut leader)["erased"].as_u64().unwrap();
+    wait_purged_to(&mut standby, first);
+    let before = files_containing(&sdir, CANARY.as_bytes());
+    assert!(
+        before.iter().any(|f| f.ends_with(".seg")),
+        "the test shows nothing unless a standby table file holds the canary: {before:?}"
+    );
+
+    let gone = leader.tool(
+        "forget",
+        json!({"subject": "admin", "koid": canary, "mode": "erase"}),
+    );
+    assert!(
+        gone.get("error").is_none() && gone.get("koid").is_some(),
+        "{gone}"
+    );
+    let second = wait_purged(&mut leader)["erased"].as_u64().unwrap();
+    assert!(second > first, "{first} then {second}");
+    wait_purged_to(&mut standby, second);
+    let left = files_containing(&sdir, CANARY.as_bytes());
+    assert!(
+        left.is_empty(),
+        "the erased bytes are still in the standby's files: {left:?}"
+    );
+    let sckpt = PathBuf::from(format!("{}.ckpt", sdir.display()));
+    common::register_temp_path(&sckpt);
+    std::thread::sleep(Duration::from_secs(3)); // a timer checkpoint taken after the erase
+    assert!(
+        sckpt.exists(),
+        "the standby wrote no index checkpoint: the check below shows nothing"
+    );
+    let left = files_containing(&sckpt, CANARY.as_bytes());
+    assert!(
+        left.is_empty(),
+        "the standby's index checkpoint keeps the erased record: {left:?}"
+    );
+    leader.remember(2); // the standby acks past the erase, so the leader can release the log
+    let until = std::time::Instant::now() + Duration::from_secs(20);
+    while !files_containing(&ldir, CANARY.as_bytes()).is_empty() {
+        assert!(
+            std::time::Instant::now() < until,
+            "the leader kept the erased bytes: {:?}",
+            files_containing(&ldir, CANARY.as_bytes())
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// AK-7 step 4: search does not find an erased record, and the index checkpoint (the timer one) holds none of it.
+#[test]
+fn an_erased_record_is_not_found_by_search_nor_kept_in_the_index_checkpoint() {
+    const CANARY: &str = "canaryzebrafjordsecret";
+    let ldir = tmp("purge-index");
+    let ckpt = PathBuf::from(format!("{}.ckpt", ldir.display()));
+    common::register_temp_path(&ckpt);
+    let mut leader = Mcp::start(&ldir, &["--index-checkpoint-secs", "1"]);
+    leader.remember(1);
+    let canary = leader.tool(
+        "remember",
+        json!({"subject": "admin", "type_name": "note", "properties": {"text": format!("the {CANARY} lives here")}}),
+    )["koid"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let items = |m: &mut Mcp| {
+        m.tool("recall", json!({"subject": "admin", "query": CANARY}))["items"].to_string()
+    };
+    let until = std::time::Instant::now() + Duration::from_secs(20);
+    while !items(&mut leader).contains(&canary)
+        || files_containing(&ckpt, CANARY.as_bytes()).is_empty()
+    {
+        assert!(
+            std::time::Instant::now() < until,
+            "search and the index checkpoint never held the record: the test shows nothing"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    leader.tool(
+        "forget",
+        json!({"subject": "admin", "koid": canary, "mode": "erase"}),
+    );
+    wait_purged(&mut leader);
+    let after = items(&mut leader);
+    assert!(
+        !after.contains(&canary) && !after.contains(CANARY),
+        "search still finds the erased record: {after}"
+    );
+    std::thread::sleep(Duration::from_secs(3)); // timer checkpoints taken after the erase
+    let left = files_containing(&ckpt, CANARY.as_bytes());
+    assert!(
+        left.is_empty(),
+        "the index checkpoint keeps the erased record: {left:?}"
+    );
+    // nor its id: a vector node is found by the koid, not by text
+    let raw: Vec<u8> = (0..canary.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&canary[i..i + 2], 16).unwrap())
+        .collect();
+    for id in [canary.as_bytes(), raw.as_slice()] {
+        let left = files_containing(&ckpt, id);
+        assert!(
+            left.is_empty(),
+            "the index checkpoint keeps the erased record's id: {left:?}"
+        );
+    }
+}
+
+/// AK-7 step 5: the erasure ledger lives next to the archive, outside its snapshots. A restore to a point before an erase
+/// re-applies it (the record is erased again before the restored store serves, and purged), and a restore refuses when
+/// the ledger is shorter than the newest snapshot recorded or gone, leaving no directory that looks usable.
+#[test]
+fn a_restore_to_before_an_erase_erases_it_again_and_a_cut_ledger_is_refused() {
+    const CANARY: &str = "CANARY-ledger-41c7b2";
+    let (ldir, store) = (tmp("ledger-leader"), tmp("ledger-archive"));
+    let mut leader = Mcp::start(
+        &ldir,
+        &[
+            "--archive",
+            store.to_str().unwrap(),
+            "--archive-log-ms",
+            "200",
+            "--archive-snapshot-secs",
+            "1",
+        ],
+    );
+    let keep = leader.remember(1);
+    let canary = leader.tool(
+        "remember",
+        json!({"subject": "admin", "type_name": "note", "properties": {"n": 2, "secret": CANARY}}),
+    )["koid"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let decoy = leader.remember(3);
+    std::thread::sleep(Duration::from_secs(3)); // a snapshot holds the record
+    let before_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    std::thread::sleep(Duration::from_millis(300));
+    for koid in [&decoy, &canary] {
+        let gone = leader.tool(
+            "forget",
+            json!({"subject": "admin", "koid": koid, "mode": "erase"}),
+        );
+        assert!(
+            gone.get("error").is_none() && gone.get("koid").is_some(),
+            "{gone}"
+        );
+    }
+    // more history after the erases than a restore to before them replays, then a late erase: the ledger's newest seq
+    // ends up above any seq the restored store reaches
+    for n in 10..16 {
+        leader.remember(n);
+    }
+    let late = leader.remember(4);
+    let gone = leader.tool(
+        "forget",
+        json!({"subject": "admin", "koid": late, "mode": "erase"}),
+    );
+    assert!(
+        gone.get("error").is_none() && gone.get("koid").is_some(),
+        "{gone}"
+    );
+    wait_purged(&mut leader);
+    std::thread::sleep(Duration::from_secs(4)); // the ledger, the log and a snapshot after the erases are archived
+    drop(leader);
+    let ledger: Vec<PathBuf> = std::fs::read_dir(store.join("erasures"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .collect();
+    assert_eq!(ledger.len(), 3, "one ledger entry per erase: {ledger:?}");
+
+    let pitr = |to: &Path, until: Option<u64>| {
+        let mut c = Command::new(bin());
+        c.args([
+            "pitr",
+            "--archive",
+            store.to_str().unwrap(),
+            "--to",
+            to.to_str().unwrap(),
+        ]);
+        if let Some(ms) = until {
+            c.args(["--until-ms", &ms.to_string()]);
+        }
+        c.output().unwrap()
+    };
+    // a point before the erases: the record is erased again before the restored store serves, then purged
+    let out = tmp("ledger-restored");
+    let r = pitr(&out, Some(before_ms));
+    assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+    assert!(
+        !out.join("PURGED").exists(),
+        "a restored store must start without the purge marker, or its purge never runs"
+    );
+    let mut m = Mcp::start(&out, &[]);
+    let got = m.request(
+        "tools/call",
+        json!({"name": "get", "arguments": {"subject": "admin", "koid": canary}}),
+    );
+    assert_eq!(
+        got["isError"],
+        json!(true),
+        "a restore to before the erase serves the erased record: {got}"
+    );
+    assert_eq!(
+        m.tool("get", json!({"subject": "admin", "koid": keep}))["properties"]["n"],
+        json!(1)
+    );
+    wait_purged(&mut m);
+    let left = files_containing(&out, CANARY.as_bytes());
+    assert!(
+        left.is_empty(),
+        "the restored store keeps the erased bytes: {left:?}"
+    );
+    drop(m);
+
+    // served again with the same archive: an erase on the restored store reaches the ledger, though its seq comes from
+    // the restored, shorter journal (at or below the ledger's newest)
+    let mut m = Mcp::start(
+        &out,
+        &[
+            "--archive",
+            store.to_str().unwrap(),
+            "--archive-log-ms",
+            "200",
+            "--archive-snapshot-secs",
+            "3600",
+        ],
+    );
+    let third = m.remember(5);
+    let gone = m.tool(
+        "forget",
+        json!({"subject": "admin", "koid": third, "mode": "erase"}),
+    );
+    assert!(
+        gone.get("error").is_none() && gone.get("koid").is_some(),
+        "{gone}"
+    );
+    std::thread::sleep(Duration::from_secs(2));
+    drop(m);
+    let names: Vec<String> = std::fs::read_dir(store.join("erasures"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        names.iter().any(|n| n.ends_with(&third)),
+        "the restored store's erase is not in the ledger: {names:?}"
+    );
+
+    // the newest ledger entry removed: shorter than the newest snapshot recorded
+    let mut sorted = ledger.clone();
+    sorted.sort();
+    let held = std::fs::read(sorted.last().unwrap()).unwrap();
+    std::fs::remove_file(sorted.last().unwrap()).unwrap();
+    let cut = tmp("ledger-cut");
+    let r = pitr(&cut, Some(before_ms));
+    assert!(
+        !r.status.success(),
+        "a restore over a cut ledger was allowed"
+    );
+    assert!(!cut.exists(), "a refused restore left a directory behind");
+    std::fs::write(sorted.last().unwrap(), held).unwrap();
+
+    // the whole ledger gone
+    std::fs::remove_dir_all(store.join("erasures")).unwrap();
+    let none = tmp("ledger-none");
+    let r = pitr(&none, None);
+    assert!(
+        !r.status.success(),
+        "a restore without its ledger was allowed"
+    );
+    assert!(!none.exists(), "a refused restore left a directory behind");
+}
+
+/// AK-7 step 5: the archive's first snapshot is taken before the ledger is attached; the newest snapshot must still
+/// record the ledger, or a ledger cut before the next snapshot would pass a restore. And a restore never goes into,
+/// nor removes, a directory that already holds something.
+#[test]
+fn the_newest_archive_snapshot_records_the_ledger_and_a_restore_leaves_a_used_directory_alone() {
+    let (ldir, store) = (tmp("ledger-first-leader"), tmp("ledger-first-archive"));
+    let leader = Mcp::start(
+        &ldir,
+        &[
+            "--archive",
+            store.to_str().unwrap(),
+            "--archive-snapshot-secs",
+            "3600",
+        ],
+    );
+    drop(leader);
+    let mut snaps: Vec<PathBuf> = std::fs::read_dir(store.join("term-0000000000").join("snap"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.join("COMPLETE").exists())
+        .collect();
+    snaps.sort();
+    let newest = snaps.last().expect("the archive starts with a snapshot");
+    assert!(
+        newest.join("LEDGER").exists(),
+        "the newest snapshot records no ledger: {newest:?}"
+    );
+
+    let used = tmp("ledger-used-target");
+    std::fs::create_dir_all(&used).unwrap();
+    std::fs::write(used.join("keep-me"), b"x").unwrap();
+    let r = Command::new(bin())
+        .args([
+            "pitr",
+            "--archive",
+            store.to_str().unwrap(),
+            "--to",
+            used.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        !r.status.success(),
+        "a restore into a directory that holds something was allowed"
+    );
+    assert!(
+        used.join("keep-me").exists(),
+        "a refused restore removed what was already there"
+    );
+}
+
+/// AK-7: a leader that streams replication with no standby connected (none yet, or all gone) released nothing, so its
+/// retained log kept an erased record's frames. After a purge with no consumer the log is released; a standby that
+/// connects later re-bootstraps from a snapshot taken after the purge and converges.
+#[test]
+fn a_leader_with_no_standby_releases_its_log_after_a_purge_and_a_late_standby_still_converges() {
+    const CANARY: &str = "CANARY-no-standby-2b6f90";
+    let (ldir, sdir) = (tmp("nostandby-leader"), tmp("nostandby-standby"));
+    let repl = format!("127.0.0.1:{}", free_port());
+    let mut leader = Mcp::start(
+        &ldir,
+        &[
+            "--replicate-listen",
+            &repl,
+            "--tcp-token",
+            "repl-secret::admin",
+        ],
+    );
+    let keep = leader.remember(1);
+    let canary = leader.tool(
+        "remember",
+        json!({"subject": "admin", "type_name": "note", "properties": {"secret": CANARY}}),
+    )["koid"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let gone = leader.tool(
+        "forget",
+        json!({"subject": "admin", "koid": canary, "mode": "erase"}),
+    );
+    assert!(
+        gone.get("error").is_none() && gone.get("koid").is_some(),
+        "{gone}"
+    );
+    wait_purged(&mut leader);
+    let left = files_containing(&ldir, CANARY.as_bytes());
+    assert!(
+        left.is_empty(),
+        "a leader with no standby kept the erased bytes: {left:?}"
+    );
+
+    let env = [(
+        "AIKOQL_REPLICATION_TOKEN".to_string(),
+        "repl-secret".to_string(),
+    )];
+    // the leader no longer holds the early frames: it ships a snapshot, and the serving standby exits to re-bootstrap on
+    // its restart (a supervisor restarts it)
+    let mut first = Mcp::start_env(&sdir, &["--follow", &repl], false, &env);
+    let until = std::time::Instant::now() + Duration::from_secs(30);
+    while first.child.try_wait().unwrap().is_none() {
+        assert!(
+            std::time::Instant::now() < until,
+            "the standby never asked for a re-bootstrap"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(
+        first.stderr_text().contains("re-bootstrap"),
+        "the standby stopped for another reason"
+    );
+    drop(first);
+    let mut standby = Mcp::start_env(&sdir, &["--follow", &repl], false, &env);
+    let until = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let got = standby.request(
+            "tools/call",
+            json!({"name": "get", "arguments": {"subject": "admin", "koid": keep}}),
+        );
+        if got["isError"] == json!(false) {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < until,
+            "the late standby never converged: {got}"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let left = files_containing(&sdir, CANARY.as_bytes());
+    assert!(
+        left.is_empty(),
+        "the late standby received the erased bytes: {left:?}"
+    );
+}
+
+/// AK-7: the notes on a record's earlier writes (free text a caller gave `remember` and an update) leave every file of the
+/// store and its sidecars once the record is erased and purged.
+#[test]
+fn notes_on_an_erased_records_earlier_writes_leave_every_file() {
+    const CANARY: &str = "CANARY-note-on-earlier-write-5e21";
+    let ldir = tmp("purge-notes");
+    let mut leader = Mcp::start(&ldir, &[]);
+    leader.remember(1);
+    let koid = leader.tool(
+        "remember",
+        json!({"subject": "admin", "type_name": "note", "properties": {"n": 2}, "note": format!("created: {CANARY}")}),
+    )["koid"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    leader.tool(
+        "remember",
+        json!({"subject": "admin", "koid": koid, "type_name": "note", "properties": {"n": 3}, "note": format!("updated: {CANARY}")}),
+    );
+    let gone = leader.tool(
+        "forget",
+        json!({"subject": "admin", "koid": koid, "mode": "erase"}),
+    );
+    assert!(
+        gone.get("error").is_none() && gone.get("koid").is_some(),
+        "{gone}"
+    );
+    wait_purged(&mut leader);
+    drop(leader);
+    let name = ldir.file_name().unwrap().to_string_lossy().to_string();
+    let mut left = files_containing(&ldir, CANARY.as_bytes());
+    for e in std::fs::read_dir(ldir.parent().unwrap()).unwrap().flatten() {
+        let n = e.file_name().to_string_lossy().to_string();
+        // every sidecar, the server's logs included: no request body may be logged at info (design row 10)
+        if n.starts_with(&format!("{name}.")) {
+            let p = e.path();
+            if p.is_dir() {
+                left.extend(
+                    files_containing(&p, CANARY.as_bytes())
+                        .into_iter()
+                        .map(|f| format!("{n}/{f}")),
+                );
+            } else if std::fs::read(&p)
+                .is_ok_and(|b| b.windows(CANARY.len()).any(|w| w == CANARY.as_bytes()))
+            {
+                left.push(n);
+            }
+        }
+    }
+    assert!(
+        PathBuf::from(format!("{}.audit.log", ldir.display())).exists(),
+        "the audit sidecar was not written: its scan shows nothing"
+    );
+    assert!(
+        left.is_empty(),
+        "the notes of the erased record's earlier writes remain: {left:?}"
+    );
+}
+
+/// AK-7: a restart does not purge again what was already purged (a full compaction per start is minutes on a large
+/// store): the purged seq is kept in a file inside the store directory, which no snapshot copies, so a restored or
+/// re-created store starts without it and purges once.
+#[test]
+fn a_restart_does_not_purge_again_what_was_already_purged() {
+    let ldir = tmp("purge-restart");
+    let segments = |d: &Path| -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(d)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".seg"))
+            .collect();
+        v.sort();
+        v
+    };
+    {
+        let mut m = Mcp::start(&ldir, &[]);
+        m.remember(1);
+        let x = m.remember(2);
+        m.tool(
+            "forget",
+            json!({"subject": "admin", "koid": x, "mode": "erase"}),
+        );
+        wait_purged(&mut m);
+    }
+    let before = segments(&ldir);
+    assert!(!before.is_empty());
+    let mut m = Mcp::start(&ldir, &[]);
+    std::thread::sleep(Duration::from_secs(3));
+    let st = m.tool("purge_status", json!({"subject": "admin"}));
+    assert_eq!(st["pending"], json!(false), "{st}");
+    assert_eq!(
+        segments(&ldir),
+        before,
+        "the restart purged again (a new table file replaced {before:?})"
+    );
+}
+
+/// Removing one record from the archive (AK-7, acceptance test 8).
+///
+/// A legally erased record (`forget` mode `erase`) is unreachable at once through every tool, in the live store and in a restore from the archive, and the audit
+/// chain records the erasure. After the purge (AK-7 steps 2-3) its bytes are in no file of the leader's directory, of the archive once `archive-prune --keep 1`
+/// has removed the snapshots taken before the erase, or of a restore from it: the purge flushes and compacts, the archive takes a fresh snapshot after a purge,
+/// and the leader's retained replication log drops a file once every consumer has it.
+#[test]
+fn an_erased_record_leaves_no_bytes_in_the_leader_the_archive_or_a_restore() {
     const CANARY: &str = "CANARY-erase-9f2c41";
     let (ldir, store, out) = (
         tmp("erase-leader"),
@@ -1886,8 +2679,14 @@ fn an_erased_record_is_unreachable_but_its_bytes_stay_in_the_wal_known_gap() {
         erased.get("error").is_none() && erased.get("ok") != Some(&json!(false)),
         "{erased}"
     );
-    leader.remember(3); // a write after the erase, so a snapshot is taken after it
-    std::thread::sleep(Duration::from_secs(4));
+    leader.remember(3); // a write after the erase
+    wait_purged(&mut leader);
+    std::thread::sleep(Duration::from_secs(4)); // the archive snapshots after the purge and releases the shipped log
+    let in_leader = files_containing(&ldir, CANARY.as_bytes());
+    assert!(
+        in_leader.is_empty(),
+        "the erased bytes are still in the leader's directory: {in_leader:?}"
+    );
     drop(leader);
 
     let pruned = Command::new(bin())
@@ -1922,6 +2721,12 @@ fn an_erased_record_is_unreachable_but_its_bytes_stay_in_the_wal_known_gap() {
         "{}",
         String::from_utf8_lossy(&restored.stderr)
     );
+    // before any server opens it (its own purge would hide a leftover)
+    let in_restore = files_containing(&out, CANARY.as_bytes());
+    assert!(
+        in_restore.is_empty(),
+        "the erased bytes are in a restore from the archive: {in_restore:?}"
+    );
     let mut m = Mcp::start(&out, &[]);
     let gone = m.request(
         "tools/call",
@@ -1943,12 +2748,10 @@ fn an_erased_record_is_unreachable_but_its_bytes_stay_in_the_wal_known_gap() {
         "the other record must survive: {kept}"
     );
 
-    // the known gap: the bytes are still in the pruned archive (the newest snapshot carries the write-ahead log). When this stops being true, the erase became physical:
-    // update docs/CRM-MULTI-TENANT.md and docs/ASSESSMENT-CRM-AGENT-MEMORY.md, and turn this into the guarantee (no file of the archive or of a restore holds the bytes).
-    let left = files_containing(&store, CANARY.as_bytes());
+    let in_archive = files_containing(&store, CANARY.as_bytes());
     assert!(
-        left.iter().any(|f| f.contains("WAL-")),
-        "the erased bytes left the archive: the erase is physical now, so replace this assertion with the guarantee: {left:?}"
+        in_archive.is_empty(),
+        "the erased bytes are still in the pruned archive: {in_archive:?}"
     );
 }
 

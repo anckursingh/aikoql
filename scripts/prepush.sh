@@ -12,6 +12,14 @@ set -u
 cd "$(cd "$(dirname "$0")/.." && pwd)"
 export PATH="$HOME/.cargo/bin:/opt/homebrew/opt/rustup/bin:$PATH"
 
+# the gates must judge the commit being pushed: an uncommitted edit to a tracked file
+# passes here and fails in CI (a re-synced tests/strong-claims.toml left unstaged did)
+if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+  echo "prepush: tracked files have uncommitted changes — commit or restore them first:" >&2
+  git status --short --untracked-files=no >&2
+  exit 1
+fi
+
 fast=0
 [ "${1:-}" = "--fast" ] && fast=1
 failed=()
@@ -77,4 +85,4 @@ if [ ${#failed[@]} -gt 0 ]; then
   echo "FAILED:"; printf '  %s\n' "${failed[@]}"
   exit 1
 fi
-echo "all local gates green — now run the dogfood re-stamp as the tip, then push"
+echo "all local gates green at $(git rev-parse --short HEAD) — re-stamp as the tip, run --fast on it, then push"

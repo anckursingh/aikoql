@@ -39,6 +39,10 @@ use std::sync::Arc;
 const P_OBJ: &[u8] = b"ko/";
 const P_HEAD: &[u8] = b"head/";
 const P_KE: &[u8] = b"ke/";
+/// AK-7: the content hash of an erased document whose uploaded bytes the server still has to remove.
+const P_ERASED_DOC: &[u8] = b"edoc/";
+/// AK-7: the text of a hashed event note, by event seq (an erase deletes it).
+const P_KN: &[u8] = b"kn/";
 const P_TOMB: &[u8] = b"tomb/";
 const P_IDEM: &[u8] = b"idem/";
 const P_SUB: &[u8] = b"sub/";
@@ -47,6 +51,8 @@ const P_REL_IN: &[u8] = b"reli/";
 const P_TYPE: &[u8] = b"type/";
 const K_JOURNAL: &[u8] = b"meta/journal";
 const K_TYPE_INDEX: &[u8] = b"meta/type_index";
+/// AK-7: the journal seq of the newest legal erase. Replicated with the erase, so a standby knows to purge too.
+const K_ERASE_SEQ: &[u8] = b"meta/erase_seq";
 
 fn obj_key(k: &KOID, commit_ts: u64) -> Vec<u8> {
     let mut v = Vec::with_capacity(3 + KOID_LEN + 8);
@@ -66,6 +72,9 @@ fn head_key(k: &KOID) -> Vec<u8> {
     v.extend_from_slice(P_HEAD);
     v.extend_from_slice(k.as_bytes());
     v
+}
+fn kn_key(seq: u64) -> Vec<u8> {
+    [P_KN, &seq.to_be_bytes()[..]].concat()
 }
 fn ke_key(seq: u64) -> Vec<u8> {
     let mut v = Vec::with_capacity(3 + 8);
@@ -498,11 +507,16 @@ impl KnowledgeRepository {
         let mut type_rows = 0usize;
         let heads = self.scan_heads()?;
         let heads_scanned = heads.len();
+        let live: HashSet<KOID> = heads.iter().map(|h| h.0).collect();
         for (koid, _version, ts, _state) in heads {
             let Some(ko) = self.get_object_version(&koid, ts)? else {
                 continue; // head without a version row — canonical corruption, not derivable
             };
             for rel in &ko.relationships {
+                // AK-7: as the writers do, an edge to an erased record (no head, a tombstone) is not indexed
+                if !live.contains(&rel.target) && self.get_tombstone(&rel.target)?.is_some() {
+                    continue;
+                }
                 let (src, dst) = match rel.direction {
                     Direction::Outbound => (koid, rel.target),
                     Direction::Inbound => (rel.target, koid),
@@ -856,11 +870,53 @@ impl KnowledgeRepository {
 
     pub fn put_event(&self, batch: &mut WriteBatch, seq: u64, ke: &KnowledgeEvent) {
         batch.put(ke_key(seq), codec::encode_ke(ke));
+        if let (Some(_), Some(text)) = (&ke.note_hash, &ke.note) {
+            batch.put(kn_key(seq), text.as_bytes().to_vec());
+        }
+    }
+
+    /// AK-7: record an erased document's content hash, so the server removes its upload.
+    pub fn put_erased_doc(&self, batch: &mut WriteBatch, sha: &str) {
+        batch.put([P_ERASED_DOC, sha.as_bytes()].concat(), Vec::new());
+    }
+
+    /// AK-7: the content hashes of erased documents whose uploads are still to be removed.
+    pub fn erased_doc_shas(&self) -> KResult<Vec<String>> {
+        Ok(self
+            .engine()
+            .scan(P_ERASED_DOC)?
+            .into_iter()
+            .map(|(k, _)| String::from_utf8_lossy(&k[P_ERASED_DOC.len()..]).into_owned())
+            .collect())
+    }
+
+    /// AK-7: the upload of an erased document is gone (or still used by a live one).
+    pub fn clear_erased_doc(&self, sha: &str) -> KResult<()> {
+        let mut batch = WriteBatch::new();
+        batch.del([P_ERASED_DOC, sha.as_bytes()].concat());
+        self.write_batch(&batch)
+    }
+
+    /// AK-7: drop the text of an event's note (its hash stays in the chain).
+    pub fn delete_note(&self, batch: &mut WriteBatch, seq: u64) {
+        batch.del(kn_key(seq));
+    }
+
+    /// A stored event with its note's text read back from `kn/` ("[erased]" once an erase deleted it).
+    fn event_with_note(&self, bytes: &[u8]) -> KResult<KnowledgeEvent> {
+        let mut ke = codec::decode_ke(bytes)?;
+        if ke.note_hash.is_some() {
+            ke.note = Some(match self.engine().get(&kn_key(ke.seq))? {
+                Some(t) => String::from_utf8_lossy(&t).into_owned(),
+                None => "[erased]".into(),
+            });
+        }
+        Ok(ke)
     }
 
     pub fn get_event(&self, seq: u64) -> KResult<Option<KnowledgeEvent>> {
         match self.engine().get(&ke_key(seq))? {
-            Some(b) => Ok(Some(codec::decode_ke(&b)?)),
+            Some(b) => Ok(Some(self.event_with_note(&b)?)),
             None => Ok(None),
         }
     }
@@ -868,7 +924,7 @@ impl KnowledgeRepository {
     pub fn scan_events(&self) -> KResult<Vec<KnowledgeEvent>> {
         let mut out = Vec::new();
         for (_, v) in self.engine().scan(P_KE)? {
-            out.push(codec::decode_ke(&v)?);
+            out.push(self.event_with_note(&v)?);
         }
         Ok(out)
     }
@@ -883,7 +939,7 @@ impl KnowledgeRepository {
         let start = ke_key(after_seq + 1);
         let mut out = Vec::new();
         for (_, v) in self.engine().scan_from(P_KE, &start)? {
-            out.push(codec::decode_ke(&v)?);
+            out.push(self.event_with_note(&v)?);
         }
         Ok(out)
     }
@@ -902,6 +958,28 @@ impl KnowledgeRepository {
         kind: u8,
     ) {
         batch.put(idem_key(key), encode_idem(koid, version, commit_ts, kind));
+    }
+
+    /// AK-7: delete every idempotency row that resolves to `koid` (a legal erase must not leave the caller's key pointing at it). The rows are keyed by the caller's key, so this
+    /// scans the idempotency rows. No marker is left: natural keys (`deploy-program-{name}`, `ingest-file:{path}`) must write again after an erase.
+    /// One erase scans every idempotency row; a batch (`Kernel::erase_many`, the scheduler's compaction) scans once.
+    pub fn idem_rows_by_koid(&self) -> KResult<std::collections::HashMap<KOID, Vec<Vec<u8>>>> {
+        let mut out: std::collections::HashMap<KOID, Vec<Vec<u8>>> = Default::default();
+        for (k, v) in self.engine().scan(P_IDEM)? {
+            out.entry(Dec::new(&v).koid()?).or_default().push(k);
+        }
+        Ok(out)
+    }
+
+    pub fn delete_idem_for(&self, batch: &mut WriteBatch, koid: &KOID) -> KResult<usize> {
+        let mut n = 0;
+        for (k, v) in self.engine().scan(P_IDEM)? {
+            if Dec::new(&v).koid()? == *koid {
+                batch.del(k);
+                n += 1;
+            }
+        }
+        Ok(n)
     }
 
     pub fn get_idem(&self, key: &str) -> KResult<Option<(KOID, u64, u64)>> {
@@ -941,6 +1019,31 @@ impl KnowledgeRepository {
         seq: u64,
     ) {
         batch.put(tomb_key(koid), encode_tomb(payload_hash, seq));
+        batch.put(K_ERASE_SEQ.to_vec(), seq.to_be_bytes().to_vec());
+    }
+
+    /// AK-7: every legally erased koid with its erase's journal seq (the archive's erasure ledger is built from these).
+    pub fn erasures(&self) -> KResult<Vec<(KOID, u64)>> {
+        let mut out = Vec::new();
+        for (k, v) in self.engine().scan(P_TOMB)? {
+            let id: [u8; KOID_LEN] = k[P_TOMB.len()..]
+                .try_into()
+                .map_err(|_| KError::Codec("tomb/ key is not one koid".into()))?;
+            out.push((KOID::from_bytes(id), decode_tomb(&v)?.1));
+        }
+        Ok(out)
+    }
+
+    /// AK-7: the journal seq of the newest legal erase (0 = none); a purge is due while the bytes of erases up to it may remain.
+    pub fn last_erase_seq(&self) -> KResult<u64> {
+        Ok(match self.engine().get(K_ERASE_SEQ)? {
+            Some(b) => u64::from_be_bytes(
+                b.as_slice()
+                    .try_into()
+                    .map_err(|_| KError::Codec("meta/erase_seq is not 8 bytes".into()))?,
+            ),
+            None => 0,
+        })
     }
 
     pub fn get_tombstone(&self, koid: &KOID) -> KResult<Option<([u8; 32], u64)>> {

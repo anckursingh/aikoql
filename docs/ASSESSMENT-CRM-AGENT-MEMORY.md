@@ -61,6 +61,7 @@ Windows developer machine. **Code:** read, not run. **Docs:** this repository's 
   with a committed baseline.
 - **Next:** measure the baseline and the fresh build in one job on one runner.
 - **Done when:** the gate passes, or the baseline is changed for a stated reason.
+- **Outcome (2026-12-03):** the baseline was changed for a stated reason: a per-OS baseline from six CI runs. See the status table below.
 
 ## Issues for the CRM use case
 
@@ -139,12 +140,48 @@ HTTP, the native protocol, OIDC and multi-user sign-in were not exercised.
 
 | Item | State |
 |---|---|
-| AK-1 Windows CRLF test | Fixed earlier (`3b84f1bc`); checked locally by converting the skill file to CRLF. Not yet confirmed on Windows CI. |
-| AK-2 CodeQL regex | Fixed (`a4a4f9e1`), with a test; same 3,066 matches over the repo, linear time, finds `#[cfg_attr(... "a[0]")]`. Needs a CI run to close the alert. |
-| AK-3 1M gate ratio | Not fixed. Write-up with options for the owner: `docs/GATE5-SAME-RUNNER-PROPOSAL.md`. |
+| AK-1 Windows CRLF test | **Done.** Fixed earlier (`3b84f1bc`); `Check + Test (Windows)` passes on `main` (checked 2026-12-03). |
+| AK-2 CodeQL regex | **Done.** Fixed (`a4a4f9e1`), with a test; same 3,066 matches over the repo, linear time. No regex-backtracking alert remains in code scanning (checked 2026-12-03). |
+| AK-3 1M gate ratio | **Fixed in PR #58 (Windows CI green on run 47104000704).** Fixed by re-baselining each runner OS with a stated reason. The CI Windows image drifted: six fresh 1M runs measured KO get 37.6–45.9 µs and head get 31.7–39.4 µs, against a laptop baseline of 29.5 and 24.1. The 1M gate now uses `result-1m-aikoql-v2-windows.json`, the medians of those six runs. The 1.5x bound is unchanged, and past runs score 0.91–1.13x against it. Perf smoke has one baseline per OS: Windows `write_per_sync` 2.3 (measured 2.00–2.36), and a new Linux job with its own `perf-smoke-baseline-linux.json`. The Linux job is advisory until its values are pinned from its first CI run. `SYNC_BOUND` went from 1.5 to 1.35, so one extra sync per commit still fails. The Linux values are provisional. |
 | AK-4 shared multi-tenant mode | Not declared supported. Isolation probed and hardened (`tests/tenant_probe.rs`): memory-file read via `memory_dir`, shared same-name files, server-wide tools open to tenant tokens, shared schema and index registries, trigger identity, `health` object count. Cloud decision (one instance per project) parked in aikoql-cloud. See `CRM-MULTI-TENANT.md`. |
 | AK-5 token add and revoke | Done in the engine: token file re-read while running; revocation ends open sessions, listeners, event streams and replication streams. Not covered: `--tcp-token` flags, the standby's own token, OAuth grants. Secret mount and rotation parked for aikoql-cloud. |
 | AK-6 S3 role credentials | **Built** (`s3.rs`): fixed keys first, else web identity (IRSA), the container endpoint, then the EC2 instance profile through IMDSv2; role credentials refresh five minutes before expiry. Unit-tested against fake endpoints, and **run on a real EC2 instance profile** (2026-12-01, t4g.small, Ubuntu 24.04 arm64, IMDSv2 required, no static keys in the environment, eu-north-1): `a_role_signs_a_real_put_get_delete` (`AIKOQL_TEST_S3_ROLE_BUCKET`) passed. Web identity and the container endpoint were tested against fakes only. |
-| AK-7 per-record removal from the archive | Engine half investigated: an erase is logical; the bytes stay in the write-ahead log and so in every archive snapshot (pinned by a test). Not fixed: needs a storage-engine change. Tenant deletion for Cloud = destroy the project and its snapshot prefix (parked). |
+| AK-7 per-record removal from the archive | **Done** (PR #58; design and status in `AK7-PHYSICAL-ERASURE-DESIGN.md`). An erase is unreachable at once; a background purge (every 15 min by default) removes the bytes from the server's storage files, standbys, the retained replication log, search indexes and their checkpoint, memory files, uploaded documents, records derived from it alone, and the notes of its earlier writes. The archive snapshots after a purge; an erasure ledger next to the archive makes every restore (pitr, restore-drill, a local backup) erase it again. Older snapshots keep the bytes until retention removes them (`--archive-retention-days`). Supported statement: removed from live systems within 1 hour and from all backups within 30 days (with 30-day retention). A whole tenant: destroy its instance and its archive. |
 | AK-8 failover rows 9 and 15, measured loss | Rows 9 and 15 **tested** (row 9 found and fixed a start that failed after a crash between the swap and clearing the record). **Measured** (`benchmarks/results/ha-failover-measured.txt`, one machine, lease TTL 3 s, 5 trials, leader SIGKILLed right after 200 acked writes): async replication (default) lost 1 to 3 of the acked writes, `--replicate-sync-ms` lost none; no leader for about 6 s (async) and 5.6 s (sync). A sync leader refuses writes after a failover until a standby rejoins. Not measured: other hosts, network partitions with load, a real cluster. HA tier decision parked in aikoql-cloud. |
 | AK-9 steady-state memory and latency | Measured for one workload (10 tenants x 1,000 memories, CPU, default tier): 446 MiB at start, 744 MiB steady, 892 MiB after searches; `memory_search` p50 571 ms and p95 814 ms idle (667 ms with a writer). One store size only; growth not established. `benchmarks/results/serving-node-profile-10x1000.txt`. |
+
+## Current state, 3 December 2026 (PR #58)
+
+**Done**
+
+- AK-1 Windows CRLF test.
+- AK-2 CodeQL regex.
+- AK-3: the Windows baselines are re-set from six CI runs; the Windows CI run is green (47104000704).
+- AK-3 Linux: every perf-smoke cell is pinned from CI runs (write_per_sync 1.86–2.13 over four runs, pinned at 2.0; hot-head, compaction wall and allocations from the first run that reached them), and the Linux job is blocking.
+- AK-5 token reload and revoke, in the engine.
+- AK-6 S3 role credentials, run on a real EC2 instance profile.
+- AK-7 physical erasure: purge, ledger, and restore re-erase.
+- AK-8 failover rows 9 and 15, with loss measured.
+- Acceptance tests 1 to 5 and 8 pass:
+  - 1: tenant probes.
+  - 2: a tenant is added and removed on a running server, through the token file.
+  - 3: Studio and REST refuse tenant tokens.
+  - 4: leader kill with every acked write kept, and the client reconnects.
+  - 5: `restore-drill` from S3 on a fresh EC2 machine, 2026-12-03.
+  - 8: erase, then purge, then the archive within the retention period.
+
+**Left (engine)**
+
+- AK-5 remainder: `--tcp-token` flags, the standby's own token, and OAuth grants are not re-read while the server runs. Today a restart applies them.
+- AK-9: memory and latency at larger stores. Only one store size has been measured.
+- Acceptance test 6 is measured for one workload: 10 tenants of 1,000 memories, with a p95 search time of 814 ms. The CRM agent's real time budget and memory limit are still to be set and checked.
+- Acceptance test 7: answer quality with and without this memory on a fixed test set. It waits on read access to the CRM's Neon Postgres and ClickHouse events data, which the owner will provide.
+- Release 0.6.0 after PR #58 merges.
+
+**Parked for aikoql-cloud** (decisions are made in the aikoql-cloud project, not in this engine)
+
+- AK-4 shared multi-tenant mode. The cloud runs one instance per project instead.
+- The HA tier: synchronous replication by default, and the standby placement.
+- Tenant deletion means destroying the project's instance and its archive.
+- Cloud archive retention set to 30 days, matching the deletion statement.
+- Secret mounting and token rotation.

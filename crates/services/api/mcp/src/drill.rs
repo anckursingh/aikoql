@@ -139,6 +139,20 @@ fn examine(opts: &Opts, scratch: &Path, found: &mut Findings) {
             return;
         }
     };
+    // what a real start does first: re-apply the archive's erasure ledger (AK-7)
+    match archive::apply_pending_erasures(&kernel, scratch) {
+        Ok(n) => {
+            found.check(
+                "erasures",
+                true,
+                format!("{n} erased record(s) from the ledger re-applied"),
+            );
+        }
+        Err(e) => {
+            found.check("erasures", false, e);
+            return;
+        }
+    }
     match crate::tools::admin::tool_health(&kernel) {
         Ok(h) => {
             found.journal_seq = h["journal_seq"].as_u64().unwrap_or(0);
