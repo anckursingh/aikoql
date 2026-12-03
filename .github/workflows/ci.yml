@@ -745,12 +745,10 @@ jobs:
         shell: bash
         run: bash scripts/perf-smoke.sh
 
-  # AK-3: the same smoke on Linux, against its own baseline. Advisory until that baseline is pinned from its first CI
-  # runs; then drop continue-on-error so it blocks like the Windows one.
+  # AK-3: the same smoke on Linux, against its own baseline (pinned from the Linux CI runs); it blocks like the Windows one.
   perf-smoke-linux:
     name: Perf smoke Linux (W1–W5, 3x budget)
     runs-on: ubuntu-latest
-    continue-on-error: true
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4

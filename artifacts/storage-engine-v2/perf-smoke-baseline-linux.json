@@ -1,15 +1,15 @@
 {
-  "generated_at": "2026-12-03T10:30:00Z",
-  "machine": "linux/x86_64 GitHub ubuntu-latest (CI runs 47057488844, 47069617047, 47076282144 on 2026-12-03)",
-  "note": "AK-3: the Linux perf smoke job's baseline (PERF_SMOKE_BASELINE). write_per_sync 2.0 from the measured 1.88/1.95/2.13; the W1/W2/W5 reads are the highest of the three runs. hot_head_p50_ns, compact_wall_ms and compact_allocs are still the laptop values: those runs stopped at the write cell before measuring them — re-base them from the next run's output.",
+  "generated_at": "2026-12-03T14:00:00Z",
+  "machine": "linux/x86_64 GitHub ubuntu-latest (CI runs 47057488844, 47069617047, 47076282144 and 47104000704 on 2026-12-03)",
+  "note": "AK-3: the Linux perf smoke job's baseline (PERF_SMOKE_BASELINE). write_per_sync 2.0 from the measured 1.86-2.13 (four runs); the W1/W2/W5 reads are the highest of the first three runs; hot_head_p50_ns, compact_wall_ms and compact_allocs from run 47104000704, the first that reached them (952 ns, 16 ms, 50848).",
   "cells": {
     "w1_ko_get_p50_ns": 3500.0,
     "w2_head_get_p50_ns": 2900.0,
     "write_p50_ns": 324000.0,
     "write_per_sync": 2.0,
     "scan_p50_ns": 57000.0,
-    "hot_head_p50_ns": 1300.0,
-    "compact_wall_ms": 37.0,
-    "compact_allocs": 50885.0
+    "hot_head_p50_ns": 1000.0,
+    "compact_wall_ms": 20.0,
+    "compact_allocs": 50850.0
   }
 }

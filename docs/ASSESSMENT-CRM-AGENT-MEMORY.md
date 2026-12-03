@@ -142,7 +142,7 @@ HTTP, the native protocol, OIDC and multi-user sign-in were not exercised.
 |---|---|
 | AK-1 Windows CRLF test | **Done.** Fixed earlier (`3b84f1bc`); `Check + Test (Windows)` passes on `main` (checked 2026-12-03). |
 | AK-2 CodeQL regex | **Done.** Fixed (`a4a4f9e1`), with a test; same 3,066 matches over the repo, linear time. No regex-backtracking alert remains in code scanning (checked 2026-12-03). |
-| AK-3 1M gate ratio | **Fixed in PR #58; done once its Windows CI run is green.** Fixed by re-baselining each runner OS with a stated reason. The CI Windows image drifted: six fresh 1M runs measured KO get 37.6–45.9 µs and head get 31.7–39.4 µs, against a laptop baseline of 29.5 and 24.1. The 1M gate now uses `result-1m-aikoql-v2-windows.json`, the medians of those six runs. The 1.5x bound is unchanged, and past runs score 0.91–1.13x against it. Perf smoke has one baseline per OS: Windows `write_per_sync` 2.3 (measured 2.00–2.36), and a new Linux job with its own `perf-smoke-baseline-linux.json`. The Linux job is advisory until its values are pinned from its first CI run. `SYNC_BOUND` went from 1.5 to 1.35, so one extra sync per commit still fails. The Linux values are provisional. |
+| AK-3 1M gate ratio | **Fixed in PR #58 (Windows CI green on run 47104000704).** Fixed by re-baselining each runner OS with a stated reason. The CI Windows image drifted: six fresh 1M runs measured KO get 37.6–45.9 µs and head get 31.7–39.4 µs, against a laptop baseline of 29.5 and 24.1. The 1M gate now uses `result-1m-aikoql-v2-windows.json`, the medians of those six runs. The 1.5x bound is unchanged, and past runs score 0.91–1.13x against it. Perf smoke has one baseline per OS: Windows `write_per_sync` 2.3 (measured 2.00–2.36), and a new Linux job with its own `perf-smoke-baseline-linux.json`. The Linux job is advisory until its values are pinned from its first CI run. `SYNC_BOUND` went from 1.5 to 1.35, so one extra sync per commit still fails. The Linux values are provisional. |
 | AK-4 shared multi-tenant mode | Not declared supported. Isolation probed and hardened (`tests/tenant_probe.rs`): memory-file read via `memory_dir`, shared same-name files, server-wide tools open to tenant tokens, shared schema and index registries, trigger identity, `health` object count. Cloud decision (one instance per project) parked in aikoql-cloud. See `CRM-MULTI-TENANT.md`. |
 | AK-5 token add and revoke | Done in the engine: token file re-read while running; revocation ends open sessions, listeners, event streams and replication streams. Not covered: `--tcp-token` flags, the standby's own token, OAuth grants. Secret mount and rotation parked for aikoql-cloud. |
 | AK-6 S3 role credentials | **Built** (`s3.rs`): fixed keys first, else web identity (IRSA), the container endpoint, then the EC2 instance profile through IMDSv2; role credentials refresh five minutes before expiry. Unit-tested against fake endpoints, and **run on a real EC2 instance profile** (2026-12-01, t4g.small, Ubuntu 24.04 arm64, IMDSv2 required, no static keys in the environment, eu-north-1): `a_role_signs_a_real_put_get_delete` (`AIKOQL_TEST_S3_ROLE_BUCKET`) passed. Web identity and the container endpoint were tested against fakes only. |
@@ -156,7 +156,8 @@ HTTP, the native protocol, OIDC and multi-user sign-in were not exercised.
 
 - AK-1 Windows CRLF test.
 - AK-2 CodeQL regex.
-- AK-3: the Windows baselines are re-set from six CI runs. The fix is done once PR #58's Windows CI run is green.
+- AK-3: the Windows baselines are re-set from six CI runs; the Windows CI run is green (47104000704).
+- AK-3 Linux: every perf-smoke cell is pinned from CI runs (write_per_sync 1.86–2.13 over four runs, pinned at 2.0; hot-head, compaction wall and allocations from the first run that reached them), and the Linux job is blocking.
 - AK-5 token reload and revoke, in the engine.
 - AK-6 S3 role credentials, run on a real EC2 instance profile.
 - AK-7 physical erasure: purge, ledger, and restore re-erase.
@@ -175,7 +176,6 @@ HTTP, the native protocol, OIDC and multi-user sign-in were not exercised.
 - AK-9: memory and latency at larger stores. Only one store size has been measured.
 - Acceptance test 6 is measured for one workload: 10 tenants of 1,000 memories, with a p95 search time of 814 ms. The CRM agent's real time budget and memory limit are still to be set and checked.
 - Acceptance test 7: answer quality with and without this memory on a fixed test set. It waits on read access to the CRM's Neon Postgres and ClickHouse events data, which the owner will provide.
-- AK-3 remainder: the Linux write and read cells are pinned from three CI runs (write_per_sync 1.88–2.13, pinned at 2.0). The hot-head and compaction cells were never measured on Linux, because every run stopped at the write cell; the checker now measures every cell before failing. Pin those three from the next run, then make the job blocking.
 - Release 0.6.0 after PR #58 merges.
 
 **Parked for aikoql-cloud** (decisions are made in the aikoql-cloud project, not in this engine)
