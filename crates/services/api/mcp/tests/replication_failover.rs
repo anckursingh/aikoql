@@ -1126,6 +1126,166 @@ fn split_brain_a_leader_killed_mid_write_loses_no_acked_write() {
     );
 }
 
+/// A network client that knows both nodes: it sends to one, and on a refused connection or an error it moves to the
+/// other node (opening a new MCP session there) and retries, until a deadline. What a client of an HA pair does.
+struct HaClient {
+    ports: [u16; 2],
+    at: usize,
+    sid: Option<String>,
+    n: u64,
+}
+
+impl HaClient {
+    fn post(port: u16, sid: Option<&str>, body: &J) -> Option<(J, Option<String>)> {
+        let body = body.to_string();
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).ok()?;
+        s.set_read_timeout(Some(Duration::from_secs(30))).ok()?;
+        let mut req = format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAccept: application/json, text/event-stream\r\n\
+             Content-Type: application/json\r\nAuthorization: Bearer repl-secret\r\nContent-Length: {}\r\nConnection: close\r\n",
+            body.len()
+        );
+        if let Some(sid) = sid {
+            req.push_str(&format!("Mcp-Session-Id: {sid}\r\n"));
+        }
+        req.push_str("\r\n");
+        s.write_all(req.as_bytes()).ok()?;
+        s.write_all(body.as_bytes()).ok()?;
+        let mut raw = String::new();
+        let _ = std::io::Read::read_to_string(&mut s, &mut raw);
+        let (head, payload) = raw.split_once("\r\n\r\n")?;
+        let sid = head
+            .lines()
+            .filter_map(|l| l.split_once(':'))
+            .find(|(k, _)| k.trim().eq_ignore_ascii_case("mcp-session-id"))
+            .map(|(_, v)| v.trim().to_string());
+        Some((serde_json::from_str(payload).ok()?, sid))
+    }
+
+    /// A tool call that succeeds on whichever node serves it, moving between the two until `deadline`.
+    fn call(&mut self, tool: &str, args: J, deadline: std::time::Instant) -> J {
+        loop {
+            let port = self.ports[self.at];
+            if self.sid.is_none() {
+                let init = json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": "2025-06-18",
+                    "capabilities": {}, "clientInfo": {"name": "ha-client", "version": "0"}}});
+                self.sid = Self::post(port, None, &init).and_then(|(_, sid)| sid);
+            }
+            self.n += 1;
+            let req = json!({"jsonrpc": "2.0", "id": self.n, "method": "tools/call", "params": {"name": tool, "arguments": args}});
+            let answer = self
+                .sid
+                .clone()
+                .and_then(|sid| Self::post(port, Some(&sid), &req));
+            if let Some((r, _)) = answer {
+                if r["result"]["isError"] == json!(false) {
+                    let text = r["result"]["content"][0]["text"].as_str().unwrap_or("{}");
+                    return serde_json::from_str(text).unwrap_or(json!({}));
+                }
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "no node served {tool}"
+            );
+            // refused, down, or not the leader: the other node, a new session
+            self.at = 1 - self.at;
+            self.sid = None;
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+}
+
+/// Acceptance test 4 (CRM-MULTI-TENANT.md): killing the leader promotes the standby with every acknowledged write
+/// (synchronous replication), and a network client reconnects: it reads every write back from the new leader, and once
+/// the old leader has rejoined as a standby it writes again.
+#[test]
+fn killing_the_leader_keeps_every_acked_write_and_the_client_reconnects() {
+    let lease = tmp("acc4-lease").join("lease.json");
+    let (adir, bdir) = (tmp("acc4-a"), tmp("acc4-b"));
+    let (ra, rb) = (
+        format!("127.0.0.1:{}", free_port()),
+        format!("127.0.0.1:{}", free_port()),
+    );
+    let (pa, pb) = (free_port(), free_port());
+    let sync = ["--replicate-sync-ms".to_string(), "3000".to_string()];
+    let a_args = [
+        ha_args(&lease, "a", &ra),
+        sync.to_vec(),
+        vec!["--metrics-addr".into(), format!("127.0.0.1:{pa}")],
+    ]
+    .concat();
+    let b_args = [
+        ha_args(&lease, "b", &rb),
+        sync.to_vec(),
+        vec!["--metrics-addr".into(), format!("127.0.0.1:{pb}")],
+    ]
+    .concat();
+    // HTTP only: with --metrics-addr the node serves MCP over HTTP, not on stdin
+    let mut a = Mcp::spawn_raw(&adir, &strs(&a_args), true);
+    let alog = a.log.take().unwrap();
+    wait_line(&alog, "metrics HTTP server listening");
+    let mut b = Mcp::spawn_raw(&bdir, &strs(&b_args), true);
+    let blog = b.log.take().unwrap();
+    wait_line(&blog, "standby caught up");
+
+    let mut client = HaClient {
+        ports: [pa, pb],
+        at: 0,
+        sid: None,
+        n: 0,
+    };
+    let soon = || std::time::Instant::now() + Duration::from_secs(60);
+    let acked: Vec<String> = (0..30)
+        .map(|i| {
+            client.call(
+                "remember",
+                json!({"subject": "admin", "type_name": "note", "properties": {"n": i}}),
+                soon(),
+            )["koid"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        })
+        .collect();
+    let _ = a.child.kill();
+    let _ = a.child.wait();
+    wait_line(&blog, "won the lease");
+    // elsewhere promotion exits for a restart (unix re-executes in place); kept alive to the end of the test
+    let _restarted = (!cfg!(unix)).then(|| {
+        assert_eq!(b.child.wait().unwrap().code(), Some(75), "promotion exit");
+        Mcp::spawn_raw(&bdir, &strs(&b_args), true)
+    });
+    // every acked write, read through the client after it reconnected
+    for (i, koid) in acked.iter().enumerate() {
+        let got = client.call("get", json!({"subject": "admin", "koid": koid}), soon());
+        assert_eq!(
+            got["properties"]["n"],
+            json!(i),
+            "acked write {koid} lost in the failover"
+        );
+    }
+    assert_eq!(
+        client.ports[client.at], pb,
+        "the client is on the promoted node"
+    );
+
+    // a sync leader takes writes once a standby is back: the old leader rejoins as one
+    let _old = Mcp::spawn_raw(&adir, &strs(&a_args), true);
+    let after = client.call(
+        "remember",
+        json!({"subject": "admin", "type_name": "note", "properties": {"n": 99}}),
+        soon(),
+    );
+    let koid = after["koid"]
+        .as_str()
+        .expect("a write after the failover")
+        .to_string();
+    assert_eq!(
+        client.call("get", json!({"subject": "admin", "koid": koid}), soon())["properties"]["n"],
+        json!(99)
+    );
+}
+
 /// AK-8 — one trial: a leader acks `burst` writes, is killed, and the standby takes over. Returns how many acked writes the new leader lacks and how long
 /// the cluster was unavailable (the kill until the new leader answered `initialize`; a sync leader then refuses writes until a standby rejoins).
 fn failover_trial(tag: &str, sync: bool, burst: usize) -> (usize, u128) {
