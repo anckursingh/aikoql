@@ -6,7 +6,7 @@
 import os, pathlib, sqlite3, sys, tempfile, unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from ontology_hardneg import make_hardneg
+from ontology_hardneg import build_hardneg, hardneg_sha, make_hardneg
 from ontology_score import score
 
 SHOP = """
@@ -112,6 +112,47 @@ class HardNeg(unittest.TestCase):
         case, decoys = make_hardneg(self.root / "bare.sqlite", {"case": "bare", "split": "dev", "edges": []},
                                     self.root / "bare_out.sqlite", "s")
         self.assertEqual((decoys, case["edges"]), ([], []))
+
+
+class Build(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.TemporaryDirectory()
+        self.root = pathlib.Path(self.d.name)
+        (self.root / "prep").mkdir()
+        for name in ("shop", "zoo"):
+            con = sqlite3.connect(self.root / "prep" / f"{name}.sqlite")
+            con.executescript(SHOP)
+            con.executemany("INSERT INTO customers VALUES (?, ?)", [(i, f"c{i}") for i in range(1, 6)])
+            con.executemany("INSERT INTO orders VALUES (?, ?, ?)", [(i, i, 1.0) for i in range(1, 6)])
+            con.commit()
+            con.close()
+        self.truth = {"dataset": "x", "sha256": "b" * 64, "cases": [
+            {"case": "shop", "split": "dev", "edges": EDGES}, {"case": "zoo", "split": "heldout", "edges": EDGES}]}
+
+    def tearDown(self):
+        self.d.cleanup()
+
+    def test_only_dev_cases_get_hard_negatives_named_for_their_case(self):
+        t, decoys = build_hardneg(self.truth, self.root / "prep", self.root / "hn", "v1")
+        self.assertEqual([c["case"] for c in t["cases"]], ["shop__hardneg"])
+        self.assertEqual(sorted(p.name for p in (self.root / "hn").iterdir()), ["shop__hardneg.sqlite"])
+        self.assertEqual(t["dataset"], "x_hardneg")
+        self.assertTrue(decoys["shop__hardneg"])
+
+    def test_the_hash_covers_the_base_the_version_the_seed_and_the_decoy_count(self):
+        import ontology_hardneg as hn
+        base = hardneg_sha("b" * 64, "v1")
+        self.assertNotEqual(base, hardneg_sha("c" * 64, "v1"))
+        self.assertNotEqual(base, hardneg_sha("b" * 64, "v2"))
+        for attr in ("HARDNEG_VERSION", "DECOYS_PER_KIND"):
+            old = getattr(hn, attr)
+            try:
+                setattr(hn, attr, old + 1)
+                self.assertNotEqual(hardneg_sha("b" * 64, "v1"), base, attr)
+            finally:
+                setattr(hn, attr, old)
+        t, _ = build_hardneg(self.truth, self.root / "prep", self.root / "hn", "v1")
+        self.assertEqual(t["sha256"], base)
 
 
 if __name__ == "__main__":

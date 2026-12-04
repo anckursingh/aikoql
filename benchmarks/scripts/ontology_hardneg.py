@@ -9,12 +9,14 @@ make_hardneg(src, case, out, seed) -> (case, decoys)
 The returned case is split "hardneg" and keeps only the genuine edges: any decoy predicted is a false positive.
 Build hard negatives from dev databases only, never held-out ones. The same seed builds the same database.
 """
-import os, random, shutil, sqlite3
+import hashlib, os, pathlib, random, shutil, sqlite3
 
 from ontology_fk import _info, _key, _q, _tables
 
 SMALL_NAMES = ("quantity", "status_code", "priority", "level", "rating")
 DECOYS_PER_KIND = 2
+# Bump when a decoy changes: the hard-negative hash moves, so old predictions are refused by the scorer.
+HARDNEG_VERSION = 1
 
 
 def _has_rowid(con, t):
@@ -75,3 +77,23 @@ def make_hardneg(src, case, out, seed):
         raise
     con.close()
     return {"case": f"{case['case']}__hardneg", "split": "hardneg", "edges": case["edges"]}, decoys
+
+
+def hardneg_sha(base_sha, seed):
+    tag = f"{base_sha}\nhardneg={HARDNEG_VERSION}\nseed={seed}\ndecoys={DECOYS_PER_KIND}"
+    return hashlib.sha256(tag.encode()).hexdigest()
+
+
+def build_hardneg(truth, prepared, out, seed):
+    """Hard negatives for every dev case of a prepared dataset, as out/<case>__hardneg.sqlite. Held-out databases
+    are never used. Returns the hard-negative truth and each case's decoys."""
+    prepared, out = pathlib.Path(prepared), pathlib.Path(out)
+    out.mkdir(parents=True)
+    cases, decoys = [], {}
+    for c in truth["cases"]:
+        if c["split"] != "dev":
+            continue
+        case, d = make_hardneg(prepared / f"{c['case']}.sqlite", c, out / f"{c['case']}__hardneg.sqlite", seed)
+        cases.append(case)
+        decoys[case["case"]] = d
+    return {"dataset": f"{truth['dataset']}_hardneg", "sha256": hardneg_sha(truth["sha256"], seed), "cases": cases}, decoys
