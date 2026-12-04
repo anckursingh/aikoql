@@ -77,5 +77,25 @@ class EndToEnd(unittest.TestCase):
             self.run_bench(False)
 
 
+CH, PG = os.environ.get("AIKOQL_BENCH_CH_URL"), os.environ.get("AIKOQL_BENCH_PG_URL")
+
+
+@unittest.skipUnless(BIN and CH and PG, "set AIKOQL_BIN, AIKOQL_BENCH_CH_URL and AIKOQL_BENCH_PG_URL (seeded device-intel case)")
+class DeviceIntel(unittest.TestCase):
+    def test_the_case_runs_end_to_end_and_no_secret_reaches_any_output(self):
+        with tempfile.TemporaryDirectory() as d:
+            fixture = pathlib.Path(d) / "fixture.json"
+            with mock.patch.dict(os.environ, {"AIKOQL_BENCH_CACHE": d}):
+                s = B.run_device_intel(BIN, label="test", fixture_out=fixture)
+            self.assertEqual((s["dataset"], list(s["splits"]), s["harness_failures"]), ("device_intel", ["heldout"], 0))
+            self.assertEqual(s["micro"]["tp"] + s["micro"]["fn"], 5)
+            secrets = [u.split("@")[0].rsplit(":", 1)[1] for u in (CH, PG)]
+            outputs = [json.dumps(s), fixture.read_text()] + [p.read_text(errors="replace") for p in pathlib.Path(d).rglob("*")
+                                                              if p.is_file() and p.suffix in (".json", ".toml", ".log")]
+            for secret in secrets:
+                self.assertFalse(any(secret in o for o in outputs), "a password reached an output")
+            self.assertIn('"Text": "Device"', fixture.read_text())
+
+
 if __name__ == "__main__":
     unittest.main()

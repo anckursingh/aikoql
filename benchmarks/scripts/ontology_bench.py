@@ -8,13 +8,15 @@ Everything heavy lives in the cache ($AIKOQL_BENCH_CACHE or ~/.cache/aikoql-benc
 and their truth (reused while their hash still matches the code), and each run's server log, predictions and full
 results. Only the aggregate summary is written to --out.
 """
-import argparse, json, pathlib, sys, time
+import argparse, json, os, pathlib, sys, time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))  # siblings, even under python3 -I
 import ontology_dataset as od  # noqa: E402
 import ontology_fetch as F
 import ontology_hardneg as hn
-from ontology_harness import HarnessError, run_sqlite
+import ontology_dataset_c as dc
+from ontology_fixture import typed
+from ontology_harness import HarnessError, run_sources, run_sqlite
 from ontology_publish import PublishError, summarize
 from ontology_score import score
 
@@ -69,6 +71,28 @@ def run(name, binary, hardneg=False, label=""):
     return summarize(results, label)
 
 
+def run_device_intel(binary, label, fixture_out=None):
+    """The device-intelligence case (Dataset C) on live, seeded ClickHouse and Postgres. Their URLs come only from
+    AIKOQL_BENCH_CH_URL and AIKOQL_BENCH_PG_URL. With fixture_out, the published ontology is written there as a
+    kernel decoder fixture."""
+    ch, pg = os.environ.get("AIKOQL_BENCH_CH_URL"), os.environ.get("AIKOQL_BENCH_PG_URL")
+    if not (ch and pg):
+        raise BenchError("set AIKOQL_BENCH_CH_URL and AIKOQL_BENCH_PG_URL to the seeded device-intel case")
+    truth = dc.truth()
+    containers = {f"device-intel.{t}" for t in ("devices", "visits", "risk_decisions", "device_activity")} | {"crm.accounts"}
+    sources = [{"name": "device-intel", "kind": "clickhouse", "url": ch, "database": "device_intel"},
+               {"name": "crm", "kind": "postgres", "url": pg}]
+    work = F.cache_dir() / "runs" / f"device_intel-{time.strftime('%Y%m%dT%H%M%S')}-{time.time_ns() % 10**6}"
+    preds, published = run_sources(binary, sources, containers, truth, work / "server", publish=True)
+    results = score(truth, preds)
+    for fname, doc in (("predictions.json", preds), ("results.json", results)):
+        (work / fname).write_text(json.dumps(doc, sort_keys=True, indent=1) + "\n", encoding="utf-8")
+    if fixture_out:
+        pathlib.Path(fixture_out).write_text(
+            json.dumps(typed(published, top=True), sort_keys=True, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    return summarize(results, label)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -78,9 +102,17 @@ def main(argv=None):
     r.add_argument("--hardneg", action="store_true")
     r.add_argument("--label", required=True)
     r.add_argument("--out", required=True)
+    c = sub.add_parser("run-c", help="the device-intelligence case on live ClickHouse and Postgres")
+    c.add_argument("--bin", required=True)
+    c.add_argument("--label", required=True)
+    c.add_argument("--out", required=True)
+    c.add_argument("--fixture", help="also write the published ontology as a kernel decoder fixture")
     a = ap.parse_args(argv)
     try:
-        summary = run(a.dataset, a.bin, a.hardneg, a.label)
+        if a.cmd == "run-c":
+            summary = run_device_intel(a.bin, a.label, a.fixture)
+        else:
+            summary = run(a.dataset, a.bin, a.hardneg, a.label)
     except (BenchError, HarnessError, PublishError, F.FetchError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2

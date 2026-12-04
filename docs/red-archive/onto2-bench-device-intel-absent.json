@@ -1,0 +1,8 @@
+{
+  "id": "onto2-bench-device-intel-absent",
+  "pre_fix_commit": "326e11391bb6b88d541558805bd04eddf5cd81b7",
+  "command": "python3 benchmarks/scripts/test_ontology_bench.py DeviceIntel",
+  "captured_at": "2026-12-04T06:37:19Z",
+  "captured_head": "326e11391bb6b88d541558805bd04eddf5cd81b7",
+  "exit_code": 1
+}

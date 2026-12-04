@@ -4,8 +4,9 @@
 //! stored value of it exactly; synthetic fixtures alone cannot show that the publish path writes what the
 //! decoder accepts.
 //!
-//! Regenerate: seed the case, run the harness's `run_sources(..., publish=True)`, and convert the returned
-//! properties with `benchmarks/scripts/ontology_fixture.py`.
+//! Regenerate: seed the case (its README), then
+//! `ontology_bench.py run-c --bin ... --label ... --out ... --fixture <this file>` with the two URLs in the
+//! environment; a rerun reproduces it byte for byte.
 
 use aikoql_kernel::knowledge::ontology::OntologyDef;
 use aikoql_kernel::PropertyMap;
