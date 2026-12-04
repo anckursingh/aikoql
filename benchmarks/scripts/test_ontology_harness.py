@@ -114,6 +114,25 @@ class RealBinary(unittest.TestCase):
         self.assertNotIn("CANARYROW", json.dumps(preds))
         self.assertNotIn(b"CANARYROW", (self.root / "work" / "server.log").read_bytes())
 
+    def test_sources_together_link_across_sources_and_publish_what_was_suggested(self):
+        make(self.root / "dbs" / "crm.sqlite", "CREATE TABLE customers (id INTEGER PRIMARY KEY, email TEXT);"
+                                                "INSERT INTO customers VALUES (1, 'CANARYROW');")
+        make(self.root / "dbs" / "shop.sqlite", "CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER);"
+                                                "INSERT INTO orders VALUES (1, 1);")
+        edge = {"child": "shop.orders", "child_cols": ["customer_id"], "parent": "crm.customers", "parent_cols": ["id"]}
+        truth = {"dataset": "x", "sha256": "s", "cases": [{"case": "both", "split": "dev", "edges": [edge]}]}
+        sources = [{"name": n, "kind": "sqlite", "url": str(self.root / "dbs" / f"{n}.sqlite")} for n in ("crm", "shop")]
+        preds, published = H.run_sources(BIN, sources, {"crm.customers", "shop.orders"}, truth, self.root / "work",
+                                         publish=True)
+        self.assertEqual(score(truth, preds)["micro"]["tp"], 1)
+        self.assertTrue(published["mappings"] and any(m.get("links") for m in published["mappings"]), published)
+        self.assertNotIn("CANARYROW", json.dumps(published))
+        self.assertNotIn(str(self.root), (self.root / "work" / "aikoql.toml").read_text())
+
+    def test_a_source_database_is_written_to_the_config(self):
+        text = H.config_toml([("olap", "clickhouse", "OB_0", "device_intel")])
+        self.assertIn('database = "device_intel"', text)
+
 
 if __name__ == "__main__":
     unittest.main()

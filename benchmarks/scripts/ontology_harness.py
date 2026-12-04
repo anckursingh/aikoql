@@ -35,11 +35,13 @@ def to_edge(link, source, containers, qualified):
 
 
 def config_toml(sources):
+    """sources: (name, kind, url_env[, database]). The URL itself never enters the file."""
     out = []
-    for name, kind, env in sources:
-        if not PLAIN.match(name) or not PLAIN.match(env):
+    for name, kind, env, *db in sources:
+        if not all(PLAIN.match(x) for x in (name, kind, env, *db)):
             raise HarnessError(f"source name {name!r} is not plain")
-        out.append(f'[[sources]]\nname = "{name}"\nkind = "{kind}"\nurl_env = "{env}"\n')
+        out.append(f'[[sources]]\nname = "{name}"\nkind = "{kind}"\nurl_env = "{env}"\n'
+                   + (f'database = "{db[0]}"\n' if db else ""))
     # the benchmark is the server's only client; the default REST limit throttled a real Spider run
     out.append("[rate_limit]\nmax_calls_per_minute = 1000000\n")
     return "\n".join(out)
@@ -108,6 +110,12 @@ class Server:
     def call(self, path, body):
         return self._request("POST", path, body).get("data", {})
 
+    def get(self, path):
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}",
+                                     headers={"Authorization": f"Bearer {self.token}"})
+        with urllib.request.urlopen(req, timeout=300) as r:
+            return json.load(r)
+
     def stop(self):
         if self.proc.poll() is None:
             self.proc.terminate()
@@ -158,6 +166,47 @@ def run_sqlite(binary, db_dir, truth, work):
     finally:
         srv.stop()
     return {"dataset_sha256": truth["sha256"], "config": config, "cases": out}
+
+
+def run_sources(binary, sources, containers, truth, work, publish=False):
+    """One case over several sources previewed together: edges keep "source.container" names. sources is a list of
+    {"name", "kind", "url", "database"?}; each URL reaches the server only through an environment variable. With
+    publish, the suggested links are published as relationships and the stored ontology is returned too."""
+    work = pathlib.Path(work)
+    binary = str(pathlib.Path(binary).resolve()) if os.sep in binary else (shutil.which(binary) or binary)
+    work.mkdir(parents=True)
+    if len(truth["cases"]) != 1:
+        raise HarnessError("a multi-source run scores exactly one case")
+    case = truth["cases"][0]["case"]
+    envs = {f"OB_{i}": s["url"] for i, s in enumerate(sources)}
+    (work / "aikoql.toml").write_text(config_toml(
+        [(s["name"], s["kind"], f"OB_{i}", *([s["database"]] if s.get("database") else [])) for i, s in enumerate(sources)]))
+    names = [s["name"] for s in sources]
+    config = {"binary": _version(binary), "commit": _commit(), "platform": platform.platform(),
+              "python": platform.python_version(), "policy": "name rule (suggest_links)", "routes": "REST /api/v1/sources",
+              "sources": {s["name"]: s["kind"] for s in sources}}
+    published = None
+    srv = Server(binary, work / "aikoql.toml", envs, work)
+    try:
+        for n in names:
+            found = srv.call("/api/v1/sources/discover", {"source": n})
+            if found.get("references"):
+                raise HarnessError(f"{n} declares {found['references']} foreign keys: run on a stripped copy")
+        preview = srv.call("/api/v1/sources/ontology", {"sources": names, "preview": True})
+        links = preview.get("links", [])
+        edges = [to_edge(l, case, containers, True) for l in links]
+        if publish:
+            rels = [{"name": l["name"], "from": l["from"], "to": l["to"]} for l in links]
+            srv.call("/api/v1/sources/ontology", {"sources": names, "preview": False,
+                                                  "fingerprints": preview.get("fingerprints"), "relationships": rels})
+            published = srv.get("/api/v1/ontology").get("data", {}).get("properties")
+    except urllib.error.HTTPError as e:
+        e.close()
+        raise HarnessError(f"HTTP {e.code} from the server; see {work / 'server.log'}") from None
+    finally:
+        srv.stop()
+    preds = {"dataset_sha256": truth["sha256"], "config": config, "cases": [{"case": case, "edges": edges}]}
+    return (preds, published) if publish else preds
 
 
 def main(argv=None):
