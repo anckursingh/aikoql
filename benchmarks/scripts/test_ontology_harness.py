@@ -4,7 +4,7 @@
     python3 benchmarks/scripts/test_ontology_harness.py
     AIKOQL_BIN=target/debug/aikoql python3 benchmarks/scripts/test_ontology_harness.py
 """
-import json, os, pathlib, sqlite3, subprocess, sys, tempfile, unittest
+import json, os, pathlib, sqlite3, subprocess, sys, tempfile, unittest, urllib.error
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import ontology_harness as H
@@ -39,6 +39,21 @@ class Parse(unittest.TestCase):
         self.assertIn('name = "shop_1"', text)
         self.assertIn('url_env = "OB_1"', text)
         self.assertNotIn("/", text)
+
+    def test_the_config_lifts_the_rest_rate_limit_for_the_one_client(self):
+        self.assertIn("[rate_limit]\nmax_calls_per_minute = 1000000", H.config_toml([("a", "sqlite", "OB_0")]))
+
+    def test_throttling_stops_the_run_and_never_becomes_misses(self):
+        class Fake:
+            def __init__(self, code):
+                self.code = code
+
+            def call(self, path, body):
+                raise urllib.error.HTTPError("u", self.code, "x", {}, None)
+        with self.assertRaises(H.HarnessError) as cm:
+            H.predict_case(Fake(429), "db", {"t"})
+        self.assertIn("rate", str(cm.exception))
+        self.assertEqual(H.predict_case(Fake(500), "db", {"t"}), {"case": "db", "edges": [], "error": "HTTP 500"})
 
     def test_a_source_name_that_is_not_plain_is_refused(self):
         for bad in ('a"b', "a\nb", "", "x" * 65):
@@ -97,6 +112,7 @@ class RealBinary(unittest.TestCase):
         make(self.root / "dbs" / "shop.sqlite", SHOP.replace("'a@x'", "'CANARYROW'"))
         preds = H.run_sqlite(BIN, self.root / "dbs", self.truth([("shop", [])]), self.root / "work")
         self.assertNotIn("CANARYROW", json.dumps(preds))
+        self.assertNotIn(b"CANARYROW", (self.root / "work" / "server.log").read_bytes())
 
 
 if __name__ == "__main__":

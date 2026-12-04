@@ -1,0 +1,8 @@
+{
+  "id": "onto2-harness-throttled",
+  "pre_fix_commit": "fa9e5678bc3dcd4dbd3607a0e90aff799ef9ddef",
+  "command": "python3 benchmarks/scripts/test_ontology_harness.py",
+  "captured_at": "2026-12-04T06:20:14Z",
+  "captured_head": "fa9e5678bc3dcd4dbd3607a0e90aff799ef9ddef",
+  "exit_code": 1
+}

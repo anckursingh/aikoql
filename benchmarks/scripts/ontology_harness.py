@@ -40,7 +40,25 @@ def config_toml(sources):
         if not PLAIN.match(name) or not PLAIN.match(env):
             raise HarnessError(f"source name {name!r} is not plain")
         out.append(f'[[sources]]\nname = "{name}"\nkind = "{kind}"\nurl_env = "{env}"\n')
+    # the benchmark is the server's only client; the default REST limit throttled a real Spider run
+    out.append("[rate_limit]\nmax_calls_per_minute = 1000000\n")
     return "\n".join(out)
+
+
+def predict_case(srv, case, containers):
+    """Discover then preview one source. Throttling stops the run (it is the harness's fault, not a miss); any other
+    HTTP error is that case's failure, kept in the predictions and flagged by the scorer."""
+    try:
+        found = srv.call("/api/v1/sources/discover", {"source": case})
+        if found.get("references"):
+            raise HarnessError(f"{case} declares {found['references']} foreign keys: run on a stripped copy")
+        links = srv.call("/api/v1/sources/ontology", {"sources": [case], "preview": True}).get("links", [])
+        return {"case": case, "edges": [to_edge(l, case, containers, False) for l in links]}
+    except urllib.error.HTTPError as e:
+        e.close()  # an error response holds an open body
+        if e.code == 429:
+            raise HarnessError(f"the server rate-limited the run at {case}: raise [rate_limit]") from None
+        return {"case": case, "edges": [], "error": f"HTTP {e.code}"}
 
 
 class Server:
@@ -136,15 +154,7 @@ def run_sqlite(binary, db_dir, truth, work):
     out = []
     srv = Server(binary, work / "aikoql.toml", envs, work)
     try:
-        for case in cases:
-            try:
-                found = srv.call("/api/v1/sources/discover", {"source": case})
-                if found.get("references"):
-                    raise HarnessError(f"{case} declares {found['references']} foreign keys: run on a stripped copy")
-                links = srv.call("/api/v1/sources/ontology", {"sources": [case], "preview": True}).get("links", [])
-                out.append({"case": case, "edges": [to_edge(l, case, containers[case], False) for l in links]})
-            except urllib.error.HTTPError as e:
-                out.append({"case": case, "edges": [], "error": f"HTTP {e.code}"})
+        out = [predict_case(srv, case, containers[case]) for case in cases]
     finally:
         srv.stop()
     return {"dataset_sha256": truth["sha256"], "config": config, "cases": out}
