@@ -1,0 +1,15 @@
+F
+======================================================================
+FAIL: test_a_drop_before_discovery_stops_the_run_naming_the_source_and_the_server_stays_up (__main__.PostgresDrop.test_a_drop_before_discovery_stops_the_run_naming_the_source_and_the_server_stays_up)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_harness.py", line 240, in test_a_drop_before_discovery_stops_the_run_naming_the_source_and_the_server_stays_up
+    self.assertIn("crm", msg)
+    ~~~~~~~~~~~~~^^^^^^^^^^^^
+AssertionError: 'crm' not found in 'HTTP 502 from the server; see /var/folders/hq/50v7jlgn0hj__fj_2pr9xlhr0000gn/T/tmpw58tu98r/w/server.log'
+
+----------------------------------------------------------------------
+Ran 1 test in 3.630s
+
+FAILED (failures=1)
+EXIT=1

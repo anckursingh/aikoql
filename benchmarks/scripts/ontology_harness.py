@@ -117,6 +117,13 @@ class Server:
         with urllib.request.urlopen(req, timeout=300) as r:
             return json.load(r)
 
+    def alive(self):
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/health", timeout=5) as r:
+                return self.proc.poll() is None and r.status == 200
+        except OSError:
+            return False
+
     def stop(self):
         if self.proc.poll() is None:
             self.proc.terminate()
@@ -231,7 +238,14 @@ def run_sources(binary, sources, containers, truth, work, publish=False):
     srv = Server(binary, work / "aikoql.toml", envs, work)
     try:
         for n in names:
-            found = srv.call("/api/v1/sources/discover", {"source": n})
+            try:
+                found = srv.call("/api/v1/sources/discover", {"source": n})
+            except OSError as e:  # an HTTP error or no answer at all
+                if isinstance(e, urllib.error.HTTPError):
+                    e.close()  # the body may quote the driver's error; only the status is kept
+                what = f"failed with HTTP {e.code}" if isinstance(e, urllib.error.HTTPError) else "got no answer"
+                state = "the server stayed up" if srv.alive() else "the server went down"
+                raise HarnessError(f"discovering {n} {what}; {state}") from None
             if found.get("references"):
                 raise HarnessError(f"{n} declares {found['references']} foreign keys: run on a stripped copy")
         preview = srv.call("/api/v1/sources/ontology", {"sources": names, "preview": True})

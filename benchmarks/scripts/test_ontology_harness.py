@@ -4,13 +4,15 @@
     python3 benchmarks/scripts/test_ontology_harness.py
     AIKOQL_BIN=target/debug/aikoql python3 benchmarks/scripts/test_ontology_harness.py
 """
-import json, os, pathlib, sqlite3, subprocess, sys, tempfile, unittest, urllib.error
+import json, os, pathlib, socket, sqlite3, subprocess, sys, tempfile, threading, unittest, urllib.error, urllib.parse
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import ontology_harness as H
 from ontology_score import score
 
 BIN = os.environ.get("AIKOQL_BIN")
+PG = os.environ.get("AIKOQL_BENCH_PG_URL")
 
 
 class Parse(unittest.TestCase):
@@ -152,6 +154,115 @@ class RealBinary(unittest.TestCase):
     def test_a_source_database_is_written_to_the_config(self):
         text = H.config_toml([("olap", "clickhouse", "OB_0", "device_intel")])
         self.assertIn('database = "device_intel"', text)
+
+
+class Proxy:
+    """A TCP forwarder that can be cut: every open connection is reset and new ones are refused, as when the
+    database host goes away."""
+    def __init__(self, host, port):
+        self.up, self.conns, self.dead = (host, port), [], False
+        self.ls = socket.socket()
+        self.ls.bind(("127.0.0.1", 0))
+        self.ls.listen()
+        self.port = self.ls.getsockname()[1]
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    def _accept(self):
+        while True:
+            try:
+                c, _ = self.ls.accept()
+            except OSError:
+                return
+            if self.dead:
+                c.close()
+                continue
+            u = socket.create_connection(self.up)
+            self.conns += [c, u]
+            for a, b in ((c, u), (u, c)):
+                threading.Thread(target=self._pipe, args=(a, b), daemon=True).start()
+
+    @staticmethod
+    def _pipe(a, b):
+        try:
+            while d := a.recv(65536):
+                b.sendall(d)
+        except OSError:
+            pass
+        for x in (a, b):
+            x.close()
+
+    def cut(self):
+        self.dead = True
+        self.ls.close()
+        for x in self.conns:
+            try:
+                x.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            x.close()
+
+
+@unittest.skipUnless(BIN and PG, "set AIKOQL_BIN and AIKOQL_BENCH_PG_URL to cut Postgres mid-run")
+class PostgresDrop(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.TemporaryDirectory()
+        self.root = pathlib.Path(self.d.name)
+        make(self.root / "shop.sqlite", "CREATE TABLE orders (id INTEGER PRIMARY KEY, account_id INTEGER);")
+        u = urllib.parse.urlsplit(PG)
+        self.proxy = Proxy(u.hostname, u.port or 5432)
+        self.addCleanup(self.proxy.cut)
+        self.password = u.password
+        self.via = lambda proxy: u._replace(netloc=f"{u.username}:{u.password}@127.0.0.1:{proxy.port}").geturl()
+        self.url = self.via(self.proxy)
+
+    def tearDown(self):
+        self.d.cleanup()
+
+    def run_cut_at(self, route, name="w"):
+        real = H.Server.call
+
+        def call(srv, path, body):
+            if route and path.endswith(route):
+                self.proxy.cut()
+            return real(srv, path, body)
+
+        truth = {"dataset": "x", "sha256": "s", "cases": [{"case": "k", "split": "dev", "edges": []}]}
+        sources = [{"name": "crm", "kind": "postgres", "url": self.url},
+                   {"name": "shop", "kind": "sqlite", "url": str(self.root / "shop.sqlite")}]
+        containers = {"crm.accounts", "shop.orders"}
+        with mock.patch.object(H.Server, "call", call):
+            return H.run_sources(BIN, sources, containers, truth, self.root / name)
+
+    def test_a_drop_before_discovery_stops_the_run_naming_the_source_and_the_server_stays_up(self):
+        with self.assertRaises(H.HarnessError) as cm:
+            self.run_cut_at("/discover")
+        msg = str(cm.exception)
+        self.assertIn("crm", msg)
+        self.assertIn("the server stayed up", msg)
+        self.assertNotIn(self.password, msg)
+        self.assertNotIn(self.password.encode(), (self.root / "w" / "server.log").read_bytes())
+
+    def test_a_server_that_dies_during_discovery_is_named_down_not_a_raw_socket_error(self):
+        real = H.Server.call
+
+        def call(srv, path, body):
+            if path.endswith("/discover"):
+                srv.proc.kill()
+                srv.proc.wait()
+            return real(srv, path, body)
+
+        with mock.patch.object(H.Server, "call", call), self.assertRaises(H.HarnessError) as cm:
+            self.run_cut_at(None)
+        self.assertIn("crm", str(cm.exception))
+        self.assertIn("the server went down", str(cm.exception))
+
+    def test_a_drop_after_discovery_changes_no_prediction(self):
+        edges = self.run_cut_at("/ontology")["cases"][0]["edges"]
+        self.proxy = Proxy(*self.proxy.up)  # a fresh, uncut path for the undisturbed run
+        self.addCleanup(self.proxy.cut)
+        self.url = self.via(self.proxy)
+        self.assertEqual(edges, self.run_cut_at(None, "w2")["cases"][0]["edges"])
+        self.assertTrue(edges)
 
 
 if __name__ == "__main__":
