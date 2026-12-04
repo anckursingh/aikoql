@@ -1,0 +1,172 @@
+#!/usr/bin/env python3
+"""Drive the real aikoql binary over a benchmark's databases and write predictions for ontology_score.py.
+
+    python3 benchmarks/scripts/ontology_harness.py --bin target/release/aikoql --dbs DIR --truth T.json --out P.json
+
+One server, every database a SQLite source of its own, discovered and previewed one at a time through the same
+REST routes Studio uses, so a link can never cross two unrelated databases. Each link suggestion becomes a predicted
+edge scored at its confidence. A database that still declares a foreign key is refused: run on stripped copies.
+The server is always stopped; its log stays in the work folder.
+"""
+import argparse, json, os, pathlib, platform, re, secrets, shutil, socket, sqlite3, subprocess, sys, time, urllib.error, urllib.request
+
+PLAIN = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+SCRUB = ("AIKOQL_LICENSE", "AIKOQL_LICENSE_PUBLIC_KEY", "AIKOQL_OIDC_MOCK", "AIKOQL_OIDC_ISSUER", "AIKOQL_ADMIN_PASSWORD")
+
+
+class HarnessError(Exception):
+    pass
+
+
+def to_edge(link, source, containers, qualified):
+    """{"from": "src.container.column", "to": ...} -> an edge. Containers are matched whole, longest first, so a
+    dotted table name or a nested Mongo field is never split in the wrong place. In qualified mode the containers
+    are "src.container" names and the output keeps them; otherwise both ends must be in `source`."""
+    names = sorted(containers if qualified else {f"{source}.{c}" for c in containers}, key=len, reverse=True)
+
+    def side(ref):
+        for c in names:
+            if ref.startswith(c + ".") and len(ref) > len(c) + 1:
+                return (c if qualified else c[len(source) + 1:]), ref[len(c) + 1:]
+        raise HarnessError(f"link end {ref!r} names no known container of {source}")
+    (child, ccol), (parent, pcol) = side(link["from"]), side(link["to"])
+    return {"child": child, "child_cols": [ccol], "parent": parent, "parent_cols": [pcol],
+            "score": round(link["confidence"], 6)}  # the engine's f32: 0.7 arrives as 0.699999988
+
+
+def config_toml(sources):
+    out = []
+    for name, kind, env in sources:
+        if not PLAIN.match(name) or not PLAIN.match(env):
+            raise HarnessError(f"source name {name!r} is not plain")
+        out.append(f'[[sources]]\nname = "{name}"\nkind = "{kind}"\nurl_env = "{env}"\n')
+    return "\n".join(out)
+
+
+class Server:
+    def __init__(self, binary, config, envs, work):
+        self.work = pathlib.Path(work)
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            self.port = s.getsockname()[1]
+        env = {k: v for k, v in os.environ.items() if k not in SCRUB}
+        password = secrets.token_urlsafe(18)
+        env.update(envs, AIKOQL_ADMIN_PASSWORD=password)
+        (self.work / "cwd").mkdir()
+        self.log = open(self.work / "server.log", "wb")
+        self.proc = subprocess.Popen(
+            [binary, "serve", "--metrics-addr", f"127.0.0.1:{self.port}", "--config", str(config), str(self.work / "db")],
+            cwd=self.work / "cwd", env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=self.log)
+        try:
+            self._wait()
+            self.token = self._request("POST", "/api/login", {"username": "admin", "password": password}, auth=False)["token"]
+        except BaseException:
+            self.stop()
+            raise
+
+    def _wait(self, deadline=60):
+        end = time.time() + deadline
+        while time.time() < end:
+            if self.proc.poll() is not None:
+                raise HarnessError(f"the server exited ({self.proc.returncode}); see {self.work / 'server.log'}")
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/health", timeout=2) as r:
+                    if r.status == 200:
+                        return
+            except OSError:
+                pass
+            time.sleep(0.2)
+        raise HarnessError("the server never served /health")
+
+    def _request(self, method, path, body, auth=True):
+        headers = {"Content-Type": "application/json"}
+        if auth:
+            headers.update({"Authorization": f"Bearer {self.token}", "X-Aikoql-Csrf": "1"})
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}", method=method,
+                                     data=json.dumps(body).encode(), headers=headers)
+        with urllib.request.urlopen(req, timeout=300) as r:
+            return json.load(r)
+
+    def call(self, path, body):
+        return self._request("POST", path, body).get("data", {})
+
+    def stop(self):
+        if self.proc.poll() is None:
+            self.proc.terminate()
+            try:
+                self.proc.wait(10)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                self.proc.wait()
+        self.log.close()
+
+
+def _version(binary):
+    try:
+        return subprocess.run([binary, "--version"], capture_output=True, text=True, timeout=30).stdout.strip()
+    except OSError as e:
+        raise HarnessError(f"cannot run {binary}: {e}") from None
+
+
+def _commit():
+    here = pathlib.Path(__file__).resolve().parent
+    r = subprocess.run(["git", "rev-parse", "HEAD"], cwd=here, capture_output=True, text=True)
+    return r.stdout.strip() or None
+
+
+def run_sqlite(binary, db_dir, truth, work):
+    db_dir, work = pathlib.Path(db_dir), pathlib.Path(work)
+    # the server runs in its own folder, so a relative binary path must be pinned first
+    binary = str(pathlib.Path(binary).resolve()) if os.sep in binary else (shutil.which(binary) or binary)
+    work.mkdir(parents=True)
+    cases = [c["case"] for c in truth["cases"]]
+    containers, envs, sources = {}, {}, []
+    for i, case in enumerate(cases):
+        db = db_dir / f"{case}.sqlite"
+        if not db.is_file():
+            raise HarnessError(f"no database for case {case}")
+        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        containers[case] = {t for (t,) in con.execute("SELECT name FROM sqlite_master WHERE type IN ('table', 'view')")}
+        con.close()
+        envs[f"OB_{i}"] = str(db.resolve())
+        sources.append((case, "sqlite", f"OB_{i}"))
+    (work / "aikoql.toml").write_text(config_toml(sources))
+    config = {"binary": _version(binary), "commit": _commit(), "platform": platform.platform(),
+              "python": platform.python_version(), "policy": "name rule (suggest_links)", "routes": "REST /api/v1/sources"}
+    out = []
+    srv = Server(binary, work / "aikoql.toml", envs, work)
+    try:
+        for case in cases:
+            try:
+                found = srv.call("/api/v1/sources/discover", {"source": case})
+                if found.get("references"):
+                    raise HarnessError(f"{case} declares {found['references']} foreign keys: run on a stripped copy")
+                links = srv.call("/api/v1/sources/ontology", {"sources": [case], "preview": True}).get("links", [])
+                out.append({"case": case, "edges": [to_edge(l, case, containers[case], False) for l in links]})
+            except urllib.error.HTTPError as e:
+                out.append({"case": case, "edges": [], "error": f"HTTP {e.code}"})
+    finally:
+        srv.stop()
+    return {"dataset_sha256": truth["sha256"], "config": config, "cases": out}
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--bin", required=True)
+    ap.add_argument("--dbs", required=True)
+    ap.add_argument("--truth", required=True)
+    ap.add_argument("--work", required=True, help="a new folder for the server's data and log")
+    ap.add_argument("--out", required=True)
+    a = ap.parse_args(argv)
+    truth = json.loads(pathlib.Path(a.truth).read_text(encoding="utf-8"))
+    try:
+        preds = run_sqlite(a.bin, a.dbs, truth, a.work)
+    except HarnessError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    pathlib.Path(a.out).write_text(json.dumps(preds, sort_keys=True, indent=1) + "\n", encoding="utf-8")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
