@@ -113,8 +113,8 @@ def run_questions(binary, label):
     ch_url, pg_url = os.environ.get("AIKOQL_BENCH_CH_URL"), os.environ.get("AIKOQL_BENCH_PG_URL")
     if not (ch_url and pg_url):
         raise BenchError("set AIKOQL_BENCH_CH_URL and AIKOQL_BENCH_PG_URL")
-    ch_box = os.environ.get("AIKOQL_BENCH_CH_CONTAINER", "onto2bench-clickhouse-1")
-    pg_box = os.environ.get("AIKOQL_BENCH_PG_CONTAINER", "onto2bench-postgres-1")
+    ch_box = os.environ.get("AIKOQL_BENCH_CH_CONTAINER", "ontobench-clickhouse-1")
+    pg_box = os.environ.get("AIKOQL_BENCH_PG_CONTAINER", "ontobench-postgres-1")
     chu, pgu = urllib.parse.urlsplit(ch_url), urllib.parse.urlsplit(pg_url)
     db = f"{SCRATCH_PREFIX}{os.getpid()}_{time.time_ns() % 10**9}"
     ch_auth = ["--user", chu.username or "default"] + (["--password", chu.password] if chu.password else [])
@@ -204,8 +204,8 @@ def run_dataset_a(binary, seed, split, label, accounts=200):
     pg, mongo = os.environ.get("AIKOQL_BENCH_PG_URL"), os.environ.get("AIKOQL_BENCH_MONGO_URL")
     if not (pg and mongo):
         raise BenchError("set AIKOQL_BENCH_PG_URL and AIKOQL_BENCH_MONGO_URL")
-    pg_box = os.environ.get("AIKOQL_BENCH_PG_CONTAINER", "onto2bench-postgres-1")
-    mongo_box = os.environ.get("AIKOQL_BENCH_MONGO_CONTAINER", "onto2bench-mongo-1")
+    pg_box = os.environ.get("AIKOQL_BENCH_PG_CONTAINER", "ontobench-postgres-1")
+    mongo_box = os.environ.get("AIKOQL_BENCH_MONGO_CONTAINER", "ontobench-mongo-1")
     ds = da.generate(seed, accounts, split)
     db = f"dataset_a_s{seed}"
     work = F.cache_dir() / "runs" / f"dataset_a_s{seed}-{time.strftime('%Y%m%dT%H%M%S')}-{time.time_ns() % 10**6}"

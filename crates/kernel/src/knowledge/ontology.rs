@@ -2182,7 +2182,7 @@ mod tests {
             .identity
             .is_empty());
         // a junk identity (not a list of text) is refused by name: dropping it would
-        // silently change which rows are one object (strict decoder, onto2-strict-decoder)
+        // silently change which rows are one object (strict decoder)
         let mut junk = def.to_property_map();
         if let Some(Value::List(ml)) = junk.get_mut("mappings") {
             if let Value::Map(mm) = &mut ml[0] {

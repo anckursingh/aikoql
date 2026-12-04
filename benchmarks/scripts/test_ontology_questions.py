@@ -11,8 +11,8 @@ import ontology_questions as Q
 
 BIN = os.environ.get("AIKOQL_BIN")
 CH, PG = os.environ.get("AIKOQL_BENCH_CH_URL"), os.environ.get("AIKOQL_BENCH_PG_URL")
-CH_BOX = os.environ.get("AIKOQL_BENCH_CH_CONTAINER", "onto2bench-clickhouse-1")
-PG_BOX = os.environ.get("AIKOQL_BENCH_PG_CONTAINER", "onto2bench-postgres-1")
+CH_BOX = os.environ.get("AIKOQL_BENCH_CH_CONTAINER", "ontobench-clickhouse-1")
+PG_BOX = os.environ.get("AIKOQL_BENCH_PG_CONTAINER", "ontobench-postgres-1")
 ITERS = int(os.environ.get("AIKOQL_FUZZ_ITERS", "500"))
 
 
