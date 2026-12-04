@@ -1,0 +1,8 @@
+{
+  "id": "golden-fixtures-crlf-on-windows",
+  "pre_fix_commit": "90d5daeeaaac569538a6e8dec5a9370936edc10c",
+  "command": "bash -c d=$(mktemp -d); trap 'rm -rf \"$d\"' EXIT\ngit clone -q -c core.autocrlf=true \"$PWD\" \"$d/c\"\nbad=$(grep -l $'\\r' \"$d\"/c/crates/kernel/tests/fixtures/ontology-legacy/*.json || true)\necho \"fixtures with CRLF under core.autocrlf=true: ${bad:-none}\"\n[ -z \"$bad\" ]",
+  "captured_at": "2026-12-04T16:23:28Z",
+  "captured_head": "90d5daeeaaac569538a6e8dec5a9370936edc10c",
+  "exit_code": 1
+}

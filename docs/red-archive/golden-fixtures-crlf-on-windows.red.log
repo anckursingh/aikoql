@@ -1,0 +1,8 @@
+fixtures with CRLF under core.autocrlf=true: /var/folders/hq/50v7jlgn0hj__fj_2pr9xlhr0000gn/T/tmp.PqKvXYuEUs/c/crates/kernel/tests/fixtures/ontology-legacy/composite_identity.json
+/var/folders/hq/50v7jlgn0hj__fj_2pr9xlhr0000gn/T/tmp.PqKvXYuEUs/c/crates/kernel/tests/fixtures/ontology-legacy/hostile_names.json
+/var/folders/hq/50v7jlgn0hj__fj_2pr9xlhr0000gn/T/tmp.PqKvXYuEUs/c/crates/kernel/tests/fixtures/ontology-legacy/inheritance.json
+/var/folders/hq/50v7jlgn0hj__fj_2pr9xlhr0000gn/T/tmp.PqKvXYuEUs/c/crates/kernel/tests/fixtures/ontology-legacy/links_and_authority.json
+/var/folders/hq/50v7jlgn0hj__fj_2pr9xlhr0000gn/T/tmp.PqKvXYuEUs/c/crates/kernel/tests/fixtures/ontology-legacy/minimal.json
+/var/folders/hq/50v7jlgn0hj__fj_2pr9xlhr0000gn/T/tmp.PqKvXYuEUs/c/crates/kernel/tests/fixtures/ontology-legacy/multi_mapping.json
+/var/folders/hq/50v7jlgn0hj__fj_2pr9xlhr0000gn/T/tmp.PqKvXYuEUs/c/crates/kernel/tests/fixtures/ontology-legacy/relationships.json
+EXIT=1
