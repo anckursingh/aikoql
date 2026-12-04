@@ -92,32 +92,114 @@ def _prf(tp, fp, fn):
     return {"tp": tp, "fp": fp, "fn": fn, "precision": p, "recall": r, "f1": f1}
 
 
-def _cases(doc, where):
+def _cases(doc, where, field="edges", kind=list):
     cases = _field(doc, "cases", list, where)
     out = {}
     for i, c in enumerate(cases):
         name = _field(c, "case", str, f"{where}.cases[{i}]")
         if name in out:
             raise ScoreError(f"{where}: case {name} appears twice")
-        _field(c, "edges", list, f"{where}.cases[{name}]")
+        _field(c, field, kind, f"{where}.cases[{name}]")
         out[name] = c
     return out
+
+
+def _matched(truth, predictions, field, kind):
+    sha = _field(truth, "sha256", str, "truth")
+    if _field(predictions, "dataset_sha256", str, "predictions") != sha:
+        raise ScoreError("predictions: dataset_sha256 does not match the truth's sha256")
+    tcases, pcases = _cases(truth, "truth", field, kind), _cases(predictions, "predictions", field, kind)
+    extra, missing = sorted(set(pcases) - set(tcases)), sorted(set(tcases) - set(pcases))
+    if extra:
+        raise ScoreError(f"predictions: case {extra[0]} is not in the truth")
+    if missing:
+        raise ScoreError(f"predictions: case {missing[0]} is missing")
+    return sha, tcases, pcases
+
+
+def _split(tc, name):
+    split = _field(tc, "split", str, f"truth.cases[{name}]")
+    if split not in SPLITS:
+        raise ScoreError(f"truth.cases[{name}]: split must be one of {', '.join(SPLITS)}")
+    return split
+
+
+def _summary(truth, predictions, sha, per_case, threshold=None):
+    def total(rows):
+        return _prf(*(sum(r[x] for r in rows) for x in ("tp", "fp", "fn")))
+
+    macro = {}
+    for m in ("precision", "recall", "f1"):
+        vals = [r[m] for r in per_case if r[m] is not None]
+        macro[m], macro[f"{m}_cases"] = (sum(vals) / len(vals) if vals else None), len(vals)
+    return {
+        "scorer_version": 1,
+        "dataset": truth.get("dataset") if isinstance(truth.get("dataset"), str) else None,
+        "dataset_sha256": sha,
+        "config": redact(predictions.get("config") or {}),
+        "threshold": threshold,
+        "micro": total(per_case),
+        "macro": macro,
+        "splits": {s: total([r for r in per_case if r["split"] == s]) for s in SPLITS if any(r["split"] == s for r in per_case)},
+        "cases": per_case,
+    }
+
+
+def _table_keys(keys, where):
+    """{table: [cols]} -> {normalized table: frozenset of normalized cols, or None for no key}."""
+    out = {}
+    for t, cols in keys.items():
+        nt = _norm(t, where)
+        if nt in out:
+            raise ScoreError(f"{where}: table {nt} appears twice")
+        if not isinstance(cols, list):
+            raise ScoreError(f"{where}[{nt}]: a key must be a list of columns")
+        nc = [_norm(c, f"{where}[{nt}]") for c in cols]
+        if len(set(nc)) != len(nc):
+            raise ScoreError(f"{where}[{nt}]: a column appears twice")
+        out[nt] = frozenset(nc) or None
+    return out
+
+
+def score_keys(truth, predictions):
+    """Truth cases carry "keys": {table: [cols]} (every table, [] for none); predictions the same, where an omitted
+    table means no key. A key is its column set: found (tp), wrong or on a keyless table (fp), and a true key not
+    found (fn); a wrong key is both an fp and an fn."""
+    sha, tcases, pcases = _matched(truth, predictions, "keys", dict)
+    per_case = []
+    for name in sorted(tcases):
+        tc, pc = tcases[name], pcases[name]
+        split = _split(tc, name)
+        tk = _table_keys(tc["keys"], f"truth.cases[{name}].keys")
+        pk = _table_keys(pc["keys"], f"predictions.cases[{name}].keys")
+        unknown = sorted(set(pk) - set(tk))
+        if unknown:
+            raise ScoreError(f"predictions.cases[{name}].keys: table {unknown[0]} is not in the truth")
+        tp = fp = fn = 0
+        errors = []
+        for t in sorted(tk):
+            want, got = tk[t], pk.get(t)
+            if got and got == want:
+                tp += 1
+                continue
+            if got:
+                fp += 1
+                errors.append({"kind": "fp", "table": t, "shape": "wrong_columns" if want else "keyless",
+                               "columns": sorted(got)})
+            if want:
+                fn += 1
+                errors.append({"kind": "fn", "table": t, "shape": "wrong_columns" if got else "missed",
+                               "columns": sorted(want)})
+        row = _prf(tp, fp, fn)
+        row.update(case=name, split=split, errors=errors, harness_failed="error" in pc)
+        per_case.append(row)
+    return _summary(truth, predictions, sha, per_case)
 
 
 def score(truth, predictions, threshold=None):
     if threshold is not None and not (isinstance(threshold, (int, float)) and 0 <= threshold <= 1):
         raise ScoreError("threshold must be a number from 0 to 1")
-    sha = _field(truth, "sha256", str, "truth")
-    if _field(predictions, "dataset_sha256", str, "predictions") != sha:
-        raise ScoreError("predictions: dataset_sha256 does not match the truth's sha256")
-    tcases, pcases = _cases(truth, "truth"), _cases(predictions, "predictions")
-    extra = sorted(set(pcases) - set(tcases))
-    missing = sorted(set(tcases) - set(pcases))
-    if extra:
-        raise ScoreError(f"predictions: case {extra[0]} is not in the truth")
-    if missing:
-        raise ScoreError(f"predictions: case {missing[0]} is missing")
-
+    sha, tcases, pcases = _matched(truth, predictions, "edges", list)
     notes = {}
     for i, a in enumerate(predictions.get("annotations") or []):
         where = f"predictions.annotations[{i}]"
@@ -129,9 +211,7 @@ def score(truth, predictions, threshold=None):
     per_case, used = [], set()
     for name in sorted(tcases):
         tc, pc = tcases[name], pcases[name]
-        split = _field(tc, "split", str, f"truth.cases[{name}]")
-        if split not in SPLITS:
-            raise ScoreError(f"truth.cases[{name}]: split must be one of {', '.join(SPLITS)}")
+        split = _split(tc, name)
         tkeys = {_key(e, f"truth.cases[{name}].edges[{j}]") for j, e in enumerate(tc["edges"])}
         pkeys, seen = set(), 0
         for j, e in enumerate(pc["edges"]):
@@ -163,24 +243,7 @@ def score(truth, predictions, threshold=None):
     if stray:
         raise ScoreError(f"predictions.annotations: annotation for case {stray[0][0]} names an edge that is no error")
 
-    def total(rows):
-        return _prf(*(sum(r[x] for r in rows) for x in ("tp", "fp", "fn")))
-
-    macro = {}
-    for m in ("precision", "recall", "f1"):
-        vals = [r[m] for r in per_case if r[m] is not None]
-        macro[m], macro[f"{m}_cases"] = (sum(vals) / len(vals) if vals else None), len(vals)
-    return {
-        "scorer_version": 1,
-        "dataset": truth.get("dataset") if isinstance(truth.get("dataset"), str) else None,
-        "dataset_sha256": sha,
-        "config": redact(predictions.get("config") or {}),
-        "threshold": threshold,
-        "micro": total(per_case),
-        "macro": macro,
-        "splits": {s: total([r for r in per_case if r["split"] == s]) for s in SPLITS if any(r["split"] == s for r in per_case)},
-        "cases": per_case,
-    }
+    return _summary(truth, predictions, sha, per_case, threshold)
 
 
 def main(argv=None):

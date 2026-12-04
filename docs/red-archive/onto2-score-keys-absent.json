@@ -1,0 +1,8 @@
+{
+  "id": "onto2-score-keys-absent",
+  "pre_fix_commit": "4d579cc8",
+  "command": "python3 benchmarks/scripts/test_ontology_score_keys.py",
+  "captured_at": "2026-12-04T07:02:38Z",
+  "captured_head": "4d579cc8a6952a495ac123d63ef3e6d071f58a13",
+  "exit_code": 1
+}

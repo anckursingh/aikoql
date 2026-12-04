@@ -1,0 +1,5 @@
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score_keys.py", line 10, in <module>
+    from ontology_score import ScoreError, score_keys
+ImportError: cannot import name 'score_keys' from 'ontology_score' (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_score.py)
+EXIT=1
