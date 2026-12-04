@@ -52,7 +52,7 @@ fi
 
 for s in check-disposition-head check-red-archives check-red-archive-tooling \
   check-skip-drift check-strong-claims check-test-env-hygiene \
-  check-shuffle-wiring check-sdk-compat; do
+  check-shuffle-wiring check-sdk-compat check-ontology-bench; do
   gate "$s" bash "scripts/$s.sh"
 done
 gate "version stamps" python3 scripts/bump-version.py --check
