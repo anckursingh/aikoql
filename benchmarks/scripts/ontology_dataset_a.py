@@ -4,26 +4,51 @@
     python3 benchmarks/scripts/ontology_dataset_a.py --seed 7 --accounts 200 --out DIR
 
 crm (Postgres), shop (SQLite) and events (MongoDB) hold one set of accounts under many names: buyer_id, client_key,
-payer_no (stored as text), account_holder, a nested customer.id, and a plain account_id. It adds a composite key, a
+payer_no (stored as text), account_holder, a nested customer.id, and a plain account_id. The held-out split renames
+every such alias from a pool dev never uses. It adds a composite key, a
 many-to-many bridge, missing keys, duplicate accounts, inconsistent emails, dates and phones, and a legacy table
 whose ids overlap the accounts but link to nothing. No key is declared: the truth file is the only place they live.
 A canary rides in row values and descriptions, never in an identifier, so a leak test can look for it anywhere.
 """
 import argparse, hashlib, json, os, pathlib, random, sqlite3, sys
 
-EDGES = [
-    ("crm.contacts", ["account_id"], "crm.accounts", ["account_id"]),
-    ("crm.subscriptions", ["client_key"], "crm.accounts", ["account_id"]),
-    ("crm.tickets", ["account_holder"], "crm.accounts", ["account_id"]),
-    ("shop.orders", ["buyer_id"], "crm.accounts", ["account_id"]),
-    ("shop.invoices", ["payer_no"], "crm.accounts", ["account_id"]),
-    ("events.activity", ["customer.id"], "crm.accounts", ["account_id"]),
-    ("shop.order_lines", ["order_no"], "shop.orders", ["id"]),
-    ("shop.order_lines", ["product_sku"], "shop.products", ["sku"]),
-    ("shop.shipments", ["order_no", "line_no"], "shop.order_lines", ["order_no", "line_no"]),
-    ("shop.order_products", ["order_id"], "shop.orders", ["id"]),
-    ("shop.order_products", ["product_sku"], "shop.products", ["sku"]),
-]
+# Bump when the generated data or names change: the truth hash moves, so old predictions are refused.
+GENERATOR_VERSION = 2
+# The columns that name another table's key without matching its name. Dev uses the first name of each role; the
+# held-out split draws each from its own pool (per seed), never a dev name, so a rule tuned on dev names cannot
+# carry over. A nested field is (outer, inner).
+DEV_NAMES = {"client": "client_key", "holder": "account_holder", "buyer": "buyer_id", "payer": "payer_no",
+             "customer": ("customer", "id"), "order": "order_no", "sku": "product_sku"}
+HELDOUT_NAMES = {"client": ["patron_key", "member_ref", "subscriber_code"],
+                 "holder": ["requester", "raised_by", "opened_for"],
+                 "buyer": ["shopper_id", "bill_to", "purchaser_ref"],
+                 "payer": ["debtor_no", "billed_party", "remitter_ref"],
+                 "customer": [("actor", "ref"), ("member", "uid"), ("visitor", "key")],
+                 "order": ["basket_ref", "purchase_no", "sale_ref"],
+                 "sku": ["item_code", "article_ref", "catalog_no"]}
+
+
+def _names(seed, split):
+    if split == "dev":
+        return dict(DEV_NAMES)
+    pick = random.Random(f"names:{seed}")
+    return {role: pick.choice(pool) for role, pool in sorted(HELDOUT_NAMES.items())}
+
+
+def _edges(n):
+    return [
+        ("crm.contacts", ["account_id"], "crm.accounts", ["account_id"]),
+        ("crm.subscriptions", [n["client"]], "crm.accounts", ["account_id"]),
+        ("crm.tickets", [n["holder"]], "crm.accounts", ["account_id"]),
+        ("shop.orders", [n["buyer"]], "crm.accounts", ["account_id"]),
+        ("shop.invoices", [n["payer"]], "crm.accounts", ["account_id"]),
+        ("events.activity", [".".join(n["customer"])], "crm.accounts", ["account_id"]),
+        ("shop.order_lines", [n["order"]], "shop.orders", ["id"]),
+        ("shop.order_lines", [n["sku"]], "shop.products", ["sku"]),
+        ("shop.shipments", [n["order"], "line_no"], "shop.order_lines", [n["order"], "line_no"]),
+        ("shop.order_products", ["order_id"], "shop.orders", ["id"]),
+        ("shop.order_products", [n["sku"]], "shop.products", ["sku"]),
+    ]
 
 
 def _table(columns, pk, rows, description):
@@ -31,6 +56,7 @@ def _table(columns, pk, rows, description):
 
 
 def generate(seed, accounts=200, split="dev"):
+    n = _names(seed, split)
     rng = random.Random(seed)
     canary = f"CANARY-{seed}-{rng.getrandbits(48):012x}"
     hostile = f"{canary} o'brien; DROP TABLE x; -- \"q\""
@@ -66,10 +92,10 @@ def generate(seed, accounts=200, split="dev"):
         "contacts": _table([["contact_id", "INTEGER"], ["account_id", "INTEGER"], ["full_name", "TEXT"], ["email", "TEXT"]],
                            ["contact_id"], [[k, acc(), f"Contact {k}", f"c{k}@example.org"] for k in range(1, accounts * 2)],
                            "People at each account"),
-        "subscriptions": _table([["sub_id", "INTEGER"], ["client_key", "INTEGER"], ["plan", "TEXT"], ["amount", "NUMERIC"]],
+        "subscriptions": _table([["sub_id", "INTEGER"], [n["client"], "INTEGER"], ["plan", "TEXT"], ["amount", "NUMERIC"]],
                                 ["sub_id"], [[k, acc(), rng.choice(["free", "pro", "team"]), round(rng.uniform(0, 500), 2)]
                                              for k in range(1, accounts)], "Plans by client"),
-        "tickets": _table([["ticket_id", "INTEGER"], ["account_holder", "INTEGER"], ["subject", "TEXT"]], ["ticket_id"],
+        "tickets": _table([["ticket_id", "INTEGER"], [n["holder"], "INTEGER"], ["subject", "TEXT"]], ["ticket_id"],
                           [[k, acc(0.05), hostile if k % 17 == 0 else f"Issue {k}"] for k in range(1, accounts)],
                           "Support tickets"),
     }
@@ -83,18 +109,18 @@ def generate(seed, accounts=200, split="dev"):
     shipped = rng.sample(lines, len(lines) // 2)
     bridge = sorted({(rng.choice(order_ids), rng.choice(skus)) for _ in range(accounts * 2)})
     shop = {
-        "orders": _table([["id", "INTEGER"], ["buyer_id", "INTEGER"], ["placed_at", "TEXT"], ["total", "NUMERIC"]],
+        "orders": _table([["id", "INTEGER"], [n["buyer"], "INTEGER"], ["placed_at", "TEXT"], ["total", "NUMERIC"]],
                          ["id"], orders, "Orders by buyer"),
         "products": _table([["sku", "TEXT"], ["title", "TEXT"], ["price", "NUMERIC"]], ["sku"],
                            [[s, f"Product {s}", round(rng.uniform(1, 200), 2)] for s in skus], "Catalogue"),
-        "order_lines": _table([["order_no", "INTEGER"], ["line_no", "INTEGER"], ["product_sku", "TEXT"], ["qty", "INTEGER"]],
-                              ["order_no", "line_no"], lines, "Lines of each order"),
-        "shipments": _table([["shipment_id", "INTEGER"], ["order_no", "INTEGER"], ["line_no", "INTEGER"], ["carrier", "TEXT"]],
+        "order_lines": _table([[n["order"], "INTEGER"], ["line_no", "INTEGER"], [n["sku"], "TEXT"], ["qty", "INTEGER"]],
+                              [n["order"], "line_no"], lines, "Lines of each order"),
+        "shipments": _table([["shipment_id", "INTEGER"], [n["order"], "INTEGER"], ["line_no", "INTEGER"], ["carrier", "TEXT"]],
                             ["shipment_id"], [[k + 1, l[0], l[1], rng.choice(["dhl", "ups", "post"])] for k, l in enumerate(shipped)],
                             "Shipped order lines"),
-        "order_products": _table([["order_id", "INTEGER"], ["product_sku", "TEXT"]], ["order_id", "product_sku"],
+        "order_products": _table([["order_id", "INTEGER"], [n["sku"], "TEXT"]], ["order_id", n["sku"]],
                                  [list(b) for b in bridge], "Which products each order touched"),
-        "invoices": _table([["invoice_id", "INTEGER"], ["payer_no", "TEXT"], ["amount", "NUMERIC"]], ["invoice_id"],
+        "invoices": _table([["invoice_id", "INTEGER"], [n["payer"], "TEXT"], ["amount", "NUMERIC"]], ["invoice_id"],
                            [[k, str(rng.choice(ids)), round(rng.uniform(5, 900), 2)] for k in range(1, accounts)],
                            "Invoices; the payer is kept as text"),
         "legacy_customers": _table([["id", "INTEGER"], ["name", "TEXT"]], ["id"],
@@ -105,16 +131,18 @@ def generate(seed, accounts=200, split="dev"):
     for k in range(1, accounts * 3):
         doc = {"_id": f"evt-{k:06d}", "kind": rng.choice(["login", "view", "click"]), "at": date()}
         if rng.random() < 0.9:
-            doc["customer"] = {"id": acc(0.05)} if rng.random() < 0.95 else {}
+            outer, inner = n["customer"]
+            doc[outer] = {inner: acc(0.05)} if rng.random() < 0.95 else {}
         if k % 23 == 0:
             doc["note"] = hostile
         activity.append(doc)
     events = {"activity": {"pk": ["_id"], "rows": activity, "description": f"Clickstream. Contact {canary}"}}
     sources = {"crm": {"kind": "postgres", "tables": crm}, "shop": {"kind": "sqlite", "tables": shop},
                "events": {"kind": "mongodb", "tables": events}}
-    sha = hashlib.sha256(json.dumps(sources, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+    tagged = {"generator": GENERATOR_VERSION, "sources": sources}
+    sha = hashlib.sha256(json.dumps(tagged, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
     truth = {"dataset": "dataset_a", "sha256": sha, "cases": [{"case": "dataset_a", "split": split, "edges": [
-        {"child": c, "child_cols": cc, "parent": p, "parent_cols": pc} for c, cc, p, pc in EDGES]}]}
+        {"child": c, "child_cols": cc, "parent": p, "parent_cols": pc} for c, cc, p, pc in _edges(n)]}]}
     return {"seed": seed, "canary": canary, "sources": sources, "truth": truth}
 
 

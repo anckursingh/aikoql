@@ -143,7 +143,8 @@ def run_dataset_a(binary, seed, split, label, accounts=200):
                {"name": "other", "kind": "sqlite", "url": str(work / "other.sqlite"), "tenant": "beta"}]
     containers = {f"{s}.{t}" for s in ("crm", "shop", "events") for t in ds["sources"][s]["tables"]}
     preds = run_sources(binary, sources, containers, ds["truth"], work / "server")
-    leaks = _leaks(work / "server", [OTHER_TENANT_CANARY, ds["canary"]])
+    password = urllib.parse.urlsplit(pg).password
+    leaks = _leaks(work / "server", [OTHER_TENANT_CANARY, ds["canary"]] + ([password] if password else []))
     if leaks:
         raise BenchError(f"a run output leaked: {'; '.join(leaks)}")
     results = score(ds["truth"], preds)

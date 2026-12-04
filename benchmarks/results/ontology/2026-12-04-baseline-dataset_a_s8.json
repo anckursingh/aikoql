@@ -2,7 +2,7 @@
  "cases_total": 1,
  "config": {
   "binary": "aikoql 0.5.2",
-  "commit": "b9ed30dc6d4b027a8a0cb46f1267dd29f3f8a1d3",
+  "commit": "87adaee36643bfa852eaca768cfc15cd3a8ce7d3",
   "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
   "policy": "name rule (suggest_links)",
   "python": "3.15.2",
@@ -15,7 +15,7 @@
   }
  },
  "dataset": "dataset_a",
- "dataset_sha256": "deefa05312f16adccc7525512070de7be5cd28c576d123c0fc830e1ea27aa635",
+ "dataset_sha256": "f769ad5dbdc110ba1db0ce26546b655d147491afcebb1e3257d1217a4ff7489d",
  "duplicates": 0,
  "error_categories": {},
  "error_shapes": {

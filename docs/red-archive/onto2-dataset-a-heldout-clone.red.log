@@ -1,0 +1,24 @@
+FE
+======================================================================
+ERROR: test_the_hash_covers_the_generator_version (__main__.Generator.test_the_hash_covers_the_generator_version)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_dataset_a.py", line 67, in test_the_hash_covers_the_generator_version
+    old = A.GENERATOR_VERSION
+          ^^^^^^^^^^^^^^^^^^^
+AttributeError: module 'ontology_dataset_a' has no attribute 'GENERATOR_VERSION'
+
+======================================================================
+FAIL: test_the_held_out_split_shares_no_alias_name_with_dev (__main__.Generator.test_the_held_out_split_shares_no_alias_name_with_dev)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_dataset_a.py", line 63, in test_the_held_out_split_shares_no_alias_name_with_dev
+    self.assertFalse(h & dev, h & dev)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^
+AssertionError: {'product_sku', 'payer_no', 'account_holder', 'order_no', 'buyer_id', 'customer.id', 'client_key'} is not false : {'product_sku', 'payer_no', 'account_holder', 'order_no', 'buyer_id', 'customer.id', 'client_key'}
+
+----------------------------------------------------------------------
+Ran 2 tests in 0.012s
+
+FAILED (failures=1, errors=1)
+EXIT=1

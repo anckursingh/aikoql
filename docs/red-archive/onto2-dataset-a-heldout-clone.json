@@ -1,0 +1,8 @@
+{
+  "id": "onto2-dataset-a-heldout-clone",
+  "pre_fix_commit": "87adaee3",
+  "command": "python3 benchmarks/scripts/test_ontology_dataset_a.py Generator.test_the_held_out_split_shares_no_alias_name_with_dev Generator.test_the_hash_covers_the_generator_version",
+  "captured_at": "2026-12-04T06:56:25Z",
+  "captured_head": "87adaee36643bfa852eaca768cfc15cd3a8ce7d3",
+  "exit_code": 1
+}

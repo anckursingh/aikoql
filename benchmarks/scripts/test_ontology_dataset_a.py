@@ -53,6 +53,25 @@ class Generator(unittest.TestCase):
         self.assertEqual(self.ds["truth"]["cases"][0]["split"], "dev")
         self.assertEqual(A.generate(8, 40, split="heldout")["truth"]["cases"][0]["split"], "heldout")
 
+    def test_the_held_out_split_shares_no_alias_name_with_dev(self):
+        controls = {"account_id", "order_id", "line_no"}  # names that match their target, kept as a control
+        names = lambda ds: {c for e in ds["truth"]["cases"][0]["edges"] for c in e["child_cols"]} - controls
+        dev = names(self.ds)
+        held = [names(A.generate(seed, 40, split="heldout")) for seed in range(8, 16)]
+        for h in held:
+            self.assertEqual(len(h), len(dev))
+            self.assertFalse(h & dev, h & dev)
+        self.assertGreater(len({frozenset(h) for h in held}), 1, "held-out names never vary by seed")
+
+    def test_the_hash_covers_the_generator_version(self):
+        old = A.GENERATOR_VERSION
+        try:
+            A.GENERATOR_VERSION = old + 1
+            moved = A.generate(7, 120)["truth"]["sha256"]
+        finally:
+            A.GENERATOR_VERSION = old
+        self.assertNotEqual(moved, self.ds["truth"]["sha256"])
+
     def test_three_sources_of_three_kinds(self):
         self.assertEqual({k: v["kind"] for k, v in self.ds["sources"].items()},
                          {"crm": "postgres", "shop": "sqlite", "events": "mongodb"})
@@ -150,7 +169,7 @@ class Laws(unittest.TestCase):
         iters = max(1, int(os.environ.get("AIKOQL_FUZZ_ITERS", "500")) // 25)
         for seed in range(iters):
             n = 2 + seed % 37
-            ds = A.generate(seed, n)
+            ds = A.generate(seed, n, split="heldout" if seed % 2 else "dev")
             try:
                 for src in ds["sources"].values():
                     for name, t in src["tables"].items():
