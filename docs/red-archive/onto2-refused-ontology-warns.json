@@ -1,0 +1,8 @@
+{
+  "id": "onto2-refused-ontology-warns",
+  "pre_fix_commit": "bd5132afcfae033f5d1c941be20ff035e6bc955c",
+  "command": "cargo test -q -p aikoql --bin aikoql m3_a_stored_ontology",
+  "captured_at": "2026-12-04T05:31:35Z",
+  "captured_head": "bd5132afcfae033f5d1c941be20ff035e6bc955c",
+  "exit_code": 101
+}

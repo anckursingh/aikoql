@@ -169,21 +169,98 @@ pub struct OntologyDef {
 // Value::Map encoding — hand-rolled, no serde_json
 // ---------------------------------------------------------------------------
 
-fn map_get<'a>(m: &'a BTreeMap<String, Value>, key: &str) -> Option<&'a Value> {
-    m.get(key)
-}
-
-fn map_get_str<'a>(m: &'a BTreeMap<String, Value>, key: &str) -> Option<&'a str> {
-    match m.get(key)? {
-        Value::Text(s) => Some(s.as_str()),
-        _ => None,
+/// The type name of a stored value, for errors.
+fn kind(v: &Value) -> &'static str {
+    match v {
+        Value::Null => "null",
+        Value::Bool(_) => "a boolean",
+        Value::Int(_) => "an integer",
+        Value::Float(_) => "a float",
+        Value::Text(_) => "text",
+        Value::Bytes(_) => "bytes",
+        Value::List(_) => "a list",
+        Value::Map(_) => "a map",
     }
 }
 
-fn map_get_bool(m: &BTreeMap<String, Value>, key: &str) -> Option<bool> {
-    match m.get(key)? {
-        Value::Bool(b) => Some(*b),
-        _ => None,
+fn wrong(what: &str, key: &str, want: &str, got: &Value) -> KError {
+    KError::InvalidObject(format!("{what} {key}: expected {want}, got {}", kind(got)))
+}
+
+/// A key that is absent or null is `None`; present, it must be text.
+fn opt_text(m: &BTreeMap<String, Value>, key: &str, what: &str) -> KResult<Option<String>> {
+    match m.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Text(s)) => Ok(Some(s.clone())),
+        Some(v) => Err(wrong(what, key, "text", v)),
+    }
+}
+
+fn opt_bool(m: &BTreeMap<String, Value>, key: &str, what: &str) -> KResult<Option<bool>> {
+    match m.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(b)) => Ok(Some(*b)),
+        Some(v) => Err(wrong(what, key, "a boolean", v)),
+    }
+}
+
+/// Exactly an integer in `0..=u32::MAX`: never truncated, saturated or read as absent.
+fn opt_u32(m: &BTreeMap<String, Value>, key: &str, what: &str) -> KResult<Option<u32>> {
+    match m.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Int(n)) => u32::try_from(*n).map(Some).map_err(|_| {
+            KError::InvalidObject(format!(
+                "{what} {key}: expected an integer in 0..={}, got {n}",
+                u32::MAX
+            ))
+        }),
+        Some(v) => Err(wrong(what, key, "an integer", v)),
+    }
+}
+
+fn opt_list<'a>(m: &'a BTreeMap<String, Value>, key: &str, what: &str) -> KResult<&'a [Value]> {
+    match m.get(key) {
+        None | Some(Value::Null) => Ok(&[]),
+        Some(Value::List(l)) => Ok(l),
+        Some(v) => Err(wrong(what, key, "a list", v)),
+    }
+}
+
+fn item_map<'a>(v: &'a Value, list: &str, i: usize) -> KResult<&'a BTreeMap<String, Value>> {
+    match v {
+        Value::Map(m) => Ok(m),
+        other => Err(KError::InvalidObject(format!(
+            "ontology {list} item {i}: expected a map, got {}",
+            kind(other)
+        ))),
+    }
+}
+
+fn text_list(m: &BTreeMap<String, Value>, key: &str, what: &str) -> KResult<Vec<String>> {
+    opt_list(m, key, what)?
+        .iter()
+        .map(|v| match v {
+            Value::Text(t) => Ok(t.clone()),
+            other => Err(wrong(what, key, "a list of text", other)),
+        })
+        .collect()
+}
+
+fn text_map(
+    m: &BTreeMap<String, Value>,
+    key: &str,
+    what: &str,
+) -> KResult<BTreeMap<String, String>> {
+    match m.get(key) {
+        None | Some(Value::Null) => Ok(BTreeMap::new()),
+        Some(Value::Map(pm)) => pm
+            .iter()
+            .map(|(k, v)| match v {
+                Value::Text(t) => Ok((k.clone(), t.clone())),
+                other => Err(wrong(what, &format!("{key}.{k}"), "text", other)),
+            })
+            .collect(),
+        Some(v) => Err(wrong(what, key, "a map of text", v)),
     }
 }
 
@@ -321,189 +398,169 @@ impl OntologyDef {
     }
 
     /// Decode an OntologyDef from a Knowledge Object's properties block.
+    ///
+    /// Reads exactly what is stored or refuses it by name: an absent (or null)
+    /// optional key takes its documented default, and a key that is present
+    /// with the wrong type or an out-of-range value is an `InvalidObject`
+    /// error, never dropped, defaulted, truncated or saturated in silence. The
+    /// one designed exception: a link or an assertion missing one of its
+    /// fields is dropped whole, never half-applied.
     pub fn from_property_map(props: &PropertyMap) -> KResult<OntologyDef> {
-        let namespace = map_get_str(props, "namespace")
-            .unwrap_or("default")
-            .to_string();
-        let version = map_get_str(props, "version").unwrap_or("1.0").to_string();
+        let namespace =
+            opt_text(props, "namespace", "ontology")?.unwrap_or_else(|| "default".into());
+        let version = opt_text(props, "version", "ontology")?.unwrap_or_else(|| "1.0".into());
 
         let mut classes: BTreeMap<String, ClassDef> = BTreeMap::new();
-        if let Some(Value::List(cl)) = map_get(props, "classes") {
-            for item in cl {
-                if let Value::Map(cm) = item {
-                    let name = map_get_str(cm, "name")
-                        .ok_or_else(|| KError::InvalidObject("ontology class missing name".into()))?
-                        .to_string();
-                    let parent = map_get_str(cm, "parent").map(String::from);
-                    let description = map_get_str(cm, "description").map(String::from);
-                    let properties = match map_get(cm, "properties") {
-                        Some(Value::List(l)) => l
-                            .iter()
-                            .filter_map(|v| match v {
-                                Value::Text(t) => Some(t.clone()),
-                                _ => None,
-                            })
-                            .collect(),
-                        _ => Vec::new(),
-                    };
-                    classes.insert(
-                        name.clone(),
-                        ClassDef {
-                            name,
-                            parent,
-                            description,
-                            properties,
-                        },
-                    );
-                }
-            }
+        for (i, item) in opt_list(props, "classes", "ontology")?.iter().enumerate() {
+            let cm = item_map(item, "classes", i)?;
+            let name = opt_text(cm, "name", "ontology class")?
+                .ok_or_else(|| KError::InvalidObject("ontology class missing name".into()))?;
+            let what = format!("ontology class '{name}'");
+            let parent = opt_text(cm, "parent", &what)?;
+            let description = opt_text(cm, "description", &what)?;
+            let properties = text_list(cm, "properties", &what)?;
+            classes.insert(
+                name.clone(),
+                ClassDef {
+                    name,
+                    parent,
+                    description,
+                    properties,
+                },
+            );
         }
 
         let mut relationships: BTreeMap<String, RelDef> = BTreeMap::new();
-        if let Some(Value::List(rl)) = map_get(props, "relationships") {
-            for item in rl {
-                if let Value::Map(rm) = item {
-                    let name = map_get_str(rm, "name")
-                        .ok_or_else(|| {
-                            KError::InvalidObject("ontology relationship missing name".into())
-                        })?
-                        .to_string();
-                    let domain = map_get_str(rm, "domain").map(String::from);
-                    let range = map_get_str(rm, "range").map(String::from);
-                    let cardinality =
-                        map_get_str(rm, "cardinality").and_then(Cardinality::from_str);
-                    let max_count = match rm.get("max_count") {
-                        Some(Value::Int(n)) if *n > 0 => Some(*n as u32),
-                        _ => None,
-                    };
-                    relationships.insert(
-                        name.clone(),
-                        RelDef {
-                            name,
-                            domain,
-                            range,
-                            cardinality,
-                            max_count,
-                        },
-                    );
-                }
-            }
+        for (i, item) in opt_list(props, "relationships", "ontology")?
+            .iter()
+            .enumerate()
+        {
+            let rm = item_map(item, "relationships", i)?;
+            let name = opt_text(rm, "name", "ontology relationship")?.ok_or_else(|| {
+                KError::InvalidObject("ontology relationship missing name".into())
+            })?;
+            let what = format!("ontology relationship '{name}'");
+            let domain = opt_text(rm, "domain", &what)?;
+            let range = opt_text(rm, "range", &what)?;
+            let cardinality = match opt_text(rm, "cardinality", &what)? {
+                None => None,
+                Some(c) => Some(Cardinality::from_str(&c).ok_or_else(|| {
+                    KError::InvalidObject(format!(
+                        "{what} cardinality: expected one of 1:1, 1:N, N:M, got '{c}'"
+                    ))
+                })?),
+            };
+            let max_count = opt_u32(rm, "max_count", &what)?;
+            relationships.insert(
+                name.clone(),
+                RelDef {
+                    name,
+                    domain,
+                    range,
+                    cardinality,
+                    max_count,
+                },
+            );
         }
 
         let mut property_defs: BTreeMap<String, PropertyDef> = BTreeMap::new();
-        if let Some(Value::List(pl)) = map_get(props, "property_defs") {
-            for item in pl {
-                if let Value::Map(pm) = item {
-                    let name = map_get_str(pm, "name")
-                        .ok_or_else(|| {
-                            KError::InvalidObject("ontology property_def missing name".into())
-                        })?
-                        .to_string();
-                    let value_type = map_get_str(pm, "type").unwrap_or("Text").to_string();
-                    let required = map_get_bool(pm, "required").unwrap_or(false);
-                    // absent in ontologies stored before the field was encoded
-                    let nullable = map_get_bool(pm, "nullable").unwrap_or(false);
-                    property_defs.insert(
-                        name.clone(),
-                        PropertyDef {
-                            name,
-                            value_type,
-                            required,
-                            nullable,
-                        },
-                    );
-                }
-            }
+        for (i, item) in opt_list(props, "property_defs", "ontology")?
+            .iter()
+            .enumerate()
+        {
+            let pm = item_map(item, "property_defs", i)?;
+            let name = opt_text(pm, "name", "ontology property_def")?.ok_or_else(|| {
+                KError::InvalidObject("ontology property_def missing name".into())
+            })?;
+            let what = format!("ontology property_def '{name}'");
+            let value_type = opt_text(pm, "type", &what)?.unwrap_or_else(|| "Text".into());
+            let required = opt_bool(pm, "required", &what)?.unwrap_or(false);
+            // absent in ontologies stored before the field was encoded
+            let nullable = opt_bool(pm, "nullable", &what)?.unwrap_or(false);
+            property_defs.insert(
+                name.clone(),
+                PropertyDef {
+                    name,
+                    value_type,
+                    required,
+                    nullable,
+                },
+            );
         }
 
         let mut mappings: Vec<MappingEntry> = Vec::new();
-        if let Some(Value::List(ml)) = map_get(props, "mappings") {
-            for item in ml {
-                if let Value::Map(mm) = item {
-                    let source = map_get_str(mm, "source").unwrap_or("unknown").to_string();
-                    let physical_type = map_get_str(mm, "physical_type")
-                        .unwrap_or("unknown")
-                        .to_string();
-                    let class = map_get_str(mm, "class").unwrap_or("unknown").to_string();
-                    let mut property_map = BTreeMap::new();
-                    if let Some(Value::Map(pm)) = map_get(mm, "property_map") {
-                        for (k, v) in pm {
-                            if let Value::Text(tv) = v {
-                                property_map.insert(k.clone(), tv.clone());
-                            }
-                        }
-                    }
-                    let identity = match map_get(mm, "identity") {
-                        Some(Value::List(cols)) => cols
-                            .iter()
-                            .filter_map(|c| match c {
-                                Value::Text(t) => Some(t.clone()),
-                                _ => None,
-                            })
-                            .collect(),
-                        _ => Vec::new(),
-                    };
-                    // a link with any field missing is dropped whole, never half-applied
-                    let links = match map_get(mm, "links") {
-                        Some(Value::List(items)) => items
-                            .iter()
-                            .filter_map(|it| {
-                                let Value::Map(lm) = it else { return None };
-                                let get = |k: &str| map_get_str(lm, k).map(str::to_string);
-                                Some(LinkDef {
-                                    name: get("name")?,
-                                    column: get("column")?,
-                                    target_source: get("target_source")?,
-                                    target_type: get("target_type")?,
-                                    target_column: get("target_column")?,
-                                })
-                            })
-                            .collect(),
-                        _ => Vec::new(),
-                    };
-                    let asserts = match map_get(mm, "asserts") {
-                        Some(Value::List(items)) => items
-                            .iter()
-                            .filter_map(|it| {
-                                let Value::Map(am) = it else { return None };
-                                let get = |k: &str| map_get_str(am, k).map(str::to_string);
-                                let properties = match map_get(am, "properties") {
-                                    Some(Value::Map(pm)) => pm
-                                        .iter()
-                                        .filter_map(|(k, v)| match v {
-                                            Value::Text(t) => Some((k.clone(), t.clone())),
-                                            _ => None,
-                                        })
-                                        .collect(),
-                                    _ => BTreeMap::new(),
-                                };
-                                let rank = match map_get(am, "rank") {
-                                    Some(Value::Int(n)) if *n >= 0 => {
-                                        u32::try_from(*n).unwrap_or(u32::MAX)
-                                    }
-                                    _ => AssertDef::DEFAULT_RANK,
-                                };
-                                Some(AssertDef {
-                                    class: get("class")?,
-                                    key_column: get("key_column")?,
-                                    properties,
-                                    rank,
-                                })
-                            })
-                            .collect(),
-                        _ => Vec::new(),
-                    };
-                    mappings.push(MappingEntry {
-                        source,
-                        physical_type,
-                        class,
-                        property_map,
-                        identity,
-                        links,
-                        asserts,
+        for (i, item) in opt_list(props, "mappings", "ontology")?.iter().enumerate() {
+            let mm = item_map(item, "mappings", i)?;
+            let what = format!("ontology mapping {i}");
+            let required = |key: &str| -> KResult<String> {
+                opt_text(mm, key, &what)?
+                    .ok_or_else(|| KError::InvalidObject(format!("{what} missing {key}")))
+            };
+            let source = required("source")?;
+            let physical_type = required("physical_type")?;
+            let class = required("class")?;
+            let what = format!("ontology mapping '{source}.{physical_type}'");
+            let property_map = text_map(mm, "property_map", &what)?;
+            let identity = text_list(mm, "identity", &what)?;
+            let mut links = Vec::new();
+            for (j, it) in opt_list(mm, "links", &what)?.iter().enumerate() {
+                let lm = item_map(it, "links", j)?;
+                let lw = format!("{what} link {j}");
+                // a link with any field missing is dropped whole, never half-applied
+                let fields = [
+                    "name",
+                    "column",
+                    "target_source",
+                    "target_type",
+                    "target_column",
+                ]
+                .map(|k| opt_text(lm, k, &lw));
+                let [name, column, target_source, target_type, target_column] = fields;
+                if let (
+                    Some(name),
+                    Some(column),
+                    Some(target_source),
+                    Some(target_type),
+                    Some(target_column),
+                ) = (name?, column?, target_source?, target_type?, target_column?)
+                {
+                    links.push(LinkDef {
+                        name,
+                        column,
+                        target_source,
+                        target_type,
+                        target_column,
                     });
                 }
             }
+            let mut asserts = Vec::new();
+            for (j, it) in opt_list(mm, "asserts", &what)?.iter().enumerate() {
+                let am = item_map(it, "asserts", j)?;
+                let aw = format!("{what} assertion {j}");
+                let properties = text_map(am, "properties", &aw)?;
+                let rank = opt_u32(am, "rank", &aw)?.unwrap_or(AssertDef::DEFAULT_RANK);
+                // like a link: an assertion missing its class or key column is dropped whole
+                if let (Some(class), Some(key_column)) = (
+                    opt_text(am, "class", &aw)?,
+                    opt_text(am, "key_column", &aw)?,
+                ) {
+                    asserts.push(AssertDef {
+                        class,
+                        key_column,
+                        properties,
+                        rank,
+                    });
+                }
+            }
+            mappings.push(MappingEntry {
+                source,
+                physical_type,
+                class,
+                property_map,
+                identity,
+                links,
+                asserts,
+            });
         }
 
         let def = OntologyDef {
@@ -2124,16 +2181,16 @@ mod tests {
         assert!(OntologyDef::from_property_map(&props).unwrap().mappings[0]
             .identity
             .is_empty());
-        // a junk identity (not a list of text) is ignored, not an error
+        // a junk identity (not a list of text) is refused by name: dropping it would
+        // silently change which rows are one object (strict decoder, onto2-strict-decoder)
         let mut junk = def.to_property_map();
         if let Some(Value::List(ml)) = junk.get_mut("mappings") {
             if let Value::Map(mm) = &mut ml[0] {
                 mm.insert("identity".into(), Value::Int(7));
             }
         }
-        assert!(OntologyDef::from_property_map(&junk).unwrap().mappings[0]
-            .identity
-            .is_empty());
+        let err = OntologyDef::from_property_map(&junk).unwrap_err();
+        assert!(format!("{err:?}").contains("identity"), "{err:?}");
     }
 
     #[test]
@@ -2170,7 +2227,7 @@ mod tests {
                 .into();
                 mm.insert(
                     "asserts".into(),
-                    Value::List(vec![Value::Map(bad), Value::Map(norank), Value::Int(3)]),
+                    Value::List(vec![Value::Map(bad), Value::Map(norank)]),
                 );
             }
         }
@@ -2182,6 +2239,16 @@ mod tests {
             (got[0].class.as_str(), got[0].rank),
             ("A", AssertDef::DEFAULT_RANK)
         );
+        // an item that is not an assertion at all is refused by name, not skipped
+        if let Some(Value::List(ml)) = junk.get_mut("mappings") {
+            if let Value::Map(mm) = &mut ml[0] {
+                if let Some(Value::List(items)) = mm.get_mut("asserts") {
+                    items.push(Value::Int(3));
+                }
+            }
+        }
+        let err = OntologyDef::from_property_map(&junk).unwrap_err();
+        assert!(format!("{err:?}").contains("asserts"), "{err:?}");
     }
 
     #[test]
@@ -2217,16 +2284,25 @@ mod tests {
             if let Value::Map(mm) = &mut ml[0] {
                 mm.insert(
                     "links".into(),
-                    Value::List(vec![
-                        Value::Map([("name".to_string(), Value::Text("x".into()))].into()),
-                        Value::Int(3),
-                    ]),
+                    Value::List(vec![Value::Map(
+                        [("name".to_string(), Value::Text("x".into()))].into(),
+                    )]),
                 );
             }
         }
         assert!(OntologyDef::from_property_map(&junk).unwrap().mappings[0]
             .links
             .is_empty());
+        // an item that is not a link at all is refused by name, not skipped
+        if let Some(Value::List(ml)) = junk.get_mut("mappings") {
+            if let Value::Map(mm) = &mut ml[0] {
+                if let Some(Value::List(items)) = mm.get_mut("links") {
+                    items.push(Value::Int(3));
+                }
+            }
+        }
+        let err = OntologyDef::from_property_map(&junk).unwrap_err();
+        assert!(format!("{err:?}").contains("links"), "{err:?}");
     }
 
     #[test]

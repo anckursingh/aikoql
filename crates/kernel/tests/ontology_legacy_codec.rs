@@ -270,6 +270,15 @@ impl Rng {
             .map(|_| PARTS[self.below(PARTS.len() as u64) as usize])
             .collect()
     }
+    /// The edges of the stored range as often as values inside it.
+    fn u32_edge(&mut self) -> u32 {
+        match self.below(4) {
+            0 => 0,
+            1 => 1,
+            2 => u32::MAX,
+            _ => self.next() as u32,
+        }
+    }
     fn opt_name(&mut self) -> Option<String> {
         (self.below(2) == 0).then(|| self.name())
     }
@@ -299,7 +308,7 @@ fn random_def(r: &mut Rng) -> OntologyDef {
             2 => Some(Cardinality::ManyToMany),
             _ => None,
         };
-        let max_count = (r.below(2) == 0).then(|| r.below(1000) as u32);
+        let max_count = (r.below(2) == 0).then(|| r.u32_edge());
         d.relationships.insert(
             name.clone(),
             RelDef {
@@ -345,7 +354,7 @@ fn random_def(r: &mut Rng) -> OntologyDef {
                 class: r.name(),
                 key_column: r.name(),
                 properties,
-                rank: r.below(1000) as u32,
+                rank: r.u32_edge(),
             });
         }
         d.mappings.push(m);
