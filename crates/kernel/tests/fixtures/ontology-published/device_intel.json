@@ -1,0 +1,1054 @@
+{
+  "classes": {
+    "List": [
+      {
+        "Map": {
+          "description": {
+            "Text": "Discovered from device-intel.device_activity"
+          },
+          "name": {
+            "Text": "DeviceActivity"
+          },
+          "properties": {
+            "List": [
+              {
+                "Text": "distinct_accounts"
+              },
+              {
+                "Text": "distinct_ips"
+              },
+              {
+                "Text": "first_visit"
+              },
+              {
+                "Text": "last_visit"
+              },
+              {
+                "Text": "visit_count"
+              },
+              {
+                "Text": "visitor_id"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "Map": {
+          "description": {
+            "Text": "Discovered from device-intel.devices"
+          },
+          "name": {
+            "Text": "Device"
+          },
+          "properties": {
+            "List": [
+              {
+                "Text": "browser"
+              },
+              {
+                "Text": "fingerprint_hash"
+              },
+              {
+                "Text": "first_seen"
+              },
+              {
+                "Text": "hardware_concurrency"
+              },
+              {
+                "Text": "incognito"
+              },
+              {
+                "Text": "language"
+              },
+              {
+                "Text": "os"
+              },
+              {
+                "Text": "risk_score"
+              },
+              {
+                "Text": "screen"
+              },
+              {
+                "Text": "timezone"
+              },
+              {
+                "Text": "updated_at"
+              },
+              {
+                "Text": "visitor_id"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "Map": {
+          "description": {
+            "Text": "Discovered from device-intel.risk_decisions"
+          },
+          "name": {
+            "Text": "RiskDecision"
+          },
+          "properties": {
+            "List": [
+              {
+                "Text": "account_id"
+              },
+              {
+                "Text": "decided_at"
+              },
+              {
+                "Text": "decision"
+              },
+              {
+                "Text": "decision_id"
+              },
+              {
+                "Text": "reason"
+              },
+              {
+                "Text": "visitor_id"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "Map": {
+          "description": {
+            "Text": "Discovered from device-intel.visits"
+          },
+          "name": {
+            "Text": "Visit"
+          },
+          "properties": {
+            "List": [
+              {
+                "Text": "account_id"
+              },
+              {
+                "Text": "ip"
+              },
+              {
+                "Text": "request_id"
+              },
+              {
+                "Text": "ts"
+              },
+              {
+                "Text": "url_path"
+              },
+              {
+                "Text": "visitor_id"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "Map": {
+          "description": {
+            "Text": "Discovered from crm.accounts"
+          },
+          "name": {
+            "Text": "Account"
+          },
+          "properties": {
+            "List": [
+              {
+                "Text": "country"
+              },
+              {
+                "Text": "created_at"
+              },
+              {
+                "Text": "email"
+              },
+              {
+                "Text": "id"
+              },
+              {
+                "Text": "plan"
+              },
+              {
+                "Text": "status"
+              }
+            ]
+          }
+        }
+      }
+    ]
+  },
+  "mappings": {
+    "List": [
+      {
+        "Map": {
+          "class": {
+            "Text": "DeviceActivity"
+          },
+          "links": {
+            "List": [
+              {
+                "Map": {
+                  "column": {
+                    "Text": "visitor_id"
+                  },
+                  "name": {
+                    "Text": "for_device"
+                  },
+                  "target_column": {
+                    "Text": "visitor_id"
+                  },
+                  "target_source": {
+                    "Text": "clickhouse"
+                  },
+                  "target_type": {
+                    "Text": "devices"
+                  }
+                }
+              }
+            ]
+          },
+          "physical_type": {
+            "Text": "device_activity"
+          },
+          "property_map": {
+            "Map": {
+              "distinct_accounts": {
+                "Text": "distinct_accounts"
+              },
+              "distinct_ips": {
+                "Text": "distinct_ips"
+              },
+              "first_visit": {
+                "Text": "first_visit"
+              },
+              "last_visit": {
+                "Text": "last_visit"
+              },
+              "visit_count": {
+                "Text": "visit_count"
+              },
+              "visitor_id": {
+                "Text": "visitor_id"
+              }
+            }
+          },
+          "source": {
+            "Text": "clickhouse"
+          }
+        }
+      },
+      {
+        "Map": {
+          "class": {
+            "Text": "Device"
+          },
+          "identity": {
+            "List": [
+              {
+                "Text": "visitor_id"
+              }
+            ]
+          },
+          "physical_type": {
+            "Text": "devices"
+          },
+          "property_map": {
+            "Map": {
+              "browser": {
+                "Text": "browser"
+              },
+              "fingerprint_hash": {
+                "Text": "fingerprint_hash"
+              },
+              "first_seen": {
+                "Text": "first_seen"
+              },
+              "hardware_concurrency": {
+                "Text": "hardware_concurrency"
+              },
+              "incognito": {
+                "Text": "incognito"
+              },
+              "language": {
+                "Text": "language"
+              },
+              "os": {
+                "Text": "os"
+              },
+              "risk_score": {
+                "Text": "risk_score"
+              },
+              "screen": {
+                "Text": "screen"
+              },
+              "timezone": {
+                "Text": "timezone"
+              },
+              "updated_at": {
+                "Text": "updated_at"
+              },
+              "visitor_id": {
+                "Text": "visitor_id"
+              }
+            }
+          },
+          "source": {
+            "Text": "clickhouse"
+          }
+        }
+      },
+      {
+        "Map": {
+          "class": {
+            "Text": "RiskDecision"
+          },
+          "links": {
+            "List": [
+              {
+                "Map": {
+                  "column": {
+                    "Text": "account_id"
+                  },
+                  "name": {
+                    "Text": "for_account"
+                  },
+                  "target_column": {
+                    "Text": "id"
+                  },
+                  "target_source": {
+                    "Text": "postgres"
+                  },
+                  "target_type": {
+                    "Text": "accounts"
+                  }
+                }
+              },
+              {
+                "Map": {
+                  "column": {
+                    "Text": "visitor_id"
+                  },
+                  "name": {
+                    "Text": "for_device"
+                  },
+                  "target_column": {
+                    "Text": "visitor_id"
+                  },
+                  "target_source": {
+                    "Text": "clickhouse"
+                  },
+                  "target_type": {
+                    "Text": "devices"
+                  }
+                }
+              }
+            ]
+          },
+          "physical_type": {
+            "Text": "risk_decisions"
+          },
+          "property_map": {
+            "Map": {
+              "account_id": {
+                "Text": "account_id"
+              },
+              "decided_at": {
+                "Text": "decided_at"
+              },
+              "decision": {
+                "Text": "decision"
+              },
+              "decision_id": {
+                "Text": "decision_id"
+              },
+              "reason": {
+                "Text": "reason"
+              },
+              "visitor_id": {
+                "Text": "visitor_id"
+              }
+            }
+          },
+          "source": {
+            "Text": "clickhouse"
+          }
+        }
+      },
+      {
+        "Map": {
+          "class": {
+            "Text": "Visit"
+          },
+          "links": {
+            "List": [
+              {
+                "Map": {
+                  "column": {
+                    "Text": "account_id"
+                  },
+                  "name": {
+                    "Text": "for_account"
+                  },
+                  "target_column": {
+                    "Text": "id"
+                  },
+                  "target_source": {
+                    "Text": "postgres"
+                  },
+                  "target_type": {
+                    "Text": "accounts"
+                  }
+                }
+              },
+              {
+                "Map": {
+                  "column": {
+                    "Text": "visitor_id"
+                  },
+                  "name": {
+                    "Text": "for_device"
+                  },
+                  "target_column": {
+                    "Text": "visitor_id"
+                  },
+                  "target_source": {
+                    "Text": "clickhouse"
+                  },
+                  "target_type": {
+                    "Text": "devices"
+                  }
+                }
+              }
+            ]
+          },
+          "physical_type": {
+            "Text": "visits"
+          },
+          "property_map": {
+            "Map": {
+              "account_id": {
+                "Text": "account_id"
+              },
+              "ip": {
+                "Text": "ip"
+              },
+              "request_id": {
+                "Text": "request_id"
+              },
+              "ts": {
+                "Text": "ts"
+              },
+              "url_path": {
+                "Text": "url_path"
+              },
+              "visitor_id": {
+                "Text": "visitor_id"
+              }
+            }
+          },
+          "source": {
+            "Text": "clickhouse"
+          }
+        }
+      },
+      {
+        "Map": {
+          "class": {
+            "Text": "Account"
+          },
+          "identity": {
+            "List": [
+              {
+                "Text": "id"
+              }
+            ]
+          },
+          "physical_type": {
+            "Text": "accounts"
+          },
+          "property_map": {
+            "Map": {
+              "country": {
+                "Text": "country"
+              },
+              "created_at": {
+                "Text": "created_at"
+              },
+              "email": {
+                "Text": "email"
+              },
+              "id": {
+                "Text": "id"
+              },
+              "plan": {
+                "Text": "plan"
+              },
+              "status": {
+                "Text": "status"
+              }
+            }
+          },
+          "source": {
+            "Text": "postgres"
+          }
+        }
+      }
+    ]
+  },
+  "namespace": {
+    "Text": "sources"
+  },
+  "property_defs": {
+    "List": [
+      {
+        "Map": {
+          "name": {
+            "Text": "account_id"
+          },
+          "nullable": {
+            "Bool": false
+          },
+          "required": {
+            "Bool": true
+          },
+          "type": {
+            "Text": "Text"
+          }
+        }
+      },
+      {
+        "Map": {
+          "name": {
+            "Text": "browser"
+          },
+          "nullable": {
+            "Bool": false
+          },
+          "required": {
+            "Bool": true
+          },
+          "type": {
+            "Text": "Text"
+          }
+        }
+      },
+      {
+        "Map": {
+          "name": {
+            "Text": "country"
+          },
+          "nullable": {
+            "Bool": true
+          },
+          "required": {
+            "Bool": false
+          },
+          "type": {
+            "Text": "Text"
+          }
+        }
+      },
+      {
+        "Map": {
+          "name": {
+            "Text": "created_at"
+          },
+          "nullable": {
+            "Bool": false
+          },
+          "required": {
+            "Bool": true
+          },
+          "type": {
+            "Text": "DateTime"
+          }
+        }
+      },
+      {
+        "Map": {
+          "name": {
+            "Text": "decided_at"
+          },
+          "nullable": {
+            "Bool": false
+          },
+          "required": {
+            "Bool": true
+          },
+          "type": {
+            "Text": "DateTime"
+          }
+        }
+      },
+      {
+        "Map": {
+          "name": {
+            "Text": "decision"
+          },
+          "nullable": {
+            "Bool": false
+          },
+          "required": {
+            "Bool": true
+          },
+          "type": {
+            "Text": "Text"
+          }
+        }
+      },
+      {
+        "Map": {
+          "name": {
+            "Text": "decision_id"
+          },
+          "nullable": {
+            "Bool": false
+          },
+          "required": {
+            "Bool": true
+          },
+          "type": {
+            "Text": "Text"
+          }
+        }
+      },
+      {
+        "Map": {
+          "name": {
+            "Text": "distinct_accounts"
+          },
+          "nullable": {
+            "Bool": false
+          },
+          "required": {
+            "Bool": true
+          },
+          "type": {
+            "Text": "Int"
+          }
+        }
+      },
+      {
+        "Map": {
+          "name": {
+            "Text": "distinct_ips"
+          },
+          "nullable": {
+            "Bool": false
+          },
+          "required": {
+            "Bool": true
+          },
+          "type": {
+            "Text": "Int"
+          }
+        }
+      },
+      {
+        "Map": {
+          "name": {
+            "Text": "email"
+          },
+          "nullable": {
+            "Bool": false
+          },
+          "required": {
+            "Bool": true
+          },
+          "type": {
+            "Text": "Text"
+          }
+        }
+      },
+      {
+        "Map": {
+          "name": {
+            "Text": "fingerprint_hash"
+          },
+          "nullable": {
+            "Bool": false
+          },
+          "required": {
+            "Bool": true
+          },
+          "type": {
+            "Text": "Text"
+          }
+        }
+      },
+      {
+        "Map": {
+          "name": {
+            "Text": "first_seen"
+          },
+          "nullable": {
+            "Bool": false
+          },
+          "required": {
+            "Bool": true
+          },
+          "type": {
+            "Text": "DateTime"
+          }
+        }
+      },
+      {
+        "Map": {
+          "name": {
+            "Text": "first_visit"
+          },
+          "nullable": {
+            "Bool": false
+          },
+          "required": {
+            "Bool": true
+          },
+          "type": {
+            "Text": "DateTime"
+          }
+        }
+      },
+      {
+        "Map": {
+          "name": {
+            "Text": "hardware_concurrency"
+          },
+          "nullable": {
+            "Bool": false
+          },
+          "required": {
+            "Bool": true
+          },
+          "type": {
+            "Text": "Int"
+          }
+        }
+      },
+      {
+        "Map": {
+          "name": {
+            "Text": "id"
+          },
+          "nullable": {
+            "Bool": false
+          },
+          "required": {
+            "Bool": true
+          },
+          "type": {
+            "Text": "Text"
+          }
+        }
+      },
+      {
+        "Map": {
+          "name": {
+            "Text": "incognito"
+          },
+          "nullable": {
+            "Bool": false
+          },
+          "required": {
+            "Bool": true
+          },
+          "type": {
+            "Text": "Bool"
+          }
+        }
+      },
+      {
+        "Map": {
+          "name": {
+            "Text": "ip"
+          },
+          "nullable": {
+            "Bool": false
+          },
+          "required": {
+            "Bool": true
+          },
+          "type": {
+            "Text": "Text"
+          }
+        }
+      },
+      {
+        "Map": {
+          "name": {
+            "Text": "language"
+          },
+          "nullable": {
+            "Bool": false
+          },
+          "required": {
+            "Bool": true
+          },
+          "type": {
+            "Text": "Text"
+          }
+        }
+      },
+      {
+        "Map": {
+          "name": {
+            "Text": "last_visit"
+          },
+          "nullable": {
+            "Bool": false
+          },
+          "required": {
+            "Bool": true
+          },
+          "type": {
+            "Text": "DateTime"
+          }
+        }
+      },
+      {
+        "Map": {
+          "name": {
+            "Text": "os"
+          },
+          "nullable": {
+            "Bool": false
+          },
+          "required": {
+            "Bool": true
+          },
+          "type": {
+            "Text": "Text"
+          }
+        }
+      },
+      {
+        "Map": {
+          "name": {
+            "Text": "plan"
+          },
+          "nullable": {
+            "Bool": true
+          },
+          "required": {
+            "Bool": false
+          },
+          "type": {
+            "Text": "Text"
+          }
+        }
+      },
+      {
+        "Map": {
+          "name": {
+            "Text": "reason"
+          },
+          "nullable": {
+            "Bool": false
+          },
+          "required": {
+            "Bool": true
+          },
+          "type": {
+            "Text": "Text"
+          }
+        }
+      },
+      {
+        "Map": {
+          "name": {
+            "Text": "request_id"
+          },
+          "nullable": {
+            "Bool": false
+          },
+          "required": {
+            "Bool": true
+          },
+          "type": {
+            "Text": "Text"
+          }
+        }
+      },
+      {
+        "Map": {
+          "name": {
+            "Text": "risk_score"
+          },
+          "nullable": {
+            "Bool": false
+          },
+          "required": {
+            "Bool": true
+          },
+          "type": {
+            "Text": "Float"
+          }
+        }
+      },
+      {
+        "Map": {
+          "name": {
+            "Text": "screen"
+          },
+          "nullable": {
+            "Bool": false
+          },
+          "required": {
+            "Bool": true
+          },
+          "type": {
+            "Text": "Text"
+          }
+        }
+      },
+      {
+        "Map": {
+          "name": {
+            "Text": "status"
+          },
+          "nullable": {
+            "Bool": false
+          },
+          "required": {
+            "Bool": true
+          },
+          "type": {
+            "Text": "Text"
+          }
+        }
+      },
+      {
+        "Map": {
+          "name": {
+            "Text": "timezone"
+          },
+          "nullable": {
+            "Bool": false
+          },
+          "required": {
+            "Bool": true
+          },
+          "type": {
+            "Text": "Text"
+          }
+        }
+      },
+      {
+        "Map": {
+          "name": {
+            "Text": "ts"
+          },
+          "nullable": {
+            "Bool": false
+          },
+          "required": {
+            "Bool": true
+          },
+          "type": {
+            "Text": "DateTime"
+          }
+        }
+      },
+      {
+        "Map": {
+          "name": {
+            "Text": "updated_at"
+          },
+          "nullable": {
+            "Bool": false
+          },
+          "required": {
+            "Bool": true
+          },
+          "type": {
+            "Text": "DateTime"
+          }
+        }
+      },
+      {
+        "Map": {
+          "name": {
+            "Text": "url_path"
+          },
+          "nullable": {
+            "Bool": false
+          },
+          "required": {
+            "Bool": true
+          },
+          "type": {
+            "Text": "Text"
+          }
+        }
+      },
+      {
+        "Map": {
+          "name": {
+            "Text": "visit_count"
+          },
+          "nullable": {
+            "Bool": false
+          },
+          "required": {
+            "Bool": true
+          },
+          "type": {
+            "Text": "Int"
+          }
+        }
+      },
+      {
+        "Map": {
+          "name": {
+            "Text": "visitor_id"
+          },
+          "nullable": {
+            "Bool": false
+          },
+          "required": {
+            "Bool": true
+          },
+          "type": {
+            "Text": "Text"
+          }
+        }
+      }
+    ]
+  },
+  "relationships": {
+    "List": [
+      {
+        "Map": {
+          "domain": {
+            "Text": "RiskDecision"
+          },
+          "name": {
+            "Text": "for_account"
+          },
+          "range": {
+            "Text": "Account"
+          }
+        }
+      },
+      {
+        "Map": {
+          "domain": {
+            "Text": "DeviceActivity"
+          },
+          "name": {
+            "Text": "for_device"
+          },
+          "range": {
+            "Text": "Device"
+          }
+        }
+      }
+    ]
+  },
+  "version": {
+    "Text": "1.0"
+  }
+}
