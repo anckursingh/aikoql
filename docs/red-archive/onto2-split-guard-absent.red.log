@@ -1,0 +1,108 @@
+EEEEEEEEE
+======================================================================
+ERROR: test_the_dataset_hash_covers_archive_stripper_and_split (__main__.Hash.test_the_dataset_hash_covers_archive_stripper_and_split)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_dataset.py", line 43, in test_the_dataset_hash_covers_archive_stripper_and_split
+    base = od.dataset_sha(ARCHIVE)
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_dataset.py", line 12, in dataset_sha
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_a_database_id_that_is_not_a_plain_name_is_refused (__main__.Prepare.test_a_database_id_that_is_not_a_plain_name_is_refused)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_dataset.py", line 85, in test_a_database_id_that_is_not_a_plain_name_is_refused
+    od.prepare("spider", ARCHIVE, self.src, self.root / "prepared")
+    ~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_dataset.py", line 16, in prepare
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_each_database_gets_a_stripped_copy_its_truth_and_its_dropped_keys (__main__.Prepare.test_each_database_gets_a_stripped_copy_its_truth_and_its_dropped_keys)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_dataset.py", line 71, in test_each_database_gets_a_stripped_copy_its_truth_and_its_dropped_keys
+    truth, dropped = od.prepare("spider", ARCHIVE, self.src, out)
+                     ~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_dataset.py", line 16, in prepare
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_preparing_twice_is_refused_rather_than_mixed (__main__.Prepare.test_preparing_twice_is_refused_rather_than_mixed)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_dataset.py", line 89, in test_preparing_twice_is_refused_rather_than_mixed
+    od.prepare("spider", ARCHIVE, self.src, out)
+    ~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_dataset.py", line 16, in prepare
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_about_a_fifth_is_held_out (__main__.Split.test_about_a_fifth_is_held_out)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_dataset.py", line 37, in test_about_a_fifth_is_held_out
+    held = sum(od.split_of(f"db_{i}") == "heldout" for i in range(2000))
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_dataset.py", line 37, in <genexpr>
+    held = sum(od.split_of(f"db_{i}") == "heldout" for i in range(2000))
+               ~~~~~~~~~~~^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_dataset.py", line 8, in split_of
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_the_split_does_not_depend_on_the_hash_seed (__main__.Split.test_the_split_does_not_depend_on_the_hash_seed)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_dataset.py", line 32, in test_the_split_does_not_depend_on_the_hash_seed
+    outs = {subprocess.run([sys.executable, "-c", code, here], env={**os.environ, "PYTHONHASHSEED": s},
+            ~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                           capture_output=True, text=True, check=True).stdout for s in ("1", "2", "12345")}
+                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/subprocess.py", line 692, in run
+    raise CalledProcessError(retcode, process.args,
+                             output=stdout, stderr=stderr)
+subprocess.CalledProcessError: Command ['/opt/homebrew/opt/python@3.15/bin/python3.15', '-c', "import sys; sys.path.insert(0, sys.argv[1]); import ontology_dataset as o; print([o.split_of(f'db{i}') for i in range(50)])", '/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts'] returned non-zero exit status 1.
+
+======================================================================
+ERROR: test_the_split_is_pinned_for_known_ids (__main__.Split.test_the_split_is_pinned_for_known_ids)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_dataset.py", line 25, in test_the_split_is_pinned_for_known_ids
+    got = {i: od.split_of(i) for i in ("concert_singer", "pets_1", "car_1", "flight_2", "employee_hire_evaluation",
+              ~~~~~~~~~~~^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_dataset.py", line 8, in split_of
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_the_sweep_scores_each_threshold_on_the_rest (__main__.TuningGuard.test_the_sweep_scores_each_threshold_on_the_rest)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_dataset.py", line 111, in test_the_sweep_scores_each_threshold_on_the_rest
+    rows = od.sweep(t, p, [0.2, 0.5])
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_dataset.py", line 20, in sweep
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_tuning_entrypoint_refuses_heldout (__main__.TuningGuard.test_tuning_entrypoint_refuses_heldout)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_dataset.py", line 106, in test_tuning_entrypoint_refuses_heldout
+    od.sweep(t, p, [0.5])
+    ~~~~~~~~^^^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_dataset.py", line 20, in sweep
+    raise NotImplementedError
+NotImplementedError
+
+----------------------------------------------------------------------
+Ran 9 tests in 0.035s
+
+FAILED (errors=9)
+EXIT=1
