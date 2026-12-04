@@ -103,6 +103,7 @@ def run_device_intel(binary, label, fixture_out=None):
 
 
 SCRATCH_PREFIX = "zzq_scratch_"
+CASE_VISITS = "FROM numbers(200000)"  # the case's bulk visits; the scratch copy seeds Q.SCRATCH_VISITS of them
 
 
 def run_questions(binary, label):
@@ -132,6 +133,9 @@ def run_questions(binary, label):
     done = False
     try:
         seed = re.sub(r"\bdevice_intel\b", db, (scripts / "clickhouse.sql").read_text(encoding="utf-8"))
+        if seed.count(CASE_VISITS) != 1:
+            raise BenchError("the case's visits seed changed: update CASE_VISITS")
+        seed = seed.replace(CASE_VISITS, f"FROM numbers({Q.SCRATCH_VISITS})")
         _docker(ch_box, ["clickhouse-client", *ch_auth, "--multiquery"], seed.encode())
         _docker(pg_box, ["psql", "-q", "-U", pg_user, "-d", "postgres", "-c", f"CREATE DATABASE {db}"])
         _docker(pg_box, ["psql", "-q", "-v", "ON_ERROR_STOP=1", "-U", pg_user, "-d", db],
@@ -139,16 +143,20 @@ def run_questions(binary, label):
         t = Q.truth(ch, pg)
         imp = "/api/v1/sources/import"
 
+        imports = []
+
         def questions(srv):
-            srv.call(imp, {"source": "crm", "containers": ["accounts"]})  # first, so links to accounts resolve
-            srv.call(imp, {"source": "device-intel", "containers": ["devices", "device_activity", "risk_decisions"]})
+            imports.append(srv.call(imp, {"source": "crm", "containers": ["accounts"]}))  # first: links to it resolve
+            imports.append(srv.call(imp, {"source": "device-intel",
+                                          "containers": ["devices", "device_activity", "risk_decisions", "visits"]}))
             ch(f"INSERT INTO devices SELECT visitor_id, first_seen, now() + toIntervalMinute(5), browser, os, screen, "
                f"timezone, language, incognito, hardware_concurrency, {Q.Q1_NEW_RISK}, fingerprint_hash "
                f"FROM devices FINAL WHERE visitor_id = '{t['q1']['device']}'")
-            srv.call(imp, {"source": "device-intel", "containers": ["devices"]})
+            imports.append(srv.call(imp, {"source": "device-intel", "containers": ["devices"]}))
             return Q.ask(srv, t)
 
-        sources = [{"name": "device-intel", "kind": "clickhouse", "url": ch_url, "database": db},
+        # every row is imported: a cut would read as wrong answers
+        sources = [{"name": "device-intel", "kind": "clickhouse", "url": ch_url, "database": db, "import_max_rows": 1_000_000},
                    {"name": "crm", "kind": "postgres", "url": pgu._replace(path=f"/{db}").geturl()}]
         containers = {f"device-intel.{x}" for x in ("devices", "visits", "risk_decisions", "device_activity")}
         preds, _, answers = run_sources(binary, sources, containers | {"crm.accounts"}, dc.truth(), work / "server",
@@ -167,8 +175,9 @@ def run_questions(binary, label):
     graded = Q.grade(t, answers)
     for fname, doc in (("truth.json", t), ("answers.json", answers), ("grade.json", graded)):
         (work / fname).write_text(json.dumps(doc, sort_keys=True, indent=1) + "\n", encoding="utf-8")
-    return {"dataset": "device_intel_questions", "dataset_sha256": dc.truth()["sha256"], "label": label,
-            "binary": preds["config"]["binary"], "questions": graded}
+    return {"dataset": "device_intel_questions", "dataset_sha256": Q.questions_sha(dc.truth()["sha256"]),
+            "questions_version": Q.QUESTIONS_VERSION, "label": label, "binary": preds["config"]["binary"],
+            "scratch_visits": Q.SCRATCH_VISITS, "imports": Q.tally(imports), "questions": graded}
 
 
 def _docker(container, args, stdin=b""):

@@ -64,6 +64,13 @@ class Parse(unittest.TestCase):
         self.assertIn("rate", str(cm.exception))
         self.assertEqual(H.predict_case(Fake(500), "db", {"t"}), {"case": "db", "edges": [], "error": "HTTP 500"})
 
+    def test_an_import_row_limit_is_written_only_where_set(self):
+        text = H.config_toml([("big", "clickhouse", "OB_0", "db", None, 1000000), ("small", "sqlite", "OB_1")])
+        self.assertEqual(text.count("import_max_rows"), 1)
+        self.assertIn("import_max_rows = 1000000", text.split("[[sources]]")[1])
+        with self.assertRaises(H.HarnessError):
+            H.config_toml([("big", "clickhouse", "OB_0", None, None, "1; x")])
+
     def test_a_source_name_that_is_not_plain_is_refused(self):
         for bad in ('a"b', "a\nb", "", "x" * 65):
             with self.assertRaises(H.HarnessError):

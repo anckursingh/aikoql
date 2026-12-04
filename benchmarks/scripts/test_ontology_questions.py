@@ -11,6 +11,8 @@ import ontology_questions as Q
 
 BIN = os.environ.get("AIKOQL_BIN")
 CH, PG = os.environ.get("AIKOQL_BENCH_CH_URL"), os.environ.get("AIKOQL_BENCH_PG_URL")
+CH_BOX = os.environ.get("AIKOQL_BENCH_CH_CONTAINER", "onto2bench-clickhouse-1")
+PG_BOX = os.environ.get("AIKOQL_BENCH_PG_CONTAINER", "onto2bench-postgres-1")
 ITERS = int(os.environ.get("AIKOQL_FUZZ_ITERS", "500"))
 
 
@@ -59,6 +61,42 @@ class Truth(unittest.TestCase):
             Q.truth(lambda sql: "0" if "count()" in sql else fake_ch(sql), fake_pg)
         with self.assertRaises(Q.QuestionError):
             Q.truth(fake_ch, lambda sql: "")
+
+
+class FakeServer:
+    def __init__(self, answers):
+        self.answers, self.asked = answers, []
+
+    def get(self, path):
+        import urllib.parse
+        text = urllib.parse.unquote(path.split("query=", 1)[1])
+        self.asked.append(text)
+        return {"results": next((rows for key, rows in self.answers if key in text), [])}
+
+
+class Plan(unittest.TestCase):
+    def test_accounts_are_reached_through_both_risk_decisions_and_visits(self):
+        srv = FakeServer([("MATCH RiskDecision WHERE visitor_id", [{"id": "acct_0002"}]),
+                          ("MATCH Visit WHERE visitor_id", [{"id": "acct_0001"}, {"id": "acct_0002"}])])
+        a = Q.ask(srv, TRUTH)
+        self.assertEqual(sorted(a["q3"]["accounts"]), ["acct_0001", "acct_0002", "acct_0002"])
+        self.assertTrue(any("TRAVERSE for_account" in x and x.startswith("MATCH Visit") for x in srv.asked))
+
+    def test_import_totals_sum_the_links_and_a_truncated_import_is_refused(self):
+        imports = [{"links": {"visits": {"for_account": {"linked": 3, "dangling": 1}, "for_device": {"linked": 4, "dangling": 0}}},
+                    "truncated": []}, {"links": {}, "truncated": []}]
+        self.assertEqual(Q.tally(imports), {"linked": 7, "dangling": 1})
+        with self.assertRaises(Q.QuestionError):
+            Q.tally([{"links": {}, "truncated": ["visits"]}])
+
+    def test_the_questions_hash_moves_with_the_plan_version(self):
+        old = Q.QUESTIONS_VERSION
+        try:
+            Q.QUESTIONS_VERSION = old + 1
+            moved = Q.questions_sha("a" * 64)
+        finally:
+            Q.QUESTIONS_VERSION = old
+        self.assertNotEqual(moved, Q.questions_sha("a" * 64))
 
 
 class Grade(unittest.TestCase):
@@ -117,7 +155,7 @@ def docker(*args):
 class Live(unittest.TestCase):
     def ch(self, sql):
         import urllib.parse
-        return docker("onto2bench-clickhouse-1", "clickhouse-client", "--password", urllib.parse.urlsplit(CH).password,
+        return docker(CH_BOX, "clickhouse-client", "--password", urllib.parse.urlsplit(CH).password,
                       "--query", sql)
 
     def test_the_questions_run_on_scratch_copies_repeatably_and_leave_the_seed_alone(self):
@@ -132,7 +170,7 @@ class Live(unittest.TestCase):
         self.assertTrue(a["questions"]["q0"]["correct"])
         self.assertEqual(self.ch("SELECT count(), max(updated_at), sum(risk_score) FROM device_intel.devices"), seed)
         self.assertNotIn(B.SCRATCH_PREFIX, self.ch("SHOW DATABASES"))
-        self.assertNotIn(B.SCRATCH_PREFIX, docker("onto2bench-postgres-1", "psql", "-tA", "-U", "aikoql", "-d", "postgres",
+        self.assertNotIn(B.SCRATCH_PREFIX, docker(PG_BOX, "psql", "-tA", "-U", "aikoql", "-d", "postgres",
                                                   "-c", "SELECT datname FROM pg_database"))
         text = json.dumps(a)
         for leak in ("vis_", "acct_", "aikoql-dev-only"):
@@ -157,9 +195,9 @@ class Live(unittest.TestCase):
         finally:
             for db in self.ch(f"SHOW DATABASES LIKE '{B.SCRATCH_PREFIX}%'").split():
                 self.ch(f"DROP DATABASE {db}")
-            for db in docker("onto2bench-postgres-1", "psql", "-tA", "-U", "aikoql", "-d", "postgres", "-c",
+            for db in docker(PG_BOX, "psql", "-tA", "-U", "aikoql", "-d", "postgres", "-c",
                              f"SELECT datname FROM pg_database WHERE datname LIKE '{B.SCRATCH_PREFIX}%'").split():
-                docker("onto2bench-postgres-1", "psql", "-q", "-U", "aikoql", "-d", "postgres", "-c",
+                docker(PG_BOX, "psql", "-q", "-U", "aikoql", "-d", "postgres", "-c",
                        f"DROP DATABASE {db} WITH (FORCE)")
 
 

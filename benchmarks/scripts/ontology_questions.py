@@ -9,12 +9,17 @@ grade(t, a)      per question: q0 the one device is found; q1 the re-imported ch
                  reachable through links, and whether anything flags it (which side wins is not scored). A query the
                  server refuses (4xx) is "unsupported" and scores zero. The grade holds only booleans and counts.
 """
-import urllib.error, urllib.parse
+import hashlib, urllib.error, urllib.parse
 
 Q0_DEVICE = "vis_00003"
 SHARED_DEVICE = "vis_00007"
 Q1_NEW_RISK = 0.99
 QUESTIONS = ("q0", "q1", "q2a", "q3", "q4")
+# Bump when a question, its query plan or its grading changes: the hash moves, so old results never mix in.
+QUESTIONS_VERSION = 1
+# The case seeds 200k bulk visits; the scratch copy seeds this many so a debug server imports them in minutes. The
+# truth is computed on the same copy, and the shared device's own visits are seeded apart, so no answer changes kind.
+SCRATCH_VISITS = 20_000
 
 
 class QuestionError(Exception):
@@ -54,6 +59,23 @@ def truth(ch, pg):
             "q2a": {"device": Q0_DEVICE, "fingerprint": fh, "devices": same},
             "q3": {"device": SHARED_DEVICE, "accounts": shared},
             "q4": {"account": active[0], "status": "active", "decision": "block"}}
+
+
+def questions_sha(case_sha):
+    return hashlib.sha256(f"{case_sha}\nquestions={QUESTIONS_VERSION}\nvisits={SCRATCH_VISITS}".encode()).hexdigest()
+
+
+def tally(imports):
+    """Linked and dangling totals over import responses (counts only); a truncated import is refused, since its
+    missing rows would read as wrong answers."""
+    linked = dangling = 0
+    for r in imports:
+        if r.get("truncated"):
+            raise QuestionError(f"an import was truncated: {len(r['truncated'])} container(s)")
+        for links in r.get("links", {}).values():
+            for n in links.values():
+                linked, dangling = linked + n.get("linked", 0), dangling + n.get("dangling", 0)
+    return {"linked": linked, "dangling": dangling}
 
 
 def _list(a, field, q):
@@ -134,7 +156,8 @@ def ask(srv, t):
         "q2a": plan(f'MATCH Device WHERE fingerprint_hash == "{fh}" RETURN *',
                     build=lambda r: {"devices": _props(r, "visitor_id")}),
         "q3": plan(f'MATCH RiskDecision WHERE visitor_id == "{t["q3"]["device"]}" TRAVERSE for_account RETURN id',
-                   build=lambda r: {"accounts": _props(r, "id")}),
+                   f'MATCH Visit WHERE visitor_id == "{t["q3"]["device"]}" TRAVERSE for_account RETURN id',
+                   build=lambda dec, vis: {"accounts": _props(dec, "id") + _props(vis, "id")}),
         "q4": plan(f'MATCH RiskDecision WHERE account_id == "{acct}" RETURN *',
                    f'MATCH RiskDecision WHERE account_id == "{acct}" TRAVERSE for_account RETURN status',
                    build=lambda dec, acc: {"decisions": _props(dec, "decision"), "status": _props(acc, "status"),

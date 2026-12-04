@@ -35,14 +35,18 @@ def to_edge(link, source, containers, qualified):
 
 
 def config_toml(sources):
-    """sources: (name, kind, url_env[, database[, tenant]]); None skips a field. The URL never enters the file."""
+    """sources: (name, kind, url_env[, database[, tenant[, import_max_rows]]]); None skips a field. The URL never
+    enters the file."""
     out = []
     for name, kind, env, *rest in sources:
-        db, tenant = (list(rest) + [None, None])[:2]
+        db, tenant, rows = (list(rest) + [None, None, None])[:3]
         if not all(PLAIN.match(x) for x in (name, kind, env, *(v for v in (db, tenant) if v is not None))):
             raise HarnessError(f"source name {name!r} is not plain")
+        if rows is not None and (type(rows) is not int or rows < 1):
+            raise HarnessError(f"import_max_rows for {name} must be a positive integer")
         out.append(f'[[sources]]\nname = "{name}"\nkind = "{kind}"\nurl_env = "{env}"\n'
-                   + (f'database = "{db}"\n' if db else "") + (f'tenant = "{tenant}"\n' if tenant else ""))
+                   + (f'database = "{db}"\n' if db else "") + (f'tenant = "{tenant}"\n' if tenant else "")
+                   + (f"import_max_rows = {rows}\n" if rows else ""))
     # the benchmark is the server's only client; the default REST limit throttled a real Spider run
     out.append("[rate_limit]\nmax_calls_per_minute = 1000000\n")
     return "\n".join(out)
@@ -261,7 +265,8 @@ def run_sources(binary, sources, containers, truth, work, publish=False, then=No
     case = truth["cases"][0]["case"]
     envs = {f"OB_{i}": s["url"] for i, s in enumerate(sources)}
     (work / "aikoql.toml").write_text(config_toml(
-        [(s["name"], s["kind"], f"OB_{i}", s.get("database"), s.get("tenant")) for i, s in enumerate(sources)]))
+        [(s["name"], s["kind"], f"OB_{i}", s.get("database"), s.get("tenant"), s.get("import_max_rows"))
+         for i, s in enumerate(sources)]))
     names = [s["name"] for s in sources if not s.get("tenant")]
     config = {"binary": _version(binary), "commit": _commit(), "platform": platform.platform(),
               "python": platform.python_version(), "policy": "name rule (suggest_links)", "routes": "REST /api/v1/sources",
