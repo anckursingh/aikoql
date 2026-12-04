@@ -138,6 +138,30 @@ class Live(unittest.TestCase):
         for leak in ("vis_", "acct_", "aikoql-dev-only"):
             self.assertNotIn(leak, text)
 
+    def test_a_scratch_database_that_cannot_be_dropped_is_reported_not_left_silently(self):
+        import subprocess, tempfile, unittest.mock as mock
+        import ontology_bench as B
+        real = subprocess.run
+
+        def run(args, *a, **kw):
+            if any("DROP DATABASE" in str(x) for x in args):
+                return subprocess.CompletedProcess(args, 1, b"", b"denied")
+            return real(args, *a, **kw)
+
+        try:
+            with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"AIKOQL_BENCH_CACHE": d}), \
+                    mock.patch.object(B.subprocess, "run", run), self.assertRaises(B.BenchError) as cm:
+                B.run_questions(BIN, label="test")
+            self.assertIn(B.SCRATCH_PREFIX, str(cm.exception))
+            self.assertNotIn("aikoql-dev-only", str(cm.exception))
+        finally:
+            for db in self.ch(f"SHOW DATABASES LIKE '{B.SCRATCH_PREFIX}%'").split():
+                self.ch(f"DROP DATABASE {db}")
+            for db in docker("onto2bench-postgres-1", "psql", "-tA", "-U", "aikoql", "-d", "postgres", "-c",
+                             f"SELECT datname FROM pg_database WHERE datname LIKE '{B.SCRATCH_PREFIX}%'").split():
+                docker("onto2bench-postgres-1", "psql", "-q", "-U", "aikoql", "-d", "postgres", "-c",
+                       f"DROP DATABASE {db} WITH (FORCE)")
+
 
 if __name__ == "__main__":
     unittest.main()

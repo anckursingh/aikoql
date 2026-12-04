@@ -1,0 +1,15 @@
+F
+======================================================================
+FAIL: test_a_scratch_database_that_cannot_be_dropped_is_reported_not_left_silently (__main__.Live.test_a_scratch_database_that_cannot_be_dropped_is_reported_not_left_silently)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_questions.py", line 153, in test_a_scratch_database_that_cannot_be_dropped_is_reported_not_left_silently
+    mock.patch.object(B.subprocess, "run", run), self.assertRaises(B.BenchError) as cm:
+                                                 ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^
+AssertionError: BenchError not raised
+
+----------------------------------------------------------------------
+Ran 1 test in 39.404s
+
+FAILED (failures=1)
+EXIT=1

@@ -129,6 +129,7 @@ def run_questions(binary, label):
     pg = lambda sql: out(pg_box, ["psql", "-tA", "-U", pg_user, "-d", db, "-c", sql])
     scripts = dc.SCRIPTS
     work = F.cache_dir() / "runs" / f"questions-{time.strftime('%Y%m%dT%H%M%S')}-{time.time_ns() % 10**6}"
+    done = False
     try:
         seed = re.sub(r"\bdevice_intel\b", db, (scripts / "clickhouse.sql").read_text(encoding="utf-8"))
         _docker(ch_box, ["clickhouse-client", *ch_auth, "--multiquery"], seed.encode())
@@ -152,11 +153,17 @@ def run_questions(binary, label):
         containers = {f"device-intel.{x}" for x in ("devices", "visits", "risk_decisions", "device_activity")}
         preds, _, answers = run_sources(binary, sources, containers | {"crm.accounts"}, dc.truth(), work / "server",
                                         publish=True, then=questions)
+        done = True
     finally:
-        subprocess.run(["docker", "exec", ch_box, "clickhouse-client", *ch_auth, "--query", f"DROP DATABASE IF EXISTS {db}"],
-                       capture_output=True)
-        subprocess.run(["docker", "exec", pg_box, "psql", "-q", "-U", pg_user, "-d", "postgres", "-c",
-                        f"DROP DATABASE IF EXISTS {db} WITH (FORCE)"], capture_output=True)
+        drops = (("ClickHouse", [ch_box, "clickhouse-client", *ch_auth, "--query", f"DROP DATABASE IF EXISTS {db}"]),
+                 ("Postgres", [pg_box, "psql", "-q", "-U", pg_user, "-d", "postgres", "-c",
+                               f"DROP DATABASE IF EXISTS {db} WITH (FORCE)"]))
+        left = [where for where, args in drops if subprocess.run(["docker", "exec", *args], capture_output=True).returncode]
+        if left:
+            msg = f"scratch database {db} was not dropped in {' and '.join(left)}: drop it by hand"
+            if done:
+                raise BenchError(msg)
+            print(f"warning: {msg}", file=sys.stderr)  # the run's own error is the one to raise
     graded = Q.grade(t, answers)
     for fname, doc in (("truth.json", t), ("answers.json", answers), ("grade.json", graded)):
         (work / fname).write_text(json.dumps(doc, sort_keys=True, indent=1) + "\n", encoding="utf-8")
