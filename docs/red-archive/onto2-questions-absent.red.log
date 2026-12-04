@@ -1,0 +1,5 @@
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_questions.py", line 10, in <module>
+    import ontology_questions as Q
+ModuleNotFoundError: No module named 'ontology_questions'. Did you mean: 'test_ontology_questions'?
+EXIT=1

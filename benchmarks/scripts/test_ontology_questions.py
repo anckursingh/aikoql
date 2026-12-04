@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+"""Tests for ontology_questions.py: the device-intelligence questions, their truth from SQL, and their grading.
+
+    python3 benchmarks/scripts/test_ontology_questions.py
+    AIKOQL_BIN=... AIKOQL_BENCH_CH_URL=... AIKOQL_BENCH_PG_URL=... python3 benchmarks/scripts/test_ontology_questions.py
+"""
+import json, os, random, sys, unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import ontology_questions as Q
+
+BIN = os.environ.get("AIKOQL_BIN")
+CH, PG = os.environ.get("AIKOQL_BENCH_CH_URL"), os.environ.get("AIKOQL_BENCH_PG_URL")
+ITERS = int(os.environ.get("AIKOQL_FUZZ_ITERS", "500"))
+
+
+def fake_ch(sql):
+    if "fingerprint_hash =" in sql:
+        return "vis_00003\nvis_00423\nvis_00843"
+    if "SELECT fingerprint_hash" in sql:
+        return "F24A"
+    if "SELECT risk_score" in sql:
+        return "0.03"
+    if "FROM visits" in sql or "FROM risk_decisions WHERE visitor_id" in sql:
+        return "acct_0001\nacct_0002\nacct_0002"
+    if "decision = 'block'" in sql:
+        return "acct_0077\nacct_0002"
+    if "count()" in sql:
+        return "1"
+    raise AssertionError(sql)
+
+
+def fake_pg(sql):
+    if "status = 'active'" in sql:
+        return "acct_0077"
+    raise AssertionError(sql)
+
+
+TRUTH = Q.truth(fake_ch, fake_pg)
+PERFECT = {
+    "q0": {"devices": ["vis_00003"]},
+    "q1": {"current": [0.99], "history": [0.03, 0.99]},
+    "q2a": {"devices": ["vis_00003", "vis_00423", "vis_00843"]},
+    "q3": {"accounts": ["acct_0001", "acct_0002"]},
+    "q4": {"status": ["active"], "decisions": ["block"], "flagged": True},
+}
+
+
+class Truth(unittest.TestCase):
+    def test_every_answer_comes_from_the_sql_runners(self):
+        self.assertEqual(TRUTH["q0"], {"device": "vis_00003"})
+        self.assertEqual(TRUTH["q1"], {"device": "vis_00003", "before": 0.03, "after": Q.Q1_NEW_RISK})
+        self.assertEqual(TRUTH["q2a"]["devices"], ["vis_00003", "vis_00423", "vis_00843"])
+        self.assertEqual(TRUTH["q3"], {"device": Q.SHARED_DEVICE, "accounts": ["acct_0001", "acct_0002"]})
+        self.assertEqual(TRUTH["q4"], {"account": "acct_0077", "status": "active", "decision": "block"})
+
+    def test_a_case_whose_seed_lost_a_fact_is_refused(self):
+        with self.assertRaises(Q.QuestionError):
+            Q.truth(lambda sql: "0" if "count()" in sql else fake_ch(sql), fake_pg)
+        with self.assertRaises(Q.QuestionError):
+            Q.truth(fake_ch, lambda sql: "")
+
+
+class Grade(unittest.TestCase):
+    def test_a_perfect_answer_scores_full_marks(self):
+        g = Q.grade(TRUTH, PERFECT)
+        self.assertTrue(g["q0"]["correct"])
+        self.assertEqual((g["q1"]["current_updated"], g["q1"]["history_has_both"]), (True, True))
+        for q in ("q2a", "q3"):
+            self.assertEqual((g[q]["precision"], g[q]["recall"]), (1.0, 1.0), q)
+        self.assertEqual((g["q4"]["both_reachable"], g["q4"]["flagged"]), (True, True))
+
+    def test_partial_answers_score_partially(self):
+        a = json.loads(json.dumps(PERFECT))
+        a["q1"] = {"current": [0.03], "history": [0.99, 0.99]}
+        a["q3"] = {"accounts": ["acct_0002", "acct_9999"]}
+        a["q4"] = {"status": ["active"], "decisions": [], "flagged": False}
+        g = Q.grade(TRUTH, a)
+        self.assertEqual((g["q1"]["current_updated"], g["q1"]["history_has_both"]), (False, False))
+        self.assertEqual((g["q3"]["tp"], g["q3"]["fp"], g["q3"]["fn"]), (1, 1, 1))
+        self.assertEqual((g["q4"]["both_reachable"], g["q4"]["flagged"]), (False, False))
+
+    def test_an_unsupported_query_scores_zero_and_says_so(self):
+        a = {**PERFECT, "q3": {"unsupported": True}}
+        g = Q.grade(TRUTH, a)
+        self.assertEqual((g["q3"]["unsupported"], g["q3"]["tp"], g["q3"]["recall"]), (True, 0, 0.0))
+        self.assertFalse(g["q0"]["unsupported"])
+
+    def test_a_missing_or_malformed_answer_is_a_named_error(self):
+        for bad in ({k: v for k, v in PERFECT.items() if k != "q2a"}, {**PERFECT, "q3": {"accounts": "acct_0001"}}):
+            with self.assertRaises(Q.QuestionError):
+                Q.grade(TRUTH, bad)
+
+    def test_the_grade_holds_no_identifier_or_value(self):
+        text = json.dumps(Q.grade(TRUTH, PERFECT))
+        for leak in ("vis_", "acct_", "0.99", "active", "block"):
+            self.assertNotIn(leak, text)
+
+    def test_set_scores_equal_a_brute_force_counter(self):
+        rng = random.Random("questions")
+        pool = [f"acct_{i:04d}" for i in range(8)]
+        for _ in range(ITERS):
+            t = sorted(set(rng.sample(pool, rng.randint(1, 5))))
+            got = [rng.choice(pool) for _ in range(rng.randint(0, 6))]
+            truth = {**TRUTH, "q3": {"device": Q.SHARED_DEVICE, "accounts": t}}
+            g = Q.grade(truth, {**PERFECT, "q3": {"accounts": got}})["q3"]
+            want = (len(set(got) & set(t)), len(set(got) - set(t)), len(set(t) - set(got)))
+            self.assertEqual((g["tp"], g["fp"], g["fn"]), want)
+
+
+def docker(*args):
+    import subprocess
+    return subprocess.run(["docker", "exec", *args], capture_output=True, text=True, check=True).stdout
+
+
+@unittest.skipUnless(BIN and CH and PG, "set AIKOQL_BIN, AIKOQL_BENCH_CH_URL and AIKOQL_BENCH_PG_URL to the seeded case")
+class Live(unittest.TestCase):
+    def ch(self, sql):
+        import urllib.parse
+        return docker("onto2bench-clickhouse-1", "clickhouse-client", "--password", urllib.parse.urlsplit(CH).password,
+                      "--query", sql)
+
+    def test_the_questions_run_on_scratch_copies_repeatably_and_leave_the_seed_alone(self):
+        import tempfile, unittest.mock as mock
+        import ontology_bench as B
+        seed = self.ch("SELECT count(), max(updated_at), sum(risk_score) FROM device_intel.devices")
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"AIKOQL_BENCH_CACHE": d}):
+            a = B.run_questions(BIN, label="test")
+            b = B.run_questions(BIN, label="test")
+        self.assertEqual(a["questions"], b["questions"])
+        self.assertEqual(sorted(a["questions"]), sorted(Q.QUESTIONS))
+        self.assertTrue(a["questions"]["q0"]["correct"])
+        self.assertEqual(self.ch("SELECT count(), max(updated_at), sum(risk_score) FROM device_intel.devices"), seed)
+        self.assertNotIn(B.SCRATCH_PREFIX, self.ch("SHOW DATABASES"))
+        self.assertNotIn(B.SCRATCH_PREFIX, docker("onto2bench-postgres-1", "psql", "-tA", "-U", "aikoql", "-d", "postgres",
+                                                  "-c", "SELECT datname FROM pg_database"))
+        text = json.dumps(a)
+        for leak in ("vis_", "acct_", "aikoql-dev-only"):
+            self.assertNotIn(leak, text)
+
+
+if __name__ == "__main__":
+    unittest.main()

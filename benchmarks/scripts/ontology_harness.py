@@ -245,13 +245,14 @@ def _prove_isolation(srv, sources, names):
     return proof
 
 
-def run_sources(binary, sources, containers, truth, work, publish=False):
+def run_sources(binary, sources, containers, truth, work, publish=False, then=None):
     """One case over several sources previewed together: edges keep "source.container" names. sources is a list of
     {"name", "kind", "url", "database"?, "tenant"?}; each URL reaches the server only through an environment
     variable. A source with a tenant is another tenant's, there to prove isolation: it must load for that tenant and look
     missing to this run (work/isolation.json), or the run stops.
     The raw preview is kept in the work folder for leak scans. With publish, the suggested links are published as
-    relationships and the stored ontology is returned too."""
+    relationships and the stored ontology is returned too. then(srv), if given, runs last while the server is up;
+    its result is returned as well."""
     work = pathlib.Path(work)
     binary = str(pathlib.Path(binary).resolve()) if os.sep in binary else (shutil.which(binary) or binary)
     work.mkdir(parents=True)
@@ -293,6 +294,7 @@ def run_sources(binary, sources, containers, truth, work, publish=False):
             srv.call("/api/v1/sources/ontology", {"sources": names, "preview": False,
                                                   "fingerprints": preview.get("fingerprints"), "relationships": rels})
             published = srv.get("/api/v1/ontology").get("data", {}).get("properties")
+        after = then(srv) if then else None
     except OSError as e:  # an HTTP error or no answer at all, after discovery
         if isinstance(e, urllib.error.HTTPError):
             e.close()
@@ -303,6 +305,8 @@ def run_sources(binary, sources, containers, truth, work, publish=False):
         srv.stop()
     preds = {"dataset_sha256": truth["sha256"], "config": config,
              "cases": [{"case": case, "edges": edges, "merges": merges}]}
+    if then:
+        return preds, published, after
     return (preds, published) if publish else preds
 
 

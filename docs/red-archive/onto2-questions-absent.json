@@ -1,0 +1,8 @@
+{
+  "id": "onto2-questions-absent",
+  "pre_fix_commit": "c2bbc0e6",
+  "command": "python3 benchmarks/scripts/test_ontology_questions.py",
+  "captured_at": "2026-12-04T07:25:43Z",
+  "captured_head": "c2bbc0e6215f9839cc890c308024bf9876fd29f9",
+  "exit_code": 1
+}

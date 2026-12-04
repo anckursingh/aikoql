@@ -8,7 +8,7 @@ Everything heavy lives in the cache ($AIKOQL_BENCH_CACHE or ~/.cache/aikoql-benc
 and their truth (reused while their hash still matches the code), and each run's server log, predictions and full
 results. Only the aggregate summary is written to --out.
 """
-import argparse, json, os, pathlib, sqlite3, subprocess, sys, time, urllib.parse
+import argparse, json, os, pathlib, re, sqlite3, subprocess, sys, time, urllib.parse
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))  # siblings, even under python3 -I
 import ontology_dataset as od  # noqa: E402
@@ -16,6 +16,7 @@ import ontology_fetch as F
 import ontology_hardneg as hn
 import ontology_dataset_a as da
 import ontology_dataset_c as dc
+import ontology_questions as Q
 from ontology_fixture import typed
 from ontology_harness import HarnessError, run_sources, run_sqlite
 from ontology_publish import PublishError, summarize
@@ -101,6 +102,68 @@ def run_device_intel(binary, label, fixture_out=None):
     return summarize(results, label)
 
 
+SCRATCH_PREFIX = "zzq_scratch_"
+
+
+def run_questions(binary, label):
+    """The device-intelligence questions on scratch copies of the case, reseeded from its scripts (Q1 changes a
+    device at the source, so the shared seed is never touched). Truth comes from SQL before the server sees
+    anything; the scratch databases are dropped whatever happens."""
+    ch_url, pg_url = os.environ.get("AIKOQL_BENCH_CH_URL"), os.environ.get("AIKOQL_BENCH_PG_URL")
+    if not (ch_url and pg_url):
+        raise BenchError("set AIKOQL_BENCH_CH_URL and AIKOQL_BENCH_PG_URL")
+    ch_box = os.environ.get("AIKOQL_BENCH_CH_CONTAINER", "onto2bench-clickhouse-1")
+    pg_box = os.environ.get("AIKOQL_BENCH_PG_CONTAINER", "onto2bench-postgres-1")
+    chu, pgu = urllib.parse.urlsplit(ch_url), urllib.parse.urlsplit(pg_url)
+    db = f"{SCRATCH_PREFIX}{os.getpid()}_{time.time_ns() % 10**9}"
+    ch_auth = ["--user", chu.username or "default"] + (["--password", chu.password] if chu.password else [])
+    pg_user = pgu.username or "postgres"
+
+    def out(container, args):
+        r = subprocess.run(["docker", "exec", container, *args], capture_output=True)
+        if r.returncode:
+            raise BenchError(f"docker exec {args[0]} in {container} failed: {r.stderr.decode(errors='replace')[-300:]}")
+        return r.stdout.decode()
+
+    ch = lambda sql: out(ch_box, ["clickhouse-client", *ch_auth, "--database", db, "--query", sql])
+    pg = lambda sql: out(pg_box, ["psql", "-tA", "-U", pg_user, "-d", db, "-c", sql])
+    scripts = dc.SCRIPTS
+    work = F.cache_dir() / "runs" / f"questions-{time.strftime('%Y%m%dT%H%M%S')}-{time.time_ns() % 10**6}"
+    try:
+        seed = re.sub(r"\bdevice_intel\b", db, (scripts / "clickhouse.sql").read_text(encoding="utf-8"))
+        _docker(ch_box, ["clickhouse-client", *ch_auth, "--multiquery"], seed.encode())
+        _docker(pg_box, ["psql", "-q", "-U", pg_user, "-d", "postgres", "-c", f"CREATE DATABASE {db}"])
+        _docker(pg_box, ["psql", "-q", "-v", "ON_ERROR_STOP=1", "-U", pg_user, "-d", db],
+                (scripts / "postgres.sql").read_bytes())
+        t = Q.truth(ch, pg)
+        imp = "/api/v1/sources/import"
+
+        def questions(srv):
+            srv.call(imp, {"source": "crm", "containers": ["accounts"]})  # first, so links to accounts resolve
+            srv.call(imp, {"source": "device-intel", "containers": ["devices", "device_activity", "risk_decisions"]})
+            ch(f"INSERT INTO devices SELECT visitor_id, first_seen, now() + toIntervalMinute(5), browser, os, screen, "
+               f"timezone, language, incognito, hardware_concurrency, {Q.Q1_NEW_RISK}, fingerprint_hash "
+               f"FROM devices FINAL WHERE visitor_id = '{t['q1']['device']}'")
+            srv.call(imp, {"source": "device-intel", "containers": ["devices"]})
+            return Q.ask(srv, t)
+
+        sources = [{"name": "device-intel", "kind": "clickhouse", "url": ch_url, "database": db},
+                   {"name": "crm", "kind": "postgres", "url": pgu._replace(path=f"/{db}").geturl()}]
+        containers = {f"device-intel.{x}" for x in ("devices", "visits", "risk_decisions", "device_activity")}
+        preds, _, answers = run_sources(binary, sources, containers | {"crm.accounts"}, dc.truth(), work / "server",
+                                        publish=True, then=questions)
+    finally:
+        subprocess.run(["docker", "exec", ch_box, "clickhouse-client", *ch_auth, "--query", f"DROP DATABASE IF EXISTS {db}"],
+                       capture_output=True)
+        subprocess.run(["docker", "exec", pg_box, "psql", "-q", "-U", pg_user, "-d", "postgres", "-c",
+                        f"DROP DATABASE IF EXISTS {db} WITH (FORCE)"], capture_output=True)
+    graded = Q.grade(t, answers)
+    for fname, doc in (("truth.json", t), ("answers.json", answers), ("grade.json", graded)):
+        (work / fname).write_text(json.dumps(doc, sort_keys=True, indent=1) + "\n", encoding="utf-8")
+    return {"dataset": "device_intel_questions", "dataset_sha256": dc.truth()["sha256"], "label": label,
+            "binary": preds["config"]["binary"], "questions": graded}
+
+
 def _docker(container, args, stdin=b""):
     r = subprocess.run(["docker", "exec", "-i", container, *args], input=stdin, capture_output=True)
     if r.returncode:
@@ -181,19 +244,25 @@ def main(argv=None):
     ra.add_argument("--split", choices=("dev", "heldout"), default="dev")
     ra.add_argument("--label", required=True)
     ra.add_argument("--out", required=True)
+    rq = sub.add_parser("run-q", help="the device-intelligence questions on scratch copies of the case")
+    rq.add_argument("--bin", required=True)
+    rq.add_argument("--label", required=True)
+    rq.add_argument("--out", required=True)
     a = ap.parse_args(argv)
     try:
-        if a.cmd == "run-a":
+        if a.cmd == "run-q":
+            summary = run_questions(a.bin, a.label)
+        elif a.cmd == "run-a":
             summary = run_dataset_a(a.bin, a.seed, a.split, a.label)
         elif a.cmd == "run-c":
             summary = run_device_intel(a.bin, a.label, a.fixture)
         else:
             summary = run(a.dataset, a.bin, a.hardneg, a.label, a.keys)
-    except (BenchError, HarnessError, PublishError, F.FetchError) as e:
+    except (BenchError, HarnessError, PublishError, F.FetchError, Q.QuestionError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
     pathlib.Path(a.out).write_text(json.dumps(summary, sort_keys=True, indent=1) + "\n", encoding="utf-8")
-    print(json.dumps({k: summary["splits"][k] for k in summary["splits"]}))
+    print(json.dumps(summary.get("splits") or summary.get("questions")))
     return 0
 
 
