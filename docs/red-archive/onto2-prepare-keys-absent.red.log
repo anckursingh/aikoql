@@ -1,0 +1,24 @@
+...EE
+======================================================================
+ERROR: test_the_key_hash_covers_the_key_stripper_version (__main__.PrepareKeys.test_the_key_hash_covers_the_key_stripper_version)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_dataset.py", line 111, in test_the_key_hash_covers_the_key_stripper_version
+    old = od.KEY_STRIPPER_VERSION
+          ^^^^^^^^^^^^^^^^^^^^^^^
+AttributeError: module 'ontology_dataset' has no attribute 'KEY_STRIPPER_VERSION'. Did you mean '.STRIPPER_VERSION' instead of '.KEY_STRIPPER_VERSION'?
+
+======================================================================
+ERROR: test_the_key_variant_has_its_own_hash_truth_and_keyless_copies (__main__.PrepareKeys.test_the_key_variant_has_its_own_hash_truth_and_keyless_copies)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_dataset.py", line 98, in test_the_key_variant_has_its_own_hash_truth_and_keyless_copies
+    truth, dropped = od.prepare("spider", ARCHIVE, self.src, out, keys=True)
+                     ~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: prepare() got an unexpected keyword argument 'keys'
+
+----------------------------------------------------------------------
+Ran 5 tests in 0.012s
+
+FAILED (errors=2)
+EXIT=1

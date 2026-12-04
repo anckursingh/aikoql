@@ -8,7 +8,7 @@ strip(src, dst)
     Rebuilds every table in a new file with the same columns, types, NOT NULL, defaults, primary and unique keys,
     indexes and rows, and no REFERENCES. Views and triggers are not copied. The source is opened read-only.
 """
-import os, sqlite3, urllib.parse
+import os, re, sqlite3, urllib.parse
 
 
 def _q(name):
@@ -73,7 +73,38 @@ def extract_truth(db):
         con.close()
 
 
-def strip(src, dst):
+def _uniques(con, table, schema="main"):
+    """Column lists of the table's unique constraints and unique indexes, partial ones excluded (not a key)."""
+    out = []
+    for _, name, unique, origin, partial in con.execute(f"PRAGMA {schema}.index_list({_q(table)})"):
+        if unique and origin != "pk" and not partial:
+            cols = [r[2] for r in sorted(con.execute(f"PRAGMA {schema}.index_info({_q(name)})"))]
+            if cols not in out:
+                out.append(cols)
+    return out
+
+
+def extract_keys(db):
+    """Each table's identity key: its primary key, else its only unique constraint or index, else [] (no key).
+    A table with two or more unique candidates has more than one right answer: it is listed as ambiguous and left
+    out of the keys rather than guessed."""
+    con = sqlite3.connect(_ro(db), uri=True)
+    try:
+        keys, ambiguous = {}, []
+        for t in _tables(con):
+            pk, uniq = _key(_info(con, t)), _uniques(con, t)
+            if pk or len(uniq) <= 1:
+                keys[t] = pk or (uniq[0] if uniq else [])
+            else:
+                ambiguous.append(t)
+        return keys, ambiguous
+    finally:
+        con.close()
+
+
+def strip(src, dst, keys=False):
+    """A copy with every foreign key removed; with keys, every primary key, unique constraint and unique index too
+    (a rowid alias becomes a plain column with the same values)."""
     if os.path.exists(dst):
         raise FileExistsError(dst)
     con = sqlite3.connect(dst)
@@ -82,6 +113,7 @@ def strip(src, dst):
         for t in _tables(con, "src"):
             info = _info(con, t, "src")
             key = _key(info)
+            key = [] if keys else key
             inline = len(key) == 1 and next(r[2] for r in info if r[1] == key[0]).upper() == "INTEGER"
             cols = []
             for _, name, typ, notnull, dflt, pk in info:
@@ -92,7 +124,7 @@ def strip(src, dst):
                 cols.append(d)
             if key and not inline:
                 cols.append("PRIMARY KEY (" + ", ".join(map(_q, key)) + ")")
-            for idx in con.execute(f"PRAGMA src.index_list({_q(t)})").fetchall():
+            for idx in [] if keys else con.execute(f"PRAGMA src.index_list({_q(t)})").fetchall():
                 if idx[2] and idx[3] == "u":
                     ucols = [r[2] for r in sorted(con.execute(f"PRAGMA src.index_info({_q(idx[1])})"))]
                     cols.append("UNIQUE (" + ", ".join(map(_q, ucols)) + ")")
@@ -100,7 +132,8 @@ def strip(src, dst):
             names = ", ".join(_q(r[1]) for r in info)
             con.execute(f"INSERT INTO main.{_q(t)} ({names}) SELECT {names} FROM src.{_q(t)}")
         for (sql,) in con.execute("SELECT sql FROM src.sqlite_master WHERE type='index' AND sql IS NOT NULL").fetchall():
-            con.execute(sql)
+            if not (keys and re.match(r"\s*CREATE\s+UNIQUE\b", sql, re.I)):
+                con.execute(sql)
         con.commit()
         con.execute("DETACH DATABASE src")
     except BaseException:

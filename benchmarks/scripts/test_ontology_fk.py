@@ -6,7 +6,7 @@
 import os, random, sqlite3, sys, tempfile, unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from ontology_fk import extract_truth, strip
+from ontology_fk import extract_keys, extract_truth, strip
 from ontology_score import score
 
 
@@ -156,6 +156,64 @@ class Strip(unittest.TestCase):
         self.assertIn("keep", schema(self.dst)[0])
 
 
+KEYED = """
+CREATE TABLE a (id INTEGER PRIMARY KEY, x TEXT);
+CREATE TABLE b (p INTEGER, q INTEGER, v TEXT, PRIMARY KEY (q, p));
+CREATE TABLE c (x TEXT);
+CREATE TABLE d (code TEXT UNIQUE, y TEXT);
+CREATE TABLE e (u1 TEXT UNIQUE, u2 TEXT UNIQUE);
+CREATE TABLE f (k TEXT PRIMARY KEY, v TEXT) WITHOUT ROWID;
+CREATE TABLE g (z INTEGER, w INTEGER);
+CREATE UNIQUE INDEX g_z ON g (z);
+CREATE INDEX g_w ON g (w);
+CREATE TABLE h (z INTEGER, live INTEGER);
+CREATE UNIQUE INDEX h_live ON h (z) WHERE live = 1;
+"""
+KEYED_ROWS = [("INSERT INTO a VALUES (7, 'x'), (9, 'y')", ()), ("INSERT INTO b VALUES (1, 2, 'v')", ()),
+              ("INSERT INTO d VALUES ('c1', 'y')", ()), ("INSERT INTO f VALUES ('k1', 'v')", ()),
+              ("INSERT INTO g VALUES (1, 5), (2, 5)", ()), ("INSERT INTO h VALUES (1, 1), (1, 0)", ())]
+
+
+class Keys(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.TemporaryDirectory()
+        self.src, self.dst = (os.path.join(self.d.name, n) for n in ("src.sqlite", "dst.sqlite"))
+        make(self.src, KEYED, KEYED_ROWS)
+
+    def tearDown(self):
+        self.d.cleanup()
+
+    def test_a_tables_key_is_its_primary_key_else_its_only_unique_one_and_two_candidates_are_ambiguous(self):
+        keys, ambiguous = extract_keys(self.src)
+        self.assertEqual(keys, {"a": ["id"], "b": ["q", "p"], "c": [], "d": ["code"], "f": ["k"], "g": ["z"], "h": []})
+        self.assertEqual(ambiguous, ["e"])
+
+    def test_stripping_keys_removes_every_declared_key_and_keeps_rows_columns_and_plain_indexes(self):
+        strip(self.src, self.dst, keys=True)
+        before, _ = schema(self.src)
+        after, sql = schema(self.dst)
+        self.assertEqual(sorted(after), sorted(before))
+        for t in before:
+            self.assertEqual(after[t]["rows"], before[t]["rows"], t)
+            self.assertEqual([c[:4] for c in after[t]["cols"]], [c[:4] for c in before[t]["cols"]], t)
+            self.assertTrue(all(c[4] == 0 for c in after[t]["cols"]), t)
+            self.assertEqual(after[t]["unique"], [], t)
+        self.assertIn("g_w", sql)
+        self.assertNotIn("unique", sql.lower())
+        self.assertNotIn("primary key", sql.lower())
+        self.assertEqual(extract_keys(self.dst), ({t: [] for t in before}, []))
+
+    def test_a_rowid_alias_keeps_its_values_once_it_is_a_plain_column(self):
+        strip(self.src, self.dst, keys=True)
+        con = sqlite3.connect(self.dst)
+        self.assertEqual(con.execute("SELECT id FROM a ORDER BY id").fetchall(), [(7,), (9,)])
+        con.close()
+
+    def test_the_default_strip_still_keeps_keys(self):
+        strip(self.src, self.dst)
+        self.assertEqual(extract_keys(self.dst), extract_keys(self.src))
+
+
 class RoundTrip(unittest.TestCase):
     def test_the_truth_scored_against_itself_is_perfect(self):
         with tempfile.TemporaryDirectory() as d:
@@ -212,6 +270,12 @@ class Laws(unittest.TestCase):
                 before, after = schema(src)[0], schema(dst)
                 self.assertEqual({t: {**v, "fks": []} for t, v in before.items()}, after[0], f"seed {seed}")
                 self.assertNotIn("references", after[1].lower(), f"seed {seed}")
+                self.assertEqual(extract_keys(src), ({t: keys[t] for t in tables}, []), f"seed {seed}")
+                bare = os.path.join(d, "k.sqlite")
+                strip(src, bare, keys=True)
+                self.assertEqual(extract_keys(bare), ({t: [] for t in tables}, []), f"seed {seed}")
+                self.assertEqual({t: v["rows"] for t, v in schema(bare)[0].items()},
+                                 {t: v["rows"] for t, v in before.items()}, f"seed {seed}")
 
 
 def q(name):

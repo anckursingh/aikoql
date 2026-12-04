@@ -91,6 +91,35 @@ class Prepare(unittest.TestCase):
             od.prepare("spider", ARCHIVE, self.src, out)
 
 
+class PrepareKeys(unittest.TestCase):
+    setUp, tearDown = Prepare.setUp, Prepare.tearDown
+
+    def test_the_key_variant_has_its_own_hash_truth_and_keyless_copies(self):
+        make(self.src / "amb" / "amb.sqlite", "CREATE TABLE t (a TEXT UNIQUE, b TEXT UNIQUE); CREATE TABLE u (x);")
+        out = self.root / "keys"
+        truth, dropped = od.prepare("spider", ARCHIVE, self.src, out, keys=True)
+        self.assertEqual((truth["dataset"], truth["sha256"]), ("spider_keys", od.keys_sha(ARCHIVE)))
+        self.assertNotEqual(od.keys_sha(ARCHIVE), od.dataset_sha(ARCHIVE))
+        self.assertEqual({c["case"]: c["keys"] for c in truth["cases"]},
+                         {"amb": {"u": []}, "shop": {"c": ["id"], "o": ["id"]}, "zoo": {"a": ["id"]}})
+        self.assertEqual({c["case"]: c["split"] for c in truth["cases"]}, {c: od.split_of(c) for c in ("amb", "shop", "zoo")})
+        self.assertEqual(dropped, [{"case": "amb", "table": "t", "reason": "ambiguous_key"}])
+        self.assertEqual({c["case"]: c["ambiguous"] for c in truth["cases"]}, {"amb": ["t"], "shop": [], "zoo": []})
+        con = sqlite3.connect(out / "shop.sqlite")
+        self.assertEqual([r[5] for r in con.execute("PRAGMA table_info(o)")], [0, 0, 0])
+        self.assertEqual(con.execute("PRAGMA foreign_key_list(o)").fetchall(), [])
+        con.close()
+
+    def test_the_key_hash_covers_the_key_stripper_version(self):
+        old = od.KEY_STRIPPER_VERSION
+        try:
+            od.KEY_STRIPPER_VERSION = old + 1
+            moved = od.keys_sha(ARCHIVE)
+        finally:
+            od.KEY_STRIPPER_VERSION = old
+        self.assertNotEqual(moved, od.keys_sha(ARCHIVE))
+
+
 class TuningGuard(unittest.TestCase):
     def doc(self, split):
         e = {"child": "o", "child_cols": ["cid"], "parent": "c", "parent_cols": ["id"]}

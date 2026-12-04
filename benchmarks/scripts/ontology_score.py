@@ -162,8 +162,9 @@ def _table_keys(keys, where):
 
 
 def score_keys(truth, predictions):
-    """Truth cases carry "keys": {table: [cols]} (every table, [] for none); predictions the same, where an omitted
-    table means no key. A key is its column set: found (tp), wrong or on a keyless table (fp), and a true key not
+    """Truth cases carry "keys": {table: [cols]} (every table, [] for none) and optionally "ambiguous": [table]
+    (tables with several right keys, whose predictions are not scored); predictions carry "keys" too, where an
+    omitted table means no key. A key is its column set: found (tp), wrong or on a keyless table (fp), and a true key not
     found (fn); a wrong key is both an fp and an fn."""
     sha, tcases, pcases = _matched(truth, predictions, "keys", dict)
     per_case = []
@@ -172,6 +173,11 @@ def score_keys(truth, predictions):
         split = _split(tc, name)
         tk = _table_keys(tc["keys"], f"truth.cases[{name}].keys")
         pk = _table_keys(pc["keys"], f"predictions.cases[{name}].keys")
+        ambiguous = tc.get("ambiguous", [])
+        if not isinstance(ambiguous, list):
+            raise ScoreError(f"truth.cases[{name}].ambiguous must be a list")
+        for t in ambiguous:  # more than one right key: whatever is predicted there is not scored
+            pk.pop(_norm(t, f"truth.cases[{name}].ambiguous"), None)
         unknown = sorted(set(pk) - set(tk))
         if unknown:
             raise ScoreError(f"predictions.cases[{name}].keys: table {unknown[0]} is not in the truth")

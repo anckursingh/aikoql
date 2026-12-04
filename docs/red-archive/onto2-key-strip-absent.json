@@ -1,0 +1,8 @@
+{
+  "id": "onto2-key-strip-absent",
+  "pre_fix_commit": "040198a6",
+  "command": "python3 benchmarks/scripts/test_ontology_fk.py",
+  "captured_at": "2026-12-04T07:04:20Z",
+  "captured_head": "040198a60e03c86c8c76144b72599e4c20952b16",
+  "exit_code": 1
+}

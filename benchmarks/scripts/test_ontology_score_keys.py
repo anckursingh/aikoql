@@ -67,6 +67,14 @@ class Counts(unittest.TestCase):
         self.assertEqual(counts(r, "dev"), (2, 0, 0))
         self.assertEqual(counts(r, "heldout"), (0, 0, 2))
 
+    def test_a_prediction_on_a_table_the_truth_calls_ambiguous_is_ignored(self):
+        t = truth(("db", "dev", T))
+        t["cases"][0]["ambiguous"] = ["Two"]
+        r = score_keys(t, preds(("db", {**T, '"two"': ["a"]})))
+        self.assertEqual(counts(r), (2, 0, 0))
+        with self.assertRaises(ScoreError):
+            score_keys(t, preds(("db", {**T, "three": ["a"]})))
+
     def test_a_harness_failure_is_flagged_and_its_text_never_copied(self):
         p = preds(("db", {}))
         p["cases"][0]["error"] = "postgres://u:hunter2@h/db refused"

@@ -1,0 +1,16 @@
+E
+======================================================================
+ERROR: test_a_prediction_on_a_table_the_truth_calls_ambiguous_is_ignored (__main__.Counts.test_a_prediction_on_a_table_the_truth_calls_ambiguous_is_ignored)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score_keys.py", line 73, in test_a_prediction_on_a_table_the_truth_calls_ambiguous_is_ignored
+    r = score_keys(t, preds(("db", {**T, '"two"': ["a"]})))
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_score.py", line 177, in score_keys
+    raise ScoreError(f"predictions.cases[{name}].keys: table {unknown[0]} is not in the truth")
+ontology_score.ScoreError: predictions.cases[db].keys: table two is not in the truth
+
+----------------------------------------------------------------------
+Ran 1 test in 0.000s
+
+FAILED (errors=1)
+EXIT=1

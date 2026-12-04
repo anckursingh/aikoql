@@ -1,0 +1,8 @@
+{
+  "id": "onto2-keys-ambiguous-unhandled",
+  "pre_fix_commit": "040198a6",
+  "command": "python3 benchmarks/scripts/test_ontology_score_keys.py Counts.test_a_prediction_on_a_table_the_truth_calls_ambiguous_is_ignored",
+  "captured_at": "2026-12-04T07:05:18Z",
+  "captured_head": "040198a60e03c86c8c76144b72599e4c20952b16",
+  "exit_code": 1
+}
