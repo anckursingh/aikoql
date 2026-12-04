@@ -62,6 +62,8 @@ if [ "$fast" = 1 ]; then
 else
   # shellcheck disable=SC2046 # the skip list is meant to word-split
   gate "cargo test" cargo test --workspace -- $(bash scripts/skip-list.sh)
+  # cargo test just built the binary: the benchmark harness's real-binary tests (incl. its log canary) run on it
+  gate "ontology bench (real binary)" env AIKOQL_BIN=target/debug/aikoql bash scripts/check-ontology-bench.sh
 fi
 
 # Optional: the Studio browser e2e (a real Chrome clicks every control; with CSP
