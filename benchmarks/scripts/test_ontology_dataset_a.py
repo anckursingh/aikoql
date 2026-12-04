@@ -49,6 +49,10 @@ class Generator(unittest.TestCase):
         self.assertEqual(self.ds["truth"]["sha256"], A.generate(7, 120)["truth"]["sha256"])
         self.assertNotEqual(self.ds["truth"]["sha256"], A.generate(8, 120)["truth"]["sha256"])
 
+    def test_a_second_seed_can_be_generated_as_held_out(self):
+        self.assertEqual(self.ds["truth"]["cases"][0]["split"], "dev")
+        self.assertEqual(A.generate(8, 40, split="heldout")["truth"]["cases"][0]["split"], "heldout")
+
     def test_three_sources_of_three_kinds(self):
         self.assertEqual({k: v["kind"] for k, v in self.ds["sources"].items()},
                          {"crm": "postgres", "shop": "sqlite", "events": "mongodb"})

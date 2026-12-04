@@ -30,7 +30,7 @@ def _table(columns, pk, rows, description):
     return {"columns": columns, "pk": pk, "rows": rows, "description": description}
 
 
-def generate(seed, accounts=200):
+def generate(seed, accounts=200, split="dev"):
     rng = random.Random(seed)
     canary = f"CANARY-{seed}-{rng.getrandbits(48):012x}"
     hostile = f"{canary} o'brien; DROP TABLE x; -- \"q\""
@@ -113,7 +113,7 @@ def generate(seed, accounts=200):
     sources = {"crm": {"kind": "postgres", "tables": crm}, "shop": {"kind": "sqlite", "tables": shop},
                "events": {"kind": "mongodb", "tables": events}}
     sha = hashlib.sha256(json.dumps(sources, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
-    truth = {"dataset": "dataset_a", "sha256": sha, "cases": [{"case": "dataset_a", "split": "dev", "edges": [
+    truth = {"dataset": "dataset_a", "sha256": sha, "cases": [{"case": "dataset_a", "split": split, "edges": [
         {"child": c, "child_cols": cc, "parent": p, "parent_cols": pc} for c, cc, p, pc in EDGES]}]}
     return {"seed": seed, "canary": canary, "sources": sources, "truth": truth}
 
@@ -170,9 +170,10 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--seed", type=int, default=7)
     ap.add_argument("--accounts", type=int, default=200)
+    ap.add_argument("--split", choices=("dev", "heldout"), default="dev", help="generate a second seed as heldout")
     ap.add_argument("--out", required=True)
     a = ap.parse_args(argv)
-    ds, out = generate(a.seed, a.accounts), pathlib.Path(a.out)
+    ds, out = generate(a.seed, a.accounts, a.split), pathlib.Path(a.out)
     out.mkdir(parents=True)
     (out / "crm.postgres.sql").write_text(postgres_sql(ds["sources"]["crm"]), encoding="utf-8")
     write_sqlite(ds["sources"]["shop"], out / "shop.sqlite")
