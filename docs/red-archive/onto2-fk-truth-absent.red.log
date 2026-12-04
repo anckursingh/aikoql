@@ -1,0 +1,176 @@
+EEEEEEEEEEEE
+======================================================================
+ERROR: test_the_truth_scored_against_itself_is_perfect (__main__.RoundTrip.test_the_truth_scored_against_itself_is_perfect)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_fk.py", line 176, in test_the_truth_scored_against_itself_is_perfect
+    edges, _ = extract_truth(db)
+               ~~~~~~~~~~~~~^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_fk.py", line 6, in extract_truth
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_an_existing_destination_is_refused (__main__.Strip.test_an_existing_destination_is_refused)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_fk.py", line 167, in test_an_existing_destination_is_refused
+    strip(self.src, self.dst)
+    ~~~~~^^^^^^^^^^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_fk.py", line 10, in strip
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_hostile_names_strip_cleanly (__main__.Strip.test_hostile_names_strip_cleanly)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_fk.py", line 149, in test_hostile_names_strip_cleanly
+    strip(self.src, self.dst)
+    ~~~~~^^^^^^^^^^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_fk.py", line 10, in strip
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_no_key_survives_and_everything_else_does (__main__.Strip.test_no_key_survives_and_everything_else_does)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_fk.py", line 133, in test_no_key_survives_and_everything_else_does
+    strip(self.src, self.dst)
+    ~~~~~^^^^^^^^^^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_fk.py", line 10, in strip
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_the_source_is_never_written (__main__.Strip.test_the_source_is_never_written)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_fk.py", line 159, in test_the_source_is_never_written
+    strip(self.src, self.dst)
+    ~~~~~^^^^^^^^^^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_fk.py", line 10, in strip
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_a_broken_reference_is_listed_with_its_reason_never_silently_lost (__main__.Truth.test_a_broken_reference_is_listed_with_its_reason_never_silently_lost)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_fk.py", line 88, in test_a_broken_reference_is_listed_with_its_reason_never_silently_lost
+    edges, dropped = self.edges("""
+                     ~~~~~~~~~~^^^^
+        CREATE TABLE p (id INTEGER PRIMARY KEY, k TEXT);
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        CREATE TABLE nokey (v TEXT);
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        CREATE TABLE c (a INTEGER REFERENCES ghost(id), b INTEGER REFERENCES p(nope), d INTEGER REFERENCES nokey,
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                        e TEXT, f TEXT, FOREIGN KEY (e, f) REFERENCES p, g INTEGER REFERENCES p(id));""")
+                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_fk.py", line 62, in edges
+    make(self.db, ddl)
+    ~~~~^^^^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_fk.py", line 15, in make
+    con.executescript(ddl)
+    ~~~~~~~~~~~~~~~~~^^^^^
+sqlite3.OperationalError: near "g": syntax error
+
+======================================================================
+ERROR: test_a_case_mismatched_reference_resolves_to_the_stored_names (__main__.Truth.test_a_case_mismatched_reference_resolves_to_the_stored_names)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_fk.py", line 82, in test_a_case_mismatched_reference_resolves_to_the_stored_names
+    edges, dropped = self.edges("""
+                     ~~~~~~~~~~^^^^
+        CREATE TABLE Customers (Id INTEGER PRIMARY KEY);
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        CREATE TABLE orders (cid INTEGER REFERENCES customers(ID));""")
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_fk.py", line 63, in edges
+    return extract_truth(self.db)
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_fk.py", line 6, in extract_truth
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_a_null_target_follows_the_parent_key_order_not_the_column_order (__main__.Truth.test_a_null_target_follows_the_parent_key_order_not_the_column_order)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_fk.py", line 76, in test_a_null_target_follows_the_parent_key_order_not_the_column_order
+    edges, _ = self.edges("""
+               ~~~~~~~~~~^^^^
+        CREATE TABLE p (b TEXT, a TEXT, PRIMARY KEY (a, b));
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        CREATE TABLE c (x TEXT, y TEXT, FOREIGN KEY (x, y) REFERENCES p);""")
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_fk.py", line 63, in edges
+    return extract_truth(self.db)
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_fk.py", line 6, in extract_truth
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_a_reference_from_a_missing_child_column_is_listed (__main__.Truth.test_a_reference_from_a_missing_child_column_is_listed)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_fk.py", line 107, in test_a_reference_from_a_missing_child_column_is_listed
+    edges, dropped = extract_truth(self.db)
+                     ~~~~~~~~~~~~~^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_fk.py", line 6, in extract_truth
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_hostile_names_survive (__main__.Truth.test_hostile_names_survive)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_fk.py", line 117, in test_hostile_names_survive
+    edges, dropped = self.edges("""
+                     ~~~~~~~~~~^^^^
+        CREATE TABLE "we""ird t" ("i d" INTEGER PRIMARY KEY);
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        CREATE TABLE "naïve.x" ("名前" INTEGER REFERENCES "we""ird t"("i d"));""")
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_fk.py", line 63, in edges
+    return extract_truth(self.db)
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_fk.py", line 6, in extract_truth
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_single_composite_null_target_and_self_references (__main__.Truth.test_single_composite_null_target_and_self_references)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_fk.py", line 66, in test_single_composite_null_target_and_self_references
+    edges, dropped = self.edges(SHOP)
+                     ~~~~~~~~~~^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_fk.py", line 63, in edges
+    return extract_truth(self.db)
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_fk.py", line 6, in extract_truth
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_the_same_reference_declared_twice_is_one_edge (__main__.Truth.test_the_same_reference_declared_twice_is_one_edge)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_fk.py", line 111, in test_the_same_reference_declared_twice_is_one_edge
+    edges, _ = self.edges("""
+               ~~~~~~~~~~^^^^
+        CREATE TABLE p (id INTEGER PRIMARY KEY);
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        CREATE TABLE c (a INTEGER REFERENCES p(id), FOREIGN KEY (a) REFERENCES p(id));""")
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_fk.py", line 63, in edges
+    return extract_truth(self.db)
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_fk.py", line 6, in extract_truth
+    raise NotImplementedError
+NotImplementedError
+
+----------------------------------------------------------------------
+Ran 12 tests in 0.022s
+
+FAILED (errors=12)
+EXIT=1
