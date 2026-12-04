@@ -19,7 +19,7 @@ import ontology_dataset_c as dc
 from ontology_fixture import typed
 from ontology_harness import HarnessError, run_sources, run_sqlite
 from ontology_publish import PublishError, summarize
-from ontology_score import score
+from ontology_score import score, score_keys
 
 HARDNEG_SEED = "v1"
 # A table only another tenant can see; any output of a run that names it is a leak across tenants.
@@ -41,20 +41,25 @@ def _load_or_build(truth_path, want_sha, build):
     return truth
 
 
-def run(name, binary, hardneg=False, label=""):
+def run(name, binary, hardneg=False, label="", keys=False):
+    """With keys, the databases are stripped of every declared key too and the guessed identity keys are scored."""
+    if keys and hardneg:
+        raise BenchError("hard negatives are foreign-key decoys: run them without --keys")
     d = F.DATASETS[name]
     cache = F.cache_dir()
     out = F.extract(F.fetch(d["url"], d["sha256"], cache / f"{name}.zip"), cache / name)
     if d.get("inner"):
         F.extract(out / d["inner"], cache / f"{name}_inner")
-    prepared = cache / "prepared" / f"{name}-v{od.STRIPPER_VERSION}.{od.SPLIT_VERSION}"
+    variant = f"keys-v{od.KEY_STRIPPER_VERSION}" if keys else f"v{od.STRIPPER_VERSION}"
+    prepared = cache / "prepared" / f"{name}-{variant}.{od.SPLIT_VERSION}"
     prepared.mkdir(parents=True, exist_ok=True)
 
     def build_base():
-        truth, dropped = od.prepare(name, d["sha256"], F.databases(name), prepared / "dbs")
+        truth, dropped = od.prepare(name, d["sha256"], F.databases(name), prepared / "dbs", keys=keys)
         (prepared / "dropped.json").write_text(json.dumps(dropped, sort_keys=True, indent=1) + "\n", encoding="utf-8")
         return truth
-    truth = _load_or_build(prepared / "truth.json", od.dataset_sha(d["sha256"]), build_base)
+    want = od.keys_sha(d["sha256"]) if keys else od.dataset_sha(d["sha256"])
+    truth = _load_or_build(prepared / "truth.json", want, build_base)
     dbs = prepared / "dbs"
     if hardneg:
         hdir = prepared / f"hardneg-v{hn.HARDNEG_VERSION}-{HARDNEG_SEED}"
@@ -67,8 +72,8 @@ def run(name, binary, hardneg=False, label=""):
         truth = _load_or_build(hdir / "truth.json", hn.hardneg_sha(truth["sha256"], HARDNEG_SEED), build_hn)
         dbs = hdir / "dbs"
     work = cache / "runs" / f"{truth['dataset']}-{time.strftime('%Y%m%dT%H%M%S')}-{time.time_ns() % 10**6}"
-    preds = run_sqlite(binary, dbs, truth, work / "server")
-    results = score(truth, preds)
+    preds = run_sqlite(binary, dbs, truth, work / "server", keys=keys)
+    results = score_keys(truth, preds) if keys else score(truth, preds)
     for fname, doc in (("predictions.json", preds), ("results.json", results)):
         (work / fname).write_text(json.dumps(doc, sort_keys=True, indent=1) + "\n", encoding="utf-8")
     return summarize(results, label)
@@ -160,6 +165,7 @@ def main(argv=None):
     r.add_argument("dataset", choices=sorted(F.DATASETS))
     r.add_argument("--bin", required=True)
     r.add_argument("--hardneg", action="store_true")
+    r.add_argument("--keys", action="store_true", help="strip identity keys too and score the guessed keys")
     r.add_argument("--label", required=True)
     r.add_argument("--out", required=True)
     c = sub.add_parser("run-c", help="the device-intelligence case on live ClickHouse and Postgres")
@@ -180,7 +186,7 @@ def main(argv=None):
         elif a.cmd == "run-c":
             summary = run_device_intel(a.bin, a.label, a.fixture)
         else:
-            summary = run(a.dataset, a.bin, a.hardneg, a.label)
+            summary = run(a.dataset, a.bin, a.hardneg, a.label, a.keys)
     except (BenchError, HarnessError, PublishError, F.FetchError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2

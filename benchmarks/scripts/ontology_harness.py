@@ -48,20 +48,38 @@ def config_toml(sources):
     return "\n".join(out)
 
 
-def predict_case(srv, case, containers):
+def to_keys(identities, source, containers):
+    """The preview's guessed identities as {table: [cols]}; a table with no guess is left out (no key)."""
+    out = {}
+    for i in identities:
+        table = i["container"].removeprefix(f"{source}.")
+        if table == i["container"] or table not in containers:
+            raise HarnessError(f"identity for unknown container {i['container']!r}")
+        if i.get("declared"):
+            raise HarnessError(f"{i['container']} declares a key: run on a key-stripped copy")
+        if i.get("columns"):
+            out[table] = list(i["columns"])
+    return out
+
+
+def predict_case(srv, case, containers, keys=False):
     """Discover then preview one source. Throttling stops the run (it is the harness's fault, not a miss); any other
     HTTP error is that case's failure, kept in the predictions and flagged by the scorer."""
     try:
         found = srv.call("/api/v1/sources/discover", {"source": case})
         if found.get("references"):
             raise HarnessError(f"{case} declares {found['references']} foreign keys: run on a stripped copy")
-        links = srv.call("/api/v1/sources/ontology", {"sources": [case], "preview": True}).get("links", [])
+        preview = srv.call("/api/v1/sources/ontology", {"sources": [case], "preview": True})
+        if keys:
+            return {"case": case, "keys": to_keys(preview.get("identities", []), case, containers)}
+        links = preview.get("links", [])
         return {"case": case, "edges": [to_edge(l, case, containers, False) for l in links]}
     except urllib.error.HTTPError as e:
         e.close()  # an error response holds an open body
         if e.code == 429:
             raise HarnessError(f"the server rate-limited the run at {case}: raise [rate_limit]") from None
-        return {"case": case, "edges": [], "error": f"HTTP {e.code}"}
+        empty = {"keys": {}} if keys else {"edges": []}
+        return {"case": case, **empty, "error": f"HTTP {e.code}"}
 
 
 class Server:
@@ -148,7 +166,7 @@ def _commit():
     return r.stdout.strip() or None
 
 
-def run_sqlite(binary, db_dir, truth, work):
+def run_sqlite(binary, db_dir, truth, work, keys=False):
     db_dir, work = pathlib.Path(db_dir), pathlib.Path(work)
     # the server runs in its own folder, so a relative binary path must be pinned first
     binary = str(pathlib.Path(binary).resolve()) if os.sep in binary else (shutil.which(binary) or binary)
@@ -166,11 +184,12 @@ def run_sqlite(binary, db_dir, truth, work):
         sources.append((case, "sqlite", f"OB_{i}"))
     (work / "aikoql.toml").write_text(config_toml(sources))
     config = {"binary": _version(binary), "commit": _commit(), "platform": platform.platform(),
-              "python": platform.python_version(), "policy": "name rule (suggest_links)", "routes": "REST /api/v1/sources"}
+              "python": platform.python_version(), "policy": f"name rule ({'suggest_identities' if keys else 'suggest_links'})",
+              "routes": "REST /api/v1/sources"}
     out = []
     srv = Server(binary, work / "aikoql.toml", envs, work)
     try:
-        out = [predict_case(srv, case, containers[case]) for case in cases]
+        out = [predict_case(srv, case, containers[case], keys) for case in cases]
     finally:
         srv.stop()
     return {"dataset_sha256": truth["sha256"], "config": config, "cases": out}

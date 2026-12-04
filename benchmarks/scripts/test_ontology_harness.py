@@ -9,7 +9,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import ontology_harness as H
-from ontology_score import score
+from ontology_score import score, score_keys
 
 BIN = os.environ.get("AIKOQL_BIN")
 PG = os.environ.get("AIKOQL_BENCH_PG_URL")
@@ -109,6 +109,25 @@ class RealBinary(unittest.TestCase):
         b = next(c for c in preds["cases"] if c["case"] == "b")
         self.assertFalse(any(e["parent"] == "customers" for e in b["edges"]), b)
         self.assertNotIn(str(self.root), subprocess.run(["ps", "-ax", "-o", "command"], capture_output=True, text=True).stdout)
+
+    def test_keys_are_read_from_the_identities_the_server_guesses(self):
+        make(self.root / "dbs" / "shop.sqlite", """CREATE TABLE customers (customer_id INTEGER, name TEXT);
+            CREATE TABLE orders (id INTEGER, customer_id INTEGER); CREATE TABLE notes (body TEXT);
+            INSERT INTO customers VALUES (1, 'CANARYROW'); INSERT INTO orders VALUES (1, 1);""")
+        truth = {"dataset": "k", "sha256": "s", "cases": [{"case": "shop", "split": "dev",
+                 "keys": {"customers": ["customer_id"], "orders": ["id"], "notes": []}}]}
+        preds = H.run_sqlite(BIN, self.root / "dbs", truth, self.root / "work", keys=True)
+        self.assertEqual(preds["cases"], [{"case": "shop", "keys": {"customers": ["customer_id"], "orders": ["id"]}}])
+        self.assertIn("suggest_identities", preds["config"]["policy"])
+        self.assertEqual(score_keys(truth, preds)["micro"]["tp"], 2)
+        self.assertNotIn("CANARYROW", json.dumps(preds))
+
+    def test_a_key_the_source_still_declares_is_refused(self):
+        make(self.root / "dbs" / "shop.sqlite", SHOP)
+        truth = {"dataset": "k", "sha256": "s", "cases": [{"case": "shop", "split": "dev", "keys": {}}]}
+        with self.assertRaises(H.HarnessError) as cm:
+            H.run_sqlite(BIN, self.root / "dbs", truth, self.root / "work", keys=True)
+        self.assertIn("declares", str(cm.exception))
 
     def test_the_server_log_and_predictions_hold_no_row_value(self):
         make(self.root / "dbs" / "shop.sqlite", SHOP.replace("'a@x'", "'CANARYROW'"))

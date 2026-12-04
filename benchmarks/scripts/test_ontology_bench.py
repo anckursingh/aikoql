@@ -40,10 +40,21 @@ class EndToEnd(unittest.TestCase):
     def tearDown(self):
         self.d.cleanup()
 
-    def run_bench(self, hardneg):
+    def run_bench(self, hardneg, keys=False):
         with mock.patch.dict(F.DATASETS, {"t": self.entry}, clear=True), \
              mock.patch.dict(os.environ, {"AIKOQL_BENCH_CACHE": str(self.root / "cache")}):
-            return B.run("t", BIN, hardneg=hardneg, label="test")
+            return B.run("t", BIN, hardneg=hardneg, label="test", keys=keys)
+
+    def test_the_key_run_scores_the_keys_it_stripped_in_its_own_folder(self):
+        s = self.run_bench(False, keys=True)
+        self.assertEqual(s["dataset"], "t_keys")
+        self.assertEqual(s["micro"]["tp"] + s["micro"]["fn"], 12)
+        self.assertEqual(s["harness_failures"], 0)
+        self.assertIn("t-keys-v1.1", [p.name for p in (self.root / "cache" / "prepared").iterdir()])
+
+    def test_keys_and_hard_negatives_together_are_refused(self):
+        with self.assertRaises(B.BenchError):
+            self.run_bench(True, keys=True)
 
     def test_the_pipeline_scores_the_declared_keys_it_stripped(self):
         s = self.run_bench(False)
