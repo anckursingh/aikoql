@@ -202,6 +202,34 @@ def score_keys(truth, predictions):
     return _summary(truth, predictions, sha, per_case)
 
 
+def _pair(x, where):
+    if not isinstance(x, list) or len(x) != 2:
+        raise ScoreError(f"{where}: a merge must be a list of two containers")
+    a, b = (_norm(c, where) for c in x)
+    if a == b:
+        raise ScoreError(f"{where}: a container cannot merge with itself")
+    return tuple(sorted((a, b)))
+
+
+def score_merges(truth, predictions):
+    """Truth and prediction cases carry "merges": [[container, container]]: two containers that are one concept.
+    A pair is unordered and counts once; found (tp), predicted but not true (fp), true but not found (fn)."""
+    sha, tcases, pcases = _matched(truth, predictions, "merges", list)
+    per_case = []
+    for name in sorted(tcases):
+        tc, pc = tcases[name], pcases[name]
+        split = _split(tc, name)
+        want = {_pair(x, f"truth.cases[{name}].merges[{j}]") for j, x in enumerate(tc["merges"])}
+        got_all = [_pair(x, f"predictions.cases[{name}].merges[{j}]") for j, x in enumerate(pc["merges"])]
+        got = set(got_all)
+        errors = [{"kind": k, "pair": list(x)} for k, xs in (("fn", want - got), ("fp", got - want)) for x in sorted(xs)]
+        row = _prf(len(got & want), len(got - want), len(want - got))
+        row.update(case=name, split=split, duplicates=len(got_all) - len(got), errors=errors,
+                   harness_failed="error" in pc)
+        per_case.append(row)
+    return _summary(truth, predictions, sha, per_case)
+
+
 def score(truth, predictions, threshold=None):
     if threshold is not None and not (isinstance(threshold, (int, float)) and 0 <= threshold <= 1):
         raise ScoreError("threshold must be a number from 0 to 1")
