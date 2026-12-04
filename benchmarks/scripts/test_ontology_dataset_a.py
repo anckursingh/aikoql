@@ -63,6 +63,22 @@ class Generator(unittest.TestCase):
             self.assertFalse(h & dev, h & dev)
         self.assertGreater(len({frozenset(h) for h in held}), 1, "held-out names never vary by seed")
 
+    def test_one_merge_is_true_and_the_legacy_table_is_not_part_of_it(self):
+        self.assertEqual(self.ds["truth"]["cases"][0]["merges"], [["crm.accounts", "shop.customers"]])
+        cust = table(self.ds, "shop.customers")
+        emails = {e.lower() for e in column(self.ds, "crm.accounts", "email")}
+        mine = [c[0] for c in cust["columns"]]
+        got = [r[mine.index("email")] for r in cust["rows"]]
+        self.assertTrue(got and all(e.lower() in emails for e in got))
+        ids = set(column(self.ds, "crm.accounts", "account_id"))
+        self.assertFalse(ids & {r[0] for r in cust["rows"]}, "customer numbers must not overlap account ids")
+
+    def test_the_held_out_split_renames_the_customer_columns(self):
+        dev = {c[0] for c in table(self.ds, "shop.customers")["columns"]}
+        for seed in range(8, 12):
+            held = {c[0] for c in table(A.generate(seed, 40, split="heldout"), "shop.customers")["columns"]}
+            self.assertFalse(held & dev, held & dev)
+
     def test_the_hash_covers_the_generator_version(self):
         old = A.GENERATOR_VERSION
         try:

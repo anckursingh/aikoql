@@ -19,7 +19,7 @@ import ontology_dataset_c as dc
 from ontology_fixture import typed
 from ontology_harness import HarnessError, run_sources, run_sqlite
 from ontology_publish import PublishError, summarize
-from ontology_score import score, score_keys
+from ontology_score import score, score_keys, score_merges
 
 HARDNEG_SEED = "v1"
 # A table only another tenant can see; any output of a run that names it is a leak across tenants.
@@ -152,10 +152,12 @@ def run_dataset_a(binary, seed, split, label, accounts=200):
     leaks = _leaks(work / "server", [OTHER_TENANT_CANARY, ds["canary"]] + ([password] if password else []))
     if leaks:
         raise BenchError(f"a run output leaked: {'; '.join(leaks)}")
-    results = score(ds["truth"], preds)
-    for fname, doc in (("predictions.json", preds), ("results.json", results)):
+    results, merged = score(ds["truth"], preds), score_merges(ds["truth"], preds)
+    for fname, doc in (("predictions.json", preds), ("results.json", results), ("merges.json", merged)):
         (work / fname).write_text(json.dumps(doc, sort_keys=True, indent=1) + "\n", encoding="utf-8")
-    return summarize(results, label)
+    summary, m = summarize(results, label), summarize(merged, label)
+    summary["merges"] = {k: m[k] for k in ("micro", "splits")}
+    return summary
 
 
 def main(argv=None):

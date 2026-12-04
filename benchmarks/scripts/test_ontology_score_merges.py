@@ -35,8 +35,8 @@ class Counts(unittest.TestCase):
     def test_a_wrong_pair_is_a_false_positive_and_the_true_one_a_miss(self):
         r = score_merges(truth(("a", "dev", [PAIR])), preds(("a", [["crm.accounts", "shop.legacy_customers"]])))
         self.assertEqual(counts(r), (0, 1, 1))
-        self.assertEqual([(e["kind"], e["pair"]) for e in r["cases"][0]["errors"]],
-                         [("fn", PAIR), ("fp", ["crm.accounts", "shop.legacy_customers"])])
+        self.assertEqual([(e["kind"], e["shape"], e["pair"]) for e in r["cases"][0]["errors"]],
+                         [("fn", "missed", PAIR), ("fp", "unmatched", ["crm.accounts", "shop.legacy_customers"])])
 
     def test_a_pair_predicted_twice_counts_once_and_names_are_normalized(self):
         r = score_merges(truth(("a", "dev", [PAIR])), preds(("a", [PAIR, ['"CRM.Accounts"', "[shop.customers]"]])))

@@ -28,6 +28,13 @@ class Parse(unittest.TestCase):
         self.assertEqual((e["child"], e["child_cols"], e["parent"], e["parent_cols"]),
                          ("events.activity", ["customer.id"], "crm.accounts", ["account_id"]))
 
+    def test_a_merge_suggestion_becomes_a_pair_of_known_containers(self):
+        got = H.to_merges([{"a": "crm.accounts", "b": "shop.customers", "confidence": 0.9}],
+                          {"crm.accounts", "shop.customers"})
+        self.assertEqual(got, [["crm.accounts", "shop.customers"]])
+        with self.assertRaises(H.HarnessError):
+            H.to_merges([{"a": "crm.accounts", "b": "shop.nope"}], {"crm.accounts"})
+
     def test_a_dotted_table_name_is_matched_whole(self):
         e = H.to_edge({"from": "db.x.y.col", "to": "db.x.k", "confidence": 0.5}, "db", {"x", "x.y"}, qualified=False)
         self.assertEqual((e["child"], e["child_cols"], e["parent"]), ("x.y", ["col"], "x"))

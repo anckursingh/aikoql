@@ -48,6 +48,18 @@ def config_toml(sources):
     return "\n".join(out)
 
 
+def to_merges(suggestions, containers):
+    """The preview's merge suggestions as [[container, container]]; a name outside the run is a harness error."""
+    out = []
+    for m in suggestions:
+        pair = [m["a"], m["b"]]
+        unknown = [c for c in pair if c not in containers]
+        if unknown:
+            raise HarnessError(f"merge suggestion names unknown container {unknown[0]!r}")
+        out.append(pair)
+    return out
+
+
 def to_keys(identities, source, containers):
     """The preview's guessed identities as {table: [cols]}; a table with no guess is left out (no key)."""
     out = {}
@@ -275,6 +287,7 @@ def run_sources(binary, sources, containers, truth, work, publish=False):
                                                             indent=1), encoding="utf-8")
         links = preview.get("links", [])
         edges = [to_edge(l, case, containers, True) for l in links]
+        merges = to_merges(preview.get("suggestions", []), containers)
         if publish:
             rels = [{"name": l["name"], "from": l["from"], "to": l["to"]} for l in links]
             srv.call("/api/v1/sources/ontology", {"sources": names, "preview": False,
@@ -285,7 +298,8 @@ def run_sources(binary, sources, containers, truth, work, publish=False):
         raise HarnessError(f"HTTP {e.code} from the server; see {work / 'server.log'}") from None
     finally:
         srv.stop()
-    preds = {"dataset_sha256": truth["sha256"], "config": config, "cases": [{"case": case, "edges": edges}]}
+    preds = {"dataset_sha256": truth["sha256"], "config": config,
+             "cases": [{"case": case, "edges": edges, "merges": merges}]}
     return (preds, published) if publish else preds
 
 

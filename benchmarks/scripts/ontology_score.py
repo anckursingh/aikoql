@@ -222,7 +222,8 @@ def score_merges(truth, predictions):
         want = {_pair(x, f"truth.cases[{name}].merges[{j}]") for j, x in enumerate(tc["merges"])}
         got_all = [_pair(x, f"predictions.cases[{name}].merges[{j}]") for j, x in enumerate(pc["merges"])]
         got = set(got_all)
-        errors = [{"kind": k, "pair": list(x)} for k, xs in (("fn", want - got), ("fp", got - want)) for x in sorted(xs)]
+        errors = [{"kind": k, "shape": shape, "pair": list(x)}
+                  for k, shape, xs in (("fn", "missed", want - got), ("fp", "unmatched", got - want)) for x in sorted(xs)]
         row = _prf(len(got & want), len(got - want), len(want - got))
         row.update(case=name, split=split, duplicates=len(got_all) - len(got), errors=errors,
                    harness_failed="error" in pc)

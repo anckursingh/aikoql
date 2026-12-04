@@ -123,6 +123,7 @@ class DatasetA(unittest.TestCase):
         s, _ = self.run_a(7, "dev")
         self.assertEqual((s["dataset"], list(s["splits"]), s["harness_failures"]), ("dataset_a", ["dev"], 0))
         self.assertEqual(s["micro"]["tp"] + s["micro"]["fn"], 11)
+        self.assertEqual(s["merges"]["micro"]["tp"] + s["merges"]["micro"]["fn"], 1)
 
     def test_a_second_seed_is_held_out(self):
         s, _ = self.run_a(8, "heldout")
