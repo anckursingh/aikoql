@@ -293,9 +293,12 @@ def run_sources(binary, sources, containers, truth, work, publish=False):
             srv.call("/api/v1/sources/ontology", {"sources": names, "preview": False,
                                                   "fingerprints": preview.get("fingerprints"), "relationships": rels})
             published = srv.get("/api/v1/ontology").get("data", {}).get("properties")
-    except urllib.error.HTTPError as e:
-        e.close()
-        raise HarnessError(f"HTTP {e.code} from the server; see {work / 'server.log'}") from None
+    except OSError as e:  # an HTTP error or no answer at all, after discovery
+        if isinstance(e, urllib.error.HTTPError):
+            e.close()
+        what = f"HTTP {e.code}" if isinstance(e, urllib.error.HTTPError) else "no answer"
+        state = "the server stayed up" if srv.alive() else "the server went down"
+        raise HarnessError(f"{what} from the server; {state}; see {work / 'server.log'}") from None
     finally:
         srv.stop()
     preds = {"dataset_sha256": truth["sha256"], "config": config,

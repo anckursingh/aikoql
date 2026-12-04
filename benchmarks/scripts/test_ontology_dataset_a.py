@@ -63,8 +63,9 @@ class Generator(unittest.TestCase):
             self.assertFalse(h & dev, h & dev)
         self.assertGreater(len({frozenset(h) for h in held}), 1, "held-out names never vary by seed")
 
-    def test_one_merge_is_true_and_the_legacy_table_is_not_part_of_it(self):
-        self.assertEqual(self.ds["truth"]["cases"][0]["merges"], [["crm.accounts", "shop.customers"]])
+    def test_three_copies_of_the_same_people_are_the_true_merges_and_the_legacy_table_is_not(self):
+        self.assertEqual(self.ds["truth"]["cases"][0]["merges"], [["crm.accounts", "events.profiles"],
+                         ["crm.accounts", "shop.customers"], ["events.profiles", "shop.customers"]])
         cust = table(self.ds, "shop.customers")
         emails = {e.lower() for e in column(self.ds, "crm.accounts", "email")}
         mine = [c[0] for c in cust["columns"]]
@@ -73,11 +74,35 @@ class Generator(unittest.TestCase):
         ids = set(column(self.ds, "crm.accounts", "account_id"))
         self.assertFalse(ids & {r[0] for r in cust["rows"]}, "customer numbers must not overlap account ids")
 
-    def test_the_held_out_split_renames_the_customer_columns(self):
-        dev = {c[0] for c in table(self.ds, "shop.customers")["columns"]}
-        for seed in range(8, 12):
-            held = {c[0] for c in table(A.generate(seed, 40, split="heldout"), "shop.customers")["columns"]}
-            self.assertFalse(held & dev, held & dev)
+    def test_both_splits_give_the_merge_the_same_shape_and_share_only_the_one_exact_name(self):
+        acc = lambda ds: {c[0] for c in table(ds, "crm.accounts")["columns"]}
+        cust = lambda ds: {c[0] for c in table(ds, "shop.customers")["columns"]}
+        prof = lambda ds: set().union(*(d.keys() for d in table(ds, "events.profiles")["rows"])) - {"_id"}
+        dev = self.ds
+        for ds in [dev] + [A.generate(seed, 40, split="heldout") for seed in range(8, 12)]:
+            self.assertEqual(cust(ds) & acc(ds), {"email"})
+            self.assertFalse(prof(ds) & (acc(ds) | cust(ds)))
+            if ds is not dev:
+                self.assertEqual(cust(ds) & cust(dev), {"email"})
+                self.assertFalse(prof(ds) & prof(dev))
+
+    def test_the_same_seed_in_another_split_draws_other_rows(self):
+        held = A.generate(7, 120, split="heldout")
+        self.assertNotEqual(table(held, "crm.accounts")["rows"], table(self.ds, "crm.accounts")["rows"])
+
+    def test_a_merge_column_name_is_used_by_no_other_table(self):
+        roles = ("cust_no", "cust_name", "cust_phone", "prof_mail", "prof_name")
+        for ds in (self.ds, A.generate(8, 40, split="heldout")):
+            mine = {"shop.customers", "events.profiles"}
+            others = set()
+            for src, s in ds["sources"].items():
+                for t, tb in s["tables"].items():
+                    if f"{src}.{t}" not in mine:
+                        others |= {c[0] for c in tb.get("columns", [])} | set().union(*(d.keys() for d in tb["rows"]
+                                                                                        if isinstance(d, dict)))
+            names = {c[0] for c in table(ds, "shop.customers")["columns"]} - {"email"}
+            names |= set().union(*(d.keys() for d in table(ds, "events.profiles")["rows"])) - {"_id"}
+            self.assertFalse(names & others, names & others)
 
     def test_the_hash_covers_the_generator_version(self):
         old = A.GENERATOR_VERSION

@@ -1,0 +1,8 @@
+{
+  "id": "onto2-merge-split-shapes-differ",
+  "pre_fix_commit": "38bb617b",
+  "command": "python3 benchmarks/scripts/test_ontology_dataset_a.py Generator.test_three_copies_of_the_same_people_are_the_true_merges_and_the_legacy_table_is_not Generator.test_both_splits_give_the_merge_the_same_shape_and_share_only_the_one_exact_name",
+  "captured_at": "2026-12-04T07:18:41Z",
+  "captured_head": "38bb617bb3fa6777cad4f8c02a6c11ad60eb87f7",
+  "exit_code": 1
+}

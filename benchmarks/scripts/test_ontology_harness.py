@@ -177,6 +177,22 @@ class RealBinary(unittest.TestCase):
             self.tenant_run(str(self.root / "dbs" / "gone.sqlite"))
         self.assertIn("isolation", str(cm.exception))
 
+    def test_a_server_that_dies_during_the_preview_is_named_down_not_a_raw_socket_error(self):
+        make(self.root / "dbs" / "shop.sqlite", SHOP)
+        real = H.Server.call
+
+        def call(srv, path, body):
+            if path.endswith("/ontology"):
+                srv.proc.kill()
+                srv.proc.wait()
+            return real(srv, path, body)
+
+        truth = {"dataset": "x", "sha256": "s", "cases": [{"case": "t", "split": "dev", "edges": []}]}
+        sources = [{"name": "shop", "kind": "sqlite", "url": str(self.root / "dbs" / "shop.sqlite")}]
+        with mock.patch.object(H.Server, "call", call), self.assertRaises(H.HarnessError) as cm:
+            H.run_sources(BIN, sources, {"shop.customers", "shop.orders"}, truth, self.root / "work")
+        self.assertIn("the server went down", str(cm.exception))
+
     def test_a_source_database_is_written_to_the_config(self):
         text = H.config_toml([("olap", "clickhouse", "OB_0", "device_intel")])
         self.assertIn('database = "device_intel"', text)

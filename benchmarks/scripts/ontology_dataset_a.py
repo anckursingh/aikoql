@@ -13,13 +13,14 @@ A canary rides in row values and descriptions, never in an identifier, so a leak
 import argparse, hashlib, json, os, pathlib, random, sqlite3, sys
 
 # Bump when the generated data or names change: the truth hash moves, so old predictions are refused.
-GENERATOR_VERSION = 3
+GENERATOR_VERSION = 4
 # The columns that name another table's key without matching its name. Dev uses the first name of each role; the
 # held-out split draws each from its own pool (per seed), never a dev name, so a rule tuned on dev names cannot
 # carry over. A nested field is (outer, inner).
 DEV_NAMES = {"client": "client_key", "holder": "account_holder", "buyer": "buyer_id", "payer": "payer_no",
              "customer": ("customer", "id"), "order": "order_no", "sku": "product_sku",
-             "cust_no": "customer_no", "cust_name": "full_name", "cust_mail": "email", "cust_phone": "phone"}
+             "cust_no": "customer_no", "cust_name": "customer_name", "cust_phone": "phone_number",
+             "prof_mail": "contact_email", "prof_name": "display_name"}
 HELDOUT_NAMES = {"client": ["patron_key", "member_ref", "subscriber_code"],
                  "holder": ["requester", "raised_by", "opened_for"],
                  "buyer": ["shopper_id", "bill_to", "purchaser_ref"],
@@ -27,8 +28,9 @@ HELDOUT_NAMES = {"client": ["patron_key", "member_ref", "subscriber_code"],
                  "customer": [("actor", "ref"), ("member", "uid"), ("visitor", "key")],
                  "order": ["basket_ref", "purchase_no", "sale_ref"],
                  "sku": ["item_code", "article_ref", "catalog_no"],
-                 "cust_no": ["client_no", "patron_no"], "cust_name": ["display_name", "contact_name"],
-                 "cust_mail": ["mail", "email_address"], "cust_phone": ["telephone", "mobile"]}
+                 "cust_no": ["client_no", "patron_no"], "cust_name": ["contact_name", "person_name"],
+                 "cust_phone": ["telephone", "mobile"],
+                 "prof_mail": ["mailbox", "email_address"], "prof_name": ["nickname", "screen_name"]}
 
 
 def _names(seed, split):
@@ -60,7 +62,7 @@ def _table(columns, pk, rows, description):
 
 def generate(seed, accounts=200, split="dev"):
     n = _names(seed, split)
-    rng = random.Random(seed)
+    rng = random.Random(f"data:{seed}:{split}")  # the split too, so no held-out run reuses a dev run's rows
     canary = f"CANARY-{seed}-{rng.getrandbits(48):012x}"
     hostile = f"{canary} o'brien; DROP TABLE x; -- \"q\""
 
@@ -140,19 +142,27 @@ def generate(seed, accounts=200, split="dev"):
             doc["note"] = hostile
         activity.append(doc)
     events = {"activity": {"pk": ["_id"], "rows": activity, "description": f"Clickstream. Contact {canary}"}}
-    # the shop's own copy of the same people: the one true merge (legacy_customers is the tempting false one)
+    # two more copies of the same people: the true merges (legacy_customers is the tempting false one). In every
+    # split the shop's copy shares exactly one exact column name (email) with accounts and the profiles share none,
+    # so dev and held-out test the same thing
     people = [(nm, em) for nm, em in names if rng.random() < 0.7] or names[:1]
-    shop["customers"] = _table([[n["cust_no"], "INTEGER"], [n["cust_name"], "TEXT"], [n["cust_mail"], "TEXT"],
+    shop["customers"] = _table([[n["cust_no"], "INTEGER"], [n["cust_name"], "TEXT"], ["email", "TEXT"],
                                 [n["cust_phone"], "TEXT"]], [n["cust_no"]],
                                [[100000 + k, nm, em.lower() if rng.random() < 0.5 else em, phone()]
                                 for k, (nm, em) in enumerate(people)], "The shop's customer list")
+    profiles = [{"_id": f"prof-{k:06d}", n["prof_mail"]: em.swapcase() if rng.random() < 0.3 else em,
+                 n["prof_name"]: nm} for k, (nm, em) in enumerate(nm_em for nm_em in names if rng.random() < 0.6)]
+    events["profiles"] = {"pk": ["_id"], "rows": profiles or [{"_id": "prof-000000", n["prof_mail"]: names[0][1],
+                                                               n["prof_name"]: names[0][0]}],
+                          "description": "Sign-in profiles"}
     sources = {"crm": {"kind": "postgres", "tables": crm}, "shop": {"kind": "sqlite", "tables": shop},
                "events": {"kind": "mongodb", "tables": events}}
     tagged = {"generator": GENERATOR_VERSION, "sources": sources}
     sha = hashlib.sha256(json.dumps(tagged, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
     truth = {"dataset": "dataset_a", "sha256": sha, "cases": [{"case": "dataset_a", "split": split, "edges": [
         {"child": c, "child_cols": cc, "parent": p, "parent_cols": pc} for c, cc, p, pc in _edges(n)],
-        "merges": [["crm.accounts", "shop.customers"]]}]}
+        "merges": [["crm.accounts", "events.profiles"], ["crm.accounts", "shop.customers"],
+                   ["events.profiles", "shop.customers"]]}]}
     return {"seed": seed, "canary": canary, "sources": sources, "truth": truth}
 
 
