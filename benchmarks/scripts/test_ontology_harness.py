@@ -129,6 +129,26 @@ class RealBinary(unittest.TestCase):
         self.assertNotIn("CANARYROW", json.dumps(published))
         self.assertNotIn(str(self.root), (self.root / "work" / "aikoql.toml").read_text())
 
+    def tenant_run(self, other_url):
+        make(self.root / "dbs" / "shop.sqlite", SHOP)
+        make(self.root / "dbs" / "zz.sqlite", "CREATE TABLE zz_beta_only (id INTEGER PRIMARY KEY, customer_id INTEGER);")
+        truth = {"dataset": "x", "sha256": "s", "cases": [{"case": "t", "split": "dev", "edges": []}]}
+        sources = [{"name": "shop", "kind": "sqlite", "url": str(self.root / "dbs" / "shop.sqlite")},
+                   {"name": "other", "kind": "sqlite", "url": other_url, "tenant": "beta"}]
+        return H.run_sources(BIN, sources, {"shop.customers", "shop.orders"}, truth, self.root / "work")
+
+    def test_another_tenants_source_loads_for_it_and_looks_missing_to_the_run(self):
+        preds = self.tenant_run(str(self.root / "dbs" / "zz.sqlite"))
+        iso = json.loads((self.root / "work" / "isolation.json").read_text())
+        self.assertEqual(iso, {"other": {"tenant": "beta", "its_own_tenant_sees": 1,
+                                         "this_run_sees": "the same as a missing source"}})
+        self.assertNotIn("zz_beta_only", json.dumps(preds))
+
+    def test_another_tenants_source_that_does_not_load_stops_the_run(self):
+        with self.assertRaises(H.HarnessError) as cm:
+            self.tenant_run(str(self.root / "dbs" / "gone.sqlite"))
+        self.assertIn("isolation", str(cm.exception))
+
     def test_a_source_database_is_written_to_the_config(self):
         text = H.config_toml([("olap", "clickhouse", "OB_0", "device_intel")])
         self.assertIn('database = "device_intel"', text)

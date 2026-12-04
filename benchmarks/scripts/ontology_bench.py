@@ -8,12 +8,13 @@ Everything heavy lives in the cache ($AIKOQL_BENCH_CACHE or ~/.cache/aikoql-benc
 and their truth (reused while their hash still matches the code), and each run's server log, predictions and full
 results. Only the aggregate summary is written to --out.
 """
-import argparse, json, os, pathlib, sys, time
+import argparse, json, os, pathlib, sqlite3, subprocess, sys, time, urllib.parse
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))  # siblings, even under python3 -I
 import ontology_dataset as od  # noqa: E402
 import ontology_fetch as F
 import ontology_hardneg as hn
+import ontology_dataset_a as da
 import ontology_dataset_c as dc
 from ontology_fixture import typed
 from ontology_harness import HarnessError, run_sources, run_sqlite
@@ -21,6 +22,8 @@ from ontology_publish import PublishError, summarize
 from ontology_score import score
 
 HARDNEG_SEED = "v1"
+# A table only another tenant can see; any output of a run that names it is a leak across tenants.
+OTHER_TENANT_CANARY = "zz_canary_other_tenant_5d1f"
 
 
 class BenchError(Exception):
@@ -93,6 +96,62 @@ def run_device_intel(binary, label, fixture_out=None):
     return summarize(results, label)
 
 
+def _docker(container, args, stdin=b""):
+    r = subprocess.run(["docker", "exec", "-i", container, *args], input=stdin, capture_output=True)
+    if r.returncode:
+        raise BenchError(f"docker exec {args[0]} in {container} failed: {r.stderr.decode(errors='replace')[-300:]}")
+
+
+def _leaks(folder, needles):
+    """Needles in a run's outputs. The server's own store (db/) is skipped: the isolation proof has the other
+    tenant read its own source, which rightly stores that tenant's schema there."""
+    found, folder = [], pathlib.Path(folder)
+    for path in folder.rglob("*"):
+        if path.is_file() and path.relative_to(folder).parts[0] != "db":
+            data = path.read_bytes()
+            found += [f"{path.name} holds {n!r}" for n in needles if n.encode() in data]
+    return found
+
+
+def run_dataset_a(binary, seed, split, label, accounts=200):
+    """Dataset A on live Postgres and MongoDB (from AIKOQL_BENCH_PG_URL and AIKOQL_BENCH_MONGO_URL, loaded through
+    the containers AIKOQL_BENCH_PG_CONTAINER and AIKOQL_BENCH_MONGO_CONTAINER) plus a SQLite file. Another tenant's
+    source sits in the same server; a run whose outputs name its table, or a Dataset A row value, is refused."""
+    pg, mongo = os.environ.get("AIKOQL_BENCH_PG_URL"), os.environ.get("AIKOQL_BENCH_MONGO_URL")
+    if not (pg and mongo):
+        raise BenchError("set AIKOQL_BENCH_PG_URL and AIKOQL_BENCH_MONGO_URL")
+    pg_box = os.environ.get("AIKOQL_BENCH_PG_CONTAINER", "onto2bench-postgres-1")
+    mongo_box = os.environ.get("AIKOQL_BENCH_MONGO_CONTAINER", "onto2bench-mongo-1")
+    ds = da.generate(seed, accounts, split)
+    db = f"dataset_a_s{seed}"
+    work = F.cache_dir() / "runs" / f"dataset_a_s{seed}-{time.strftime('%Y%m%dT%H%M%S')}-{time.time_ns() % 10**6}"
+    work.mkdir(parents=True)
+    user = urllib.parse.urlsplit(pg).username or "postgres"
+    for sql in (f"DROP DATABASE IF EXISTS {db}", f"CREATE DATABASE {db}"):
+        _docker(pg_box, ["psql", "-q", "-U", user, "-d", "postgres", "-c", sql])
+    _docker(pg_box, ["psql", "-q", "-v", "ON_ERROR_STOP=1", "-U", user, "-d", db], da.postgres_sql(ds["sources"]["crm"]).encode())
+    for name, t in ds["sources"]["events"]["tables"].items():
+        docs = "".join(json.dumps(d, sort_keys=True) + "\n" for d in t["rows"]).encode()
+        _docker(mongo_box, ["mongoimport", "--quiet", "--drop", "--db", db, "--collection", name], docs)
+    da.write_sqlite(ds["sources"]["shop"], work / "shop.sqlite")
+    other = sqlite3.connect(work / "other.sqlite")
+    other.execute(f'CREATE TABLE "{OTHER_TENANT_CANARY}" (account_id INTEGER PRIMARY KEY, buyer_id INTEGER)')
+    other.close()
+    sources = [{"name": "crm", "kind": "postgres", "url": urllib.parse.urlsplit(pg)._replace(path=f"/{db}").geturl()},
+               {"name": "shop", "kind": "sqlite", "url": str(work / "shop.sqlite")},
+               {"name": "events", "kind": "mongodb", "url": mongo, "database": db},
+               {"name": "other", "kind": "sqlite", "url": str(work / "other.sqlite"), "tenant": "beta"}]
+    containers = {f"{s}.{t}" for s in ("crm", "shop", "events") for t in ds["sources"][s]["tables"]}
+    preds = run_sources(binary, sources, containers, ds["truth"], work / "server")
+    leaks = _leaks(work / "server", [OTHER_TENANT_CANARY, ds["canary"]])
+    if leaks:
+        raise BenchError(f"a run output leaked: {'; '.join(leaks)}")
+    results = score(ds["truth"], preds)
+    for fname, doc in (("predictions.json", preds), ("results.json", results)):
+        (work / fname).write_text(json.dumps(doc, sort_keys=True, indent=1) + "\n", encoding="utf-8")
+    return summarize(results, label)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -107,9 +166,17 @@ def main(argv=None):
     c.add_argument("--label", required=True)
     c.add_argument("--out", required=True)
     c.add_argument("--fixture", help="also write the published ontology as a kernel decoder fixture")
+    ra = sub.add_parser("run-a", help="Dataset A on live Postgres and MongoDB plus SQLite")
+    ra.add_argument("--bin", required=True)
+    ra.add_argument("--seed", type=int, default=7)
+    ra.add_argument("--split", choices=("dev", "heldout"), default="dev")
+    ra.add_argument("--label", required=True)
+    ra.add_argument("--out", required=True)
     a = ap.parse_args(argv)
     try:
-        if a.cmd == "run-c":
+        if a.cmd == "run-a":
+            summary = run_dataset_a(a.bin, a.seed, a.split, a.label)
+        elif a.cmd == "run-c":
             summary = run_device_intel(a.bin, a.label, a.fixture)
         else:
             summary = run(a.dataset, a.bin, a.hardneg, a.label)

@@ -1,0 +1,42 @@
+EEE
+======================================================================
+ERROR: test_a_second_seed_is_held_out (__main__.DatasetA.test_a_second_seed_is_held_out)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_bench.py", line 117, in test_a_second_seed_is_held_out
+    s, _ = self.run_a(8, "heldout")
+           ~~~~~~~~~~^^^^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_bench.py", line 109, in run_a
+    return B.run_dataset_a(BIN, seed=seed, split=split, accounts=60, label="test"), pathlib.Path(d)
+           ^^^^^^^^^^^^^^^
+AttributeError: module 'ontology_bench' has no attribute 'run_dataset_a'
+
+======================================================================
+ERROR: test_another_tenants_source_never_reaches_any_output_and_the_canary_stays_in_the_data (__main__.DatasetA.test_another_tenants_source_never_reaches_any_output_and_the_canary_stays_in_the_data)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_bench.py", line 121, in test_another_tenants_source_never_reaches_any_output_and_the_canary_stays_in_the_data
+    s, cache = self.run_a(7, "dev")
+               ~~~~~~~~~~^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_bench.py", line 109, in run_a
+    return B.run_dataset_a(BIN, seed=seed, split=split, accounts=60, label="test"), pathlib.Path(d)
+           ^^^^^^^^^^^^^^^
+AttributeError: module 'ontology_bench' has no attribute 'run_dataset_a'
+
+======================================================================
+ERROR: test_three_sources_of_three_kinds_score_the_eleven_edges (__main__.DatasetA.test_three_sources_of_three_kinds_score_the_eleven_edges)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_bench.py", line 112, in test_three_sources_of_three_kinds_score_the_eleven_edges
+    s, _ = self.run_a(7, "dev")
+           ~~~~~~~~~~^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_bench.py", line 109, in run_a
+    return B.run_dataset_a(BIN, seed=seed, split=split, accounts=60, label="test"), pathlib.Path(d)
+           ^^^^^^^^^^^^^^^
+AttributeError: module 'ontology_bench' has no attribute 'run_dataset_a'
+
+----------------------------------------------------------------------
+Ran 3 tests in 0.003s
+
+FAILED (errors=3)
+EXIT=1

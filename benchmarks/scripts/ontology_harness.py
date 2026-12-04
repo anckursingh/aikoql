@@ -35,13 +35,14 @@ def to_edge(link, source, containers, qualified):
 
 
 def config_toml(sources):
-    """sources: (name, kind, url_env[, database]). The URL itself never enters the file."""
+    """sources: (name, kind, url_env[, database[, tenant]]); None skips a field. The URL never enters the file."""
     out = []
-    for name, kind, env, *db in sources:
-        if not all(PLAIN.match(x) for x in (name, kind, env, *db)):
+    for name, kind, env, *rest in sources:
+        db, tenant = (list(rest) + [None, None])[:2]
+        if not all(PLAIN.match(x) for x in (name, kind, env, *(v for v in (db, tenant) if v is not None))):
             raise HarnessError(f"source name {name!r} is not plain")
         out.append(f'[[sources]]\nname = "{name}"\nkind = "{kind}"\nurl_env = "{env}"\n'
-                   + (f'database = "{db[0]}"\n' if db else ""))
+                   + (f'database = "{db}"\n' if db else "") + (f'tenant = "{tenant}"\n' if tenant else ""))
     # the benchmark is the server's only client; the default REST limit throttled a real Spider run
     out.append("[rate_limit]\nmax_calls_per_minute = 1000000\n")
     return "\n".join(out)
@@ -168,10 +169,51 @@ def run_sqlite(binary, db_dir, truth, work):
     return {"dataset_sha256": truth["sha256"], "config": config, "cases": out}
 
 
+def _refusal(call):
+    """The (status, body) a call is refused with, or None if it succeeds."""
+    try:
+        call()
+        return None
+    except urllib.error.HTTPError as e:
+        body = e.read()
+        e.close()
+        return e.code, body
+
+
+def _prove_isolation(srv, sources, names):
+    """Each other-tenant source must load for its own tenant (else isolation is unproved), and to this run must
+    answer exactly like a source that does not exist, alone or named among this run's sources."""
+    disc, onto = "/api/v1/sources/discover", "/api/v1/sources/ontology"
+    missing = "zz_no_such_source"
+    want = (_refusal(lambda: srv.call(disc, {"source": missing})),
+            _refusal(lambda: srv.call(onto, {"sources": names + [missing], "preview": True})))
+    if None in want:
+        raise HarnessError("isolation unproved: the server accepted a source that does not exist")
+    proof = {}
+    for s in (s for s in sources if s.get("tenant")):
+        try:
+            seen = srv.call(disc, {"source": s["name"], "tenant": s["tenant"]}).get("containers", 0)
+        except urllib.error.HTTPError as e:
+            e.close()
+            seen = 0
+        if not seen:
+            raise HarnessError(f"isolation unproved: {s['name']} did not load for its own tenant")
+        got = (_refusal(lambda: srv.call(disc, {"source": s["name"]})),
+               _refusal(lambda: srv.call(onto, {"sources": names + [s["name"]], "preview": True})))
+        if got != want:
+            raise HarnessError(f"isolation broken: {s['name']} answers this run unlike a missing source")
+        proof[s["name"]] = {"tenant": s["tenant"], "its_own_tenant_sees": seen,
+                            "this_run_sees": "the same as a missing source"}
+    return proof
+
+
 def run_sources(binary, sources, containers, truth, work, publish=False):
     """One case over several sources previewed together: edges keep "source.container" names. sources is a list of
-    {"name", "kind", "url", "database"?}; each URL reaches the server only through an environment variable. With
-    publish, the suggested links are published as relationships and the stored ontology is returned too."""
+    {"name", "kind", "url", "database"?, "tenant"?}; each URL reaches the server only through an environment
+    variable. A source with a tenant is another tenant's, there to prove isolation: it must load for that tenant and look
+    missing to this run (work/isolation.json), or the run stops.
+    The raw preview is kept in the work folder for leak scans. With publish, the suggested links are published as
+    relationships and the stored ontology is returned too."""
     work = pathlib.Path(work)
     binary = str(pathlib.Path(binary).resolve()) if os.sep in binary else (shutil.which(binary) or binary)
     work.mkdir(parents=True)
@@ -180,8 +222,8 @@ def run_sources(binary, sources, containers, truth, work, publish=False):
     case = truth["cases"][0]["case"]
     envs = {f"OB_{i}": s["url"] for i, s in enumerate(sources)}
     (work / "aikoql.toml").write_text(config_toml(
-        [(s["name"], s["kind"], f"OB_{i}", *([s["database"]] if s.get("database") else [])) for i, s in enumerate(sources)]))
-    names = [s["name"] for s in sources]
+        [(s["name"], s["kind"], f"OB_{i}", s.get("database"), s.get("tenant")) for i, s in enumerate(sources)]))
+    names = [s["name"] for s in sources if not s.get("tenant")]
     config = {"binary": _version(binary), "commit": _commit(), "platform": platform.platform(),
               "python": platform.python_version(), "policy": "name rule (suggest_links)", "routes": "REST /api/v1/sources",
               "sources": {s["name"]: s["kind"] for s in sources}}
@@ -193,6 +235,11 @@ def run_sources(binary, sources, containers, truth, work, publish=False):
             if found.get("references"):
                 raise HarnessError(f"{n} declares {found['references']} foreign keys: run on a stripped copy")
         preview = srv.call("/api/v1/sources/ontology", {"sources": names, "preview": True})
+        (work / "preview.json").write_text(json.dumps({"listed": srv.get("/api/v1/sources"), "preview": preview},
+                                                      sort_keys=True, indent=1), encoding="utf-8")
+        if any(s.get("tenant") for s in sources):
+            (work / "isolation.json").write_text(json.dumps(_prove_isolation(srv, sources, names), sort_keys=True,
+                                                            indent=1), encoding="utf-8")
         links = preview.get("links", [])
         edges = [to_edge(l, case, containers, True) for l in links]
         if publish:

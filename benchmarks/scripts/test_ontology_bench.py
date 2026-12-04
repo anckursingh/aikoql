@@ -97,5 +97,37 @@ class DeviceIntel(unittest.TestCase):
             self.assertIn('"Text": "Device"', fixture.read_text())
 
 
+MONGO = os.environ.get("AIKOQL_BENCH_MONGO_URL")
+
+
+@unittest.skipUnless(BIN and PG and MONGO, "set AIKOQL_BIN, AIKOQL_BENCH_PG_URL and AIKOQL_BENCH_MONGO_URL (compose containers)")
+class DatasetA(unittest.TestCase):
+    def run_a(self, seed, split):
+        d = tempfile.mkdtemp()
+        self.addCleanup(lambda: __import__("shutil").rmtree(d, ignore_errors=True))
+        with mock.patch.dict(os.environ, {"AIKOQL_BENCH_CACHE": d}):
+            return B.run_dataset_a(BIN, seed=seed, split=split, accounts=60, label="test"), pathlib.Path(d)
+
+    def test_three_sources_of_three_kinds_score_the_eleven_edges(self):
+        s, _ = self.run_a(7, "dev")
+        self.assertEqual((s["dataset"], list(s["splits"]), s["harness_failures"]), ("dataset_a", ["dev"], 0))
+        self.assertEqual(s["micro"]["tp"] + s["micro"]["fn"], 11)
+
+    def test_a_second_seed_is_held_out(self):
+        s, _ = self.run_a(8, "heldout")
+        self.assertEqual(list(s["splits"]), ["heldout"])
+
+    def test_another_tenants_source_never_reaches_any_output_and_the_canary_stays_in_the_data(self):
+        s, cache = self.run_a(7, "dev")
+        outputs = [json.dumps(s)] + [p.read_text(errors="replace") for p in cache.rglob("*")
+                                     if p.is_file() and p.suffix in (".json", ".toml", ".log")
+                                     and "db" not in p.relative_to(cache).parts]  # the server's own store
+        self.assertFalse(any(B.OTHER_TENANT_CANARY in o for o in outputs), "another tenant's table reached an output")
+        self.assertFalse(any("CANARY-7-" in o for o in outputs), "a Dataset A row value reached an output")
+        self.assertFalse(any(u.split("@")[0].rsplit(":", 1)[1] in o for o in outputs for u in (PG,)))
+        proof = [json.loads(p.read_text()) for p in cache.rglob("isolation.json")]
+        self.assertEqual([list(x) for x in proof], [["other"]], "the other tenant's source was never proved isolated")
+
+
 if __name__ == "__main__":
     unittest.main()

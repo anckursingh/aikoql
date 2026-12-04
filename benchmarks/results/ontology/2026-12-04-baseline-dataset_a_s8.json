@@ -1,0 +1,55 @@
+{
+ "cases_total": 1,
+ "config": {
+  "binary": "aikoql 0.5.2",
+  "commit": "b9ed30dc6d4b027a8a0cb46f1267dd29f3f8a1d3",
+  "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+  "policy": "name rule (suggest_links)",
+  "python": "3.15.2",
+  "routes": "REST /api/v1/sources",
+  "sources": {
+   "crm": "postgres",
+   "events": "mongodb",
+   "other": "sqlite",
+   "shop": "sqlite"
+  }
+ },
+ "dataset": "dataset_a",
+ "dataset_sha256": "deefa05312f16adccc7525512070de7be5cd28c576d123c0fc830e1ea27aa635",
+ "duplicates": 0,
+ "error_categories": {},
+ "error_shapes": {
+  "fn:unmatched": 9,
+  "fp:unmatched": 2
+ },
+ "harness_failures": 0,
+ "label": "baseline",
+ "macro": {
+  "f1": 0.26666666666666666,
+  "f1_cases": 1,
+  "precision": 0.5,
+  "precision_cases": 1,
+  "recall": 0.18181818181818182,
+  "recall_cases": 1
+ },
+ "micro": {
+  "f1": 0.26666666666666666,
+  "fn": 9,
+  "fp": 2,
+  "precision": 0.5,
+  "recall": 0.18181818181818182,
+  "tp": 2
+ },
+ "scorer_version": 1,
+ "splits": {
+  "heldout": {
+   "f1": 0.26666666666666666,
+   "fn": 9,
+   "fp": 2,
+   "precision": 0.5,
+   "recall": 0.18181818181818182,
+   "tp": 2
+  }
+ },
+ "threshold": null
+}
