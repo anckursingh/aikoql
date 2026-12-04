@@ -210,7 +210,7 @@ fn opt_u32(m: &BTreeMap<String, Value>, key: &str, what: &str) -> KResult<Option
         None | Some(Value::Null) => Ok(None),
         Some(Value::Int(n)) => u32::try_from(*n).map(Some).map_err(|_| {
             KError::InvalidObject(format!(
-                "{what} {key}: expected an integer in 0..={}, got {n}",
+                "{what} {key}: expected an integer in 0..={}",
                 u32::MAX
             ))
         }),
@@ -446,7 +446,7 @@ impl OntologyDef {
                 None => None,
                 Some(c) => Some(Cardinality::from_str(&c).ok_or_else(|| {
                     KError::InvalidObject(format!(
-                        "{what} cardinality: expected one of 1:1, 1:N, N:M, got '{c}'"
+                        "{what} cardinality: expected one of 1:1, 1:N, N:M"
                     ))
                 })?),
             };

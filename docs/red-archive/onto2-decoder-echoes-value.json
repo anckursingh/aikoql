@@ -1,0 +1,8 @@
+{
+  "id": "onto2-decoder-echoes-value",
+  "pre_fix_commit": "1a768dc6",
+  "command": "cargo test -q -p aikoql-kernel --test ontology_codec_strict a_refused_value",
+  "captured_at": "2026-12-04T07:40:30Z",
+  "captured_head": "1a768dc620b353b1f5e10b79cb9b523873826f0c",
+  "exit_code": 101
+}

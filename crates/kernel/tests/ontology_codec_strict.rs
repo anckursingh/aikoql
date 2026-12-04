@@ -482,3 +482,31 @@ fn a_stored_value_is_read_exactly_or_refused() {
         "no mutation was refused: the law was not exercised"
     );
 }
+
+#[test]
+fn a_refused_value_never_appears_in_the_error_text() {
+    // the loader logs this text at WARN: it names the field, never echoes stored content
+    for (path, v, secret) in [
+        (
+            ["relationships", "0", "cardinality"],
+            t("password=hunter2"),
+            "hunter2",
+        ),
+        (
+            ["relationships", "0", "max_count"],
+            Value::Int(-7_777_777),
+            "7777777",
+        ),
+    ] {
+        match decode_with(&path, Some(v)) {
+            Err(KError::InvalidObject(msg)) => {
+                assert!(msg.contains(path[2]), "{msg}");
+                assert!(
+                    !msg.contains(secret),
+                    "the error echoed the stored value: {msg}"
+                );
+            }
+            other => panic!("{path:?} must be refused, got {other:?}"),
+        }
+    }
+}
