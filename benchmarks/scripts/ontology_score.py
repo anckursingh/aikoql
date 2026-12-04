@@ -23,7 +23,9 @@ CATEGORIES = (
 SPLITS = ("dev", "heldout", "hardneg")
 QUOTES = (('"', '"'), ("`", "`"), ("[", "]"), ("'", "'"))
 SECRET_KEY = re.compile(r"pass|secret|token|key|credential", re.I)
-URL_PASSWORD = re.compile(r"(\w[\w+.-]*://[^/:@\s]*:)[^@/\s]*@")
+# greedy to the last "@": a password may hold "@" or "/", and over-redacting a results file costs nothing
+URL_PASSWORD = re.compile(r"(\w[\w+.-]*://[^/:@\s]*:)\S*@")
+KV_PASSWORD = re.compile(r"\b((?:ssl)?(?:password|passwd|pwd)\s*=\s*)('[^']*'|\"[^\"]*\"|[^\s&;]*)", re.I)
 
 
 class ScoreError(Exception):
@@ -36,7 +38,7 @@ def redact(config):
     if isinstance(config, list):
         return [redact(v) for v in config]
     if isinstance(config, str):
-        return URL_PASSWORD.sub(r"\1***@", config)
+        return KV_PASSWORD.sub(r"\1***", URL_PASSWORD.sub(r"\1***@", config))
     return config
 
 

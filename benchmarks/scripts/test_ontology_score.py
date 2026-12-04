@@ -231,6 +231,15 @@ class Output(unittest.TestCase):
         self.assertNotIn(b"CANARY", body.replace(b"CANARYUSER", b""), body.decode())
         self.assertIn(b"postgres://u:***@h:5432/db", body)
 
+    def test_redact_hides_every_common_dsn_password_form(self):
+        for dsn in ("postgres://u:p@ssCANARY@h/db", "postgres://u:ab/CANARY@h/db", "postgres://u:CANARY@h/db",
+                    "host=h user=u password=CANARY dbname=d", "host=h password='CAN ARY' dbname=d",
+                    "postgres://h/db?password=CANARY", "postgres://h/db?sslmode=x&sslpassword=CANARY&a=b",
+                    "Server=h;Pwd=CANARY;Database=d", "PASSWD=CANARY"):
+            out = json.dumps(redact({"source": dsn}))
+            self.assertNotIn("CANARY", out, dsn)
+            self.assertNotIn("ARY", out, dsn)
+
     def test_redact_hides_passwords_in_urls_and_secret_keys(self):
         r = redact({"url": "https://a:b@x/y", "plain": "https://x/y", "Token": "t", "client_secret": "s", "n": 3})
         self.assertEqual(r, {"url": "https://a:***@x/y", "plain": "https://x/y", "Token": "***",
