@@ -1,0 +1,60 @@
+{
+ "cases_total": 166,
+ "config": {
+  "binary": "aikoql 0.5.2",
+  "commit": "ca75dc8c4e07ed834ae39cd41899b51b2cff71ec",
+  "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+  "policy": "name rule (suggest_links)",
+  "python": "3.15.2",
+  "routes": "REST /api/v1/sources"
+ },
+ "dataset": "spider",
+ "dataset_sha256": "ad1a20054f910d783ddc410469201547f5cca3096b800fbc493c4c38dcee014b",
+ "duplicates": 0,
+ "error_categories": {},
+ "error_shapes": {
+  "fn:unmatched": 197,
+  "fn:wrong_columns": 23,
+  "fp:reversed": 9,
+  "fp:unmatched": 113,
+  "fp:wrong_columns": 21
+ },
+ "harness_failures": 0,
+ "label": "baseline: name rule (suggest_links)",
+ "macro": {
+  "f1": 0.7964000970384582,
+  "f1_cases": 153,
+  "precision": 0.8332084863813585,
+  "precision_cases": 154,
+  "recall": 0.744438911359643,
+  "recall_cases": 164
+ },
+ "micro": {
+  "f1": 0.7538983050847458,
+  "fn": 220,
+  "fp": 143,
+  "precision": 0.7954220314735336,
+  "recall": 0.7164948453608248,
+  "tp": 556
+ },
+ "scorer_version": 1,
+ "splits": {
+  "dev": {
+   "f1": 0.7276051188299818,
+   "fn": 181,
+   "fp": 117,
+   "precision": 0.7728155339805826,
+   "recall": 0.687392055267703,
+   "tp": 398
+  },
+  "heldout": {
+   "f1": 0.8293963254593176,
+   "fn": 39,
+   "fp": 26,
+   "precision": 0.8586956521739131,
+   "recall": 0.8020304568527918,
+   "tp": 158
+  }
+ },
+ "threshold": null
+}
