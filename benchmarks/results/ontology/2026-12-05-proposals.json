@@ -1,0 +1,75 @@
+{
+ "binary": "aikoql 0.5.2",
+ "check": "proposals",
+ "commit": "b82d4eb81ce805ebfed24c03e092277052c34206",
+ "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+ "result": {
+  "device_intel": {
+   "evidence": 53,
+   "proposals": 53,
+   "retry_after_restart_written": 0,
+   "retry_written": 0,
+   "written": 107
+  },
+  "spider": {
+   "databases": 166,
+   "evidence_links": 6172,
+   "kills": [
+    {
+     "after_restart": "nothing",
+     "kill_after_ms": 3569.4,
+     "request_died": true,
+     "rerun": "identical"
+    },
+    {
+     "after_restart": "nothing",
+     "kill_after_ms": 4283.3,
+     "request_died": true,
+     "rerun": "identical"
+    },
+    {
+     "after_restart": "nothing",
+     "kill_after_ms": 4997.2,
+     "request_died": true,
+     "rerun": "identical"
+    },
+    {
+     "after_restart": "nothing",
+     "kill_after_ms": 5711.1,
+     "request_died": true,
+     "rerun": "identical"
+    },
+    {
+     "after_restart": "nothing",
+     "kill_after_ms": 6425.0,
+     "request_died": true,
+     "rerun": "identical"
+    },
+    {
+     "after_restart": "whole run",
+     "kill_after_ms": 7138.9,
+     "request_died": true,
+     "rerun": "identical"
+    },
+    {
+     "after_restart": "whole run",
+     "kill_after_ms": 7852.8,
+     "request_died": false,
+     "rerun": "identical"
+    },
+    {
+     "after_restart": "whole run",
+     "kill_after_ms": 8566.6,
+     "request_died": false,
+     "rerun": "identical"
+    }
+   ],
+   "record_ms": 7138.9,
+   "records": {
+    "aikoql:discovery_run": 1,
+    "aikoql:evidence": 5989,
+    "aikoql:proposal": 5845
+   }
+  }
+ }
+}

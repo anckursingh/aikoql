@@ -15,9 +15,9 @@ use aikoql_kernel::{
 use std::collections::BTreeMap;
 
 /// The most proposals one run records. A run is one transaction, so this bounds its size. All
-/// 166 Spider databases in one run make 6,626 proposals (13,397 writes, about 7.6 MB of
-/// properties), committed in one transaction in 122 ms in memory; this allows about three times
-/// that.
+/// 166 Spider databases in one run make 5,845 proposals and 5,989 pieces of evidence (11,835
+/// writes, recorded in about 7 s on a debug build: benchmarks/results/ontology/
+/// 2026-12-05-proposals.json); this allows about three times that.
 pub(crate) const MAX_RUN_PROPOSALS: usize = 20_000;
 
 /// One run to record.
