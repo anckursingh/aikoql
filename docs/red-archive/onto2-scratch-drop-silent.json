@@ -1,0 +1,8 @@
+{
+  "id": "onto2-scratch-drop-silent",
+  "pre_fix_commit": "683f6f46",
+  "command": "python3 benchmarks/scripts/test_ontology_questions.py Live.test_a_scratch_database_that_cannot_be_dropped_is_reported_not_left_silently",
+  "captured_at": "2026-12-04T07:33:47Z",
+  "captured_head": "683f6f46f6577e32568a7be297905d646ec7cc3d",
+  "exit_code": 1
+}

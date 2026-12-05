@@ -1,0 +1,8 @@
+{
+  "id": "onto2-harness-source-drop-unnamed",
+  "pre_fix_commit": "1e6bb18e",
+  "command": "python3 benchmarks/scripts/test_ontology_harness.py PostgresDrop.test_a_drop_before_discovery_stops_the_run_naming_the_source_and_the_server_stays_up",
+  "captured_at": "2026-12-04T06:50:54Z",
+  "captured_head": "1e6bb18e62f454dfa882499f742d3a491b65f5d9",
+  "exit_code": 1
+}

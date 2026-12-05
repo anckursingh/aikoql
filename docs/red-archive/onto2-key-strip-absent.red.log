@@ -1,0 +1,5 @@
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_fk.py", line 9, in <module>
+    from ontology_fk import extract_keys, extract_truth, strip
+ImportError: cannot import name 'extract_keys' from 'ontology_fk' (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_fk.py)
+EXIT=1

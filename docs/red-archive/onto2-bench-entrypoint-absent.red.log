@@ -1,0 +1,64 @@
+EEEE
+======================================================================
+ERROR: test_a_second_run_reuses_the_prepared_copies_and_gives_the_same_scores (__main__.EndToEnd.test_a_second_run_reuses_the_prepared_copies_and_gives_the_same_scores)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_bench.py", line 56, in test_a_second_run_reuses_the_prepared_copies_and_gives_the_same_scores
+    a, b = self.run_bench(False), self.run_bench(False)
+           ~~~~~~~~~~~~~~^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_bench.py", line 46, in run_bench
+    return B.run("t", BIN, hardneg=hardneg, label="test")
+           ~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_bench.py", line 11, in run
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_prepared_copies_from_an_older_stripper_are_refused (__main__.EndToEnd.test_prepared_copies_from_an_older_stripper_are_refused)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_bench.py", line 66, in test_prepared_copies_from_an_older_stripper_are_refused
+    self.run_bench(False)
+    ~~~~~~~~~~~~~~^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_bench.py", line 46, in run_bench
+    return B.run("t", BIN, hardneg=hardneg, label="test")
+           ~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_bench.py", line 11, in run
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_the_hardneg_run_scores_only_dev_cases_against_decoys (__main__.EndToEnd.test_the_hardneg_run_scores_only_dev_cases_against_decoys)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_bench.py", line 60, in test_the_hardneg_run_scores_only_dev_cases_against_decoys
+    s = self.run_bench(True)
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_bench.py", line 46, in run_bench
+    return B.run("t", BIN, hardneg=hardneg, label="test")
+           ~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_bench.py", line 11, in run
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_the_pipeline_scores_the_declared_keys_it_stripped (__main__.EndToEnd.test_the_pipeline_scores_the_declared_keys_it_stripped)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_bench.py", line 49, in test_the_pipeline_scores_the_declared_keys_it_stripped
+    s = self.run_bench(False)
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_bench.py", line 46, in run_bench
+    return B.run("t", BIN, hardneg=hardneg, label="test")
+           ~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_bench.py", line 11, in run
+    raise NotImplementedError
+NotImplementedError
+
+----------------------------------------------------------------------
+Ran 4 tests in 0.026s
+
+FAILED (errors=4)
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_hardneg.py", line 9, in <module>
+    from ontology_hardneg import build_hardneg, hardneg_sha, make_hardneg
+ImportError: cannot import name 'build_hardneg' from 'ontology_hardneg' (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_hardneg.py)
+EXIT=1

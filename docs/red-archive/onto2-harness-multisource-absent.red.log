@@ -1,0 +1,26 @@
+.........E.E..
+======================================================================
+ERROR: test_a_source_database_is_written_to_the_config (__main__.RealBinary.test_a_source_database_is_written_to_the_config)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_harness.py", line 133, in test_a_source_database_is_written_to_the_config
+    text = H.config_toml([("olap", "clickhouse", "OB_0", "device_intel")])
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_harness.py", line 39, in config_toml
+    for name, kind, env in sources:
+        ^^^^^^^^^^^^^^^
+ValueError: too many values to unpack (expected 3, got 4)
+
+======================================================================
+ERROR: test_sources_together_link_across_sources_and_publish_what_was_suggested (__main__.RealBinary.test_sources_together_link_across_sources_and_publish_what_was_suggested)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_harness.py", line 125, in test_sources_together_link_across_sources_and_publish_what_was_suggested
+    preds, published = H.run_sources(BIN, sources, {"crm.customers", "shop.orders"}, truth, self.root / "work",
+                       ^^^^^^^^^^^^^
+AttributeError: module 'ontology_harness' has no attribute 'run_sources'
+
+----------------------------------------------------------------------
+Ran 14 tests in 14.608s
+
+FAILED (errors=2)
+EXIT=1

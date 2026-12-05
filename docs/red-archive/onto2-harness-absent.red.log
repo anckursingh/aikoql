@@ -1,0 +1,111 @@
+EEEEEEEEEE
+======================================================================
+ERROR: test_a_dotted_table_name_is_matched_whole (__main__.Parse.test_a_dotted_table_name_is_matched_whole)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_harness.py", line 30, in test_a_dotted_table_name_is_matched_whole
+    e = H.to_edge({"from": "db.x.y.col", "to": "db.x.k", "confidence": 0.5}, "db", {"x", "x.y"}, qualified=False)
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_harness.py", line 10, in to_edge
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_a_link_becomes_an_edge_without_the_source_prefix (__main__.Parse.test_a_link_becomes_an_edge_without_the_source_prefix)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_harness.py", line 18, in test_a_link_becomes_an_edge_without_the_source_prefix
+    e = H.to_edge({"from": "db.orders.customer_id", "to": "db.customers.id", "confidence": 0.7},
+                  "db", {"orders", "customers"}, qualified=False)
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_harness.py", line 10, in to_edge
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_a_link_naming_an_unknown_container_is_an_error_not_a_guess (__main__.Parse.test_a_link_naming_an_unknown_container_is_an_error_not_a_guess)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_harness.py", line 35, in test_a_link_naming_an_unknown_container_is_an_error_not_a_guess
+    H.to_edge({"from": "db.ghost.c", "to": "db.t.id", "confidence": 0.7}, "db", {"t"}, qualified=False)
+    ~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_harness.py", line 10, in to_edge
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_a_qualified_edge_keeps_the_source_and_a_nested_field_stays_whole (__main__.Parse.test_a_qualified_edge_keeps_the_source_and_a_nested_field_stays_whole)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_harness.py", line 24, in test_a_qualified_edge_keeps_the_source_and_a_nested_field_stays_whole
+    e = H.to_edge({"from": "events.activity.customer.id", "to": "crm.accounts.account_id", "confidence": 0.7},
+                  "events", {"activity", "accounts"}, qualified=True)
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_harness.py", line 10, in to_edge
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_a_source_name_that_is_not_plain_is_refused (__main__.Parse.test_a_source_name_that_is_not_plain_is_refused)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_harness.py", line 46, in test_a_source_name_that_is_not_plain_is_refused
+    H.config_toml([(bad, "sqlite", "OB_0")])
+    ~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_harness.py", line 14, in config_toml
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_the_config_names_each_source_by_env_and_never_holds_a_path (__main__.Parse.test_the_config_names_each_source_by_env_and_never_holds_a_path)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_harness.py", line 38, in test_the_config_names_each_source_by_env_and_never_holds_a_path
+    text = H.config_toml([("shop_1", "sqlite", "OB_0"), ("crm", "postgres", "OB_1")])
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_harness.py", line 14, in config_toml
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_a_database_that_still_declares_keys_is_refused (__main__.RealBinary.test_a_database_that_still_declares_keys_is_refused)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_harness.py", line 85, in test_a_database_that_still_declares_keys_is_refused
+    H.run_sqlite(BIN, self.root / "dbs", self.truth([("shop", [])]), self.root / "work")
+    ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_harness.py", line 18, in run_sqlite
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_cases_are_scored_apart_and_no_server_is_left_running (__main__.RealBinary.test_cases_are_scored_apart_and_no_server_is_left_running)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_harness.py", line 91, in test_cases_are_scored_apart_and_no_server_is_left_running
+    preds = H.run_sqlite(BIN, self.root / "dbs", self.truth([("a", []), ("b", [])]), self.root / "work")
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_harness.py", line 18, in run_sqlite
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_the_name_rule_finds_the_link_and_it_scores (__main__.RealBinary.test_the_name_rule_finds_the_link_and_it_scores)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_harness.py", line 77, in test_the_name_rule_finds_the_link_and_it_scores
+    preds = H.run_sqlite(BIN, self.root / "dbs", truth, self.root / "work")
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_harness.py", line 18, in run_sqlite
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_the_server_log_and_predictions_hold_no_row_value (__main__.RealBinary.test_the_server_log_and_predictions_hold_no_row_value)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_harness.py", line 98, in test_the_server_log_and_predictions_hold_no_row_value
+    preds = H.run_sqlite(BIN, self.root / "dbs", self.truth([("shop", [])]), self.root / "work")
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_harness.py", line 18, in run_sqlite
+    raise NotImplementedError
+NotImplementedError
+
+----------------------------------------------------------------------
+Ran 10 tests in 0.008s
+
+FAILED (errors=10)
+EXIT=1

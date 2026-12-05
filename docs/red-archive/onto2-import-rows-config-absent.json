@@ -1,0 +1,8 @@
+{
+  "id": "onto2-import-rows-config-absent",
+  "pre_fix_commit": "d43c340b",
+  "command": "python3 benchmarks/scripts/test_ontology_harness.py Parse.test_an_import_row_limit_is_written_only_where_set",
+  "captured_at": "2026-12-04T07:42:03Z",
+  "captured_head": "d43c340bd16bc03729b41a75c4247fbfbb8f72e3",
+  "exit_code": 1
+}

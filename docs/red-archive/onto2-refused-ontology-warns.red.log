@@ -1,0 +1,20 @@
+
+running 1 test
+api_rest::tests::m3_a_stored_ontology_the_decoder_refuses_is_a_named_warning --- FAILED
+
+failures:
+
+---- api_rest::tests::m3_a_stored_ontology_the_decoder_refuses_is_a_named_warning stdout ----
+
+thread 'api_rest::tests::m3_a_stored_ontology_the_decoder_refuses_is_a_named_warning' (20661072) panicked at crates/services/api/mcp/src/api_rest.rs:1096:9:
+a refused ontology must be a warning: ""
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    api_rest::tests::m3_a_stored_ontology_the_decoder_refuses_is_a_named_warning
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 561 filtered out; finished in 0.04s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

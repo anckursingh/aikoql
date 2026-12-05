@@ -1,0 +1,24 @@
+.....F.Essss
+======================================================================
+ERROR: test_throttling_stops_the_run_and_never_becomes_misses (__main__.Parse.test_throttling_stops_the_run_and_never_becomes_misses)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_harness.py", line 54, in test_throttling_stops_the_run_and_never_becomes_misses
+    H.predict_case(Fake(429), "db", {"t"})
+    ^^^^^^^^^^^^^^
+AttributeError: module 'ontology_harness' has no attribute 'predict_case'
+
+======================================================================
+FAIL: test_the_config_lifts_the_rest_rate_limit_for_the_one_client (__main__.Parse.test_the_config_lifts_the_rest_rate_limit_for_the_one_client)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_harness.py", line 44, in test_the_config_lifts_the_rest_rate_limit_for_the_one_client
+    self.assertIn("[rate_limit]\nmax_calls_per_minute = 1000000", H.config_toml([("a", "sqlite", "OB_0")]))
+    ~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: '[rate_limit]\nmax_calls_per_minute = 1000000' not found in '[[sources]]\nname = "a"\nkind = "sqlite"\nurl_env = "OB_0"\n'
+
+----------------------------------------------------------------------
+Ran 12 tests in 0.001s
+
+FAILED (failures=1, errors=1, skipped=4)
+EXIT=1

@@ -1,0 +1,48 @@
+E.EEE
+======================================================================
+ERROR: test_a_clean_folder_passes_and_each_leak_is_named (__main__.Scan.test_a_clean_folder_passes_and_each_leak_is_named)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_publish.py", line 47, in test_a_clean_folder_passes_and_each_leak_is_named
+    (root / "ok.json").write_text(json.dumps(summarize(results(), label="x")))
+                                             ~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_publish.py", line 10, in summarize
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_a_summary_keeps_the_aggregates_and_drops_every_case (__main__.Summary.test_a_summary_keeps_the_aggregates_and_drops_every_case)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_publish.py", line 24, in test_a_summary_keeps_the_aggregates_and_drops_every_case
+    s = summarize(results(), label="baseline")
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_publish.py", line 10, in summarize
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_a_summary_that_would_leak_is_refused (__main__.Summary.test_a_summary_that_would_leak_is_refused)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_publish.py", line 40, in test_a_summary_that_would_leak_is_refused
+    summarize(results(cfg), label="x")
+    ~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_publish.py", line 10, in summarize
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_the_failure_mix_is_kept_as_counts_only (__main__.Summary.test_the_failure_mix_is_kept_as_counts_only)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_publish.py", line 32, in test_the_failure_mix_is_kept_as_counts_only
+    s = summarize(results(), label="x")
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_publish.py", line 10, in summarize
+    raise NotImplementedError
+NotImplementedError
+
+----------------------------------------------------------------------
+Ran 5 tests in 0.002s
+
+FAILED (errors=4)
+EXIT=1

@@ -1,0 +1,8 @@
+{
+  "id": "onto2-bench-entrypoint-absent",
+  "pre_fix_commit": "ca75dc8c4e07ed834ae39cd41899b51b2cff71ec",
+  "command": "sh -c AIKOQL_BIN=target/debug/aikoql python3 benchmarks/scripts/test_ontology_bench.py; a=$?; python3 benchmarks/scripts/test_ontology_hardneg.py; b=$?; [ $a = 0 ] && [ $b = 0 ]",
+  "captured_at": "2026-12-04T06:27:48Z",
+  "captured_head": "ca75dc8c4e07ed834ae39cd41899b51b2cff71ec",
+  "exit_code": 1
+}

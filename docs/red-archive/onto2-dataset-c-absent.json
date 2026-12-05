@@ -1,0 +1,8 @@
+{
+  "id": "onto2-dataset-c-absent",
+  "pre_fix_commit": "9a93fb3e231b210810031d6ed263ec475d4fcb9e",
+  "command": "python3 benchmarks/scripts/test_ontology_dataset_c.py",
+  "captured_at": "2026-12-04T06:15:13Z",
+  "captured_head": "9a93fb3e231b210810031d6ed263ec475d4fcb9e",
+  "exit_code": 1
+}

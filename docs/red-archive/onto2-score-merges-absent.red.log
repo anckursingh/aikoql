@@ -1,0 +1,5 @@
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score_merges.py", line 10, in <module>
+    from ontology_score import ScoreError, score_merges
+ImportError: cannot import name 'score_merges' from 'ontology_score' (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_score.py). Did you mean: 'score_keys'?
+EXIT=1

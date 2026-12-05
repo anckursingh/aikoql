@@ -1,0 +1,8 @@
+{
+  "id": "onto2-harness-keys-absent",
+  "pre_fix_commit": "3bbdff8a",
+  "command": "python3 benchmarks/scripts/test_ontology_harness.py RealBinary.test_keys_are_read_from_the_identities_the_server_guesses RealBinary.test_a_key_the_source_still_declares_is_refused",
+  "captured_at": "2026-12-04T07:06:12Z",
+  "captured_head": "3bbdff8a62b24a84015e954b1c7acc3ffe321ee2",
+  "exit_code": 1
+}

@@ -1,0 +1,23 @@
+EE
+======================================================================
+ERROR: test_keys_are_read_from_the_identities_the_server_guesses (__main__.RealBinary.test_keys_are_read_from_the_identities_the_server_guesses)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_harness.py", line 119, in test_keys_are_read_from_the_identities_the_server_guesses
+    preds = H.run_sqlite(BIN, self.root / "dbs", truth, self.root / "work", keys=True)
+TypeError: run_sqlite() got an unexpected keyword argument 'keys'
+
+======================================================================
+ERROR: test_a_key_the_source_still_declares_is_refused (__main__.RealBinary.test_a_key_the_source_still_declares_is_refused)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_harness.py", line 129, in test_a_key_the_source_still_declares_is_refused
+    H.run_sqlite(BIN, self.root / "dbs", truth, self.root / "work", keys=True)
+    ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: run_sqlite() got an unexpected keyword argument 'keys'
+
+----------------------------------------------------------------------
+Ran 2 tests in 0.003s
+
+FAILED (errors=2)
+EXIT=1

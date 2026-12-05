@@ -1,0 +1,50 @@
+{
+ "cases_total": 1,
+ "config": {
+  "binary": "aikoql 0.5.2",
+  "commit": "326e11391bb6b88d541558805bd04eddf5cd81b7",
+  "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+  "policy": "name rule (suggest_links)",
+  "python": "3.15.2",
+  "routes": "REST /api/v1/sources",
+  "sources": {
+   "crm": "postgres",
+   "device-intel": "clickhouse"
+  }
+ },
+ "dataset": "device_intel",
+ "dataset_sha256": "24040e1494ca2cd08b6b7e7d5090ecfe6de44651c360252c612c20651cdb2953",
+ "duplicates": 0,
+ "error_categories": {},
+ "error_shapes": {},
+ "harness_failures": 0,
+ "label": "baseline: name rule (suggest_links)",
+ "macro": {
+  "f1": 1.0,
+  "f1_cases": 1,
+  "precision": 1.0,
+  "precision_cases": 1,
+  "recall": 1.0,
+  "recall_cases": 1
+ },
+ "micro": {
+  "f1": 1.0,
+  "fn": 0,
+  "fp": 0,
+  "precision": 1.0,
+  "recall": 1.0,
+  "tp": 5
+ },
+ "scorer_version": 1,
+ "splits": {
+  "heldout": {
+   "f1": 1.0,
+   "fn": 0,
+   "fp": 0,
+   "precision": 1.0,
+   "recall": 1.0,
+   "tp": 5
+  }
+ },
+ "threshold": null
+}

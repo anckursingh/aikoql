@@ -1,0 +1,8 @@
+{
+  "id": "onto2-published-fixture-absent",
+  "pre_fix_commit": "004d6b25057e83f2f56abc235b111b6235771627",
+  "command": "cargo test -q -p aikoql-kernel --test ontology_published_fixture",
+  "captured_at": "2026-12-04T06:35:50Z",
+  "captured_head": "004d6b25057e83f2f56abc235b111b6235771627",
+  "exit_code": 101
+}

@@ -1,0 +1,109 @@
+{
+  "classes": {
+    "List": [
+      {
+        "Map": {
+          "description": {
+            "Text": "Customer described"
+          },
+          "name": {
+            "Text": "Customer"
+          }
+        }
+      },
+      {
+        "Map": {
+          "description": {
+            "Text": "Order described"
+          },
+          "name": {
+            "Text": "Order"
+          }
+        }
+      }
+    ]
+  },
+  "mappings": {
+    "List": []
+  },
+  "namespace": {
+    "Text": "graph"
+  },
+  "property_defs": {
+    "List": []
+  },
+  "relationships": {
+    "List": [
+      {
+        "Map": {
+          "cardinality": {
+            "Text": "1:1"
+          },
+          "domain": {
+            "Text": "Customer"
+          },
+          "max_count": {
+            "Int": 1
+          },
+          "name": {
+            "Text": "billed_to"
+          },
+          "range": {
+            "Text": "Order"
+          }
+        }
+      },
+      {
+        "Map": {
+          "cardinality": {
+            "Text": "1:N"
+          },
+          "domain": {
+            "Text": "Customer"
+          },
+          "name": {
+            "Text": "placed"
+          },
+          "range": {
+            "Text": "Order"
+          }
+        }
+      },
+      {
+        "Map": {
+          "domain": {
+            "Text": "Customer"
+          },
+          "name": {
+            "Text": "related"
+          },
+          "range": {
+            "Text": "Order"
+          }
+        }
+      },
+      {
+        "Map": {
+          "cardinality": {
+            "Text": "N:M"
+          },
+          "domain": {
+            "Text": "Customer"
+          },
+          "max_count": {
+            "Int": 50
+          },
+          "name": {
+            "Text": "tagged"
+          },
+          "range": {
+            "Text": "Order"
+          }
+        }
+      }
+    ]
+  },
+  "version": {
+    "Text": "1.0"
+  }
+}

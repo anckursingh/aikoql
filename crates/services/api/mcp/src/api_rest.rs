@@ -1035,6 +1035,87 @@ mod tests {
         let _ = std::fs::remove_file(format!("{}.audit.log", db.to_string_lossy()));
     }
 
+    /// Captures every log line at WARN and above written while `f` runs.
+    fn m3_warnings(f: impl FnOnce()) -> String {
+        #[derive(Clone, Default)]
+        struct Buf(std::sync::Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for Buf {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(b);
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let buf = Buf::default();
+        let out = buf.clone();
+        let sub = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::WARN)
+            .with_ansi(false)
+            .with_writer(move || out.clone())
+            .finish();
+        tracing::subscriber::with_default(sub, f);
+        let bytes = buf.0.lock().unwrap().clone();
+        String::from_utf8(bytes).unwrap()
+    }
+
+    /// A stored ontology the decoder refuses (here: relationship limits out of
+    /// range, written through the generic object path) leaves its scope with an
+    /// empty ontology, and says so as a warning naming the scope and the field;
+    /// the save tool refuses the same value at the boundary.
+    #[test]
+    fn m3_a_stored_ontology_the_decoder_refuses_is_a_named_warning() {
+        let _serial = crate::http::ontology_serial();
+        let (k, db) = m3_kernel("refused");
+        let def = |max: i64| {
+            serde_json::json!({
+                "namespace": "ns", "version": "1.0",
+                "classes": [{"name": "A"}, {"name": "B"}],
+                "relationships": [{"name": "a_to_b", "domain": "A", "range": "B", "max_count": max}],
+            })
+        };
+        for (tenant, max) in [(None, -1i64), (Some("acme"), 1i64 << 32)] {
+            let mut a = serde_json::json!({
+                "subject": "admin", "roles": ["admin"], "type_name": "Ontology", "properties": def(max),
+            });
+            if let Some(t) = tenant {
+                a["tenant"] = serde_json::json!(t);
+            }
+            crate::tools::tool_remember(&k, &a).expect("the generic path stores it");
+        }
+        let logs = m3_warnings(|| {
+            let reg = crate::http::load_ontology_registry(&k);
+            assert!(
+                reg.resolve_class("A").is_none(),
+                "a refused ontology is not used"
+            );
+            crate::http::refresh_ontologies(&k);
+            assert!(
+                crate::http::registry_for(Some("acme"))
+                    .is_none_or(|r| r.resolve_class("A").is_none()),
+                "the tenant's refused ontology is not used either"
+            );
+        });
+        assert!(
+            logs.contains("WARN"),
+            "a refused ontology must be a warning: {logs:?}"
+        );
+        assert!(
+            logs.contains("a_to_b") && logs.contains("max_count"),
+            "the warning names the field: {logs:?}"
+        );
+        assert!(
+            logs.contains("acme"),
+            "the tenant's warning names the tenant: {logs:?}"
+        );
+        // the boundary refuses it outright
+        let err = crate::tools::tool_save_ontology(&k, &serde_json::json!({"definition": def(-1)}))
+            .expect_err("the save tool refuses an out-of-range limit");
+        assert!(err.contains("max_count"), "{err}");
+        m3_cleanup(k, db);
+    }
+
     #[test]
     fn m3_the_active_ontology_endpoint_agrees_with_the_compile_registry() {
         let _serial = crate::http::ontology_serial();

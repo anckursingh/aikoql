@@ -1,0 +1,8 @@
+{
+  "id": "onto2-harness-multisource-absent",
+  "pre_fix_commit": "2d50655b6d88b49f59944aab64bdf74e97a8a5d1",
+  "command": "env AIKOQL_BIN=target/debug/aikoql python3 benchmarks/scripts/test_ontology_harness.py",
+  "captured_at": "2026-12-04T06:34:02Z",
+  "captured_head": "2d50655b6d88b49f59944aab64bdf74e97a8a5d1",
+  "exit_code": 1
+}

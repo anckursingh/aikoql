@@ -52,7 +52,7 @@ fi
 
 for s in check-disposition-head check-red-archives check-red-archive-tooling \
   check-skip-drift check-strong-claims check-test-env-hygiene \
-  check-shuffle-wiring check-sdk-compat; do
+  check-shuffle-wiring check-sdk-compat check-ontology-bench; do
   gate "$s" bash "scripts/$s.sh"
 done
 gate "version stamps" python3 scripts/bump-version.py --check
@@ -62,6 +62,8 @@ if [ "$fast" = 1 ]; then
 else
   # shellcheck disable=SC2046 # the skip list is meant to word-split
   gate "cargo test" cargo test --workspace -- $(bash scripts/skip-list.sh)
+  # cargo test just built the binary: the benchmark harness's real-binary tests (incl. its log canary) run on it
+  gate "ontology bench (real binary)" env AIKOQL_BIN=target/debug/aikoql bash scripts/check-ontology-bench.sh
 fi
 
 # Optional: the Studio browser e2e (a real Chrome clicks every control; with CSP

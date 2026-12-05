@@ -1,0 +1,8 @@
+{
+  "id": "onto2-fetch-absent",
+  "pre_fix_commit": "a300c5f95f9ba8d2ffd011452fb46f5c1fff37a4",
+  "command": "python3 benchmarks/scripts/test_ontology_fetch.py",
+  "captured_at": "2026-12-04T06:06:52Z",
+  "captured_head": "a300c5f95f9ba8d2ffd011452fb46f5c1fff37a4",
+  "exit_code": 1
+}

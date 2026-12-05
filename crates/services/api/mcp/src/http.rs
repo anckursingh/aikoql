@@ -5,7 +5,7 @@
 use crate::helpers::*;
 use crate::tools::*;
 use crate::{
-    api_rest, error, graph_ui, info, json, studio, thread, Arc, Direction, ExtensionMap,
+    api_rest, error, graph_ui, info, json, studio, thread, warn, Arc, Direction, ExtensionMap,
     GraphEngineApi, HashMap, HashSet, HttpSession, Instant, Kernel, KnowledgeContext,
     KnowledgeObject, LifecycleState, Metadata, Mutex, OnceLock, OntologyDef, OntologyRegistry,
     Origin, PropertyMap, Read, ReferentialPolicy, RememberRequest, SchemaRegistry, Subject,
@@ -54,9 +54,17 @@ pub(crate) fn current_ontology() -> Option<Arc<OntologyRegistry>> {
 static TENANT_ONTOLOGIES: OnceLock<RwLock<HashMap<String, Arc<OntologyRegistry>>>> =
     OnceLock::new();
 
-fn decode_registry(ko: &KnowledgeObject) -> Option<Arc<OntologyRegistry>> {
-    let def = OntologyDef::from_ko(ko).ok()?;
-    OntologyRegistry::new(def).ok().map(Arc::new)
+/// A tenant's stored ontology as a compile registry. One the decoder refuses
+/// leaves the tenant without its own ontology, and says so as a warning.
+fn decode_registry(ko: &KnowledgeObject, tenant: &str) -> Option<Arc<OntologyRegistry>> {
+    let def = OntologyDef::from_ko(ko)
+        .inspect_err(|e| warn!(tenant = %tenant, koid = %ko.koid.to_hex(), error = %e,
+            "tenant ontology failed to decode — the tenant has no ontology of its own until it is fixed"))
+        .ok()?;
+    OntologyRegistry::new(def)
+        .inspect_err(|e| warn!(tenant = %tenant, error = %e, "tenant ontology registry failed to initialize"))
+        .ok()
+        .map(Arc::new)
 }
 
 /// Republish every compile registry from the stored Ontology KOs: the global
@@ -74,7 +82,8 @@ pub(crate) fn refresh_ontologies(k: &Kernel) {
         .unwrap_or_default();
     let mut map = HashMap::new();
     for t in tenants {
-        if let Some(reg) = active_ontology_for(k, Some(&t)).and_then(|(ko, _)| decode_registry(&ko))
+        if let Some(reg) =
+            active_ontology_for(k, Some(&t)).and_then(|(ko, _)| decode_registry(&ko, &t))
         {
             map.insert(t, reg);
         }
@@ -156,13 +165,14 @@ pub(crate) fn load_ontology_registry(k: &Kernel) -> Arc<OntologyRegistry> {
             match OntologyRegistry::new(def) {
                 Ok(r) => Arc::new(r),
                 Err(e) => {
-                    info!(error = %e, "ontology registry failed to initialize — using empty registry");
+                    warn!(error = %e, "ontology registry failed to initialize — using empty registry");
                     Arc::new(OntologyRegistry::empty())
                 }
             }
         }
         Err(e) => {
-            info!(error = %e, "ontology KO found but failed to decode — using empty registry");
+            warn!(koid = %candidate.koid.to_hex(), error = %e,
+                  "ontology KO found but failed to decode — using empty registry until it is fixed");
             Arc::new(OntologyRegistry::empty())
         }
     }

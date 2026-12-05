@@ -1,0 +1,15 @@
+E
+======================================================================
+ERROR: test_the_questions_run_on_scratch_copies_repeatably_and_leave_the_seed_alone (__main__.Live.test_the_questions_run_on_scratch_copies_repeatably_and_leave_the_seed_alone)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_questions.py", line 128, in test_the_questions_run_on_scratch_copies_repeatably_and_leave_the_seed_alone
+    a = B.run_questions(BIN, label="test")
+        ^^^^^^^^^^^^^^^
+AttributeError: module 'ontology_bench' has no attribute 'run_questions'
+
+----------------------------------------------------------------------
+Ran 1 test in 0.074s
+
+FAILED (errors=1)
+EXIT=1

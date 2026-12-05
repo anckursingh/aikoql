@@ -1,0 +1,8 @@
+{
+  "id": "onto2-preview-death-raw",
+  "pre_fix_commit": "38bb617b",
+  "command": "python3 benchmarks/scripts/test_ontology_harness.py RealBinary.test_a_server_that_dies_during_the_preview_is_named_down_not_a_raw_socket_error",
+  "captured_at": "2026-12-04T07:20:59Z",
+  "captured_head": "38bb617bb3fa6777cad4f8c02a6c11ad60eb87f7",
+  "exit_code": 1
+}

@@ -1,0 +1,15 @@
+F
+======================================================================
+FAIL: test_redact_hides_every_common_dsn_password_form (__main__.Output.test_redact_hides_every_common_dsn_password_form)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score.py", line 240, in test_redact_hides_every_common_dsn_password_form
+    self.assertNotIn("CANARY", out, dsn)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^
+AssertionError: 'CANARY' unexpectedly found in '{"source": "postgres://u:***@ssCANARY@h/db"}' : postgres://u:p@ssCANARY@h/db
+
+----------------------------------------------------------------------
+Ran 1 test in 0.000s
+
+FAILED (failures=1)
+EXIT=1

@@ -1,0 +1,8 @@
+{
+  "id": "onto2-dataset-a-absent",
+  "pre_fix_commit": "072d3603d08415665a537c2bd6ee067a8ec53b1e",
+  "command": "python3 benchmarks/scripts/test_ontology_dataset_a.py",
+  "captured_at": "2026-12-04T06:11:32Z",
+  "captured_head": "072d3603d08415665a537c2bd6ee067a8ec53b1e",
+  "exit_code": 1
+}

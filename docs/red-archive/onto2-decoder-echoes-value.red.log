@@ -1,0 +1,20 @@
+
+running 1 test
+a_refused_value_never_appears_in_the_error_text --- FAILED
+
+failures:
+
+---- a_refused_value_never_appears_in_the_error_text stdout ----
+
+thread 'a_refused_value_never_appears_in_the_error_text' (21012657) panicked at crates/kernel/tests/ontology_codec_strict.rs:496:17:
+the error echoed the stored value: ontology relationship 'uses' cardinality: expected one of 1:1, 1:N, N:M, got 'password=hunter2'
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    a_refused_value_never_appears_in_the_error_text
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 11 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test ontology_codec_strict`
+EXIT=101

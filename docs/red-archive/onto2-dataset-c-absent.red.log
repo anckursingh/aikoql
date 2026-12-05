@@ -1,0 +1,88 @@
+FEEEEEEE
+======================================================================
+ERROR: test_every_truth_column_exists_in_the_scripts (__main__.Truth.test_every_truth_column_exists_in_the_scripts)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_dataset_c.py", line 38, in test_every_truth_column_exists_in_the_scripts
+    cols = C.script_columns()
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_dataset_c.py", line 13, in script_columns
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_source_names_are_whatever_the_harness_configures (__main__.Truth.test_source_names_are_whatever_the_harness_configures)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_dataset_c.py", line 30, in test_source_names_are_whatever_the_harness_configures
+    names = {e["child"].split(".")[0] for e in C.truth("olap", "pg")["cases"][0]["edges"]}
+                                               ~~~~~~~^^^^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_dataset_c.py", line 9, in truth
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_the_column_parser_handles_nested_parentheses (__main__.Truth.test_the_column_parser_handles_nested_parentheses)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_dataset_c.py", line 47, in test_the_column_parser_handles_nested_parentheses
+    cols = C.script_columns()
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_dataset_c.py", line 13, in script_columns
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_the_five_edges_over_the_real_tables (__main__.Truth.test_the_five_edges_over_the_real_tables)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_dataset_c.py", line 18, in test_the_five_edges_over_the_real_tables
+    t = C.truth()
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_dataset_c.py", line 9, in truth
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_the_fixture_only_table_gets_no_edge (__main__.Truth.test_the_fixture_only_table_gets_no_edge)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_dataset_c.py", line 35, in test_the_fixture_only_table_gets_no_edge
+    self.assertNotIn("device_accounts", str(C.truth()))
+                                            ~~~~~~~^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_dataset_c.py", line 9, in truth
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_the_hash_is_the_hash_of_both_scripts (__main__.Truth.test_the_hash_is_the_hash_of_both_scripts)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_dataset_c.py", line 61, in test_the_hash_is_the_hash_of_both_scripts
+    base = C.truth()["sha256"]
+           ~~~~~~~^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_dataset_c.py", line 9, in truth
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_the_truth_scores_perfectly_against_itself (__main__.Truth.test_the_truth_scores_perfectly_against_itself)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_dataset_c.py", line 71, in test_the_truth_scores_perfectly_against_itself
+    t = C.truth()
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_dataset_c.py", line 9, in truth
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+FAIL: test_every_edge_cites_text_that_still_exists (__main__.Truth.test_every_edge_cites_text_that_still_exists)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_dataset_c.py", line 54, in test_every_edge_cites_text_that_still_exists
+    self.assertEqual(len(C.CITATIONS), 5)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 0 != 5
+
+----------------------------------------------------------------------
+Ran 8 tests in 0.001s
+
+FAILED (failures=1, errors=7)
+EXIT=1

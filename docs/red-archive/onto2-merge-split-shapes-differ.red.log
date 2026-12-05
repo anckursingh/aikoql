@@ -1,0 +1,44 @@
+FF
+======================================================================
+FAIL: test_three_copies_of_the_same_people_are_the_true_merges_and_the_legacy_table_is_not (__main__.Generator.test_three_copies_of_the_same_people_are_the_true_merges_and_the_legacy_table_is_not)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_dataset_a.py", line 67, in test_three_copies_of_the_same_people_are_the_true_merges_and_the_legacy_table_is_not
+    self.assertEqual(self.ds["truth"]["cases"][0]["merges"], [["crm.accounts", "events.profiles"],
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                     ["crm.accounts", "shop.customers"], ["events.profiles", "shop.customers"]])
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: Lists differ: [['crm.accounts', 'shop.customers']] != [['crm.accounts', 'events.profiles'], ['crm.accounts', 'shop[47 chars]rs']]
+
+First differing element 0:
+['crm.accounts', 'shop.customers']
+['crm.accounts', 'events.profiles']
+
+Second list contains 2 additional elements.
+First extra element 1:
+['crm.accounts', 'shop.customers']
+
++ [['crm.accounts', 'events.profiles'],
+- [['crm.accounts', 'shop.customers']]
+? ^                                  ^
+
++  ['crm.accounts', 'shop.customers'],
+? ^                                  ^
+
++  ['events.profiles', 'shop.customers']]
+
+======================================================================
+FAIL: test_both_splits_give_the_merge_the_same_shape_and_share_only_the_one_exact_name (__main__.Generator.test_both_splits_give_the_merge_the_same_shape_and_share_only_the_one_exact_name)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_dataset_a.py", line 83, in test_both_splits_give_the_merge_the_same_shape_and_share_only_the_one_exact_name
+    self.assertEqual(cust(ds) & acc(ds), {"email"})
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: Items in the first set but not the second:
+'phone'
+
+----------------------------------------------------------------------
+Ran 2 tests in 0.010s
+
+FAILED (failures=2)
+EXIT=1

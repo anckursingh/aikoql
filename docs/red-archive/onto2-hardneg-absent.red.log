@@ -1,0 +1,117 @@
+EEEEEEEE
+======================================================================
+ERROR: test_a_database_with_no_keyed_table_gets_no_decoys (__main__.HardNeg.test_a_database_with_no_keyed_table_gets_no_decoys)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_hardneg.py", line 112, in test_a_database_with_no_keyed_table_gets_no_decoys
+    case, decoys = make_hardneg(self.root / "bare.sqlite", {"case": "bare", "split": "dev", "edges": []},
+                   ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                                self.root / "bare_out.sqlite", "s")
+                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_hardneg.py", line 6, in make_hardneg
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_a_predicted_decoy_is_a_false_positive_and_the_genuine_edge_still_scores (__main__.HardNeg.test_a_predicted_decoy_is_a_false_positive_and_the_genuine_edge_still_scores)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_hardneg.py", line 86, in test_a_predicted_decoy_is_a_false_positive_and_the_genuine_edge_still_scores
+    _, (case, decoys) = self.build()
+                        ~~~~~~~~~~^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_hardneg.py", line 46, in build
+    return out, make_hardneg(self.db, self.case, out, seed)
+                ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_hardneg.py", line 6, in make_hardneg
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_an_id_collision_is_named_for_the_parent_with_values_outside_its_range (__main__.HardNeg.test_an_id_collision_is_named_for_the_parent_with_values_outside_its_range)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_hardneg.py", line 64, in test_an_id_collision_is_named_for_the_parent_with_values_outside_its_range
+    out, (_, decoys) = self.build()
+                       ~~~~~~~~~~^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_hardneg.py", line 46, in build
+    return out, make_hardneg(self.db, self.case, out, seed)
+                ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_hardneg.py", line 6, in make_hardneg
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_no_existing_column_or_row_changes (__main__.HardNeg.test_no_existing_column_or_row_changes)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_hardneg.py", line 77, in test_no_existing_column_or_row_changes
+    out, (_, decoys) = self.build()
+                       ~~~~~~~~~~^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_hardneg.py", line 46, in build
+    return out, make_hardneg(self.db, self.case, out, seed)
+                ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_hardneg.py", line 6, in make_hardneg
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_small_int_decoys_fall_inside_the_parent_id_range (__main__.HardNeg.test_small_int_decoys_fall_inside_the_parent_id_range)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_hardneg.py", line 55, in test_small_int_decoys_fall_inside_the_parent_id_range
+    out, (_, decoys) = self.build()
+                       ~~~~~~~~~~^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_hardneg.py", line 46, in build
+    return out, make_hardneg(self.db, self.case, out, seed)
+                ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_hardneg.py", line 6, in make_hardneg
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_the_case_is_hardneg_keeps_the_genuine_edges_and_lists_its_decoys (__main__.HardNeg.test_the_case_is_hardneg_keeps_the_genuine_edges_and_lists_its_decoys)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_hardneg.py", line 49, in test_the_case_is_hardneg_keeps_the_genuine_edges_and_lists_its_decoys
+    out, (case, decoys) = self.build()
+                          ~~~~~~~~~~^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_hardneg.py", line 46, in build
+    return out, make_hardneg(self.db, self.case, out, seed)
+                ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_hardneg.py", line 6, in make_hardneg
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_the_same_seed_builds_the_same_database_and_another_seed_differs (__main__.HardNeg.test_the_same_seed_builds_the_same_database_and_another_seed_differs)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_hardneg.py", line 95, in test_the_same_seed_builds_the_same_database_and_another_seed_differs
+    a, (ca, da) = self.build("a.sqlite", "s")
+                  ~~~~~~~~~~^^^^^^^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_hardneg.py", line 46, in build
+    return out, make_hardneg(self.db, self.case, out, seed)
+                ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_hardneg.py", line 6, in make_hardneg
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_the_source_is_never_written_and_an_existing_output_is_refused (__main__.HardNeg.test_the_source_is_never_written_and_an_existing_output_is_refused)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_hardneg.py", line 103, in test_the_source_is_never_written_and_an_existing_output_is_refused
+    out, _ = self.build()
+             ~~~~~~~~~~^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_hardneg.py", line 46, in build
+    return out, make_hardneg(self.db, self.case, out, seed)
+                ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_hardneg.py", line 6, in make_hardneg
+    raise NotImplementedError
+NotImplementedError
+
+----------------------------------------------------------------------
+Ran 8 tests in 0.013s
+
+FAILED (errors=8)
+EXIT=1

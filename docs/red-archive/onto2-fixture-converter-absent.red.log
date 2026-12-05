@@ -1,0 +1,50 @@
+EEEE
+======================================================================
+ERROR: test_a_bool_is_never_read_as_an_int (__main__.Typed.test_a_bool_is_never_read_as_an_int)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_fixture.py", line 24, in test_a_bool_is_never_read_as_an_int
+    self.assertEqual(typed(False), {"Bool": False})
+                     ~~~~~^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_fixture.py", line 6, in typed
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_a_property_map_is_typed_per_key_without_a_map_wrapper (__main__.Typed.test_a_property_map_is_typed_per_key_without_a_map_wrapper)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_fixture.py", line 27, in test_a_property_map_is_typed_per_key_without_a_map_wrapper
+    self.assertEqual(typed({"version": "1.0"}, top=True), {"version": {"Text": "1.0"}})
+                     ~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_fixture.py", line 6, in typed
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_a_value_json_cannot_carry_is_refused (__main__.Typed.test_a_value_json_cannot_carry_is_refused)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_fixture.py", line 32, in test_a_value_json_cannot_carry_is_refused
+    typed(bad)
+    ~~~~~^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_fixture.py", line 6, in typed
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_every_json_kind_maps_like_json_to_value (__main__.Typed.test_every_json_kind_maps_like_json_to_value)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_fixture.py", line 14, in test_every_json_kind_maps_like_json_to_value
+    self.assertEqual(typed(None), "Null")
+                     ~~~~~^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_fixture.py", line 6, in typed
+    raise NotImplementedError
+NotImplementedError
+
+----------------------------------------------------------------------
+Ran 4 tests in 0.001s
+
+FAILED (errors=4)
+EXIT=1

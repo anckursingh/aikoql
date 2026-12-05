@@ -1,0 +1,44 @@
+{
+ "binary": "aikoql 0.5.2",
+ "dataset": "device_intel_questions",
+ "dataset_sha256": "aac7e94a65f8ffb216e74615cb20d2678575d5a0bf577cf7b8d4bba3cdc9bfd6",
+ "imports": {
+  "dangling": 0,
+  "linked": 45202
+ },
+ "label": "baseline",
+ "questions": {
+  "q0": {
+   "correct": true,
+   "unsupported": false
+  },
+  "q1": {
+   "current_updated": true,
+   "history_has_both": true,
+   "unsupported": false
+  },
+  "q2a": {
+   "fn": 0,
+   "fp": 0,
+   "precision": 1.0,
+   "recall": 1.0,
+   "tp": 8,
+   "unsupported": false
+  },
+  "q3": {
+   "fn": 5,
+   "fp": 0,
+   "precision": null,
+   "recall": 0.0,
+   "tp": 0,
+   "unsupported": true
+  },
+  "q4": {
+   "both_reachable": true,
+   "flagged": false,
+   "unsupported": false
+  }
+ },
+ "questions_version": 1,
+ "scratch_visits": 20000
+}

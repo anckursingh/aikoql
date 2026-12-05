@@ -1,0 +1,8 @@
+{
+  "id": "onto2-scorer-dsn-leak",
+  "pre_fix_commit": "99aed09908a023a7e356b815a7f34dd69c382c3b",
+  "command": "python3 benchmarks/scripts/test_ontology_score.py Output.test_redact_hides_every_common_dsn_password_form",
+  "captured_at": "2026-12-04T06:03:21Z",
+  "captured_head": "99aed09908a023a7e356b815a7f34dd69c382c3b",
+  "exit_code": 1
+}

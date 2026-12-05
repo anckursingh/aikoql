@@ -1,0 +1,44 @@
+FEE
+======================================================================
+ERROR: test_import_totals_sum_the_links_and_a_truncated_import_is_refused (__main__.Plan.test_import_totals_sum_the_links_and_a_truncated_import_is_refused)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_questions.py", line 88, in test_import_totals_sum_the_links_and_a_truncated_import_is_refused
+    self.assertEqual(Q.tally(imports), {"linked": 7, "dangling": 1})
+                     ^^^^^^^
+AttributeError: module 'ontology_questions' has no attribute 'tally'
+
+======================================================================
+ERROR: test_the_questions_hash_moves_with_the_plan_version (__main__.Plan.test_the_questions_hash_moves_with_the_plan_version)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_questions.py", line 93, in test_the_questions_hash_moves_with_the_plan_version
+    old = Q.QUESTIONS_VERSION
+          ^^^^^^^^^^^^^^^^^^^
+AttributeError: module 'ontology_questions' has no attribute 'QUESTIONS_VERSION'
+
+======================================================================
+FAIL: test_accounts_are_reached_through_both_risk_decisions_and_visits (__main__.Plan.test_accounts_are_reached_through_both_risk_decisions_and_visits)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_questions.py", line 82, in test_accounts_are_reached_through_both_risk_decisions_and_visits
+    self.assertEqual(sorted(a["q3"]["accounts"]), ["acct_0001", "acct_0002", "acct_0002"])
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: Lists differ: ['acct_0002'] != ['acct_0001', 'acct_0002', 'acct_0002']
+
+First differing element 0:
+'acct_0002'
+'acct_0001'
+
+Second list contains 2 additional elements.
+First extra element 1:
+'acct_0002'
+
+- ['acct_0002']
++ ['acct_0001', 'acct_0002', 'acct_0002']
+
+----------------------------------------------------------------------
+Ran 3 tests in 0.001s
+
+FAILED (failures=1, errors=2)
+EXIT=1

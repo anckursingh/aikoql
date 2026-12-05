@@ -1,0 +1,8 @@
+{
+  "id": "onto2-hardneg-absent",
+  "pre_fix_commit": "b5effb198918b195b142eafa052016fb79c3c5c0",
+  "command": "python3 benchmarks/scripts/test_ontology_hardneg.py",
+  "captured_at": "2026-12-04T06:08:53Z",
+  "captured_head": "b5effb198918b195b142eafa052016fb79c3c5c0",
+  "exit_code": 1
+}

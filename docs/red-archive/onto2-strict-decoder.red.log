@@ -1,0 +1,82 @@
+
+running 11 tests
+a_non_map_item_in_a_definition_list_is_refused --- FAILED
+a_mapping_without_its_source_type_or_class_is_refused_not_named_unknown --- FAILED
+a_non_text_identity_column_is_refused_never_dropped --- FAILED
+max_count_reads_back_exactly_every_u32_and_refuses_anything_else --- FAILED
+a_wrongly_typed_scalar_is_refused_and_an_absent_one_defaults --- FAILED
+non_text_values_in_text_lists_and_maps_are_refused --- FAILED
+. 7/11
+rank_reads_back_exactly_every_u32_and_refuses_anything_else --- FAILED
+. 9/11
+a_stored_value_is_read_exactly_or_refused --- FAILED
+an_unknown_cardinality_is_refused_not_dropped --- FAILED
+
+failures:
+
+---- a_non_map_item_in_a_definition_list_is_refused stdout ----
+
+thread 'a_non_map_item_in_a_definition_list_is_refused' (20626177) panicked at crates/kernel/tests/ontology_codec_strict.rs:225:22:
+classes: a non-map item must be refused, got Ok(OntologyDef { namespace: "ns", version: "1.0", classes: {"Account": ClassDef { name: "Account", parent: None, description: None, properties: ["status"] }, "Device": ClassDef { name: "Device", parent: Some("Account"), description: None, properties: [] }}, relationships: {"uses": RelDef { name: "uses", domain: Some("Account"), range: Some("Device"), cardinality: Some(OneToMany), max_count: Some(3) }}, property_defs: {"status": PropertyDef { name: "status", value_type: "Text", required: true, nullable: false }}, mappings: [MappingEntry { source: "postgres", physical_type: "accounts", class: "Account", property_map: {"state": "status"}, identity: ["tenant", "id"], links: [LinkDef { name: "uses", column: "device_id", target_source: "clickhouse", target_type: "devices", target_column: "id" }], asserts: [AssertDef { class: "Account", key_column: "id", properties: {"state": "status"}, rank: 20 }] }] })
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- a_mapping_without_its_source_type_or_class_is_refused_not_named_unknown stdout ----
+
+thread 'a_mapping_without_its_source_type_or_class_is_refused_not_named_unknown' (20626176) panicked at crates/kernel/tests/ontology_codec_strict.rs:238:22:
+a mapping without source must be refused, got Ok(OntologyDef { namespace: "ns", version: "1.0", classes: {"Account": ClassDef { name: "Account", parent: None, description: None, properties: ["status"] }, "Device": ClassDef { name: "Device", parent: Some("Account"), description: None, properties: [] }}, relationships: {"uses": RelDef { name: "uses", domain: Some("Account"), range: Some("Device"), cardinality: Some(OneToMany), max_count: Some(3) }}, property_defs: {"status": PropertyDef { name: "status", value_type: "Text", required: true, nullable: false }}, mappings: [MappingEntry { source: "unknown", physical_type: "accounts", class: "Account", property_map: {"state": "status"}, identity: ["tenant", "id"], links: [LinkDef { name: "uses", column: "device_id", target_source: "clickhouse", target_type: "devices", target_column: "id" }], asserts: [AssertDef { class: "Account", key_column: "id", properties: {"state": "status"}, rank: 20 }] }] })
+
+---- a_non_text_identity_column_is_refused_never_dropped stdout ----
+
+thread 'a_non_text_identity_column_is_refused_never_dropped' (20626178) panicked at crates/kernel/tests/ontology_codec_strict.rs:196:18:
+a non-text identity column must be refused, got Ok(OntologyDef { namespace: "ns", version: "1.0", classes: {"Account": ClassDef { name: "Account", parent: None, description: None, properties: ["status"] }, "Device": ClassDef { name: "Device", parent: Some("Account"), description: None, properties: [] }}, relationships: {"uses": RelDef { name: "uses", domain: Some("Account"), range: Some("Device"), cardinality: Some(OneToMany), max_count: Some(3) }}, property_defs: {"status": PropertyDef { name: "status", value_type: "Text", required: true, nullable: false }}, mappings: [MappingEntry { source: "postgres", physical_type: "accounts", class: "Account", property_map: {"state": "status"}, identity: ["tenant"], links: [LinkDef { name: "uses", column: "device_id", target_source: "clickhouse", target_type: "devices", target_column: "id" }], asserts: [AssertDef { class: "Account", key_column: "id", properties: {"state": "status"}, rank: 20 }] }] })
+
+---- max_count_reads_back_exactly_every_u32_and_refuses_anything_else stdout ----
+
+thread 'max_count_reads_back_exactly_every_u32_and_refuses_anything_else' (20626182) panicked at crates/kernel/tests/ontology_codec_strict.rs:144:9:
+assertion `left == right` failed: max_count 0 changed
+  left: None
+ right: Some(0)
+
+---- a_wrongly_typed_scalar_is_refused_and_an_absent_one_defaults stdout ----
+
+thread 'a_wrongly_typed_scalar_is_refused_and_an_absent_one_defaults' (20626180) panicked at crates/kernel/tests/ontology_codec_strict.rs:128:18:
+["namespace"] = Int(1) must be refused, got Ok(OntologyDef { namespace: "default", version: "1.0", classes: {"Account": ClassDef { name: "Account", parent: None, description: None, properties: ["status"] }, "Device": ClassDef { name: "Device", parent: Some("Account"), description: None, properties: [] }}, relationships: {"uses": RelDef { name: "uses", domain: Some("Account"), range: Some("Device"), cardinality: Some(OneToMany), max_count: Some(3) }}, property_defs: {"status": PropertyDef { name: "status", value_type: "Text", required: true, nullable: false }}, mappings: [MappingEntry { source: "postgres", physical_type: "accounts", class: "Account", property_map: {"state": "status"}, identity: ["tenant", "id"], links: [LinkDef { name: "uses", column: "device_id", target_source: "clickhouse", target_type: "devices", target_column: "id" }], asserts: [AssertDef { class: "Account", key_column: "id", properties: {"state": "status"}, rank: 20 }] }] })
+
+---- non_text_values_in_text_lists_and_maps_are_refused stdout ----
+
+thread 'non_text_values_in_text_lists_and_maps_are_refused' (20626183) panicked at crates/kernel/tests/ontology_codec_strict.rs:128:18:
+["classes", "0", "properties"] = List([Text("status"), Int(1)]) must be refused, got Ok(OntologyDef { namespace: "ns", version: "1.0", classes: {"Account": ClassDef { name: "Account", parent: None, description: None, properties: ["status"] }, "Device": ClassDef { name: "Device", parent: Some("Account"), description: None, properties: [] }}, relationships: {"uses": RelDef { name: "uses", domain: Some("Account"), range: Some("Device"), cardinality: Some(OneToMany), max_count: Some(3) }}, property_defs: {"status": PropertyDef { name: "status", value_type: "Text", required: true, nullable: false }}, mappings: [MappingEntry { source: "postgres", physical_type: "accounts", class: "Account", property_map: {"state": "status"}, identity: ["tenant", "id"], links: [LinkDef { name: "uses", column: "device_id", target_source: "clickhouse", target_type: "devices", target_column: "id" }], asserts: [AssertDef { class: "Account", key_column: "id", properties: {"state": "status"}, rank: 20 }] }] })
+
+---- rank_reads_back_exactly_every_u32_and_refuses_anything_else stdout ----
+
+thread 'rank_reads_back_exactly_every_u32_and_refuses_anything_else' (20626184) panicked at crates/kernel/tests/ontology_codec_strict.rs:128:18:
+["mappings", "0", "asserts", "0", "rank"] = Int(-1) must be refused, got Ok(OntologyDef { namespace: "ns", version: "1.0", classes: {"Account": ClassDef { name: "Account", parent: None, description: None, properties: ["status"] }, "Device": ClassDef { name: "Device", parent: Some("Account"), description: None, properties: [] }}, relationships: {"uses": RelDef { name: "uses", domain: Some("Account"), range: Some("Device"), cardinality: Some(OneToMany), max_count: Some(3) }}, property_defs: {"status": PropertyDef { name: "status", value_type: "Text", required: true, nullable: false }}, mappings: [MappingEntry { source: "postgres", physical_type: "accounts", class: "Account", property_map: {"state": "status"}, identity: ["tenant", "id"], links: [LinkDef { name: "uses", column: "device_id", target_source: "clickhouse", target_type: "devices", target_column: "id" }], asserts: [AssertDef { class: "Account", key_column: "id", properties: {"state": "status"}, rank: 100 }] }] })
+
+---- a_stored_value_is_read_exactly_or_refused stdout ----
+
+thread 'a_stored_value_is_read_exactly_or_refused' (20626179) panicked at crates/kernel/tests/ontology_codec_strict.rs:367:9:
+assertion `left == right` failed: seed 3: ["namespace"] was stored as Float(1.5) and read back differently
+  left: Some(Text("default"))
+ right: Some(Float(1.5))
+
+---- an_unknown_cardinality_is_refused_not_dropped stdout ----
+
+thread 'an_unknown_cardinality_is_refused_not_dropped' (20626181) panicked at crates/kernel/tests/ontology_codec_strict.rs:128:18:
+["relationships", "0", "cardinality"] = Text("1:n") must be refused, got Ok(OntologyDef { namespace: "ns", version: "1.0", classes: {"Account": ClassDef { name: "Account", parent: None, description: None, properties: ["status"] }, "Device": ClassDef { name: "Device", parent: Some("Account"), description: None, properties: [] }}, relationships: {"uses": RelDef { name: "uses", domain: Some("Account"), range: Some("Device"), cardinality: None, max_count: Some(3) }}, property_defs: {"status": PropertyDef { name: "status", value_type: "Text", required: true, nullable: false }}, mappings: [MappingEntry { source: "postgres", physical_type: "accounts", class: "Account", property_map: {"state": "status"}, identity: ["tenant", "id"], links: [LinkDef { name: "uses", column: "device_id", target_source: "clickhouse", target_type: "devices", target_column: "id" }], asserts: [AssertDef { class: "Account", key_column: "id", properties: {"state": "status"}, rank: 20 }] }] })
+
+
+failures:
+    a_mapping_without_its_source_type_or_class_is_refused_not_named_unknown
+    a_non_map_item_in_a_definition_list_is_refused
+    a_non_text_identity_column_is_refused_never_dropped
+    a_stored_value_is_read_exactly_or_refused
+    a_wrongly_typed_scalar_is_refused_and_an_absent_one_defaults
+    an_unknown_cardinality_is_refused_not_dropped
+    max_count_reads_back_exactly_every_u32_and_refuses_anything_else
+    non_text_values_in_text_lists_and_maps_are_refused
+    rank_reads_back_exactly_every_u32_and_refuses_anything_else
+
+test result: FAILED. 2 passed; 9 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test ontology_codec_strict`
+EXIT=101

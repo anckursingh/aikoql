@@ -1,0 +1,91 @@
+{
+  "classes": {
+    "List": [
+      {
+        "Map": {
+          "description": {
+            "Text": "Customer described"
+          },
+          "name": {
+            "Text": "Customer"
+          }
+        }
+      }
+    ]
+  },
+  "mappings": {
+    "List": [
+      {
+        "Map": {
+          "class": {
+            "Text": "Customer"
+          },
+          "physical_type": {
+            "Text": "customers"
+          },
+          "property_map": {
+            "Map": {
+              "email_address": {
+                "Text": "email"
+              }
+            }
+          },
+          "source": {
+            "Text": "postgres"
+          }
+        }
+      },
+      {
+        "Map": {
+          "class": {
+            "Text": "Customer"
+          },
+          "physical_type": {
+            "Text": "clients"
+          },
+          "property_map": {
+            "Map": {
+              "full_name": {
+                "Text": "name"
+              },
+              "mail": {
+                "Text": "email"
+              }
+            }
+          },
+          "source": {
+            "Text": "mongodb"
+          }
+        }
+      },
+      {
+        "Map": {
+          "class": {
+            "Text": "Customer"
+          },
+          "physical_type": {
+            "Text": "legacy_customers"
+          },
+          "property_map": {
+            "Map": {}
+          },
+          "source": {
+            "Text": "sqlite"
+          }
+        }
+      }
+    ]
+  },
+  "namespace": {
+    "Text": "crm"
+  },
+  "property_defs": {
+    "List": []
+  },
+  "relationships": {
+    "List": []
+  },
+  "version": {
+    "Text": "1.0"
+  }
+}

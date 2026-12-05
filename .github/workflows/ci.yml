@@ -869,6 +869,9 @@ jobs:
           # ...and the tooling itself: a quoted command still records valid
           # JSON, and the checker rejects a manifest that is not JSON
           bash scripts/check-red-archive-tooling.sh
+          # the ontology benchmark tooling's tests, and no leak in committed results
+          echo "Checking ontology benchmark tooling..."
+          bash scripts/check-ontology-bench.sh
           # PR6-F2 (P0-2): the gated-cell registry must be the only skip
           # source and every registered name must exist in the tree.
           echo "Checking gated-cell registry..."

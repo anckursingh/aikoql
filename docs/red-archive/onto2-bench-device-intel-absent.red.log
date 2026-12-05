@@ -1,0 +1,15 @@
+E
+======================================================================
+ERROR: test_the_case_runs_end_to_end_and_no_secret_reaches_any_output (__main__.DeviceIntel.test_the_case_runs_end_to_end_and_no_secret_reaches_any_output)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_bench.py", line 89, in test_the_case_runs_end_to_end_and_no_secret_reaches_any_output
+    s = B.run_device_intel(BIN, label="test", fixture_out=fixture)
+        ^^^^^^^^^^^^^^^^^^
+AttributeError: module 'ontology_bench' has no attribute 'run_device_intel'
+
+----------------------------------------------------------------------
+Ran 1 test in 0.002s
+
+FAILED (errors=1)
+EXIT=1

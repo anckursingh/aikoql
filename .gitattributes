@@ -1,2 +1,5 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+# Golden files compared byte for byte: never convert line endings on checkout.
+crates/kernel/tests/fixtures/ontology-legacy/*.json text eol=lf

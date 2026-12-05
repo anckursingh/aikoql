@@ -1,0 +1,530 @@
+EEEEEEEEEEEEEEEEEEEEEEEFFEFEEEEEEEEEEEEEFE
+======================================================================
+ERROR: test_a_case_the_harness_failed_on_is_all_misses_and_marked_failed (__main__.Counts.test_a_case_the_harness_failed_on_is_all_misses_and_marked_failed)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score.py", line 123, in test_a_case_the_harness_failed_on_is_all_misses_and_marked_failed
+    r = score(t, p)
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_score.py", line 16, in score
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_a_composite_key_matches_in_any_pair_order_but_not_mispaired (__main__.Counts.test_a_composite_key_matches_in_any_pair_order_but_not_mispaired)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score.py", line 72, in test_a_composite_key_matches_in_any_pair_order_but_not_mispaired
+    self.assertEqual(score(truth(("db", "dev", [t])), preds(("db", [permuted])))["micro"]["tp"], 1)
+                     ~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_score.py", line 16, in score
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_a_dotted_name_is_one_identifier_not_two (__main__.Counts.test_a_dotted_name_is_one_identifier_not_two)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score.py", line 82, in test_a_dotted_name_is_one_identifier_not_two
+    self.assertEqual(score(truth(("db", "dev", [t])), preds(("db", [p])))["micro"]["tp"], 0)
+                     ~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_score.py", line 16, in score
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_a_duplicate_prediction_counts_once_and_is_reported (__main__.Counts.test_a_duplicate_prediction_counts_once_and_is_reported)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score.py", line 85, in test_a_duplicate_prediction_counts_once_and_is_reported
+    r = score(truth(("db", "dev", [ORDERS])), preds(("db", [ORDERS, copy.deepcopy(ORDERS)])))
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_score.py", line 16, in score
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_a_perfect_prediction_scores_one (__main__.Counts.test_a_perfect_prediction_scores_one)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score.py", line 38, in test_a_perfect_prediction_scores_one
+    r = score(truth(("db", "dev", [ORDERS, LINES])), preds(("db", [ORDERS, LINES])))
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_score.py", line 16, in score
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_a_reversed_edge_is_a_false_positive_and_a_false_negative (__main__.Counts.test_a_reversed_edge_is_a_false_positive_and_a_false_negative)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score.py", line 60, in test_a_reversed_edge_is_a_false_positive_and_a_false_negative
+    r = score(truth(("db", "dev", [ORDERS])), preds(("db", [rev])))
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_score.py", line 16, in score
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_a_threshold_drops_low_scores_and_an_unscored_edge_always_counts (__main__.Counts.test_a_threshold_drops_low_scores_and_an_unscored_edge_always_counts)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score.py", line 115, in test_a_threshold_drops_low_scores_and_an_unscored_edge_always_counts
+    r = score(truth(("db", "dev", [ORDERS, LINES])), preds(("db", [low, LINES])), threshold=0.5)
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_score.py", line 16, in score
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_case_and_quoting_do_not_matter (__main__.Counts.test_case_and_quoting_do_not_matter)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score.py", line 77, in test_case_and_quoting_do_not_matter
+    self.assertEqual(score(truth(("db", "dev", [ORDERS])), preds(("db", [p])))["micro"]["tp"], 1)
+                     ~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_score.py", line 16, in score
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_counts_are_kept_per_split (__main__.Counts.test_counts_are_kept_per_split)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score.py", line 106, in test_counts_are_kept_per_split
+    r = score(truth(("a", "dev", [ORDERS]), ("b", "heldout", [LINES]), ("c", "hardneg", [])),
+              preds(("a", [ORDERS]), ("b", []), ("c", [LINES])))
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_score.py", line 16, in score
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_macro_skips_cases_whose_metric_is_unknown (__main__.Counts.test_macro_skips_cases_whose_metric_is_unknown)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score.py", line 101, in test_macro_skips_cases_whose_metric_is_unknown
+    r = score(truth(("a", "dev", [ORDERS]), ("b", "dev", [LINES])), preds(("a", [ORDERS]), ("b", [])))
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_score.py", line 16, in score
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_micro_and_macro_match_a_hand_worked_example (__main__.Counts.test_micro_and_macro_match_a_hand_worked_example)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score.py", line 92, in test_micro_and_macro_match_a_hand_worked_example
+    r = score(truth(("a", "dev", [ORDERS, LINES]), ("b", "dev", [ORDERS])),
+              preds(("a", [ORDERS, LINES, wrong1, wrong2]), ("b", [ORDERS])))
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_score.py", line 16, in score
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_no_predictions_is_recall_zero_and_precision_unknown (__main__.Counts.test_no_predictions_is_recall_zero_and_precision_unknown)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score.py", line 43, in test_no_predictions_is_recall_zero_and_precision_unknown
+    r = score(truth(("db", "dev", [ORDERS])), preds(("db", [])))
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_score.py", line 16, in score
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_no_truth_is_precision_zero_and_recall_unknown (__main__.Counts.test_no_truth_is_precision_zero_and_recall_unknown)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score.py", line 49, in test_no_truth_is_precision_zero_and_recall_unknown
+    r = score(truth(("db", "hardneg", [])), preds(("db", [ORDERS])))
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_score.py", line 16, in score
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_nothing_at_all_is_unknown_never_perfect (__main__.Counts.test_nothing_at_all_is_unknown_never_perfect)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score.py", line 54, in test_nothing_at_all_is_unknown_never_perfect
+    r = score(truth(("db", "dev", [])), preds(("db", [])))
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_score.py", line 16, in score
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_same_tables_other_columns_is_named_wrong_columns (__main__.Counts.test_same_tables_other_columns_is_named_wrong_columns)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score.py", line 65, in test_same_tables_other_columns_is_named_wrong_columns
+    r = score(truth(("db", "dev", [ORDERS])), preds(("db", [edge("orders", ["seller_id"], "customers", ["id"])])))
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_score.py", line 16, in score
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_a_duplicate_prediction_changes_no_score (__main__.Laws.test_a_duplicate_prediction_changes_no_score)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score.py", line 360, in test_a_duplicate_prediction_changes_no_score
+    self.each(law)
+    ~~~~~~~~~^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score.py", line 315, in each
+    law(rng, t, p)
+    ~~~^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score.py", line 356, in law
+    before = score(t, p)
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_score.py", line 16, in score
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_adding_a_false_edge_adds_one_false_positive (__main__.Laws.test_adding_a_false_edge_adds_one_false_positive)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score.py", line 390, in test_adding_a_false_edge_adds_one_false_positive
+    self.each(law)
+    ~~~~~~~~~^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score.py", line 315, in each
+    law(rng, t, p)
+    ~~~^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score.py", line 382, in law
+    before = score(t, p)
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_score.py", line 16, in score
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_adding_a_missed_true_edge_moves_one_miss_to_a_hit (__main__.Laws.test_adding_a_missed_true_edge_moves_one_miss_to_a_hit)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score.py", line 377, in test_adding_a_missed_true_edge_moves_one_miss_to_a_hit
+    self.each(law)
+    ~~~~~~~~~^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score.py", line 315, in each
+    law(rng, t, p)
+    ~~~^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score.py", line 365, in law
+    before = score(t, p)
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_score.py", line 16, in score
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_counts_equal_a_brute_force_counter (__main__.Laws.test_counts_equal_a_brute_force_counter)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score.py", line 320, in test_counts_equal_a_brute_force_counter
+    self.each(lambda rng, t, p: self.assertEqual(counts(score(t, p)), brute(t, p)))
+    ~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score.py", line 315, in each
+    law(rng, t, p)
+    ~~~^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score.py", line 320, in <lambda>
+    self.each(lambda rng, t, p: self.assertEqual(counts(score(t, p)), brute(t, p)))
+                                                        ~~~~~^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_score.py", line 16, in score
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_raising_the_threshold_never_raises_recall (__main__.Laws.test_raising_the_threshold_never_raises_recall)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score.py", line 418, in test_raising_the_threshold_never_raises_recall
+    self.each(law)
+    ~~~~~~~~~^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score.py", line 315, in each
+    law(rng, t, p)
+    ~~~^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score.py", line 414, in law
+    r_lo, r_hi = score(t, p, threshold=lo)["micro"]["recall"], score(t, p, threshold=hi)["micro"]["recall"]
+                 ~~~~~^^^^^^^^^^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_score.py", line 16, in score
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_renaming_through_a_bijection_keeps_the_scores (__main__.Laws.test_renaming_through_a_bijection_keeps_the_scores)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score.py", line 349, in test_renaming_through_a_bijection_keeps_the_scores
+    self.each(law)
+    ~~~~~~~~~^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score.py", line 315, in each
+    law(rng, t, p)
+    ~~~^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score.py", line 335, in law
+    before = score(t, p)
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_score.py", line 16, in score
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_shuffling_changes_nothing (__main__.Laws.test_shuffling_changes_nothing)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score.py", line 331, in test_shuffling_changes_nothing
+    self.each(law)
+    ~~~~~~~~~^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score.py", line 315, in each
+    law(rng, t, p)
+    ~~~^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score.py", line 324, in law
+    before = score(t, p)
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_score.py", line 16, in score
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_splitting_a_case_keeps_the_micro_counts (__main__.Laws.test_splitting_a_case_keeps_the_micro_counts)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score.py", line 409, in test_splitting_a_case_keeps_the_micro_counts
+    self.each(law)
+    ~~~~~~~~~^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score.py", line 315, in each
+    law(rng, t, p)
+    ~~~^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score.py", line 394, in law
+    before = counts(score(t, p))
+                    ~~~~~^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_score.py", line 16, in score
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_redact_hides_passwords_in_urls_and_secret_keys (__main__.Output.test_redact_hides_passwords_in_urls_and_secret_keys)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score.py", line 231, in test_redact_hides_passwords_in_urls_and_secret_keys
+    r = redact({"url": "https://a:b@x/y", "plain": "https://x/y", "Token": "t", "client_secret": "s", "n": 3})
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_score.py", line 12, in redact
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_a_case_missing_from_the_predictions_is_refused (__main__.Refusals.test_a_case_missing_from_the_predictions_is_refused)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score.py", line 160, in test_a_case_missing_from_the_predictions_is_refused
+    self.refused(truth(("a", "dev", [ORDERS]), ("b", "dev", [])), preds(("a", [ORDERS])), "b")
+    ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score.py", line 132, in refused
+    score(t, p, **kw)
+    ~~~~~^^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_score.py", line 16, in score
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_a_case_not_in_the_truth_is_refused (__main__.Refusals.test_a_case_not_in_the_truth_is_refused)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score.py", line 163, in test_a_case_not_in_the_truth_is_refused
+    self.refused(truth(("a", "dev", [ORDERS])), preds(("a", [ORDERS]), ("zzz", [])), "zzz")
+    ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score.py", line 132, in refused
+    score(t, p, **kw)
+    ~~~~~^^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_score.py", line 16, in score
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_a_dataset_hash_mismatch_is_refused (__main__.Refusals.test_a_dataset_hash_mismatch_is_refused)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score.py", line 138, in test_a_dataset_hash_mismatch_is_refused
+    self.refused(truth(("db", "dev", [ORDERS])), p, "sha256")
+    ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score.py", line 132, in refused
+    score(t, p, **kw)
+    ~~~~~^^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_score.py", line 16, in score
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_a_known_category_lands_on_its_error (__main__.Refusals.test_a_known_category_lands_on_its_error)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score.py", line 185, in test_a_known_category_lands_on_its_error
+    r = score(truth(("db", "dev", [ORDERS])), p)
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_score.py", line 16, in score
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_a_missing_field_is_refused (__main__.Refusals.test_a_missing_field_is_refused)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score.py", line 148, in test_a_missing_field_is_refused
+    self.refused(truth(("db", "dev", [ORDERS])), preds(("db", [bad])), "parent")
+    ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score.py", line 132, in refused
+    score(t, p, **kw)
+    ~~~~~^^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_score.py", line 16, in score
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_a_non_text_identifier_is_refused (__main__.Refusals.test_a_non_text_identifier_is_refused)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score.py", line 154, in test_a_non_text_identifier_is_refused
+    self.refused(truth(("db", "dev", [edge("a", [1], "b", ["y"])])), preds(("db", [])), "child_cols")
+    ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score.py", line 132, in refused
+    score(t, p, **kw)
+    ~~~~~^^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_score.py", line 16, in score
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_a_repeated_case_is_refused (__main__.Refusals.test_a_repeated_case_is_refused)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score.py", line 166, in test_a_repeated_case_is_refused
+    self.refused(truth(("a", "dev", [ORDERS]), ("a", "dev", [])), preds(("a", [ORDERS])), "a")
+    ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score.py", line 132, in refused
+    score(t, p, **kw)
+    ~~~~~^^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_score.py", line 16, in score
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_a_score_outside_zero_to_one_or_not_a_number_is_refused (__main__.Refusals.test_a_score_outside_zero_to_one_or_not_a_number_is_refused)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score.py", line 170, in test_a_score_outside_zero_to_one_or_not_a_number_is_refused
+    self.refused(truth(("db", "dev", [ORDERS])), preds(("db", [dict(ORDERS, score=bad)])), "score")
+    ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score.py", line 132, in refused
+    score(t, p, **kw)
+    ~~~~~^^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_score.py", line 16, in score
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_an_annotation_for_an_edge_that_is_no_error_is_refused (__main__.Refusals.test_an_annotation_for_an_edge_that_is_no_error_is_refused)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score.py", line 180, in test_an_annotation_for_an_edge_that_is_no_error_is_refused
+    self.refused(truth(("db", "dev", [ORDERS])), p, "annotation")
+    ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score.py", line 132, in refused
+    score(t, p, **kw)
+    ~~~~~^^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_score.py", line 16, in score
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_an_unknown_category_is_refused_not_filed_as_other (__main__.Refusals.test_an_unknown_category_is_refused_not_filed_as_other)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score.py", line 175, in test_an_unknown_category_is_refused_not_filed_as_other
+    self.refused(truth(("db", "dev", [ORDERS])), p, "category")
+    ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score.py", line 132, in refused
+    score(t, p, **kw)
+    ~~~~~^^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_score.py", line 16, in score
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_an_unknown_split_is_refused (__main__.Refusals.test_an_unknown_split_is_refused)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score.py", line 157, in test_an_unknown_split_is_refused
+    self.refused(truth(("db", "test", [ORDERS])), preds(("db", [])), "split")
+    ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score.py", line 132, in refused
+    score(t, p, **kw)
+    ~~~~~^^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_score.py", line 16, in score
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_empty_columns_are_refused (__main__.Refusals.test_empty_columns_are_refused)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score.py", line 144, in test_empty_columns_are_refused
+    self.refused(truth(("db", "dev", [edge("a", [], "b", [])])), preds(("db", [])), "child_cols")
+    ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score.py", line 132, in refused
+    score(t, p, **kw)
+    ~~~~~^^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_score.py", line 16, in score
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_non_list_columns_are_refused (__main__.Refusals.test_non_list_columns_are_refused)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score.py", line 151, in test_non_list_columns_are_refused
+    self.refused(truth(("db", "dev", [ORDERS])), preds(("db", [edge("a", "x", "b", "y")])), "child_cols")
+    ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score.py", line 132, in refused
+    score(t, p, **kw)
+    ~~~~~^^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_score.py", line 16, in score
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_unequal_composite_lengths_are_refused (__main__.Refusals.test_unequal_composite_lengths_are_refused)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score.py", line 141, in test_unequal_composite_lengths_are_refused
+    self.refused(truth(("db", "dev", [ORDERS])), preds(("db", [edge("a", ["x", "y"], "b", ["z"])])), "child_cols")
+    ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score.py", line 132, in refused
+    score(t, p, **kw)
+    ~~~~~^^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_score.py", line 16, in score
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+FAIL: test_bad_input_exits_nonzero_with_a_named_error_and_writes_nothing (__main__.Output.test_bad_input_exits_nonzero_with_a_named_error_and_writes_nothing)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score.py", line 215, in test_bad_input_exits_nonzero_with_a_named_error_and_writes_nothing
+    self.assertNotEqual(proc.returncode, 0)
+    ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^
+AssertionError: 0 == 0
+
+======================================================================
+FAIL: test_no_secret_or_data_value_reaches_the_results_file (__main__.Output.test_no_secret_or_data_value_reaches_the_results_file)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score.py", line 228, in test_no_secret_or_data_value_reaches_the_results_file
+    self.assertIn(b"postgres://u:***@h:5432/db", body)
+    ~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: b'postgres://u:***@h:5432/db' not found in b''
+
+======================================================================
+FAIL: test_two_runs_write_byte_identical_results (__main__.Output.test_two_runs_write_byte_identical_results)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score.py", line 210, in test_two_runs_write_byte_identical_results
+    self.assertTrue(b1)
+    ~~~~~~~~~~~~~~~^^^^
+AssertionError: b'' is not true
+
+======================================================================
+FAIL: test_the_categories_are_the_twelve_of_the_taxonomy (__main__.Refusals.test_the_categories_are_the_twelve_of_the_taxonomy)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score.py", line 189, in test_the_categories_are_the_twelve_of_the_taxonomy
+    self.assertEqual(len(CATEGORIES), 12)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 0 != 12
+
+----------------------------------------------------------------------
+Ran 42 tests in 0.059s
+
+FAILED (failures=4, errors=38)
+EXIT=1

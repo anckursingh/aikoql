@@ -1,0 +1,15 @@
+F
+======================================================================
+FAIL: test_an_import_row_limit_is_written_only_where_set (__main__.Parse.test_an_import_row_limit_is_written_only_where_set)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_harness.py", line 69, in test_an_import_row_limit_is_written_only_where_set
+    self.assertEqual(text.count("import_max_rows"), 1)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 0 != 1
+
+----------------------------------------------------------------------
+Ran 1 test in 0.000s
+
+FAILED (failures=1)
+EXIT=1
