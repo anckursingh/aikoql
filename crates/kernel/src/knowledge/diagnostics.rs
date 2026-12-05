@@ -38,8 +38,10 @@ pub const AREAS: &[&str] = &[
     "CODEC", "MIGRATE", "STRUCT", "TYPE", "GRAPH", "MAP", "REL", "METRIC", "GOV", "SEC", "COMPAT",
 ];
 
-/// The schema sections a diagnostic may point at: top-level keys of a stored ontology.
+/// The schema sections a diagnostic may point at: top-level keys of a stored ontology, or `record`
+/// for a whole proposal, evidence or discovery run record.
 pub const SECTIONS: &[&str] = &[
+    "record",
     "schema_version",
     "namespace",
     "version",
@@ -103,6 +105,20 @@ pub const DIAGNOSTIC_CODES: &[DiagnosticCode] = &[
         severity: Severity::Warning,
         summary: "the proposal comes from an experimental extractor that has not been evaluated",
         remediation: "review it by hand before using it; it is not evidence on its own",
+    },
+    DiagnosticCode {
+        code: "ONT-STRUCT-001",
+        area: "STRUCT",
+        severity: Severity::Error,
+        summary: "a proposal, evidence or discovery run record does not decode",
+        remediation: "write these records through discovery, which builds them whole",
+    },
+    DiagnosticCode {
+        code: "ONT-STRUCT-002",
+        area: "STRUCT",
+        severity: Severity::Error,
+        summary: "a proposal, evidence or discovery run record is not stored under its content id",
+        remediation: "store each record under the id its content names, as discovery does",
     },
 ];
 

@@ -1,0 +1,268 @@
+//! What the kernel lets be stored as a proposal, a piece of evidence or a discovery run: a record
+//! that decodes, under the one id its content names. Anything else is refused on every write
+//! path, by code, without echoing what was stored.
+
+use aikoql_kernel::knowledge::proposal::{
+    run_id, EvidenceDef, ProposalDef, ProposalKind, RunDef, SourceRef, EVIDENCE_TYPE,
+    PROPOSAL_TYPE, RUN_TYPE,
+};
+use aikoql_kernel::*;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+const CANARY: &str = "canary-5d21-stored-text";
+
+fn kernel() -> Kernel {
+    Kernel::open(
+        Arc::new(MemoryEngine::new()),
+        Arc::new(ManualClock::new(10_000)),
+        0xC0FFEE,
+    )
+    .unwrap()
+}
+
+fn ctx(tenant: Option<&str>) -> KnowledgeContext {
+    let s = Subject::with_roles("alice", &["admin"]);
+    KnowledgeContext::new(match tenant {
+        Some(t) => s.in_tenant(t),
+        None => s,
+    })
+}
+
+fn meta(type_name: &str, tenant: Option<&str>) -> Metadata {
+    Metadata {
+        type_name: type_name.into(),
+        tenant: tenant.map(String::from),
+        schema_version: 1,
+        tags: vec![],
+    }
+}
+
+fn t(s: &str) -> Value {
+    Value::Text(s.into())
+}
+
+fn source(name: &str, snapshot: &str) -> SourceRef {
+    SourceRef {
+        source: name.into(),
+        snapshot: Some(snapshot.into()),
+        ..Default::default()
+    }
+}
+
+fn a_run() -> RunDef {
+    RunDef {
+        sources: vec![source("crm", "fp-1"), source("shop", "fp-2")],
+        policies: vec!["suggest_identities/1".into(), "suggest_links/1".into()],
+        created_at: 1_000,
+        proposal_count: 1,
+        evidence_count: 1,
+        ..Default::default()
+    }
+}
+
+fn a_proposal(run: KOID) -> ProposalDef {
+    ProposalDef {
+        namespace: "sources".into(),
+        kind: ProposalKind::Identity,
+        candidate: Value::Map(BTreeMap::from([
+            ("container".to_string(), t("crm.customers")),
+            ("note".to_string(), t(CANARY)),
+        ])),
+        method: "suggest_identities".into(),
+        method_version: "1".into(),
+        policy_version: "suggest_identities/1".into(),
+        score: Some(0.9),
+        created_at: 1_000,
+        run,
+        ..Default::default()
+    }
+}
+
+fn an_evidence() -> EvidenceDef {
+    EvidenceDef {
+        subject: "crm.customers".into(),
+        method: "suggest_identities".into(),
+        method_version: "1".into(),
+        observed_at: 1_000,
+        summary: BTreeMap::from([("reason".to_string(), t(CANARY))]),
+        ..Default::default()
+    }
+}
+
+/// (type, properties, the id its content names) for one record of each reserved type.
+fn records(tenant: Option<&str>) -> Vec<(&'static str, PropertyMap, KOID)> {
+    let run = a_run();
+    let p = a_proposal(run.id(tenant));
+    let e = an_evidence();
+    vec![
+        (PROPOSAL_TYPE, p.to_property_map(), p.id(tenant).unwrap()),
+        (EVIDENCE_TYPE, e.to_property_map(), e.id(tenant).unwrap()),
+        (RUN_TYPE, run.to_property_map(), run.id(tenant)),
+    ]
+}
+
+fn create(
+    ty: &str,
+    tenant: Option<&str>,
+    koid: Option<KOID>,
+    props: PropertyMap,
+) -> RememberRequest {
+    let mut r = RememberRequest::create(ctx(tenant), meta(ty, tenant));
+    r.koid = koid;
+    r.properties = props;
+    r
+}
+
+fn refused_with(res: KResult<impl std::fmt::Debug>, code: &str) {
+    let e = res.expect_err("the write was accepted").to_string();
+    assert!(e.contains(code), "{code}: {e}");
+    assert!(!e.contains(CANARY), "the refusal echoes stored text: {e}");
+}
+
+#[test]
+fn a_record_is_stored_only_under_the_id_of_its_content() {
+    for tenant in [None, Some("acme")] {
+        let other = if tenant.is_some() { None } else { Some("acme") };
+        let foreign = records(other);
+        for ((ty, props, id), (_, _, foreign_id)) in records(tenant).into_iter().zip(foreign) {
+            let k = kernel();
+            let wrong = KOID([0xAB; 16]);
+            for koid in [Some(wrong), None, Some(foreign_id)] {
+                let r = create(ty, tenant, koid, props.clone());
+                refused_with(k.remember(r), "ONT-STRUCT-002");
+            }
+            // the same refusal inside a batch takes the whole batch down
+            let mut ok = RememberRequest::create(ctx(tenant), meta("note", tenant));
+            ok.properties.insert("n".into(), Value::Int(1));
+            let bad = create(ty, tenant, Some(wrong), props.clone());
+            let ops = vec![
+                TransactionOp::new(ctx(tenant), ok),
+                TransactionOp::new(ctx(tenant), bad),
+            ];
+            refused_with(k.transact(ops), "ONT-STRUCT-002");
+            let notes = k
+                .scan_by_type(&Subject::with_roles("alice", &["admin"]), "note")
+                .unwrap();
+            assert!(notes.is_empty(), "{ty}: half a refused batch landed");
+
+            let stored = k.remember(create(ty, tenant, Some(id), props)).unwrap();
+            assert_eq!(stored.koid, id, "{ty} {tenant:?}");
+        }
+    }
+}
+
+#[test]
+fn a_record_that_does_not_decode_is_refused_by_code() {
+    let k = kernel();
+    for (ty, mut props, _) in records(None) {
+        // a required field of each type, made the wrong shape
+        let key = match ty {
+            PROPOSAL_TYPE => "kind",
+            EVIDENCE_TYPE => "subject",
+            _ => "policies",
+        };
+        props.insert(key.into(), Value::Int(7));
+        props.insert("note".into(), t(CANARY));
+        let r = create(ty, None, Some(KOID([1; 16])), props);
+        refused_with(k.remember(r), "ONT-STRUCT-001");
+    }
+}
+
+#[test]
+fn a_newer_record_schema_is_refused() {
+    let k = kernel();
+    for (ty, mut props, id) in records(None) {
+        props.insert("schema_version".into(), Value::Int(2));
+        refused_with(
+            k.remember(create(ty, None, Some(id), props)),
+            "ONT-CODEC-001",
+        );
+    }
+}
+
+#[test]
+fn an_update_must_keep_naming_the_same_record() {
+    let k = kernel();
+    let run = a_run();
+    let p = a_proposal(run.id(None));
+    let id = p.id(None).unwrap();
+    k.remember(create(PROPOSAL_TYPE, None, Some(id), p.to_property_map()))
+        .unwrap();
+
+    // more evidence for the same proposal is the same record
+    let mut more = p.clone();
+    more.evidence_refs = vec![KOID([3; 16])];
+    let mut r = RememberRequest::update(ctx(None), id, meta(PROPOSAL_TYPE, None));
+    r.properties = more.to_property_map();
+    assert_eq!(k.remember(r).unwrap().version, 2);
+
+    // another candidate is another proposal: it can't take this one's place
+    let mut other = p;
+    other.candidate = Value::Map(BTreeMap::from([("container".to_string(), t("crm.orders"))]));
+    let mut r = RememberRequest::update(ctx(None), id, meta(PROPOSAL_TYPE, None));
+    r.properties = other.to_property_map();
+    refused_with(k.remember(r), "ONT-STRUCT-002");
+}
+
+#[test]
+fn a_run_is_named_by_its_sources_and_policies_in_any_order() {
+    let run = a_run();
+    let id = run.id(None);
+    assert_eq!(id, run_id(None, &run.sources, &run.policies));
+
+    let mut reordered = run.clone();
+    reordered.sources.reverse();
+    reordered.policies.reverse();
+    reordered.created_at = 9_999;
+    reordered.proposal_count = 40;
+    reordered.evidence_count = 70;
+    assert_eq!(
+        reordered.id(None),
+        id,
+        "order, time and counts don't name a run"
+    );
+
+    assert_ne!(run.id(Some("acme")), id, "a tenant's run is its own");
+    let mut changed = run.clone();
+    changed.sources[0].snapshot = Some("fp-3".into());
+    assert_ne!(changed.id(None), id, "another snapshot is another run");
+    let mut changed = run.clone();
+    changed.policies[0] = "suggest_identities/2".into();
+    assert_ne!(changed.id(None), id, "another policy is another run");
+
+    let back = RunDef::from_property_map(&run.to_property_map()).unwrap();
+    assert_eq!(back, run);
+}
+
+#[test]
+fn a_record_a_newer_server_stored_is_not_overwritten() {
+    let store = Arc::new(MemoryEngine::new());
+    let clock = Arc::new(ManualClock::new(10_000));
+    let newer = Kernel::open(store.clone(), clock.clone(), 0xC0FFEE)
+        .unwrap()
+        .with_known_record_schema(2);
+    let mut stored = Vec::new();
+    for (ty, mut props, id) in records(None) {
+        props.insert("schema_version".into(), Value::Int(2));
+        newer
+            .remember(create(ty, None, Some(id), props.clone()))
+            .unwrap();
+        stored.push((ty, props, id));
+    }
+    drop(newer);
+
+    let k = Kernel::open(store, clock, 0xC0FFEE).unwrap();
+    for (ty, props, id) in stored {
+        // the same content again loses nothing
+        let mut same = RememberRequest::update(ctx(None), id, meta(ty, None));
+        same.properties = props.clone();
+        k.remember(same).unwrap();
+        // anything else would drop what the newer server meant
+        let mut older = props;
+        older.remove("schema_version");
+        let mut r = RememberRequest::update(ctx(None), id, meta(ty, None));
+        r.properties = older;
+        refused_with(k.remember(r), "ONT-CODEC-001");
+    }
+}

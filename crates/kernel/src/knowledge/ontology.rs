@@ -464,7 +464,7 @@ fn diagnostic(code: &str, koid: Option<&KOID>) -> KError {
     diagnostic_at(code, koid, "schema_version")
 }
 
-fn diagnostic_at(code: &str, koid: Option<&KOID>, section: &str) -> KError {
+pub(crate) fn diagnostic_at(code: &str, koid: Option<&KOID>, section: &str) -> KError {
     let d = Diagnostic::new(code, koid, section).expect("a code and section in the table");
     KError::InvalidObject(d.to_string())
 }

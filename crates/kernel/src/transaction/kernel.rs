@@ -698,6 +698,8 @@ pub struct Kernel {
     constraint_caps: ConstraintCapabilities,
     /// The highest ontology `schema_version` this kernel writes; see `with_known_ontology_schema`.
     known_ontology_schema: u32,
+    /// The highest proposal, evidence and run record `schema_version` this kernel writes.
+    known_record_schema: u32,
     /// Whether an ontology save may define one relationship name on two domains.
     shared_relationship_names: bool,
     relationships: Arc<RelationshipManager>,
@@ -920,6 +922,7 @@ impl Kernel {
             violation_events: Arc::new(Mutex::new(VecDeque::new())),
             constraint_caps,
             known_ontology_schema: crate::knowledge::ontology::SCHEMA_VERSION,
+            known_record_schema: crate::knowledge::proposal::PROPOSAL_SCHEMA_VERSION,
             shared_relationship_names:
                 crate::knowledge::ontology::SHARED_RELATIONSHIP_NAMES_WRITABLE,
             relationships,
@@ -1019,6 +1022,14 @@ impl Kernel {
     /// a newer server writing to a store that this build then opens.
     pub fn with_known_ontology_schema(mut self, n: u32) -> Self {
         self.known_ontology_schema = n;
+        self
+    }
+
+    /// Writes proposal, evidence and run records up to `schema_version` `n` instead of this build's
+    /// [`PROPOSAL_SCHEMA_VERSION`](crate::knowledge::proposal::PROPOSAL_SCHEMA_VERSION). Tests use
+    /// it to stand in for a newer server.
+    pub fn with_known_record_schema(mut self, n: u32) -> Self {
+        self.known_record_schema = n;
         self
     }
 
@@ -1353,6 +1364,7 @@ impl Kernel {
             violation_events: self.violation_events.clone(),
             constraint_caps: self.constraint_caps,
             known_ontology_schema: self.known_ontology_schema,
+            known_record_schema: self.known_record_schema,
             shared_relationship_names: self.shared_relationship_names,
             relationships: self.relationships.clone(),
             objects: self.objects.clone(),
@@ -2541,6 +2553,11 @@ impl Kernel {
                 self.known_ontology_schema,
                 self.shared_relationship_names,
             )?;
+            crate::knowledge::proposal::check_record_write(
+                &ko,
+                head.as_ref(),
+                self.known_record_schema,
+            )?;
             let schemas = self.schemas.read().unwrap();
             schemas.validate(&ko, self.constraint_caps.not_null)?;
             // MRFC-0060 Phase C4/C5/C7: domain + check constraint evaluation (skip if backend native)
@@ -3017,6 +3034,11 @@ impl Kernel {
                     r.head.as_ref(),
                     self.known_ontology_schema,
                     self.shared_relationship_names,
+                )?;
+                crate::knowledge::proposal::check_record_write(
+                    &ko,
+                    r.head.as_ref(),
+                    self.known_record_schema,
                 )?;
                 let schemas = self.schemas.read().unwrap();
                 schemas.validate(&ko, self.constraint_caps.not_null)?;

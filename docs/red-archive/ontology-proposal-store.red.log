@@ -1,0 +1,12 @@
+   Compiling aikoql-kernel v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/kernel)
+error[E0432]: unresolved imports `aikoql_kernel::knowledge::proposal::run_id`, `aikoql_kernel::knowledge::proposal::RunDef`, `aikoql_kernel::knowledge::proposal::RUN_TYPE`
+ --> crates/kernel/tests/ontology_proposal_store.rs:6:5
+  |
+6 |     run_id, EvidenceDef, ProposalDef, ProposalKind, RunDef, SourceRef, EVIDENCE_TYPE,
+  |     ^^^^^^ no `run_id` in `knowledge::proposal`     ^^^^^^ no `RunDef` in `knowledge::proposal`
+7 |     PROPOSAL_TYPE, RUN_TYPE,
+  |                    ^^^^^^^^ no `RUN_TYPE` in `knowledge::proposal`
+
+For more information about this error, try `rustc --explain E0432`.
+error: could not compile `aikoql-kernel` (test "ontology_proposal_store") due to 1 previous error
+EXIT=101

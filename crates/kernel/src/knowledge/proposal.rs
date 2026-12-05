@@ -10,8 +10,9 @@
 //! makes it one. Both records keep every key this server does not know, like the ontology codec.
 
 use super::codec::encode_value;
+use super::ontology::diagnostic_at;
 use super::ontology::{opt_list, opt_text, stored_schema_version, text_list, wrong, Extra};
-use crate::{KError, KResult, PropertyMap, Value, KOID};
+use crate::{KError, KResult, KnowledgeObject, PropertyMap, Value, KOID};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
@@ -21,6 +22,8 @@ pub const PROPOSAL_TYPE: &str = "aikoql:proposal";
 pub const EVIDENCE_TYPE: &str = "aikoql:evidence";
 /// The newest proposal and evidence schema this server writes.
 pub const PROPOSAL_SCHEMA_VERSION: u32 = 1;
+/// The type of a stored discovery run: what one run saw and which policies it ran.
+pub const RUN_TYPE: &str = "aikoql:discovery_run";
 
 /// A closed set of names plus any other text, kept as written: a newer server may add names.
 macro_rules! text_enum {
@@ -732,4 +735,165 @@ impl EvidenceDef {
             extra: Extra::unknown(m, EVIDENCE_KEYS),
         })
     }
+}
+
+// ---------------------------------------------------------------------------
+// Discovery runs
+// ---------------------------------------------------------------------------
+
+/// One discovery run: the sources it read, each at the snapshot it saw, and the policies it ran.
+/// Those name it; its time and counts don't, so running again on the same inputs is the same run.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RunDef {
+    pub schema_version: Option<u32>,
+    pub sources: Vec<SourceRef>,
+    pub policies: Vec<String>,
+    pub created_at: u64,
+    pub proposal_count: u64,
+    pub evidence_count: u64,
+    pub extra: Extra,
+}
+
+const RUN_KEYS: &[&str] = &[
+    "schema_version",
+    "sources",
+    "policies",
+    "created_at",
+    "proposal_count",
+    "evidence_count",
+];
+
+/// A run's id: `hash(tenant, sorted (source, snapshot), sorted policies)`.
+pub fn run_id(tenant: Option<&str>, sources: &[SourceRef], policies: &[String]) -> KOID {
+    let mut seen: Vec<Value> = sources
+        .iter()
+        .map(|r| {
+            Value::List(vec![
+                text(&r.source),
+                text(r.snapshot.as_deref().unwrap_or("")),
+            ])
+        })
+        .collect();
+    seen.sort_by_key(encode_value);
+    seen.dedup();
+    let mut policies: Vec<&String> = policies.iter().collect();
+    policies.sort();
+    policies.dedup();
+    let policies = Value::List(policies.into_iter().map(|p| text(p)).collect());
+    content_koid(
+        "aikoql:discovery_run/1",
+        &[
+            &tenant_bytes(tenant),
+            &encode_value(&Value::List(seen)),
+            &encode_value(&policies),
+        ],
+    )
+}
+
+impl RunDef {
+    pub fn id(&self, tenant: Option<&str>) -> KOID {
+        run_id(tenant, &self.sources, &self.policies)
+    }
+
+    pub fn to_property_map(&self) -> PropertyMap {
+        let mut m = self.extra.base();
+        if let Some(v) = self.schema_version {
+            m.insert("schema_version".into(), Value::Int(i64::from(v)));
+        }
+        m.insert(
+            "sources".into(),
+            Value::List(
+                self.sources
+                    .iter()
+                    .map(|r| Value::Map(encode_source_ref(r)))
+                    .collect(),
+            ),
+        );
+        m.insert(
+            "policies".into(),
+            Value::List(self.policies.iter().map(|p| text(p)).collect()),
+        );
+        for (k, v) in [
+            ("created_at", self.created_at),
+            ("proposal_count", self.proposal_count),
+            ("evidence_count", self.evidence_count),
+        ] {
+            m.insert(k.into(), Value::Int(i64::try_from(v).unwrap_or(i64::MAX)));
+        }
+        m
+    }
+
+    pub fn from_property_map(m: &PropertyMap) -> KResult<Self> {
+        const W: &str = "discovery run";
+        let count = |k: &str| opt_u64(m, k, W).map(Option::unwrap_or_default);
+        Ok(RunDef {
+            schema_version: stored_schema_version(m, None)?,
+            sources: opt_list(m, "sources", W)?
+                .iter()
+                .map(|v| decode_source_ref(item(v, "sources", W)?, "sources", W))
+                .collect::<KResult<_>>()?,
+            policies: text_list(m, "policies", W)?,
+            created_at: count("created_at")?,
+            proposal_count: count("proposal_count")?,
+            evidence_count: count("evidence_count")?,
+            extra: Extra::unknown(m, RUN_KEYS),
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The kernel's write check
+// ---------------------------------------------------------------------------
+
+/// A proposal, evidence or run record may be stored only if it decodes, its schema is at most
+/// `known`, and it sits under the id its content names for its tenant. A stored record of a newer
+/// schema may only be written again unchanged. Other types pass.
+pub fn check_record_write(
+    incoming: &KnowledgeObject,
+    head: Option<&KnowledgeObject>,
+    known: u32,
+) -> KResult<()> {
+    let koid = Some(&incoming.koid);
+    if let Some(h) = head.filter(|h| is_record(&h.metadata.type_name)) {
+        let same = h.metadata.type_name == incoming.metadata.type_name
+            && h.properties == incoming.properties;
+        if same {
+            return Ok(());
+        }
+        if matches!(stored_schema_version(&h.properties, None), Ok(Some(v)) if v > known) {
+            return Err(diagnostic_at("ONT-CODEC-001", koid, "schema_version"));
+        }
+    }
+    let ty = incoming.metadata.type_name.as_str();
+    if !is_record(ty) {
+        return Ok(());
+    }
+    let malformed = |_| diagnostic_at("ONT-STRUCT-001", koid, "record");
+    let tenant = incoming.metadata.tenant.as_deref();
+    let props = &incoming.properties;
+    let (version, id) = match ty {
+        PROPOSAL_TYPE => {
+            let p = ProposalDef::from_property_map(props).map_err(malformed)?;
+            (p.schema_version, p.id(tenant).map_err(malformed)?)
+        }
+        EVIDENCE_TYPE => {
+            let e = EvidenceDef::from_property_map(props).map_err(malformed)?;
+            (e.schema_version, e.id(tenant).map_err(malformed)?)
+        }
+        _ => {
+            let r = RunDef::from_property_map(props).map_err(malformed)?;
+            (r.schema_version, r.id(tenant))
+        }
+    };
+    if version.is_some_and(|v| v > known) {
+        return Err(diagnostic_at("ONT-CODEC-001", koid, "schema_version"));
+    }
+    if id != incoming.koid {
+        return Err(diagnostic_at("ONT-STRUCT-002", koid, "record"));
+    }
+    Ok(())
+}
+
+fn is_record(ty: &str) -> bool {
+    matches!(ty, PROPOSAL_TYPE | EVIDENCE_TYPE | RUN_TYPE)
 }
