@@ -174,13 +174,22 @@ impl AuthManager {
         type_name: &str,
         action: Action,
     ) -> KResult<()> {
+        // Discovery records are named by their content, so another scope could guess an id: out
+        // of scope, one must look like an id nothing was stored under.
+        let out_of_scope = || {
+            if crate::knowledge::proposal::is_record_type(type_name) {
+                KError::NotFound(koid)
+            } else {
+                access_denied(subject, action, koid)
+            }
+        };
         // R9: tenant scope confinement. A tenant-scoped subject may only touch
         // objects in that tenant. Checked first so not even ownership or
         // admin bypasses it — an unscoped subject (tenant None) keeps the
         // pre-R9 behavior.
         if let (Some(st), Some(kt)) = (&subject.tenant, tenant) {
             if st != kt {
-                return Err(access_denied(subject, action, koid));
+                return Err(out_of_scope());
             }
         }
         // T-66 (POC-3 post-fix re-run Issue 2): strict isolation — a
@@ -190,7 +199,7 @@ impl AuthManager {
         // deny above (not even ownership or admin bypasses it — the
         // corpus's scoped sessions are both). Writes are untouched.
         if action == Action::Read && subject.tenant.is_some() && tenant.is_none() {
-            return Err(access_denied(subject, action, koid));
+            return Err(out_of_scope());
         }
         let is_admin = subject.is_admin();
         let principals = self.effective_principals(subject);
@@ -207,7 +216,7 @@ impl AuthManager {
             && !is_admin
             && !principals.contains("admin")
         {
-            return Err(access_denied(subject, action, koid));
+            return Err(out_of_scope());
         }
         if subject.name == security.owner || is_admin {
             return Ok(());

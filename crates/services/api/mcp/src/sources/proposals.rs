@@ -102,6 +102,9 @@ pub(crate) fn plan_run(
     cap: usize,
 ) -> Result<Plan, String> {
     let tenant = input.tenant.as_deref();
+    if ctx.subject.tenant.is_some() && ctx.subject.tenant.as_deref() != tenant {
+        return Err("a run is recorded only in the caller's own tenant".into());
+    }
     let mut run = RunDef {
         sources: input.sources.clone(),
         policies: input.policies.clone(),
@@ -537,6 +540,251 @@ mod tests {
                 .map(|ko| (ko.koid, ko.version))
                 .collect();
             assert_eq!(got, want, "write {at}: the retry differs from a clean run");
+        }
+    }
+
+    fn all_records(k: &Kernel, tenant: Option<&str>) -> Vec<KnowledgeObject> {
+        [PROPOSAL_TYPE, EVIDENCE_TYPE, RUN_TYPE]
+            .iter()
+            .flat_map(|ty| stored(k, tenant, ty))
+            .collect()
+    }
+
+    /// Every surface a caller writes through refuses these records and their edges, by code.
+    #[test]
+    fn a_forged_record_is_refused_on_every_surface() {
+        use crate::tools::knowledge::{tool_relate, tool_remember};
+        use crate::tools::query::tool_aikoql;
+        let k = kernel();
+        let run = input(None, "fp-crm", 1_000);
+        record_run(&k, &ctx(None), &run).unwrap();
+        let p = &run.proposals[0];
+        let pid = p.proposal.id(None).unwrap().to_hex();
+        let admin = serde_json::json!(["admin"]);
+        let note = tool_remember(
+            &k,
+            &serde_json::json!({"type_name": "note", "properties": {"n": 1}, "roles": admin}),
+        )
+        .unwrap()["koid"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let before = head(&k);
+        let mut attempts = Vec::new();
+        for (ty, props) in [
+            (PROPOSAL_TYPE, p.proposal.to_property_map()),
+            (EVIDENCE_TYPE, p.evidence[0].to_property_map()),
+            (RUN_TYPE, RunDef::default().to_property_map()),
+        ] {
+            let props: serde_json::Map<String, serde_json::Value> = props
+                .iter()
+                .map(|(k, v)| (k.clone(), crate::helpers::value_to_json(v)))
+                .collect();
+            attempts.push((
+                format!("remember {ty}"),
+                tool_remember(
+                    &k,
+                    &serde_json::json!({"type_name": ty, "properties": props, "roles": admin}),
+                ),
+            ));
+        }
+        attempts.push((
+            "query CREATE".into(),
+            tool_aikoql(
+                &k,
+                &serde_json::json!({"query": "CREATE aikoql:proposal kind == \"class\"", "roles": admin}),
+            ),
+        ));
+        for (from, to, rel) in [(&note, &pid, "EVIDENCES"), (&pid, &note, "RELATED")] {
+            attempts.push((
+                format!("relate {rel}"),
+                tool_relate(
+                    &k,
+                    &serde_json::json!({"from": from, "to": to, "rel_type": rel, "roles": admin}),
+                ),
+            ));
+        }
+        for (what, res) in attempts {
+            let e = res.expect_err(&what);
+            // the query language can't name a reserved type; any other path is refused by code
+            if what != "query CREATE" || !e.contains("parse") {
+                assert!(e.contains("ONT-SEC-001"), "{what}: {e}");
+            }
+        }
+        assert_eq!(head(&k), before, "a refused write landed");
+    }
+
+    /// Row values never reach a stored record, a report or an error: what is recorded comes from
+    /// names, types and counts. Sample mode included, where documents are read.
+    #[test]
+    fn no_row_value_reaches_a_stored_record() {
+        use crate::sources::introspect::{introspect_with, map_mongo, Mode};
+        use crate::sources::testkit::{make, sqlite_source, tmp_db};
+        const CANARY: &str = "canary-row-9b1e";
+        let path = tmp_db("canary");
+        let mut sql = String::from(
+            "CREATE TABLE accounts (id INTEGER PRIMARY KEY, status TEXT NOT NULL, owner_id INTEGER);
+             CREATE TABLE owners (id INTEGER PRIMARY KEY, email TEXT UNIQUE);",
+        );
+        for i in 1..=30 {
+            sql.push_str(&format!(
+                "INSERT INTO accounts VALUES ({i}, '{CANARY}', {i});
+                 INSERT INTO owners VALUES ({i}, '{CANARY}-{i}@x.test');"
+            ));
+        }
+        make(&path, &sql);
+        let crm = introspect_with(
+            &sqlite_source("crm", None),
+            path.to_str().unwrap(),
+            Mode::Sample,
+        )
+        .unwrap();
+        let docs: Vec<mongodb::bson::Document> = (0..30)
+            .map(|i| mongodb::bson::doc! {"_id": i, "status": CANARY, "account_id": i, "note": format!("{CANARY} {i}")})
+            .collect();
+        let events = ConnectorMetadata {
+            connector_type: "mongodb".into(),
+            label: "db".into(),
+            containers: vec![map_mongo(
+                "visits",
+                &aikoql_mongodb::profile_from_docs(&docs),
+                Mode::Sample,
+            )],
+            ..Default::default()
+        };
+        let metas = [crm, events];
+        let inputs: Vec<SourceInput> = [("crm", "sqlite"), ("events", "mongodb")]
+            .iter()
+            .zip(&metas)
+            .map(|((name, kind), meta)| SourceInput { name, kind, meta })
+            .collect();
+        let snapshots = BTreeMap::from([
+            ("crm".to_string(), "fp-crm".to_string()),
+            ("events".to_string(), "fp-events".to_string()),
+        ]);
+        let sources: Vec<SourceRef> = snapshots
+            .iter()
+            .map(|(s, f)| SourceRef {
+                source: s.clone(),
+                snapshot: Some(f.clone()),
+                ..Default::default()
+            })
+            .collect();
+        let policies = vec!["all/1".to_string()];
+        let pctx = ProposalContext {
+            tenant: None,
+            namespace: "sources",
+            run: run_id(None, &sources, &policies),
+            created_at: 1,
+            sources: &inputs,
+            snapshots: &snapshots,
+        };
+        let keys = suggest_identities(&inputs);
+        let declared = keys
+            .iter()
+            .map(|k| (k.container.clone(), k.columns.clone()))
+            .collect();
+        let mut proposals = identity_proposals(&keys, &pctx).unwrap();
+        proposals.extend(link_proposals(&suggest_links(&inputs, &declared), &pctx).unwrap());
+        proposals.extend(
+            aikoql_ingestion::proposal_adapters::class_merge_proposals(
+                &aikoql_ingestion::suggest_merges(&inputs),
+                &pctx,
+            )
+            .unwrap(),
+        );
+        proposals.extend(draft_proposals(&definition_from_sources(&inputs, &[]), &pctx).unwrap());
+        let mut run = RunInput {
+            tenant: None,
+            sources,
+            policies,
+            created_at: 1,
+            proposals,
+        };
+        let k = kernel();
+        let report = record_run(&k, &ctx(None), &run).unwrap();
+        assert!(report.proposals > 3, "{report:?}");
+        let mut seen = format!("{report:?}");
+        for ko in all_records(&k, None) {
+            seen.push_str(&format!(
+                "{:?}{:?}{:?}",
+                ko.properties, ko.metadata, ko.relationships
+            ));
+        }
+        run.proposals[0].proposal.run = KOID([9; 16]);
+        seen.push_str(&record_run(&k, &ctx(None), &run).unwrap_err());
+        assert!(!seen.contains(CANARY), "a row value was recorded");
+        assert!(
+            seen.contains("accounts") && seen.contains("visits"),
+            "the run saw nothing"
+        );
+    }
+
+    #[test]
+    fn tenants_never_share_a_record() {
+        let k = kernel();
+        let a = record_run(&k, &ctx(Some("acme")), &input(Some("acme"), "fp-crm", 1)).unwrap();
+        let b = record_run(
+            &k,
+            &ctx(Some("globex")),
+            &input(Some("globex"), "fp-crm", 1),
+        )
+        .unwrap();
+        assert_ne!(a.run, b.run);
+        let ids =
+            |t| -> BTreeSet<KOID> { all_records(&k, Some(t)).iter().map(|ko| ko.koid).collect() };
+        let (mine, theirs) = (ids("acme"), ids("globex"));
+        assert_eq!(mine.len(), theirs.len());
+        assert!(mine.is_disjoint(&theirs), "two tenants share a record");
+
+        // another tenant's run looks exactly like one that was never recorded
+        let hidden = k.get(ctx(Some("globex")), &a.run).unwrap_err().to_string();
+        let never = k
+            .get(ctx(Some("globex")), &KOID([0x5A; 16]))
+            .unwrap_err()
+            .to_string();
+        let shape = |e: &str, id: &KOID| {
+            e.replace(&id.to_hex(), "<id>")
+                .replace(&format!("{id:?}"), "<id>")
+        };
+        assert_eq!(shape(&hidden, &a.run), shape(&never, &KOID([0x5A; 16])));
+
+        // a caller can't record a run into a tenant it isn't in
+        let e = record_run(
+            &k,
+            &ctx(Some("globex")),
+            &input(Some("acme"), "fp-crm-2", 2),
+        )
+        .unwrap_err();
+        assert!(e.contains("tenant"), "{e}");
+    }
+
+    /// A record someone forgot doesn't stop later runs. After an erase, a later run that sees
+    /// the same thing proposes it again; a tombstoned record stays readable and takes evidence.
+    #[test]
+    fn a_forgotten_record_does_not_break_later_runs() {
+        use aikoql_kernel::ForgetMode;
+        for mode in [ForgetMode::Tombstone, ForgetMode::Erase] {
+            for which in ["evidence", "proposal", "run"] {
+                let k = kernel();
+                let first = input(None, "fp-crm", 1_000);
+                let r = record_run(&k, &ctx(None), &first).unwrap();
+                let target = match which {
+                    "evidence" => first.proposals[0].evidence[0].id(None).unwrap(),
+                    "proposal" => first.proposals[0].proposal.id(None).unwrap(),
+                    _ => r.run,
+                };
+                k.forget(ctx(None), &target, mode, None, None).unwrap();
+                let what = format!("{mode:?} {which}");
+                record_run(&k, &ctx(None), &input(None, "fp-crm", 2_000)).expect(&what);
+                record_run(&k, &ctx(None), &input(None, "fp-crm-2", 3_000)).expect(&what);
+                if mode == ForgetMode::Erase && which != "evidence" {
+                    assert!(
+                        k.get(ctx(None), &target).is_ok(),
+                        "{what}: not recorded again"
+                    );
+                }
+            }
         }
     }
 }

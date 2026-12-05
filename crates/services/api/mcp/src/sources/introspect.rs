@@ -158,7 +158,11 @@ fn non_null(types: &[String]) -> Vec<&String> {
     types.iter().filter(|t| t.as_str() != "Null").collect()
 }
 
-fn map_mongo(name: &str, stats: &[aikoql_mongodb::FieldStats], mode: Mode) -> ContainerInfo {
+pub(super) fn map_mongo(
+    name: &str,
+    stats: &[aikoql_mongodb::FieldStats],
+    mode: Mode,
+) -> ContainerInfo {
     ContainerInfo {
         name: name.to_string(),
         fields: stats
