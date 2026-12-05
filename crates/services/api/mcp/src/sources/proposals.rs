@@ -1,0 +1,539 @@
+//! Recording a discovery run: its proposals, the evidence behind them and the run itself, in one
+//! kernel transaction, so a run is stored whole or not at all.
+// Only the tests call this until the record route is added; that change removes this allow.
+#![cfg_attr(not(test), allow(dead_code))]
+
+use aikoql_ingestion::proposal_adapters::Proposed;
+use aikoql_kernel::knowledge::diagnostics::Diagnostic;
+use aikoql_kernel::knowledge::proposal::{
+    EvidenceDef, ProposalDef, ProposalSet, RunDef, SourceRef, EVIDENCE_TYPE, PROPOSAL_TYPE,
+    RUN_TYPE,
+};
+use aikoql_kernel::{
+    Direction, KError, Kernel, KnowledgeContext, KnowledgeObject, Metadata, RelationshipRef,
+    RememberRequest, TransactionOp, KOID,
+};
+use std::collections::BTreeMap;
+
+/// The most proposals one run records. A run is one transaction, so this bounds its size. All
+/// 166 Spider databases in one run make 6,626 proposals (13,397 writes, about 7.6 MB of
+/// properties), committed in one transaction in 122 ms in memory; this allows about three times
+/// that.
+pub(crate) const MAX_RUN_PROPOSALS: usize = 20_000;
+
+/// One run to record.
+pub(crate) struct RunInput {
+    pub tenant: Option<String>,
+    /// Each source the run read, with the snapshot it saw.
+    pub sources: Vec<SourceRef>,
+    pub policies: Vec<String>,
+    pub created_at: u64,
+    pub proposals: Vec<Proposed>,
+}
+
+/// What recording a run did.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct RunReport {
+    pub run: KOID,
+    pub proposals: u64,
+    pub evidence: u64,
+    /// Objects created or updated by this call.
+    pub written: usize,
+    /// The run was already stored, so nothing was written.
+    pub already_recorded: bool,
+}
+
+/// The writes one run needs, in the order they commit: evidence, proposals, then the run.
+pub(crate) struct Plan {
+    pub ops: Vec<TransactionOp>,
+    pub report: RunReport,
+}
+
+fn meta(type_name: &str, tenant: Option<&str>) -> Metadata {
+    Metadata {
+        type_name: type_name.into(),
+        tenant: tenant.map(String::from),
+        schema_version: 1,
+        tags: vec![],
+    }
+}
+
+/// The stored object at `id`, if there is one. One of another type there is refused: these ids
+/// come from content, so only a forged write puts something else at one.
+fn existing(
+    k: &Kernel,
+    ctx: &KnowledgeContext,
+    id: &KOID,
+    ty: &str,
+) -> Result<Option<KnowledgeObject>, String> {
+    match k.get(ctx.clone(), id) {
+        Ok(ko) if ko.metadata.type_name == ty => Ok(Some(ko)),
+        Ok(_) => Err(format!("object {} is not a {ty} record", id.to_hex())),
+        Err(KError::NotFound(_)) => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+fn create(ctx: &KnowledgeContext, ty: &str, tenant: Option<&str>, id: KOID) -> RememberRequest {
+    let mut r = RememberRequest::create(ctx.clone(), meta(ty, tenant));
+    r.koid = Some(id);
+    r
+}
+
+/// The edges that say which evidence backs a proposal: evidence -> proposal.
+fn evidences(p: &ProposalDef) -> Vec<RelationshipRef> {
+    p.evidence_refs
+        .iter()
+        .map(|e| RelationshipRef {
+            rel_type: "EVIDENCES".into(),
+            target: *e,
+            direction: Direction::Inbound,
+        })
+        .collect()
+}
+
+/// The writes that record `input`, or none when the run is already stored. Proposals already
+/// stored by another run take this run's evidence (one new version); one that would gain
+/// nothing but a newer time is left alone.
+pub(crate) fn plan_run(
+    k: &Kernel,
+    ctx: &KnowledgeContext,
+    input: &RunInput,
+    cap: usize,
+) -> Result<Plan, String> {
+    let tenant = input.tenant.as_deref();
+    let mut run = RunDef {
+        sources: input.sources.clone(),
+        policies: input.policies.clone(),
+        created_at: input.created_at,
+        ..Default::default()
+    };
+    let run_id = run.id(tenant);
+    if input.proposals.len() > cap {
+        let d = Diagnostic::new("ONT-GOV-002", Some(&run_id), "record").expect("in the table");
+        return Err(d.to_string());
+    }
+    if input.proposals.iter().any(|p| p.proposal.run != run_id) {
+        return Err("a proposal names another discovery run than the one recorded".into());
+    }
+    if let Some(ko) = existing(k, ctx, &run_id, RUN_TYPE)? {
+        let stored = RunDef::from_property_map(&ko.properties).map_err(|e| e.to_string())?;
+        let report = RunReport {
+            run: run_id,
+            proposals: stored.proposal_count,
+            evidence: stored.evidence_count,
+            written: 0,
+            already_recorded: true,
+        };
+        return Ok(Plan {
+            ops: Vec::new(),
+            report,
+        });
+    }
+
+    let err = |e: KError| e.to_string();
+    let mut set = ProposalSet::new(tenant);
+    let mut evidence: BTreeMap<KOID, &EvidenceDef> = BTreeMap::new();
+    for p in &input.proposals {
+        set.add(p.proposal.clone()).map_err(err)?;
+        for e in &p.evidence {
+            evidence.insert(e.id(tenant).map_err(err)?, e);
+        }
+    }
+    let mut ops = Vec::new();
+    for (id, e) in &evidence {
+        if existing(k, ctx, id, EVIDENCE_TYPE)?.is_none() {
+            let mut r = create(ctx, EVIDENCE_TYPE, tenant, *id);
+            r.properties = e.to_property_map();
+            ops.push(TransactionOp::new(ctx.clone(), r));
+        }
+    }
+    for (id, p) in set.iter() {
+        if let Some(missing) = p.evidence_refs.iter().find(|e| !evidence.contains_key(e)) {
+            return Err(format!(
+                "a proposal points at evidence {} it doesn't bring",
+                missing.to_hex()
+            ));
+        }
+        let r = match existing(k, ctx, id, PROPOSAL_TYPE)? {
+            None => {
+                let mut r = create(ctx, PROPOSAL_TYPE, tenant, *id);
+                r.properties = p.to_property_map();
+                r.relationships = evidences(p);
+                r
+            }
+            Some(ko) => {
+                let stored = ProposalDef::from_property_map(&ko.properties).map_err(err)?;
+                let merged = stored.merge(p).map_err(err)?;
+                let mut unchanged = merged.clone();
+                unchanged.created_at = stored.created_at;
+                unchanged.run = stored.run;
+                if unchanged == stored {
+                    continue;
+                }
+                let mut r = RememberRequest::update(ctx.clone(), *id, meta(PROPOSAL_TYPE, tenant));
+                r.expected_version = Some(ko.version);
+                r.properties = merged.to_property_map();
+                r.relationships = evidences(&merged);
+                r
+            }
+        };
+        ops.push(TransactionOp::new(ctx.clone(), r));
+    }
+    run.proposal_count = set.len() as u64;
+    run.evidence_count = evidence.len() as u64;
+    let mut r = create(ctx, RUN_TYPE, tenant, run_id);
+    r.properties = run.to_property_map();
+    ops.push(TransactionOp::new(ctx.clone(), r));
+    let report = RunReport {
+        run: run_id,
+        proposals: run.proposal_count,
+        evidence: run.evidence_count,
+        written: ops.len(),
+        already_recorded: false,
+    };
+    Ok(Plan { ops, report })
+}
+
+/// Records a run in one transaction: all of it, or nothing. Recording the same run again writes
+/// nothing and reports what is stored.
+pub(crate) fn record_run(
+    k: &Kernel,
+    ctx: &KnowledgeContext,
+    input: &RunInput,
+) -> Result<RunReport, String> {
+    let plan = plan_run(k, ctx, input, MAX_RUN_PROPOSALS)?;
+    if !plan.ops.is_empty() {
+        k.transact(plan.ops).map_err(|e| e.to_string())?;
+    }
+    Ok(plan.report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sources::testkit::kernel;
+    use aikoql_ingestion::proposal_adapters::{
+        draft_proposals, identity_proposals, link_proposals, ProposalContext,
+    };
+    use aikoql_ingestion::{
+        definition_from_sources, discover_connector_schema, suggest_identities, suggest_links,
+        ConnectorMetadata, SourceInput,
+    };
+    use aikoql_kernel::knowledge::proposal::{
+        run_id, EvidenceDef, ProposalDef, RunDef, EVIDENCE_TYPE, PROPOSAL_TYPE, RUN_TYPE,
+    };
+    use aikoql_kernel::{Direction, Kernel, KnowledgeObject, Subject};
+    use std::collections::{BTreeMap, BTreeSet};
+
+    type Col = (&'static str, &'static str, bool, bool, bool);
+    const CUSTOMERS: &[Col] = &[
+        ("id", "integer", true, false, true),
+        ("email", "text", false, false, true),
+    ];
+    const ORDERS: &[Col] = &[
+        ("id", "integer", true, false, true),
+        ("customer_id", "integer", false, true, false),
+    ];
+    const CLIENTS: &[Col] = &[
+        ("id", "integer", true, false, true),
+        ("email", "text", false, false, true),
+    ];
+
+    fn metas() -> Vec<ConnectorMetadata> {
+        vec![
+            discover_connector_schema(
+                "postgres",
+                "db",
+                &[("customers", CUSTOMERS), ("orders", ORDERS)],
+                &[],
+            ),
+            discover_connector_schema("sqlite", "db", &[("clients", CLIENTS)], &[]),
+        ]
+    }
+
+    fn admin(tenant: Option<&str>) -> Subject {
+        let s = Subject::with_roles("test", &["admin"]);
+        match tenant {
+            Some(t) => s.in_tenant(t),
+            None => s,
+        }
+    }
+
+    /// A run over `crm` and `shop`, `crm` read at `crm_snapshot`.
+    fn input(tenant: Option<&str>, crm_snapshot: &str, created_at: u64) -> RunInput {
+        let metas = metas();
+        let inputs: Vec<SourceInput> = [("crm", "postgres"), ("shop", "sqlite")]
+            .iter()
+            .zip(&metas)
+            .map(|((name, kind), meta)| SourceInput { name, kind, meta })
+            .collect();
+        let snapshots = BTreeMap::from([
+            ("crm".to_string(), crm_snapshot.to_string()),
+            ("shop".to_string(), "fp-shop".to_string()),
+        ]);
+        let sources: Vec<SourceRef> = snapshots
+            .iter()
+            .map(|(s, f)| SourceRef {
+                source: s.clone(),
+                snapshot: Some(f.clone()),
+                ..Default::default()
+            })
+            .collect();
+        let policies: Vec<String> = [
+            "suggest_identities/1",
+            "suggest_links/1",
+            "definition_from_sources/1",
+        ]
+        .map(String::from)
+        .to_vec();
+        let ctx = ProposalContext {
+            tenant,
+            namespace: "sources",
+            run: run_id(tenant, &sources, &policies),
+            created_at,
+            sources: &inputs,
+            snapshots: &snapshots,
+        };
+        let keys = suggest_identities(&inputs);
+        let declared = keys
+            .iter()
+            .map(|k| (k.container.clone(), k.columns.clone()))
+            .collect();
+        let mut proposals = identity_proposals(&keys, &ctx).unwrap();
+        proposals.extend(link_proposals(&suggest_links(&inputs, &declared), &ctx).unwrap());
+        proposals.extend(draft_proposals(&definition_from_sources(&inputs, &[]), &ctx).unwrap());
+        assert!(proposals.len() > 5, "the fixture proposes too little");
+        RunInput {
+            tenant: tenant.map(String::from),
+            sources,
+            policies,
+            created_at,
+            proposals,
+        }
+    }
+
+    fn ctx(tenant: Option<&str>) -> KnowledgeContext {
+        KnowledgeContext::new(admin(tenant))
+    }
+
+    fn head(k: &Kernel) -> u64 {
+        k.journal_head().unwrap().0
+    }
+
+    fn stored(k: &Kernel, tenant: Option<&str>, ty: &str) -> Vec<KnowledgeObject> {
+        k.scan_by_type(&admin(tenant), ty).unwrap()
+    }
+
+    fn reserved(k: &Kernel, tenant: Option<&str>) -> usize {
+        [PROPOSAL_TYPE, EVIDENCE_TYPE, RUN_TYPE]
+            .iter()
+            .map(|ty| stored(k, tenant, ty).len())
+            .sum()
+    }
+
+    /// Proposal id -> evidence ids the edges say back it.
+    fn edges(ko: &KnowledgeObject) -> BTreeSet<KOID> {
+        ko.relationships
+            .iter()
+            .filter(|r| r.rel_type == "EVIDENCES" && r.direction == Direction::Inbound)
+            .map(|r| r.target)
+            .collect()
+    }
+
+    #[test]
+    fn a_run_records_every_proposal_and_its_evidence() {
+        for tenant in [None, Some("acme")] {
+            let k = kernel();
+            let run = input(tenant, "fp-crm", 1_000);
+            let report = record_run(&k, &ctx(tenant), &run).unwrap();
+            let id = run_id(tenant, &run.sources, &run.policies);
+            assert_eq!(report.run, id);
+            assert!(!report.already_recorded);
+
+            let mut want_evidence = BTreeSet::new();
+            for p in &run.proposals {
+                let pid = p.proposal.id(tenant).unwrap();
+                let ko = k.get(ctx(tenant), &pid).unwrap();
+                assert_eq!(ko.metadata.type_name, PROPOSAL_TYPE);
+                assert_eq!(ko.metadata.tenant.as_deref(), tenant);
+                assert_eq!(ko.version, 1);
+                let back = ProposalDef::from_property_map(&ko.properties).unwrap();
+                assert_eq!(back.id(tenant).unwrap(), pid);
+                let refs: BTreeSet<KOID> = back.evidence_refs.iter().copied().collect();
+                assert_eq!(edges(&ko), refs, "edges follow evidence_refs");
+                for e in &p.evidence {
+                    let eid = e.id(tenant).unwrap();
+                    let eko = k.get(ctx(tenant), &eid).unwrap();
+                    assert_eq!(EvidenceDef::from_property_map(&eko.properties).unwrap(), *e);
+                    want_evidence.insert(eid);
+                }
+            }
+            let run_ko = k.get(ctx(tenant), &id).unwrap();
+            let def = RunDef::from_property_map(&run_ko.properties).unwrap();
+            assert_eq!(def.proposal_count, run.proposals.len() as u64);
+            assert_eq!(def.evidence_count, want_evidence.len() as u64);
+            assert_eq!(report.evidence, want_evidence.len() as u64);
+            assert_eq!(stored(&k, tenant, EVIDENCE_TYPE).len(), want_evidence.len());
+            assert_eq!(stored(&k, tenant, RUN_TYPE).len(), 1);
+        }
+    }
+
+    #[test]
+    fn retry_does_not_duplicate() {
+        let k = kernel();
+        let first = record_run(&k, &ctx(None), &input(None, "fp-crm", 1_000)).unwrap();
+        let before = head(&k);
+        let count = reserved(&k, None);
+        // a real retry comes later: a new time, the same inputs
+        let again = record_run(&k, &ctx(None), &input(None, "fp-crm", 5_000)).unwrap();
+        assert!(again.already_recorded);
+        assert_eq!(again.run, first.run);
+        assert_eq!(again.written, 0);
+        assert_eq!(head(&k), before, "a retry wrote something");
+        assert_eq!(reserved(&k, None), count);
+        for ko in stored(&k, None, PROPOSAL_TYPE) {
+            assert_eq!(ko.version, 1);
+        }
+    }
+
+    #[test]
+    fn a_later_run_merges_into_what_is_stored() {
+        let k = kernel();
+        let a = input(None, "fp-crm", 1_000);
+        record_run(&k, &ctx(None), &a).unwrap();
+        // crm read again at another snapshot: another run, the same proposals, new evidence
+        let b = input(None, "fp-crm-2", 2_000);
+        let report = record_run(&k, &ctx(None), &b).unwrap();
+        assert!(!report.already_recorded);
+        assert_ne!(report.run, run_id(None, &a.sources, &a.policies));
+        assert_eq!(stored(&k, None, RUN_TYPE).len(), 2);
+        let (mut grew, mut kept) = (0, 0);
+        for (pa, pb) in a.proposals.iter().zip(&b.proposals) {
+            let id = pa.proposal.id(None).unwrap();
+            assert_eq!(id, pb.proposal.id(None).unwrap());
+            let ko = k.get(ctx(None), &id).unwrap();
+            let back = ProposalDef::from_property_map(&ko.properties).unwrap();
+            let union: BTreeSet<KOID> = pa
+                .proposal
+                .evidence_refs
+                .iter()
+                .chain(&pb.proposal.evidence_refs)
+                .copied()
+                .collect();
+            assert_eq!(
+                back.evidence_refs.iter().copied().collect::<BTreeSet<_>>(),
+                union
+            );
+            assert_eq!(edges(&ko), union);
+            let seen_at = |p: &ProposalDef| -> BTreeSet<_> {
+                p.source_refs
+                    .iter()
+                    .map(|r| (r.source.clone(), r.snapshot.clone()))
+                    .collect()
+            };
+            let new_refs = seen_at(&pb.proposal)
+                .difference(&seen_at(&pa.proposal))
+                .count()
+                > 0;
+            if union.len() > pa.proposal.evidence_refs.len() || new_refs {
+                assert_eq!(ko.version, 2);
+                grew += 1;
+            } else {
+                assert_eq!(ko.version, 1, "nothing new, nothing written");
+                kept += 1;
+            }
+        }
+        assert!(grew > 0 && kept > 0, "grew {grew}, kept {kept}");
+    }
+
+    #[test]
+    fn shared_evidence_is_stored_once() {
+        let k = kernel();
+        let mut run = input(None, "fp-crm", 1_000);
+        let shared = run.proposals[0].evidence[0].clone();
+        let sid = shared.id(None).unwrap();
+        let p = &mut run.proposals[1];
+        p.evidence.push(shared);
+        p.proposal.evidence_refs.push(sid);
+        p.proposal.evidence_refs.sort();
+        p.proposal.evidence_refs.dedup();
+        record_run(&k, &ctx(None), &run).unwrap();
+        let holders = stored(&k, None, PROPOSAL_TYPE)
+            .iter()
+            .filter(|ko| edges(ko).contains(&sid))
+            .count();
+        assert_eq!(holders, 2);
+        let copies = stored(&k, None, EVIDENCE_TYPE)
+            .iter()
+            .filter(|ko| ko.koid == sid)
+            .count();
+        assert_eq!(copies, 1);
+    }
+
+    #[test]
+    fn a_proposal_from_another_run_is_refused() {
+        let k = kernel();
+        let mut run = input(None, "fp-crm", 1_000);
+        run.proposals[2].proposal.run = KOID([9; 16]);
+        let before = head(&k);
+        let e = record_run(&k, &ctx(None), &run).unwrap_err();
+        assert!(e.contains("run"), "{e}");
+        assert_eq!(head(&k), before);
+    }
+
+    #[test]
+    fn an_oversize_run_is_refused_with_a_code() {
+        let k = kernel();
+        let run = input(None, "fp-crm", 1_000);
+        let before = head(&k);
+        let e = plan_run(&k, &ctx(None), &run, run.proposals.len() - 1)
+            .err()
+            .expect("the cap was ignored");
+        assert!(e.contains("ONT-GOV-002"), "{e}");
+        assert_eq!(head(&k), before);
+        assert!(plan_run(&k, &ctx(None), &run, run.proposals.len()).is_ok());
+    }
+
+    /// For every position in the run's one transaction, a write that fails there leaves nothing
+    /// of the run behind, and recording it again afterwards stores what a clean run stores.
+    #[test]
+    fn cancel_leaves_no_partial_publish() {
+        let run = input(None, "fp-crm", 1_000);
+        let clean = kernel();
+        record_run(&clean, &ctx(None), &run).unwrap();
+        let want: BTreeSet<(KOID, u64)> = [PROPOSAL_TYPE, EVIDENCE_TYPE, RUN_TYPE]
+            .iter()
+            .flat_map(|ty| stored(&clean, None, ty))
+            .map(|ko| (ko.koid, ko.version))
+            .collect();
+
+        let n = plan_run(&kernel(), &ctx(None), &run, usize::MAX)
+            .unwrap()
+            .ops
+            .len();
+        assert_eq!(n, want.len(), "one write per stored object");
+        for at in 0..n {
+            let k = kernel();
+            let mut plan = plan_run(&k, &ctx(None), &run, usize::MAX).unwrap();
+            // the write at `at` names an object that isn't what it holds: the kernel refuses it
+            plan.ops[at].request.koid = Some(KOID([0xAB; 16]));
+            let before = head(&k);
+            assert!(k.transact(plan.ops).is_err(), "write {at} was accepted");
+            assert_eq!(head(&k), before, "write {at}: something landed");
+            assert_eq!(
+                reserved(&k, None),
+                0,
+                "write {at}: a partial run is visible"
+            );
+
+            record_run(&k, &ctx(None), &run).unwrap();
+            let got: BTreeSet<(KOID, u64)> = [PROPOSAL_TYPE, EVIDENCE_TYPE, RUN_TYPE]
+                .iter()
+                .flat_map(|ty| stored(&k, None, ty))
+                .map(|ko| (ko.koid, ko.version))
+                .collect();
+            assert_eq!(got, want, "write {at}: the retry differs from a clean run");
+        }
+    }
+}

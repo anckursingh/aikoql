@@ -107,6 +107,13 @@ pub const DIAGNOSTIC_CODES: &[DiagnosticCode] = &[
         remediation: "review it by hand before using it; it is not evidence on its own",
     },
     DiagnosticCode {
+        code: "ONT-GOV-002",
+        area: "GOV",
+        severity: Severity::Error,
+        summary: "a discovery run holds more proposals than one run may record",
+        remediation: "discover fewer sources in one run",
+    },
+    DiagnosticCode {
         code: "ONT-STRUCT-001",
         area: "STRUCT",
         severity: Severity::Error,
