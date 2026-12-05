@@ -151,8 +151,8 @@ class merge, and each class, mapping, property definition and relationship of th
 piece of evidence behind them, and one record for the run, all in one transaction: a run is stored whole or
 not at all. The response is
 `{run, proposals, evidence, written, already_recorded, fingerprints, warnings}`.
-Over MCP the same call is the `record_discovery_run` tool (`{sources, tenant?}`), admin only; a session that
-belongs to a tenant always records in that tenant, whatever `tenant` the call names.
+Over MCP the same call is the `record_discovery_run` tool (`{sources, tenant?}`), admin only. Over the network the token's tenant applies and `tenant` is ignored: a tenant's token records in
+its own tenant, and a token with no tenant records only untenanted sources.
 
 - **What is recorded.** Only what discovery proposes from the sources' recorded schemas. The owner's merges,
   keys, links and assertions are decisions, made on publish, and are not proposals.

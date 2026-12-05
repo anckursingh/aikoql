@@ -1346,10 +1346,10 @@ mod tests {
                     .unwrap();
                 }
                 let txns: crate::tools::TxnRegistry = crate::Mutex::new(crate::HashMap::new());
-                let call = |roles: &[&str]| {
+                let call_as = |tenant: Option<&str>, roles: &[&str]| {
                     let mut session = McpSession {
                         agent_id: "probe".into(),
-                        tenant: Some("acme".into()),
+                        tenant: tenant.map(String::from),
                         roles: roles.iter().map(|r| r.to_string()).collect(),
                         trust_mode: TrustMode::Tcp,
                         ..Default::default()
@@ -1369,6 +1369,12 @@ mod tests {
                         &txns,
                     )
                 };
+                let call = |roles: &[&str]| call_as(Some("acme"), roles);
+                // an untenanted token cannot name a tenant: its `tenant` is dropped, and acme's
+                // sources are not found outside acme
+                let untenanted = format!("{:?}", call_as(None, &["admin"]));
+                assert!(untenanted.contains("source not found"), "{untenanted}");
+                assert_eq!(reserved(&k, None), 0, "an untenanted call wrote");
                 for roles in [&["developer"][..], &["operator"], &["agent"], &["viewer"]] {
                     let denied = call(roles);
                     let text = format!("{denied:?}");
