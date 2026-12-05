@@ -55,11 +55,11 @@ static TENANT_ONTOLOGIES: OnceLock<RwLock<HashMap<String, Arc<OntologyRegistry>>
     OnceLock::new();
 
 /// A tenant's stored ontology as a compile registry. One the decoder refuses
-/// leaves the tenant without its own ontology, and says so as a warning.
+/// gives the tenant an empty registry (see `refresh_ontologies`), and says so as a warning.
 fn decode_registry(ko: &KnowledgeObject, tenant: &str) -> Option<Arc<OntologyRegistry>> {
     let def = OntologyDef::from_ko(ko)
         .inspect_err(|e| warn!(tenant = %tenant, koid = %ko.koid.to_hex(), error = %e,
-            "tenant ontology failed to decode — the tenant has no ontology of its own until it is fixed"))
+            "tenant ontology failed to decode — the tenant compiles against an empty ontology until it is fixed"))
         .ok()?;
     OntologyRegistry::new(def)
         .inspect_err(|e| warn!(tenant = %tenant, error = %e, "tenant ontology registry failed to initialize"))
@@ -82,9 +82,11 @@ pub(crate) fn refresh_ontologies(k: &Kernel) {
         .unwrap_or_default();
     let mut map = HashMap::new();
     for t in tenants {
-        if let Some(reg) =
-            active_ontology_for(k, Some(&t)).and_then(|(ko, _)| decode_registry(&ko, &t))
-        {
+        if let Some((ko, _)) = active_ontology_for(k, Some(&t)) {
+            // a tenant whose own ontology is refused compiles against an empty one, never the
+            // global one: its queries must not silently change meaning
+            let reg =
+                decode_registry(&ko, &t).unwrap_or_else(|| Arc::new(OntologyRegistry::empty()));
             map.insert(t, reg);
         }
     }
@@ -93,7 +95,8 @@ pub(crate) fn refresh_ontologies(k: &Kernel) {
 }
 
 /// The registry a query for `tenant` compiles against: that tenant's own
-/// ontology when it has saved one, else the process-wide (untenanted) one.
+/// ontology when it has saved one (an empty one if its own is refused), else
+/// the process-wide (untenanted) one.
 /// A lookup for any other tenant string reads, and caches, nothing.
 pub(crate) fn registry_for(tenant: Option<&str>) -> Option<Arc<OntologyRegistry>> {
     if let Some(t) = tenant {
@@ -137,17 +140,24 @@ pub(crate) fn active_ontology_for(
         .into_iter()
         .filter(|ko| ko.metadata.tenant.as_deref() == tenant)
         .collect();
-    let auto = |ko: &KnowledgeObject| ko.metadata.tags.iter().any(|t| t == "auto-discovered");
-    let newest = |manual: bool| {
-        scoped
-            .iter()
-            .filter(|ko| auto(ko) != manual)
-            .max_by_key(|ko| ko.commit_ts)
-            .cloned()
-    };
-    newest(true)
-        .map(|ko| (ko, "manual"))
-        .or_else(|| newest(false).map(|ko| (ko, "auto-discovered")))
+    select_active(&scoped).map(|(ko, source)| (ko.clone(), source))
+}
+
+/// The active ontology among one scope's Ontology KOs: a manual one (no `auto-discovered` tag) before
+/// a discovered one, then the newest commit, then the highest KOID, so the scan order never decides.
+pub(crate) fn select_active(kos: &[KnowledgeObject]) -> Option<(&KnowledgeObject, &'static str)> {
+    let manual = |ko: &KnowledgeObject| !ko.metadata.tags.iter().any(|t| t == "auto-discovered");
+    let ko = kos
+        .iter()
+        .max_by_key(|ko| (manual(ko), ko.commit_ts, ko.koid))?;
+    Some((
+        ko,
+        if manual(ko) {
+            "manual"
+        } else {
+            "auto-discovered"
+        },
+    ))
 }
 
 /// Refuses an ontology save into `tenant`'s scope while any of its ontologies is stored with a

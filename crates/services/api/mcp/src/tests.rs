@@ -1573,6 +1573,167 @@ fn m5_each_tenant_compiles_against_its_own_ontology() {
     }
 }
 
+/// A store with a global ontology whose canary class maps to `tenant_rows`, and one `tenant_rows`
+/// object in each of `tenants`. A query through the global ontology finds the canary's rows.
+fn scope_store(tag: &str, tenants: &[&str]) -> (crate::Kernel, String) {
+    let db = tmp_db(tag);
+    let k = m2_kernel(tag);
+    crate::tools::tool_save_ontology(
+        &k,
+        &serde_json::json!({"subject": "admin", "roles": ["admin"], "definition": {
+            "namespace": "global", "version": "1",
+            "classes": [{"name": "GlobalCanary"}],
+            "mappings": [{"source": "kernel", "physical_type": "tenant_rows", "class": "GlobalCanary"}],
+        }}),
+    )
+    .expect("global ontology");
+    for t in tenants {
+        m2_put(&k, "tenant_rows", Some(t));
+    }
+    (k, db)
+}
+
+fn reopen(db: &str) -> crate::Kernel {
+    crate::Kernel::open(
+        std::sync::Arc::new(
+            aikoql_storage_v2::AikoqlStorageEngineV2::open(std::path::Path::new(db))
+                .expect("open store"),
+        ),
+        std::sync::Arc::new(crate::SystemClock),
+        0,
+    )
+    .expect("open kernel")
+}
+
+/// How many rows `MATCH GlobalCanary` returns to `tenant` over the HTTP query path.
+fn canary_rows(k: &crate::Kernel, tenant: &str) -> usize {
+    let subject = crate::Subject {
+        name: "admin".into(),
+        roles: vec!["admin".into()],
+        tenant: Some(tenant.into()),
+    };
+    let empty = crate::OntologyRegistry::empty();
+    let out =
+        crate::http::aikoql_endpoint(k, "MATCH GlobalCanary RETURN *", &subject, None, &empty)
+            .unwrap_or_else(|e| format!("{{\"error\": {:?}}}", e));
+    out.matches("tenant_rows").count()
+}
+
+#[test]
+fn tenant_without_ontology_uses_global() {
+    let _serial = crate::http::ontology_serial();
+    let (k, db) = scope_store("scope-none", &["plain"]);
+    crate::http::refresh_ontologies(&k);
+    assert!(
+        canary_rows(&k, "plain") > 0,
+        "the global ontology resolves for a tenant without one"
+    );
+    drop(k);
+    let k = reopen(&db);
+    crate::http::refresh_ontologies(&k); // what startup does
+    assert!(canary_rows(&k, "plain") > 0, "after a restart");
+}
+
+#[test]
+fn tenant_with_broken_ontology_never_uses_global() {
+    let _serial = crate::http::ontology_serial();
+    let (k, db) = scope_store("scope-broken", &["broken", "plain"]);
+    // a tenant ontology the decoder refuses (an out-of-range limit), stored through the generic path
+    crate::tools::tool_remember(
+        &k,
+        &serde_json::json!({
+            "subject": "admin", "roles": ["admin"], "type_name": "Ontology", "tenant": "broken",
+            "properties": {"namespace": "b", "version": "1", "classes": [{"name": "A"}],
+                           "relationships": [{"name": "r", "domain": "A", "range": "A", "max_count": -1}]},
+        }),
+    )
+    .expect("stored");
+    let check = |k: &crate::Kernel, when: &str| {
+        crate::http::refresh_ontologies(k); // what startup and every ontology write do
+        assert_eq!(
+            canary_rows(k, "broken"),
+            0,
+            "{when}: the broken tenant compiled against the global ontology"
+        );
+        let reg =
+            crate::http::registry_for(Some("broken")).expect("the broken tenant has a registry");
+        assert!(
+            reg.resolve_class("GlobalCanary").is_none() && reg.resolve_class("A").is_none(),
+            "{when}"
+        );
+        assert!(
+            canary_rows(k, "plain") > 0,
+            "{when}: other tenants keep the global ontology"
+        );
+    };
+    check(&k, "before a restart");
+    drop(k);
+    check(&reopen(&db), "after a restart");
+}
+
+#[test]
+fn selection_is_deterministic_on_equal_commit_ts() {
+    use crate::http::select_active;
+    let ko = |id: u8, tagged: bool, ts: u64| {
+        let mut ko = aikoql_kernel::KnowledgeObject::new(
+            aikoql_kernel::KOID([id; 16]),
+            aikoql_kernel::Metadata {
+                type_name: "Ontology".into(),
+                tenant: None,
+                schema_version: 1,
+                tags: if tagged {
+                    vec!["auto-discovered".into()]
+                } else {
+                    vec![]
+                },
+            },
+            aikoql_kernel::SecurityDescriptor {
+                owner: "t".into(),
+                acl: vec![],
+                classification: None,
+            },
+        );
+        ko.commit_ts = ts;
+        ko
+    };
+    // manual beats discovered, then the newest commit, then the highest KOID
+    let cases: Vec<(Vec<aikoql_kernel::KnowledgeObject>, u8, &str)> = vec![
+        (
+            vec![ko(1, false, 5), ko(2, false, 5), ko(3, false, 5)],
+            3,
+            "manual",
+        ),
+        (vec![ko(9, false, 4), ko(2, false, 5)], 2, "manual"),
+        (vec![ko(9, true, 9), ko(1, false, 1)], 1, "manual"),
+        (
+            vec![ko(4, true, 7), ko(6, true, 7), ko(5, true, 6)],
+            6,
+            "auto-discovered",
+        ),
+    ];
+    let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+    for (kos, want, source) in cases {
+        for _ in 0..50 {
+            // a seeded shuffle: the scan order must never change the choice
+            let mut order = kos.clone();
+            for i in (1..order.len()).rev() {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                order.swap(i, (seed % (i as u64 + 1)) as usize);
+            }
+            let (got, s) = select_active(&order).expect("one is active");
+            assert_eq!(
+                (got.koid.0[0], s),
+                (want, source),
+                "{:?}",
+                order.iter().map(|k| k.koid.0[0]).collect::<Vec<_>>()
+            );
+        }
+    }
+    assert!(select_active(&[]).is_none());
+}
+
 #[test]
 fn m5_tenant_registries_are_bounded_by_tenants_with_an_ontology() {
     let _serial = crate::http::ontology_serial();

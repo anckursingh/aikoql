@@ -1,0 +1,9 @@
+{
+  "id": "tenant-broken-ontology-uses-global",
+  "pre_fix_commit": "ff6b5cf8164d05f6d7ae5f2c01a664613060b0d4",
+  "command": "cargo test -p aikoql --bin aikoql -- tenant_with_broken_ontology_never_uses_global",
+  "captured_at": "2026-12-05T09:45:59Z",
+  "captured_head": "ff6b5cf8164d05f6d7ae5f2c01a664613060b0d4",
+  "exit_code": 101,
+  "note": "behavioural RED on ff6b5cf8 plus select_active (a pure refactor of the selection) and the new tests: a tenant whose ontology the decoder refuses answers MATCH GlobalCanary with the global ontology's rows (2)."
+}
