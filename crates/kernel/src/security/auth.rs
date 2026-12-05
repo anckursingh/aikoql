@@ -174,15 +174,10 @@ impl AuthManager {
         type_name: &str,
         action: Action,
     ) -> KResult<()> {
-        // Discovery records are named by their content, so another scope could guess an id: out
-        // of scope, one must look like an id nothing was stored under.
-        let out_of_scope = || {
-            if crate::knowledge::proposal::is_record_type(type_name) {
-                KError::NotFound(koid)
-            } else {
-                access_denied(subject, action, koid)
-            }
-        };
+        // Out of the caller's scope, an object reads like an id nothing was stored under. Ids can
+        // be computed by others (discovery records are named by their content, imported rows by
+        // their source, container and key), so "exists, but not yours" would say which exist.
+        let out_of_scope = || KError::NotFound(koid);
         // R9: tenant scope confinement. A tenant-scoped subject may only touch
         // objects in that tenant. Checked first so not even ownership or
         // admin bypasses it — an unscoped subject (tenant None) keeps the

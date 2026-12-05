@@ -1,0 +1,9 @@
+{
+  "id": "tenant-existence-oracle",
+  "pre_fix_commit": "a4bc6371061af204d66024beba44b5dd3a4ce1db",
+  "command": "cargo test -p aikoql-kernel --test tenant_existence_oracle",
+  "captured_at": "2026-12-05T19:04:27Z",
+  "captured_head": "a4bc6371061af204d66024beba44b5dd3a4ce1db",
+  "exit_code": 101,
+  "note": "RED: another tenant reading an object got AccessDenied where an id never stored gives NotFound. Imported rows have ids derived from source, container and key (no tenant), so a tenant could compute another tenant's row id and learn which rows exist. GREEN: every out-of-scope denial (cross-tenant, scoped read of an untenanted row, unscoped non-admin read of a scoped row) is NotFound; denials inside the caller's scope (roles, ACLs, policies) stay AccessDenied. Tests that pinned the old cross-tenant answer were updated on purpose."
+}

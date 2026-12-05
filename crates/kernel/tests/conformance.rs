@@ -3477,8 +3477,9 @@ fn t31_scoped_owner_still_confined_cross_tenant() {
 
     // alice scoped to acme is still the owner — but tenant confinement
     // is checked first, so the read and trace are denied.
+    // out of scope it reads like an id never stored: no existence oracle
     let err = k.get(acme(), &ko.koid).unwrap_err();
-    assert!(matches!(err, KError::AccessDenied { .. }));
+    assert!(matches!(err, KError::NotFound(_)));
     assert!(k.trace(acme(), &ko.koid).is_err());
 
     // Same subject scoped to the matching tenant reads fine.
@@ -3496,10 +3497,7 @@ fn t32_scoped_subjects_cannot_read_untenanted_rows() {
     // subject reads ONLY its own tenant's rows. An untenanted row is not
     // confined to that tenant, so it is not visible to scoped reads; the
     // pre-R9 admin global read is the only channel to shared rows.
-    assert!(matches!(
-        k.get(acme(), &ko),
-        Err(KError::AccessDenied { .. })
-    ));
+    assert!(matches!(k.get(acme(), &ko), Err(KError::NotFound(_))));
     assert_eq!(k.scan_by_type(&acme(), "fact").unwrap().len(), 0);
 }
 
@@ -3532,10 +3530,7 @@ fn t33_unscoped_subject_sees_only_shared_rows() {
     assert_eq!(seen[0].koid, shared);
 
     // Point read on the tenant-scoped row is denied outright.
-    assert!(matches!(
-        k.get(alice(), &scoped),
-        Err(KError::AccessDenied { .. })
-    ));
+    assert!(matches!(k.get(alice(), &scoped), Err(KError::NotFound(_))));
 
     // The scoped subject still reads its own row — the tenant pin is the
     // door; T-66: the shared row is NOT visible to the scoped read.
@@ -3592,14 +3587,8 @@ fn t34_agents_share_org_knowledge_keep_private_memory() {
     // is invisible to both scoped agents regardless of ownership or grant.
     // Sharing remains for unscoped agents: alice reads it as owner, bob
     // reads it through the ACL grant.
-    assert!(matches!(
-        k.get(&support, &org_id),
-        Err(KError::AccessDenied { .. })
-    ));
-    assert!(matches!(
-        k.get(&sales, &org_id),
-        Err(KError::AccessDenied { .. })
-    ));
+    assert!(matches!(k.get(&support, &org_id), Err(KError::NotFound(_))));
+    assert!(matches!(k.get(&sales, &org_id), Err(KError::NotFound(_))));
     assert_eq!(
         k.get(alice(), &org_id).unwrap().properties.get("policy"),
         Some(&Value::Text("SLA 4h".into()))
@@ -3609,21 +3598,15 @@ fn t34_agents_share_org_knowledge_keep_private_memory() {
     // Private memory stays confined: each agent sees only their own.
     assert!(k.get(&support, &a_id).is_ok());
     assert!(k.get(&sales, &b_id).is_ok());
-    assert!(matches!(
-        k.get(&sales, &a_id),
-        Err(KError::AccessDenied { .. })
-    ));
-    assert!(matches!(
-        k.get(&support, &b_id),
-        Err(KError::AccessDenied { .. })
-    ));
+    assert!(matches!(k.get(&sales, &a_id), Err(KError::NotFound(_))));
+    assert!(matches!(k.get(&support, &b_id), Err(KError::NotFound(_))));
     assert!(matches!(
         k.remember(RememberRequest::update(
             sales.clone(),
             a_id,
             meta_tenant("support_note", "support")
         )),
-        Err(KError::AccessDenied { .. })
+        Err(KError::NotFound(_))
     ));
 
     // Scans: each agent's view = own tenant only; the untenanted org KO is
