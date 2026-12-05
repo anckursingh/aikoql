@@ -1,0 +1,9 @@
+{
+  "id": "ontology-refusal-status",
+  "pre_fix_commit": "756dcdefc06797c4635cb5d14f1887ee38aee180",
+  "command": "cargo test -p aikoql --bin aikoql -- m3_an_ontology_the_kernel_refuses m3_a_scope_with_a_newer",
+  "captured_at": "2026-12-05T10:03:41Z",
+  "captured_head": "756dcdefc06797c4635cb5d14f1887ee38aee180",
+  "exit_code": 101,
+  "note": "Captured on 756dcdef with the two REST tests already edited in the working tree (the existing newer-scope test now asserting 409, and the new kernel-refusal test asserting 400); the status mapping was unchanged, so every refusal fell through to 500."
+}
