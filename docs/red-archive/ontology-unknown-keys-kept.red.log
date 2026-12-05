@@ -1,0 +1,81 @@
+   Compiling aikoql-kernel v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/kernel)
+   Compiling aikoql-storage-v2 v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/storage/aikoql-v2)
+   Compiling aikoql-compiler v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/compiler)
+   Compiling aikoql-vector v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/engines/vector)
+   Compiling aikoql-graph v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/engines/graph)
+   Compiling aikoql-runtime v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/runtime)
+   Compiling aikoql-scheduler v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/engines/scheduler)
+error[E0425]: cannot find type `Extra` in crate `aikoql_kernel`
+   --> crates/kernel/tests/ontology_unknown_keys.rs:123:35
+    |
+123 |     let own = |e: &aikoql_kernel::Extra| e.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    |                                   ^^^^^ not found in `aikoql_kernel`
+
+error[E0609]: no field `extra` on type `&OntologyDef`
+   --> crates/kernel/tests/ontology_unknown_keys.rs:125:18
+    |
+125 |         own(&def.extra),
+    |                  ^^^^^ unknown field
+    |
+    = note: available fields are: `namespace`, `version`, `classes`, `relationships`, `property_defs`, `mappings`
+
+error[E0609]: no field `extra` on type `ClassDef`
+   --> crates/kernel/tests/ontology_unknown_keys.rs:126:37
+    |
+126 |         own(&def.classes["Account"].extra),
+    |                                     ^^^^^ unknown field
+    |
+    = note: available fields are: `name`, `parent`, `description`, `properties`
+
+error[E0609]: no field `extra` on type `ClassDef`
+   --> crates/kernel/tests/ontology_unknown_keys.rs:127:36
+    |
+127 |         own(&def.classes["Device"].extra),
+    |                                    ^^^^^ unknown field
+    |
+    = note: available fields are: `name`, `parent`, `description`, `properties`
+
+error[E0609]: no field `extra` on type `RelDef`
+   --> crates/kernel/tests/ontology_unknown_keys.rs:128:40
+    |
+128 |         own(&def.relationships["uses"].extra),
+    |                                        ^^^^^ unknown field
+    |
+    = note: available fields are: `name`, `domain`, `range`, `cardinality`, `max_count`
+
+error[E0609]: no field `extra` on type `PropertyDef`
+   --> crates/kernel/tests/ontology_unknown_keys.rs:129:42
+    |
+129 |         own(&def.property_defs["status"].extra),
+    |                                          ^^^^^ unknown field
+    |
+    = note: available fields are: `name`, `value_type`, `required`, `nullable`
+
+error[E0609]: no field `extra` on type `&MappingEntry`
+   --> crates/kernel/tests/ontology_unknown_keys.rs:130:16
+    |
+130 |         own(&m.extra),
+    |                ^^^^^ unknown field
+    |
+    = note: available fields are: `source`, `physical_type`, `class`, `property_map`, `identity` ... and 2 others
+
+error[E0609]: no field `extra` on type `LinkDef`
+   --> crates/kernel/tests/ontology_unknown_keys.rs:131:25
+    |
+131 |         own(&m.links[0].extra),
+    |                         ^^^^^ unknown field
+    |
+    = note: available fields are: `name`, `column`, `target_source`, `target_type`, `target_column`
+
+error[E0609]: no field `extra` on type `AssertDef`
+   --> crates/kernel/tests/ontology_unknown_keys.rs:132:27
+    |
+132 |         own(&m.asserts[0].extra),
+    |                           ^^^^^ unknown field
+    |
+    = note: available fields are: `class`, `key_column`, `properties`, `rank`
+
+Some errors have detailed explanations: E0425, E0609.
+For more information about an error, try `rustc --explain E0425`.
+error: could not compile `aikoql-kernel` (test "ontology_unknown_keys") due to 9 previous errors
+EXIT=101

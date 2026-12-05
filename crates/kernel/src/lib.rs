@@ -152,7 +152,8 @@ pub use knowledge::kom::{
     TESTED_BY,
 };
 pub use knowledge::ontology::{
-    AssertDef, Cardinality, ClassDef, LinkDef, MappingEntry, OntologyDef, OntologyRegistry, RelDef,
+    AssertDef, Cardinality, ClassDef, Extra, LinkDef, MappingEntry, OntologyDef, OntologyRegistry,
+    RelDef,
 };
 pub use knowledge::scope::{Scope, ScopeResolver};
 pub use statistics::Statistics;

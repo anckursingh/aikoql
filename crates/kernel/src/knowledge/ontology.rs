@@ -51,7 +51,7 @@ impl Cardinality {
 }
 
 /// A class in the ontology hierarchy.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ClassDef {
     pub name: String,
     /// Parent class for single inheritance (e.g. `Employee` → parent = `Person`).
@@ -61,10 +61,12 @@ pub struct ClassDef {
     /// subclass also carries its ancestors'). Empty for every class in a
     /// legacy ontology — see [`OntologyRegistry::class_properties`].
     pub properties: Vec<String>,
+    /// Keys this server does not know, kept as stored so a save never drops them.
+    pub extra: Extra,
 }
 
 /// A named relationship between two ontology classes.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct RelDef {
     pub name: String,
     /// Source class (domain).
@@ -75,10 +77,12 @@ pub struct RelDef {
     /// Maximum outbound relationships allowed from source (MRFC-0060 Phase C3).
     /// `None` = unlimited. Enforced alongside cardinality at write time.
     pub max_count: Option<u32>,
+    /// Keys this server does not know, kept as stored so a save never drops them.
+    pub extra: Extra,
 }
 
 /// A typed property definition within an ontology class.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct PropertyDef {
     pub name: String,
     /// aikoql value type: "Text", "Int", "Float", "Bool", "DateTime", "Json".
@@ -87,11 +91,13 @@ pub struct PropertyDef {
     /// When `true`, a Null value is accepted for this property.
     /// When `false`, any write must provide a non-Null value of `value_type`.
     pub nullable: bool,
+    /// Keys this server does not know, kept as stored so a save never drops them.
+    pub extra: Extra,
 }
 
 /// Maps a physical data source element to an ontology class with property
 /// renaming rules.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct MappingEntry {
     /// Source identifier: `"postgres"`, `"neo4j"`, `"mongodb"`, `"sqlite"`.
     pub source: String,
@@ -114,6 +120,8 @@ pub struct MappingEntry {
     /// Properties of a canonical entity that this container's rows assert, so
     /// rows of different sources about one thing can be reconciled.
     pub asserts: Vec<AssertDef>,
+    /// Keys this server does not know, kept as stored so a save never drops them.
+    pub extra: Extra,
 }
 
 /// "Each row of this container is a claim about the `class` entity named by
@@ -130,16 +138,30 @@ pub struct AssertDef {
     /// Source authority for these properties: when sources disagree, the lowest
     /// rank wins; equal ranks leave the disagreement open.
     pub rank: u32,
+    /// Keys this server does not know, kept as stored so a save never drops them.
+    pub extra: Extra,
 }
 
 impl AssertDef {
     pub const DEFAULT_RANK: u32 = 100;
 }
 
+impl Default for AssertDef {
+    fn default() -> Self {
+        AssertDef {
+            class: String::new(),
+            key_column: String::new(),
+            properties: BTreeMap::new(),
+            rank: Self::DEFAULT_RANK,
+            extra: Extra::default(),
+        }
+    }
+}
+
 /// "`column` of this container references `target_column` of `target_type`":
 /// at import each row gets a relationship named `name` to the target row whose
 /// `target_column` equals its `column` (Phase B of docs/ONTOLOGY-IN-PRACTICE.md).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct LinkDef {
     /// The relationship type (what a TRAVERSE names).
     pub name: String,
@@ -151,11 +173,13 @@ pub struct LinkDef {
     pub target_type: String,
     /// Physical column of the target holding the referenced value (its key).
     pub target_column: String,
+    /// Keys this server does not know, kept as stored so a save never drops them.
+    pub extra: Extra,
 }
 
 /// A complete ontology definition — the typed in-memory representation of an
 /// Ontology Knowledge Object.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct OntologyDef {
     pub namespace: String,
     pub version: String,
@@ -163,7 +187,80 @@ pub struct OntologyDef {
     pub relationships: BTreeMap<String, RelDef>,
     pub property_defs: BTreeMap<String, PropertyDef>,
     pub mappings: Vec<MappingEntry>,
+    /// Keys this server does not know, kept as stored so a save never drops them.
+    pub extra: Extra,
 }
+
+/// The keys of a stored map that this server does not know, kept exactly as stored.
+///
+/// A newer server may store keys an older one has never seen; keeping them means a save by the
+/// older server does not drop them. Only the decoder fills it, and never with a key it knows, so
+/// the encoder can never write one key twice.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Extra(BTreeMap<String, Value>);
+
+impl Extra {
+    /// The entries of `m` whose keys are not in `known`.
+    fn unknown(m: &BTreeMap<String, Value>, known: &[&str]) -> Extra {
+        Extra(
+            m.iter()
+                .filter(|(k, _)| !known.contains(&k.as_str()))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+        )
+    }
+
+    /// The start of an encoded map: the kept keys, which the known keys are written over.
+    fn base(&self) -> BTreeMap<String, Value> {
+        self.0.clone()
+    }
+
+    pub fn get(&self, key: &str) -> Option<&Value> {
+        self.0.get(key)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&String, &Value)> {
+        self.0.iter()
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+/// The keys each level of a stored ontology knows; every other key is kept in that level's [`Extra`].
+const TOP_KEYS: &[&str] = &[
+    "namespace",
+    "version",
+    "classes",
+    "relationships",
+    "property_defs",
+    "mappings",
+];
+const CLASS_KEYS: &[&str] = &["name", "parent", "description", "properties"];
+const REL_KEYS: &[&str] = &["name", "domain", "range", "cardinality", "max_count"];
+const PROP_KEYS: &[&str] = &["name", "type", "required", "nullable"];
+const MAPPING_KEYS: &[&str] = &[
+    "source",
+    "physical_type",
+    "class",
+    "property_map",
+    "identity",
+    "links",
+    "asserts",
+];
+const LINK_KEYS: &[&str] = &[
+    "name",
+    "column",
+    "target_source",
+    "target_type",
+    "target_column",
+];
+const ASSERT_KEYS: &[&str] = &["class", "key_column", "properties", "rank"];
 
 // ---------------------------------------------------------------------------
 // Value::Map encoding — hand-rolled, no serde_json
@@ -268,7 +365,7 @@ impl OntologyDef {
     /// Encode this ontology definition into a `PropertyMap` suitable for
     /// storage in a Knowledge Object's `properties` block.
     pub fn to_property_map(&self) -> PropertyMap {
-        let mut m = PropertyMap::new();
+        let mut m: PropertyMap = self.extra.base();
 
         m.insert("namespace".into(), Value::Text(self.namespace.clone()));
         m.insert("version".into(), Value::Text(self.version.clone()));
@@ -276,7 +373,7 @@ impl OntologyDef {
         // Classes
         let mut classes_list = Vec::new();
         for (name, cd) in &self.classes {
-            let mut cm = BTreeMap::new();
+            let mut cm = cd.extra.base();
             cm.insert("name".into(), Value::Text(name.clone()));
             if let Some(ref parent) = cd.parent {
                 cm.insert("parent".into(), Value::Text(parent.clone()));
@@ -297,7 +394,7 @@ impl OntologyDef {
         // Relationships
         let mut rels_list = Vec::new();
         for (name, rd) in &self.relationships {
-            let mut rm = BTreeMap::new();
+            let mut rm = rd.extra.base();
             rm.insert("name".into(), Value::Text(name.clone()));
             if let Some(ref domain) = rd.domain {
                 rm.insert("domain".into(), Value::Text(domain.clone()));
@@ -318,7 +415,7 @@ impl OntologyDef {
         // Property defs
         let mut props_list = Vec::new();
         for (name, pd) in &self.property_defs {
-            let mut pm = BTreeMap::new();
+            let mut pm = pd.extra.base();
             pm.insert("name".into(), Value::Text(name.clone()));
             pm.insert("type".into(), Value::Text(pd.value_type.clone()));
             pm.insert("required".into(), Value::Bool(pd.required));
@@ -332,7 +429,7 @@ impl OntologyDef {
         // Mappings
         let mut map_list = Vec::new();
         for me in &self.mappings {
-            let mut mm = BTreeMap::new();
+            let mut mm = me.extra.base();
             mm.insert("source".into(), Value::Text(me.source.clone()));
             mm.insert(
                 "physical_type".into(),
@@ -355,7 +452,7 @@ impl OntologyDef {
                     .links
                     .iter()
                     .map(|l| {
-                        let mut lm = BTreeMap::new();
+                        let mut lm = l.extra.base();
                         for (k, v) in [
                             ("name", &l.name),
                             ("column", &l.column),
@@ -375,7 +472,7 @@ impl OntologyDef {
                     .asserts
                     .iter()
                     .map(|a| {
-                        let mut am = BTreeMap::new();
+                        let mut am = a.extra.base();
                         am.insert("class".to_string(), Value::Text(a.class.clone()));
                         am.insert("key_column".to_string(), Value::Text(a.key_column.clone()));
                         am.insert("rank".to_string(), Value::Int(i64::from(a.rank)));
@@ -426,6 +523,7 @@ impl OntologyDef {
                     parent,
                     description,
                     properties,
+                    extra: Extra::unknown(cm, CLASS_KEYS),
                 },
             );
         }
@@ -459,6 +557,7 @@ impl OntologyDef {
                     range,
                     cardinality,
                     max_count,
+                    extra: Extra::unknown(rm, REL_KEYS),
                 },
             );
         }
@@ -484,6 +583,7 @@ impl OntologyDef {
                     value_type,
                     required,
                     nullable,
+                    extra: Extra::unknown(pm, PROP_KEYS),
                 },
             );
         }
@@ -530,6 +630,7 @@ impl OntologyDef {
                         target_source,
                         target_type,
                         target_column,
+                        extra: Extra::unknown(lm, LINK_KEYS),
                     });
                 }
             }
@@ -549,6 +650,7 @@ impl OntologyDef {
                         key_column,
                         properties,
                         rank,
+                        extra: Extra::unknown(am, ASSERT_KEYS),
                     });
                 }
             }
@@ -560,6 +662,7 @@ impl OntologyDef {
                 identity,
                 links,
                 asserts,
+                extra: Extra::unknown(mm, MAPPING_KEYS),
             });
         }
 
@@ -570,6 +673,7 @@ impl OntologyDef {
             relationships,
             property_defs,
             mappings,
+            extra: Extra::unknown(props, TOP_KEYS),
         };
         def.validate()?;
         Ok(def)
@@ -702,6 +806,7 @@ impl OntologyRegistry {
                 relationships: BTreeMap::new(),
                 property_defs: BTreeMap::new(),
                 mappings: Vec::new(),
+                ..Default::default()
             },
             by_physical: HashMap::new(),
             by_physical_type: HashMap::new(),
@@ -972,6 +1077,7 @@ pub fn discover_ontology(kos: &[KnowledgeObject]) -> OntologyDef {
                     type_name, source
                 )),
                 properties: Vec::new(),
+                ..Default::default()
             },
         );
         for (prop_name, vt) in props {
@@ -982,6 +1088,7 @@ pub fn discover_ontology(kos: &[KnowledgeObject]) -> OntologyDef {
                     value_type: vt.clone(),
                     required: false,
                     nullable: false,
+                    ..Default::default()
                 });
         }
         mappings.push(MappingEntry {
@@ -992,6 +1099,7 @@ pub fn discover_ontology(kos: &[KnowledgeObject]) -> OntologyDef {
             identity: Vec::new(),
             links: Vec::new(),
             asserts: Vec::new(),
+            ..Default::default()
         });
     }
 
@@ -1005,6 +1113,7 @@ pub fn discover_ontology(kos: &[KnowledgeObject]) -> OntologyDef {
                 range: None,
                 cardinality: Some(Cardinality::OneToMany),
                 max_count: None,
+                ..Default::default()
             });
     }
     // S-11 (POC-4): the inferred temporal relationships join the explicit
@@ -1018,6 +1127,7 @@ pub fn discover_ontology(kos: &[KnowledgeObject]) -> OntologyDef {
                 range: Some(new_type.clone()),
                 cardinality: Some(Cardinality::OneToMany),
                 max_count: None,
+                ..Default::default()
             });
         relationships
             .entry("supersedes".into())
@@ -1027,6 +1137,7 @@ pub fn discover_ontology(kos: &[KnowledgeObject]) -> OntologyDef {
                 range: Some(old_type.clone()),
                 cardinality: Some(Cardinality::OneToMany),
                 max_count: None,
+                ..Default::default()
             });
     }
 
@@ -1037,6 +1148,7 @@ pub fn discover_ontology(kos: &[KnowledgeObject]) -> OntologyDef {
         relationships,
         property_defs,
         mappings,
+        ..Default::default()
     }
 }
 
@@ -1078,6 +1190,7 @@ mod tests {
                 parent: None,
                 description: Some("A human being".into()),
                 properties: Vec::new(),
+                ..Default::default()
             },
         );
         classes.insert(
@@ -1087,6 +1200,7 @@ mod tests {
                 parent: Some("Person".into()),
                 description: Some("A person employed by a company".into()),
                 properties: Vec::new(),
+                ..Default::default()
             },
         );
         classes.insert(
@@ -1096,6 +1210,7 @@ mod tests {
                 parent: Some("Employee".into()),
                 description: Some("An employee who manages others".into()),
                 properties: Vec::new(),
+                ..Default::default()
             },
         );
         classes.insert(
@@ -1105,6 +1220,7 @@ mod tests {
                 parent: None,
                 description: Some("An organizational unit".into()),
                 properties: Vec::new(),
+                ..Default::default()
             },
         );
 
@@ -1117,6 +1233,7 @@ mod tests {
                 range: Some("Department".into()),
                 cardinality: Some(Cardinality::OneToMany),
                 max_count: None,
+                ..Default::default()
             },
         );
 
@@ -1128,6 +1245,7 @@ mod tests {
                 value_type: "Text".into(),
                 required: true,
                 nullable: false,
+                ..Default::default()
             },
         );
         property_defs.insert(
@@ -1137,6 +1255,7 @@ mod tests {
                 value_type: "Text".into(),
                 required: false,
                 nullable: false,
+                ..Default::default()
             },
         );
 
@@ -1153,6 +1272,7 @@ mod tests {
                 identity: Vec::new(),
                 links: Vec::new(),
                 asserts: Vec::new(),
+                ..Default::default()
             },
             MappingEntry {
                 source: "mongodb".into(),
@@ -1162,6 +1282,7 @@ mod tests {
                 identity: Vec::new(),
                 links: Vec::new(),
                 asserts: Vec::new(),
+                ..Default::default()
             },
         ];
 
@@ -1172,6 +1293,7 @@ mod tests {
             relationships,
             property_defs,
             mappings,
+            ..Default::default()
         }
     }
 
@@ -1218,6 +1340,7 @@ mod tests {
                 parent: None,
                 description: None,
                 properties: Vec::new(),
+                ..Default::default()
             },
         );
         let mut relationships = std::collections::BTreeMap::new();
@@ -1229,6 +1352,7 @@ mod tests {
                 range: None,
                 cardinality: Some(Cardinality::ManyToMany),
                 max_count: Some(5),
+                ..Default::default()
             },
         );
         let def = OntologyDef {
@@ -1238,6 +1362,7 @@ mod tests {
             relationships,
             property_defs: std::collections::BTreeMap::new(),
             mappings: vec![],
+            ..Default::default()
         };
         let props = def.to_property_map();
         let def2 = OntologyDef::from_property_map(&props).unwrap();
@@ -1508,6 +1633,7 @@ mod tests {
             relationships: BTreeMap::new(),
             property_defs: BTreeMap::new(),
             mappings: vec![],
+            ..Default::default()
         };
         assert!(def.validate().is_err());
         let props = def.to_property_map();
@@ -1525,6 +1651,7 @@ mod tests {
                 parent: None,
                 description: None,
                 properties: Vec::new(),
+                ..Default::default()
             },
         );
         let mut props = PropertyMap::new();
@@ -1560,6 +1687,7 @@ mod tests {
                         parent: None,
                         description: None,
                         properties: Vec::new(),
+                        ..Default::default()
                     },
                 );
                 m
@@ -1567,6 +1695,7 @@ mod tests {
             relationships: BTreeMap::new(),
             property_defs: BTreeMap::new(),
             mappings: vec![],
+            ..Default::default()
         };
         assert!(def.validate().is_err());
     }
@@ -1580,6 +1709,7 @@ mod tests {
             relationships: BTreeMap::new(),
             property_defs: BTreeMap::new(),
             mappings: vec![],
+            ..Default::default()
         };
         assert!(def.validate().is_err());
     }
@@ -1602,6 +1732,7 @@ mod tests {
                 parent: None,
                 description: None,
                 properties: Vec::new(),
+                ..Default::default()
             },
         );
         let mut rels = BTreeMap::new();
@@ -1613,6 +1744,7 @@ mod tests {
                 range: None,
                 cardinality: None,
                 max_count: None,
+                ..Default::default()
             },
         );
         let def = OntologyDef {
@@ -1622,6 +1754,7 @@ mod tests {
             relationships: rels,
             property_defs: BTreeMap::new(),
             mappings: vec![],
+            ..Default::default()
         };
         assert!(def.validate().is_ok());
     }
@@ -1704,6 +1837,7 @@ mod tests {
                 parent: None,
                 description: None,
                 properties: Vec::new(),
+                ..Default::default()
             },
         );
         let mappings: Vec<MappingEntry> = (0..400)
@@ -1715,6 +1849,7 @@ mod tests {
                 identity: Vec::new(),
                 links: Vec::new(),
                 asserts: Vec::new(),
+                ..Default::default()
             })
             .collect();
         let r = OntologyRegistry::new(OntologyDef {
@@ -1724,6 +1859,7 @@ mod tests {
             relationships: BTreeMap::new(),
             property_defs: BTreeMap::new(),
             mappings,
+            ..Default::default()
         })
         .unwrap();
 
@@ -1759,6 +1895,7 @@ mod tests {
                 parent: None,
                 description: None,
                 properties: Vec::new(),
+                ..Default::default()
             },
         );
         let r = OntologyRegistry::new(OntologyDef {
@@ -1776,6 +1913,7 @@ mod tests {
                     identity: Vec::new(),
                     links: Vec::new(),
                     asserts: Vec::new(),
+                    ..Default::default()
                 },
                 MappingEntry {
                     source: "mongo".into(),
@@ -1785,8 +1923,10 @@ mod tests {
                     identity: Vec::new(),
                     links: Vec::new(),
                     asserts: Vec::new(),
+                    ..Default::default()
                 },
             ],
+            ..Default::default()
         })
         .unwrap();
         assert_eq!(r.mapping_for_physical("dup").unwrap().source, "pg");
@@ -2124,6 +2264,7 @@ mod tests {
                 parent: None,
                 description: Some("has desc".into()),
                 properties: Vec::new(),
+                ..Default::default()
             },
         );
         classes.insert(
@@ -2133,6 +2274,7 @@ mod tests {
                 parent: Some("A".into()),
                 description: None,
                 properties: Vec::new(),
+                ..Default::default()
             },
         );
 
@@ -2143,6 +2285,7 @@ mod tests {
             relationships: BTreeMap::new(),
             property_defs: BTreeMap::new(),
             mappings: vec![],
+            ..Default::default()
         };
         let props = def.to_property_map();
         let def2 = OntologyDef::from_property_map(&props).unwrap();
@@ -2201,6 +2344,7 @@ mod tests {
             key_column: "account_id".into(),
             properties: [("decision".to_string(), "status".to_string())].into(),
             rank: 20,
+            ..Default::default()
         }];
         let back = OntologyDef::from_property_map(&def.to_property_map()).unwrap();
         assert_eq!(back.mappings[0].asserts, def.mappings[0].asserts);
@@ -2260,6 +2404,7 @@ mod tests {
             target_source: "postgres".into(),
             target_type: "accounts".into(),
             target_column: "id".into(),
+            ..Default::default()
         }];
         let back = OntologyDef::from_property_map(&def.to_property_map()).unwrap();
         assert_eq!(back.mappings[0].links, def.mappings[0].links);
@@ -2335,6 +2480,7 @@ mod tests {
                         parent: None,
                         description: None,
                         properties: Vec::new(),
+                        ..Default::default()
                     },
                 );
                 m
@@ -2349,7 +2495,9 @@ mod tests {
                 identity: Vec::new(),
                 links: Vec::new(),
                 asserts: Vec::new(),
+                ..Default::default()
             }],
+            ..Default::default()
         })
         .unwrap();
 
@@ -2473,6 +2621,7 @@ mod tests {
                     value_type: "Text".into(),
                     required: false,
                     nullable: false,
+                    ..Default::default()
                 },
             );
         }

@@ -1774,6 +1774,7 @@ fn t06p_cardinality_1to1_prevents_duplicate_target() {
             parent: None,
             description: None,
             properties: Vec::new(),
+            ..Default::default()
         },
     );
     classes.insert(
@@ -1783,6 +1784,7 @@ fn t06p_cardinality_1to1_prevents_duplicate_target() {
             parent: None,
             description: None,
             properties: Vec::new(),
+            ..Default::default()
         },
     );
     let mut relationships = BTreeMap::new();
@@ -1794,6 +1796,7 @@ fn t06p_cardinality_1to1_prevents_duplicate_target() {
             range: Some("Organization".into()),
             cardinality: Some(Cardinality::OneToOne),
             max_count: None,
+            ..Default::default()
         },
     );
     let ontology = OntologyDef {
@@ -1803,6 +1806,7 @@ fn t06p_cardinality_1to1_prevents_duplicate_target() {
         relationships,
         property_defs: BTreeMap::new(),
         mappings: vec![],
+        ..Default::default()
     };
     k.register_ontology(OntologyRegistry::new(ontology).expect("valid ontology"));
 
@@ -1847,6 +1851,7 @@ fn t06q_domain_mismatch_rejected_under_enforced() {
             parent: None,
             description: None,
             properties: Vec::new(),
+            ..Default::default()
         },
     );
     classes.insert(
@@ -1856,6 +1861,7 @@ fn t06q_domain_mismatch_rejected_under_enforced() {
             parent: None,
             description: None,
             properties: Vec::new(),
+            ..Default::default()
         },
     );
     let mut relationships = BTreeMap::new();
@@ -1867,6 +1873,7 @@ fn t06q_domain_mismatch_rejected_under_enforced() {
             range: None,
             cardinality: None,
             max_count: None,
+            ..Default::default()
         },
     );
     let ontology = OntologyDef {
@@ -1876,6 +1883,7 @@ fn t06q_domain_mismatch_rejected_under_enforced() {
         relationships,
         property_defs: BTreeMap::new(),
         mappings: vec![],
+        ..Default::default()
     };
     k.register_ontology(OntologyRegistry::new(ontology).expect("valid ontology"));
 
@@ -1905,6 +1913,7 @@ fn t06r_range_mismatch_rejected_under_enforced() {
             parent: None,
             description: None,
             properties: Vec::new(),
+            ..Default::default()
         },
     );
     classes.insert(
@@ -1914,6 +1923,7 @@ fn t06r_range_mismatch_rejected_under_enforced() {
             parent: None,
             description: None,
             properties: Vec::new(),
+            ..Default::default()
         },
     );
     classes.insert(
@@ -1923,6 +1933,7 @@ fn t06r_range_mismatch_rejected_under_enforced() {
             parent: None,
             description: None,
             properties: Vec::new(),
+            ..Default::default()
         },
     );
     let mut relationships = BTreeMap::new();
@@ -1934,6 +1945,7 @@ fn t06r_range_mismatch_rejected_under_enforced() {
             range: Some("Organization".into()),
             cardinality: None,
             max_count: None,
+            ..Default::default()
         },
     );
     let ontology = OntologyDef {
@@ -1943,6 +1955,7 @@ fn t06r_range_mismatch_rejected_under_enforced() {
         relationships,
         property_defs: BTreeMap::new(),
         mappings: vec![],
+        ..Default::default()
     };
     k.register_ontology(OntologyRegistry::new(ontology).expect("valid ontology"));
 
@@ -1977,6 +1990,7 @@ fn t06s_permissive_policy_skips_ontology_checks() {
             parent: None,
             description: None,
             properties: Vec::new(),
+            ..Default::default()
         },
     );
     classes.insert(
@@ -1986,6 +2000,7 @@ fn t06s_permissive_policy_skips_ontology_checks() {
             parent: None,
             description: None,
             properties: Vec::new(),
+            ..Default::default()
         },
     );
     let mut relationships = BTreeMap::new();
@@ -1997,6 +2012,7 @@ fn t06s_permissive_policy_skips_ontology_checks() {
             range: Some("Organization".into()),
             cardinality: Some(Cardinality::OneToOne),
             max_count: None,
+            ..Default::default()
         },
     );
     let ontology = OntologyDef {
@@ -2006,6 +2022,7 @@ fn t06s_permissive_policy_skips_ontology_checks() {
         relationships,
         property_defs: BTreeMap::new(),
         mappings: vec![],
+        ..Default::default()
     };
     k.register_ontology(OntologyRegistry::new(ontology).expect("valid ontology"));
 
@@ -2047,6 +2064,7 @@ fn t06t_one_to_many_inbound_exclusivity() {
             parent: None,
             description: None,
             properties: Vec::new(),
+            ..Default::default()
         },
     );
     classes.insert(
@@ -2056,6 +2074,7 @@ fn t06t_one_to_many_inbound_exclusivity() {
             parent: None,
             description: None,
             properties: Vec::new(),
+            ..Default::default()
         },
     );
     let mut relationships = BTreeMap::new();
@@ -2067,6 +2086,7 @@ fn t06t_one_to_many_inbound_exclusivity() {
             range: Some("Department".into()),
             cardinality: Some(Cardinality::OneToMany),
             max_count: None,
+            ..Default::default()
         },
     );
     let ontology = OntologyDef {
@@ -2076,6 +2096,7 @@ fn t06t_one_to_many_inbound_exclusivity() {
         relationships,
         property_defs: BTreeMap::new(),
         mappings: vec![],
+        ..Default::default()
     };
     k.register_ontology(OntologyRegistry::new(ontology).expect("valid ontology"));
 
@@ -2118,6 +2139,7 @@ fn t06u_max_count_enforced() {
             parent: None,
             description: None,
             properties: Vec::new(),
+            ..Default::default()
         },
     );
     classes.insert(
@@ -2127,6 +2149,7 @@ fn t06u_max_count_enforced() {
             parent: None,
             description: None,
             properties: Vec::new(),
+            ..Default::default()
         },
     );
     let mut relationships = BTreeMap::new();
@@ -2138,6 +2161,7 @@ fn t06u_max_count_enforced() {
             range: Some("Project".into()),
             cardinality: Some(Cardinality::ManyToMany),
             max_count: Some(2),
+            ..Default::default()
         },
     );
     let ontology = OntologyDef {
@@ -2147,6 +2171,7 @@ fn t06u_max_count_enforced() {
         relationships,
         property_defs: BTreeMap::new(),
         mappings: vec![],
+        ..Default::default()
     };
     k.register_ontology(OntologyRegistry::new(ontology).expect("valid ontology"));
 
@@ -2195,6 +2220,7 @@ fn t06v_max_count_within_limit_passes() {
             parent: None,
             description: None,
             properties: Vec::new(),
+            ..Default::default()
         },
     );
     classes.insert(
@@ -2204,6 +2230,7 @@ fn t06v_max_count_within_limit_passes() {
             parent: None,
             description: None,
             properties: Vec::new(),
+            ..Default::default()
         },
     );
     let mut relationships = BTreeMap::new();
@@ -2215,6 +2242,7 @@ fn t06v_max_count_within_limit_passes() {
             range: Some("Project".into()),
             cardinality: Some(Cardinality::ManyToMany),
             max_count: Some(2),
+            ..Default::default()
         },
     );
     let ontology = OntologyDef {
@@ -2224,6 +2252,7 @@ fn t06v_max_count_within_limit_passes() {
         relationships,
         property_defs: BTreeMap::new(),
         mappings: vec![],
+        ..Default::default()
     };
     k.register_ontology(OntologyRegistry::new(ontology).expect("valid ontology"));
 
@@ -2263,6 +2292,7 @@ fn t06w_one_to_one_outbound_source_side() {
             parent: None,
             description: None,
             properties: Vec::new(),
+            ..Default::default()
         },
     );
     classes.insert(
@@ -2272,6 +2302,7 @@ fn t06w_one_to_one_outbound_source_side() {
             parent: None,
             description: None,
             properties: Vec::new(),
+            ..Default::default()
         },
     );
     let mut relationships = BTreeMap::new();
@@ -2283,6 +2314,7 @@ fn t06w_one_to_one_outbound_source_side() {
             range: Some("Organization".into()),
             cardinality: Some(Cardinality::OneToOne),
             max_count: None,
+            ..Default::default()
         },
     );
     let ontology = OntologyDef {
@@ -2292,6 +2324,7 @@ fn t06w_one_to_one_outbound_source_side() {
         relationships,
         property_defs: BTreeMap::new(),
         mappings: vec![],
+        ..Default::default()
     };
     k.register_ontology(OntologyRegistry::new(ontology).expect("valid ontology"));
 
@@ -2332,6 +2365,7 @@ fn t06x_transact_cardinality_inbound_across_batch() {
             parent: None,
             description: None,
             properties: Vec::new(),
+            ..Default::default()
         },
     );
     classes.insert(
@@ -2341,6 +2375,7 @@ fn t06x_transact_cardinality_inbound_across_batch() {
             parent: None,
             description: None,
             properties: Vec::new(),
+            ..Default::default()
         },
     );
     let mut relationships = BTreeMap::new();
@@ -2352,6 +2387,7 @@ fn t06x_transact_cardinality_inbound_across_batch() {
             range: Some("Department".into()),
             cardinality: Some(Cardinality::OneToMany),
             max_count: None,
+            ..Default::default()
         },
     );
     k.register_ontology(
@@ -2362,6 +2398,7 @@ fn t06x_transact_cardinality_inbound_across_batch() {
             relationships,
             property_defs: BTreeMap::new(),
             mappings: vec![],
+            ..Default::default()
         })
         .expect("valid ontology"),
     );
@@ -2417,6 +2454,7 @@ fn t06y_transact_range_check_within_batch() {
             parent: None,
             description: None,
             properties: Vec::new(),
+            ..Default::default()
         },
     );
     classes.insert(
@@ -2426,6 +2464,7 @@ fn t06y_transact_range_check_within_batch() {
             parent: None,
             description: None,
             properties: Vec::new(),
+            ..Default::default()
         },
     );
     let mut relationships = BTreeMap::new();
@@ -2437,6 +2476,7 @@ fn t06y_transact_range_check_within_batch() {
             range: Some("Organization".into()),
             cardinality: None,
             max_count: None,
+            ..Default::default()
         },
     );
     k.register_ontology(
@@ -2447,6 +2487,7 @@ fn t06y_transact_range_check_within_batch() {
             relationships,
             property_defs: BTreeMap::new(),
             mappings: vec![],
+            ..Default::default()
         })
         .expect("valid ontology"),
     );
@@ -3178,6 +3219,7 @@ fn t06zw_ontology_evolution_keeps_existing_knowledge_interpretable() {
                 parent: None,
                 description: None,
                 properties: Vec::new(),
+                ..Default::default()
             },
         );
         c.insert(
@@ -3187,6 +3229,7 @@ fn t06zw_ontology_evolution_keeps_existing_knowledge_interpretable() {
                 parent: None,
                 description: None,
                 properties: Vec::new(),
+                ..Default::default()
             },
         );
         c
@@ -3201,6 +3244,7 @@ fn t06zw_ontology_evolution_keeps_existing_knowledge_interpretable() {
                 range: Some("Organization".into()),
                 cardinality,
                 max_count: None,
+                ..Default::default()
             },
         );
         r
@@ -3212,6 +3256,7 @@ fn t06zw_ontology_evolution_keeps_existing_knowledge_interpretable() {
         relationships: rels,
         property_defs: BTreeMap::new(),
         mappings: vec![],
+        ..Default::default()
     };
 
     // v1: worksAt unconstrained (many-to-one allowed)
