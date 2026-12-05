@@ -3,7 +3,7 @@
 //! path, by code, without echoing what was stored.
 
 use aikoql_kernel::knowledge::proposal::{
-    run_id, EvidenceDef, ProposalDef, ProposalKind, RunDef, SourceRef, EVIDENCE_TYPE,
+    run_id, EvidenceDef, ProposalDef, ProposalKind, RunDef, SourceRef, EVIDENCES, EVIDENCE_TYPE,
     PROPOSAL_TYPE, RUN_TYPE,
 };
 use aikoql_kernel::*;
@@ -114,6 +114,13 @@ fn create(
     r
 }
 
+/// A write through the path discovery uses, the only one allowed to store these records.
+fn write(k: &Kernel, r: RememberRequest) -> KResult<Remembered> {
+    let ctx = r.context.clone();
+    k.transact_records(vec![TransactionOp::new(ctx, r)])
+        .map(|mut v| v.remove(0))
+}
+
 fn refused_with(res: KResult<impl std::fmt::Debug>, code: &str) {
     let e = res.expect_err("the write was accepted").to_string();
     assert!(e.contains(code), "{code}: {e}");
@@ -130,7 +137,7 @@ fn a_record_is_stored_only_under_the_id_of_its_content() {
             let wrong = KOID([0xAB; 16]);
             for koid in [Some(wrong), None, Some(foreign_id)] {
                 let r = create(ty, tenant, koid, props.clone());
-                refused_with(k.remember(r), "ONT-STRUCT-002");
+                refused_with(write(&k, r), "ONT-STRUCT-002");
             }
             // the same refusal inside a batch takes the whole batch down
             let mut ok = RememberRequest::create(ctx(tenant), meta("note", tenant));
@@ -140,13 +147,13 @@ fn a_record_is_stored_only_under_the_id_of_its_content() {
                 TransactionOp::new(ctx(tenant), ok),
                 TransactionOp::new(ctx(tenant), bad),
             ];
-            refused_with(k.transact(ops), "ONT-STRUCT-002");
+            refused_with(k.transact_records(ops), "ONT-STRUCT-002");
             let notes = k
                 .scan_by_type(&Subject::with_roles("alice", &["admin"]), "note")
                 .unwrap();
             assert!(notes.is_empty(), "{ty}: half a refused batch landed");
 
-            let stored = k.remember(create(ty, tenant, Some(id), props)).unwrap();
+            let stored = write(&k, create(ty, tenant, Some(id), props)).unwrap();
             assert_eq!(stored.koid, id, "{ty} {tenant:?}");
         }
     }
@@ -165,7 +172,7 @@ fn a_record_that_does_not_decode_is_refused_by_code() {
         props.insert(key.into(), Value::Int(7));
         props.insert("note".into(), t(CANARY));
         let r = create(ty, None, Some(KOID([1; 16])), props);
-        refused_with(k.remember(r), "ONT-STRUCT-001");
+        refused_with(write(&k, r), "ONT-STRUCT-001");
     }
 }
 
@@ -175,7 +182,7 @@ fn a_newer_record_schema_is_refused() {
     for (ty, mut props, id) in records(None) {
         props.insert("schema_version".into(), Value::Int(2));
         refused_with(
-            k.remember(create(ty, None, Some(id), props)),
+            write(&k, create(ty, None, Some(id), props)),
             "ONT-CODEC-001",
         );
     }
@@ -187,22 +194,25 @@ fn an_update_must_keep_naming_the_same_record() {
     let run = a_run();
     let p = a_proposal(run.id(None));
     let id = p.id(None).unwrap();
-    k.remember(create(PROPOSAL_TYPE, None, Some(id), p.to_property_map()))
-        .unwrap();
+    write(
+        &k,
+        create(PROPOSAL_TYPE, None, Some(id), p.to_property_map()),
+    )
+    .unwrap();
 
     // more evidence for the same proposal is the same record
     let mut more = p.clone();
     more.evidence_refs = vec![KOID([3; 16])];
     let mut r = RememberRequest::update(ctx(None), id, meta(PROPOSAL_TYPE, None));
     r.properties = more.to_property_map();
-    assert_eq!(k.remember(r).unwrap().version, 2);
+    assert_eq!(write(&k, r).unwrap().version, 2);
 
     // another candidate is another proposal: it can't take this one's place
     let mut other = p;
     other.candidate = Value::Map(BTreeMap::from([("container".to_string(), t("crm.orders"))]));
     let mut r = RememberRequest::update(ctx(None), id, meta(PROPOSAL_TYPE, None));
     r.properties = other.to_property_map();
-    refused_with(k.remember(r), "ONT-STRUCT-002");
+    refused_with(write(&k, r), "ONT-STRUCT-002");
 }
 
 #[test]
@@ -245,9 +255,7 @@ fn a_record_a_newer_server_stored_is_not_overwritten() {
     let mut stored = Vec::new();
     for (ty, mut props, id) in records(None) {
         props.insert("schema_version".into(), Value::Int(2));
-        newer
-            .remember(create(ty, None, Some(id), props.clone()))
-            .unwrap();
+        write(&newer, create(ty, None, Some(id), props.clone())).unwrap();
         stored.push((ty, props, id));
     }
     drop(newer);
@@ -257,12 +265,141 @@ fn a_record_a_newer_server_stored_is_not_overwritten() {
         // the same content again loses nothing
         let mut same = RememberRequest::update(ctx(None), id, meta(ty, None));
         same.properties = props.clone();
-        k.remember(same).unwrap();
+        write(&k, same).unwrap();
         // anything else would drop what the newer server meant
         let mut older = props;
         older.remove("schema_version");
         let mut r = RememberRequest::update(ctx(None), id, meta(ty, None));
         r.properties = older;
-        refused_with(k.remember(r), "ONT-CODEC-001");
+        refused_with(write(&k, r), "ONT-CODEC-001");
     }
+}
+
+fn edge(rel: &str, target: KOID, direction: Direction) -> RelationshipRef {
+    RelationshipRef {
+        rel_type: rel.into(),
+        target,
+        direction,
+    }
+}
+
+/// Only discovery's own write path stores these records or the edges between them. Every other
+/// write is refused by code, whichever path it takes, and leaves the store as it was.
+#[test]
+fn only_discovery_writes_records() {
+    let k = kernel();
+    let mine = records(None);
+    let (_, p_props, p_id) = mine[0].clone();
+    let (_, e_props, e_id) = mine[1].clone();
+    write(&k, create(EVIDENCE_TYPE, None, Some(e_id), e_props)).unwrap();
+    let mut first = create(PROPOSAL_TYPE, None, Some(p_id), p_props.clone());
+    first.relationships = vec![edge(EVIDENCES, e_id, Direction::Inbound)];
+    write(&k, first).unwrap();
+    let mut note = RememberRequest::create(ctx(None), meta("note", None));
+    note.properties.insert("n".into(), Value::Int(1));
+    let note = k.remember(note).unwrap().koid;
+    let mut twin = a_proposal(a_run().id(None));
+    twin.candidate = Value::Map(BTreeMap::from([(
+        "container".to_string(),
+        t("crm.clients"),
+    )]));
+    let twin_id = twin.id(None).unwrap();
+    write(
+        &k,
+        create(PROPOSAL_TYPE, None, Some(twin_id), twin.to_property_map()),
+    )
+    .unwrap();
+
+    let update = |ty: &str, props: &PropertyMap| {
+        let mut r = RememberRequest::update(ctx(None), p_id, meta(ty, None));
+        r.properties = props.clone();
+        r
+    };
+    let mut changed = p_props.clone();
+    changed.insert("warnings".into(), Value::List(vec![t("ONT-GOV-001")]));
+    let mut extra_edge = update(PROPOSAL_TYPE, &p_props);
+    extra_edge.relationships = vec![
+        edge(EVIDENCES, e_id, Direction::Inbound),
+        edge("RELATED", note, Direction::Outbound),
+    ];
+    let forged_edge = |direction| {
+        let mut r = RememberRequest::update(ctx(None), note, meta("note", None));
+        r.properties.insert("n".into(), Value::Int(2));
+        r.relationships = vec![edge(EVIDENCES, p_id, direction)];
+        r
+    };
+    let mut fresh = records(Some("acme"));
+    let (ty, props, id) = fresh.remove(0);
+
+    let attempts: Vec<(&str, KResult<()>)> = vec![
+        ("remember create", {
+            let mut r = create(ty, Some("acme"), Some(id), props.clone());
+            r.context = ctx(Some("acme"));
+            k.remember(r).map(drop)
+        }),
+        (
+            "remember update",
+            k.remember(update(PROPOSAL_TYPE, &changed)).map(drop),
+        ),
+        (
+            "retype to note",
+            k.remember(update("note", &p_props)).map(drop),
+        ),
+        ("add an edge", k.remember(extra_edge).map(drop)),
+        (
+            "forged edge out",
+            k.remember(forged_edge(Direction::Outbound)).map(drop),
+        ),
+        (
+            "forged edge in",
+            k.remember(forged_edge(Direction::Inbound)).map(drop),
+        ),
+        ("transact", {
+            let r = update(PROPOSAL_TYPE, &changed);
+            k.transact(vec![TransactionOp::new(ctx(None), r)]).map(drop)
+        }),
+        ("staged txn", {
+            let mut tx = k
+                .begin_transaction(Subject::with_roles("alice", &["admin"]), "t1")
+                .unwrap();
+            tx.stage(update(PROPOSAL_TYPE, &changed)).unwrap();
+            tx.commit().map(drop)
+        }),
+        ("supersede", {
+            let mut r = SupersedeRequest::new(ctx(None), p_id, PROPOSAL_TYPE);
+            r.properties = changed.clone();
+            r.evidence = vec![Evidence::new("review.md", EvidenceMethod::HumanProvided)];
+            k.supersede(r).map(drop)
+        }),
+        ("merge", {
+            let mut r = MergeRequest::new(ctx(None), PROPOSAL_TYPE, vec![p_id, twin_id]);
+            r.strategy = MergeStrategy::NewestWins;
+            k.merge(r).map(drop)
+        }),
+        ("evolve", {
+            k.evolve(
+                ctx(None),
+                &p_id,
+                LifecycleState::Active,
+                Origin::Human,
+                None,
+                None,
+            )
+            .map(drop)
+        }),
+    ];
+    let before = k.journal_head().unwrap();
+    for (what, res) in attempts {
+        let e = res.expect_err(what).to_string();
+        assert!(e.contains("ONT-SEC-001"), "{what}: {e}");
+        assert!(!e.contains(CANARY), "{what}: {e}");
+    }
+    assert_eq!(k.journal_head().unwrap(), before, "a refused write landed");
+    let stored = k.get(ctx(None), &p_id).unwrap();
+    assert_eq!((stored.version, stored.properties), (1, p_props));
+
+    // discovery's path still updates it
+    let mut r = update(PROPOSAL_TYPE, &changed);
+    r.relationships = vec![edge(EVIDENCES, e_id, Direction::Inbound)];
+    assert_eq!(write(&k, r).unwrap().version, 2);
 }

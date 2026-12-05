@@ -6,8 +6,8 @@
 use aikoql_ingestion::proposal_adapters::Proposed;
 use aikoql_kernel::knowledge::diagnostics::Diagnostic;
 use aikoql_kernel::knowledge::proposal::{
-    EvidenceDef, ProposalDef, ProposalSet, RunDef, SourceRef, EVIDENCE_TYPE, PROPOSAL_TYPE,
-    RUN_TYPE,
+    EvidenceDef, ProposalDef, ProposalSet, RunDef, SourceRef, EVIDENCES, EVIDENCE_TYPE,
+    PROPOSAL_TYPE, RUN_TYPE,
 };
 use aikoql_kernel::{
     Direction, KError, Kernel, KnowledgeContext, KnowledgeObject, Metadata, RelationshipRef,
@@ -85,7 +85,7 @@ fn evidences(p: &ProposalDef) -> Vec<RelationshipRef> {
     p.evidence_refs
         .iter()
         .map(|e| RelationshipRef {
-            rel_type: "EVIDENCES".into(),
+            rel_type: EVIDENCES.into(),
             target: *e,
             direction: Direction::Inbound,
         })
@@ -204,7 +204,7 @@ pub(crate) fn record_run(
 ) -> Result<RunReport, String> {
     let plan = plan_run(k, ctx, input, MAX_RUN_PROPOSALS)?;
     if !plan.ops.is_empty() {
-        k.transact(plan.ops).map_err(|e| e.to_string())?;
+        k.transact_records(plan.ops).map_err(|e| e.to_string())?;
     }
     Ok(plan.report)
 }
@@ -519,7 +519,10 @@ mod tests {
             // the write at `at` names an object that isn't what it holds: the kernel refuses it
             plan.ops[at].request.koid = Some(KOID([0xAB; 16]));
             let before = head(&k);
-            assert!(k.transact(plan.ops).is_err(), "write {at} was accepted");
+            assert!(
+                k.transact_records(plan.ops).is_err(),
+                "write {at} was accepted"
+            );
             assert_eq!(head(&k), before, "write {at}: something landed");
             assert_eq!(
                 reserved(&k, None),

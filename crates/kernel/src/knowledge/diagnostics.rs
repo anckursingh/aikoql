@@ -114,6 +114,13 @@ pub const DIAGNOSTIC_CODES: &[DiagnosticCode] = &[
         remediation: "discover fewer sources in one run",
     },
     DiagnosticCode {
+        code: "ONT-SEC-001",
+        area: "SEC",
+        severity: Severity::Error,
+        summary: "proposal, evidence and discovery run records are written only by discovery",
+        remediation: "record a discovery run instead of writing these records or their edges",
+    },
+    DiagnosticCode {
         code: "ONT-STRUCT-001",
         area: "STRUCT",
         severity: Severity::Error,

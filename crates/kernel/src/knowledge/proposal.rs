@@ -24,6 +24,8 @@ pub const EVIDENCE_TYPE: &str = "aikoql:evidence";
 pub const PROPOSAL_SCHEMA_VERSION: u32 = 1;
 /// The type of a stored discovery run: what one run saw and which policies it ran.
 pub const RUN_TYPE: &str = "aikoql:discovery_run";
+/// The edge from a piece of evidence to the proposal it backs.
+pub const EVIDENCES: &str = "EVIDENCES";
 
 /// A closed set of names plus any other text, kept as written: a newer server may add names.
 macro_rules! text_enum {
@@ -854,7 +856,7 @@ pub fn check_record_write(
     known: u32,
 ) -> KResult<()> {
     let koid = Some(&incoming.koid);
-    if let Some(h) = head.filter(|h| is_record(&h.metadata.type_name)) {
+    if let Some(h) = head.filter(|h| is_record_type(&h.metadata.type_name)) {
         let same = h.metadata.type_name == incoming.metadata.type_name
             && h.properties == incoming.properties;
         if same {
@@ -865,7 +867,7 @@ pub fn check_record_write(
         }
     }
     let ty = incoming.metadata.type_name.as_str();
-    if !is_record(ty) {
+    if !is_record_type(ty) {
         return Ok(());
     }
     let malformed = |_| diagnostic_at("ONT-STRUCT-001", koid, "record");
@@ -894,6 +896,26 @@ pub fn check_record_write(
     Ok(())
 }
 
-fn is_record(ty: &str) -> bool {
+/// Whether objects of this type are proposal, evidence or discovery run records.
+pub fn is_record_type(ty: &str) -> bool {
     matches!(ty, PROPOSAL_TYPE | EVIDENCE_TYPE | RUN_TYPE)
+}
+
+/// Outside discovery's own write path, no write may create or change a record, turn one into
+/// another type, or carry an `EVIDENCES` edge. `discovery` is true only on that path.
+pub fn check_reserved_write(
+    incoming: &KnowledgeObject,
+    head: Option<&KnowledgeObject>,
+    discovery: bool,
+) -> KResult<()> {
+    let touches = is_record_type(&incoming.metadata.type_name)
+        || head.is_some_and(|h| is_record_type(&h.metadata.type_name))
+        || incoming
+            .relationships
+            .iter()
+            .any(|r| r.rel_type == EVIDENCES);
+    if touches && !discovery {
+        return Err(diagnostic_at("ONT-SEC-001", Some(&incoming.koid), "record"));
+    }
+    Ok(())
 }

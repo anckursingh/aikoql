@@ -2553,6 +2553,8 @@ impl Kernel {
                 self.known_ontology_schema,
                 self.shared_relationship_names,
             )?;
+            // remember is never discovery's path: it writes through transact_records
+            crate::knowledge::proposal::check_reserved_write(&ko, head.as_ref(), false)?;
             crate::knowledge::proposal::check_record_write(
                 &ko,
                 head.as_ref(),
@@ -2786,7 +2788,13 @@ impl Kernel {
     /// Idempotency keys inside transaction requests are not supported: a batch
     /// is already atomic and the caller can use an external idempotency token.
     pub fn transact(&self, ops: Vec<TransactionOp>) -> KResult<Vec<Remembered>> {
-        Ok(self.transact_inner(ops, None, None)?.0)
+        Ok(self.transact_inner(ops, None, None, false)?.0)
+    }
+
+    /// `transact` for discovery: the one path allowed to write proposal, evidence and discovery
+    /// run records and the `EVIDENCES` edges between them. Every other check still applies.
+    pub fn transact_records(&self, ops: Vec<TransactionOp>) -> KResult<Vec<Remembered>> {
+        Ok(self.transact_inner(ops, None, None, true)?.0)
     }
 
     /// Internal: `transact` with an optional schema row folded into the same
@@ -2798,7 +2806,7 @@ impl Kernel {
         ops: Vec<TransactionOp>,
         schema_row: Option<&Schema>,
     ) -> KResult<Vec<Remembered>> {
-        Ok(self.transact_inner(ops, schema_row, None)?.0)
+        Ok(self.transact_inner(ops, schema_row, None, false)?.0)
     }
 
     /// P5-M10: commit a staged transaction. `txn_id` names the idempotency
@@ -2811,7 +2819,7 @@ impl Kernel {
         ops: Vec<TransactionOp>,
         txn_id: &str,
     ) -> KResult<(Vec<Remembered>, bool)> {
-        self.transact_inner(ops, None, Some(txn_id))
+        self.transact_inner(ops, None, Some(txn_id), false)
     }
 
     /// The shared commit pipeline. `txn_id.is_some()` arms the idempotent
@@ -2822,6 +2830,7 @@ impl Kernel {
         ops: Vec<TransactionOp>,
         schema_row: Option<&Schema>,
         txn_id: Option<&str>,
+        discovery: bool,
     ) -> KResult<(Vec<Remembered>, bool)> {
         if ops.is_empty() && txn_id.is_none() {
             let Some(schema) = schema_row else {
@@ -3035,6 +3044,7 @@ impl Kernel {
                     self.known_ontology_schema,
                     self.shared_relationship_names,
                 )?;
+                crate::knowledge::proposal::check_reserved_write(&ko, r.head.as_ref(), discovery)?;
                 crate::knowledge::proposal::check_record_write(
                     &ko,
                     r.head.as_ref(),
@@ -3419,6 +3429,14 @@ impl Kernel {
             .read()
             .unwrap()
             .authorize(&ctx.subject, &head, Action::Evolve)?;
+        // a record's state is discovery's to change, like its content
+        if crate::knowledge::proposal::is_record_type(&head.metadata.type_name) {
+            return Err(crate::knowledge::ontology::diagnostic_at(
+                "ONT-SEC-001",
+                Some(koid),
+                "record",
+            ));
+        }
         let from = head.lifecycle.state;
         if !from.can_transition(to) {
             return Err(KError::InvalidState { from, to });
