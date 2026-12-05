@@ -116,8 +116,9 @@ pub fn route_v1(
     }
 }
 
-/// The status of a write refused with an ontology diagnostic: the store holding an ontology newer
-/// than this server can write is a conflict with its state; any other refusal is a bad request.
+/// The status of a write refused with an ontology diagnostic. A schema version newer than this
+/// server can write, whether stored in the scope or sent in the request, is a conflict (409): only
+/// a newer server can make the write. Any other refusal is a bad request (400).
 fn ontology_refusal_status(msg: &str) -> Option<u16> {
     use aikoql_kernel::knowledge::diagnostics::{Severity, DIAGNOSTIC_CODES};
     let code = DIAGNOSTIC_CODES
