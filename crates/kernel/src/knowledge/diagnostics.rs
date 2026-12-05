@@ -1,0 +1,172 @@
+//! Stable ontology diagnostic codes (`ONT-<AREA>-<NNN>`).
+//!
+//! Every code lives in [`DIAGNOSTIC_CODES`], with its severity and a remediation. Codes are
+//! append-only: a shipped code is never removed, renumbered or given a new meaning.
+//!
+//! A [`Diagnostic`] names its object by KOID and a schema section from [`SECTIONS`], and its text
+//! comes only from the table. It has no field that can hold a stored value, so a diagnostic can be
+//! logged or returned to any caller.
+//!
+//! This module is std-only and free of I/O (same policy as `kom`).
+
+use crate::knowledge::kom::KOID;
+use std::fmt;
+
+/// How serious a diagnostic is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Severity {
+    /// Informational: something was inferred or adjusted, nothing was refused.
+    Info,
+    /// The operation went ahead, but the result may not be what the caller meant.
+    Warning,
+    /// The operation was refused.
+    Error,
+}
+
+impl Severity {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Severity::Info => "info",
+            Severity::Warning => "warning",
+            Severity::Error => "error",
+        }
+    }
+}
+
+/// The areas a code may belong to.
+pub const AREAS: &[&str] = &[
+    "CODEC", "MIGRATE", "STRUCT", "TYPE", "GRAPH", "MAP", "REL", "METRIC", "GOV", "SEC", "COMPAT",
+];
+
+/// The schema sections a diagnostic may point at: top-level keys of a stored ontology.
+pub const SECTIONS: &[&str] = &[
+    "schema_version",
+    "namespace",
+    "version",
+    "origin",
+    "classes",
+    "relationships",
+    "property_defs",
+    "mappings",
+];
+
+/// One row of the code table.
+#[derive(Debug)]
+pub struct DiagnosticCode {
+    pub code: &'static str,
+    pub area: &'static str,
+    pub severity: Severity,
+    pub summary: &'static str,
+    pub remediation: &'static str,
+}
+
+/// Every ontology diagnostic code. Append only.
+pub const DIAGNOSTIC_CODES: &[DiagnosticCode] = &[
+    DiagnosticCode {
+        code: "ONT-CODEC-001",
+        area: "CODEC",
+        severity: Severity::Error,
+        summary: "the ontology uses a newer schema version than this server can write",
+        remediation: "upgrade the server before changing this ontology; reading it still works",
+    },
+    DiagnosticCode {
+        code: "ONT-CODEC-002",
+        area: "CODEC",
+        severity: Severity::Error,
+        summary: "the schema version is not a positive integer",
+        remediation: "set schema_version to a positive integer, or leave it out to mean version 1",
+    },
+    DiagnosticCode {
+        code: "ONT-MIGRATE-001",
+        area: "MIGRATE",
+        severity: Severity::Info,
+        summary: "the origin was inferred from a legacy marker and stays marked as inferred",
+        remediation: "save the ontology through the operation that owns it to record its origin",
+    },
+    DiagnosticCode {
+        code: "ONT-REL-001",
+        area: "REL",
+        severity: Severity::Error,
+        summary: "one relationship name is used on two domains, which older servers misread",
+        remediation: "give each domain's relationship its own name until every server reads both",
+    },
+    DiagnosticCode {
+        code: "ONT-REL-002",
+        area: "REL",
+        severity: Severity::Error,
+        summary: "two relationships share a name and domain but differ",
+        remediation: "keep one definition per name and domain, or rename one of them",
+    },
+];
+
+/// A diagnostic about one stored ontology.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Diagnostic {
+    code: &'static DiagnosticCode,
+    object: Option<KOID>,
+    section: &'static str,
+}
+
+impl PartialEq for DiagnosticCode {
+    fn eq(&self, other: &Self) -> bool {
+        self.code == other.code
+    }
+}
+impl Eq for DiagnosticCode {}
+
+impl Diagnostic {
+    /// The table row for `code`, if there is one.
+    pub fn lookup(code: &str) -> Option<&'static DiagnosticCode> {
+        DIAGNOSTIC_CODES.iter().find(|c| c.code == code)
+    }
+
+    /// A diagnostic for a code in the table and a section in [`SECTIONS`]; `None` otherwise.
+    pub fn new(code: &str, object: Option<&KOID>, section: &str) -> Option<Self> {
+        let code = Self::lookup(code)?;
+        let section = *SECTIONS.iter().find(|s| **s == section)?;
+        Some(Diagnostic {
+            code,
+            object: object.copied(),
+            section,
+        })
+    }
+
+    pub fn code(&self) -> &'static str {
+        self.code.code
+    }
+
+    pub fn severity(&self) -> Severity {
+        self.code.severity
+    }
+
+    pub fn remediation(&self) -> &'static str {
+        self.code.remediation
+    }
+
+    pub fn object(&self) -> Option<&KOID> {
+        self.object.as_ref()
+    }
+
+    pub fn section(&self) -> &'static str {
+        self.section
+    }
+}
+
+impl fmt::Display for Diagnostic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{} ({}) ontology",
+            self.code.code,
+            self.code.severity.as_str()
+        )?;
+        if let Some(k) = &self.object {
+            write!(f, " {k}")?;
+        }
+        write!(
+            f,
+            " {}: {}; {}",
+            self.section, self.code.summary, self.code.remediation
+        )
+    }
+}

@@ -1,0 +1,8 @@
+{
+  "id": "ontology-diagnostic-table",
+  "pre_fix_commit": "2084efd53ac7329daa32745a2587cf9fd2d8b247",
+  "command": "cargo test -p aikoql-kernel --test ontology_diagnostics",
+  "captured_at": "2026-12-05T07:50:46Z",
+  "captured_head": "2084efd53ac7329daa32745a2587cf9fd2d8b247",
+  "exit_code": 101
+}

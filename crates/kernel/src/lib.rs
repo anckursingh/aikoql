@@ -32,6 +32,7 @@ pub mod statistics;
 pub mod knowledge {
     pub mod authority;
     pub mod codec;
+    pub mod diagnostics;
     pub mod evidence;
     pub mod kom;
     pub mod notify;
