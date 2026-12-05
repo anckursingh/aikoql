@@ -328,7 +328,7 @@ fn record_sources(k: &Kernel, args: &crate::J) -> Result<crate::J, String> {
                 .collect(),
         )
     });
-    let published = super::ontology::published_view(existing_json.as_ref(), &inputs);
+    let published = aikoql_ingestion::published_view(existing_json.as_ref(), &inputs);
     let mut sources: Vec<SourceRef> = fingerprints
         .iter()
         .map(|(s, f)| SourceRef {

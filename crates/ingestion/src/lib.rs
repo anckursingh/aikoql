@@ -285,8 +285,8 @@ pub use ontology_draft::{
 mod ontology_suggest;
 pub mod proposal_adapters;
 pub use ontology_suggest::{
-    suggest_identities, suggest_links, suggest_merges, suggest_merges_counted, IdentitySuggestion,
-    LinkSuggestion, MergeSuggestion, PropertyMatch,
+    published_view, suggest_identities, suggest_links, suggest_merges, suggest_merges_counted,
+    IdentitySuggestion, LinkSuggestion, MergeSuggestion, PropertyMatch,
 };
 mod source_schema;
 pub use source_schema::{diff_metadata, ContainerDiff, SchemaDiff};
