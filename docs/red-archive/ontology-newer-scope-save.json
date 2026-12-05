@@ -4,5 +4,6 @@
   "command": "cargo test -p aikoql --bin aikoql -- m3_a_scope_with_a_newer_ontology_refuses_every_save",
   "captured_at": "2026-12-05T08:06:40Z",
   "captured_head": "3dfcd7bfa7d7ba948d250998e34a7d6dd107cbfe",
-  "exit_code": 101
+  "exit_code": 101,
+  "note": "captured on 3dfcd7bf plus the uncommitted kernel write gate of 029a2a2f (crates/kernel/src/knowledge/ontology.rs, transaction/kernel.rs, kernel/ops.rs) and the new service test; the test does not compile on 3dfcd7bf alone (no Kernel::with_known_ontology_schema). The RED is the REST save creating a manual ontology beside a newer discovered one (200 OK); the fix is the scope check in the save paths."
 }

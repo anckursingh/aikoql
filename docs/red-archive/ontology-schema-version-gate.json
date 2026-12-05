@@ -4,5 +4,6 @@
   "command": "cargo test -p aikoql-kernel --test ontology_schema_version --test ontology_unknown_keys",
   "captured_at": "2026-12-05T08:03:54Z",
   "captured_head": "3dfcd7bfa7d7ba948d250998e34a7d6dd107cbfe",
-  "exit_code": 101
+  "exit_code": 101,
+  "note": "structural RED: the tests were written first and do not compile on 3dfcd7bf (no SCHEMA_VERSION, schema_version field, effective_schema_version or Kernel::with_known_ontology_schema)."
 }
