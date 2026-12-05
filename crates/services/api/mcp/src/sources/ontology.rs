@@ -30,7 +30,7 @@ struct Merged {
 /// What the ontology already holds, in the terms the preview speaks (`source.container`):
 /// keys, links and assertions of the mappings, so the page can tell a declaration that is
 /// pending from one that is published (and so cannot be removed from the preview).
-fn published_view(existing: Option<&J>, inputs: &[SourceInput]) -> J {
+pub(super) fn published_view(existing: Option<&J>, inputs: &[SourceInput]) -> J {
     let empty = Vec::new();
     let mappings = existing
         .and_then(|o| o["mappings"].as_array())

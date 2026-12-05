@@ -1,7 +1,5 @@
 //! Recording a discovery run: its proposals, the evidence behind them and the run itself, in one
 //! kernel transaction, so a run is stored whole or not at all.
-// Only the tests call this until the record route is added; that change removes this allow.
-#![cfg_attr(not(test), allow(dead_code))]
 
 use aikoql_ingestion::proposal_adapters::Proposed;
 use aikoql_kernel::knowledge::diagnostics::Diagnostic;
@@ -210,6 +208,222 @@ pub(crate) fn record_run(
         k.transact_records(plan.ops).map_err(|e| e.to_string())?;
     }
     Ok(plan.report)
+}
+
+/// The policies one recorded run applies, in the order they propose.
+const POLICIES: [&str; 4] = [
+    "suggest_identities/1",
+    "suggest_links/1",
+    "suggest_merges/1",
+    "definition_from_sources/1",
+];
+
+/// The published ontology a run compares against is one of its inputs: a publish in between
+/// makes the next run a new one.
+const PUBLISHED: &str = "aikoql:published-ontology";
+
+/// `POST /api/v1/sources/proposals {sources, tenant?}`: record what the named sources propose,
+/// with the evidence behind it, as one run. Only what discovery itself proposes is recorded; the
+/// owner's merges, keys, links and assertions are decisions, made on publish.
+pub(crate) fn tool_sources_proposals(
+    k: &Kernel,
+    args: &crate::J,
+    db_path: &str,
+) -> Result<crate::J, String> {
+    let result = record_sources(k, args);
+    let sources = args
+        .get("sources")
+        .map(|s| s.to_string())
+        .unwrap_or_default();
+    match &result {
+        Ok(r) => super::audit(
+            db_path,
+            args,
+            "recorded",
+            &format!(
+                "sources={sources} run={} written={}",
+                r["run"], r["written"]
+            ),
+        ),
+        Err(e) => super::audit(
+            db_path,
+            args,
+            "error",
+            &format!(
+                "sources={sources} reason={}",
+                e.chars().take(50).collect::<String>()
+            ),
+        ),
+    }
+    result
+}
+
+fn record_sources(k: &Kernel, args: &crate::J) -> Result<crate::J, String> {
+    use super::{args_obj, find_source, name_arg, store, tenant_arg, INVALID, NO_SCHEMA};
+    use aikoql_ingestion::proposal_adapters::{
+        class_merge_proposals, draft_proposals, identity_proposals, link_proposals, ProposalContext,
+    };
+    use aikoql_ingestion::{
+        definition_from_sources, suggest_identities, suggest_links, suggest_merges, SourceInput,
+    };
+    use aikoql_kernel::knowledge::proposal::{run_id, CompatibilityImpact, ProposalKind};
+    use aikoql_kernel::Value;
+
+    let o = args_obj(args)?;
+    let tenant = tenant_arg(o)?;
+    let mut names: Vec<String> = match o.get("sources") {
+        Some(crate::J::Array(a)) if !a.is_empty() && a.len() <= 50 => a
+            .iter()
+            .map(|n| name_arg(Some(n), "sources[]"))
+            .collect::<Result<_, _>>()?,
+        _ => {
+            return Err(format!(
+                "{INVALID}sources must be a list of 1-50 source names"
+            ))
+        }
+    };
+    names.sort();
+    names.dedup();
+    let mut snapshots = Vec::new();
+    for n in &names {
+        let src = find_source(n, tenant.as_deref())?;
+        let meta = store::latest_snapshot(k, &src)?
+            .ok_or_else(|| format!("source {n} has {NO_SCHEMA} - discover it first"))?;
+        snapshots.push((src, meta));
+    }
+    let inputs: Vec<SourceInput> = snapshots
+        .iter()
+        .map(|(s, m)| SourceInput {
+            name: &s.name,
+            kind: s.kind.as_str(),
+            meta: m,
+        })
+        .collect();
+    let fingerprints: BTreeMap<String, String> = snapshots
+        .iter()
+        .map(|(s, m)| (s.name.clone(), m.fingerprint()))
+        .collect();
+
+    let existing = crate::http::active_ontology_for(k, tenant.as_deref());
+    let existing_json = existing.as_ref().map(|(ko, _)| {
+        crate::J::Object(
+            ko.properties
+                .iter()
+                .map(|(k, v)| (k.clone(), crate::helpers::value_to_json(v)))
+                .collect(),
+        )
+    });
+    let published = super::ontology::published_view(existing_json.as_ref(), &inputs);
+    let mut sources: Vec<SourceRef> = fingerprints
+        .iter()
+        .map(|(s, f)| SourceRef {
+            source: s.clone(),
+            snapshot: Some(f.clone()),
+            ..Default::default()
+        })
+        .collect();
+    let base = existing.as_ref().map_or("none".to_string(), |(ko, _)| {
+        format!("{}@{}", ko.koid.to_hex(), ko.version)
+    });
+    sources.push(SourceRef {
+        source: PUBLISHED.into(),
+        snapshot: Some(base),
+        ..Default::default()
+    });
+    let policies: Vec<String> = POLICIES.iter().map(|p| p.to_string()).collect();
+    let created_at = k.clock_now();
+    let ctx = ProposalContext {
+        tenant: tenant.as_deref(),
+        namespace: "sources",
+        run: run_id(tenant.as_deref(), &sources, &policies),
+        created_at,
+        sources: &inputs,
+        snapshots: &fingerprints,
+    };
+    let keys = suggest_identities(&inputs);
+    let declared = keys
+        .iter()
+        .map(|s| (s.container.clone(), s.columns.clone()))
+        .collect();
+    let err = |e: aikoql_kernel::KError| e.to_string();
+    let mut proposals = identity_proposals(&keys, &ctx).map_err(err)?;
+    proposals.extend(link_proposals(&suggest_links(&inputs, &declared), &ctx).map_err(err)?);
+    proposals.extend(class_merge_proposals(&suggest_merges(&inputs), &ctx).map_err(err)?);
+    proposals.extend(draft_proposals(&definition_from_sources(&inputs, &[]), &ctx).map_err(err)?);
+
+    // what publishing each would do, against the ontology this run read
+    let text = |v: &Value, key: &str| match v {
+        Value::Map(m) => match m.get(key) {
+            Some(Value::Text(t)) => t.clone(),
+            _ => String::new(),
+        },
+        _ => String::new(),
+    };
+    let classes: Vec<String> = existing_json
+        .as_ref()
+        .and_then(|d| d["classes"].as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|c| c["name"].as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+    for p in &mut proposals {
+        let c = &p.proposal.candidate;
+        p.proposal.impact = match p.proposal.kind {
+            ProposalKind::Identity => {
+                let held = &published["identities"][text(c, "container")];
+                let columns: Vec<crate::J> = match c {
+                    Value::Map(m) => match m.get("columns") {
+                        Some(Value::List(l)) => {
+                            l.iter().map(crate::helpers::value_to_json).collect()
+                        }
+                        _ => Vec::new(),
+                    },
+                    _ => Vec::new(),
+                };
+                if held.is_null() {
+                    CompatibilityImpact::New
+                } else if *held == crate::J::Array(columns) {
+                    CompatibilityImpact::AlreadyPublished
+                } else {
+                    CompatibilityImpact::ConflictsWithPublished
+                }
+            }
+            ProposalKind::Relationship if !text(c, "from").is_empty() => {
+                let links = published["links"].as_array().cloned().unwrap_or_default();
+                let same = |l: &crate::J| {
+                    l["name"] == text(c, "name").as_str() && l["from"] == text(c, "from").as_str()
+                };
+                match links.iter().find(|l| same(l)) {
+                    None => CompatibilityImpact::New,
+                    Some(l) if l["to"] == text(c, "to").as_str() => {
+                        CompatibilityImpact::AlreadyPublished
+                    }
+                    Some(_) => CompatibilityImpact::ConflictsWithPublished,
+                }
+            }
+            ProposalKind::Class if classes.contains(&text(c, "name")) => {
+                CompatibilityImpact::AlreadyPublished
+            }
+            _ => CompatibilityImpact::New,
+        };
+    }
+
+    let input = RunInput {
+        tenant: tenant.clone(),
+        sources,
+        policies,
+        created_at,
+        proposals,
+    };
+    let ctx = KnowledgeContext::new(crate::session::subject_of(args));
+    let r = record_run(k, &ctx, &input)?;
+    Ok(serde_json::json!({
+        "run": r.run.to_hex(), "proposals": r.proposals, "evidence": r.evidence,
+        "written": r.written, "already_recorded": r.already_recorded,
+        "fingerprints": fingerprints,
+    }))
 }
 
 #[cfg(test)]
@@ -786,5 +1000,78 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The route records what the sources propose, against the published ontology it read: a
+    /// retry records nothing, the preview never writes, and a publish makes the next record a
+    /// new run that knows what is already published.
+    #[test]
+    fn the_route_records_what_the_sources_propose() {
+        use crate::sources::ontology::tool_sources_ontology;
+        use crate::sources::service::tool_sources_discover;
+        use crate::sources::testkit::{conn, crm_db, shop_db, sqlite_source};
+        use crate::sources::with_test_sources;
+        use aikoql_kernel::knowledge::proposal::{CompatibilityImpact, ProposalKind};
+        let (crm, shop) = (crm_db("route-crm"), shop_db("route-shop"));
+        let _serial = crate::http::ontology_serial();
+        with_test_sources(
+            vec![sqlite_source("crm", None), sqlite_source("shop", None)],
+            vec![("crm".into(), conn(&crm)), ("shop".into(), conn(&shop))],
+            || {
+                let k = kernel();
+                for s in ["crm", "shop"] {
+                    tool_sources_discover(&k, &serde_json::json!({"source": s}), "x").unwrap();
+                }
+                let admin = serde_json::json!({"sources": ["crm", "shop"], "subject": "admin", "roles": ["admin"]});
+                let before = head(&k);
+                let preview = tool_sources_ontology(
+                    &k,
+                    &serde_json::json!({"sources": ["crm", "shop"], "preview": true}),
+                    "x",
+                )
+                .unwrap();
+                assert_eq!(head(&k), before, "the preview wrote");
+
+                let first = tool_sources_proposals(&k, &admin, "x").unwrap();
+                assert_eq!(first["already_recorded"], false, "{first}");
+                assert!(first["proposals"].as_u64().unwrap() > 3, "{first}");
+                assert_eq!(first["fingerprints"], preview["fingerprints"]);
+                let after = head(&k);
+                let again = tool_sources_proposals(&k, &admin, "x").unwrap();
+                assert_eq!(
+                    (again["already_recorded"].clone(), again["run"].clone()),
+                    (serde_json::json!(true), first["run"].clone())
+                );
+                assert_eq!(head(&k), after, "a retry wrote");
+
+                let identity = |k: &Kernel| -> CompatibilityImpact {
+                    stored(k, None, PROPOSAL_TYPE)
+                        .iter()
+                        .map(|ko| ProposalDef::from_property_map(&ko.properties).unwrap())
+                        .find(|p| {
+                            p.kind == ProposalKind::Identity
+                                && format!("{:?}", p.candidate).contains("crm.customers")
+                        })
+                        .expect("a key proposal for crm.customers")
+                        .impact
+                };
+                assert_eq!(identity(&k), CompatibilityImpact::New);
+
+                // publish the key: the published ontology the next run reads has changed
+                let pin = serde_json::json!({"sources": ["crm", "shop"], "preview": false, "fingerprints": preview["fingerprints"],
+                    "identities": {"crm.customers": ["id"]}, "subject": "admin", "roles": ["admin"]});
+                tool_sources_ontology(&k, &pin, "x").expect("publish");
+                let next = tool_sources_proposals(&k, &admin, "x").unwrap();
+                assert_eq!(next["already_recorded"], false, "{next}");
+                assert_ne!(next["run"], first["run"]);
+                assert_eq!(identity(&k), CompatibilityImpact::AlreadyPublished);
+
+                let e = tool_sources_proposals(&k, &serde_json::json!({"sources": []}), "x")
+                    .unwrap_err();
+                assert!(e.starts_with(crate::sources::INVALID), "{e}");
+                let e = tool_sources_proposals(&k, &serde_json::json!({"sources": ["nope"], "subject": "admin", "roles": ["admin"]}), "x").unwrap_err();
+                assert!(!e.is_empty());
+            },
+        );
     }
 }

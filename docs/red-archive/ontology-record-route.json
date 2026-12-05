@@ -1,0 +1,9 @@
+{
+  "id": "ontology-record-route",
+  "pre_fix_commit": "f47b45bf0d093905957803007dd63ea0607c1bf6",
+  "command": "cargo test -p aikoql --bin aikoql -- sources::proposals::tests::the_route_records api_rest::tests::every_sources_route_is_an_admin_route",
+  "captured_at": "2026-12-05T14:31:43Z",
+  "captured_head": "f47b45bf0d093905957803007dd63ea0607c1bf6",
+  "exit_code": 101,
+  "note": "RED: tool_sources_proposals was a stub and the path was not an admin route. GREEN: POST /api/v1/sources/proposals is admin-only and records what the sources propose as one run; the preview stays write-free; a retry records nothing and keeps the run id; the published ontology the run read is one of its inputs, so a publish makes the next record a new run whose key proposal is already_published. Two mutants (the published ontology as an input, the already-published impact) each turn the test red."
+}

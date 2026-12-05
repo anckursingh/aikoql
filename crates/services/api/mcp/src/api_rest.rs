@@ -181,6 +181,9 @@ fn route_inner(
             need_auth()?;
             crate::sources::resolve::tool_sources_resolve(k, &args(), db_path)
         }
+        ("POST", "/api/v1/sources/proposals") => {
+            crate::sources::proposals::tool_sources_proposals(k, &args(), db_path)
+        }
         ("POST", "/api/v1/sources/ontology") => {
             need_auth()?;
             crate::sources::ontology::tool_sources_ontology(k, &args(), db_path)
@@ -876,6 +879,7 @@ fn is_admin_route(path: &str) -> bool {
             | "/api/v1/sources/ontology"
             | "/api/v1/sources/resolve"
             | "/api/v1/sources/import"
+            | "/api/v1/sources/proposals"
     )
 }
 
@@ -2349,6 +2353,7 @@ mod tests {
             "/api/v1/sources/ontology",
             "/api/v1/sources/resolve",
             "/api/v1/sources/import",
+            "/api/v1/sources/proposals",
         ] {
             assert!(is_admin_route(p), "{p}");
         }

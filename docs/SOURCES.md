@@ -143,6 +143,35 @@ recorded in the published mapping.
   `no_value` per link, and no edge is ever guessed. Import the target container first (or re-import the
   referring one afterwards: only rows that gained an edge change). `TRAVERSE for_account` walks them.
 
+## Recording what discovery proposes
+
+The preview shows suggestions and writes nothing. To keep them, with their evidence, record a run:
+`POST /api/v1/sources/proposals {sources, tenant?}`. It stores one record per proposal (a key, a link, a
+class merge, and each class, mapping, property definition and relationship of the draft), one record per
+piece of evidence behind them, and one record for the run, all in one transaction: a run is stored whole or
+not at all. The response is `{run, proposals, evidence, written, already_recorded, fingerprints}`.
+
+- **What is recorded.** Only what discovery proposes from the sources' recorded schemas. The owner's merges,
+  keys, links and assertions are decisions, made on publish, and are not proposals.
+- **Scores, not confidences.** Each proposal keeps the suggester's number as `score`, with the
+  `policy_version` that computed it and its per-signal parts. None of these numbers is calibrated, so none
+  is stored as a confidence.
+- **Evidence holds names, never values.** Evidence records say where something was seen and why (a column's
+  name, a declared key, a naming match), with counts. No row value read from a source is stored, in any mode.
+- **Impact.** Each proposal says what publishing it would do to the published ontology the run read:
+  `new`, `already_published` or `conflicts_with_published`.
+- **Ids come from content.** The same proposal from the same tenant always has the same id, so recording the
+  same sources again (same schemas, same published ontology) is the same run and writes nothing
+  (`already_recorded: true`). A changed schema or a publish in between makes a new run: proposals it sees
+  again gain its evidence as one new version; ones it adds nothing to are left alone.
+- **Only discovery writes them.** These records and the `EVIDENCES` edges between them can't be written,
+  changed, retyped, merged or superseded through any other route or tool (`403`, `ONT-SEC-001`). They can
+  be forgotten; a later run that sees an erased proposal proposes it again.
+- **Tenants.** A run is recorded in its tenant. Another tenant's records read as not found, exactly like an
+  id that was never stored.
+- **Size.** One run records at most 20 000 proposals (`ONT-GOV-002`); all 166 Spider databases in one run
+  make about 6 600.
+
 ## Reconciling sources: claims and contradictions
 
 Two sources often describe one thing (a CRM account and a risk engine's decisions about it). Declare
@@ -195,6 +224,7 @@ the **physical** container name, tagged `src:<source>`.
 | `GET /api/v1/sources[?tenant=]` | admin | configured sources + last run |
 | `POST /api/v1/sources/discover` `{source, mode?, tenant?}` | admin | read and record the schema |
 | `POST /api/v1/sources/ontology` | admin | preview / publish |
+| `POST /api/v1/sources/proposals` `{sources, tenant?}` | admin | record what discovery proposes |
 | `POST /api/v1/sources/import` `{source, containers, tenant?}` | admin | copy tables |
 
 Statuses: `400` invalid request / nothing to publish / not yet discovered, `404` source not found,
@@ -233,3 +263,7 @@ mid-import then resume; a silent source; and route fuzz.
   an administrator is a global operator. A source's tenant keeps tenants' data apart, but it is not an
   authorization boundary between mutually untrusting tenants; per-user tenancy would be an auth-model change.
 - No Studio form for adding a source: sources are operator configuration by design.
+- Publishing merges relationships by name: a discovered link whose name already connects other classes is
+  not added, and the preview says so (`ONT-REL-003`).
+- Recorded proposals are kept, not acted on: nothing yet publishes from them, and Studio shows the preview,
+  not recorded runs.
