@@ -155,17 +155,14 @@ fn cases() -> Vec<(&'static str, OntologyDef)> {
             ("tagged", Some(Cardinality::ManyToMany), Some(50)),
             ("related", None, None),
         ] {
-            d.relationships.insert(
-                name.into(),
-                RelDef {
-                    name: name.into(),
-                    domain: Some("Customer".into()),
-                    range: Some("Order".into()),
-                    cardinality: card,
-                    max_count: max,
-                    ..Default::default()
-                },
-            );
+            d.insert_relationship(RelDef {
+                name: name.into(),
+                domain: Some("Customer".into()),
+                range: Some("Order".into()),
+                cardinality: card,
+                max_count: max,
+                ..Default::default()
+            });
         }
         d
     };
@@ -318,17 +315,14 @@ fn random_def(r: &mut Rng) -> OntologyDef {
             _ => None,
         };
         let max_count = (r.below(2) == 0).then(|| r.u32_edge());
-        d.relationships.insert(
-            name.clone(),
-            RelDef {
-                name,
-                domain: r.opt_name(),
-                range: r.opt_name(),
-                cardinality,
-                max_count,
-                ..Default::default()
-            },
-        );
+        d.insert_relationship(RelDef {
+            name,
+            domain: r.opt_name(),
+            range: r.opt_name(),
+            cardinality,
+            max_count,
+            ..Default::default()
+        });
     }
     for _ in 0..r.below(4) {
         let name = r.name();
@@ -400,9 +394,11 @@ fn make_valid(mut d: OntologyDef, r: &mut Rng) -> OntologyDef {
         c.properties.retain(|p| d.property_defs.contains_key(p));
     }
     let pick = |r: &mut Rng| names[r.below(names.len() as u64) as usize].clone();
-    for rd in d.relationships.values_mut() {
+    // a relationship is keyed by its domain, so a new domain means a re-insert
+    for mut rd in std::mem::take(&mut d.relationships).into_values() {
         rd.domain = rd.domain.take().map(|_| pick(r));
         rd.range = rd.range.take().map(|_| pick(r));
+        d.insert_relationship(rd);
     }
     for m in &mut d.mappings {
         m.class = pick(r);

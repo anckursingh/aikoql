@@ -1789,7 +1789,7 @@ fn t06p_cardinality_1to1_prevents_duplicate_target() {
     );
     let mut relationships = BTreeMap::new();
     relationships.insert(
-        "worksAt".into(),
+        ("worksAt".into(), Some("Person".into())),
         RelDef {
             name: "worksAt".into(),
             domain: Some("Person".into()),
@@ -1866,7 +1866,7 @@ fn t06q_domain_mismatch_rejected_under_enforced() {
     );
     let mut relationships = BTreeMap::new();
     relationships.insert(
-        "worksAt".into(),
+        ("worksAt".into(), Some("Person".into())),
         RelDef {
             name: "worksAt".into(),
             domain: Some("Person".into()),
@@ -1938,7 +1938,7 @@ fn t06r_range_mismatch_rejected_under_enforced() {
     );
     let mut relationships = BTreeMap::new();
     relationships.insert(
-        "worksAt".into(),
+        ("worksAt".into(), Some("Person".into())),
         RelDef {
             name: "worksAt".into(),
             domain: Some("Person".into()),
@@ -2005,7 +2005,7 @@ fn t06s_permissive_policy_skips_ontology_checks() {
     );
     let mut relationships = BTreeMap::new();
     relationships.insert(
-        "worksAt".into(),
+        ("worksAt".into(), Some("Person".into())),
         RelDef {
             name: "worksAt".into(),
             domain: Some("Person".into()),
@@ -2079,7 +2079,7 @@ fn t06t_one_to_many_inbound_exclusivity() {
     );
     let mut relationships = BTreeMap::new();
     relationships.insert(
-        "belongsTo".into(),
+        ("belongsTo".into(), Some("Employee".into())),
         RelDef {
             name: "belongsTo".into(),
             domain: Some("Employee".into()),
@@ -2154,7 +2154,7 @@ fn t06u_max_count_enforced() {
     );
     let mut relationships = BTreeMap::new();
     relationships.insert(
-        "memberOf".into(),
+        ("memberOf".into(), Some("Person".into())),
         RelDef {
             name: "memberOf".into(),
             domain: Some("Person".into()),
@@ -2235,7 +2235,7 @@ fn t06v_max_count_within_limit_passes() {
     );
     let mut relationships = BTreeMap::new();
     relationships.insert(
-        "memberOf".into(),
+        ("memberOf".into(), Some("Person".into())),
         RelDef {
             name: "memberOf".into(),
             domain: Some("Person".into()),
@@ -2307,7 +2307,7 @@ fn t06w_one_to_one_outbound_source_side() {
     );
     let mut relationships = BTreeMap::new();
     relationships.insert(
-        "worksAt".into(),
+        ("worksAt".into(), Some("Person".into())),
         RelDef {
             name: "worksAt".into(),
             domain: Some("Person".into()),
@@ -2380,7 +2380,7 @@ fn t06x_transact_cardinality_inbound_across_batch() {
     );
     let mut relationships = BTreeMap::new();
     relationships.insert(
-        "belongsTo".into(),
+        ("belongsTo".into(), Some("Employee".into())),
         RelDef {
             name: "belongsTo".into(),
             domain: Some("Employee".into()),
@@ -2469,7 +2469,7 @@ fn t06y_transact_range_check_within_batch() {
     );
     let mut relationships = BTreeMap::new();
     relationships.insert(
-        "worksAt".into(),
+        ("worksAt".into(), Some("Person".into())),
         RelDef {
             name: "worksAt".into(),
             domain: Some("Person".into()),
@@ -3237,7 +3237,7 @@ fn t06zw_ontology_evolution_keeps_existing_knowledge_interpretable() {
     let works_at = |cardinality: Option<Cardinality>| {
         let mut r = BTreeMap::new();
         r.insert(
-            "worksAt".into(),
+            ("worksAt".into(), Some("Person".into())),
             RelDef {
                 name: "worksAt".into(),
                 domain: Some("Person".into()),
@@ -3249,7 +3249,7 @@ fn t06zw_ontology_evolution_keeps_existing_knowledge_interpretable() {
         );
         r
     };
-    let ontology = |version: &str, rels: BTreeMap<String, RelDef>| OntologyDef {
+    let ontology = |version: &str, rels: BTreeMap<RelKey, RelDef>| OntologyDef {
         namespace: "test".into(),
         version: version.into(),
         classes: classes(),

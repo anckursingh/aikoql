@@ -1,0 +1,9 @@
+{
+  "id": "ontology-relationships-by-domain",
+  "pre_fix_commit": "029a2a2f726badf4fa88875c73c4662c5027d0ed",
+  "command": "cargo test -p aikoql-kernel --test ontology_relationships",
+  "captured_at": "2026-12-05T08:22:11Z",
+  "captured_head": "029a2a2f726badf4fa88875c73c4662c5027d0ed",
+  "exit_code": 101,
+  "note": "structural RED: the tests were written first and do not compile on 029a2a2f (no relationship/relationships_named helpers or Kernel::with_shared_relationship_names_writable). Mutation checks after the fix: the domainless definition resolved first fails two tests."
+}

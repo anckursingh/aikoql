@@ -153,7 +153,7 @@ pub use knowledge::kom::{
 };
 pub use knowledge::ontology::{
     AssertDef, Cardinality, ClassDef, Extra, LinkDef, MappingEntry, OntologyDef, OntologyRegistry,
-    RelDef,
+    RelDef, RelKey,
 };
 pub use knowledge::scope::{Scope, ScopeResolver};
 pub use statistics::Statistics;

@@ -1119,7 +1119,7 @@ mod tests {
                 after.classes.contains_key("Order"),
                 "discovered classes are added"
             );
-            assert!(after.relationships.contains_key("made_of"));
+            assert!(after.relationships_named("made_of").next().is_some());
         });
     }
 

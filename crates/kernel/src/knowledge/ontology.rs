@@ -24,6 +24,14 @@ pub const ONTOLOGY_TYPE: &str = "Ontology";
 /// means 1. A newer version is read (its known sections), but never written.
 pub const SCHEMA_VERSION: u32 = 1;
 
+/// Whether a save may define one relationship name on two domains. Older servers read such an
+/// ontology with one definition per name, so this stays `false` until every supported server has
+/// the reader that tells them apart.
+pub const SHARED_RELATIONSHIP_NAMES_WRITABLE: bool = false;
+
+/// A relationship's identity: its name and its domain (`None` matches any class).
+pub type RelKey = (String, Option<String>);
+
 // ---------------------------------------------------------------------------
 // Ontology definition types
 // ---------------------------------------------------------------------------
@@ -192,7 +200,8 @@ pub struct OntologyDef {
     /// The stored format's version, as stored; `None` when absent, which means 1.
     pub schema_version: Option<u32>,
     pub classes: BTreeMap<String, ClassDef>,
-    pub relationships: BTreeMap<String, RelDef>,
+    /// Keyed by `(name, domain)`; the key always equals the definition's own name and domain.
+    pub relationships: BTreeMap<RelKey, RelDef>,
     pub property_defs: BTreeMap<String, PropertyDef>,
     pub mappings: Vec<MappingEntry>,
     /// Keys this server does not know, kept as stored so a save never drops them.
@@ -371,8 +380,36 @@ fn text_map(
 }
 
 fn diagnostic(code: &str, koid: Option<&KOID>) -> KError {
-    let d = Diagnostic::new(code, koid, "schema_version").expect("a code in the table");
+    diagnostic_at(code, koid, "schema_version")
+}
+
+fn diagnostic_at(code: &str, koid: Option<&KOID>, section: &str) -> KError {
+    let d = Diagnostic::new(code, koid, section).expect("a code and section in the table");
     KError::InvalidObject(d.to_string())
+}
+
+/// Whether a stored relationship list defines one name on two domains (no domain counts as one).
+/// Copies with the same domain are one definition here; the decoder decides if they agree.
+fn shares_a_relationship_name(props: &PropertyMap) -> bool {
+    let Some(Value::List(items)) = props.get("relationships") else {
+        return false;
+    };
+    let mut domains: BTreeMap<&str, Option<&Value>> = BTreeMap::new();
+    for it in items {
+        let Value::Map(m) = it else { continue };
+        let Some(Value::Text(name)) = m.get("name") else {
+            continue;
+        };
+        let domain = m.get("domain").filter(|d| !matches!(d, Value::Null));
+        match domains.get(name.as_str()) {
+            Some(seen) if *seen != domain => return true,
+            Some(_) => {}
+            None => {
+                domains.insert(name, domain);
+            }
+        }
+    }
+    false
 }
 
 /// The stored `schema_version`: `None` when absent, else a positive integer that fits a `u32`.
@@ -403,13 +440,15 @@ pub fn refuse_newer_ontology(ko: &KnowledgeObject, known: u32) -> KResult<()> {
 
 /// The write gate for one object, run on every kernel write before anything is stored.
 ///
-/// An incoming ontology must carry no `schema_version`, or one in `1..=known`. A stored head that is
-/// a newer ontology may only be written again with identical properties and its type unchanged, so
-/// nothing a newer server stored is lost.
+/// An incoming ontology must carry no `schema_version`, or one in `1..=known`, and unless
+/// `shared_relationship_names`, no relationship name on two domains. A stored head that is a newer
+/// ontology may only be written again with identical properties and its type unchanged, so nothing
+/// a newer server stored is lost.
 pub fn check_ontology_write(
     incoming: &KnowledgeObject,
     head: Option<&KnowledgeObject>,
     known: u32,
+    shared_relationship_names: bool,
 ) -> KResult<()> {
     if let Some(h) = head {
         // the same stored content written again (a tag change, an evidence append) loses nothing
@@ -426,11 +465,38 @@ pub fn check_ontology_write(
                 return Err(diagnostic("ONT-CODEC-001", Some(&incoming.koid)));
             }
         }
+        if !shared_relationship_names && shares_a_relationship_name(&incoming.properties) {
+            return Err(diagnostic_at(
+                "ONT-REL-001",
+                Some(&incoming.koid),
+                "relationships",
+            ));
+        }
     }
     Ok(())
 }
 
 impl OntologyDef {
+    /// The relationship `name` defined on exactly `domain`.
+    pub fn relationship(&self, name: &str, domain: Option<&str>) -> Option<&RelDef> {
+        self.relationships
+            .get(&(name.to_string(), domain.map(str::to_string)))
+    }
+
+    /// Every definition of relationship `name`: the one with no domain first, then by domain.
+    pub fn relationships_named<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a RelDef> {
+        self.relationships
+            .range((name.to_string(), None)..)
+            .take_while(move |((n, _), _)| n == name)
+            .map(|(_, rd)| rd)
+    }
+
+    /// Adds `rd` under its own name and domain, replacing a definition with the same pair.
+    pub fn insert_relationship(&mut self, rd: RelDef) -> Option<RelDef> {
+        self.relationships
+            .insert((rd.name.clone(), rd.domain.clone()), rd)
+    }
+
     /// The stored format's version; absent means 1.
     pub fn effective_schema_version(&self) -> u32 {
         self.schema_version.unwrap_or(1)
@@ -470,9 +536,10 @@ impl OntologyDef {
 
         // Relationships
         let mut rels_list = Vec::new();
-        for (name, rd) in &self.relationships {
+        // map order: name, then domain (no domain first)
+        for rd in self.relationships.values() {
             let mut rm = rd.extra.base();
-            rm.insert("name".into(), Value::Text(name.clone()));
+            rm.insert("name".into(), Value::Text(rd.name.clone()));
             if let Some(ref domain) = rd.domain {
                 rm.insert("domain".into(), Value::Text(domain.clone()));
             }
@@ -606,7 +673,7 @@ impl OntologyDef {
             );
         }
 
-        let mut relationships: BTreeMap<String, RelDef> = BTreeMap::new();
+        let mut relationships: BTreeMap<RelKey, RelDef> = BTreeMap::new();
         for (i, item) in opt_list(props, "relationships", "ontology")?
             .iter()
             .enumerate()
@@ -627,17 +694,24 @@ impl OntologyDef {
                 })?),
             };
             let max_count = opt_u32(rm, "max_count", &what)?;
-            relationships.insert(
-                name.clone(),
-                RelDef {
-                    name,
-                    domain,
-                    range,
-                    cardinality,
-                    max_count,
-                    extra: Extra::unknown(rm, REL_KEYS),
-                },
-            );
+            let rd = RelDef {
+                name,
+                domain,
+                range,
+                cardinality,
+                max_count,
+                extra: Extra::unknown(rm, REL_KEYS),
+            };
+            match relationships.entry((rd.name.clone(), rd.domain.clone())) {
+                std::collections::btree_map::Entry::Vacant(e) => {
+                    e.insert(rd);
+                }
+                // an identical copy is the same definition; a different one is ambiguous
+                std::collections::btree_map::Entry::Occupied(e) if *e.get() == rd => {}
+                std::collections::btree_map::Entry::Occupied(_) => {
+                    return Err(diagnostic_at("ONT-REL-002", None, "relationships"));
+                }
+            }
         }
 
         let mut property_defs: BTreeMap<String, PropertyDef> = BTreeMap::new();
@@ -822,7 +896,13 @@ impl OntologyDef {
         }
 
         // Every relationship's domain and range must reference existing classes.
-        for (name, rd) in &self.relationships {
+        for ((name, domain), rd) in &self.relationships {
+            if *name != rd.name || *domain != rd.domain {
+                return Err(KError::InvalidObject(format!(
+                    "ontology relationship '{}' is keyed by another name or domain",
+                    rd.name
+                )));
+            }
             if let Some(ref domain) = rd.domain {
                 if !self.classes.contains_key(domain) {
                     return Err(KError::InvalidObject(format!(
@@ -976,14 +1056,20 @@ impl OntologyRegistry {
     /// Resolve a relationship by domain class and relationship name.
     /// Checks the exact domain class and its superclasses.
     pub fn resolve_relationship(&self, domain: &str, rel_name: &str) -> Option<&RelDef> {
-        self.def.relationships.get(rel_name).and_then(|rd| {
-            match &rd.domain {
-                Some(d) if d == domain => Some(rd),
-                Some(d) if self.is_subclass_of(domain, d) => Some(rd),
-                Some(_) => None,
-                None => Some(rd), // unconstrained domain matches anything
+        // the class itself, then each ancestor (validate rules out cycles; `seen` bounds the walk
+        // for a registry built some other way), then the definition with no domain
+        let mut seen = std::collections::HashSet::new();
+        let mut cur = Some(domain);
+        while let Some(c) = cur {
+            if !seen.insert(c) {
+                break;
             }
-        })
+            if let Some(rd) = self.def.relationship(rel_name, Some(c)) {
+                return Some(rd);
+            }
+            cur = self.def.classes.get(c).and_then(|cd| cd.parent.as_deref());
+        }
+        self.def.relationship(rel_name, None)
     }
 
     /// Map an external source+type to its ontology MappingEntry.
@@ -1182,6 +1268,7 @@ pub fn discover_ontology(kos: &[KnowledgeObject]) -> OntologyDef {
         });
     }
 
+    // one definition per name: saves refuse a name on two domains (SHARED_RELATIONSHIP_NAMES_WRITABLE)
     let mut relationships: BTreeMap<String, RelDef> = BTreeMap::new();
     for (src_type, rel_name) in &rel_pairs {
         relationships
@@ -1224,7 +1311,10 @@ pub fn discover_ontology(kos: &[KnowledgeObject]) -> OntologyDef {
         namespace: "discovered".into(),
         version: "1.0".into(),
         classes,
-        relationships,
+        relationships: relationships
+            .into_values()
+            .map(|rd| ((rd.name.clone(), rd.domain.clone()), rd))
+            .collect(),
         property_defs,
         mappings,
         ..Default::default()
@@ -1305,7 +1395,7 @@ mod tests {
 
         let mut relationships = BTreeMap::new();
         relationships.insert(
-            "belongsTo".into(),
+            ("belongsTo".into(), Some("Employee".into())),
             RelDef {
                 name: "belongsTo".into(),
                 domain: Some("Employee".into()),
@@ -1424,7 +1514,7 @@ mod tests {
         );
         let mut relationships = std::collections::BTreeMap::new();
         relationships.insert(
-            "r".into(),
+            ("r".into(), None),
             RelDef {
                 name: "r".into(),
                 domain: None,
@@ -1481,7 +1571,13 @@ mod tests {
     #[test]
     fn validate_rejects_unknown_relationship_domain() {
         let mut def = sample_ontology();
-        def.relationships.get_mut("belongsTo").unwrap().domain = Some("NonExistent".into());
+        // the key is the name and domain, so a new domain is a remove and a re-insert
+        let mut rd = def
+            .relationships
+            .remove(&("belongsTo".into(), Some("Employee".into())))
+            .unwrap();
+        rd.domain = Some("NonExistent".into());
+        def.insert_relationship(rd);
         assert!(def.validate().is_err());
     }
 
@@ -1796,7 +1892,10 @@ mod tests {
     #[test]
     fn edge_validate_rejects_unknown_relationship_range() {
         let mut def = sample_ontology();
-        def.relationships.get_mut("belongsTo").unwrap().range = Some("NonExistent".into());
+        def.relationships
+            .get_mut(&("belongsTo".into(), Some("Employee".into())))
+            .unwrap()
+            .range = Some("NonExistent".into());
         assert!(def.validate().is_err());
     }
 
@@ -1816,7 +1915,7 @@ mod tests {
         );
         let mut rels = BTreeMap::new();
         rels.insert(
-            "relatedTo".into(),
+            ("relatedTo".into(), None),
             RelDef {
                 name: "relatedTo".into(),
                 domain: None,
@@ -2224,9 +2323,9 @@ mod tests {
             .insert("name".into(), Value::Text("Alice".into()));
 
         let def = discover_ontology(&[ko]);
-        assert!(def.relationships.contains_key("worksFor"));
-        assert!(def.relationships.contains_key("manages"));
-        let works_for = def.relationships.get("worksFor").unwrap();
+        assert!(def.relationships_named("worksFor").next().is_some());
+        assert!(def.relationships_named("manages").next().is_some());
+        let works_for = def.relationships_named("worksFor").next().unwrap();
         assert_eq!(works_for.domain.as_deref(), Some("Employee"));
     }
 
@@ -2328,7 +2427,7 @@ mod tests {
         let def = sample_ontology();
         let props = def.to_property_map();
         let def2 = OntologyDef::from_property_map(&props).unwrap();
-        let rel = def2.relationships.get("belongsTo").unwrap();
+        let rel = def2.relationships_named("belongsTo").next().unwrap();
         assert_eq!(rel.cardinality, Some(Cardinality::OneToMany));
     }
 
@@ -2668,14 +2767,14 @@ mod tests {
 
         let def = discover_ontology(&[old, succ]);
         let retracts = def
-            .relationships
-            .get("retracts")
+            .relationships_named("retracts")
+            .next()
             .expect("discovery must infer a retracts relationship");
         assert_eq!(retracts.domain.as_deref(), Some("identity_link"));
         assert_eq!(retracts.range.as_deref(), Some("identity_link"));
         let supersedes = def
-            .relationships
-            .get("supersedes")
+            .relationships_named("supersedes")
+            .next()
             .expect("discovery must infer a supersedes relationship");
         assert_eq!(supersedes.domain.as_deref(), Some("identity_link"));
         assert_eq!(supersedes.range.as_deref(), Some("identity_link"));

@@ -163,7 +163,10 @@ fn kept(def: &OntologyDef) -> Vec<BTreeMap<String, Value>> {
         own(&def.extra),
         own(&def.classes["Account"].extra),
         own(&def.classes["Device"].extra),
-        own(&def.relationships["uses"].extra),
+        own(&def
+            .relationship("uses", Some("Account"))
+            .expect("uses")
+            .extra),
         own(&def.property_defs["status"].extra),
         own(&m.extra),
         own(&m.links[0].extra),

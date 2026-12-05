@@ -1,0 +1,39 @@
+   Compiling aikoql-kernel v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/kernel)
+error[E0599]: no method named `relationships_named` found for struct `aikoql_kernel::OntologyDef` in the current scope
+  --> crates/kernel/tests/ontology_relationships.rs:83:20
+   |
+83 |     assert_eq!(def.relationships_named("for_account").count(), 2);
+   |                    ^^^^^^^^^^^^^^^^^^^ method not found in `aikoql_kernel::OntologyDef`
+
+error[E0599]: no method named `relationship` found for struct `aikoql_kernel::OntologyDef` in the current scope
+  --> crates/kernel/tests/ontology_relationships.rs:85:13
+   |
+85 |         def.relationship("for_account", Some(d))
+   |             ^^^^^^^^^^^^ method not found in `aikoql_kernel::OntologyDef`
+
+error[E0599]: no method named `relationships_named` found for struct `aikoql_kernel::OntologyDef` in the current scope
+   --> crates/kernel/tests/ontology_relationships.rs:256:20
+    |
+256 |     assert_eq!(def.relationships_named("owns").count(), 2);
+    |                    ^^^^^^^^^^^^^^^^^^^ method not found in `aikoql_kernel::OntologyDef`
+
+error[E0599]: no method named `with_shared_relationship_names_writable` found for struct `aikoql_kernel::Kernel` in the current scope
+   --> crates/kernel/tests/ontology_relationships.rs:392:10
+    |
+390 |       let past = Kernel::open(store.clone(), clock.clone(), 0xC0FFEE)
+    |  ________________-
+391 | |         .unwrap()
+392 | |         .with_shared_relationship_names_writable(true);
+    | |         -^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ method not found in `aikoql_kernel::Kernel`
+    | |_________|
+    |
+
+error[E0599]: no method named `relationships_named` found for struct `aikoql_kernel::OntologyDef` in the current scope
+   --> crates/kernel/tests/ontology_relationships.rs:434:13
+    |
+434 |         def.relationships_named("for_account").count(),
+    |             ^^^^^^^^^^^^^^^^^^^ method not found in `aikoql_kernel::OntologyDef`
+
+For more information about this error, try `rustc --explain E0599`.
+error: could not compile `aikoql-kernel` (test "ontology_relationships") due to 5 previous errors
+EXIT=101

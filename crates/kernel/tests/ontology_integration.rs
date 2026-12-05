@@ -91,7 +91,7 @@ fn enterprise_ontology() -> OntologyRegistry {
 
     let mut relationships = std::collections::BTreeMap::new();
     relationships.insert(
-        "belongsTo".into(),
+        ("belongsTo".into(), Some("Employee".into())),
         RelDef {
             name: "belongsTo".into(),
             domain: Some("Employee".into()),
