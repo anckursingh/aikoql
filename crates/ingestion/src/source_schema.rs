@@ -470,6 +470,7 @@ mod tests {
             presence_ratio: presence,
             null_ratio: 0.0,
             samples: 100,
+            ..Default::default()
         };
         let with = |p: FieldProfile| {
             let mut m = meta();

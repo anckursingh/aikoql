@@ -1217,6 +1217,7 @@ mod tests {
             presence_ratio: 0.9,
             null_ratio: 0.1,
             samples: 100,
+            ..Default::default()
         });
         let d = definition_from_sources(
             &[SourceInput {
@@ -1251,6 +1252,7 @@ mod tests {
             presence_ratio: 1.0,
             null_ratio: 0.0,
             samples: 10,
+            ..Default::default()
         });
         let d = definition_from_sources(
             &[SourceInput {

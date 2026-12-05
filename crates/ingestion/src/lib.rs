@@ -272,8 +272,8 @@ pub use reconcile::{
 mod connector_bridge;
 pub use connector_bridge::{
     class_name_for_container, connector_metadata_to_ir, discover_connector_schema, CheckInfo,
-    ConnectorMetadata, ContainerInfo, FieldInfo, FieldProfile, IndexInfo, Provenance,
-    ReferenceInfo,
+    ConnectorMetadata, ContainerInfo, ContainerProfile, FieldInfo, FieldProfile, IndexInfo,
+    ProfileBudget, Provenance, ReferenceInfo, Unknown, ValueCount,
 };
 
 mod ontology_draft;

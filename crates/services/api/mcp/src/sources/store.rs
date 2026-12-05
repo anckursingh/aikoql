@@ -456,6 +456,7 @@ mod tests {
             presence_ratio: 0.91,
             null_ratio: 0.04,
             samples: 1000,
+            ..Default::default()
         });
         m.containers[0].unique_groups = vec![vec!["id".into()]];
         m.references = vec![ReferenceInfo {

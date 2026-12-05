@@ -189,6 +189,7 @@ pub(super) fn map_mongo(
                         presence_ratio: f.presence_ratio(),
                         null_ratio: f.null_ratio(),
                         samples: f.samples,
+                        ..Default::default()
                     }),
                 }
             })
@@ -217,6 +218,7 @@ fn map_neo4j(label: &str, props: &[aikoql_neo4j::LabelProp], mode: Mode) -> Cont
                     presence_ratio: if p.mandatory { 1.0 } else { 0.0 },
                     null_ratio: 0.0,
                     samples: 0,
+                    ..Default::default()
                 }),
                 ..Default::default()
             })

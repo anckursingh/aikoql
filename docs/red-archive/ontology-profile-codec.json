@@ -1,0 +1,9 @@
+{
+  "id": "ontology-profile-codec",
+  "pre_fix_commit": "27bc1a6a08e78061b81f4ea0968aed48a7a62193",
+  "command": "cargo test -p aikoql-ingestion --test profile_codec",
+  "captured_at": "2026-12-05T22:21:38Z",
+  "captured_head": "27bc1a6a08e78061b81f4ea0968aed48a7a62193",
+  "exit_code": 101,
+  "note": "RED: the profile had no room for any statistic past types, presence, nulls and sample count, and no type said why a statistic is missing (the test does not compile: Unknown, ValueCount, ContainerProfile, ProfileBudget and the new FieldProfile fields are absent). GREEN: the new statistics are optional and written only when measured, so profiles stored before them (fixtures serialized by the pre-change code from the seeded Mongo and Neo4j golden) re-encode byte for byte; they never move the schema fingerprint (16 seeds); 500 seeded profiles round-trip; the reasons serialize as stable snake_case words."
+}

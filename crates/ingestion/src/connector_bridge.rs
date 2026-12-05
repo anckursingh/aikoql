@@ -57,6 +57,9 @@ pub struct ContainerInfo {
     /// of the schema's identity.
     #[serde(default)]
     pub properties: std::collections::BTreeMap<String, String>,
+    /// How the rows were profiled; absent when they were not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<ContainerProfile>,
 }
 
 /// A secondary index. `unique` is a guarantee the source enforces.
@@ -88,13 +91,95 @@ pub enum Provenance {
     Observed,
 }
 
-/// What a sample of values showed about a field (observed schemas only).
+/// Why a statistic, or a whole field's profile, is absent. A statistic is reported only when it was
+/// measured; anything else names its reason, never a guessed number.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Unknown {
+    /// The connector cannot measure it.
+    Unsupported,
+    /// A row, byte or time budget ran out first.
+    Budget,
+    /// The column is excluded by configuration and was never read.
+    Excluded,
+    /// The source refused to let the caller read the rows.
+    NotPermitted,
+    /// Measuring it would store raw values, and the column is not revealed.
+    Privacy,
+}
+
+/// A value (a masked shape, or a value of a revealed column) and how many sampled rows had it.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ValueCount {
+    pub value: String,
+    pub count: u64,
+}
+
+/// What a sample of values showed about a field. Every statistic past the first four is optional and is
+/// written only when measured, so a profile stored before they existed keeps its exact form.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FieldProfile {
     pub types: Vec<String>,
     pub presence_ratio: f64,
     pub null_ratio: f64,
     pub samples: u64,
+    /// How the rows were chosen (`first_rows`, `key_order`, `mongo_sample`, ...).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub method: Option<String>,
+    /// Distinct non-null values among the sampled rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub distinct: Option<u64>,
+    /// Distinct non-null values over non-null sampled values.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uniqueness: Option<f64>,
+    /// Raw values: present only for a revealed column.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quantiles: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top_k: Option<Vec<ValueCount>>,
+    /// Masked value shapes; never a character of a source value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patterns: Option<Vec<ValueCount>>,
+    /// Sampled values far outside the rest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outliers: Option<u64>,
+    /// Statistics left out, by name, with the reason.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub unknown: std::collections::BTreeMap<String, Unknown>,
+}
+
+/// The limits a profile ran under.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ProfileBudget {
+    pub rows: u64,
+    pub bytes: u64,
+    pub ms: u64,
+}
+
+/// How a container's rows were profiled: what was read, under which limits, and what the connector
+/// can measure. Present only when the container was profiled.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ContainerProfile {
+    pub method: String,
+    pub rows_read: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes_read: Option<u64>,
+    pub budget: ProfileBudget,
+    /// The budget that ran out (`rows`, `bytes`, `time`), if one did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exhausted: Option<String>,
+    /// The statistics this connector can measure.
+    #[serde(default)]
+    pub capabilities: Vec<String>,
+    /// Fields with no profile, and why.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub unprofiled: std::collections::BTreeMap<String, Unknown>,
 }
 
 /// A column, field, or property within a container.
@@ -565,6 +650,7 @@ mod tests {
             presence_ratio: 0.91,
             null_ratio: 0.04,
             samples: 1000,
+            ..Default::default()
         });
         let ir = connector_metadata_to_ir(&meta);
         let fact = ir
