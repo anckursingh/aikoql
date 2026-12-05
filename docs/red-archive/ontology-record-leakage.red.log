@@ -1,0 +1,34 @@
+   Compiling aikoql v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/services/api/mcp)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.96s
+     Running unittests src/main.rs (target/debug/deps/aikoql-f2d0e45a20aa4a57)
+
+running 2 tests
+test sources::proposals::tests::tenants_never_share_a_record ... FAILED
+test api_rest::tests::a_write_only_discovery_may_make_is_forbidden ... FAILED
+
+failures:
+
+---- sources::proposals::tests::tenants_never_share_a_record stdout ----
+
+thread 'sources::proposals::tests::tenants_never_share_a_record' (22970510) panicked at crates/services/api/mcp/src/sources/proposals.rs:747:9:
+assertion `left == right` failed
+  left: "ACCESS_DENIED: test cannot read <id>"
+ right: "NOT_FOUND: <id>"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- api_rest::tests::a_write_only_discovery_may_make_is_forbidden stdout ----
+
+thread 'api_rest::tests::a_write_only_discovery_may_make_is_forbidden' (22970509) panicked at crates/services/api/mcp/src/api_rest.rs:1204:13:
+assertion `left == right` failed: aikoql:proposal: {"error":"INVALID_OBJECT: ONT-SEC-001 (error) ontology 01a246926f5c00000000000000000000 record: proposal, evidence and discovery run records are written only by discovery; record a discovery run instead of writing these records or their edges"}
+  left: "400 Bad Request"
+ right: "403 Forbidden"
+
+
+failures:
+    api_rest::tests::a_write_only_discovery_may_make_is_forbidden
+    sources::proposals::tests::tenants_never_share_a_record
+
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 582 filtered out; finished in 0.05s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

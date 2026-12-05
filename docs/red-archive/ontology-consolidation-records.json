@@ -1,0 +1,9 @@
+{
+  "id": "ontology-consolidation-records",
+  "pre_fix_commit": "f5f102f47629bae9eeb8171249928093a28fcb21",
+  "command": "cargo test -p aikoql-scheduler --test memory_consolidation consolidation_leaves_discovery_records_alone",
+  "captured_at": "2026-12-05T14:13:17Z",
+  "captured_head": "f5f102f47629bae9eeb8171249928093a28fcb21",
+  "exit_code": 101,
+  "note": "RED: consolidation merged two alike proposal records, the kernel refused the merge with ONT-SEC-001 and the whole job failed. GREEN: consolidation skips the record types, so the notes still consolidate and both proposals stay at version 1 with no edges."
+}

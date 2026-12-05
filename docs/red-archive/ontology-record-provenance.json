@@ -1,0 +1,9 @@
+{
+  "id": "ontology-record-provenance",
+  "pre_fix_commit": "0dc80e692f29d492f11faedbedffbf4b120c569b",
+  "command": "cargo test -p aikoql --bin aikoql sources::proposals::tests::discovery_records_are_machine",
+  "captured_at": "2026-12-05T15:02:32Z",
+  "captured_head": "0dc80e692f29d492f11faedbedffbf4b120c569b",
+  "exit_code": 101,
+  "note": "RED: recorded proposals, evidence and runs carried origin Human and no authority, so a discovery suggestion read as a person's assertion. GREEN: the recorder writes them with origin Reason, authority agent_derived, scope global, status inferred (evidence: observed), and a merge keeps the stored extensions (a transaction does not stamp or carry them). Mutants: drop the origin, drop the carry-forward; each turns the test red."
+}

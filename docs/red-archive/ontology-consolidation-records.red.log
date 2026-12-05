@@ -1,0 +1,39 @@
+   Compiling zerocopy v0.8.56
+   Compiling num-traits v0.2.19
+   Compiling tokio v1.53.1
+   Compiling ordered-float v5.3.0
+   Compiling tantivy-query-grammar v0.27.0
+   Compiling ppv-lite86 v0.2.21
+   Compiling rand_chacha v0.3.1
+   Compiling rand_chacha v0.9.0
+   Compiling rand v0.9.5
+   Compiling rand v0.8.7
+   Compiling tantivy-columnar v0.27.0
+   Compiling aikoql-kernel v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/kernel)
+   Compiling fast-hnsw v1.0.1
+   Compiling tantivy v0.27.0
+   Compiling aikoql-storage-v2 v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/storage/aikoql-v2)
+   Compiling aikoql-vector v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/engines/vector)
+   Compiling aikoql-scheduler v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/engines/scheduler)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 9.44s
+     Running tests/memory_consolidation.rs (target/debug/deps/memory_consolidation-b0d02f069fa75fc1)
+
+running 1 test
+test consolidation_leaves_discovery_records_alone ... FAILED
+
+failures:
+
+---- consolidation_leaves_discovery_records_alone stdout ----
+
+thread 'consolidation_leaves_discovery_records_alone' (22937802) panicked at crates/engines/scheduler/tests/memory_consolidation.rs:332:57:
+called `Result::unwrap()` on an `Err` value: InvalidObject("ONT-SEC-001 (error) ontology 01a2468d7af00000000000000000a113 record: proposal, evidence and discovery run records are written only by discovery; record a discovery run instead of writing these records or their edges")
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    consolidation_leaves_discovery_records_alone
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 6 filtered out; finished in 0.07s
+
+error: test failed, to rerun pass `-p aikoql-scheduler --test memory_consolidation`
+EXIT=101

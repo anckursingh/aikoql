@@ -1,0 +1,35 @@
+   Compiling aikoql-kernel v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/kernel)
+error[E0432]: unresolved import `aikoql_kernel::knowledge::proposal::EVIDENCES`
+ --> crates/kernel/tests/ontology_proposal_store.rs:6:72
+  |
+6 |     run_id, EvidenceDef, ProposalDef, ProposalKind, RunDef, SourceRef, EVIDENCES, EVIDENCE_TYPE,
+  |                                                                        ^^^^^^^^^ no `EVIDENCES` in `knowledge::proposal`
+
+error[E0599]: no method named `transact_records` found for reference `&aikoql_kernel::Kernel` in the current scope
+   --> crates/kernel/tests/ontology_proposal_store.rs:120:7
+    |
+120 |     k.transact_records(vec![TransactionOp::new(ctx, r)])
+    |       ^^^^^^^^^^^^^^^^
+    |
+help: there is a method `transact` with a similar name
+    |
+120 -     k.transact_records(vec![TransactionOp::new(ctx, r)])
+120 +     k.transact(vec![TransactionOp::new(ctx, r)])
+    |
+
+error[E0599]: no method named `transact_records` found for struct `aikoql_kernel::Kernel` in the current scope
+   --> crates/kernel/tests/ontology_proposal_store.rs:150:28
+    |
+150 |             refused_with(k.transact_records(ops), "ONT-STRUCT-002");
+    |                            ^^^^^^^^^^^^^^^^
+    |
+help: there is a method `transact` with a similar name
+    |
+150 -             refused_with(k.transact_records(ops), "ONT-STRUCT-002");
+150 +             refused_with(k.transact(ops), "ONT-STRUCT-002");
+    |
+
+Some errors have detailed explanations: E0432, E0599.
+For more information about an error, try `rustc --explain E0432`.
+error: could not compile `aikoql-kernel` (test "ontology_proposal_store") due to 3 previous errors
+EXIT=101

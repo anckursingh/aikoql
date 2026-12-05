@@ -1,0 +1,9 @@
+{
+  "id": "ontology-proposal-merge",
+  "pre_fix_commit": "9dcf20bb4e1009f425c265a059794fe8f83168a0",
+  "command": "cargo test -p aikoql-kernel --test ontology_proposals",
+  "captured_at": "2026-12-05T13:43:38Z",
+  "captured_head": "e61bb5b313257037ee590a8e35634ec920b017ba",
+  "exit_code": 101,
+  "note": "Captured on 9dcf20bb with the merge tests appended to ontology_proposals.rs: ProposalDef::merge and ProposalSet did not exist, so the test failed to compile."
+}

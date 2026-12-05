@@ -40,6 +40,10 @@ pub const DEMOTE_BELOW: f64 = 0.5;
 pub fn consolidate(k: &Kernel, subject: &Subject, threshold: f64) -> KResult<Vec<KOID>> {
     let mut merged = Vec::new();
     for type_name in k.list_types()? {
+        // discovery's records: alike is not the same, and only discovery writes them
+        if aikoql_kernel::knowledge::proposal::is_record_type(&type_name) {
+            continue;
+        }
         let kos = k.scan_by_type(subject, &type_name)?;
         let mut used: HashSet<KOID> = HashSet::new();
         'pairs: for i in 0..kos.len() {

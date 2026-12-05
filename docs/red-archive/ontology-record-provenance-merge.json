@@ -1,0 +1,9 @@
+{
+  "id": "ontology-record-provenance-merge",
+  "pre_fix_commit": "37c08192d3cd155af8018ca61d89531e328cf279",
+  "command": "cargo test -p aikoql --bin aikoql sources::proposals::tests::discovery_records",
+  "captured_at": "2026-12-05T15:25:49Z",
+  "captured_head": "37c08192d3cd155af8018ca61d89531e328cf279",
+  "exit_code": 101,
+  "note": "RED: a later run merging into a stored proposal wrote it without its embedding (a transaction writes semantic as given), so every merge stripped the vector. GREEN: the merge keeps the stored semantic block, as it keeps the extensions; the test also pins scope global."
+}

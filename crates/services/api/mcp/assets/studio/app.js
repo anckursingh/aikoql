@@ -2239,6 +2239,8 @@ function declaredBody(names) {
   return b;
 }
 function pct(x) { return Math.round(Number(x) * 100) + '%'; }
+// a suggester's number is a score from its policy, not a calibrated probability
+function score(x) { return 'score ' + Number(x).toFixed(2); }
 function sourcesBody(extra) {
   const t = document.getElementById('sources-tenant').value;
   return Object.assign(t ? {tenant: t} : {}, extra);
@@ -2296,11 +2298,11 @@ function renderDeclared(p) {
   const ids = p.identities || [];
   const pub = p.published || {identities: {}, links: [], assertions: []};
   if (ids.length) {
-    h += '<table style="font-size:12px;margin-top:6px;"><thead><tr><th>Container</th><th>Key</th><th>Confidence</th><th>Why</th><th></th></tr></thead><tbody>';
+    h += '<table style="font-size:12px;margin-top:6px;"><thead><tr><th>Container</th><th>Key</th><th>Score</th><th>Why</th><th></th></tr></thead><tbody>';
     ids.forEach(s => {
       const on = JSON.stringify(st.identities[s.container] || []) === JSON.stringify(s.columns || []);
       h += '<tr><td class="mono" style="font-size:10px;">'+esc(s.container)+'</td><td class="mono">'+esc((s.columns || []).join(', '))+'</td>'
-        + '<td><span class="badge badge-cyan">'+esc(pct(s.confidence))+'</span>';
+        + '<td><span class="badge badge-cyan">'+esc(score(s.confidence))+'</span>';
       if (s.declared) h += ' <span class="badge badge-green">declared by the source</span>';
       h += '</td><td style="font-size:10px;color:var(--muted);">'+esc((s.evidence || []).join('; '))+'</td>'
         + '<td>';
@@ -2321,7 +2323,7 @@ function renderDeclared(p) {
     h += '<div style="font-size:12px;margin-top:4px;"><span class="badge badge-orange">pending</span> <b>'+esc(l.name)+'</b> <span class="mono" style="font-size:10px;">'+esc(l.from)+' → '+esc(l.to)+'</span> <button class="btn btn-sec btn-sm" data-click="removeLink" data-index="'+esc(i)+'">Remove</button></div>';
   });
   (p.links || []).forEach((l, i) => {
-    h += '<div style="font-size:12px;margin-top:4px;"><b>'+esc(l.name)+'</b> <span class="mono" style="font-size:10px;">'+esc(l.from)+' → '+esc(l.to)+'</span> <span class="badge badge-cyan">'+esc(pct(l.confidence))+'</span> <span style="font-size:10px;color:var(--muted);">'+esc((l.evidence || []).join('; '))+'</span> <button class="btn btn-sec btn-sm" data-click="acceptLink" data-index="'+esc(i)+'">Accept</button></div>';
+    h += '<div style="font-size:12px;margin-top:4px;"><b>'+esc(l.name)+'</b> <span class="mono" style="font-size:10px;">'+esc(l.from)+' → '+esc(l.to)+'</span> <span class="badge badge-cyan">'+esc(score(l.confidence))+'</span> <span style="font-size:10px;color:var(--muted);">'+esc((l.evidence || []).join('; '))+'</span> <button class="btn btn-sec btn-sm" data-click="acceptLink" data-index="'+esc(i)+'">Accept</button></div>';
   });
   if (!st.links.length && !pub.links.length && !(p.links || []).length) h += '<div style="font-size:11px;margin-top:6px;">No link could be proposed.</div>';
   h += '<h4 style="margin-top:14px;">Authority — who is believed when sources disagree</h4>'
@@ -2386,9 +2388,9 @@ function renderSourcesPreview(p) {
     + (p.warnings || []).map(w => '<div style="font-size:11px;color:var(--orange);">'+esc(w)+'</div>').join('')
     + ((p.suggestions || []).length
       ? '<h4 style="margin-top:12px;">Suggested merges</h4><div style="font-size:11px;color:var(--muted);">Proposals only — nothing changes until you apply one.</div>'
-        + p.suggestions.map((s, i) => '<div class="card" style="margin:6px 0;"><b>'+esc(s.a)+'</b> ~ <b>'+esc(s.b)+'</b> <span class="badge badge-cyan">'+esc(pct(s.confidence))+'</span>'
+        + p.suggestions.map((s, i) => '<div class="card" style="margin:6px 0;"><b>'+esc(s.a)+'</b> ~ <b>'+esc(s.b)+'</b> <span class="badge badge-cyan">'+esc(score(s.confidence))+'</span>'
           + (s.evidence || []).map(e => '<div style="font-size:11px;">'+esc(e)+'</div>').join('')
-          + (s.properties || []).map(pr => '<div class="mono" style="font-size:11px;">'+esc(pr.a_field)+' = '+esc(pr.b_field)+' ('+esc(pct(pr.confidence))+')</div>').join('')
+          + (s.properties || []).map(pr => '<div class="mono" style="font-size:11px;">'+esc(pr.a_field)+' = '+esc(pr.b_field)+' ('+esc(score(pr.confidence))+')</div>').join('')
           + '<button class="btn btn-sec btn-sm" data-click="applySuggestion" data-index="'+esc(i)+'">Apply this merge</button></div>').join('')
       : '')
     + renderDeclared(p)

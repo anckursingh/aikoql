@@ -1,0 +1,39 @@
+   Compiling aikoql-kernel v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/kernel)
+   Compiling aikoql-storage-v2 v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/storage/aikoql-v2)
+   Compiling aikoql-vector v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/engines/vector)
+   Compiling aikoql-compiler v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/compiler)
+   Compiling aikoql-ingestion v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/ingestion)
+   Compiling aikoql-clickhouse v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/providers/clickhouse)
+   Compiling aikoql-mongodb v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/providers/mongodb)
+   Compiling aikoql-sqlite v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/providers/sqlite)
+   Compiling aikoql-postgres v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/providers/postgres)
+   Compiling aikoql-graph v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/engines/graph)
+   Compiling aikoql-neo4j v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/providers/neo4j)
+   Compiling aikoql-runtime v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/runtime)
+   Compiling aikoql-scheduler v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/engines/scheduler)
+   Compiling aikoql-semantic v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/engines/semantic)
+   Compiling aikoql v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/services/api/mcp)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 10.22s
+     Running unittests src/main.rs (target/debug/deps/aikoql-f2d0e45a20aa4a57)
+
+running 1 test
+test sources::proposals::tests::merges_past_the_cap_are_reported_by_preview_and_record ... FAILED
+
+failures:
+
+---- sources::proposals::tests::merges_past_the_cap_are_reported_by_preview_and_record stdout ----
+
+thread 'sources::proposals::tests::merges_past_the_cap_are_reported_by_preview_and_record' (23610992) panicked at crates/services/api/mcp/src/sources/proposals.rs:1153:17:
+assertion `left == right` failed: ["physical type orders (sqlite) is already mapped by source m00; the mapping from m01 was skipped","physical type orders (sqlite) is already mapped by source m00; the mapping from m02 was skipped","physical type orders (sqlite) is already mapped by source m00; the mapping from m03 was skipped","physical type orders (sqlite) is already mapped by source m00; the mapping from m04 was skipped","physical type orders (sqlite) is already mapped by source m00; the mapping from m05 was skipped","physical type orders (sqlite) is already mapped by source m00; the mapping from m06 was skipped","physical type orders (sqlite) is already mapped by source m00; the mapping from m07 was skipped","physical type orders (sqlite) is already mapped by source m00; the mapping from m08 was skipped","physical type orders (sqlite) is already mapped by source m00; the mapping from m09 was skipped","physical type orders (sqlite) is already mapped by source m00; the mapping from m10 was skipped","physical type orders (sqlite) is already mapped by source m00; the mapping from m11 was skipped","physical type orders (sqlite) is already mapped by source m00; the mapping from m12 was skipped","physical type orders (sqlite) is already mapped by source m00; the mapping from m13 was skipped","physical type orders (sqlite) is already mapped by source m00; the mapping from m14 was skipped","physical type orders (sqlite) is already mapped by source m00; the mapping from m15 was skipped","physical type orders (sqlite) is already mapped by source m00; the mapping from m16 was skipped","physical type orders (sqlite) is already mapped by source m00; the mapping from m17 was skipped","physical type orders (sqlite) is already mapped by source m00; the mapping from m18 was skipped","physical type orders (sqlite) is already mapped by source m00; the mapping from m19 was skipped","physical type orders (sqlite) is already mapped by source m00; the mapping from m20 was skipped"]
+  left: 0
+ right: 1
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    sources::proposals::tests::merges_past_the_cap_are_reported_by_preview_and_record
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 589 filtered out; finished in 0.08s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

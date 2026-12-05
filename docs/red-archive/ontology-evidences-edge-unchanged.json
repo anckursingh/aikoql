@@ -1,0 +1,9 @@
+{
+  "id": "ontology-evidences-edge-unchanged",
+  "pre_fix_commit": "912a85421c23b8e8b4aae51f6ab269d142c970c6",
+  "command": "cargo test -p aikoql-kernel --test ontology_proposal_store an_update_keeping",
+  "captured_at": "2026-12-05T16:20:31Z",
+  "captured_head": "912a85421c23b8e8b4aae51f6ab269d142c970c6",
+  "exit_code": 101,
+  "note": "RED: an update that kept an ordinary object's EVIDENCES edge exactly as stored was refused, so a schema migration over a type holding one such object failed whole (Codex). GREEN: outside discovery, a write is refused when it touches a record type or when its EVIDENCES edges differ from the stored ones (added, dropped or changed); keeping them as stored goes through."
+}

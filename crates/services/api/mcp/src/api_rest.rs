@@ -66,7 +66,7 @@ pub fn route_v1(
 
     let result: Result<J, String> = route_inner(
         method,
-        clean_path,
+        path,
         &folded_body,
         kernel,
         db_path,
@@ -124,10 +124,11 @@ fn ontology_refusal_status(msg: &str) -> Option<u16> {
     let code = DIAGNOSTIC_CODES
         .iter()
         .find(|c| c.severity == Severity::Error && msg.contains(c.code))?;
-    Some(if code.code == "ONT-CODEC-001" {
-        409
-    } else {
-        400
+    Some(match code.code {
+        "ONT-CODEC-001" => 409,
+        // only discovery writes these records: the caller may not, whatever it sends
+        "ONT-SEC-001" => 403,
+        _ => 400,
     })
 }
 
@@ -150,7 +151,8 @@ fn route_inner(
         )
     };
 
-    match (method, path) {
+    // routes match on the path alone; the graph route reads the query string itself
+    match (method, path.split('?').next().unwrap_or(path)) {
         // P3-M1 (auth005): the allowlist — spec, ABI, metrics-info. health,
         // metrics, and login live in the root-level handler.
         ("GET", "/api/v1/openapi.json") => openapi_spec(),
@@ -179,6 +181,9 @@ fn route_inner(
         ("POST", "/api/v1/sources/resolve") => {
             need_auth()?;
             crate::sources::resolve::tool_sources_resolve(k, &args(), db_path)
+        }
+        ("POST", "/api/v1/sources/proposals") => {
+            crate::sources::proposals::tool_sources_proposals(k, &args(), db_path)
         }
         ("POST", "/api/v1/sources/ontology") => {
             need_auth()?;
@@ -875,6 +880,7 @@ fn is_admin_route(path: &str) -> bool {
             | "/api/v1/sources/ontology"
             | "/api/v1/sources/resolve"
             | "/api/v1/sources/import"
+            | "/api/v1/sources/proposals"
     )
 }
 
@@ -1190,6 +1196,49 @@ mod tests {
             serde_json::json!({"definition": m3_def("acme", "AcmeClass"), "tenant": "acme"}),
         );
         assert_eq!(status, "200 OK", "{body}");
+        m3_cleanup(k, db);
+    }
+
+    /// The graph route reads its query string: a type filter keeps only that type, and detail
+    /// brings the properties.
+    #[test]
+    fn the_graph_route_reads_its_filters() {
+        let (k, db) = m3_kernel("graph-filters");
+        for ty in ["Alpha", "Beta"] {
+            let body = serde_json::json!({"type_name": ty, "properties": {"name": ty}});
+            let (status, out) = m3_call(&k, &db, "POST", "/api/v1/remember", body);
+            assert_eq!(status, "200 OK", "{out}");
+        }
+        let (status, out) = m3_call(
+            &k,
+            &db,
+            "GET",
+            "/api/v1/graph?type=Alpha&detail=1",
+            serde_json::json!({}),
+        );
+        assert_eq!(status, "200 OK", "{out}");
+        let nodes = out["data"]["nodes"].as_array().expect("nodes").clone();
+        let types: Vec<&str> = nodes
+            .iter()
+            .map(|n| n["type_name"].as_str().unwrap())
+            .collect();
+        assert_eq!(types, ["Alpha"], "{out}");
+        assert_eq!(nodes[0]["properties"]["name"], "Alpha", "{out}");
+        m3_cleanup(k, db);
+    }
+
+    #[test]
+    fn a_write_only_discovery_may_make_is_forbidden() {
+        use aikoql_kernel::knowledge::proposal::{EVIDENCE_TYPE, PROPOSAL_TYPE, RUN_TYPE};
+        let (k, db) = m3_kernel("records-forbidden");
+        let journal = k.journal_head().unwrap();
+        for ty in [PROPOSAL_TYPE, EVIDENCE_TYPE, RUN_TYPE] {
+            let body = serde_json::json!({"type_name": ty, "properties": {"kind": "class"}});
+            let (status, out) = m3_call(&k, &db, "POST", "/api/v1/remember", body);
+            assert_eq!(status, "403 Forbidden", "{ty}: {out}");
+            assert!(out.to_string().contains("ONT-SEC-001"), "{ty}: {out}");
+        }
+        assert_eq!(k.journal_head().unwrap(), journal, "a refused write landed");
         m3_cleanup(k, db);
     }
 
@@ -2333,6 +2382,7 @@ mod tests {
             "/api/v1/sources/ontology",
             "/api/v1/sources/resolve",
             "/api/v1/sources/import",
+            "/api/v1/sources/proposals",
         ] {
             assert!(is_admin_route(p), "{p}");
         }

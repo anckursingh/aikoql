@@ -43,7 +43,7 @@ as `--tcp-token` flags are not reloaded. (Tests: `server_lifecycle.rs` sv010c/d,
 ## What was probed, by transport
 
 `crates/services/api/mcp/tests/tenant_probe.rs` starts a real server with two tenants and an operator, stores data holding a phrase tenant globex never sends, and then, as globex
-(a plain agent token, an operator-role token and a tenant-scoped admin), calls every tool in the registry (111) on each of acme's objects, in two argument forms, with the rate limit off. Nothing of acme's may come
+(a plain agent token, an operator-role token and a tenant-scoped admin), calls every tool in the registry (113) on each of acme's objects, in two argument forms, with the rate limit off. Nothing of acme's may come
 back and acme's objects must be unchanged. It fails on the code before the fixes.
 
 | Transport | Status |

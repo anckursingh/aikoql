@@ -1,0 +1,35 @@
+   Compiling aikoql-ingestion v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/ingestion)
+   Compiling aikoql v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/services/api/mcp)
+warning: variable does not need to be mutable
+    --> crates/services/api/mcp/src/sources/proposals.rs:1349:21
+     |
+1349 |                 let mut call = |roles: &[&str]| {
+     |                     ----^^^^
+     |                     |
+     |                     help: remove this `mut`
+     |
+     = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: `aikoql` (bin "aikoql" test) generated 1 warning (run `cargo fix --bin "aikoql" -p aikoql --tests` to apply 1 suggestion)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 9.07s
+     Running unittests src/main.rs (target/debug/deps/aikoql-f2d0e45a20aa4a57)
+
+running 1 test
+test sources::proposals::tests::mcp_records_a_run_as_admin_in_the_sessions_tenant ... FAILED
+
+failures:
+
+---- sources::proposals::tests::mcp_records_a_run_as_admin_in_the_sessions_tenant stdout ----
+
+thread 'sources::proposals::tests::mcp_records_a_run_as_admin_in_the_sessions_tenant' (23756361) panicked at crates/services/api/mcp/src/sources/proposals.rs:1375:21:
+["developer"] recorded a run: Ok(Object {"content": Array [Object {"type": String("text"), "text": String("{\"ok\":false,\"error\":{\"code\":\"INTERNAL\",\"message\":\"unknown tool: record_discovery_run\",\"retryable\":false,\"suggestion\":\"An unexpected error occurred. Report this if it persists\",\"hint\":\"The server hit an unexpected condition\",\"next\":\"An unexpected error occurred. Report this if it persists\"}}")}], "isError": Bool(true)})
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    sources::proposals::tests::mcp_records_a_run_as_admin_in_the_sessions_tenant
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 591 filtered out; finished in 0.02s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

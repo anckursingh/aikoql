@@ -1,0 +1,9 @@
+{
+  "id": "record-diagnostic-wording",
+  "pre_fix_commit": "1b956142b4df677d1af557f7ef18e5f99fdc9a5f",
+  "command": "cargo test -p aikoql-kernel --test ontology_proposal_store",
+  "captured_at": "2026-12-05T18:53:16Z",
+  "captured_head": "1b956142b4df677d1af557f7ef18e5f99fdc9a5f",
+  "exit_code": 101,
+  "note": "RED: a refused proposal, evidence or run record was reported as \"ONT-... (error) ontology <koid> record: ...\". GREEN: diagnostics name their object; record refusals read \"record <koid>: ...\", and the newer-schema text no longer says ontology for every object."
+}

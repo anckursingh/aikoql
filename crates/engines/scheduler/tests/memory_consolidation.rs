@@ -287,3 +287,54 @@ fn ag13d_decay_demotes_expired_low_salience_session_memories() {
         .count();
     assert_eq!(forgotten, 0, "only `forget` deletes");
 }
+
+/// Proposal records are discovery's: two that look alike are two proposals, never merged into
+/// one, and their being alike doesn't stop the job consolidating everything else.
+#[test]
+fn consolidation_leaves_discovery_records_alone() {
+    use aikoql_kernel::knowledge::proposal::{ProposalDef, ProposalKind, PROPOSAL_TYPE};
+    let k = open("records");
+    let ctx = KnowledgeContext::new(subject());
+    let mut ids = Vec::new();
+    let mut ops = Vec::new();
+    for container in ["crm.customers", "crm.customer"] {
+        let p = ProposalDef {
+            namespace: "sources".into(),
+            kind: ProposalKind::Identity,
+            candidate: Value::Map(
+                [("container".to_string(), Value::Text(container.into()))].into(),
+            ),
+            method: "suggest_identities".into(),
+            method_version: "1".into(),
+            policy_version: "suggest_identities/1".into(),
+            created_at: 1,
+            ..Default::default()
+        };
+        let id = p.id(None).unwrap();
+        let mut r = RememberRequest::create(
+            ctx.clone(),
+            Metadata {
+                type_name: PROPOSAL_TYPE.into(),
+                tenant: None,
+                schema_version: 1,
+                tags: vec![],
+            },
+        );
+        r.koid = Some(id);
+        r.properties = p.to_property_map();
+        ops.push(TransactionOp::new(ctx.clone(), r));
+        ids.push(id);
+    }
+    k.transact_records(ops).unwrap();
+    let a = note(&k, "the quarterly report is due friday", "x");
+    let b = note(&k, "the quarterly report is due friday", "x");
+
+    let merged = consolidate(&k, &subject(), THRESHOLD).unwrap();
+    assert_eq!(merged.len(), 1, "the notes still consolidate");
+    for id in ids {
+        let ko = k.get(ctx.clone(), &id).unwrap();
+        assert_eq!(ko.version, 1);
+        assert!(k.outbound_edges(&id, None).unwrap().is_empty());
+    }
+    let _ = (a, b);
+}

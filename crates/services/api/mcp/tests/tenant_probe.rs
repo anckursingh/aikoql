@@ -619,7 +619,7 @@ fn identifiers_a_tenant_chooses_do_not_cross_tenants() {
     b.call("txn_begin", json!({"txn_id": "tx2"}));
     b.call("txn_stage", json!({"txn_id": "tx2", "op": {"action": "update", "koid": koid, "type_name": "Note", "properties": {"text": "GLOBEX REWROTE"}}}));
     let (err, t) = b.call("txn_commit", json!({"txn_id": "tx2"}));
-    assert!(err && t.contains("ACCESS_DENIED"), "{t}");
+    assert!(err && t.contains("NOT_FOUND"), "{t}");
 
     // a task claim: another tenant can neither take nor release acme's
     let (_, t) = a.call(
@@ -740,7 +740,7 @@ fn batch_cannot_carry_another_tenants_identity() {
     assert!(
         a.call("get", json!({"koid": planted}))
             .1
-            .contains("ACCESS_DENIED"),
+            .contains("NOT_FOUND"),
         "acme can read what globex created"
     );
     assert!(

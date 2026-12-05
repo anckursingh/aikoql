@@ -1,0 +1,32 @@
+   Compiling aikoql-kernel v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/kernel)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.52s
+     Running tests/transact_epistemic.rs (target/debug/deps/transact_epistemic-f589f371468584d0)
+
+running 2 tests
+test a_transaction_caller_cannot_mint_kernel_managed_keys ... FAILED
+test a_transaction_stamps_and_keeps_the_epistemic_baseline ... FAILED
+
+failures:
+
+---- a_transaction_caller_cannot_mint_kernel_managed_keys stdout ----
+
+thread 'a_transaction_caller_cannot_mint_kernel_managed_keys' (23635620) panicked at crates/kernel/tests/transact_epistemic.rs:76:14:
+epistemic_status: [Remembered { koid: KOID(00000000271000000001000000c0ffee), version: 1, commit_ts: 655360001, journal_seq: 2 }]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- a_transaction_stamps_and_keeps_the_epistemic_baseline stdout ----
+
+thread 'a_transaction_stamps_and_keeps_the_epistemic_baseline' (23635621) panicked at crates/kernel/tests/transact_epistemic.rs:54:9:
+assertion `left == right` failed: Human: create
+  left: [None, None, None]
+ right: [Some(Text("asserted")), Some(Text("human_approved")), Some(Text("user"))]
+
+
+failures:
+    a_transaction_caller_cannot_mint_kernel_managed_keys
+    a_transaction_stamps_and_keeps_the_epistemic_baseline
+
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test transact_epistemic`
+EXIT=101

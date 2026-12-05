@@ -9,6 +9,7 @@ use crate::connector_bridge::{class_name_for_container, ContainerInfo, FieldInfo
 use crate::ontology_draft::{
     canonical_property, declared_identity_why, field_value_type, SourceInput,
 };
+use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Two fields that look like one property.
@@ -429,6 +430,11 @@ pub fn suggest_links(
 /// not from comparing every pair - bounded for thousands of containers; a pair
 /// that is similar only through contained field names needs a name signal too.
 pub fn suggest_merges(sources: &[SourceInput]) -> Vec<MergeSuggestion> {
+    suggest_merges_counted(sources).0
+}
+
+/// [`suggest_merges`], and how many suggestions past the cap of 200 were left out.
+pub fn suggest_merges_counted(sources: &[SourceInput]) -> (Vec<MergeSuggestion>, usize) {
     let items: Vec<Item> = sources
         .iter()
         .flat_map(|s| {
@@ -491,8 +497,58 @@ pub fn suggest_merges(sources: &[SourceInput]) -> Vec<MergeSuggestion> {
             .then(x.a.cmp(&y.a))
             .then(x.b.cmp(&y.b))
     });
+    let cut = out.len().saturating_sub(MAX_SUGGESTIONS);
     out.truncate(MAX_SUGGESTIONS);
-    out
+    (out, cut)
+}
+
+/// What the ontology already holds, in the terms the preview speaks (`source.container`):
+/// keys, links and assertions of the mappings, so the page can tell a declaration that is
+/// pending from one that is published (and so cannot be removed from the preview).
+pub fn published_view(existing: Option<&Value>, inputs: &[SourceInput]) -> Value {
+    let empty = Vec::new();
+    let mappings = existing
+        .and_then(|o| o["mappings"].as_array())
+        .unwrap_or(&empty);
+    let key_of = |kind: &str, ty: &str| {
+        inputs
+            .iter()
+            .find(|s| s.kind == kind && s.meta.containers.iter().any(|c| c.name == ty))
+            .map(|s| format!("{}.{}", s.name, ty))
+    };
+    let (mut identities, mut links, mut assertions) =
+        (serde_json::Map::new(), Vec::new(), Vec::new());
+    for s in inputs {
+        for c in &s.meta.containers {
+            let Some(m) = mappings
+                .iter()
+                .find(|m| m["source"] == s.kind && m["physical_type"] == c.name.as_str())
+            else {
+                continue;
+            };
+            let here = format!("{}.{}", s.name, c.name);
+            if m["identity"].as_array().is_some_and(|i| !i.is_empty()) {
+                identities.insert(here.clone(), m["identity"].clone());
+            }
+            for l in m["links"].as_array().unwrap_or(&empty) {
+                let to = key_of(
+                    l["target_source"].as_str().unwrap_or(""),
+                    l["target_type"].as_str().unwrap_or(""),
+                );
+                if let (Some(to), Some(col)) = (to, l["column"].as_str()) {
+                    links.push(json!({"name": l["name"], "from": format!("{here}.{col}"),
+                                      "to": format!("{to}.{}", l["target_column"].as_str().unwrap_or(""))}));
+                }
+            }
+            for a in m["asserts"].as_array().unwrap_or(&empty) {
+                if let Some(col) = a["key_column"].as_str() {
+                    assertions.push(json!({"from": format!("{here}.{col}"), "class": a["class"],
+                                           "properties": a["properties"], "rank": a["rank"]}));
+                }
+            }
+        }
+    }
+    json!({"identities": identities, "links": links, "assertions": assertions})
 }
 
 #[cfg(test)]
@@ -520,6 +576,33 @@ mod tests {
                 meta: b,
             },
         ])
+    }
+
+    /// Past the cap, the suggestions kept are the best by score then name, and how many were cut
+    /// is said, never dropped silently.
+    #[test]
+    fn merges_past_the_cap_are_counted_not_dropped_silently() {
+        let cols: &[Col] = &[
+            ID,
+            ("total", "integer", false, false, true),
+            ("note", "text", false, false, true),
+        ];
+        let metas: Vec<ConnectorMetadata> = (0..21)
+            .map(|i| meta("postgres", &format!("s{i:02}"), &[("orders", cols)]))
+            .collect();
+        let names: Vec<String> = (0..21).map(|i| format!("s{i:02}")).collect();
+        let inputs: Vec<SourceInput> = names
+            .iter()
+            .zip(&metas)
+            .map(|(n, m)| SourceInput {
+                name: n,
+                kind: "postgres",
+                meta: m,
+            })
+            .collect();
+        let (kept, cut) = suggest_merges_counted(&inputs);
+        assert_eq!((kept.len(), cut), (200, 210 - 200));
+        assert_eq!(kept, suggest_merges(&inputs));
     }
 
     fn crm() -> ConnectorMetadata {

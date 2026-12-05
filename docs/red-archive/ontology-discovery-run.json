@@ -1,0 +1,9 @@
+{
+  "id": "ontology-discovery-run",
+  "pre_fix_commit": "301c53dd27ad576cec1256ea18f7e84bc19d38b0",
+  "command": "cargo test -p aikoql --bin aikoql sources::proposals",
+  "captured_at": "2026-12-05T14:01:04Z",
+  "captured_head": "301c53dd27ad576cec1256ea18f7e84bc19d38b0",
+  "exit_code": 101,
+  "note": "RED: plan_run and record_run were stubs returning an error, so all seven recorder tests failed on their assertions. GREEN: a run's evidence, proposals and run record are written in one transaction, the run record last; a retry with a later time writes nothing; a later run merges its evidence into stored proposals and skips ones it adds nothing to; a failure at any write position leaves nothing behind. Eight mutants (retry, skip-unchanged, create edges, evidence existence, run check, cap, update edges, merge) each turn a test red. Cap set from a measured run of all 166 Spider databases: 6,626 proposals, 13,397 writes, 122 ms."
+}

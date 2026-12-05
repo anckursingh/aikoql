@@ -1,0 +1,9 @@
+{
+  "id": "studio-shows-scores",
+  "pre_fix_commit": "e08d0c4f5e549581769f872136f43c9dbd15c9e2",
+  "command": "node tests/e2e/studio/run.js",
+  "captured_at": "2026-12-05T14:41:25Z",
+  "captured_head": "e08d0c4f5e549581769f872136f43c9dbd15c9e2",
+  "exit_code": 1,
+  "note": "behavioural RED: with the previous app.js, the new score assertion fails (key, link and merge suggestions were shown as percentages), 188/190 pass; the hostile-preview assertion as first written looked for a column name the preview never shows and was corrected to the table name, which already rendered as text. GREEN: suggestions show 'score 0.xx' under a Score header; 190/190 pass, including a preview over the hostile source with no element injected."
+}

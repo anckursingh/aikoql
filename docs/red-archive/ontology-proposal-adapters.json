@@ -1,0 +1,9 @@
+{
+  "id": "ontology-proposal-adapters",
+  "pre_fix_commit": "17c65c6a9a8b4434cb06cceb07339ee60e794311",
+  "command": "cargo test -p aikoql-ingestion --test ontology_proposal_adapters",
+  "captured_at": "2026-12-05T13:46:30Z",
+  "captured_head": "17c65c6a9a8b4434cb06cceb07339ee60e794311",
+  "exit_code": 101,
+  "note": "RED: the adapter module did not exist, so the test could not compile. GREEN: every key, link and merge suggestion, the source draft, the document IR path and entity resolution map one-to-one onto proposals with the score bit-equal to the legacy confidence; eight mutants (merge order, experimental warning, basis, evidence refs, empty evidence, score, draft mappings, snapshot) each turn a test red."
+}

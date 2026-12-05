@@ -1,0 +1,23 @@
+   Compiling aikoql v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/services/api/mcp)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.19s
+     Running unittests src/main.rs (target/debug/deps/aikoql-f2d0e45a20aa4a57)
+
+running 1 test
+test sources::proposals::tests::a_run_may_name_up_to_200_sources ... FAILED
+
+failures:
+
+---- sources::proposals::tests::a_run_may_name_up_to_200_sources stdout ----
+
+thread 'sources::proposals::tests::a_run_may_name_up_to_200_sources' (23076552) panicked at crates/services/api/mcp/src/sources/proposals.rs:1017:9:
+200 names refused: invalid request: sources must be a list of 1-200 source names
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    sources::proposals::tests::a_run_may_name_up_to_200_sources
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 586 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

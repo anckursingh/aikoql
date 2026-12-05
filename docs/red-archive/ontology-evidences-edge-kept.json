@@ -1,0 +1,9 @@
+{
+  "id": "ontology-evidences-edge-kept",
+  "pre_fix_commit": "37c08192d3cd155af8018ca61d89531e328cf279",
+  "command": "cargo test -p aikoql-kernel --test ontology_proposal_store an_evidences_edge",
+  "captured_at": "2026-12-05T15:24:55Z",
+  "captured_head": "37c08192d3cd155af8018ca61d89531e328cf279",
+  "exit_code": 101,
+  "note": "RED: a plain transact update of an object carrying an EVIDENCES edge could drop the edge, because the reserved-write check looked only at the incoming object. GREEN: the check also refuses a write whose stored head carries an EVIDENCES edge (ONT-SEC-001), on every validate site."
+}
