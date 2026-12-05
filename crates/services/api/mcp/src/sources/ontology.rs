@@ -171,8 +171,15 @@ fn merge(existing: Option<&J>, draft: &J) -> Merged {
         }
     }
     for r in arr(draft, "relationships") {
-        if !rels.iter().any(|e| name_of(e) == name_of(&r)) {
-            rels.push(r);
+        let ends = |x: &J| (x["domain"].clone(), x["range"].clone());
+        match rels.iter().find(|e| name_of(e) == name_of(&r)) {
+            None => rels.push(r),
+            // one name is one relationship here, so the one already published stays
+            Some(e) if ends(e) != ends(&r) => warnings.push(format!(
+                "ONT-REL-003: relationship {} from {} to {} was not added; that name already connects {} to {}",
+                name_of(&r), r["domain"], r["range"], e["domain"], e["range"]
+            )),
+            Some(_) => {}
         }
     }
     for m in arr(draft, "mappings") {
@@ -1776,6 +1783,31 @@ mod tests {
             referential_policy: ReferentialPolicy::default(),
         })
         .unwrap();
+    }
+
+    #[test]
+    fn a_link_named_like_one_on_other_classes_is_reported_not_dropped_silently() {
+        let existing = json!({"namespace": "sources", "version": "1.0",
+            "classes": [], "property_defs": [], "mappings": [],
+            "relationships": [{"name": "owns", "domain": "Account", "range": "Device"}]});
+        let draft = json!({"namespace": "sources", "version": "1.0",
+        "classes": [], "property_defs": [], "mappings": [],
+        "relationships": [
+            {"name": "owns", "domain": "Account", "range": "Device"},
+            {"name": "owns", "domain": "Customer", "range": "Order"},
+        ]});
+        let m = merge(Some(&existing), &draft);
+        assert_eq!(m.definition["relationships"], existing["relationships"]);
+        let reported: Vec<&String> = m
+            .warnings
+            .iter()
+            .filter(|w| w.contains("ONT-REL-003"))
+            .collect();
+        assert_eq!(reported.len(), 1, "{:?}", m.warnings);
+        assert!(
+            reported[0].contains("owns") && reported[0].contains("Customer"),
+            "{reported:?}"
+        );
     }
 
     fn merge_fixture(description: &str, with_mapping: bool) -> (J, J) {

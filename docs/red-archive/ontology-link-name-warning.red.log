@@ -1,0 +1,25 @@
+   Compiling aikoql v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/services/api/mcp)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.69s
+     Running unittests src/main.rs (target/debug/deps/aikoql-f2d0e45a20aa4a57)
+
+running 1 test
+test sources::ontology::tests::a_link_named_like_one_on_other_classes_is_reported_not_dropped_silently ... FAILED
+
+failures:
+
+---- sources::ontology::tests::a_link_named_like_one_on_other_classes_is_reported_not_dropped_silently stdout ----
+
+thread 'sources::ontology::tests::a_link_named_like_one_on_other_classes_is_reported_not_dropped_silently' (23024005) panicked at crates/services/api/mcp/src/sources/ontology.rs:1795:9:
+assertion `left == right` failed: []
+  left: 0
+ right: 1
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    sources::ontology::tests::a_link_named_like_one_on_other_classes_is_reported_not_dropped_silently
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 584 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

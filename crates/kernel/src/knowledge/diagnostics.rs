@@ -100,6 +100,13 @@ pub const DIAGNOSTIC_CODES: &[DiagnosticCode] = &[
         remediation: "keep one definition per name and domain, or rename one of them",
     },
     DiagnosticCode {
+        code: "ONT-REL-003",
+        area: "REL",
+        severity: Severity::Warning,
+        summary: "a discovered relationship was not added because its name already connects other classes",
+        remediation: "rename one of them in the published ontology, or publish the link under another name",
+    },
+    DiagnosticCode {
         code: "ONT-GOV-001",
         area: "GOV",
         severity: Severity::Warning,
