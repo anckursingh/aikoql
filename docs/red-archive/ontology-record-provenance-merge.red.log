@@ -1,0 +1,25 @@
+   Compiling aikoql v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/services/api/mcp)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.59s
+     Running unittests src/main.rs (target/debug/deps/aikoql-f2d0e45a20aa4a57)
+
+running 1 test
+test sources::proposals::tests::discovery_records_are_machine_derived_not_human_approved ... FAILED
+
+failures:
+
+---- sources::proposals::tests::discovery_records_are_machine_derived_not_human_approved stdout ----
+
+thread 'sources::proposals::tests::discovery_records_are_machine_derived_not_human_approved' (23144622) panicked at crates/services/api/mcp/src/sources/proposals.rs:649:13:
+assertion `left == right` failed: a merge dropped the vector
+  left: None
+ right: Some(SemanticBlock { embedding_model: Some("m"), embedding: Some([0.5, 0.25]), confidence: None, source: None, summary: None })
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    sources::proposals::tests::discovery_records_are_machine_derived_not_human_approved
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 587 filtered out; finished in 0.03s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

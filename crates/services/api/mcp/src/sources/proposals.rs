@@ -15,9 +15,9 @@ use aikoql_kernel::{
 use std::collections::BTreeMap;
 
 /// The most proposals one run records. A run is one transaction, so this bounds its size. All
-/// 166 Spider databases in one run make 5,845 proposals and 5,989 pieces of evidence (11,835
-/// writes, recorded in about 7 s on a debug build: benchmarks/results/ontology/
-/// 2026-12-05-proposals.json); this allows about three times that.
+/// 166 Spider databases in one run make 6,626 proposals and 6,770 pieces of evidence as
+/// published, with their foreign keys, and 5,845 and 5,989 with the keys stripped
+/// (benchmarks/results/ontology/2026-12-05-proposals.json); this allows about three times that.
 pub(crate) const MAX_RUN_PROPOSALS: usize = 20_000;
 
 /// One run to record.
@@ -192,8 +192,9 @@ pub(crate) fn plan_run(
                 }
                 let mut r = RememberRequest::update(ctx.clone(), *id, meta(PROPOSAL_TYPE, tenant));
                 r.expected_version = Some(ko.version);
-                // a transaction writes extensions as given: keep the stored ones
+                // a transaction writes these as given: keep the stored ones
                 r.extensions = ko.extensions.clone();
+                r.semantic = ko.semantic.clone();
                 r.properties = merged.to_property_map();
                 r.relationships = evidences(&merged);
                 r
@@ -624,9 +625,34 @@ mod tests {
     #[test]
     fn discovery_records_are_machine_derived_not_human_approved() {
         use aikoql_kernel::knowledge::kom::Origin;
+        use aikoql_kernel::SemanticBlock;
         let k = kernel();
         record_run(&k, &ctx(None), &input(None, "fp-crm", 1_000)).unwrap();
+        // the embedder has reached every proposal before the next run merges into them
+        let vector = SemanticBlock {
+            embedding_model: Some("m".into()),
+            embedding: Some(vec![0.5, 0.25]),
+            confidence: None,
+            source: None,
+            summary: None,
+        };
+        for ko in stored(&k, None, PROPOSAL_TYPE) {
+            k.attach_semantic(ctx(None), ko.koid, vector.clone(), Some(ko.version))
+                .unwrap();
+        }
         record_run(&k, &ctx(None), &input(None, "fp-crm-2", 2_000)).unwrap();
+        let merged = stored(&k, None, PROPOSAL_TYPE)
+            .into_iter()
+            .filter(|ko| ko.version > 2)
+            .collect::<Vec<_>>();
+        assert!(!merged.is_empty(), "the second run merged nothing");
+        for ko in &merged {
+            assert_eq!(
+                ko.semantic.as_ref(),
+                Some(&vector),
+                "a merge dropped the vector"
+            );
+        }
         let text = |ko: &KnowledgeObject, key: &str| match ko.extensions.get(key) {
             Some(Value::Text(t)) => t.clone(),
             other => panic!("{key}: {other:?}"),
@@ -642,6 +668,7 @@ mod tests {
                 let what = format!("{ty} v{}", ko.version);
                 assert_eq!(ko.lifecycle.origin, Origin::Reason, "{what}");
                 assert_eq!(text(&ko, "authority"), "agent_derived", "{what}");
+                assert_eq!(text(&ko, "scope"), "global", "{what}");
                 assert_eq!(
                     text(&ko, KnowledgeObject::EXT_EPISTEMIC_STATUS),
                     status,

@@ -173,7 +173,7 @@ not at all. The response is `{run, proposals, evidence, written, already_recorde
 - **Tenants.** A run is recorded in its tenant. Another tenant's records read as not found, exactly like an
   id that was never stored.
 - **Size.** One run names at most 200 sources and records at most 20 000 proposals (`ONT-GOV-002`); all
-  166 Spider databases in one run make 5 845 proposals and 5 989 pieces of evidence.
+  166 Spider databases in one run make 6 626 proposals with their declared foreign keys, and 5 845 without them.
 
 ## Reconciling sources: claims and contradictions
 
