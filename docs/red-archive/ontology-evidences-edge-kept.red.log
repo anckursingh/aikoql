@@ -1,0 +1,23 @@
+   Compiling aikoql-kernel v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/kernel)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.40s
+     Running tests/ontology_proposal_store.rs (target/debug/deps/ontology_proposal_store-79e96f7a3b599e8b)
+
+running 1 test
+test an_evidences_edge_is_not_dropped_outside_discovery ... FAILED
+
+failures:
+
+---- an_evidences_edge_is_not_dropped_outside_discovery stdout ----
+
+thread 'an_evidences_edge_is_not_dropped_outside_discovery' (23139872) panicked at crates/kernel/tests/ontology_proposal_store.rs:125:17:
+the write was accepted: [Remembered { koid: KOID(00000000271000000001000000c0ffee), version: 2, commit_ts: 655360003, journal_seq: 4 }]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    an_evidences_edge_is_not_dropped_outside_discovery
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test ontology_proposal_store`
+EXIT=101

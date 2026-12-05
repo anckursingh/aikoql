@@ -403,3 +403,33 @@ fn only_discovery_writes_records() {
     r.relationships = vec![edge(EVIDENCES, e_id, Direction::Inbound)];
     assert_eq!(write(&k, r).unwrap().version, 2);
 }
+
+/// An `EVIDENCES` edge, once stored, is discovery's to change: another write may not drop it
+/// from the object that carries it, even an object of an ordinary type.
+#[test]
+fn an_evidences_edge_is_not_dropped_outside_discovery() {
+    let k = kernel();
+    let (_, e_props, e_id) = records(None)[1].clone();
+    write(&k, create(EVIDENCE_TYPE, None, Some(e_id), e_props)).unwrap();
+    let mut note = create("note", None, None, PropertyMap::new());
+    note.properties.insert("n".into(), Value::Int(1));
+    note.relationships = vec![edge(EVIDENCES, e_id, Direction::Inbound)];
+    let id = write(&k, note).unwrap().koid;
+    let without_edge = || {
+        let mut r = RememberRequest::update(ctx(None), id, meta("note", None));
+        r.properties.insert("n".into(), Value::Int(2));
+        r
+    };
+    let before = k.journal_head().unwrap();
+    refused_with(
+        k.transact(vec![TransactionOp::new(ctx(None), without_edge())]),
+        "ONT-SEC-001",
+    );
+    refused_with(k.remember(without_edge()), "ONT-SEC-001");
+    assert_eq!(k.journal_head().unwrap(), before, "a refused write landed");
+    let stored = k.get(ctx(None), &id).unwrap();
+    assert_eq!(
+        stored.relationships,
+        vec![edge(EVIDENCES, e_id, Direction::Inbound)]
+    );
+}
