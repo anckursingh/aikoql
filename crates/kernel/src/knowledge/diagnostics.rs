@@ -38,8 +38,10 @@ pub const AREAS: &[&str] = &[
     "CODEC", "MIGRATE", "STRUCT", "TYPE", "GRAPH", "MAP", "REL", "METRIC", "GOV", "SEC", "COMPAT",
 ];
 
-/// The schema sections a diagnostic may point at: top-level keys of a stored ontology.
+/// The schema sections a diagnostic may point at: top-level keys of a stored ontology, or `record`
+/// for a whole proposal, evidence or discovery run record.
 pub const SECTIONS: &[&str] = &[
+    "record",
     "schema_version",
     "namespace",
     "version",
@@ -66,8 +68,8 @@ pub const DIAGNOSTIC_CODES: &[DiagnosticCode] = &[
         code: "ONT-CODEC-001",
         area: "CODEC",
         severity: Severity::Error,
-        summary: "the ontology uses a newer schema version than this server can write",
-        remediation: "upgrade the server before changing this ontology; reading it still works",
+        summary: "it uses a newer schema version than this server can write",
+        remediation: "upgrade the server before changing it; reading it still works",
     },
     DiagnosticCode {
         code: "ONT-CODEC-002",
@@ -97,14 +99,65 @@ pub const DIAGNOSTIC_CODES: &[DiagnosticCode] = &[
         summary: "two relationships share a name and domain but differ",
         remediation: "keep one definition per name and domain, or rename one of them",
     },
+    DiagnosticCode {
+        code: "ONT-REL-003",
+        area: "REL",
+        severity: Severity::Warning,
+        summary: "a discovered relationship was not added because its name already connects other classes",
+        remediation: "rename one of them in the published ontology, or publish the link under another name",
+    },
+    DiagnosticCode {
+        code: "ONT-GOV-001",
+        area: "GOV",
+        severity: Severity::Warning,
+        summary: "the proposal comes from an experimental extractor that has not been evaluated",
+        remediation: "review it by hand before using it; it is not evidence on its own",
+    },
+    DiagnosticCode {
+        code: "ONT-GOV-002",
+        area: "GOV",
+        severity: Severity::Error,
+        summary: "a discovery run holds more proposals than one run may record",
+        remediation: "discover fewer sources in one run",
+    },
+    DiagnosticCode {
+        code: "ONT-GOV-003",
+        area: "GOV",
+        severity: Severity::Warning,
+        summary: "more merge suggestions than one preview or run keeps; the best by score are kept",
+        remediation: "discover fewer sources together to see the rest",
+    },
+    DiagnosticCode {
+        code: "ONT-SEC-001",
+        area: "SEC",
+        severity: Severity::Error,
+        summary: "proposal, evidence and discovery run records are written only by discovery",
+        remediation: "record a discovery run instead of writing these records or their edges",
+    },
+    DiagnosticCode {
+        code: "ONT-STRUCT-001",
+        area: "STRUCT",
+        severity: Severity::Error,
+        summary: "a proposal, evidence or discovery run record does not decode",
+        remediation: "write these records through discovery, which builds them whole",
+    },
+    DiagnosticCode {
+        code: "ONT-STRUCT-002",
+        area: "STRUCT",
+        severity: Severity::Error,
+        summary: "a proposal, evidence or discovery run record is not stored under its content id",
+        remediation: "store each record under the id its content names, as discovery does",
+    },
 ];
 
-/// A diagnostic about one stored ontology.
+/// A diagnostic about one stored ontology, or one proposal, evidence or run record.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Diagnostic {
     code: &'static DiagnosticCode,
     object: Option<KOID>,
     section: &'static str,
+    /// What the object is: "ontology", or "record".
+    noun: &'static str,
 }
 
 impl PartialEq for DiagnosticCode {
@@ -128,7 +181,14 @@ impl Diagnostic {
             code,
             object: object.copied(),
             section,
+            noun: "ontology",
         })
+    }
+
+    /// The same diagnostic, about a proposal, evidence or run record.
+    pub fn on_record(mut self) -> Self {
+        self.noun = "record";
+        self
     }
 
     pub fn code(&self) -> &'static str {
@@ -156,17 +216,17 @@ impl fmt::Display for Diagnostic {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "{} ({}) ontology",
+            "{} ({}) {}",
             self.code.code,
-            self.code.severity.as_str()
+            self.code.severity.as_str(),
+            self.noun
         )?;
         if let Some(k) = &self.object {
             write!(f, " {k}")?;
         }
-        write!(
-            f,
-            " {}: {}; {}",
-            self.section, self.code.summary, self.code.remediation
-        )
+        if self.section != self.noun {
+            write!(f, " {}", self.section)?;
+        }
+        write!(f, ": {}; {}", self.code.summary, self.code.remediation)
     }
 }

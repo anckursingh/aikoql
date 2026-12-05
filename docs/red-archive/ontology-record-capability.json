@@ -1,0 +1,9 @@
+{
+  "id": "ontology-record-capability",
+  "pre_fix_commit": "f5f102f47629bae9eeb8171249928093a28fcb21",
+  "command": "cargo test -p aikoql-kernel --test ontology_proposal_store",
+  "captured_at": "2026-12-05T14:11:49Z",
+  "captured_head": "f5f102f47629bae9eeb8171249928093a28fcb21",
+  "exit_code": 101,
+  "note": "RED: Kernel::transact_records and proposal::EVIDENCES did not exist, so the test failed to compile. GREEN: only transact_records writes proposal, evidence and run records or EVIDENCES edges; remember (create and update), retyping a record, adding an edge, a forged EVIDENCES edge either way, transact, a staged transaction, supersede, merge and evolve are each refused with ONT-SEC-001 and leave the journal head unchanged. Eight mutants (head type, edge, incoming type, flag, remember site, transact site, evolve, capability) each turn a test red."
+}

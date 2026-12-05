@@ -1,0 +1,47 @@
+   Compiling aikoql-kernel v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/kernel)
+error[E0432]: unresolved import `aikoql_kernel::knowledge::proposal::ProposalSet`
+  --> crates/kernel/tests/ontology_proposals.rs:10:19
+   |
+10 |     ProposalKind, ProposalSet, ProposalStatus, Signal, SourceRef, EVIDENCE_TYPE, PROPOSAL_TYPE,
+   |                   ^^^^^^^^^^^ no `ProposalSet` in `knowledge::proposal`
+   |
+help: a similar name exists in the module
+   |
+10 -     ProposalKind, ProposalSet, ProposalStatus, Signal, SourceRef, EVIDENCE_TYPE, PROPOSAL_TYPE,
+10 +     ProposalKind, ProposalDef, ProposalStatus, Signal, SourceRef, EVIDENCE_TYPE, PROPOSAL_TYPE,
+   |
+
+error[E0599]: no method named `merge` found for struct `ProposalDef` in the current scope
+   --> crates/kernel/tests/ontology_proposals.rs:523:22
+    |
+523 |         let ab_c = a.merge(&b).unwrap().merge(&c).unwrap();
+    |                      ^^^^^ method not found in `ProposalDef`
+
+error[E0599]: no method named `merge` found for reference `&ProposalDef` in the current scope
+   --> crates/kernel/tests/ontology_proposals.rs:532:26
+    |
+532 |             assert_eq!(x.merge(y).unwrap().merge(z).unwrap(), ab_c, "seed {seed}");
+    |                          ^^^^^ method not found in `&ProposalDef`
+
+error[E0599]: no method named `merge` found for struct `ProposalDef` in the current scope
+   --> crates/kernel/tests/ontology_proposals.rs:535:15
+    |
+535 |             a.merge(&b.merge(&c).unwrap()).unwrap(),
+    |               ^^^^^ method not found in `ProposalDef`
+
+error[E0599]: no method named `merge` found for struct `ProposalDef` in the current scope
+   --> crates/kernel/tests/ontology_proposals.rs:535:24
+    |
+535 |             a.merge(&b.merge(&c).unwrap()).unwrap(),
+    |                        ^^^^^ method not found in `ProposalDef`
+
+error[E0599]: no method named `merge` found for struct `ProposalDef` in the current scope
+   --> crates/kernel/tests/ontology_proposals.rs:587:19
+    |
+587 |         assert!(a.merge(&b).is_err(), "{b:?}");
+    |                   ^^^^^ method not found in `ProposalDef`
+
+Some errors have detailed explanations: E0432, E0599.
+For more information about an error, try `rustc --explain E0432`.
+error: could not compile `aikoql-kernel` (test "ontology_proposals") due to 6 previous errors
+EXIT=101

@@ -257,6 +257,14 @@ fn enc_value(e: &mut Enc, v: &Value) {
     }
 }
 
+/// The canonical bytes of one value: the stored encoding, so maps are in key order and a value
+/// always encodes the same way. Ids derived from content hash these.
+pub(crate) fn encode_value(v: &Value) -> Vec<u8> {
+    let mut e = Enc::new();
+    enc_value(&mut e, v);
+    e.buf
+}
+
 fn dec_value(d: &mut Dec) -> KResult<Value> {
     match d.u8()? {
         0 => Ok(Value::Null),

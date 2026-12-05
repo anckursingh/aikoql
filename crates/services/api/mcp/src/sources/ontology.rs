@@ -7,8 +7,8 @@ use super::{
 use crate::helpers::value_to_json;
 use crate::{json, Kernel, J};
 use aikoql_ingestion::{
-    definition_from_sources_all, suggest_identities, suggest_links, suggest_merges, AssertSpec,
-    ClassMerge, ClassStatus, LinkSpec, SourceInput,
+    definition_from_sources_all, published_view, suggest_identities, suggest_links,
+    suggest_merges_counted, AssertSpec, ClassMerge, ClassStatus, LinkSpec, SourceInput,
 };
 use std::collections::BTreeMap;
 
@@ -27,55 +27,6 @@ struct Merged {
 /// Was this class written by discovery? The description alone is not proof, since a
 /// human can type the same words: it must also name containers ("<source>.<container>")
 /// that the ontology's mappings tie to this very class, which only discovery writes.
-/// What the ontology already holds, in the terms the preview speaks (`source.container`):
-/// keys, links and assertions of the mappings, so the page can tell a declaration that is
-/// pending from one that is published (and so cannot be removed from the preview).
-fn published_view(existing: Option<&J>, inputs: &[SourceInput]) -> J {
-    let empty = Vec::new();
-    let mappings = existing
-        .and_then(|o| o["mappings"].as_array())
-        .unwrap_or(&empty);
-    let key_of = |kind: &str, ty: &str| {
-        inputs
-            .iter()
-            .find(|s| s.kind == kind && s.meta.containers.iter().any(|c| c.name == ty))
-            .map(|s| format!("{}.{}", s.name, ty))
-    };
-    let (mut identities, mut links, mut assertions) =
-        (serde_json::Map::new(), Vec::new(), Vec::new());
-    for s in inputs {
-        for c in &s.meta.containers {
-            let Some(m) = mappings
-                .iter()
-                .find(|m| m["source"] == s.kind && m["physical_type"] == c.name.as_str())
-            else {
-                continue;
-            };
-            let here = format!("{}.{}", s.name, c.name);
-            if m["identity"].as_array().is_some_and(|i| !i.is_empty()) {
-                identities.insert(here.clone(), m["identity"].clone());
-            }
-            for l in m["links"].as_array().unwrap_or(&empty) {
-                let to = key_of(
-                    l["target_source"].as_str().unwrap_or(""),
-                    l["target_type"].as_str().unwrap_or(""),
-                );
-                if let (Some(to), Some(col)) = (to, l["column"].as_str()) {
-                    links.push(json!({"name": l["name"], "from": format!("{here}.{col}"),
-                                      "to": format!("{to}.{}", l["target_column"].as_str().unwrap_or(""))}));
-                }
-            }
-            for a in m["asserts"].as_array().unwrap_or(&empty) {
-                if let Some(col) = a["key_column"].as_str() {
-                    assertions.push(json!({"from": format!("{here}.{col}"), "class": a["class"],
-                                           "properties": a["properties"], "rank": a["rank"]}));
-                }
-            }
-        }
-    }
-    json!({"identities": identities, "links": links, "assertions": assertions})
-}
-
 fn written_by_discovery(class: &J, mappings: &[J]) -> bool {
     let Some(keys) = class["description"]
         .as_str()
@@ -171,8 +122,15 @@ fn merge(existing: Option<&J>, draft: &J) -> Merged {
         }
     }
     for r in arr(draft, "relationships") {
-        if !rels.iter().any(|e| name_of(e) == name_of(&r)) {
-            rels.push(r);
+        let ends = |x: &J| (x["domain"].clone(), x["range"].clone());
+        match rels.iter().find(|e| name_of(e) == name_of(&r)) {
+            None => rels.push(r),
+            // one name is one relationship here, so the one already published stays
+            Some(e) if ends(e) != ends(&r) => warnings.push(format!(
+                "ONT-REL-003: relationship {} from {} to {} was not added; that name already connects {} to {}",
+                name_of(&r), r["domain"], r["range"], e["domain"], e["range"]
+            )),
+            Some(_) => {}
         }
     }
     for m in arr(draft, "mappings") {
@@ -546,7 +504,9 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
         })
         .collect();
     // advice only: pairs the reviewer already merged are not offered again
-    let suggestions: Vec<J> = suggest_merges(&inputs)
+    let (merge_suggestions, merges_cut) = suggest_merges_counted(&inputs);
+    warnings.extend(super::merges_cut_warning(merges_cut));
+    let suggestions: Vec<J> = merge_suggestions
         .into_iter()
         .filter(|s| {
             !merges
@@ -1776,6 +1736,31 @@ mod tests {
             referential_policy: ReferentialPolicy::default(),
         })
         .unwrap();
+    }
+
+    #[test]
+    fn a_link_named_like_one_on_other_classes_is_reported_not_dropped_silently() {
+        let existing = json!({"namespace": "sources", "version": "1.0",
+            "classes": [], "property_defs": [], "mappings": [],
+            "relationships": [{"name": "owns", "domain": "Account", "range": "Device"}]});
+        let draft = json!({"namespace": "sources", "version": "1.0",
+        "classes": [], "property_defs": [], "mappings": [],
+        "relationships": [
+            {"name": "owns", "domain": "Account", "range": "Device"},
+            {"name": "owns", "domain": "Customer", "range": "Order"},
+        ]});
+        let m = merge(Some(&existing), &draft);
+        assert_eq!(m.definition["relationships"], existing["relationships"]);
+        let reported: Vec<&String> = m
+            .warnings
+            .iter()
+            .filter(|w| w.contains("ONT-REL-003"))
+            .collect();
+        assert_eq!(reported.len(), 1, "{:?}", m.warnings);
+        assert!(
+            reported[0].contains("owns") && reported[0].contains("Customer"),
+            "{reported:?}"
+        );
     }
 
     fn merge_fixture(description: &str, with_mapping: bool) -> (J, J) {

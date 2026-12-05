@@ -599,8 +599,9 @@ fn real_world_agent_workflow() {
     let cross = c.call_raw("get", &json!({"koid": &acme_koid}));
     let cross_text = cross["result"]["content"][0]["text"].as_str().unwrap_or("");
     assert!(
-        cross["result"]["isError"] == true && cross_text.contains("ACCESS_DENIED"),
-        "cross-tenant get must be denied: {cross}"
+        // out of its tenant an object reads like one never stored: no existence oracle
+        cross["result"]["isError"] == true && cross_text.contains("NOT_FOUND"),
+        "cross-tenant get must read as not found: {cross}"
     );
 
     // Scoped to acme: recall sees only acme's note.
@@ -3815,8 +3816,8 @@ fn remember_rejects_empty_tenant() {
 
 // T-55 (POC-3 P3-009 P5 LOW): ACL denials surface as INTERNAL with an
 // "unexpected error" suggestion — clients cannot tell a permission denial
-// from a server fault. A cross-tenant denial must carry ACCESS_DENIED,
-// retryable=false, and an access-oriented suggestion.
+// from a server fault. A cross-tenant read must carry NOT_FOUND (it reads
+// like an id never stored) and retryable=false, never INTERNAL.
 #[test]
 fn foreign_access_denied_is_not_internal() {
     let db = tmp_db("t55ad");
@@ -3843,10 +3844,11 @@ fn foreign_access_denied_is_not_internal() {
         };
         let r = c.call(tool, &args);
         assert_eq!(r["ok"], json!(false), "foreign {tool} must be denied: {r}");
+        // out of its tenant an object reads like one never stored: no existence oracle
         assert_eq!(
             r["error"]["code"],
-            json!("ACCESS_DENIED"),
-            "denial must classify ACCESS_DENIED, not INTERNAL ({tool}): {r}"
+            json!("NOT_FOUND"),
+            "denial must classify NOT_FOUND, not INTERNAL ({tool}): {r}"
         );
         assert_eq!(
             r["error"]["retryable"],

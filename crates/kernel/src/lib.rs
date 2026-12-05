@@ -37,6 +37,7 @@ pub mod knowledge {
     pub mod kom;
     pub mod notify;
     pub mod ontology;
+    pub mod proposal;
     pub mod scope;
     pub mod scoring;
 }

@@ -1,0 +1,200 @@
+   Compiling libc v0.2.189
+   Compiling unicode-ident v1.0.24
+   Compiling typenum v1.20.1
+   Compiling proc-macro2 v1.0.107
+   Compiling quote v1.0.47
+   Compiling memchr v2.8.3
+   Compiling zeroize v1.9.0
+   Compiling num-traits v0.2.19
+   Compiling serde_json v1.0.151
+   Compiling either v1.17.0
+   Compiling getrandom v0.4.3
+   Compiling crossbeam-epoch v0.9.20
+   Compiling once_cell v1.21.4
+   Compiling time-core v0.1.9
+   Compiling strsim v0.11.1
+   Compiling aho-corasick v1.1.5
+   Compiling time v0.3.55
+   Compiling slab v0.4.12
+   Compiling getrandom v0.2.17
+   Compiling jobserver v0.1.35
+   Compiling generic-array v0.14.7
+   Compiling rand_core v0.6.4
+   Compiling cpufeatures v0.2.17
+   Compiling syn v2.0.119
+   Compiling syn v3.0.3
+   Compiling cc v1.4.0
+   Compiling getrandom v0.3.4
+   Compiling password-hash v0.5.0
+   Compiling rand_core v0.9.5
+   Compiling crypto-common v0.1.7
+   Compiling inout v0.1.4
+   Compiling universal-hash v0.5.1
+   Compiling block-buffer v0.10.4
+   Compiling cipher v0.4.4
+   Compiling regex-automata v0.4.18
+   Compiling digest v0.10.7
+   Compiling polyval v0.6.2
+   Compiling aead v0.5.2
+   Compiling blake2 v0.10.6
+   Compiling ctr v0.9.2
+   Compiling ghash v0.5.1
+   Compiling chacha20 v0.9.1
+   Compiling aes v0.8.4
+   Compiling poly1305 v0.8.0
+   Compiling errno v0.3.14
+   Compiling rustix v1.1.4
+   Compiling chacha20poly1305 v0.10.1
+   Compiling aes-gcm v0.10.3
+   Compiling argon2 v0.5.3
+   Compiling hmac v0.12.1
+   Compiling sha2 v0.10.9
+   Compiling crossbeam-deque v0.8.7
+   Compiling zstd-sys v2.1.2+zstd.1.5.7
+   Compiling ring v0.17.14
+   Compiling futures-core v0.3.33
+   Compiling rayon-core v1.13.0
+   Compiling itertools v0.14.0
+   Compiling nom v7.1.3
+   Compiling tempfile v3.27.0
+   Compiling rayon v1.12.0
+   Compiling ordered-float v5.3.0
+   Compiling memmap2 v0.9.11
+   Compiling regex v1.13.1
+   Compiling log v0.4.34
+   Compiling measure_time v0.9.0
+   Compiling fs4 v0.13.1
+   Compiling darling_core v0.23.0
+   Compiling prettyplease v0.2.37
+   Compiling uuid v1.24.0
+   Compiling ciborium-io v0.2.2
+   Compiling smallvec v1.15.2
+   Compiling serde_derive v1.0.229
+   Compiling tokio-macros v2.7.2
+   Compiling async-trait v0.1.91
+   Compiling thiserror-impl v2.0.21
+   Compiling tokio v1.53.1
+   Compiling typetag-impl v0.2.23
+   Compiling zerocopy-derive v0.8.56
+   Compiling futures-macro v0.3.33
+   Compiling clap_lex v1.1.0
+   Compiling plotters-backend v0.3.7
+   Compiling anstyle v1.0.14
+   Compiling clap_builder v4.6.6
+   Compiling plotters-svg v0.3.7
+   Compiling thiserror v2.0.21
+   Compiling futures-util v0.3.33
+   Compiling wait-timeout v0.2.1
+   Compiling itertools v0.10.5
+   Compiling darling_macro v0.23.0
+   Compiling bit-vec v0.8.0
+   Compiling cast v0.3.0
+   Compiling darling v0.23.0
+   Compiling quick-error v1.2.3
+   Compiling zerocopy v0.8.56
+   Compiling same-file v1.0.6
+   Compiling walkdir v2.5.0
+   Compiling bon-macros v3.9.3
+   Compiling serde v1.0.229
+   Compiling rusty-fork v0.3.1
+   Compiling criterion-plot v0.5.0
+   Compiling clap v4.6.6
+   Compiling bit-set v0.8.0
+   Compiling tantivy-common v0.27.0
+   Compiling serde-tuple-vec-map v1.0.1
+   Compiling tantivy-tokenizer-api v0.7.0
+   Compiling typetag v0.2.23
+   Compiling tantivy-query-grammar v0.27.0
+   Compiling sketches-ddsketch v0.4.1
+   Compiling tinytemplate v1.2.1
+   Compiling tantivy-stacker v0.27.0
+   Compiling plotters v0.3.7
+   Compiling rand_xorshift v0.4.0
+   Compiling is-terminal v0.4.17
+   Compiling oorandom v11.1.5
+   Compiling anes v0.1.6
+   Compiling unarray v0.1.4
+   Compiling ppv-lite86 v0.2.21
+   Compiling rand_chacha v0.3.1
+   Compiling rand_chacha v0.9.0
+   Compiling bon v3.9.3
+   Compiling rand v0.8.7
+   Compiling rand v0.9.5
+   Compiling half v2.7.1
+   Compiling ciborium-ll v0.2.2
+   Compiling aikoql-kernel v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/kernel)
+   Compiling fast-hnsw v1.0.1
+   Compiling ciborium v0.2.2
+   Compiling proptest v1.11.0
+   Compiling zstd-safe v8.2.0
+   Compiling criterion v0.5.1
+   Compiling zstd v0.14.3
+   Compiling tantivy-sstable v0.27.0
+   Compiling tantivy-columnar v0.27.0
+   Compiling tantivy v0.27.0
+   Compiling aikoql-storage-v2 v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/storage/aikoql-v2)
+   Compiling aikoql-compiler v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/compiler)
+   Compiling aikoql-graph v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/engines/graph)
+   Compiling aikoql-runtime v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/runtime)
+   Compiling aikoql-vector v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/engines/vector)
+   Compiling aikoql-scheduler v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/engines/scheduler)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 14.83s
+     Running tests/ontology_proposal_store.rs (target/debug/deps/ontology_proposal_store-79e96f7a3b599e8b)
+
+running 9 tests
+test a_run_is_named_by_its_sources_and_policies_in_any_order ... ok
+test a_record_that_does_not_decode_is_refused_by_code ... FAILED
+test a_record_is_stored_only_under_the_id_of_its_content ... FAILED
+test a_newer_record_schema_is_refused ... FAILED
+test an_update_keeping_an_evidences_edge_goes_through ... ok
+test an_evidences_edge_is_not_dropped_outside_discovery ... FAILED
+test an_update_must_keep_naming_the_same_record ... FAILED
+test a_record_a_newer_server_stored_is_not_overwritten ... FAILED
+test only_discovery_writes_records ... ok
+
+failures:
+
+---- a_record_that_does_not_decode_is_refused_by_code stdout ----
+
+thread 'a_record_that_does_not_decode_is_refused_by_code' (23600593) panicked at crates/kernel/tests/ontology_proposal_store.rs:129:5:
+INVALID_OBJECT: ONT-STRUCT-001 (error) ontology 01010101010101010101010101010101 record: a proposal, evidence or discovery run record does not decode; write these records through discovery, which builds them whole
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- a_record_is_stored_only_under_the_id_of_its_content stdout ----
+
+thread 'a_record_is_stored_only_under_the_id_of_its_content' (23600592) panicked at crates/kernel/tests/ontology_proposal_store.rs:129:5:
+INVALID_OBJECT: ONT-STRUCT-002 (error) ontology abababababababababababababababab record: a proposal, evidence or discovery run record is not stored under its content id; store each record under the id its content names, as discovery does
+
+---- a_newer_record_schema_is_refused stdout ----
+
+thread 'a_newer_record_schema_is_refused' (23600590) panicked at crates/kernel/tests/ontology_proposal_store.rs:129:5:
+INVALID_OBJECT: ONT-CODEC-001 (error) ontology 981beaab17e541319f371815480504c9 schema_version: the ontology uses a newer schema version than this server can write; upgrade the server before changing this ontology; reading it still works
+
+---- an_evidences_edge_is_not_dropped_outside_discovery stdout ----
+
+thread 'an_evidences_edge_is_not_dropped_outside_discovery' (23600595) panicked at crates/kernel/tests/ontology_proposal_store.rs:129:5:
+INVALID_OBJECT: ONT-SEC-001 (error) ontology 00000000271000000001000000c0ffee record: proposal, evidence and discovery run records are written only by discovery; record a discovery run instead of writing these records or their edges
+
+---- an_update_must_keep_naming_the_same_record stdout ----
+
+thread 'an_update_must_keep_naming_the_same_record' (23600597) panicked at crates/kernel/tests/ontology_proposal_store.rs:129:5:
+INVALID_OBJECT: ONT-STRUCT-002 (error) ontology 981beaab17e541319f371815480504c9 record: a proposal, evidence or discovery run record is not stored under its content id; store each record under the id its content names, as discovery does
+
+---- a_record_a_newer_server_stored_is_not_overwritten stdout ----
+
+thread 'a_record_a_newer_server_stored_is_not_overwritten' (23600591) panicked at crates/kernel/tests/ontology_proposal_store.rs:129:5:
+INVALID_OBJECT: ONT-CODEC-001 (error) ontology 981beaab17e541319f371815480504c9 schema_version: the ontology uses a newer schema version than this server can write; upgrade the server before changing this ontology; reading it still works
+
+
+failures:
+    a_newer_record_schema_is_refused
+    a_record_a_newer_server_stored_is_not_overwritten
+    a_record_is_stored_only_under_the_id_of_its_content
+    a_record_that_does_not_decode_is_refused_by_code
+    an_evidences_edge_is_not_dropped_outside_discovery
+    an_update_must_keep_naming_the_same_record
+
+test result: FAILED. 3 passed; 6 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test ontology_proposal_store`
+EXIT=101

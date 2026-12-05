@@ -1,0 +1,9 @@
+{
+  "id": "merge-cap-reported",
+  "pre_fix_commit": "4df2783db2d1fd40531a4593ee77af3c63756e1a",
+  "command": "cargo test -p aikoql --bin aikoql sources::proposals::tests::merges_past_the_cap",
+  "captured_at": "2026-12-05T18:55:34Z",
+  "captured_head": "4df2783db2d1fd40531a4593ee77af3c63756e1a",
+  "exit_code": 101,
+  "note": "RED: 21 sources sharing one table make 210 merge suggestions; the preview and the recorded run kept 200 and warned of nothing. GREEN: both carry ONT-GOV-003 naming the 10 left out."
+}

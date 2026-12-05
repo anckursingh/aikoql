@@ -270,6 +270,7 @@ async function main() {
     await tryClick('[data-click="previewSourceOntology"]');
     const preview1 = await page.innerText('#sources-preview').catch(() => '');
     ok('Preview proposes one class per table, as new', /Customer/.test(preview1) && /Order/.test(preview1) && /Client/.test(preview1) && /new/.test(preview1), preview1.slice(0, 200));
+    ok('suggestion numbers are labelled as scores, never as percentages', /score \d\.\d\d/.test(preview1) && !/\d%/.test(preview1), preview1.slice(0, 300));
     ok('Preview suggests merging the two customer tables, as advice only', /Suggested merges/.test(preview1) && /crm\.customers/.test(preview1) && /shop\.clients/.test(preview1) && await page.locator('[data-click="applySuggestion"]').count() >= 1, preview1.slice(0, 300));
     await page.locator('.cls-pick[data-class="Customer"]').check({ timeout: 2000 }).catch(() => {});
     await page.locator('.cls-pick[data-class="Client"]').check({ timeout: 2000 }).catch(() => {});
@@ -279,7 +280,7 @@ async function main() {
     // ---- the workbench: accept a key, set authority, then publish them with the classes ----
     ok('Preview offers keys, links and authority', /Keys — which rows are the same row/.test(preview2) && /Links — which rows relate/.test(preview2) && /Authority — who is believed/.test(preview2), preview2.slice(0, 200));
     const keyBtn = page.locator('[data-click="toggleIdentity"][data-container="crm.customers"]');
-    ok('a proposed key explains itself and can be accepted', await keyBtn.count() === 1 && /declared by the source|%/.test(await page.innerText('#sources-preview')), '');
+    ok('a proposed key explains itself and can be accepted', await keyBtn.count() === 1 && /declared by the source|score \d\.\d\d/.test(await page.innerText('#sources-preview')), '');
     await keyBtn.click({ timeout: 2000 }).catch(() => {}); await page.waitForTimeout(500);
     ok('an accepted key turns into a Remove button and survives the re-preview', (await page.locator('[data-click="toggleIdentity"][data-container="crm.customers"]').innerText().catch(() => '')) === 'Remove');
     const addAssertion = async (from, cls, props, rank) => {
@@ -333,6 +334,11 @@ async function main() {
       return /published/.test(t) && /rank 10/.test(t) && await page.locator('[data-click="removeAssertion"]').count() === 0 && await page.locator('[data-click="toggleIdentity"][data-container="crm.customers"]').count() === 0;
     })());
     await tryClick('button[data-panel="sources"]');
+    // a preview over hostile names: keys, evidence and warnings all carry them
+    await page.locator('.src-pick[data-name="weird"]').check({ timeout: 2000 }).catch(() => {});
+    await page.locator('.src-pick[data-name="crm"]').check({ timeout: 2000 }).catch(() => {});
+    await tryClick('[data-click="previewSourceOntology"]');
+    ok('a preview over hostile names shows them as text', /weird\.<img src=x onerror/.test(await page.innerText('#sources-preview').catch(() => '')), (await page.innerText('#sources-preview').catch(() => '')).slice(0, 300));
     ok('hostile table and column names are rendered inertly',
       await page.evaluate(() => document.querySelectorAll('#panel-sources [onerror], #panel-sources img').length === 0 && !window.__pwned) && /<img src=x onerror/.test(await page.textContent('#sources-list').catch(() => '')));
     ok('no CSP violation and no console error on the Data Sources panel',

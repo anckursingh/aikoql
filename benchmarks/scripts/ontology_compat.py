@@ -5,14 +5,23 @@
     python3 benchmarks/scripts/ontology_compat.py downgrade --bin B --old-bin OLD --out O.json
     python3 benchmarks/scripts/ontology_compat.py newer-schema --bin B --old-bin OLD --out O.json
     python3 benchmarks/scripts/ontology_compat.py volume --bin B --dataset spider --out O.json
+    python3 benchmarks/scripts/ontology_compat.py preview-golden --bin B --golden DIR (--capture | --out O.json)
+    python3 benchmarks/scripts/ontology_compat.py proposals --bin B --out O.json [--kills N]
+
+preview-golden records (--capture) or compares the source-publish preview of a fixed set of sources: the
+device-intel case, Dataset A's SQLite source, the first ten prepared Spider databases and every BIRD one. DIR holds
+dataset content, so it belongs in the benchmark cache, never in the repository.
 
 The first three run on the seeded device-intelligence case (AIKOQL_BENCH_CH_URL and AIKOQL_BENCH_PG_URL, see
 scripts/case-device-intelligence/README.md). OLD is a build from before ontologies recorded their origin and schema
 version. volume publishes every database of a prepared benchmark (run ontology_bench.py run DATASET first) into one
-ontology, one database at a time, and times its round trips. Each check exits non-zero on the first broken
+ontology, one database at a time, and times its round trips. proposals records a discovery run of the device-intel
+case twice and once more after a restart (the retries write nothing), then records every prepared Spider database
+in one run on a clean store, and on N more stores kills the server (SIGKILL) at spread-out points of the same run,
+restarts it, checks the store holds the whole run or none of it, records again and requires the clean run's records. Each check exits non-zero on the first broken
 expectation; the summary written to --out holds no row value, URL or credential.
 """
-import argparse, copy, json, os, pathlib, platform, secrets, shutil, subprocess, sys, time, urllib.error, urllib.parse
+import argparse, copy, json, os, pathlib, platform, secrets, shutil, subprocess, sys, threading, time, urllib.error, urllib.parse
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))  # siblings, even under python3 -I
 import ontology_dataset as od  # noqa: E402
@@ -20,6 +29,7 @@ import ontology_fetch as F
 from ontology_harness import Server, _commit, _refusal, _version, config_toml
 
 DISCOVER, PUBLISH, ONTOLOGY = "/api/v1/sources/discover", "/api/v1/sources/ontology", "/api/v1/ontology"
+GRAPH = "/api/v1/graph"
 DEVICE = ("crm", "device-intel")
 # Unknown keys a newer server might write, at the top and in a class. Every value keeps its type through JSON.
 FUTURE = {"kind": "metric", "n": 3, "ratio": 2.5, "ok": True, "none": None, "tags": ["a", "b"], "at": {"x": -1}}
@@ -257,12 +267,66 @@ def check_newer_schema(new, old, work):
     return {"read": "schema_version 2 and its unknown section", "refused": statuses, "after_refusals": "unchanged"}
 
 
-def check_volume(new, dataset, work):
+GOLDEN_SPIDER = 10
+
+
+def prepared_cases(dataset):
     prepared = F.cache_dir() / "prepared" / f"{dataset}-v{od.STRIPPER_VERSION}.{od.SPLIT_VERSION}"
     truth = prepared / "truth.json"
     if not truth.is_file():
         raise CheckError(f"no prepared {dataset}: run ontology_bench.py run {dataset} first")
     cases = sorted(c["case"] for c in json.loads(truth.read_text(encoding="utf-8"))["cases"])
+    return prepared, cases
+
+
+def previews(new, work):
+    """The preview of each fixed source set, by name; nothing is published."""
+    import ontology_dataset_a as da
+    work = pathlib.Path(work)
+    work.mkdir(parents=True)
+    da.write_sqlite(da.generate(7, 200, "dev")["sources"]["shop"], work / "shop.sqlite")
+    sqlite = {"dataset_a.shop": work / "shop.sqlite"}
+    for dataset, take in (("spider", GOLDEN_SPIDER), ("bird_dev", None)):
+        prepared, cases = prepared_cases(dataset)
+        sqlite.update({f"{dataset}.{c}": prepared / "dbs" / f"{c}.sqlite" for c in cases[:take]})
+    store = device_store(work / "device")
+    srv = store.serve(new)
+    try:
+        for n in DEVICE:
+            srv.call(DISCOVER, {"source": n})
+        out = {"device_intel": srv.call(PUBLISH, {"sources": list(DEVICE), "preview": True})}
+    finally:
+        srv.stop()
+    names = sorted(sqlite)
+    store = Store(work / "sqlite", [(f"s{i}", "sqlite", f"OB_{i}") for i in range(len(names))],
+                  {f"OB_{i}": str(sqlite[n].resolve()) for i, n in enumerate(names)})
+    srv = store.serve(new)
+    try:
+        for i, n in enumerate(names):
+            srv.call(DISCOVER, {"source": f"s{i}"})
+            out[n] = srv.call(PUBLISH, {"sources": [f"s{i}"], "preview": True})
+    finally:
+        srv.stop()
+    return out
+
+
+def check_preview_golden(new, golden, capture, work):
+    golden = pathlib.Path(golden)
+    got = previews(new, work)
+    if capture:
+        golden.mkdir(parents=True, exist_ok=False)
+        for name, preview in got.items():
+            (golden / f"{name}.json").write_text(json.dumps(preview, sort_keys=True, indent=1) + "\n", encoding="utf-8")
+        return {"captured": len(got)}
+    want = {p.stem: json.loads(p.read_text(encoding="utf-8")) for p in golden.glob("*.json")}
+    expect(sorted(want) == sorted(got), f"the golden holds {sorted(want)}, the run {sorted(got)}")
+    changed = {n: diff(want[n], got[n])[:5] for n in sorted(got) if diff(want[n], got[n])}
+    expect(not changed, f"previews changed: {changed}")
+    return {"previews": len(got), "unchanged": True}
+
+
+def check_volume(new, dataset, work):
+    prepared, cases = prepared_cases(dataset)
     envs = {f"OB_{i}": str((prepared / "dbs" / f"{c}.sqlite").resolve()) for i, c in enumerate(cases)}
     store = Store(work, [(c, "sqlite", f"OB_{i}") for i, c in enumerate(cases)], envs)
     publishes, failed = [], []
@@ -302,15 +366,135 @@ def check_volume(new, dataset, work):
             "round_trip": "identical", "after_restart": "identical"}
 
 
+RECORD, RECORD_TYPES = "/api/v1/sources/proposals", ("aikoql:proposal", "aikoql:evidence", "aikoql:discovery_run")
+CLOCK = {"created_at", "observed_at"}  # when a record was written; everything else is content
+
+
+def unclocked(v):
+    if isinstance(v, dict):
+        return {k: unclocked(x) for k, x in v.items() if k not in CLOCK}
+    if isinstance(v, list):
+        return [unclocked(x) for x in v]
+    return v
+
+
+def records(srv):
+    """Every stored discovery record, by type and id: its state, content, relationships and extensions, without
+    the clock. Not the version: the background embedder attaches a vector to a record as a new version, on its own
+    time."""
+    out = {}
+    for ty in RECORD_TYPES:
+        g = srv.get(f"{GRAPH}?type={urllib.parse.quote(ty)}&detail=1")["data"]
+        out[ty] = {n["koid"]: (n["lifecycle"]["state"], unclocked(n["properties"]),
+                               sorted((r["type"], r["target"], r["direction"]) for r in n["relationships"]),
+                               unclocked(n["extensions"]))
+                   for n in g["nodes"] if n["type_name"] == ty}
+    return out
+
+
+def counts(recs):
+    return {ty: len(r) for ty, r in recs.items()}
+
+
+def check_proposals(new, kills, work):
+    work = pathlib.Path(work)
+    store = device_store(work / "device")
+    srv = store.serve(new)
+    try:
+        for n in DEVICE:
+            srv.call(DISCOVER, {"source": n})
+        first = srv.call(RECORD, {"sources": list(DEVICE)})
+        expect(not first["already_recorded"] and first["written"] > 0, f"the first record wrote {first['written']}")
+        again = srv.call(RECORD, {"sources": list(DEVICE)})
+        expect((again["already_recorded"], again["written"], again["run"]) == (True, 0, first["run"]),
+               f"the retry wrote {again['written']} (already_recorded {again['already_recorded']})")
+        before = records(srv)
+    finally:
+        srv.stop()
+    srv = store.serve(new)
+    try:
+        after = srv.call(RECORD, {"sources": list(DEVICE)})
+        expect((after["already_recorded"], after["written"]) == (True, 0), "the retry after a restart wrote")
+        expect(records(srv) == before, "the restart changed the records")
+    finally:
+        srv.stop()
+    device = {"proposals": first["proposals"], "evidence": first["evidence"], "written": first["written"],
+              "retry_written": 0, "retry_after_restart_written": 0}
+
+    prepared, cases = prepared_cases("spider")
+    envs = {f"OB_{i}": str((prepared / "dbs" / f"{c}.sqlite").resolve()) for i, c in enumerate(cases)}
+
+    def spider_store(name):
+        st = Store(work / name, [(c, "sqlite", f"OB_{i}") for i, c in enumerate(cases)], envs)
+        s = st.serve(new)
+        for c in cases:
+            s.call(DISCOVER, {"source": c})
+        return st, s
+
+    store, srv = spider_store("clean")
+    try:
+        t = time.perf_counter()
+        clean = srv.call(RECORD, {"sources": cases})
+        record_s = time.perf_counter() - t
+        want = records(srv)
+    finally:
+        srv.stop()
+    expect(counts(want)["aikoql:proposal"] == clean["proposals"], f"stored {counts(want)} for {clean}")
+    trials = []
+    for i in range(kills):
+        # most of a run is reading and planning; spread the kills over its second half and past the reply
+        delay = record_s * (0.5 + 0.7 * i / max(kills - 1, 1))
+        store, srv = spider_store(f"kill{i}")
+        died = threading.Event()
+
+        def record():
+            try:
+                srv.call(RECORD, {"sources": cases})
+            except (OSError, urllib.error.URLError):
+                died.set()
+
+        th = threading.Thread(target=record)
+        th.start()
+        time.sleep(delay)
+        srv.proc.kill()
+        srv.proc.wait()
+        srv.log.close()
+        th.join()
+        srv = store.serve(new)
+        try:
+            seen = records(srv)
+            whole = seen == want
+            expect(whole or not any(counts(seen).values()), f"kill {i}: a partial run survived: {counts(seen)}")
+            redo = srv.call(RECORD, {"sources": cases})
+            expect(redo["already_recorded"] == whole, f"kill {i}: already_recorded {redo['already_recorded']}")
+            expect(records(srv) == want, f"kill {i}: the rerun stored other records than the clean run")
+        finally:
+            srv.stop()
+        trials.append({"kill_after_ms": round(delay * 1000, 1), "request_died": died.is_set(),
+                       "after_restart": "whole run" if whole else "nothing", "rerun": "identical"})
+    outcomes = {t["after_restart"] for t in trials}
+    expect(kills < 2 or outcomes == {"whole run", "nothing"}, f"every kill left {outcomes}: move the kill points")
+    links = sum(1 for _, _, rels, _ in want["aikoql:proposal"].values() for r in rels if r[0] == "EVIDENCES")
+    expect(links >= counts(want)["aikoql:proposal"], f"{links} evidence links for {counts(want)}")
+    return {"device_intel": device,
+            "spider": {"databases": len(cases), "records": counts(want), "evidence_links": links,
+                       "record_ms": round(record_s * 1000, 1), "kills": trials}}
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("publish-restart", "downgrade", "newer-schema", "volume"):
+    for name in ("publish-restart", "downgrade", "newer-schema", "volume", "preview-golden", "proposals"):
         s = sub.add_parser(name)
         s.add_argument("--bin", required=True)
-        s.add_argument("--out", required=True)
+        s.add_argument("--out", required=name != "preview-golden")
+        if name == "preview-golden":
+            s.add_argument("--golden", required=True)
+            s.add_argument("--capture", action="store_true")
         if name in ("downgrade", "newer-schema"):
             s.add_argument("--old-bin", required=True)
+        if name == "proposals":
+            s.add_argument("--kills", type=int, default=8)
         if name == "volume":
             s.add_argument("--dataset", choices=sorted(F.DATASETS), required=True)
     a = ap.parse_args(argv)
@@ -323,8 +507,14 @@ def main(argv=None):
             result = check_downgrade(pin(a.bin), pin(a.old_bin), work)
         elif a.cmd == "newer-schema":
             result = check_newer_schema(pin(a.bin), pin(a.old_bin), work)
-        else:
+        elif a.cmd == "volume":
             result = check_volume(pin(a.bin), a.dataset, work)
+        elif a.cmd == "proposals":
+            result = check_proposals(pin(a.bin), a.kills, work)
+        else:
+            if not (a.capture or a.out):
+                raise CheckError("give --capture or --out")
+            result = check_preview_golden(pin(a.bin), a.golden, a.capture, work)
     except CheckError as e:
         print(f"{a.cmd}: {e} (work folder {work})", file=sys.stderr)
         return 1
@@ -337,7 +527,8 @@ def main(argv=None):
         summary["older_binary"] = {"version": _version(pin(a.old_bin)), "commit": built or None}
     if a.cmd == "volume":
         summary["dataset"] = a.dataset
-    pathlib.Path(a.out).write_text(json.dumps(summary, sort_keys=True, indent=1) + "\n", encoding="utf-8")
+    if a.out:
+        pathlib.Path(a.out).write_text(json.dumps(summary, sort_keys=True, indent=1) + "\n", encoding="utf-8")
     print(json.dumps(summary, sort_keys=True, indent=1))
     return 0
 

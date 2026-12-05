@@ -1,0 +1,9 @@
+{
+  "id": "ontology-proposal-store",
+  "pre_fix_commit": "b288796f0b2f0f0aad2d6cb4d242afde4034c221",
+  "command": "cargo test -p aikoql-kernel --test ontology_proposal_store",
+  "captured_at": "2026-12-05T13:55:28Z",
+  "captured_head": "b288796f0b2f0f0aad2d6cb4d242afde4034c221",
+  "exit_code": 101,
+  "note": "RED: RunDef, run_id, RUN_TYPE and the record write check did not exist, so the test failed to compile. GREEN: proposal, evidence and run records are stored only when they decode and sit under their content id for their tenant, on remember and transact; a newer stored record is only rewritten unchanged. Seven mutants (id, tenant, incoming version, head version, same-content rewrite, the transact call site, run source order) each turn a test red."
+}

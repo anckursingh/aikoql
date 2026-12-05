@@ -1,0 +1,9 @@
+{
+  "id": "ontology-link-name-warning",
+  "pre_fix_commit": "99d3a44bbcb440d1e87e0fafe812191a91840dac",
+  "command": "cargo test -p aikoql --bin aikoql sources::ontology::tests::a_link_named_like",
+  "captured_at": "2026-12-05T14:30:11Z",
+  "captured_head": "99d3a44bbcb440d1e87e0fafe812191a91840dac",
+  "exit_code": 101,
+  "note": "RED: publish merged relationships by name only, so a discovered link whose name already connected other classes was dropped with no warning. GREEN: it is still not added (one name is one relationship in a published ontology), and the preview and publish warnings now say so with ONT-REL-003."
+}

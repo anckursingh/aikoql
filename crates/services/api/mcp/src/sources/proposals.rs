@@ -1,0 +1,1409 @@
+//! Recording a discovery run: its proposals, the evidence behind them and the run itself, in one
+//! kernel transaction, so a run is stored whole or not at all.
+
+use aikoql_ingestion::proposal_adapters::Proposed;
+use aikoql_kernel::knowledge::diagnostics::Diagnostic;
+use aikoql_kernel::knowledge::kom::{EpistemicStatus, Origin};
+use aikoql_kernel::knowledge::proposal::{
+    EvidenceDef, ProposalDef, ProposalSet, RunDef, SourceRef, EVIDENCES, EVIDENCE_TYPE,
+    PROPOSAL_TYPE, RUN_TYPE,
+};
+use aikoql_kernel::{
+    Direction, KError, Kernel, KnowledgeContext, KnowledgeObject, Metadata, RelationshipRef,
+    RememberRequest, TransactionOp, Value, KOID,
+};
+use std::collections::BTreeMap;
+
+/// The most proposals one run records. A run is one transaction, so this bounds its size. All
+/// 166 Spider databases in one run make 6,626 proposals and 6,770 pieces of evidence as
+/// published, with their foreign keys, and 5,845 and 5,989 with the keys stripped
+/// (benchmarks/results/ontology/2026-12-05-proposals.json); this allows about three times that.
+pub(crate) const MAX_RUN_PROPOSALS: usize = 20_000;
+
+/// One run to record.
+pub(crate) struct RunInput {
+    pub tenant: Option<String>,
+    /// Each source the run read, with the snapshot it saw.
+    pub sources: Vec<SourceRef>,
+    pub policies: Vec<String>,
+    pub created_at: u64,
+    pub proposals: Vec<Proposed>,
+}
+
+/// What recording a run did.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct RunReport {
+    pub run: KOID,
+    pub proposals: u64,
+    pub evidence: u64,
+    /// Objects created or updated by this call.
+    pub written: usize,
+    /// The run was already stored, so nothing was written.
+    pub already_recorded: bool,
+}
+
+/// The writes one run needs, in the order they commit: evidence, proposals, then the run.
+pub(crate) struct Plan {
+    pub ops: Vec<TransactionOp>,
+    pub report: RunReport,
+}
+
+fn meta(type_name: &str, tenant: Option<&str>) -> Metadata {
+    Metadata {
+        type_name: type_name.into(),
+        tenant: tenant.map(String::from),
+        schema_version: 1,
+        tags: vec![],
+    }
+}
+
+/// The stored object at `id`, if there is one. One of another type there is refused: these ids
+/// come from content, so only a forged write puts something else at one.
+fn existing(
+    k: &Kernel,
+    ctx: &KnowledgeContext,
+    id: &KOID,
+    ty: &str,
+) -> Result<Option<KnowledgeObject>, String> {
+    match k.get(ctx.clone(), id) {
+        Ok(ko) if ko.metadata.type_name == ty => Ok(Some(ko)),
+        Ok(_) => Err(format!("object {} is not a {ty} record", id.to_hex())),
+        Err(KError::NotFound(_)) => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// A new record. Discovery derived it: the caller only asked for it to be recorded and approved
+/// nothing, so the kernel stamps it from origin Reason (inferred, agent_derived, global).
+fn create(ctx: &KnowledgeContext, ty: &str, tenant: Option<&str>, id: KOID) -> RememberRequest {
+    let mut r = RememberRequest::create(ctx.clone(), meta(ty, tenant));
+    r.koid = Some(id);
+    r.origin = Origin::Reason;
+    r
+}
+
+/// The edges that say which evidence backs a proposal: evidence -> proposal.
+fn evidences(p: &ProposalDef) -> Vec<RelationshipRef> {
+    p.evidence_refs
+        .iter()
+        .map(|e| RelationshipRef {
+            rel_type: EVIDENCES.into(),
+            target: *e,
+            direction: Direction::Inbound,
+        })
+        .collect()
+}
+
+/// The writes that record `input`, or none when the run is already stored. Proposals already
+/// stored by another run take this run's evidence (one new version); one that would gain
+/// nothing but a newer time is left alone.
+pub(crate) fn plan_run(
+    k: &Kernel,
+    ctx: &KnowledgeContext,
+    input: &RunInput,
+    cap: usize,
+) -> Result<Plan, String> {
+    let tenant = input.tenant.as_deref();
+    if ctx.subject.tenant.is_some() && ctx.subject.tenant.as_deref() != tenant {
+        return Err("a run is recorded only in the caller's own tenant".into());
+    }
+    let mut run = RunDef {
+        sources: input.sources.clone(),
+        policies: input.policies.clone(),
+        created_at: input.created_at,
+        ..Default::default()
+    };
+    let run_id = run.id(tenant);
+    if input.proposals.len() > cap {
+        let d = Diagnostic::new("ONT-GOV-002", Some(&run_id), "record").expect("in the table");
+        return Err(d.to_string());
+    }
+    if input.proposals.iter().any(|p| p.proposal.run != run_id) {
+        return Err("a proposal names another discovery run than the one recorded".into());
+    }
+    if let Some(ko) = existing(k, ctx, &run_id, RUN_TYPE)? {
+        let stored = RunDef::from_property_map(&ko.properties).map_err(|e| e.to_string())?;
+        let report = RunReport {
+            run: run_id,
+            proposals: stored.proposal_count,
+            evidence: stored.evidence_count,
+            written: 0,
+            already_recorded: true,
+        };
+        return Ok(Plan {
+            ops: Vec::new(),
+            report,
+        });
+    }
+
+    let err = |e: KError| e.to_string();
+    let mut set = ProposalSet::new(tenant);
+    let mut evidence: BTreeMap<KOID, &EvidenceDef> = BTreeMap::new();
+    for p in &input.proposals {
+        set.add(p.proposal.clone()).map_err(err)?;
+        for e in &p.evidence {
+            evidence.insert(e.id(tenant).map_err(err)?, e);
+        }
+    }
+    let mut ops = Vec::new();
+    for (id, e) in &evidence {
+        if existing(k, ctx, id, EVIDENCE_TYPE)?.is_none() {
+            let mut r = create(ctx, EVIDENCE_TYPE, tenant, *id);
+            r.properties = e.to_property_map();
+            // evidence says what was seen in a source's schema, not what was concluded from it
+            r.extensions.insert(
+                KnowledgeObject::EXT_EPISTEMIC_STATUS.into(),
+                Value::Text(EpistemicStatus::Observed.as_str().into()),
+            );
+            ops.push(TransactionOp::new(ctx.clone(), r));
+        }
+    }
+    for (id, p) in set.iter() {
+        if let Some(missing) = p.evidence_refs.iter().find(|e| !evidence.contains_key(e)) {
+            return Err(format!(
+                "a proposal points at evidence {} it doesn't bring",
+                missing.to_hex()
+            ));
+        }
+        let r = match existing(k, ctx, id, PROPOSAL_TYPE)? {
+            None => {
+                let mut r = create(ctx, PROPOSAL_TYPE, tenant, *id);
+                r.properties = p.to_property_map();
+                r.relationships = evidences(p);
+                r
+            }
+            Some(ko) => {
+                let stored = ProposalDef::from_property_map(&ko.properties).map_err(err)?;
+                let merged = stored.merge(p).map_err(err)?;
+                let mut unchanged = merged.clone();
+                unchanged.created_at = stored.created_at;
+                unchanged.run = stored.run;
+                if unchanged == stored {
+                    continue;
+                }
+                let mut r = RememberRequest::update(ctx.clone(), *id, meta(PROPOSAL_TYPE, tenant));
+                r.expected_version = Some(ko.version);
+                // a write replaces the vector as given, as remember does: keep the stored one
+                r.semantic = ko.semantic.clone();
+                r.properties = merged.to_property_map();
+                r.relationships = evidences(&merged);
+                r
+            }
+        };
+        ops.push(TransactionOp::new(ctx.clone(), r));
+    }
+    run.proposal_count = set.len() as u64;
+    run.evidence_count = evidence.len() as u64;
+    let mut r = create(ctx, RUN_TYPE, tenant, run_id);
+    r.properties = run.to_property_map();
+    ops.push(TransactionOp::new(ctx.clone(), r));
+    let report = RunReport {
+        run: run_id,
+        proposals: run.proposal_count,
+        evidence: run.evidence_count,
+        written: ops.len(),
+        already_recorded: false,
+    };
+    Ok(Plan { ops, report })
+}
+
+/// Records a run in one transaction: all of it, or nothing. Recording the same run again writes
+/// nothing and reports what is stored.
+pub(crate) fn record_run(
+    k: &Kernel,
+    ctx: &KnowledgeContext,
+    input: &RunInput,
+) -> Result<RunReport, String> {
+    let plan = plan_run(k, ctx, input, MAX_RUN_PROPOSALS)?;
+    if !plan.ops.is_empty() {
+        k.transact_records(plan.ops).map_err(|e| e.to_string())?;
+    }
+    Ok(plan.report)
+}
+
+/// The policies one recorded run applies, in the order they propose.
+const POLICIES: [&str; 4] = [
+    "suggest_identities/1",
+    "suggest_links/1",
+    "suggest_merges/1",
+    "definition_from_sources/1",
+];
+
+/// The published ontology a run compares against is one of its inputs: a publish in between
+/// makes the next run a new one.
+const PUBLISHED: &str = "aikoql:published-ontology";
+
+/// `POST /api/v1/sources/proposals {sources, tenant?}`: record what the named sources propose,
+/// with the evidence behind it, as one run. Only what discovery itself proposes is recorded; the
+/// owner's merges, keys, links and assertions are decisions, made on publish.
+/// The most sources one recorded run may name; the run itself is bounded by its proposal cap.
+const MAX_RUN_SOURCES: usize = 200;
+
+pub(crate) fn tool_sources_proposals(
+    k: &Kernel,
+    args: &crate::J,
+    db_path: &str,
+) -> Result<crate::J, String> {
+    let result = record_sources(k, args);
+    let sources = args
+        .get("sources")
+        .map(|s| s.to_string())
+        .unwrap_or_default();
+    match &result {
+        Ok(r) => super::audit(
+            db_path,
+            args,
+            "recorded",
+            &format!(
+                "sources={sources} run={} written={}",
+                r["run"], r["written"]
+            ),
+        ),
+        Err(e) => super::audit(
+            db_path,
+            args,
+            "error",
+            &format!(
+                "sources={sources} reason={}",
+                e.chars().take(50).collect::<String>()
+            ),
+        ),
+    }
+    result
+}
+
+fn record_sources(k: &Kernel, args: &crate::J) -> Result<crate::J, String> {
+    use super::{args_obj, find_source, name_arg, store, tenant_arg, INVALID, NO_SCHEMA};
+    use aikoql_ingestion::proposal_adapters::{
+        class_merge_proposals, draft_proposals, identity_proposals, link_proposals, ProposalContext,
+    };
+    use aikoql_ingestion::{
+        definition_from_sources, suggest_identities, suggest_links, suggest_merges_counted,
+        SourceInput,
+    };
+    use aikoql_kernel::knowledge::proposal::{run_id, CompatibilityImpact, ProposalKind};
+    use aikoql_kernel::Value;
+
+    let o = args_obj(args)?;
+    let tenant = tenant_arg(o)?;
+    let mut names: Vec<String> = match o.get("sources") {
+        Some(crate::J::Array(a)) if !a.is_empty() && a.len() <= MAX_RUN_SOURCES => a
+            .iter()
+            .map(|n| name_arg(Some(n), "sources[]"))
+            .collect::<Result<_, _>>()?,
+        _ => {
+            return Err(format!(
+                "{INVALID}sources must be a list of 1-{MAX_RUN_SOURCES} source names"
+            ))
+        }
+    };
+    names.sort();
+    names.dedup();
+    let mut snapshots = Vec::new();
+    for n in &names {
+        let src = find_source(n, tenant.as_deref())?;
+        let meta = store::latest_snapshot(k, &src)?
+            .ok_or_else(|| format!("source {n} has {NO_SCHEMA} - discover it first"))?;
+        snapshots.push((src, meta));
+    }
+    let inputs: Vec<SourceInput> = snapshots
+        .iter()
+        .map(|(s, m)| SourceInput {
+            name: &s.name,
+            kind: s.kind.as_str(),
+            meta: m,
+        })
+        .collect();
+    let fingerprints: BTreeMap<String, String> = snapshots
+        .iter()
+        .map(|(s, m)| (s.name.clone(), m.fingerprint()))
+        .collect();
+
+    let existing = crate::http::active_ontology_for(k, tenant.as_deref());
+    let existing_json = existing.as_ref().map(|(ko, _)| {
+        crate::J::Object(
+            ko.properties
+                .iter()
+                .map(|(k, v)| (k.clone(), crate::helpers::value_to_json(v)))
+                .collect(),
+        )
+    });
+    let published = aikoql_ingestion::published_view(existing_json.as_ref(), &inputs);
+    let mut sources: Vec<SourceRef> = fingerprints
+        .iter()
+        .map(|(s, f)| SourceRef {
+            source: s.clone(),
+            snapshot: Some(f.clone()),
+            ..Default::default()
+        })
+        .collect();
+    let base = existing.as_ref().map_or("none".to_string(), |(ko, _)| {
+        format!("{}@{}", ko.koid.to_hex(), ko.version)
+    });
+    sources.push(SourceRef {
+        source: PUBLISHED.into(),
+        snapshot: Some(base),
+        ..Default::default()
+    });
+    let policies: Vec<String> = POLICIES.iter().map(|p| p.to_string()).collect();
+    let created_at = k.clock_now();
+    let ctx = ProposalContext {
+        tenant: tenant.as_deref(),
+        namespace: "sources",
+        run: run_id(tenant.as_deref(), &sources, &policies),
+        created_at,
+        sources: &inputs,
+        snapshots: &fingerprints,
+    };
+    let keys = suggest_identities(&inputs);
+    let declared = keys
+        .iter()
+        .map(|s| (s.container.clone(), s.columns.clone()))
+        .collect();
+    let err = |e: aikoql_kernel::KError| e.to_string();
+    let mut proposals = identity_proposals(&keys, &ctx).map_err(err)?;
+    proposals.extend(link_proposals(&suggest_links(&inputs, &declared), &ctx).map_err(err)?);
+    let (merges, merges_cut) = suggest_merges_counted(&inputs);
+    proposals.extend(class_merge_proposals(&merges, &ctx).map_err(err)?);
+    proposals.extend(draft_proposals(&definition_from_sources(&inputs, &[]), &ctx).map_err(err)?);
+
+    // what publishing each would do, against the ontology this run read
+    let text = |v: &Value, key: &str| match v {
+        Value::Map(m) => match m.get(key) {
+            Some(Value::Text(t)) => t.clone(),
+            _ => String::new(),
+        },
+        _ => String::new(),
+    };
+    let classes: Vec<String> = existing_json
+        .as_ref()
+        .and_then(|d| d["classes"].as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|c| c["name"].as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+    for p in &mut proposals {
+        let c = &p.proposal.candidate;
+        p.proposal.impact = match p.proposal.kind {
+            ProposalKind::Identity => {
+                let held = &published["identities"][text(c, "container")];
+                let columns: Vec<crate::J> = match c {
+                    Value::Map(m) => match m.get("columns") {
+                        Some(Value::List(l)) => {
+                            l.iter().map(crate::helpers::value_to_json).collect()
+                        }
+                        _ => Vec::new(),
+                    },
+                    _ => Vec::new(),
+                };
+                if held.is_null() {
+                    CompatibilityImpact::New
+                } else if *held == crate::J::Array(columns) {
+                    CompatibilityImpact::AlreadyPublished
+                } else {
+                    CompatibilityImpact::ConflictsWithPublished
+                }
+            }
+            ProposalKind::Relationship if !text(c, "from").is_empty() => {
+                let links = published["links"].as_array().cloned().unwrap_or_default();
+                let same = |l: &crate::J| {
+                    l["name"] == text(c, "name").as_str() && l["from"] == text(c, "from").as_str()
+                };
+                match links.iter().find(|l| same(l)) {
+                    None => CompatibilityImpact::New,
+                    Some(l) if l["to"] == text(c, "to").as_str() => {
+                        CompatibilityImpact::AlreadyPublished
+                    }
+                    Some(_) => CompatibilityImpact::ConflictsWithPublished,
+                }
+            }
+            ProposalKind::Class if classes.contains(&text(c, "name")) => {
+                CompatibilityImpact::AlreadyPublished
+            }
+            _ => CompatibilityImpact::New,
+        };
+    }
+
+    let input = RunInput {
+        tenant: tenant.clone(),
+        sources,
+        policies,
+        created_at,
+        proposals,
+    };
+    let ctx = KnowledgeContext::new(crate::session::subject_of(args));
+    let r = record_run(k, &ctx, &input)?;
+    Ok(serde_json::json!({
+        "run": r.run.to_hex(), "proposals": r.proposals, "evidence": r.evidence,
+        "written": r.written, "already_recorded": r.already_recorded,
+        "fingerprints": fingerprints,
+        "warnings": super::merges_cut_warning(merges_cut).into_iter().collect::<Vec<_>>(),
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sources::testkit::kernel;
+    use aikoql_ingestion::proposal_adapters::{
+        draft_proposals, identity_proposals, link_proposals, ProposalContext,
+    };
+    use aikoql_ingestion::{
+        definition_from_sources, discover_connector_schema, suggest_identities, suggest_links,
+        ConnectorMetadata, SourceInput,
+    };
+    use aikoql_kernel::knowledge::proposal::{
+        run_id, EvidenceDef, ProposalDef, RunDef, EVIDENCE_TYPE, PROPOSAL_TYPE, RUN_TYPE,
+    };
+    use aikoql_kernel::{Direction, Kernel, KnowledgeObject, Subject};
+    use std::collections::{BTreeMap, BTreeSet};
+
+    type Col = (&'static str, &'static str, bool, bool, bool);
+    const CUSTOMERS: &[Col] = &[
+        ("id", "integer", true, false, true),
+        ("email", "text", false, false, true),
+    ];
+    const ORDERS: &[Col] = &[
+        ("id", "integer", true, false, true),
+        ("customer_id", "integer", false, true, false),
+    ];
+    const CLIENTS: &[Col] = &[
+        ("id", "integer", true, false, true),
+        ("email", "text", false, false, true),
+    ];
+
+    fn metas() -> Vec<ConnectorMetadata> {
+        vec![
+            discover_connector_schema(
+                "postgres",
+                "db",
+                &[("customers", CUSTOMERS), ("orders", ORDERS)],
+                &[],
+            ),
+            discover_connector_schema("sqlite", "db", &[("clients", CLIENTS)], &[]),
+        ]
+    }
+
+    fn admin(tenant: Option<&str>) -> Subject {
+        let s = Subject::with_roles("test", &["admin"]);
+        match tenant {
+            Some(t) => s.in_tenant(t),
+            None => s,
+        }
+    }
+
+    /// A run over `crm` and `shop`, `crm` read at `crm_snapshot`.
+    fn input(tenant: Option<&str>, crm_snapshot: &str, created_at: u64) -> RunInput {
+        let metas = metas();
+        let inputs: Vec<SourceInput> = [("crm", "postgres"), ("shop", "sqlite")]
+            .iter()
+            .zip(&metas)
+            .map(|((name, kind), meta)| SourceInput { name, kind, meta })
+            .collect();
+        let snapshots = BTreeMap::from([
+            ("crm".to_string(), crm_snapshot.to_string()),
+            ("shop".to_string(), "fp-shop".to_string()),
+        ]);
+        let sources: Vec<SourceRef> = snapshots
+            .iter()
+            .map(|(s, f)| SourceRef {
+                source: s.clone(),
+                snapshot: Some(f.clone()),
+                ..Default::default()
+            })
+            .collect();
+        let policies: Vec<String> = [
+            "suggest_identities/1",
+            "suggest_links/1",
+            "definition_from_sources/1",
+        ]
+        .map(String::from)
+        .to_vec();
+        let ctx = ProposalContext {
+            tenant,
+            namespace: "sources",
+            run: run_id(tenant, &sources, &policies),
+            created_at,
+            sources: &inputs,
+            snapshots: &snapshots,
+        };
+        let keys = suggest_identities(&inputs);
+        let declared = keys
+            .iter()
+            .map(|k| (k.container.clone(), k.columns.clone()))
+            .collect();
+        let mut proposals = identity_proposals(&keys, &ctx).unwrap();
+        proposals.extend(link_proposals(&suggest_links(&inputs, &declared), &ctx).unwrap());
+        proposals.extend(draft_proposals(&definition_from_sources(&inputs, &[]), &ctx).unwrap());
+        assert!(proposals.len() > 5, "the fixture proposes too little");
+        RunInput {
+            tenant: tenant.map(String::from),
+            sources,
+            policies,
+            created_at,
+            proposals,
+        }
+    }
+
+    fn ctx(tenant: Option<&str>) -> KnowledgeContext {
+        KnowledgeContext::new(admin(tenant))
+    }
+
+    fn head(k: &Kernel) -> u64 {
+        k.journal_head().unwrap().0
+    }
+
+    fn stored(k: &Kernel, tenant: Option<&str>, ty: &str) -> Vec<KnowledgeObject> {
+        k.scan_by_type(&admin(tenant), ty).unwrap()
+    }
+
+    fn reserved(k: &Kernel, tenant: Option<&str>) -> usize {
+        [PROPOSAL_TYPE, EVIDENCE_TYPE, RUN_TYPE]
+            .iter()
+            .map(|ty| stored(k, tenant, ty).len())
+            .sum()
+    }
+
+    /// Proposal id -> evidence ids the edges say back it.
+    fn edges(ko: &KnowledgeObject) -> BTreeSet<KOID> {
+        ko.relationships
+            .iter()
+            .filter(|r| r.rel_type == "EVIDENCES" && r.direction == Direction::Inbound)
+            .map(|r| r.target)
+            .collect()
+    }
+
+    #[test]
+    fn a_run_records_every_proposal_and_its_evidence() {
+        for tenant in [None, Some("acme")] {
+            let k = kernel();
+            let run = input(tenant, "fp-crm", 1_000);
+            let report = record_run(&k, &ctx(tenant), &run).unwrap();
+            let id = run_id(tenant, &run.sources, &run.policies);
+            assert_eq!(report.run, id);
+            assert!(!report.already_recorded);
+
+            let mut want_evidence = BTreeSet::new();
+            for p in &run.proposals {
+                let pid = p.proposal.id(tenant).unwrap();
+                let ko = k.get(ctx(tenant), &pid).unwrap();
+                assert_eq!(ko.metadata.type_name, PROPOSAL_TYPE);
+                assert_eq!(ko.metadata.tenant.as_deref(), tenant);
+                assert_eq!(ko.version, 1);
+                let back = ProposalDef::from_property_map(&ko.properties).unwrap();
+                assert_eq!(back.id(tenant).unwrap(), pid);
+                let refs: BTreeSet<KOID> = back.evidence_refs.iter().copied().collect();
+                assert_eq!(edges(&ko), refs, "edges follow evidence_refs");
+                for e in &p.evidence {
+                    let eid = e.id(tenant).unwrap();
+                    let eko = k.get(ctx(tenant), &eid).unwrap();
+                    assert_eq!(EvidenceDef::from_property_map(&eko.properties).unwrap(), *e);
+                    want_evidence.insert(eid);
+                }
+            }
+            let run_ko = k.get(ctx(tenant), &id).unwrap();
+            let def = RunDef::from_property_map(&run_ko.properties).unwrap();
+            assert_eq!(def.proposal_count, run.proposals.len() as u64);
+            assert_eq!(def.evidence_count, want_evidence.len() as u64);
+            assert_eq!(report.evidence, want_evidence.len() as u64);
+            assert_eq!(stored(&k, tenant, EVIDENCE_TYPE).len(), want_evidence.len());
+            assert_eq!(stored(&k, tenant, RUN_TYPE).len(), 1);
+        }
+    }
+
+    /// Nobody approved what discovery proposes: its records are machine-derived, never stamped as
+    /// a person's assertion, and a later run's merge keeps that. Evidence records what was seen.
+    #[test]
+    fn discovery_records_are_machine_derived_not_human_approved() {
+        use aikoql_kernel::knowledge::kom::Origin;
+        use aikoql_kernel::SemanticBlock;
+        let k = kernel();
+        record_run(&k, &ctx(None), &input(None, "fp-crm", 1_000)).unwrap();
+        // the embedder has reached every proposal before the next run merges into them
+        let vector = SemanticBlock {
+            embedding_model: Some("m".into()),
+            embedding: Some(vec![0.5, 0.25]),
+            confidence: None,
+            source: None,
+            summary: None,
+        };
+        for ko in stored(&k, None, PROPOSAL_TYPE) {
+            k.attach_semantic(ctx(None), ko.koid, vector.clone(), Some(ko.version))
+                .unwrap();
+        }
+        record_run(&k, &ctx(None), &input(None, "fp-crm-2", 2_000)).unwrap();
+        let merged = stored(&k, None, PROPOSAL_TYPE)
+            .into_iter()
+            .filter(|ko| ko.version > 2)
+            .collect::<Vec<_>>();
+        assert!(!merged.is_empty(), "the second run merged nothing");
+        for ko in &merged {
+            assert_eq!(
+                ko.semantic.as_ref(),
+                Some(&vector),
+                "a merge dropped the vector"
+            );
+        }
+        let text = |ko: &KnowledgeObject, key: &str| match ko.extensions.get(key) {
+            Some(Value::Text(t)) => t.clone(),
+            other => panic!("{key}: {other:?}"),
+        };
+        for (ty, status) in [
+            (PROPOSAL_TYPE, "inferred"),
+            (RUN_TYPE, "inferred"),
+            (EVIDENCE_TYPE, "observed"),
+        ] {
+            let all = stored(&k, None, ty);
+            assert!(!all.is_empty(), "{ty}");
+            for ko in all {
+                let what = format!("{ty} v{}", ko.version);
+                assert_eq!(ko.lifecycle.origin, Origin::Reason, "{what}");
+                assert_eq!(text(&ko, "authority"), "agent_derived", "{what}");
+                assert_eq!(text(&ko, "scope"), "global", "{what}");
+                assert_eq!(
+                    text(&ko, KnowledgeObject::EXT_EPISTEMIC_STATUS),
+                    status,
+                    "{what}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn retry_does_not_duplicate() {
+        let k = kernel();
+        let first = record_run(&k, &ctx(None), &input(None, "fp-crm", 1_000)).unwrap();
+        let before = head(&k);
+        let count = reserved(&k, None);
+        // a real retry comes later: a new time, the same inputs
+        let again = record_run(&k, &ctx(None), &input(None, "fp-crm", 5_000)).unwrap();
+        assert!(again.already_recorded);
+        assert_eq!(again.run, first.run);
+        assert_eq!(again.written, 0);
+        assert_eq!(head(&k), before, "a retry wrote something");
+        assert_eq!(reserved(&k, None), count);
+        for ko in stored(&k, None, PROPOSAL_TYPE) {
+            assert_eq!(ko.version, 1);
+        }
+    }
+
+    #[test]
+    fn a_later_run_merges_into_what_is_stored() {
+        let k = kernel();
+        let a = input(None, "fp-crm", 1_000);
+        record_run(&k, &ctx(None), &a).unwrap();
+        // crm read again at another snapshot: another run, the same proposals, new evidence
+        let b = input(None, "fp-crm-2", 2_000);
+        let report = record_run(&k, &ctx(None), &b).unwrap();
+        assert!(!report.already_recorded);
+        assert_ne!(report.run, run_id(None, &a.sources, &a.policies));
+        assert_eq!(stored(&k, None, RUN_TYPE).len(), 2);
+        let (mut grew, mut kept) = (0, 0);
+        for (pa, pb) in a.proposals.iter().zip(&b.proposals) {
+            let id = pa.proposal.id(None).unwrap();
+            assert_eq!(id, pb.proposal.id(None).unwrap());
+            let ko = k.get(ctx(None), &id).unwrap();
+            let back = ProposalDef::from_property_map(&ko.properties).unwrap();
+            let union: BTreeSet<KOID> = pa
+                .proposal
+                .evidence_refs
+                .iter()
+                .chain(&pb.proposal.evidence_refs)
+                .copied()
+                .collect();
+            assert_eq!(
+                back.evidence_refs.iter().copied().collect::<BTreeSet<_>>(),
+                union
+            );
+            assert_eq!(edges(&ko), union);
+            let seen_at = |p: &ProposalDef| -> BTreeSet<_> {
+                p.source_refs
+                    .iter()
+                    .map(|r| (r.source.clone(), r.snapshot.clone()))
+                    .collect()
+            };
+            let new_refs = seen_at(&pb.proposal)
+                .difference(&seen_at(&pa.proposal))
+                .count()
+                > 0;
+            if union.len() > pa.proposal.evidence_refs.len() || new_refs {
+                assert_eq!(ko.version, 2);
+                grew += 1;
+            } else {
+                assert_eq!(ko.version, 1, "nothing new, nothing written");
+                kept += 1;
+            }
+        }
+        assert!(grew > 0 && kept > 0, "grew {grew}, kept {kept}");
+    }
+
+    #[test]
+    fn shared_evidence_is_stored_once() {
+        let k = kernel();
+        let mut run = input(None, "fp-crm", 1_000);
+        let shared = run.proposals[0].evidence[0].clone();
+        let sid = shared.id(None).unwrap();
+        let p = &mut run.proposals[1];
+        p.evidence.push(shared);
+        p.proposal.evidence_refs.push(sid);
+        p.proposal.evidence_refs.sort();
+        p.proposal.evidence_refs.dedup();
+        record_run(&k, &ctx(None), &run).unwrap();
+        let holders = stored(&k, None, PROPOSAL_TYPE)
+            .iter()
+            .filter(|ko| edges(ko).contains(&sid))
+            .count();
+        assert_eq!(holders, 2);
+        let copies = stored(&k, None, EVIDENCE_TYPE)
+            .iter()
+            .filter(|ko| ko.koid == sid)
+            .count();
+        assert_eq!(copies, 1);
+    }
+
+    #[test]
+    fn a_proposal_from_another_run_is_refused() {
+        let k = kernel();
+        let mut run = input(None, "fp-crm", 1_000);
+        run.proposals[2].proposal.run = KOID([9; 16]);
+        let before = head(&k);
+        let e = record_run(&k, &ctx(None), &run).unwrap_err();
+        assert!(e.contains("run"), "{e}");
+        assert_eq!(head(&k), before);
+    }
+
+    #[test]
+    fn an_oversize_run_is_refused_with_a_code() {
+        let k = kernel();
+        let run = input(None, "fp-crm", 1_000);
+        let before = head(&k);
+        let e = plan_run(&k, &ctx(None), &run, run.proposals.len() - 1)
+            .err()
+            .expect("the cap was ignored");
+        assert!(e.contains("ONT-GOV-002"), "{e}");
+        assert_eq!(head(&k), before);
+        assert!(plan_run(&k, &ctx(None), &run, run.proposals.len()).is_ok());
+    }
+
+    /// For every position in the run's one transaction, a write that fails there leaves nothing
+    /// of the run behind, and recording it again afterwards stores what a clean run stores.
+    #[test]
+    fn cancel_leaves_no_partial_publish() {
+        let run = input(None, "fp-crm", 1_000);
+        let clean = kernel();
+        record_run(&clean, &ctx(None), &run).unwrap();
+        let want: BTreeSet<(KOID, u64)> = [PROPOSAL_TYPE, EVIDENCE_TYPE, RUN_TYPE]
+            .iter()
+            .flat_map(|ty| stored(&clean, None, ty))
+            .map(|ko| (ko.koid, ko.version))
+            .collect();
+
+        let n = plan_run(&kernel(), &ctx(None), &run, usize::MAX)
+            .unwrap()
+            .ops
+            .len();
+        assert_eq!(n, want.len(), "one write per stored object");
+        for at in 0..n {
+            let k = kernel();
+            let mut plan = plan_run(&k, &ctx(None), &run, usize::MAX).unwrap();
+            // the write at `at` names an object that isn't what it holds: the kernel refuses it
+            plan.ops[at].request.koid = Some(KOID([0xAB; 16]));
+            let before = head(&k);
+            assert!(
+                k.transact_records(plan.ops).is_err(),
+                "write {at} was accepted"
+            );
+            assert_eq!(head(&k), before, "write {at}: something landed");
+            assert_eq!(
+                reserved(&k, None),
+                0,
+                "write {at}: a partial run is visible"
+            );
+
+            record_run(&k, &ctx(None), &run).unwrap();
+            let got: BTreeSet<(KOID, u64)> = [PROPOSAL_TYPE, EVIDENCE_TYPE, RUN_TYPE]
+                .iter()
+                .flat_map(|ty| stored(&k, None, ty))
+                .map(|ko| (ko.koid, ko.version))
+                .collect();
+            assert_eq!(got, want, "write {at}: the retry differs from a clean run");
+        }
+    }
+
+    fn all_records(k: &Kernel, tenant: Option<&str>) -> Vec<KnowledgeObject> {
+        [PROPOSAL_TYPE, EVIDENCE_TYPE, RUN_TYPE]
+            .iter()
+            .flat_map(|ty| stored(k, tenant, ty))
+            .collect()
+    }
+
+    /// Every surface a caller writes through refuses these records and their edges, by code.
+    #[test]
+    fn a_forged_record_is_refused_on_every_surface() {
+        use crate::tools::knowledge::{tool_relate, tool_remember};
+        use crate::tools::query::tool_aikoql;
+        let k = kernel();
+        let run = input(None, "fp-crm", 1_000);
+        record_run(&k, &ctx(None), &run).unwrap();
+        let p = &run.proposals[0];
+        let pid = p.proposal.id(None).unwrap().to_hex();
+        let admin = serde_json::json!(["admin"]);
+        let note = tool_remember(
+            &k,
+            &serde_json::json!({"type_name": "note", "properties": {"n": 1}, "roles": admin}),
+        )
+        .unwrap()["koid"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let before = head(&k);
+        let mut attempts = Vec::new();
+        for (ty, props) in [
+            (PROPOSAL_TYPE, p.proposal.to_property_map()),
+            (EVIDENCE_TYPE, p.evidence[0].to_property_map()),
+            (RUN_TYPE, RunDef::default().to_property_map()),
+        ] {
+            let props: serde_json::Map<String, serde_json::Value> = props
+                .iter()
+                .map(|(k, v)| (k.clone(), crate::helpers::value_to_json(v)))
+                .collect();
+            attempts.push((
+                format!("remember {ty}"),
+                tool_remember(
+                    &k,
+                    &serde_json::json!({"type_name": ty, "properties": props, "roles": admin}),
+                ),
+            ));
+        }
+        attempts.push((
+            "query CREATE".into(),
+            tool_aikoql(
+                &k,
+                &serde_json::json!({"query": "CREATE aikoql:proposal kind == \"class\"", "roles": admin}),
+            ),
+        ));
+        for (from, to, rel) in [(&note, &pid, "EVIDENCES"), (&pid, &note, "RELATED")] {
+            attempts.push((
+                format!("relate {rel}"),
+                tool_relate(
+                    &k,
+                    &serde_json::json!({"from": from, "to": to, "rel_type": rel, "roles": admin}),
+                ),
+            ));
+        }
+        for (what, res) in attempts {
+            let e = res.expect_err(&what);
+            // the query language can't name a reserved type; any other path is refused by code
+            if what != "query CREATE" || !e.contains("parse") {
+                assert!(e.contains("ONT-SEC-001"), "{what}: {e}");
+            }
+        }
+        assert_eq!(head(&k), before, "a refused write landed");
+    }
+
+    /// Row values never reach a stored record, a report or an error: what is recorded comes from
+    /// names, types and counts. Sample mode included, where documents are read.
+    #[test]
+    fn no_row_value_reaches_a_stored_record() {
+        use crate::sources::introspect::{introspect_with, map_mongo, Mode};
+        use crate::sources::testkit::{make, sqlite_source, tmp_db};
+        const CANARY: &str = "canary-row-9b1e";
+        let path = tmp_db("canary");
+        let mut sql = String::from(
+            "CREATE TABLE accounts (id INTEGER PRIMARY KEY, status TEXT NOT NULL, owner_id INTEGER);
+             CREATE TABLE owners (id INTEGER PRIMARY KEY, email TEXT UNIQUE);",
+        );
+        for i in 1..=30 {
+            sql.push_str(&format!(
+                "INSERT INTO accounts VALUES ({i}, '{CANARY}', {i});
+                 INSERT INTO owners VALUES ({i}, '{CANARY}-{i}@x.test');"
+            ));
+        }
+        make(&path, &sql);
+        let crm = introspect_with(
+            &sqlite_source("crm", None),
+            path.to_str().unwrap(),
+            Mode::Sample,
+        )
+        .unwrap();
+        let docs: Vec<mongodb::bson::Document> = (0..30)
+            .map(|i| mongodb::bson::doc! {"_id": i, "status": CANARY, "account_id": i, "note": format!("{CANARY} {i}")})
+            .collect();
+        let events = ConnectorMetadata {
+            connector_type: "mongodb".into(),
+            label: "db".into(),
+            containers: vec![map_mongo(
+                "visits",
+                &aikoql_mongodb::profile_from_docs(&docs),
+                Mode::Sample,
+            )],
+            ..Default::default()
+        };
+        let metas = [crm, events];
+        let inputs: Vec<SourceInput> = [("crm", "sqlite"), ("events", "mongodb")]
+            .iter()
+            .zip(&metas)
+            .map(|((name, kind), meta)| SourceInput { name, kind, meta })
+            .collect();
+        let snapshots = BTreeMap::from([
+            ("crm".to_string(), "fp-crm".to_string()),
+            ("events".to_string(), "fp-events".to_string()),
+        ]);
+        let sources: Vec<SourceRef> = snapshots
+            .iter()
+            .map(|(s, f)| SourceRef {
+                source: s.clone(),
+                snapshot: Some(f.clone()),
+                ..Default::default()
+            })
+            .collect();
+        let policies = vec!["all/1".to_string()];
+        let pctx = ProposalContext {
+            tenant: None,
+            namespace: "sources",
+            run: run_id(None, &sources, &policies),
+            created_at: 1,
+            sources: &inputs,
+            snapshots: &snapshots,
+        };
+        let keys = suggest_identities(&inputs);
+        let declared = keys
+            .iter()
+            .map(|k| (k.container.clone(), k.columns.clone()))
+            .collect();
+        let mut proposals = identity_proposals(&keys, &pctx).unwrap();
+        proposals.extend(link_proposals(&suggest_links(&inputs, &declared), &pctx).unwrap());
+        proposals.extend(
+            aikoql_ingestion::proposal_adapters::class_merge_proposals(
+                &aikoql_ingestion::suggest_merges(&inputs),
+                &pctx,
+            )
+            .unwrap(),
+        );
+        proposals.extend(draft_proposals(&definition_from_sources(&inputs, &[]), &pctx).unwrap());
+        let mut run = RunInput {
+            tenant: None,
+            sources,
+            policies,
+            created_at: 1,
+            proposals,
+        };
+        let k = kernel();
+        let report = record_run(&k, &ctx(None), &run).unwrap();
+        assert!(report.proposals > 3, "{report:?}");
+        let mut seen = format!("{report:?}");
+        for ko in all_records(&k, None) {
+            seen.push_str(&format!(
+                "{:?}{:?}{:?}",
+                ko.properties, ko.metadata, ko.relationships
+            ));
+        }
+        run.proposals[0].proposal.run = KOID([9; 16]);
+        seen.push_str(&record_run(&k, &ctx(None), &run).unwrap_err());
+        assert!(!seen.contains(CANARY), "a row value was recorded");
+        assert!(
+            seen.contains("accounts") && seen.contains("visits"),
+            "the run saw nothing"
+        );
+    }
+
+    #[test]
+    fn tenants_never_share_a_record() {
+        let k = kernel();
+        let a = record_run(&k, &ctx(Some("acme")), &input(Some("acme"), "fp-crm", 1)).unwrap();
+        let b = record_run(
+            &k,
+            &ctx(Some("globex")),
+            &input(Some("globex"), "fp-crm", 1),
+        )
+        .unwrap();
+        assert_ne!(a.run, b.run);
+        let ids =
+            |t| -> BTreeSet<KOID> { all_records(&k, Some(t)).iter().map(|ko| ko.koid).collect() };
+        let (mine, theirs) = (ids("acme"), ids("globex"));
+        assert_eq!(mine.len(), theirs.len());
+        assert!(mine.is_disjoint(&theirs), "two tenants share a record");
+
+        // another tenant's run looks exactly like one that was never recorded
+        let hidden = k.get(ctx(Some("globex")), &a.run).unwrap_err().to_string();
+        let never = k
+            .get(ctx(Some("globex")), &KOID([0x5A; 16]))
+            .unwrap_err()
+            .to_string();
+        let shape = |e: &str, id: &KOID| {
+            e.replace(&id.to_hex(), "<id>")
+                .replace(&format!("{id:?}"), "<id>")
+        };
+        assert_eq!(shape(&hidden, &a.run), shape(&never, &KOID([0x5A; 16])));
+
+        // a caller can't record a run into a tenant it isn't in
+        let e = record_run(
+            &k,
+            &ctx(Some("globex")),
+            &input(Some("acme"), "fp-crm-2", 2),
+        )
+        .unwrap_err();
+        assert!(e.contains("tenant"), "{e}");
+    }
+
+    /// A record someone forgot doesn't stop later runs. After an erase, a later run that sees
+    /// the same thing proposes it again; a tombstoned record stays readable and takes evidence.
+    #[test]
+    fn a_forgotten_record_does_not_break_later_runs() {
+        use aikoql_kernel::ForgetMode;
+        for mode in [ForgetMode::Tombstone, ForgetMode::Erase] {
+            for which in ["evidence", "proposal", "run"] {
+                let k = kernel();
+                let first = input(None, "fp-crm", 1_000);
+                let r = record_run(&k, &ctx(None), &first).unwrap();
+                let target = match which {
+                    "evidence" => first.proposals[0].evidence[0].id(None).unwrap(),
+                    "proposal" => first.proposals[0].proposal.id(None).unwrap(),
+                    _ => r.run,
+                };
+                k.forget(ctx(None), &target, mode, None, None).unwrap();
+                let what = format!("{mode:?} {which}");
+                record_run(&k, &ctx(None), &input(None, "fp-crm", 2_000)).expect(&what);
+                record_run(&k, &ctx(None), &input(None, "fp-crm-2", 3_000)).expect(&what);
+                if mode == ForgetMode::Erase && which != "evidence" {
+                    assert!(
+                        k.get(ctx(None), &target).is_ok(),
+                        "{what}: not recorded again"
+                    );
+                }
+            }
+        }
+    }
+
+    /// One run may cover a whole estate of sources (Spider has 166 databases): up to 200 names
+    /// pass the list check, and more are refused before any source is read.
+    #[test]
+    fn a_run_may_name_up_to_200_sources() {
+        let k = kernel();
+        let names = |n: usize| -> Vec<String> { (0..n).map(|i| format!("s{i:03}")).collect() };
+        let list_error = "must be a list of 1-200 source names";
+        let e = tool_sources_proposals(&k, &serde_json::json!({"sources": names(200)}), "x")
+            .unwrap_err();
+        assert!(!e.contains("must be a list"), "200 names refused: {e}");
+        let e = tool_sources_proposals(&k, &serde_json::json!({"sources": names(201)}), "x")
+            .unwrap_err();
+        assert!(
+            e.starts_with(crate::sources::INVALID) && e.contains(list_error),
+            "{e}"
+        );
+    }
+
+    /// A recorded run holds every link the preview shows, and more: links to keys the same run
+    /// only suggests. Each of those names its target key, which the run proposes too.
+    #[test]
+    fn the_route_records_the_preview_links_and_links_to_keys_it_proposes() {
+        use crate::sources::ontology::tool_sources_ontology;
+        use crate::sources::service::tool_sources_discover;
+        use crate::sources::testkit::{conn, crm_db, make, shop_db, sqlite_source, tmp_db};
+        use crate::sources::with_test_sources;
+        type Link = (String, String, String);
+        // no declared keys: every key is a guess, and so is every link to one
+        let (a, b) = (tmp_db("links-a"), tmp_db("links-b"));
+        make(&a, "CREATE TABLE customer (customer_id INTEGER, email TEXT);\n             CREATE TABLE invoice (invoice_id INTEGER, customer_id INTEGER, total REAL);");
+        make(
+            &b,
+            "CREATE TABLE shipment (shipment_id INTEGER, invoice_id INTEGER, customer_id INTEGER);",
+        );
+        let (crm, shop) = (crm_db("links-crm"), shop_db("links-shop"));
+        let _serial = crate::http::ontology_serial();
+        for (names, dbs, extra_wanted) in [
+            (["a", "b"], [&a, &b], true),
+            (["crm", "shop"], [&crm, &shop], false),
+        ] {
+            with_test_sources(
+                names.iter().map(|n| sqlite_source(n, None)).collect(),
+                names
+                    .iter()
+                    .zip(dbs)
+                    .map(|(n, p)| (n.to_string(), conn(p)))
+                    .collect(),
+                || {
+                    let k = kernel();
+                    for s in names {
+                        tool_sources_discover(&k, &serde_json::json!({"source": s}), "x").unwrap();
+                    }
+                    let preview = tool_sources_ontology(
+                        &k,
+                        &serde_json::json!({"sources": names, "preview": true}),
+                        "x",
+                    )
+                    .unwrap();
+                    let shown: BTreeSet<Link> = preview["links"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|l| {
+                            let f = |k: &str| l[k].as_str().unwrap().to_string();
+                            (f("from"), f("name"), f("to"))
+                        })
+                        .collect();
+                    let admin = serde_json::json!({"sources": names, "subject": "admin", "roles": ["admin"]});
+                    tool_sources_proposals(&k, &admin, "x").unwrap();
+                    let all: Vec<ProposalDef> = stored(&k, None, PROPOSAL_TYPE)
+                        .iter()
+                        .map(|ko| ProposalDef::from_property_map(&ko.properties).unwrap())
+                        .collect();
+                    let field = |p: &ProposalDef, k: &str| match &p.candidate {
+                        Value::Map(m) => m.get(k).cloned(),
+                        _ => None,
+                    };
+                    let text = |p: &ProposalDef, k: &str| match field(p, k) {
+                        Some(Value::Text(t)) => t,
+                        other => panic!("{k}: {other:?}"),
+                    };
+                    let recorded: BTreeSet<Link> = all
+                        .iter()
+                        .filter(|p| p.method == "suggest_links")
+                        .map(|p| (text(p, "from"), text(p, "name"), text(p, "to")))
+                        .collect();
+                    let keys: Vec<(String, Vec<Value>)> = all
+                        .iter()
+                        .filter(|p| {
+                            p.kind == aikoql_kernel::knowledge::proposal::ProposalKind::Identity
+                        })
+                        .map(|p| match field(p, "columns") {
+                            Some(Value::List(c)) => (text(p, "container"), c),
+                            other => panic!("columns: {other:?}"),
+                        })
+                        .collect();
+                    assert!(
+                        recorded.is_superset(&shown),
+                        "{names:?}: {recorded:?} vs {shown:?}"
+                    );
+                    let extra: Vec<&Link> = recorded.difference(&shown).collect();
+                    assert_eq!(!extra.is_empty(), extra_wanted, "{names:?}: {extra:?}");
+                    for (_, _, to) in extra {
+                        let (container, column) = to.rsplit_once('.').unwrap();
+                        let key = (container.to_string(), vec![Value::Text(column.into())]);
+                        assert!(keys.contains(&key), "{to}: no key proposal in {keys:?}");
+                    }
+                },
+            );
+        }
+    }
+
+    /// More merge suggestions than the cap: the preview and the record say how many were left
+    /// out, with a code, instead of dropping them silently.
+    #[test]
+    fn merges_past_the_cap_are_reported_by_preview_and_record() {
+        use crate::sources::ontology::tool_sources_ontology;
+        use crate::sources::service::tool_sources_discover;
+        use crate::sources::testkit::{conn, make, sqlite_source, tmp_db};
+        use crate::sources::with_test_sources;
+        let names: Vec<String> = (0..21).map(|i| format!("m{i:02}")).collect();
+        let dbs: Vec<_> = names
+            .iter()
+            .map(|n| {
+                let p = tmp_db(&format!("cap-{n}"));
+                make(
+                    &p,
+                    "CREATE TABLE orders (id INTEGER PRIMARY KEY, total REAL, note TEXT);",
+                );
+                p
+            })
+            .collect();
+        let _serial = crate::http::ontology_serial();
+        with_test_sources(
+            names.iter().map(|n| sqlite_source(n, None)).collect(),
+            names
+                .iter()
+                .zip(&dbs)
+                .map(|(n, p)| (n.clone(), conn(p)))
+                .collect(),
+            || {
+                let k = kernel();
+                for n in &names {
+                    tool_sources_discover(&k, &serde_json::json!({"source": n}), "x").unwrap();
+                }
+                let cut = |v: &serde_json::Value| {
+                    v["warnings"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|w| w.as_str())
+                        .filter(|w| w.contains("ONT-GOV-003") && w.contains(" 10 "))
+                        .count()
+                };
+                let preview = tool_sources_ontology(
+                    &k,
+                    &serde_json::json!({"sources": names, "preview": true}),
+                    "x",
+                )
+                .unwrap();
+                assert_eq!(cut(&preview), 1, "{}", preview["warnings"]);
+                let admin =
+                    serde_json::json!({"sources": names, "subject": "admin", "roles": ["admin"]});
+                let recorded = tool_sources_proposals(&k, &admin, "x").unwrap();
+                assert_eq!(cut(&recorded), 1, "{recorded}");
+            },
+        );
+    }
+
+    /// The route records what the sources propose, against the published ontology it read: a
+    /// retry records nothing, the preview never writes, and a publish makes the next record a
+    /// new run that knows what is already published.
+    #[test]
+    fn the_route_records_what_the_sources_propose() {
+        use crate::sources::ontology::tool_sources_ontology;
+        use crate::sources::service::tool_sources_discover;
+        use crate::sources::testkit::{conn, crm_db, shop_db, sqlite_source};
+        use crate::sources::with_test_sources;
+        use aikoql_kernel::knowledge::proposal::{CompatibilityImpact, ProposalKind};
+        let (crm, shop) = (crm_db("route-crm"), shop_db("route-shop"));
+        let _serial = crate::http::ontology_serial();
+        with_test_sources(
+            vec![sqlite_source("crm", None), sqlite_source("shop", None)],
+            vec![("crm".into(), conn(&crm)), ("shop".into(), conn(&shop))],
+            || {
+                let k = kernel();
+                for s in ["crm", "shop"] {
+                    tool_sources_discover(&k, &serde_json::json!({"source": s}), "x").unwrap();
+                }
+                let admin = serde_json::json!({"sources": ["crm", "shop"], "subject": "admin", "roles": ["admin"]});
+                let before = head(&k);
+                let preview = tool_sources_ontology(
+                    &k,
+                    &serde_json::json!({"sources": ["crm", "shop"], "preview": true}),
+                    "x",
+                )
+                .unwrap();
+                assert_eq!(head(&k), before, "the preview wrote");
+
+                let first = tool_sources_proposals(&k, &admin, "x").unwrap();
+                assert_eq!(first["already_recorded"], false, "{first}");
+                assert!(first["proposals"].as_u64().unwrap() > 3, "{first}");
+                assert_eq!(first["fingerprints"], preview["fingerprints"]);
+                let after = head(&k);
+                let again = tool_sources_proposals(&k, &admin, "x").unwrap();
+                assert_eq!(
+                    (again["already_recorded"].clone(), again["run"].clone()),
+                    (serde_json::json!(true), first["run"].clone())
+                );
+                assert_eq!(head(&k), after, "a retry wrote");
+
+                let identity = |k: &Kernel| -> CompatibilityImpact {
+                    stored(k, None, PROPOSAL_TYPE)
+                        .iter()
+                        .map(|ko| ProposalDef::from_property_map(&ko.properties).unwrap())
+                        .find(|p| {
+                            p.kind == ProposalKind::Identity
+                                && format!("{:?}", p.candidate).contains("crm.customers")
+                        })
+                        .expect("a key proposal for crm.customers")
+                        .impact
+                };
+                assert_eq!(identity(&k), CompatibilityImpact::New);
+
+                // publish the key: the published ontology the next run reads has changed
+                let pin = serde_json::json!({"sources": ["crm", "shop"], "preview": false, "fingerprints": preview["fingerprints"],
+                    "identities": {"crm.customers": ["id"]}, "subject": "admin", "roles": ["admin"]});
+                tool_sources_ontology(&k, &pin, "x").expect("publish");
+                let next = tool_sources_proposals(&k, &admin, "x").unwrap();
+                assert_eq!(next["already_recorded"], false, "{next}");
+                assert_ne!(next["run"], first["run"]);
+                assert_eq!(identity(&k), CompatibilityImpact::AlreadyPublished);
+
+                let e = tool_sources_proposals(&k, &serde_json::json!({"sources": []}), "x")
+                    .unwrap_err();
+                assert!(e.starts_with(crate::sources::INVALID), "{e}");
+                let e = tool_sources_proposals(&k, &serde_json::json!({"sources": ["nope"], "subject": "admin", "roles": ["admin"]}), "x").unwrap_err();
+                assert!(!e.is_empty());
+            },
+        );
+    }
+
+    /// MCP records a run too, as `record_discovery_run`: admin only, and in the session's own
+    /// tenant whatever tenant the call names; a retry over REST finds the same run.
+    #[test]
+    fn mcp_records_a_run_as_admin_in_the_sessions_tenant() {
+        use crate::session::{inject_for_session, McpSession, TrustMode};
+        use crate::sources::service::tool_sources_discover;
+        use crate::sources::testkit::{conn, crm_db, shop_db, sqlite_source};
+        use crate::sources::with_test_sources;
+        let (crm, shop) = (crm_db("mcp-crm"), shop_db("mcp-shop"));
+        let _serial = crate::http::ontology_serial();
+        with_test_sources(
+            vec![
+                sqlite_source("crm", Some("acme")),
+                sqlite_source("shop", Some("acme")),
+            ],
+            vec![("crm".into(), conn(&crm)), ("shop".into(), conn(&shop))],
+            || {
+                let k = kernel();
+                for s in ["crm", "shop"] {
+                    tool_sources_discover(
+                        &k,
+                        &serde_json::json!({"source": s, "tenant": "acme"}),
+                        "x",
+                    )
+                    .unwrap();
+                }
+                let txns: crate::tools::TxnRegistry = crate::Mutex::new(crate::HashMap::new());
+                let call_as = |tenant: Option<&str>, roles: &[&str]| {
+                    let mut session = McpSession {
+                        agent_id: "probe".into(),
+                        tenant: tenant.map(String::from),
+                        roles: roles.iter().map(|r| r.to_string()).collect(),
+                        trust_mode: TrustMode::Tcp,
+                        ..Default::default()
+                    };
+                    // the call names another tenant: the session's tenant must win
+                    let args = inject_for_session(
+                        &serde_json::json!({"sources": ["crm", "shop"], "tenant": "globex"}),
+                        &session,
+                    );
+                    crate::tool_registry::call_tool(
+                        &k,
+                        "record_discovery_run",
+                        &args,
+                        "x",
+                        &mut session,
+                        None,
+                        &txns,
+                    )
+                };
+                let call = |roles: &[&str]| call_as(Some("acme"), roles);
+                // an untenanted token cannot name a tenant: its `tenant` is dropped, and acme's
+                // sources are not found outside acme
+                let untenanted = format!("{:?}", call_as(None, &["admin"]));
+                assert!(untenanted.contains("source not found"), "{untenanted}");
+                assert_eq!(reserved(&k, None), 0, "an untenanted call wrote");
+                for roles in [&["developer"][..], &["operator"], &["agent"], &["viewer"]] {
+                    let denied = call(roles);
+                    let text = format!("{denied:?}");
+                    assert!(
+                        text.contains("capability denied"),
+                        "{roles:?} recorded a run: {text}"
+                    );
+                }
+                assert_eq!(reserved(&k, Some("acme")), 0, "a refused call wrote");
+
+                let out = call(&["admin"]).expect("admin records");
+                assert_eq!(out["isError"], false, "{out}");
+                let body: serde_json::Value =
+                    serde_json::from_str(out["content"][0]["text"].as_str().unwrap()).unwrap();
+                assert!(body["proposals"].as_u64().unwrap() > 3, "{body}");
+                assert_eq!(stored(&k, Some("acme"), RUN_TYPE).len(), 1);
+                assert_eq!(stored(&k, Some("globex"), RUN_TYPE).len(), 0);
+                let again = tool_sources_proposals(
+                    &k,
+                    &serde_json::json!({"sources": ["crm", "shop"], "tenant": "acme",
+                        "subject": "admin", "roles": ["admin"]}),
+                    "x",
+                )
+                .unwrap();
+                assert_eq!(
+                    (again["already_recorded"].clone(), again["run"].clone()),
+                    (serde_json::json!(true), body["run"].clone())
+                );
+            },
+        );
+    }
+}

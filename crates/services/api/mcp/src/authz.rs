@@ -142,6 +142,8 @@ pub(crate) fn check_capability(
         ("invalidate", &["operator"]),
         ("resolve_conflict", &["arbiter"]),
         ("resolve_conflict_by_authority", &["arbiter"]),
+        // the MCP twin of the admin-only REST route that records discovery runs
+        ("record_discovery_run", &["admin"]),
     ];
 
     for (restricted_tool, allowed_roles) in restricted {

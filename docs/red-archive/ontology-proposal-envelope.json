@@ -1,0 +1,9 @@
+{
+  "id": "ontology-proposal-envelope",
+  "pre_fix_commit": "b5998f29836c5e6c0b1476b5b47284833ab2b781",
+  "command": "cargo test -p aikoql-kernel --test ontology_proposals",
+  "captured_at": "2026-12-05T13:39:50Z",
+  "captured_head": "b5998f29836c5e6c0b1476b5b47284833ab2b781",
+  "exit_code": 101,
+  "note": "Captured on b5998f29 with only the new test file in the tree: the proposal module did not exist, so the test failed to compile (unresolved import)."
+}

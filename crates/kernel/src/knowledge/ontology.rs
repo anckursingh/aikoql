@@ -278,7 +278,7 @@ pub struct Extra(BTreeMap<String, Value>);
 
 impl Extra {
     /// The entries of `m` whose keys are not in `known`.
-    fn unknown(m: &BTreeMap<String, Value>, known: &[&str]) -> Extra {
+    pub(crate) fn unknown(m: &BTreeMap<String, Value>, known: &[&str]) -> Extra {
         Extra(
             m.iter()
                 .filter(|(k, _)| !known.contains(&k.as_str()))
@@ -288,8 +288,15 @@ impl Extra {
     }
 
     /// The start of an encoded map: the kept keys, which the known keys are written over.
-    fn base(&self) -> BTreeMap<String, Value> {
+    pub(crate) fn base(&self) -> BTreeMap<String, Value> {
         self.0.clone()
+    }
+
+    /// Both sets of kept keys; where both hold a key, `later`'s value.
+    pub(crate) fn merged_under(&self, later: &Extra) -> Extra {
+        let mut m = self.0.clone();
+        m.extend(later.0.iter().map(|(k, v)| (k.clone(), v.clone())));
+        Extra(m)
     }
 
     pub fn get(&self, key: &str) -> Option<&Value> {
@@ -347,7 +354,7 @@ const ASSERT_KEYS: &[&str] = &["class", "key_column", "properties", "rank"];
 // ---------------------------------------------------------------------------
 
 /// The type name of a stored value, for errors.
-fn kind(v: &Value) -> &'static str {
+pub(crate) fn kind(v: &Value) -> &'static str {
     match v {
         Value::Null => "null",
         Value::Bool(_) => "a boolean",
@@ -360,12 +367,16 @@ fn kind(v: &Value) -> &'static str {
     }
 }
 
-fn wrong(what: &str, key: &str, want: &str, got: &Value) -> KError {
+pub(crate) fn wrong(what: &str, key: &str, want: &str, got: &Value) -> KError {
     KError::InvalidObject(format!("{what} {key}: expected {want}, got {}", kind(got)))
 }
 
 /// A key that is absent or null is `None`; present, it must be text.
-fn opt_text(m: &BTreeMap<String, Value>, key: &str, what: &str) -> KResult<Option<String>> {
+pub(crate) fn opt_text(
+    m: &BTreeMap<String, Value>,
+    key: &str,
+    what: &str,
+) -> KResult<Option<String>> {
     match m.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(Value::Text(s)) => Ok(Some(s.clone())),
@@ -395,7 +406,11 @@ fn opt_u32(m: &BTreeMap<String, Value>, key: &str, what: &str) -> KResult<Option
     }
 }
 
-fn opt_list<'a>(m: &'a BTreeMap<String, Value>, key: &str, what: &str) -> KResult<&'a [Value]> {
+pub(crate) fn opt_list<'a>(
+    m: &'a BTreeMap<String, Value>,
+    key: &str,
+    what: &str,
+) -> KResult<&'a [Value]> {
     match m.get(key) {
         None | Some(Value::Null) => Ok(&[]),
         Some(Value::List(l)) => Ok(l),
@@ -413,7 +428,11 @@ fn item_map<'a>(v: &'a Value, list: &str, i: usize) -> KResult<&'a BTreeMap<Stri
     }
 }
 
-fn text_list(m: &BTreeMap<String, Value>, key: &str, what: &str) -> KResult<Vec<String>> {
+pub(crate) fn text_list(
+    m: &BTreeMap<String, Value>,
+    key: &str,
+    what: &str,
+) -> KResult<Vec<String>> {
     opt_list(m, key, what)?
         .iter()
         .map(|v| match v {
@@ -445,7 +464,7 @@ fn diagnostic(code: &str, koid: Option<&KOID>) -> KError {
     diagnostic_at(code, koid, "schema_version")
 }
 
-fn diagnostic_at(code: &str, koid: Option<&KOID>, section: &str) -> KError {
+pub(crate) fn diagnostic_at(code: &str, koid: Option<&KOID>, section: &str) -> KError {
     let d = Diagnostic::new(code, koid, section).expect("a code and section in the table");
     KError::InvalidObject(d.to_string())
 }
@@ -477,7 +496,10 @@ fn shares_a_relationship_name(props: &PropertyMap) -> bool {
 /// The stored `schema_version`: `None` when absent, else a positive integer that fits a `u32`.
 /// Anything else (zero, negative, too large, null or another type) is refused as `ONT-CODEC-002`,
 /// without echoing the value.
-fn stored_schema_version(props: &PropertyMap, koid: Option<&KOID>) -> KResult<Option<u32>> {
+pub(crate) fn stored_schema_version(
+    props: &PropertyMap,
+    koid: Option<&KOID>,
+) -> KResult<Option<u32>> {
     match props.get("schema_version") {
         None => Ok(None),
         Some(Value::Int(n)) if *n >= 1 => u32::try_from(*n)

@@ -1,0 +1,9 @@
+{
+  "id": "rest-graph-reads-filters",
+  "pre_fix_commit": "316d5ba3e68c84fcf9e050c3a05378fcb5225eb5",
+  "command": "cargo test -p aikoql --bin aikoql api_rest::tests::the_graph_route_reads",
+  "captured_at": "2026-12-05T18:51:20Z",
+  "captured_head": "316d5ba3e68c84fcf9e050c3a05378fcb5225eb5",
+  "exit_code": 101,
+  "note": "RED: GET /api/v1/graph?type=Alpha&detail=1 returned every type and no properties: the REST router handed the graph route the path without its query string, so type, detail and tenant did nothing. GREEN: the router matches on the path alone and gives the graph route the full path."
+}

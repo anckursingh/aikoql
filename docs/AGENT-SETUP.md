@@ -24,7 +24,7 @@ Paste this to your agent:
      `.vscode/mcp.json`, ...):
      `{"mcpServers": {"aikoql": {"command": "npx", "args": ["-y", "@aikoql/aikoql@X.Y.Z", "serve", "./.aikoql/kb", "--tool-profile", "code"]}}}`
    **Keep `--tool-profile code`.** Every tool definition is sent to the model on every turn: the default profile lists
-   111 tools (about 14,000 tokens a turn), `code` lists the 4 a code lookup needs (about 900). Without it the server can
+   113 tools (about 14,500 tokens a turn), `code` lists the 4 a code lookup needs (about 900). Without it the server can
    cost more than a lookup saves.
    Add `.aikoql/` to `.gitignore` (it is local state and can be rebuilt).
 3. **Index the project.** `npx -y @aikoql/aikoql@X.Y.Z ingest-dir . ./.aikoql/kb --incremental`
@@ -84,7 +84,7 @@ usually has it ranked just below the cut. A different wording often finds what a
 matters less than the names the code uses: put those in the question.
 
 **Keep the tool list small.** If your tool list shows more than a handful of `aikoql` tools, the server was wired with
-the default profile (111 tools, about 14,000 tokens on every turn) and costs more than it saves: re-register it with
+the default profile (113 tools, about 14,500 tokens on every turn) and costs more than it saves: re-register it with
 `--tool-profile code` (4 tools, about 900 tokens).
 
 **Then read only what it names.** The answer is a map: function and type names, their files, their doc comments.

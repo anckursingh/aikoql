@@ -1,0 +1,9 @@
+{
+  "id": "ontology-record-leakage",
+  "pre_fix_commit": "3bec42b4adc12e22c8b88a2c7232a9587c89ce43",
+  "command": "cargo test -p aikoql --bin aikoql -- sources::proposals::tests::tenants_never_share_a_record api_rest::tests::a_write_only_discovery_may_make_is_forbidden",
+  "captured_at": "2026-12-05T14:18:47Z",
+  "captured_head": "3bec42b4adc12e22c8b88a2c7232a9587c89ce43",
+  "exit_code": 101,
+  "note": "RED: another tenant reading a tenant's run got ACCESS_DENIED where an id nothing was stored under gets NOT_FOUND, an existence oracle on content-derived ids; a forged record write over REST returned 400. GREEN: out-of-scope reads of the record types report not found, ONT-SEC-001 maps to 403, and a run is recorded only in the caller's tenant. With them: every tool surface refuses forged records and EVIDENCES edges, no SQLite row or Mongo document value in sample mode reaches a stored record, report or error, and forgetting a record in either mode does not break later runs. Three mutants (the not-found mapping, the 403, the tenant check) each turn a test red."
+}
