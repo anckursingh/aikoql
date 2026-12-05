@@ -1318,4 +1318,86 @@ mod tests {
             },
         );
     }
+
+    /// MCP records a run too, as `record_discovery_run`: admin only, and in the session's own
+    /// tenant whatever tenant the call names; a retry over REST finds the same run.
+    #[test]
+    fn mcp_records_a_run_as_admin_in_the_sessions_tenant() {
+        use crate::session::{inject_for_session, McpSession, TrustMode};
+        use crate::sources::service::tool_sources_discover;
+        use crate::sources::testkit::{conn, crm_db, shop_db, sqlite_source};
+        use crate::sources::with_test_sources;
+        let (crm, shop) = (crm_db("mcp-crm"), shop_db("mcp-shop"));
+        let _serial = crate::http::ontology_serial();
+        with_test_sources(
+            vec![
+                sqlite_source("crm", Some("acme")),
+                sqlite_source("shop", Some("acme")),
+            ],
+            vec![("crm".into(), conn(&crm)), ("shop".into(), conn(&shop))],
+            || {
+                let k = kernel();
+                for s in ["crm", "shop"] {
+                    tool_sources_discover(
+                        &k,
+                        &serde_json::json!({"source": s, "tenant": "acme"}),
+                        "x",
+                    )
+                    .unwrap();
+                }
+                let txns: crate::tools::TxnRegistry = crate::Mutex::new(crate::HashMap::new());
+                let call = |roles: &[&str]| {
+                    let mut session = McpSession {
+                        agent_id: "probe".into(),
+                        tenant: Some("acme".into()),
+                        roles: roles.iter().map(|r| r.to_string()).collect(),
+                        trust_mode: TrustMode::Tcp,
+                        ..Default::default()
+                    };
+                    // the call names another tenant: the session's tenant must win
+                    let args = inject_for_session(
+                        &serde_json::json!({"sources": ["crm", "shop"], "tenant": "globex"}),
+                        &session,
+                    );
+                    crate::tool_registry::call_tool(
+                        &k,
+                        "record_discovery_run",
+                        &args,
+                        "x",
+                        &mut session,
+                        None,
+                        &txns,
+                    )
+                };
+                for roles in [&["developer"][..], &["operator"], &["agent"], &["viewer"]] {
+                    let denied = call(roles);
+                    let text = format!("{denied:?}");
+                    assert!(
+                        text.contains("capability denied"),
+                        "{roles:?} recorded a run: {text}"
+                    );
+                }
+                assert_eq!(reserved(&k, Some("acme")), 0, "a refused call wrote");
+
+                let out = call(&["admin"]).expect("admin records");
+                assert_eq!(out["isError"], false, "{out}");
+                let body: serde_json::Value =
+                    serde_json::from_str(out["content"][0]["text"].as_str().unwrap()).unwrap();
+                assert!(body["proposals"].as_u64().unwrap() > 3, "{body}");
+                assert_eq!(stored(&k, Some("acme"), RUN_TYPE).len(), 1);
+                assert_eq!(stored(&k, Some("globex"), RUN_TYPE).len(), 0);
+                let again = tool_sources_proposals(
+                    &k,
+                    &serde_json::json!({"sources": ["crm", "shop"], "tenant": "acme",
+                        "subject": "admin", "roles": ["admin"]}),
+                    "x",
+                )
+                .unwrap();
+                assert_eq!(
+                    (again["already_recorded"].clone(), again["run"].clone()),
+                    (serde_json::json!(true), body["run"].clone())
+                );
+            },
+        );
+    }
 }

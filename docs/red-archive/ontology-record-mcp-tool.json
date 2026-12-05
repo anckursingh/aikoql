@@ -1,0 +1,9 @@
+{
+  "id": "ontology-record-mcp-tool",
+  "pre_fix_commit": "962869334aa534507a0142384748979caf0001bc",
+  "command": "cargo test -p aikoql --bin aikoql mcp_records_a_run_as_admin",
+  "captured_at": "2026-12-05T19:25:31Z",
+  "captured_head": "962869334aa534507a0142384748979caf0001bc",
+  "exit_code": 101,
+  "note": "RED: the MCP registry had no tool to record a discovery run (\"unknown tool: record_discovery_run\"), so recording was REST-only. GREEN: record_discovery_run dispatches to the same recorder as POST /api/v1/sources/proposals; the capability gate lets only admin call it (developer, operator, agent and viewer are refused and nothing is written), and a tenant-scoped TCP session records in its own tenant even when the call names another; a REST retry finds the same run."
+}

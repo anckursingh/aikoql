@@ -41,7 +41,7 @@ pub(crate) const TOOL_GROUPS: &[(&str, &str, &[&str])] = &[
     ]),
     ("ingestion", "documents, connectors, schema and ontology discovery, secret filtering", &[
         "document_ingest", "document_list", "document_status", "document_compile", "document_commit", "document_uncommit", "document_objects", "reconcile", "connector_bridge",
-        "filter_secrets", "discover_schema", "discover_ontology",
+        "filter_secrets", "discover_schema", "discover_ontology", "record_discovery_run",
     ]),
     ("engineering", "the engineering knowledge compiler: components, decisions, requirements, change validation", &[
         "explain_component", "explain_decision", "trace_requirement", "validate_change", "propose_update",
@@ -298,6 +298,7 @@ pub(crate) fn tools_list() -> J {
             {"name": "validate_change", "description": "Validate a proposed change: what knowledge entities, facts, and relations would be affected? Returns risk assessment. aikoql: VALIDATE CHANGE. (MRFC-0070-A6)", "inputSchema": {"type": "object", "properties": {"koid": {"type": "string"}, "change": {"type": "string", "description": "Change description"}, "subject": {"type": "string"}}, "required": ["koid", "change"]}},
             {"name": "propose_update", "description": "Propose a knowledge update: add/remove facts, update entities, add/remove relations. Enters reconciliation workflow (PROPOSED → VALIDATED → ACCEPTED/REJECTED). aikoql: PROPOSE KNOWLEDGE UPDATE. (MRFC-0070-A6)", "inputSchema": {"type": "object", "properties": {"koid": {"type": "string"}, "action": {"type": "string", "enum": ["add_fact", "remove_fact", "update_entity", "add_relation", "remove_relation"]}, "target_entity": {"type": "string"}, "new_facts": {"type": "array", "items": {"type": "string"}}, "remove_facts": {"type": "array", "items": {"type": "string"}}, "new_relations": {"type": "array", "items": {"type": "array", "items": {"type": "string"}}}, "justification": {"type": "string"}, "agent_id": {"type": "string"}, "subject": {"type": "string"}}, "required": ["koid", "action"]}},
             {"name": "discover_schema", "description": "Discover all types and their properties in the database (MRFC-0040 agent experience).", "inputSchema": {"type": "object", "properties": {}}},
+            {"name": "record_discovery_run", "description": "Record what discovery suggests for configured sources (keys, links, class merges, the draft ontology) as proposals with their evidence, in one transaction. Admin only. Approves and publishes nothing; recording the same sources again writes nothing. Same as POST /api/v1/sources/proposals.", "inputSchema": {"type": "object", "properties": {"sources": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 200, "description": "Configured source names, each discovered first"}, "tenant": {"type": "string", "description": "Tenant to record in; a tenant-scoped session always records in its own"}}, "required": ["sources"]}},
             {"name": "discover_ontology", "description": "Auto-discover an ontology from all stored Knowledge Objects: classes, properties, relationships, and source mappings (MRFC-0041). Saves the ontology as an Ontology KO.", "inputSchema": {"type": "object", "properties": {}}},
             {"name": "health", "description": "Health check with readiness, journal seq, journal lag, object count, connection pool, uptime (MRFC-0040).", "inputSchema": {"type": "object", "properties": {}}},
             {"name": "agent_memory", "description": "Store or retrieve agent memories with TTL. Write: key + value. Read: no key. agent_id defaults to the caller; over TCP it is always the token's agent. (MRFC-0040)", "inputSchema": {"type": "object", "properties": {"agent_id": {"type": "string"}, "key": {"type": "string"}, "value": {}, "ttl": {"type": "integer"}}}},
@@ -522,6 +523,9 @@ pub(crate) fn call_tool(
         "propose_update" => tool_propose_update(k, args, db_path),
         "discover_schema" => tool_discover_schema(k, args),
         "discover_ontology" => tool_discover_ontology(k, args),
+        "record_discovery_run" => {
+            crate::sources::proposals::tool_sources_proposals(k, args, db_path)
+        }
         "health" => tool_health(k).map(|h| crate::tools::admin::health_for(args, h)),
         "agent_memory" => tool_agent_memory(k, args),
         "memory_search" => tool_memory_search(k, args),
