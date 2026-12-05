@@ -5,6 +5,11 @@
     python3 benchmarks/scripts/ontology_compat.py downgrade --bin B --old-bin OLD --out O.json
     python3 benchmarks/scripts/ontology_compat.py newer-schema --bin B --old-bin OLD --out O.json
     python3 benchmarks/scripts/ontology_compat.py volume --bin B --dataset spider --out O.json
+    python3 benchmarks/scripts/ontology_compat.py preview-golden --bin B --golden DIR (--capture | --out O.json)
+
+preview-golden records (--capture) or compares the source-publish preview of a fixed set of sources: the
+device-intel case, Dataset A's SQLite source, the first ten prepared Spider databases and every BIRD one. DIR holds
+dataset content, so it belongs in the benchmark cache, never in the repository.
 
 The first three run on the seeded device-intelligence case (AIKOQL_BENCH_CH_URL and AIKOQL_BENCH_PG_URL, see
 scripts/case-device-intelligence/README.md). OLD is a build from before ontologies recorded their origin and schema
@@ -257,12 +262,66 @@ def check_newer_schema(new, old, work):
     return {"read": "schema_version 2 and its unknown section", "refused": statuses, "after_refusals": "unchanged"}
 
 
-def check_volume(new, dataset, work):
+GOLDEN_SPIDER = 10
+
+
+def prepared_cases(dataset):
     prepared = F.cache_dir() / "prepared" / f"{dataset}-v{od.STRIPPER_VERSION}.{od.SPLIT_VERSION}"
     truth = prepared / "truth.json"
     if not truth.is_file():
         raise CheckError(f"no prepared {dataset}: run ontology_bench.py run {dataset} first")
     cases = sorted(c["case"] for c in json.loads(truth.read_text(encoding="utf-8"))["cases"])
+    return prepared, cases
+
+
+def previews(new, work):
+    """The preview of each fixed source set, by name; nothing is published."""
+    import ontology_dataset_a as da
+    work = pathlib.Path(work)
+    work.mkdir(parents=True)
+    da.write_sqlite(da.generate(7, 200, "dev")["sources"]["shop"], work / "shop.sqlite")
+    sqlite = {"dataset_a.shop": work / "shop.sqlite"}
+    for dataset, take in (("spider", GOLDEN_SPIDER), ("bird_dev", None)):
+        prepared, cases = prepared_cases(dataset)
+        sqlite.update({f"{dataset}.{c}": prepared / "dbs" / f"{c}.sqlite" for c in cases[:take]})
+    store = device_store(work / "device")
+    srv = store.serve(new)
+    try:
+        for n in DEVICE:
+            srv.call(DISCOVER, {"source": n})
+        out = {"device_intel": srv.call(PUBLISH, {"sources": list(DEVICE), "preview": True})}
+    finally:
+        srv.stop()
+    names = sorted(sqlite)
+    store = Store(work / "sqlite", [(f"s{i}", "sqlite", f"OB_{i}") for i in range(len(names))],
+                  {f"OB_{i}": str(sqlite[n].resolve()) for i, n in enumerate(names)})
+    srv = store.serve(new)
+    try:
+        for i, n in enumerate(names):
+            srv.call(DISCOVER, {"source": f"s{i}"})
+            out[n] = srv.call(PUBLISH, {"sources": [f"s{i}"], "preview": True})
+    finally:
+        srv.stop()
+    return out
+
+
+def check_preview_golden(new, golden, capture, work):
+    golden = pathlib.Path(golden)
+    got = previews(new, work)
+    if capture:
+        golden.mkdir(parents=True, exist_ok=False)
+        for name, preview in got.items():
+            (golden / f"{name}.json").write_text(json.dumps(preview, sort_keys=True, indent=1) + "\n", encoding="utf-8")
+        return {"captured": len(got)}
+    want = {p.stem: json.loads(p.read_text(encoding="utf-8")) for p in golden.glob("*.json")}
+    expect(sorted(want) == sorted(got), f"the golden holds {sorted(want)}, the run {sorted(got)}")
+    changed = {n: diff(want[n], got[n])[:5] for n in sorted(got) if diff(want[n], got[n])}
+    expect(not changed, f"previews changed: {changed}")
+    return {"previews": len(got), "unchanged": True}
+
+
+def check_volume(new, dataset, work):
+    prepared, cases = prepared_cases(dataset)
     envs = {f"OB_{i}": str((prepared / "dbs" / f"{c}.sqlite").resolve()) for i, c in enumerate(cases)}
     store = Store(work, [(c, "sqlite", f"OB_{i}") for i, c in enumerate(cases)], envs)
     publishes, failed = [], []
@@ -305,10 +364,13 @@ def check_volume(new, dataset, work):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("publish-restart", "downgrade", "newer-schema", "volume"):
+    for name in ("publish-restart", "downgrade", "newer-schema", "volume", "preview-golden"):
         s = sub.add_parser(name)
         s.add_argument("--bin", required=True)
-        s.add_argument("--out", required=True)
+        s.add_argument("--out", required=name != "preview-golden")
+        if name == "preview-golden":
+            s.add_argument("--golden", required=True)
+            s.add_argument("--capture", action="store_true")
         if name in ("downgrade", "newer-schema"):
             s.add_argument("--old-bin", required=True)
         if name == "volume":
@@ -323,8 +385,12 @@ def main(argv=None):
             result = check_downgrade(pin(a.bin), pin(a.old_bin), work)
         elif a.cmd == "newer-schema":
             result = check_newer_schema(pin(a.bin), pin(a.old_bin), work)
-        else:
+        elif a.cmd == "volume":
             result = check_volume(pin(a.bin), a.dataset, work)
+        else:
+            if not (a.capture or a.out):
+                raise CheckError("give --capture or --out")
+            result = check_preview_golden(pin(a.bin), a.golden, a.capture, work)
     except CheckError as e:
         print(f"{a.cmd}: {e} (work folder {work})", file=sys.stderr)
         return 1
@@ -337,7 +403,8 @@ def main(argv=None):
         summary["older_binary"] = {"version": _version(pin(a.old_bin)), "commit": built or None}
     if a.cmd == "volume":
         summary["dataset"] = a.dataset
-    pathlib.Path(a.out).write_text(json.dumps(summary, sort_keys=True, indent=1) + "\n", encoding="utf-8")
+    if a.out:
+        pathlib.Path(a.out).write_text(json.dumps(summary, sort_keys=True, indent=1) + "\n", encoding="utf-8")
     print(json.dumps(summary, sort_keys=True, indent=1))
     return 0
 
