@@ -1,0 +1,9 @@
+{
+  "id": "transact-epistemic-baseline",
+  "pre_fix_commit": "f5a8ba817e6f6179b7fe8ac3572875a5caf6712c",
+  "command": "cargo test -p aikoql-kernel --test transact_epistemic",
+  "captured_at": "2026-12-05T19:00:27Z",
+  "captured_head": "f5a8ba817e6f6179b7fe8ac3572875a5caf6712c",
+  "exit_code": 101,
+  "note": "RED: a transaction created objects with no epistemic_status, authority or scope (remember stamps them from the origin), wrote an update's extensions exactly as given so a generic update dropped them, and let a caller mint those kernel-managed keys. GREEN: remember and every transaction write share prepare_extensions (stamp on create, carry forward on update, the authority, validity and provenance rules) and the salience stamp; public transact and staged commits refuse caller-supplied managed keys; transact_records and schema migration stay trusted."
+}

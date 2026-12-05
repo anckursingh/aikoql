@@ -2036,10 +2036,167 @@ impl Kernel {
         self.tenants.usage(tenant)
     }
 
+    /// The extensions a write commits: the epistemic baseline stamped on a create (from the
+    /// write's origin), the head's epistemic and provenance keys carried into an update that does
+    /// not restate them, and the update rules on authority, validity and provenance enforced.
+    /// `remember` and every transaction write share it.
+    pub(crate) fn prepare_extensions(
+        req: &RememberRequest,
+        head: Option<&KnowledgeObject>,
+    ) -> KResult<ExtensionMap> {
+        let creating = head.is_none();
+        // v0.3 K1: prepare extensions so every committed KO carries explicit
+        // epistemic metadata, and updates never silently drop it.
+        let mut extensions = req.extensions.clone();
+        if creating {
+            // Stamp defaults for writes that declare none — the kernel, not
+            // the caller, owns the epistemic baseline.
+            if !extensions.contains_key(KnowledgeObject::EXT_EPISTEMIC_STATUS) {
+                extensions.insert(
+                    KnowledgeObject::EXT_EPISTEMIC_STATUS.into(),
+                    Value::Text(EpistemicStatus::for_origin(&req.origin).as_str().into()),
+                );
+            }
+            if !extensions.contains_key("authority") {
+                extensions.insert(
+                    "authority".into(),
+                    Value::Text(Authority::for_origin(&req.origin).as_str().into()),
+                );
+            }
+            if !extensions.contains_key("scope") {
+                extensions.insert(
+                    "scope".into(),
+                    Value::Text(Scope::for_origin(&req.origin).as_str().into()),
+                );
+            }
+        } else {
+            let head = head.expect("an update has a head");
+            // Carry forward epistemic/provenance metadata the caller did not
+            // restate — updates used to replace the whole extension map.
+            for key in [
+                KnowledgeObject::EXT_EPISTEMIC_STATUS,
+                KnowledgeObject::EXT_EPISTEMIC_HISTORY,
+                KnowledgeObject::EXT_EVIDENCE,
+                KnowledgeObject::EXT_LIFECYCLE_HISTORY,
+                KnowledgeObject::EXT_CONTENT_TRUST,
+                KnowledgeObject::EXT_VALID_FROM,
+                KnowledgeObject::EXT_VALID_TO,
+                KnowledgeObject::EXT_DERIVATION,
+                KnowledgeObject::EXT_CONFIDENCE,
+                "authority",
+                "scope",
+                // AG-41: a generic update of a claimed KO must not silently
+                // drop the coordination claim.
+                "claim_holder",
+                "claim_until",
+            ] {
+                if !extensions.contains_key(key) {
+                    if let Some(v) = head.extensions.get(key) {
+                        extensions.insert(key.into(), v.clone());
+                    }
+                }
+            }
+            // AG-41: a Null claim key is a deliberate removal (the
+            // release op) — strip it after carry-forward so the claim is
+            // not silently re-added.
+            for key in ["claim_holder", "claim_until"] {
+                if matches!(extensions.get(key), Some(Value::Null)) {
+                    extensions.remove(key);
+                }
+            }
+            // Authority is monotonic-up on ordinary updates; a downgrade
+            // requires an admin (explicit escalation path).
+            let parse_rank = |v: &Value| match v {
+                Value::Text(s) => Authority::from_str(s).map(|a| a.rank()),
+                _ => None,
+            };
+            if let (Some(head_a), Some(req_a)) = (
+                head.extensions.get("authority").and_then(parse_rank),
+                extensions.get("authority").and_then(parse_rank),
+            ) {
+                if req_a < head_a && !req.context.subject.is_admin() {
+                    return Err(KError::InvalidObject(format!(
+                        "authority downgrade ({} -> {}) requires admin",
+                        head_a, req_a
+                    )));
+                }
+            }
+            // MRFC-0060 Phase R12: source_artifact/revision are immutable once
+            // written; evidence is append-only — the head's list must be a
+            // prefix of the request's (entries never change or vanish).
+            // P1-1 (review): the effective interval must never invert —
+            // valid_from <= valid_to, checked here so no caller or internal
+            // op can commit a KO whose interval runs backwards. Equality is
+            // legal: a claim superseded/invalidated at its own assertion
+            // instant (or a future fact closed before it became valid) has a
+            // zero-duration interval and is valid nowhere — by design.
+            let int_of = |v: &Value| match v {
+                Value::Int(i) if *i >= 0 => Some(*i as u64),
+                _ => None,
+            };
+            if let (Some(f), Some(t)) = (
+                extensions
+                    .get(KnowledgeObject::EXT_VALID_FROM)
+                    .and_then(int_of),
+                extensions
+                    .get(KnowledgeObject::EXT_VALID_TO)
+                    .and_then(int_of),
+            ) {
+                if f > t {
+                    return Err(KError::InvalidObject(format!(
+                        "valid interval must satisfy valid_from <= valid_to (got {f} > {t})"
+                    )));
+                }
+            }
+            // MRFC-0060 Phase R12: source_artifact/revision are immutable once
+            // written; evidence is append-only — the head's list must be a
+            // prefix of the request's (entries never change or vanish).
+            for key in &["source_artifact", "revision"] {
+                if head.extensions.contains_key(*key)
+                    && extensions.get(*key) != head.extensions.get(*key)
+                {
+                    return Err(KError::InvalidObject(format!(
+                        "provenance field '{}' is immutable — cannot be changed after creation",
+                        key
+                    )));
+                }
+            }
+            match head.extensions.get(KnowledgeObject::EXT_EVIDENCE) {
+                Some(Value::List(head_ev)) => match extensions.get(KnowledgeObject::EXT_EVIDENCE) {
+                    Some(Value::List(req_ev))
+                        if req_ev.len() >= head_ev.len()
+                            && req_ev[..head_ev.len()] == head_ev[..] => {}
+                    _ => {
+                        return Err(KError::InvalidObject(
+                                "provenance field 'evidence' is append-only — existing entries cannot be changed or removed"
+                                    .into(),
+                            ));
+                    }
+                },
+                // Legacy non-list evidence keeps the strict equality rule.
+                Some(other) if extensions.get(KnowledgeObject::EXT_EVIDENCE) == Some(other) => {}
+                Some(_) => {
+                    return Err(KError::InvalidObject(
+                        "provenance field 'evidence' is immutable — cannot be changed after creation"
+                            .into(),
+                    ));
+                }
+                None => {}
+            }
+        }
+        Ok(extensions)
+    }
+
     /// Public entry point: the epistemic-metadata boundary. Kernel-managed
     /// extension keys are rejected here so no external caller can mint a
     /// Verified claim, a forged authority, or a fabricated evidence trail.
     pub fn remember(&self, req: RememberRequest) -> KResult<Remembered> {
+        Self::refuse_managed_extensions(&req)?;
+        self.remember_trusted(req)
+    }
+
+    /// A caller may not supply a kernel-managed extension key, on any public write path.
+    fn refuse_managed_extensions(req: &RememberRequest) -> KResult<()> {
         for key in Self::KERNEL_MANAGED_EXTENSIONS {
             if req.extensions.contains_key(*key) {
                 return Err(KError::InvalidObject(format!(
@@ -2049,7 +2206,7 @@ impl Kernel {
                 )));
             }
         }
-        self.remember_trusted(req)
+        Ok(())
     }
 
     /// AG-13: recall records which KOs the agent saw. Counts are
@@ -2299,145 +2456,7 @@ impl Kernel {
             });
         }
         let creating = head.is_none();
-        // v0.3 K1: prepare extensions so every committed KO carries explicit
-        // epistemic metadata, and updates never silently drop it.
-        let mut extensions = req.extensions.clone();
-        if creating {
-            // Stamp defaults for writes that declare none — the kernel, not
-            // the caller, owns the epistemic baseline.
-            if !extensions.contains_key(KnowledgeObject::EXT_EPISTEMIC_STATUS) {
-                extensions.insert(
-                    KnowledgeObject::EXT_EPISTEMIC_STATUS.into(),
-                    Value::Text(EpistemicStatus::for_origin(&req.origin).as_str().into()),
-                );
-            }
-            if !extensions.contains_key("authority") {
-                extensions.insert(
-                    "authority".into(),
-                    Value::Text(Authority::for_origin(&req.origin).as_str().into()),
-                );
-            }
-            if !extensions.contains_key("scope") {
-                extensions.insert(
-                    "scope".into(),
-                    Value::Text(Scope::for_origin(&req.origin).as_str().into()),
-                );
-            }
-        } else {
-            let head = head.as_ref().unwrap();
-            // Carry forward epistemic/provenance metadata the caller did not
-            // restate — updates used to replace the whole extension map.
-            for key in [
-                KnowledgeObject::EXT_EPISTEMIC_STATUS,
-                KnowledgeObject::EXT_EPISTEMIC_HISTORY,
-                KnowledgeObject::EXT_EVIDENCE,
-                KnowledgeObject::EXT_LIFECYCLE_HISTORY,
-                KnowledgeObject::EXT_CONTENT_TRUST,
-                KnowledgeObject::EXT_VALID_FROM,
-                KnowledgeObject::EXT_VALID_TO,
-                KnowledgeObject::EXT_DERIVATION,
-                KnowledgeObject::EXT_CONFIDENCE,
-                "authority",
-                "scope",
-                // AG-41: a generic update of a claimed KO must not silently
-                // drop the coordination claim.
-                "claim_holder",
-                "claim_until",
-            ] {
-                if !extensions.contains_key(key) {
-                    if let Some(v) = head.extensions.get(key) {
-                        extensions.insert(key.into(), v.clone());
-                    }
-                }
-            }
-            // AG-41: a Null claim key is a deliberate removal (the
-            // release op) — strip it after carry-forward so the claim is
-            // not silently re-added.
-            for key in ["claim_holder", "claim_until"] {
-                if matches!(extensions.get(key), Some(Value::Null)) {
-                    extensions.remove(key);
-                }
-            }
-            // Authority is monotonic-up on ordinary updates; a downgrade
-            // requires an admin (explicit escalation path).
-            let parse_rank = |v: &Value| match v {
-                Value::Text(s) => Authority::from_str(s).map(|a| a.rank()),
-                _ => None,
-            };
-            if let (Some(head_a), Some(req_a)) = (
-                head.extensions.get("authority").and_then(parse_rank),
-                extensions.get("authority").and_then(parse_rank),
-            ) {
-                if req_a < head_a && !req.context.subject.is_admin() {
-                    return Err(KError::InvalidObject(format!(
-                        "authority downgrade ({} -> {}) requires admin",
-                        head_a, req_a
-                    )));
-                }
-            }
-            // MRFC-0060 Phase R12: source_artifact/revision are immutable once
-            // written; evidence is append-only — the head's list must be a
-            // prefix of the request's (entries never change or vanish).
-            // P1-1 (review): the effective interval must never invert —
-            // valid_from <= valid_to, checked here so no caller or internal
-            // op can commit a KO whose interval runs backwards. Equality is
-            // legal: a claim superseded/invalidated at its own assertion
-            // instant (or a future fact closed before it became valid) has a
-            // zero-duration interval and is valid nowhere — by design.
-            let int_of = |v: &Value| match v {
-                Value::Int(i) if *i >= 0 => Some(*i as u64),
-                _ => None,
-            };
-            if let (Some(f), Some(t)) = (
-                extensions
-                    .get(KnowledgeObject::EXT_VALID_FROM)
-                    .and_then(int_of),
-                extensions
-                    .get(KnowledgeObject::EXT_VALID_TO)
-                    .and_then(int_of),
-            ) {
-                if f > t {
-                    return Err(KError::InvalidObject(format!(
-                        "valid interval must satisfy valid_from <= valid_to (got {f} > {t})"
-                    )));
-                }
-            }
-            // MRFC-0060 Phase R12: source_artifact/revision are immutable once
-            // written; evidence is append-only — the head's list must be a
-            // prefix of the request's (entries never change or vanish).
-            for key in &["source_artifact", "revision"] {
-                if head.extensions.contains_key(*key)
-                    && extensions.get(*key) != head.extensions.get(*key)
-                {
-                    return Err(KError::InvalidObject(format!(
-                        "provenance field '{}' is immutable — cannot be changed after creation",
-                        key
-                    )));
-                }
-            }
-            match head.extensions.get(KnowledgeObject::EXT_EVIDENCE) {
-                Some(Value::List(head_ev)) => match extensions.get(KnowledgeObject::EXT_EVIDENCE) {
-                    Some(Value::List(req_ev))
-                        if req_ev.len() >= head_ev.len()
-                            && req_ev[..head_ev.len()] == head_ev[..] => {}
-                    _ => {
-                        return Err(KError::InvalidObject(
-                                "provenance field 'evidence' is append-only — existing entries cannot be changed or removed"
-                                    .into(),
-                            ));
-                    }
-                },
-                // Legacy non-list evidence keeps the strict equality rule.
-                Some(other) if extensions.get(KnowledgeObject::EXT_EVIDENCE) == Some(other) => {}
-                Some(_) => {
-                    return Err(KError::InvalidObject(
-                        "provenance field 'evidence' is immutable — cannot be changed after creation"
-                            .into(),
-                    ));
-                }
-                None => {}
-            }
-        }
+        let mut extensions = Self::prepare_extensions(req, head.as_ref())?;
         // MRFC-0060 Phase C6: compute write-set for incremental constraint evaluation.
         let write_set: Option<HashSet<String>> = if creating {
             // A create writes exactly the request's properties — that IS the write-set.
@@ -2788,6 +2807,9 @@ impl Kernel {
     /// Idempotency keys inside transaction requests are not supported: a batch
     /// is already atomic and the caller can use an external idempotency token.
     pub fn transact(&self, ops: Vec<TransactionOp>) -> KResult<Vec<Remembered>> {
+        for op in &ops {
+            Self::refuse_managed_extensions(&op.request)?;
+        }
         Ok(self.transact_inner(ops, None, None, false)?.0)
     }
 
@@ -2819,6 +2841,9 @@ impl Kernel {
         ops: Vec<TransactionOp>,
         txn_id: &str,
     ) -> KResult<(Vec<Remembered>, bool)> {
+        for op in &ops {
+            Self::refuse_managed_extensions(&op.request)?;
+        }
         self.transact_inner(ops, None, Some(txn_id), false)
     }
 
@@ -2993,6 +3018,10 @@ impl Kernel {
                     }
                 }
             }
+            // the same epistemic baseline and update rules as a single write
+            let mut extensions = Self::prepare_extensions(req, r.head.as_ref())?;
+            let salience = authority_factor(&extensions);
+            extensions.insert(KnowledgeObject::EXT_SALIENCE.into(), Value::Float(salience));
             let ko = KnowledgeObject {
                 koid: r.koid,
                 version: r.cur_v + 1,
@@ -3016,7 +3045,7 @@ impl Kernel {
                         state: LifecycleState::Draft,
                         origin: req.origin.clone(),
                     }),
-                extensions: req.extensions.clone(),
+                extensions,
             };
             // MRFC-0060 Phase C6: write-set for incremental constraint evaluation.
             let tx_write_set: Option<HashSet<String>> = if r.creating {

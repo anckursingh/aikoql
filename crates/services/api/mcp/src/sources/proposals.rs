@@ -9,8 +9,8 @@ use aikoql_kernel::knowledge::proposal::{
     PROPOSAL_TYPE, RUN_TYPE,
 };
 use aikoql_kernel::{
-    Authority, Direction, KError, Kernel, KnowledgeContext, KnowledgeObject, Metadata,
-    RelationshipRef, RememberRequest, Scope, TransactionOp, Value, KOID,
+    Direction, KError, Kernel, KnowledgeContext, KnowledgeObject, Metadata, RelationshipRef,
+    RememberRequest, TransactionOp, Value, KOID,
 };
 use std::collections::BTreeMap;
 
@@ -74,24 +74,11 @@ fn existing(
 }
 
 /// A new record. Discovery derived it: the caller only asked for it to be recorded and approved
-/// nothing. A transaction does not stamp these, so the recorder does.
-fn create(
-    ctx: &KnowledgeContext,
-    ty: &str,
-    tenant: Option<&str>,
-    id: KOID,
-    status: EpistemicStatus,
-) -> RememberRequest {
+/// nothing, so the kernel stamps it from origin Reason (inferred, agent_derived, global).
+fn create(ctx: &KnowledgeContext, ty: &str, tenant: Option<&str>, id: KOID) -> RememberRequest {
     let mut r = RememberRequest::create(ctx.clone(), meta(ty, tenant));
     r.koid = Some(id);
     r.origin = Origin::Reason;
-    for (key, v) in [
-        (KnowledgeObject::EXT_EPISTEMIC_STATUS, status.as_str()),
-        ("authority", Authority::for_origin(&r.origin).as_str()),
-        ("scope", Scope::for_origin(&r.origin).as_str()),
-    ] {
-        r.extensions.insert(key.into(), Value::Text(v.into()));
-    }
     r
 }
 
@@ -161,9 +148,13 @@ pub(crate) fn plan_run(
     let mut ops = Vec::new();
     for (id, e) in &evidence {
         if existing(k, ctx, id, EVIDENCE_TYPE)?.is_none() {
-            // evidence says what was seen in a source's schema, not what was concluded from it
-            let mut r = create(ctx, EVIDENCE_TYPE, tenant, *id, EpistemicStatus::Observed);
+            let mut r = create(ctx, EVIDENCE_TYPE, tenant, *id);
             r.properties = e.to_property_map();
+            // evidence says what was seen in a source's schema, not what was concluded from it
+            r.extensions.insert(
+                KnowledgeObject::EXT_EPISTEMIC_STATUS.into(),
+                Value::Text(EpistemicStatus::Observed.as_str().into()),
+            );
             ops.push(TransactionOp::new(ctx.clone(), r));
         }
     }
@@ -176,7 +167,7 @@ pub(crate) fn plan_run(
         }
         let r = match existing(k, ctx, id, PROPOSAL_TYPE)? {
             None => {
-                let mut r = create(ctx, PROPOSAL_TYPE, tenant, *id, EpistemicStatus::Inferred);
+                let mut r = create(ctx, PROPOSAL_TYPE, tenant, *id);
                 r.properties = p.to_property_map();
                 r.relationships = evidences(p);
                 r
@@ -192,8 +183,7 @@ pub(crate) fn plan_run(
                 }
                 let mut r = RememberRequest::update(ctx.clone(), *id, meta(PROPOSAL_TYPE, tenant));
                 r.expected_version = Some(ko.version);
-                // a transaction writes these as given: keep the stored ones
-                r.extensions = ko.extensions.clone();
+                // a write replaces the vector as given, as remember does: keep the stored one
                 r.semantic = ko.semantic.clone();
                 r.properties = merged.to_property_map();
                 r.relationships = evidences(&merged);
@@ -204,7 +194,7 @@ pub(crate) fn plan_run(
     }
     run.proposal_count = set.len() as u64;
     run.evidence_count = evidence.len() as u64;
-    let mut r = create(ctx, RUN_TYPE, tenant, run_id, EpistemicStatus::Inferred);
+    let mut r = create(ctx, RUN_TYPE, tenant, run_id);
     r.properties = run.to_property_map();
     ops.push(TransactionOp::new(ctx.clone(), r));
     let report = RunReport {
