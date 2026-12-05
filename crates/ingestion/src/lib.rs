@@ -283,6 +283,7 @@ pub use ontology_draft::{
     ClassStatus, DefinitionDraft, DraftClass, LinkSpec, SourceInput,
 };
 mod ontology_suggest;
+pub mod proposal_adapters;
 pub use ontology_suggest::{
     suggest_identities, suggest_links, suggest_merges, IdentitySuggestion, LinkSuggestion,
     MergeSuggestion, PropertyMatch,

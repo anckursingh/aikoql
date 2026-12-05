@@ -97,6 +97,13 @@ pub const DIAGNOSTIC_CODES: &[DiagnosticCode] = &[
         summary: "two relationships share a name and domain but differ",
         remediation: "keep one definition per name and domain, or rename one of them",
     },
+    DiagnosticCode {
+        code: "ONT-GOV-001",
+        area: "GOV",
+        severity: Severity::Warning,
+        summary: "the proposal comes from an experimental extractor that has not been evaluated",
+        remediation: "review it by hand before using it; it is not evidence on its own",
+    },
 ];
 
 /// A diagnostic about one stored ontology.
