@@ -7,7 +7,7 @@
 
 use aikoql_kernel::knowledge::proposal::{
     evidence_id, proposal_id, Basis, CompatibilityImpact, EvidenceDef, EvidenceKind, ProposalDef,
-    ProposalKind, ProposalStatus, Signal, SourceRef, EVIDENCE_TYPE, PROPOSAL_TYPE,
+    ProposalKind, ProposalSet, ProposalStatus, Signal, SourceRef, EVIDENCE_TYPE, PROPOSAL_TYPE,
 };
 use aikoql_kernel::*;
 use std::collections::BTreeMap;
@@ -471,4 +471,155 @@ fn unknown_keys_survive_any_seeded_round_trip() {
         assert_eq!(e.to_property_map(), m, "seed {seed}");
     }
     assert!(exercised > 0, "no seed added an unknown key");
+}
+
+// ---------------------------------------------------------------------------
+// Merging
+// ---------------------------------------------------------------------------
+
+/// A proposal of one fixed candidate, as one run saw it: seeded evidence, sources, warnings,
+/// unknown keys and scalars.
+fn seen_by(r: &mut Rng, n: u8) -> ProposalDef {
+    let mut p = proposal(
+        ProposalKind::Identity,
+        map(&[
+            ("container", t("crm.accounts")),
+            ("columns", Value::List(vec![t("id")])),
+        ]),
+    );
+    p.evidence_refs = (0..r.below(4))
+        .map(|_| run(r.below(6) as u8 + 10))
+        .collect();
+    p.source_refs = (0..r.below(3))
+        .map(|_| SourceRef {
+            source: ["crm", "shop"][r.below(2) as usize].into(),
+            snapshot: Some(format!("fp-{}", r.below(3))),
+            ..Default::default()
+        })
+        .collect();
+    p.warnings = (0..r.below(3))
+        .map(|_| ["ONT-REL-001", "ONT-REL-002"][r.below(2) as usize].into())
+        .collect();
+    p.score = Some(r.below(100) as f64 / 100.0);
+    p.created_at = r.below(4);
+    p.run = run(n);
+    let mut m = p.to_property_map();
+    if r.below(2) == 0 {
+        m.insert(format!("x_run_{n}"), Value::Int(i64::from(n)));
+    }
+    ProposalDef::from_property_map(&m).unwrap()
+}
+
+fn sorted<T: Ord + Clone>(v: impl IntoIterator<Item = T>) -> Vec<T> {
+    let mut v: Vec<T> = v.into_iter().collect();
+    v.sort();
+    v.dedup();
+    v
+}
+
+#[test]
+fn merge_keeps_every_evidence() {
+    for seed in 1..=iters() {
+        let mut r = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        let (a, b, c) = (seen_by(&mut r, 1), seen_by(&mut r, 2), seen_by(&mut r, 3));
+        let ab_c = a.merge(&b).unwrap().merge(&c).unwrap();
+        // every order gives the same proposal
+        for (x, y, z) in [
+            (&a, &c, &b),
+            (&b, &a, &c),
+            (&b, &c, &a),
+            (&c, &a, &b),
+            (&c, &b, &a),
+        ] {
+            assert_eq!(x.merge(y).unwrap().merge(z).unwrap(), ab_c, "seed {seed}");
+        }
+        assert_eq!(
+            a.merge(&b.merge(&c).unwrap()).unwrap(),
+            ab_c,
+            "seed {seed}: grouping"
+        );
+        assert_eq!(ab_c.merge(&ab_c).unwrap(), ab_c, "seed {seed}: idempotent");
+        assert_eq!(
+            ab_c.merge(&a).unwrap(),
+            ab_c,
+            "seed {seed}: a part adds nothing"
+        );
+        // nothing any run saw is lost
+        let all = [&a, &b, &c];
+        assert_eq!(
+            ab_c.evidence_refs,
+            sorted(all.iter().flat_map(|p| p.evidence_refs.clone())),
+            "seed {seed}"
+        );
+        assert_eq!(
+            ab_c.warnings,
+            sorted(all.iter().flat_map(|p| p.warnings.clone())),
+            "seed {seed}"
+        );
+        for p in all {
+            for s in &p.source_refs {
+                assert!(ab_c.source_refs.contains(s), "seed {seed}: lost {s:?}");
+            }
+            for (k, v) in p.extra.iter() {
+                assert_eq!(ab_c.extra.get(k), Some(v), "seed {seed}: lost {k}");
+            }
+        }
+        // what a run computed comes from the latest run
+        let latest = all.iter().max_by_key(|p| (p.created_at, p.run)).unwrap();
+        assert_eq!(
+            (ab_c.score, ab_c.run, ab_c.created_at),
+            (latest.score, latest.run, latest.created_at),
+            "seed {seed}"
+        );
+        assert_eq!(ab_c.id(Some("acme")).unwrap(), a.id(Some("acme")).unwrap());
+    }
+}
+
+#[test]
+fn proposals_with_different_ids_never_merge() {
+    let a = proposal(ProposalKind::Class, map(&[("name", t("A"))]));
+    for b in [
+        proposal(ProposalKind::Class, map(&[("name", t("B"))])),
+        proposal(ProposalKind::Term, map(&[("name", t("A"))])),
+        ProposalDef {
+            policy_version: "names-v2".into(),
+            ..a.clone()
+        },
+        ProposalDef {
+            namespace: "other".into(),
+            ..a.clone()
+        },
+    ] {
+        assert!(a.merge(&b).is_err(), "{b:?}");
+    }
+}
+
+#[test]
+fn conflicting_candidates_stay_visible() {
+    let key = |cols: &[&str]| {
+        proposal(
+            ProposalKind::Identity,
+            map(&[
+                ("container", t("crm.accounts")),
+                ("columns", Value::List(cols.iter().map(|c| t(c)).collect())),
+            ]),
+        )
+    };
+    let (by_id, by_email) = (key(&["id"]), key(&["email"]));
+    let mut again = by_id.clone();
+    again.evidence_refs = vec![run(7)];
+    for order in [
+        vec![&by_id, &by_email, &again],
+        vec![&by_email, &again, &by_id],
+    ] {
+        let mut set = ProposalSet::new(Some("acme"));
+        for p in order {
+            set.add(p.clone()).unwrap();
+        }
+        let got: Vec<_> = set.iter().map(|(_, p)| p.candidate.clone()).collect();
+        assert_eq!(got.len(), 2, "two keys for one container are two proposals");
+        assert!(got.contains(&by_id.candidate) && got.contains(&by_email.candidate));
+        let id = by_id.id(Some("acme")).unwrap();
+        assert_eq!(set.get(&id).unwrap().evidence_refs, vec![run(7)]);
+    }
 }

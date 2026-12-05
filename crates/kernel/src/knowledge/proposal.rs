@@ -349,6 +349,108 @@ impl ProposalDef {
     }
 }
 
+impl ProposalDef {
+    /// Whether two records describe one proposal: what names it, apart from the tenant.
+    fn same_proposal(&self, other: &ProposalDef) -> bool {
+        (
+            &self.kind,
+            &self.namespace,
+            &self.candidate,
+            &self.policy_version,
+        ) == (
+            &other.kind,
+            &other.namespace,
+            &other.candidate,
+            &other.policy_version,
+        )
+    }
+
+    /// The order runs are merged in: the later run, then the content, breaks every tie.
+    fn recency(&self) -> (u64, KOID, Vec<u8>) {
+        (
+            self.created_at,
+            self.run,
+            encode_value(&Value::Map(self.to_property_map())),
+        )
+    }
+
+    /// One record of two that name the same proposal. Nothing either saw is lost: the evidence,
+    /// the source references, the warnings and the unknown keys are their union. What a run
+    /// computed (score, signals, status, impact, method) comes from the later run. The result
+    /// does not depend on the order of the two, or of a chain of merges.
+    pub fn merge(&self, other: &ProposalDef) -> KResult<ProposalDef> {
+        if !self.same_proposal(other) {
+            return Err(KError::InvalidObject(
+                "proposal: only records of one proposal merge".into(),
+            ));
+        }
+        let (early, late) = if self.recency() <= other.recency() {
+            (self, other)
+        } else {
+            (other, self)
+        };
+        let mut out = late.clone();
+        out.evidence_refs =
+            sorted_union(&early.evidence_refs, &late.evidence_refs, |k| k.0.to_vec());
+        out.warnings = sorted_union(&early.warnings, &late.warnings, |w| w.as_bytes().to_vec());
+        out.source_refs = sorted_union(&early.source_refs, &late.source_refs, |r| {
+            encode_value(&Value::Map(encode_source_ref(r)))
+        });
+        out.extra = early.extra.merged_under(&late.extra);
+        Ok(out)
+    }
+}
+
+/// The items of both lists, once each, in the order of their keys.
+fn sorted_union<T: Clone>(a: &[T], b: &[T], key: impl Fn(&T) -> Vec<u8>) -> Vec<T> {
+    let all: BTreeMap<Vec<u8>, T> = a.iter().chain(b).map(|x| (key(x), x.clone())).collect();
+    all.into_values().collect()
+}
+
+/// The proposals of one tenant by id. Adding a record of a proposal already held merges the two;
+/// different candidates are different proposals, so conflicting ones all stay visible.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ProposalSet {
+    tenant: Option<String>,
+    items: BTreeMap<KOID, ProposalDef>,
+}
+
+impl ProposalSet {
+    pub fn new(tenant: Option<&str>) -> Self {
+        ProposalSet {
+            tenant: tenant.map(String::from),
+            items: BTreeMap::new(),
+        }
+    }
+
+    /// Adds `p`, merged with the record already held under its id; returns the id.
+    pub fn add(&mut self, p: ProposalDef) -> KResult<KOID> {
+        let id = p.id(self.tenant.as_deref())?;
+        let merged = match self.items.get(&id) {
+            Some(held) => held.merge(&p)?,
+            None => p,
+        };
+        self.items.insert(id, merged);
+        Ok(id)
+    }
+
+    pub fn get(&self, id: &KOID) -> Option<&ProposalDef> {
+        self.items.get(id)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&KOID, &ProposalDef)> {
+        self.items.iter()
+    }
+
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+}
+
 impl EvidenceDef {
     pub fn id(&self, tenant: Option<&str>) -> KResult<KOID> {
         evidence_id(tenant, self)

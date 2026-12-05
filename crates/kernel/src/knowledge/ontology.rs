@@ -292,6 +292,13 @@ impl Extra {
         self.0.clone()
     }
 
+    /// Both sets of kept keys; where both hold a key, `later`'s value.
+    pub(crate) fn merged_under(&self, later: &Extra) -> Extra {
+        let mut m = self.0.clone();
+        m.extend(later.0.iter().map(|(k, v)| (k.clone(), v.clone())));
+        Extra(m)
+    }
+
     pub fn get(&self, key: &str) -> Option<&Value> {
         self.0.get(key)
     }
