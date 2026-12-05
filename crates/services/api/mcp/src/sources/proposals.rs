@@ -1105,6 +1105,100 @@ mod tests {
         );
     }
 
+    /// A recorded run holds every link the preview shows, and more: links to keys the same run
+    /// only suggests. Each of those names its target key, which the run proposes too.
+    #[test]
+    fn the_route_records_the_preview_links_and_links_to_keys_it_proposes() {
+        use crate::sources::ontology::tool_sources_ontology;
+        use crate::sources::service::tool_sources_discover;
+        use crate::sources::testkit::{conn, crm_db, make, shop_db, sqlite_source, tmp_db};
+        use crate::sources::with_test_sources;
+        type Link = (String, String, String);
+        // no declared keys: every key is a guess, and so is every link to one
+        let (a, b) = (tmp_db("links-a"), tmp_db("links-b"));
+        make(&a, "CREATE TABLE customer (customer_id INTEGER, email TEXT);\n             CREATE TABLE invoice (invoice_id INTEGER, customer_id INTEGER, total REAL);");
+        make(
+            &b,
+            "CREATE TABLE shipment (shipment_id INTEGER, invoice_id INTEGER, customer_id INTEGER);",
+        );
+        let (crm, shop) = (crm_db("links-crm"), shop_db("links-shop"));
+        let _serial = crate::http::ontology_serial();
+        for (names, dbs, extra_wanted) in [
+            (["a", "b"], [&a, &b], true),
+            (["crm", "shop"], [&crm, &shop], false),
+        ] {
+            with_test_sources(
+                names.iter().map(|n| sqlite_source(n, None)).collect(),
+                names
+                    .iter()
+                    .zip(dbs)
+                    .map(|(n, p)| (n.to_string(), conn(p)))
+                    .collect(),
+                || {
+                    let k = kernel();
+                    for s in names {
+                        tool_sources_discover(&k, &serde_json::json!({"source": s}), "x").unwrap();
+                    }
+                    let preview = tool_sources_ontology(
+                        &k,
+                        &serde_json::json!({"sources": names, "preview": true}),
+                        "x",
+                    )
+                    .unwrap();
+                    let shown: BTreeSet<Link> = preview["links"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|l| {
+                            let f = |k: &str| l[k].as_str().unwrap().to_string();
+                            (f("from"), f("name"), f("to"))
+                        })
+                        .collect();
+                    let admin = serde_json::json!({"sources": names, "subject": "admin", "roles": ["admin"]});
+                    tool_sources_proposals(&k, &admin, "x").unwrap();
+                    let all: Vec<ProposalDef> = stored(&k, None, PROPOSAL_TYPE)
+                        .iter()
+                        .map(|ko| ProposalDef::from_property_map(&ko.properties).unwrap())
+                        .collect();
+                    let field = |p: &ProposalDef, k: &str| match &p.candidate {
+                        Value::Map(m) => m.get(k).cloned(),
+                        _ => None,
+                    };
+                    let text = |p: &ProposalDef, k: &str| match field(p, k) {
+                        Some(Value::Text(t)) => t,
+                        other => panic!("{k}: {other:?}"),
+                    };
+                    let recorded: BTreeSet<Link> = all
+                        .iter()
+                        .filter(|p| p.method == "suggest_links")
+                        .map(|p| (text(p, "from"), text(p, "name"), text(p, "to")))
+                        .collect();
+                    let keys: Vec<(String, Vec<Value>)> = all
+                        .iter()
+                        .filter(|p| {
+                            p.kind == aikoql_kernel::knowledge::proposal::ProposalKind::Identity
+                        })
+                        .map(|p| match field(p, "columns") {
+                            Some(Value::List(c)) => (text(p, "container"), c),
+                            other => panic!("columns: {other:?}"),
+                        })
+                        .collect();
+                    assert!(
+                        recorded.is_superset(&shown),
+                        "{names:?}: {recorded:?} vs {shown:?}"
+                    );
+                    let extra: Vec<&Link> = recorded.difference(&shown).collect();
+                    assert_eq!(!extra.is_empty(), extra_wanted, "{names:?}: {extra:?}");
+                    for (_, _, to) in extra {
+                        let (container, column) = to.rsplit_once('.').unwrap();
+                        let key = (container.to_string(), vec![Value::Text(column.into())]);
+                        assert!(keys.contains(&key), "{to}: no key proposal in {keys:?}");
+                    }
+                },
+            );
+        }
+    }
+
     /// More merge suggestions than the cap: the preview and the record say how many were left
     /// out, with a code, instead of dropping them silently.
     #[test]

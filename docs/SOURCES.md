@@ -162,6 +162,9 @@ not at all. The response is
   is stored as a confidence.
 - **Evidence holds names, never values.** Evidence records say where something was seen and why (a column's
   name, a declared key, a naming match), with counts. No row value read from a source is stored, in any mode.
+- **Links.** A run proposes every link the preview shows, and also links to keys the same run only
+  suggests, each with that key's own proposal. The preview shows links only to declared or pinned keys, so
+  a run over sources without declared keys still proposes how they connect.
 - **Impact.** Each proposal says what publishing it would do to the published ontology the run read:
   `new`, `already_published` or `conflicts_with_published`.
 - **Ids come from content.** The same proposal from the same tenant always has the same id, so recording the
