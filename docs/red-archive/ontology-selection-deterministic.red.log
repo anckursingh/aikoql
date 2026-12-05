@@ -1,0 +1,12 @@
+   Compiling aikoql v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/services/api/mcp)
+error[E0432]: unresolved import `crate::http::select_active`
+    --> crates/services/api/mcp/src/tests.rs:1676:9
+     |
+1676 |     use crate::http::select_active;
+     |         ^^^^^^^^^^^^^-------------
+     |                      |
+     |                      no `select_active` in `http`
+
+For more information about this error, try `rustc --explain E0432`.
+error: could not compile `aikoql` (bin "aikoql" test) due to 1 previous error
+EXIT=101

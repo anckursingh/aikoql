@@ -343,7 +343,10 @@ mod draft_tests {
             .expect("draft decodes and validates as an OntologyDef");
         assert_eq!(def.classes.len(), 2);
         assert_eq!(def.mappings.len(), 2);
-        assert!(def.relationships.contains_key("orders_customer_fk"));
+        assert!(def
+            .relationships_named("orders_customer_fk")
+            .next()
+            .is_some());
     }
 }
 

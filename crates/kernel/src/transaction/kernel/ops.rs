@@ -1112,6 +1112,8 @@ impl Kernel {
             .read()
             .unwrap()
             .authorize(&ctx.subject, &old, Action::Write)?;
+        // before the transition: a refusal after it would leave the supersession half applied
+        crate::knowledge::ontology::refuse_newer_ontology(&old, self.known_ontology_schema())?;
         // T-57 (P3-008): an idempotent replay converges instead of tripping
         // the "already superseded" guard. The key is scoped by the row's own
         // tenant — the tenant the write carried (T-52/T-50). The stored cell
@@ -1266,13 +1268,15 @@ impl Kernel {
             ));
         }
         let ctx = req.context.clone();
-        // Preflight: every source exists and is readable.
+        // Preflight: every source exists and is readable, and none is an ontology newer than
+        // this kernel writes (refused here, before the first of the merge's several writes).
         for s in &req.sources {
             let ko = self.head_object(s)?.ok_or(KError::NotFound(*s))?;
             self.auth
                 .read()
                 .unwrap()
                 .authorize(&ctx.subject, &ko, Action::Read)?;
+            crate::knowledge::ontology::refuse_newer_ontology(&ko, self.known_ontology_schema())?;
         }
         let props = match req.strategy {
             MergeStrategy::Manual => req.properties.clone().ok_or_else(|| {

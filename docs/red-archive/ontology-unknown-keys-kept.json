@@ -1,0 +1,9 @@
+{
+  "id": "ontology-unknown-keys-kept",
+  "pre_fix_commit": "13f7727d04827f84cbe3952dd45f0a9619abad7d",
+  "command": "cargo test -p aikoql-kernel --test ontology_unknown_keys",
+  "captured_at": "2026-12-05T07:53:46Z",
+  "captured_head": "13f7727d04827f84cbe3952dd45f0a9619abad7d",
+  "exit_code": 101,
+  "note": "structural RED: the tests were written first and do not compile on 13f7727d (no Extra type or extra fields)."
+}

@@ -65,6 +65,7 @@ fn enterprise_ontology() -> OntologyRegistry {
             parent: None,
             description: Some("A human being".into()),
             properties: Vec::new(),
+            ..Default::default()
         },
     );
     classes.insert(
@@ -74,6 +75,7 @@ fn enterprise_ontology() -> OntologyRegistry {
             parent: Some("Person".into()),
             description: Some("Employed person".into()),
             properties: Vec::new(),
+            ..Default::default()
         },
     );
     classes.insert(
@@ -83,18 +85,20 @@ fn enterprise_ontology() -> OntologyRegistry {
             parent: None,
             description: Some("Organizational unit".into()),
             properties: Vec::new(),
+            ..Default::default()
         },
     );
 
     let mut relationships = std::collections::BTreeMap::new();
     relationships.insert(
-        "belongsTo".into(),
+        ("belongsTo".into(), Some("Employee".into())),
         RelDef {
             name: "belongsTo".into(),
             domain: Some("Employee".into()),
             range: Some("Department".into()),
             cardinality: Some(Cardinality::OneToMany),
             max_count: None,
+            ..Default::default()
         },
     );
 
@@ -106,6 +110,7 @@ fn enterprise_ontology() -> OntologyRegistry {
             value_type: "Text".into(),
             required: true,
             nullable: false,
+            ..Default::default()
         },
     );
     property_defs.insert(
@@ -115,6 +120,7 @@ fn enterprise_ontology() -> OntologyRegistry {
             value_type: "Text".into(),
             required: false,
             nullable: false,
+            ..Default::default()
         },
     );
 
@@ -135,6 +141,7 @@ fn enterprise_ontology() -> OntologyRegistry {
             identity: Vec::new(),
             links: Vec::new(),
             asserts: Vec::new(),
+            ..Default::default()
         },
         MappingEntry {
             source: "mongodb".into(),
@@ -144,6 +151,7 @@ fn enterprise_ontology() -> OntologyRegistry {
             identity: Vec::new(),
             links: Vec::new(),
             asserts: Vec::new(),
+            ..Default::default()
         },
         MappingEntry {
             source: "postgres".into(),
@@ -153,6 +161,7 @@ fn enterprise_ontology() -> OntologyRegistry {
             identity: Vec::new(),
             links: Vec::new(),
             asserts: Vec::new(),
+            ..Default::default()
         },
     ];
 
@@ -163,6 +172,7 @@ fn enterprise_ontology() -> OntologyRegistry {
         relationships,
         property_defs,
         mappings,
+        ..Default::default()
     })
     .unwrap()
 }

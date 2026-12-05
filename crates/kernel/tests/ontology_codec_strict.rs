@@ -146,7 +146,10 @@ fn refused_naming(path: &[&str], v: Value, must_name: &[&str]) {
 #[test]
 fn the_base_fixture_decodes() {
     let d = OntologyDef::from_property_map(&base()).unwrap();
-    assert_eq!(d.relationships["uses"].max_count, Some(3));
+    assert_eq!(
+        d.relationships_named("uses").next().unwrap().max_count,
+        Some(3)
+    );
     assert_eq!(d.mappings[0].identity, vec!["tenant", "id"]);
 }
 
@@ -157,19 +160,29 @@ fn max_count_reads_back_exactly_every_u32_and_refuses_anything_else() {
         let d = decode_with(&rel, Some(Value::Int(n)))
             .unwrap_or_else(|e| panic!("max_count {n}: {e:?}"));
         assert_eq!(
-            d.relationships["uses"].max_count,
+            d.relationships_named("uses").next().unwrap().max_count,
             Some(n as u32),
             "max_count {n} changed"
         );
     }
     assert_eq!(
-        decode_with(&rel, None).unwrap().relationships["uses"].max_count,
+        decode_with(&rel, None)
+            .unwrap()
+            .relationships_named("uses")
+            .next()
+            .unwrap()
+            .max_count,
         None,
         "absent: unlimited"
     );
     // a JSON client's null is "not set", like an absent key
     assert_eq!(
-        decode_with(&rel, Some(Value::Null)).unwrap().relationships["uses"].max_count,
+        decode_with(&rel, Some(Value::Null))
+            .unwrap()
+            .relationships_named("uses")
+            .next()
+            .unwrap()
+            .max_count,
         None
     );
     for bad in [
@@ -215,12 +228,22 @@ fn an_unknown_cardinality_is_refused_not_dropped() {
         ("N:M", Cardinality::ManyToMany),
     ] {
         assert_eq!(
-            decode_with(&card, Some(t(s))).unwrap().relationships["uses"].cardinality,
+            decode_with(&card, Some(t(s)))
+                .unwrap()
+                .relationships_named("uses")
+                .next()
+                .unwrap()
+                .cardinality,
             Some(want)
         );
     }
     assert_eq!(
-        decode_with(&card, None).unwrap().relationships["uses"].cardinality,
+        decode_with(&card, None)
+            .unwrap()
+            .relationships_named("uses")
+            .next()
+            .unwrap()
+            .cardinality,
         None
     );
     for bad in [t("1:n"), t("one-to-many"), t(""), Value::Int(1)] {

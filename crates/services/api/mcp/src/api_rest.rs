@@ -86,6 +86,8 @@ pub fn route_v1(
                 400
             } else if let Some(c) = crate::sources::status_for(&msg) {
                 c
+            } else if let Some(c) = ontology_refusal_status(&msg) {
+                c
             } else if msg.contains("VERSION_CONFLICT")
                 || msg.starts_with(crate::tools::ingestion::STILL_PROCESSING)
                 || msg.starts_with(crate::tools::ingestion::INTERRUPTED)
@@ -112,6 +114,21 @@ pub fn route_v1(
             json_response(code, &json!({"error": msg}))
         }
     }
+}
+
+/// The status of a write refused with an ontology diagnostic. A schema version newer than this
+/// server can write, whether stored in the scope or sent in the request, is a conflict (409): only
+/// a newer server can make the write. Any other refusal is a bad request (400).
+fn ontology_refusal_status(msg: &str) -> Option<u16> {
+    use aikoql_kernel::knowledge::diagnostics::{Severity, DIAGNOSTIC_CODES};
+    let code = DIAGNOSTIC_CODES
+        .iter()
+        .find(|c| c.severity == Severity::Error && msg.contains(c.code))?;
+    Some(if code.code == "ONT-CODEC-001" {
+        409
+    } else {
+        400
+    })
 }
 
 fn route_inner(
@@ -1113,6 +1130,98 @@ mod tests {
         let err = crate::tools::tool_save_ontology(&k, &serde_json::json!({"definition": def(-1)}))
             .expect_err("the save tool refuses an out-of-range limit");
         assert!(err.contains("max_count"), "{err}");
+        m3_cleanup(k, db);
+    }
+
+    #[test]
+    fn m3_a_scope_with_a_newer_ontology_refuses_every_save() {
+        let _serial = crate::http::ontology_serial();
+        let (k, db) = m3_kernel("newer-schema");
+        let canary = "canary-9d2a-stored-text";
+        // A newer server stores a version-2 discovered ontology: no save here targets that object.
+        let newer = k.clone_handle().with_known_ontology_schema(2);
+        let mut def = m3_def("newer-ns", "NewerClass");
+        def["schema_version"] = serde_json::json!(2);
+        def["classes"][0]["description"] = serde_json::json!(canary);
+        crate::tools::tool_remember(
+            &newer,
+            &serde_json::json!({
+                "subject": "admin", "roles": ["admin"], "type_name": "Ontology",
+                "tags": ["auto-discovered"], "properties": def,
+            }),
+        )
+        .expect("the newer server stores it");
+        drop(newer);
+        let before = m3_ontology_kos(&k);
+        let logs = m3_warnings(|| {
+            for (path, body) in [
+                (
+                    "/api/v1/ontology",
+                    serde_json::json!({"definition": m3_def("mine", "Mine")}),
+                ),
+                ("/api/v1/discover-ontology", serde_json::json!({})),
+            ] {
+                let (status, out) = m3_call(&k, &db, "POST", path, body);
+                // the stored state is ahead of this server: a conflict, never a server error
+                assert_eq!(status, "409 Conflict", "{path}: {out}");
+                let text = out.to_string();
+                assert!(text.contains("ONT-CODEC-001"), "{path}: {text}");
+                assert!(!text.contains(canary), "{path} echoed stored text: {text}");
+            }
+        });
+        assert!(!logs.contains(canary), "a log echoed stored text: {logs}");
+        assert_eq!(
+            m3_ontology_kos(&k),
+            before,
+            "a refused save wrote an ontology"
+        );
+        // The newer ontology still reads, and another tenant's scope still saves.
+        let (status, body) = m3_call(&k, &db, "GET", "/api/v1/ontology", serde_json::json!({}));
+        assert_eq!(status, "200 OK", "{body}");
+        assert_eq!(
+            body["data"]["properties"]["namespace"], "newer-ns",
+            "{body}"
+        );
+        let (status, body) = m3_call(
+            &k,
+            &db,
+            "POST",
+            "/api/v1/ontology",
+            serde_json::json!({"definition": m3_def("acme", "AcmeClass"), "tenant": "acme"}),
+        );
+        assert_eq!(status, "200 OK", "{body}");
+        m3_cleanup(k, db);
+    }
+
+    #[test]
+    fn m3_an_ontology_the_kernel_refuses_is_a_bad_request() {
+        let _serial = crate::http::ontology_serial();
+        let (k, db) = m3_kernel("kernel-refusal");
+        let mut shared = m3_def("shared", "A");
+        shared["classes"] = serde_json::json!([{"name": "A"}, {"name": "B"}]);
+        shared["relationships"] = serde_json::json!([
+            {"name": "owns", "domain": "A", "range": "B"},
+            {"name": "owns", "domain": "B", "range": "A"},
+        ]);
+        let mut malformed = m3_def("malformed", "A");
+        malformed["schema_version"] = serde_json::json!(0);
+        for (code, path, body) in [
+            (
+                "ONT-REL-001",
+                "/api/v1/ontology",
+                serde_json::json!({"definition": shared}),
+            ),
+            (
+                "ONT-CODEC-002",
+                "/api/v1/remember",
+                serde_json::json!({"type_name": "Ontology", "properties": malformed}),
+            ),
+        ] {
+            let (status, out) = m3_call(&k, &db, "POST", path, body);
+            assert_eq!(status, "400 Bad Request", "{code}: {out}");
+            assert!(out.to_string().contains(code), "{code}: {out}");
+        }
+        assert_eq!(m3_ontology_kos(&k), 0, "a refused write stored an ontology");
         m3_cleanup(k, db);
     }
 

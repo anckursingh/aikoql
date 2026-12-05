@@ -1,0 +1,9 @@
+{
+  "id": "ontology-selection-deterministic",
+  "pre_fix_commit": "ff6b5cf8164d05f6d7ae5f2c01a664613060b0d4",
+  "command": "cargo test -p aikoql --bin aikoql -- selection_is_deterministic",
+  "captured_at": "2026-12-05T09:45:32Z",
+  "captured_head": "ff6b5cf8164d05f6d7ae5f2c01a664613060b0d4",
+  "exit_code": 101,
+  "note": "structural RED: the test was written first and does not compile on ff6b5cf8 (no http::select_active)."
+}

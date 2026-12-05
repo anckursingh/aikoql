@@ -1,0 +1,33 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.17s
+     Running unittests src/main.rs (target/debug/deps/aikoql-f2d0e45a20aa4a57)
+
+running 2 tests
+test api_rest::tests::m3_a_scope_with_a_newer_ontology_refuses_every_save ... FAILED
+test api_rest::tests::m3_an_ontology_the_kernel_refuses_is_a_bad_request ... FAILED
+
+failures:
+
+---- api_rest::tests::m3_a_scope_with_a_newer_ontology_refuses_every_save stdout ----
+
+thread 'api_rest::tests::m3_a_scope_with_a_newer_ontology_refuses_every_save' (22510181) panicked at crates/services/api/mcp/src/api_rest.rs:1149:17:
+assertion `left == right` failed: /api/v1/ontology: {"error":"INVALID_OBJECT: ONT-CODEC-001 (error) ontology 01a245a8d3b200000000000000000000 schema_version: the ontology uses a newer schema version than this server can write; upgrade the server before changing this ontology; reading it still works"}
+  left: "500 Internal Server Error"
+ right: "409 Conflict"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- api_rest::tests::m3_an_ontology_the_kernel_refuses_is_a_bad_request stdout ----
+
+thread 'api_rest::tests::m3_an_ontology_the_kernel_refuses_is_a_bad_request' (22510182) panicked at crates/services/api/mcp/src/api_rest.rs:1204:13:
+assertion `left == right` failed: ONT-REL-001: {"error":"INVALID_OBJECT: ONT-REL-001 (error) ontology 01a245a8d3cc00000000000000000000 relationships: one relationship name is used on two domains, which older servers misread; give each domain's relationship its own name until every server reads both"}
+  left: "500 Internal Server Error"
+ right: "400 Bad Request"
+
+
+failures:
+    api_rest::tests::m3_a_scope_with_a_newer_ontology_refuses_every_save
+    api_rest::tests::m3_an_ontology_the_kernel_refuses_is_a_bad_request
+
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 570 filtered out; finished in 0.06s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

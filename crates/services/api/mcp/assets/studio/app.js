@@ -1132,7 +1132,10 @@ async function loadOntologyPanel(fill) {
     window.__ontologyClasses = ((ko.properties||{}).classes||[]).map(c => c && c.name).filter(Boolean);
     fillReconcileClasses((ko.properties || {}).mappings || []);
     const props = ko.properties || {};
-    statusDiv.innerHTML = '<div style="color:var(--green);margin-bottom:8px;">✓ Ontology loaded — <b>'+ esc(props.namespace||'?') +'</b> v'+ esc(props.version||'?') +' <span style="color:var(--muted);">('+ esc(ko.source||'?') +', revision '+ esc(ko.version) +')</span></div>';
+    // where it came from: stored text (a newer server may write a value this one doesn't know)
+    let html = '';
+    if (ko.origin) html = ' <span id="ontology-origin" style="color:var(--muted);">origin: '+ esc(ko.origin) + esc(ko.origin_inferred ? ' (inferred)' : '') +'</span>';
+    statusDiv.innerHTML = '<div style="color:var(--green);margin-bottom:8px;">✓ Ontology loaded — <b>'+ esc(props.namespace||'?') +'</b> v'+ esc(props.version||'?') +' <span style="color:var(--muted);">('+ esc(ko.source||'?') +', revision '+ esc(ko.version) +')</span>' + html + '</div>';
 
     // Render classes
     if (props.classes && Array.isArray(props.classes)) {

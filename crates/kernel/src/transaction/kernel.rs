@@ -696,6 +696,10 @@ pub struct Kernel {
     violation_events: Arc<Mutex<VecDeque<ViolationEvent>>>,
     /// Backend-native constraint capabilities snapshot at open time (C7).
     constraint_caps: ConstraintCapabilities,
+    /// The highest ontology `schema_version` this kernel writes; see `with_known_ontology_schema`.
+    known_ontology_schema: u32,
+    /// Whether an ontology save may define one relationship name on two domains.
+    shared_relationship_names: bool,
     relationships: Arc<RelationshipManager>,
     objects: Arc<ObjectManager>,
     /// Optional 32-byte HMAC-SHA256 key for at-rest version signatures.
@@ -915,6 +919,9 @@ impl Kernel {
             constraint_eval: ConstraintEvaluator::new(),
             violation_events: Arc::new(Mutex::new(VecDeque::new())),
             constraint_caps,
+            known_ontology_schema: crate::knowledge::ontology::SCHEMA_VERSION,
+            shared_relationship_names:
+                crate::knowledge::ontology::SHARED_RELATIONSHIP_NAMES_WRITABLE,
             relationships,
             objects,
             access_counts: Arc::new(Mutex::new(HashMap::new())),
@@ -1007,6 +1014,27 @@ impl Kernel {
     /// Enable an in-memory LRU cache for heads and object versions.
     /// Only effective when called on the originally opened kernel (before any
     /// `clone_handle` shares the repository).
+    /// Writes ontologies up to `schema_version` `n` instead of this build's
+    /// [`SCHEMA_VERSION`](crate::knowledge::ontology::SCHEMA_VERSION). Tests use it to stand in for
+    /// a newer server writing to a store that this build then opens.
+    pub fn with_known_ontology_schema(mut self, n: u32) -> Self {
+        self.known_ontology_schema = n;
+        self
+    }
+
+    /// Lets ontology saves define one relationship name on two domains, instead of this build's
+    /// [`SHARED_RELATIONSHIP_NAMES_WRITABLE`](crate::knowledge::ontology::SHARED_RELATIONSHIP_NAMES_WRITABLE).
+    /// Tests use it to stand in for a server past that release floor.
+    pub fn with_shared_relationship_names_writable(mut self, on: bool) -> Self {
+        self.shared_relationship_names = on;
+        self
+    }
+
+    /// The highest ontology `schema_version` this kernel writes.
+    pub fn known_ontology_schema(&self) -> u32 {
+        self.known_ontology_schema
+    }
+
     pub fn with_cache(mut self, capacity: usize) -> Self {
         if let Some(repo) = Arc::get_mut(&mut self.repo) {
             repo.with_cache(capacity);
@@ -1324,6 +1352,8 @@ impl Kernel {
             constraint_eval: self.constraint_eval.clone(),
             violation_events: self.violation_events.clone(),
             constraint_caps: self.constraint_caps,
+            known_ontology_schema: self.known_ontology_schema,
+            shared_relationship_names: self.shared_relationship_names,
             relationships: self.relationships.clone(),
             objects: self.objects.clone(),
             access_counts: self.access_counts.clone(),
@@ -2505,6 +2535,12 @@ impl Kernel {
             extensions,
         };
         {
+            crate::knowledge::ontology::check_ontology_write(
+                &ko,
+                head.as_ref(),
+                self.known_ontology_schema,
+                self.shared_relationship_names,
+            )?;
             let schemas = self.schemas.read().unwrap();
             schemas.validate(&ko, self.constraint_caps.not_null)?;
             // MRFC-0060 Phase C4/C5/C7: domain + check constraint evaluation (skip if backend native)
@@ -2561,7 +2597,12 @@ impl Kernel {
             }
             let mut checked_outbound: HashSet<String> = HashSet::new();
             for rel in &req.relationships {
-                if let Some(rel_def) = ont.definition().relationships.get(&rel.rel_type) {
+                // this class's definition (or an ancestor's); with none, the name's first, whose
+                // domain check below refuses the write
+                let rel_def = ont
+                    .resolve_relationship(&req.metadata.type_name, &rel.rel_type)
+                    .or_else(|| ont.definition().relationships_named(&rel.rel_type).next());
+                if let Some(rel_def) = rel_def {
                     // Domain: source type must match (with subclass support).
                     if let Some(ref domain) = rel_def.domain {
                         if req.metadata.type_name != *domain
@@ -2591,6 +2632,9 @@ impl Kernel {
 
                     // 1:1 and 1:N: each target can only be referenced once for
                     // this relationship type (inbound exclusivity).
+                    // shortcut: counts the name's edges from every source type, so with one name
+                    // on two domains the other domain's edges count too. Only test registries
+                    // (register_ontology) reach here today; filter by source class when one ships.
                     if is_one_to_one || is_one_to_many {
                         let inbound = self
                             .relationships
@@ -2968,6 +3012,12 @@ impl Kernel {
                 Some(changed)
             };
             {
+                crate::knowledge::ontology::check_ontology_write(
+                    &ko,
+                    r.head.as_ref(),
+                    self.known_ontology_schema,
+                    self.shared_relationship_names,
+                )?;
                 let schemas = self.schemas.read().unwrap();
                 schemas.validate(&ko, self.constraint_caps.not_null)?;
                 // MRFC-0060 Phase C7: skip check constraint eval if backend native
@@ -3050,7 +3100,12 @@ impl Kernel {
                 }
                 let mut checked_outbound: HashSet<String> = HashSet::new();
                 for rel in &req.relationships {
-                    if let Some(rel_def) = ont.definition().relationships.get(&rel.rel_type) {
+                    // this class's definition (or an ancestor's); with none, the name's first, whose
+                    // domain check below refuses the write
+                    let rel_def = ont
+                        .resolve_relationship(&req.metadata.type_name, &rel.rel_type)
+                        .or_else(|| ont.definition().relationships_named(&rel.rel_type).next());
+                    if let Some(rel_def) = rel_def {
                         // Domain check.
                         if let Some(ref domain) = rel_def.domain {
                             if req.metadata.type_name != *domain

@@ -1,0 +1,9 @@
+{
+  "id": "studio-shows-ontology-origin",
+  "pre_fix_commit": "292a3fcd876aa9781915a6fc45a8e67245a6434d",
+  "command": "node tests/e2e/studio/run.js",
+  "captured_at": "2026-12-05T09:18:45Z",
+  "captured_head": "292a3fcd876aa9781915a6fc45a8e67245a6434d",
+  "exit_code": 1,
+  "note": "behavioural RED: the new e2e assertions run against the previous Studio app.js (restored from 292a3fcd and rebuilt) with this commit's server; exactly the three origin assertions fail, 185/188 pass."
+}

@@ -338,6 +338,7 @@ mod tests {
                 parent: None,
                 description: None,
                 properties: Vec::new(),
+                ..Default::default()
             },
         );
         let mappings: Vec<MappingEntry> = (0..300)
@@ -349,6 +350,7 @@ mod tests {
                 identity: Vec::new(),
                 links: Vec::new(),
                 asserts: Vec::new(),
+                ..Default::default()
             })
             .collect();
         let ont = OntologyRegistry::new(OntologyDef {
@@ -358,6 +360,7 @@ mod tests {
             relationships: std::collections::BTreeMap::new(),
             property_defs: std::collections::BTreeMap::new(),
             mappings,
+            ..Default::default()
         })
         .unwrap();
 

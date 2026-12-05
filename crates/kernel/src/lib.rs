@@ -32,6 +32,7 @@ pub mod statistics;
 pub mod knowledge {
     pub mod authority;
     pub mod codec;
+    pub mod diagnostics;
     pub mod evidence;
     pub mod kom;
     pub mod notify;
@@ -151,7 +152,8 @@ pub use knowledge::kom::{
     TESTED_BY,
 };
 pub use knowledge::ontology::{
-    AssertDef, Cardinality, ClassDef, LinkDef, MappingEntry, OntologyDef, OntologyRegistry, RelDef,
+    AssertDef, Cardinality, ClassDef, Extra, LinkDef, MappingEntry, OntologyDef, OntologyOrigin,
+    OntologyRegistry, RelDef, RelKey,
 };
 pub use knowledge::scope::{Scope, ScopeResolver};
 pub use statistics::Statistics;
