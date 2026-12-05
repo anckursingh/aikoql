@@ -1,0 +1,633 @@
+//! The proposal envelope every discovery adapter produces, and the evidence behind it.
+//!
+//! A proposal is never a decision: it says what an adapter thinks the ontology could hold, why,
+//! and how sure its policy is. Its id comes from its content (tenant, kind, target namespace,
+//! candidate, policy version) and nothing else, so the same inputs always name the same proposal
+//! and recording it twice is a no-op. Evidence ids come from content the same way.
+//!
+//! A score is what a policy computed; it is stored as `score` with its `policy_version` and its
+//! per-signal parts, never as a confidence. A `confidence` is stored only with the calibration that
+//! makes it one. Both records keep every key this server does not know, like the ontology codec.
+
+use super::codec::encode_value;
+use super::ontology::{opt_list, opt_text, stored_schema_version, text_list, wrong, Extra};
+use crate::{KError, KResult, PropertyMap, Value, KOID};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+
+/// The type of a stored proposal.
+pub const PROPOSAL_TYPE: &str = "aikoql:proposal";
+/// The type of a stored piece of evidence.
+pub const EVIDENCE_TYPE: &str = "aikoql:evidence";
+/// The newest proposal and evidence schema this server writes.
+pub const PROPOSAL_SCHEMA_VERSION: u32 = 1;
+
+/// A closed set of names plus any other text, kept as written: a newer server may add names.
+macro_rules! text_enum {
+    ($(#[$doc:meta])* $name:ident, default $default:ident, { $($variant:ident => $text:literal),+ $(,)? }) => {
+        $(#[$doc])*
+        #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub enum $name {
+            $($variant,)+
+            /// A name this server does not know, kept exactly.
+            Other(String),
+        }
+
+        impl Default for $name {
+            fn default() -> Self {
+                $name::$default
+            }
+        }
+
+        impl $name {
+            pub fn as_str(&self) -> &str {
+                match self {
+                    $($name::$variant => $text,)+
+                    $name::Other(s) => s,
+                }
+            }
+
+            pub fn from_text(s: &str) -> Self {
+                match s {
+                    $($text => $name::$variant,)+
+                    other => $name::Other(other.to_string()),
+                }
+            }
+        }
+    };
+}
+
+text_enum!(
+    /// What a proposal would add to the ontology.
+    ProposalKind, default Class, {
+        Class => "class",
+        Property => "property",
+        Relationship => "relationship",
+        Term => "term",
+        Metric => "metric",
+        Dimension => "dimension",
+        Mapping => "mapping",
+        Identity => "identity",
+        Constraint => "constraint",
+    }
+);
+
+text_enum!(
+    /// What a proposal rests on. These are kept apart so nothing inferred is read as observed.
+    Basis, default DeterministicInference, {
+        ObservedFact => "observed_fact",
+        DeterministicInference => "deterministic_inference",
+        ModelAssisted => "model_assisted",
+        HumanAssertion => "human_assertion",
+        Certified => "certified",
+    }
+);
+
+text_enum!(
+    /// Where a proposal is in its review. Only `proposed` is written today.
+    ProposalStatus, default Proposed, {
+        Proposed => "proposed",
+    }
+);
+
+text_enum!(
+    /// What publishing a proposal would do to the published ontology.
+    CompatibilityImpact, default New, {
+        New => "new",
+        AlreadyPublished => "already_published",
+        ConflictsWithPublished => "conflicts_with_published",
+    }
+);
+
+text_enum!(
+    /// What kind of observation a piece of evidence records.
+    EvidenceKind, default DeclaredSchema, {
+        DeclaredSchema => "declared_schema",
+        ObservedProfile => "observed_profile",
+        ValueOverlap => "value_overlap",
+        NamingMatch => "naming_match",
+        ModelOutput => "model_output",
+        Documentation => "documentation",
+        QueryHistory => "query_history",
+        HumanAssertion => "human_assertion",
+        ExecutionValidation => "execution_validation",
+    }
+);
+
+/// A place in a source: the source, and optionally a container, a field and the snapshot seen.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SourceRef {
+    pub source: String,
+    pub container: Option<String>,
+    pub field: Option<String>,
+    /// What was observed: today the schema fingerprint the preview reports.
+    pub snapshot: Option<String>,
+    pub extra: Extra,
+}
+
+/// One signal's raw score, with the signal and its version.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Signal {
+    pub name: String,
+    pub version: String,
+    pub score: f64,
+    pub extra: Extra,
+}
+
+/// One proposed change to an ontology.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProposalDef {
+    pub schema_version: Option<u32>,
+    pub namespace: String,
+    pub target_version: Option<String>,
+    pub kind: ProposalKind,
+    /// The proposed definition, normalized by its adapter so equal proposals are equal values.
+    pub candidate: Value,
+    pub source_refs: Vec<SourceRef>,
+    pub evidence_refs: Vec<KOID>,
+    pub method: String,
+    pub method_version: String,
+    pub basis: Basis,
+    /// The policy's score; not a probability.
+    pub score: Option<f64>,
+    pub policy_version: String,
+    pub signals: Vec<Signal>,
+    /// A calibrated confidence, stored only with its `calibration`.
+    pub confidence: Option<f64>,
+    pub calibration: Option<String>,
+    pub status: ProposalStatus,
+    pub created_at: u64,
+    /// The discovery run that produced it.
+    pub run: KOID,
+    /// Diagnostic codes.
+    pub warnings: Vec<String>,
+    pub impact: CompatibilityImpact,
+    pub extra: Extra,
+}
+
+impl Default for ProposalDef {
+    fn default() -> Self {
+        ProposalDef {
+            schema_version: None,
+            namespace: String::new(),
+            target_version: None,
+            kind: ProposalKind::default(),
+            candidate: Value::Null,
+            source_refs: Vec::new(),
+            evidence_refs: Vec::new(),
+            method: String::new(),
+            method_version: String::new(),
+            basis: Basis::default(),
+            score: None,
+            policy_version: String::new(),
+            signals: Vec::new(),
+            confidence: None,
+            calibration: None,
+            status: ProposalStatus::default(),
+            created_at: 0,
+            run: KOID::ZERO,
+            warnings: Vec::new(),
+            impact: CompatibilityImpact::default(),
+            extra: Extra::default(),
+        }
+    }
+}
+
+/// One observation behind a proposal. It holds references, categories and counts, never a raw
+/// value read from a source.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EvidenceDef {
+    pub schema_version: Option<u32>,
+    /// What it is about: a `source.container.field` reference or a semantic name.
+    pub subject: String,
+    pub kind: EvidenceKind,
+    pub source_ref: Option<SourceRef>,
+    pub method: String,
+    pub method_version: String,
+    pub observed_at: u64,
+    pub summary: BTreeMap<String, Value>,
+    pub signals: Vec<Signal>,
+    pub verification: Option<String>,
+    pub extra: Extra,
+}
+
+const PROPOSAL_KEYS: &[&str] = &[
+    "schema_version",
+    "ontology_namespace",
+    "target_ontology_version",
+    "kind",
+    "candidate_definition",
+    "source_refs",
+    "evidence_refs",
+    "inference_method",
+    "method_version",
+    "basis",
+    "score",
+    "policy_version",
+    "signals",
+    "confidence",
+    "calibration",
+    "status",
+    "created_at",
+    "discovery_run_id",
+    "warnings",
+    "compatibility_impact",
+];
+const EVIDENCE_KEYS: &[&str] = &[
+    "schema_version",
+    "subject",
+    "evidence_kind",
+    "source_ref",
+    "method",
+    "method_version",
+    "observed_at",
+    "summary",
+    "signal_scores",
+    "verification",
+];
+const SOURCE_REF_KEYS: &[&str] = &["source", "container", "field", "snapshot"];
+const SIGNAL_KEYS: &[&str] = &["name", "version", "score"];
+
+// ---------------------------------------------------------------------------
+// Ids
+// ---------------------------------------------------------------------------
+
+/// 128 bits of SHA-256 over length-prefixed parts, under a domain name so two kinds of id never
+/// collide on the same parts.
+fn content_koid(domain: &str, parts: &[&[u8]]) -> KOID {
+    let mut h = Sha256::new();
+    for part in std::iter::once(domain.as_bytes()).chain(parts.iter().copied()) {
+        h.update((part.len() as u64).to_be_bytes());
+        h.update(part);
+    }
+    let digest = h.finalize();
+    let mut id = [0u8; 16];
+    id.copy_from_slice(&digest[..16]);
+    KOID(id)
+}
+
+/// The tenant as id bytes: no tenant and an empty tenant name are different scopes.
+fn tenant_bytes(tenant: Option<&str>) -> Vec<u8> {
+    match tenant {
+        None => vec![0],
+        Some(t) => std::iter::once(1).chain(t.bytes()).collect(),
+    }
+}
+
+fn has_float(v: &Value) -> bool {
+    match v {
+        Value::Float(_) => true,
+        Value::List(l) => l.iter().any(has_float),
+        Value::Map(m) => m.values().any(has_float),
+        _ => false,
+    }
+}
+
+/// A proposal's id: `hash(tenant, kind, target namespace, candidate, policy version)`. A candidate
+/// holding a float is refused: a float has no single text form, so it can't name anything.
+pub fn proposal_id(
+    tenant: Option<&str>,
+    kind: &ProposalKind,
+    namespace: &str,
+    candidate: &Value,
+    policy_version: &str,
+) -> KResult<KOID> {
+    if has_float(candidate) {
+        return Err(KError::InvalidObject(
+            "proposal candidate_definition: a float can't be part of an id".into(),
+        ));
+    }
+    Ok(content_koid(
+        "aikoql:proposal/1",
+        &[
+            &tenant_bytes(tenant),
+            kind.as_str().as_bytes(),
+            namespace.as_bytes(),
+            &encode_value(candidate),
+            policy_version.as_bytes(),
+        ],
+    ))
+}
+
+/// A piece of evidence's id: `hash(tenant, method, method version, snapshot, subject, payload)`,
+/// the payload being its kind, its source reference and its summary. Its time and scores don't
+/// name it.
+pub fn evidence_id(tenant: Option<&str>, e: &EvidenceDef) -> KResult<KOID> {
+    let mut payload = BTreeMap::new();
+    payload.insert("kind".to_string(), Value::Text(e.kind.as_str().into()));
+    if let Some(r) = &e.source_ref {
+        payload.insert("source_ref".to_string(), Value::Map(encode_source_ref(r)));
+    }
+    payload.insert("summary".to_string(), Value::Map(e.summary.clone()));
+    let snapshot = e
+        .source_ref
+        .as_ref()
+        .and_then(|r| r.snapshot.as_deref())
+        .unwrap_or("");
+    Ok(content_koid(
+        "aikoql:evidence/1",
+        &[
+            &tenant_bytes(tenant),
+            e.method.as_bytes(),
+            e.method_version.as_bytes(),
+            snapshot.as_bytes(),
+            e.subject.as_bytes(),
+            &encode_value(&Value::Map(payload)),
+        ],
+    ))
+}
+
+impl ProposalDef {
+    pub fn id(&self, tenant: Option<&str>) -> KResult<KOID> {
+        proposal_id(
+            tenant,
+            &self.kind,
+            &self.namespace,
+            &self.candidate,
+            &self.policy_version,
+        )
+    }
+}
+
+impl EvidenceDef {
+    pub fn id(&self, tenant: Option<&str>) -> KResult<KOID> {
+        evidence_id(tenant, self)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Codec
+// ---------------------------------------------------------------------------
+
+fn text(s: &str) -> Value {
+    Value::Text(s.into())
+}
+
+fn required(m: &BTreeMap<String, Value>, key: &str, what: &str) -> KResult<String> {
+    opt_text(m, key, what)?.ok_or_else(|| KError::InvalidObject(format!("{what} {key}: required")))
+}
+
+fn opt_u64(m: &BTreeMap<String, Value>, key: &str, what: &str) -> KResult<Option<u64>> {
+    match m.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Int(n)) => u64::try_from(*n).map(Some).map_err(|_| {
+            KError::InvalidObject(format!("{what} {key}: expected a non-negative integer"))
+        }),
+        Some(v) => Err(wrong(what, key, "an integer", v)),
+    }
+}
+
+fn opt_float(m: &BTreeMap<String, Value>, key: &str, what: &str) -> KResult<Option<f64>> {
+    match m.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Float(f)) => Ok(Some(*f)),
+        Some(v) => Err(wrong(what, key, "a float", v)),
+    }
+}
+
+/// A KOID stored as hex. The stored text is never echoed.
+fn koid_of(v: &Value, key: &str, what: &str) -> KResult<KOID> {
+    match v {
+        Value::Text(s) => KOID::from_hex(s)
+            .map_err(|_| KError::InvalidObject(format!("{what} {key}: expected a KOID in hex"))),
+        other => Err(wrong(what, key, "a KOID in hex", other)),
+    }
+}
+
+fn item<'a>(v: &'a Value, key: &str, what: &str) -> KResult<&'a BTreeMap<String, Value>> {
+    match v {
+        Value::Map(m) => Ok(m),
+        other => Err(wrong(what, key, "a list of maps", other)),
+    }
+}
+
+fn encode_source_ref(r: &SourceRef) -> BTreeMap<String, Value> {
+    let mut m = r.extra.base();
+    m.insert("source".into(), text(&r.source));
+    for (k, v) in [
+        ("container", &r.container),
+        ("field", &r.field),
+        ("snapshot", &r.snapshot),
+    ] {
+        if let Some(v) = v {
+            m.insert(k.into(), text(v));
+        }
+    }
+    m
+}
+
+fn decode_source_ref(m: &BTreeMap<String, Value>, key: &str, what: &str) -> KResult<SourceRef> {
+    let what = format!("{what} {key}");
+    Ok(SourceRef {
+        source: required(m, "source", &what)?,
+        container: opt_text(m, "container", &what)?,
+        field: opt_text(m, "field", &what)?,
+        snapshot: opt_text(m, "snapshot", &what)?,
+        extra: Extra::unknown(m, SOURCE_REF_KEYS),
+    })
+}
+
+fn encode_signal(s: &Signal) -> Value {
+    let mut m = s.extra.base();
+    m.insert("name".into(), text(&s.name));
+    m.insert("version".into(), text(&s.version));
+    m.insert("score".into(), Value::Float(s.score));
+    Value::Map(m)
+}
+
+fn decode_signals(m: &BTreeMap<String, Value>, key: &str, what: &str) -> KResult<Vec<Signal>> {
+    opt_list(m, key, what)?
+        .iter()
+        .map(|v| {
+            let s = item(v, key, what)?;
+            let what = format!("{what} {key}");
+            Ok(Signal {
+                name: required(s, "name", &what)?,
+                version: required(s, "version", &what)?,
+                score: opt_float(s, "score", &what)?
+                    .ok_or_else(|| KError::InvalidObject(format!("{what} score: required")))?,
+                extra: Extra::unknown(s, SIGNAL_KEYS),
+            })
+        })
+        .collect()
+}
+
+impl ProposalDef {
+    pub fn to_property_map(&self) -> PropertyMap {
+        let mut m = self.extra.base();
+        if let Some(v) = self.schema_version {
+            m.insert("schema_version".into(), Value::Int(i64::from(v)));
+        }
+        m.insert("ontology_namespace".into(), text(&self.namespace));
+        if let Some(v) = &self.target_version {
+            m.insert("target_ontology_version".into(), text(v));
+        }
+        m.insert("kind".into(), text(self.kind.as_str()));
+        m.insert("candidate_definition".into(), self.candidate.clone());
+        m.insert(
+            "source_refs".into(),
+            Value::List(
+                self.source_refs
+                    .iter()
+                    .map(|r| Value::Map(encode_source_ref(r)))
+                    .collect(),
+            ),
+        );
+        m.insert(
+            "evidence_refs".into(),
+            Value::List(
+                self.evidence_refs
+                    .iter()
+                    .map(|k| text(&k.to_hex()))
+                    .collect(),
+            ),
+        );
+        m.insert("inference_method".into(), text(&self.method));
+        m.insert("method_version".into(), text(&self.method_version));
+        m.insert("basis".into(), text(self.basis.as_str()));
+        if let Some(s) = self.score {
+            m.insert("score".into(), Value::Float(s));
+        }
+        m.insert("policy_version".into(), text(&self.policy_version));
+        m.insert(
+            "signals".into(),
+            Value::List(self.signals.iter().map(encode_signal).collect()),
+        );
+        if let Some(c) = self.confidence {
+            m.insert("confidence".into(), Value::Float(c));
+        }
+        if let Some(c) = &self.calibration {
+            m.insert("calibration".into(), text(c));
+        }
+        m.insert("status".into(), text(self.status.as_str()));
+        // a u64 time past i64::MAX can't be stored; it is far past any clock
+        m.insert(
+            "created_at".into(),
+            Value::Int(i64::try_from(self.created_at).unwrap_or(i64::MAX)),
+        );
+        m.insert("discovery_run_id".into(), text(&self.run.to_hex()));
+        m.insert(
+            "warnings".into(),
+            Value::List(self.warnings.iter().map(|w| text(w)).collect()),
+        );
+        m.insert("compatibility_impact".into(), text(self.impact.as_str()));
+        m
+    }
+
+    pub fn from_property_map(m: &PropertyMap) -> KResult<Self> {
+        const W: &str = "proposal";
+        let schema_version = stored_schema_version(m, None)?;
+        let candidate = match m.get("candidate_definition") {
+            None => {
+                return Err(KError::InvalidObject(format!(
+                    "{W} candidate_definition: required"
+                )))
+            }
+            Some(v) => v.clone(),
+        };
+        let source_refs = opt_list(m, "source_refs", W)?
+            .iter()
+            .map(|v| decode_source_ref(item(v, "source_refs", W)?, "source_refs", W))
+            .collect::<KResult<_>>()?;
+        let evidence_refs = opt_list(m, "evidence_refs", W)?
+            .iter()
+            .map(|v| koid_of(v, "evidence_refs", W))
+            .collect::<KResult<_>>()?;
+        let confidence = opt_float(m, "confidence", W)?;
+        let calibration = opt_text(m, "calibration", W)?;
+        if confidence.is_some() && calibration.is_none() {
+            return Err(KError::InvalidObject(format!(
+                "{W} confidence: a confidence needs its calibration"
+            )));
+        }
+        let run = match m.get("discovery_run_id") {
+            None | Some(Value::Null) => {
+                return Err(KError::InvalidObject(format!(
+                    "{W} discovery_run_id: required"
+                )))
+            }
+            Some(v) => koid_of(v, "discovery_run_id", W)?,
+        };
+        Ok(ProposalDef {
+            schema_version,
+            namespace: required(m, "ontology_namespace", W)?,
+            target_version: opt_text(m, "target_ontology_version", W)?,
+            kind: ProposalKind::from_text(&required(m, "kind", W)?),
+            candidate,
+            source_refs,
+            evidence_refs,
+            method: required(m, "inference_method", W)?,
+            method_version: required(m, "method_version", W)?,
+            basis: Basis::from_text(&required(m, "basis", W)?),
+            score: opt_float(m, "score", W)?,
+            policy_version: required(m, "policy_version", W)?,
+            signals: decode_signals(m, "signals", W)?,
+            confidence,
+            calibration,
+            status: ProposalStatus::from_text(&required(m, "status", W)?),
+            created_at: opt_u64(m, "created_at", W)?
+                .ok_or_else(|| KError::InvalidObject(format!("{W} created_at: required")))?,
+            run,
+            warnings: text_list(m, "warnings", W)?,
+            impact: CompatibilityImpact::from_text(&required(m, "compatibility_impact", W)?),
+            extra: Extra::unknown(m, PROPOSAL_KEYS),
+        })
+    }
+}
+
+impl EvidenceDef {
+    pub fn to_property_map(&self) -> PropertyMap {
+        let mut m = self.extra.base();
+        if let Some(v) = self.schema_version {
+            m.insert("schema_version".into(), Value::Int(i64::from(v)));
+        }
+        m.insert("subject".into(), text(&self.subject));
+        m.insert("evidence_kind".into(), text(self.kind.as_str()));
+        if let Some(r) = &self.source_ref {
+            m.insert("source_ref".into(), Value::Map(encode_source_ref(r)));
+        }
+        m.insert("method".into(), text(&self.method));
+        m.insert("method_version".into(), text(&self.method_version));
+        m.insert(
+            "observed_at".into(),
+            Value::Int(i64::try_from(self.observed_at).unwrap_or(i64::MAX)),
+        );
+        m.insert("summary".into(), Value::Map(self.summary.clone()));
+        m.insert(
+            "signal_scores".into(),
+            Value::List(self.signals.iter().map(encode_signal).collect()),
+        );
+        if let Some(v) = &self.verification {
+            m.insert("verification".into(), text(v));
+        }
+        m
+    }
+
+    pub fn from_property_map(m: &PropertyMap) -> KResult<Self> {
+        const W: &str = "evidence";
+        let source_ref = match m.get("source_ref") {
+            None | Some(Value::Null) => None,
+            Some(Value::Map(r)) => Some(decode_source_ref(r, "source_ref", W)?),
+            Some(v) => return Err(wrong(W, "source_ref", "a map", v)),
+        };
+        let summary = match m.get("summary") {
+            None | Some(Value::Null) => BTreeMap::new(),
+            Some(Value::Map(s)) => s.clone(),
+            Some(v) => return Err(wrong(W, "summary", "a map", v)),
+        };
+        Ok(EvidenceDef {
+            schema_version: stored_schema_version(m, None)?,
+            subject: required(m, "subject", W)?,
+            kind: EvidenceKind::from_text(&required(m, "evidence_kind", W)?),
+            source_ref,
+            method: required(m, "method", W)?,
+            method_version: required(m, "method_version", W)?,
+            observed_at: opt_u64(m, "observed_at", W)?
+                .ok_or_else(|| KError::InvalidObject(format!("{W} observed_at: required")))?,
+            summary,
+            signals: decode_signals(m, "signal_scores", W)?,
+            verification: opt_text(m, "verification", W)?,
+            extra: Extra::unknown(m, EVIDENCE_KEYS),
+        })
+    }
+}
