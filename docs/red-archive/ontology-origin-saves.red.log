@@ -1,0 +1,42 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.16s
+     Running unittests src/main.rs (target/debug/deps/aikoql-f2d0e45a20aa4a57)
+
+running 3 tests
+test sources::ontology::tests::source_publish_on_discovered_base_is_hybrid ... FAILED
+test sources::ontology::tests::origin_truth_table ... FAILED
+test sources::ontology::tests::an_inferred_origin_is_reported_with_its_diagnostic ... FAILED
+
+failures:
+
+---- sources::ontology::tests::source_publish_on_discovered_base_is_hybrid stdout ----
+
+thread 'sources::ontology::tests::source_publish_on_discovered_base_is_hybrid' (22337821) panicked at crates/services/api/mcp/src/sources/ontology.rs:1427:13:
+assertion `left == right` failed
+  left: (None, None)
+ right: (Some("hybrid"), None)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- sources::ontology::tests::origin_truth_table stdout ----
+
+thread 'sources::ontology::tests::origin_truth_table' (22337820) panicked at crates/services/api/mcp/src/sources/ontology.rs:1594:21:
+assertion `left == right` failed: None x rest
+  left: (Some("discovered"), Some(false))
+ right: (Some("manual"), None)
+
+---- sources::ontology::tests::an_inferred_origin_is_reported_with_its_diagnostic stdout ----
+
+thread 'sources::ontology::tests::an_inferred_origin_is_reported_with_its_diagnostic' (22337819) panicked at crates/services/api/mcp/src/sources/ontology.rs:1639:13:
+assertion `left == right` failed
+  left: (None, None)
+ right: (Some("manual"), Some(true))
+
+
+failures:
+    sources::ontology::tests::an_inferred_origin_is_reported_with_its_diagnostic
+    sources::ontology::tests::origin_truth_table
+    sources::ontology::tests::source_publish_on_discovered_base_is_hybrid
+
+test result: FAILED. 0 passed; 3 failed; 0 ignored; 0 measured; 565 filtered out; finished in 0.02s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

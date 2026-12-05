@@ -1,0 +1,9 @@
+{
+  "id": "ontology-origin-field",
+  "pre_fix_commit": "292a3fcd876aa9781915a6fc45a8e67245a6434d",
+  "command": "cargo test -p aikoql-kernel --test ontology_origin --test ontology_unknown_keys",
+  "captured_at": "2026-12-05T09:15:37Z",
+  "captured_head": "292a3fcd876aa9781915a6fc45a8e67245a6434d",
+  "exit_code": 101,
+  "note": "structural RED: the tests were written first and do not compile on 292a3fcd (no OntologyOrigin, origin_of or origin fields)."
+}

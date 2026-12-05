@@ -757,7 +757,8 @@ pub(crate) fn tool_discover_ontology(k: &Kernel, args: &J) -> Result<J, String> 
             kos.push(ko);
         }
     }
-    let def = discover_ontology(&kos);
+    let mut def = discover_ontology(&kos);
+    def.origin = Some(aikoql_kernel::OntologyOrigin::Discovered);
     let summary = |saved: bool, koid: Option<String>, version: Option<u64>, changed: bool| {
         json!({
             "saved": saved,
@@ -841,6 +842,24 @@ pub(crate) fn tool_get_ontology(k: &Kernel, args: &J) -> Result<J, String> {
         Some((ko, source)) => {
             let mut j = crate::helpers::ko_json(&ko);
             j["source"] = json!(source);
+            // a malformed origin is reported by the decoder when the ontology loads
+            if let Ok((origin, inferred)) = aikoql_kernel::knowledge::ontology::origin_of(&ko) {
+                j["origin"] = json!(origin.as_str());
+                j["origin_inferred"] = json!(inferred);
+                if inferred {
+                    let d = aikoql_kernel::knowledge::diagnostics::Diagnostic::new(
+                        "ONT-MIGRATE-001",
+                        Some(&ko.koid),
+                        "origin",
+                    )
+                    .expect("a code and section in the table");
+                    j["diagnostics"] = json!([{
+                        "code": d.code(),
+                        "severity": d.severity().as_str(),
+                        "message": d.to_string(),
+                    }]);
+                }
+            }
             Ok(j)
         }
     }
@@ -851,6 +870,42 @@ pub(crate) fn tool_get_ontology(k: &Kernel, args: &J) -> Result<J, String> {
 /// existing manual ontology is updated in place under a CAS on its version,
 /// so a concurrent or stale editor cannot overwrite it silently.
 pub(crate) fn tool_save_ontology(k: &Kernel, args: &J) -> Result<J, String> {
+    save_ontology(k, args, SaveOp::Edit)
+}
+
+/// The operation behind an ontology save, which sets its origin. Never read from the request: a
+/// REST caller can only edit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SaveOp {
+    /// A person edited the definition (Studio, the REST API).
+    Edit,
+    /// Source publishing merged reviewed source classes into the active ontology.
+    Publish,
+}
+
+/// The origin a save records, from its operation and the scope's active ontology. An operation may
+/// add machine provenance but never remove it, and an edit keeps an inferred origin marked.
+fn origin_for_save(
+    op: SaveOp,
+    active: Option<&(KnowledgeObject, &str)>,
+) -> (aikoql_kernel::OntologyOrigin, bool) {
+    use aikoql_kernel::OntologyOrigin as O;
+    match (op, active) {
+        (SaveOp::Publish, _) => (O::Hybrid, false),
+        (SaveOp::Edit, None) => (O::Manual, false),
+        // the editor starts from the active ontology, here a discovered one
+        (SaveOp::Edit, Some((_, "auto-discovered"))) => (O::Hybrid, false),
+        // a stored origin that can't be read is repaired as an inferred manual one
+        (SaveOp::Edit, Some((ko, _))) => {
+            match aikoql_kernel::knowledge::ontology::origin_of(ko).unwrap_or((O::Manual, true)) {
+                (O::Discovered | O::Imported | O::Hybrid, _) => (O::Hybrid, false),
+                kept => kept,
+            }
+        }
+    }
+}
+
+pub(crate) fn save_ontology(k: &Kernel, args: &J, op: SaveOp) -> Result<J, String> {
     let tenant = discovery_tenant(args)?;
     let mut subject = subject_of(args);
     subject.tenant = tenant.clone();
@@ -858,7 +913,10 @@ pub(crate) fn tool_save_ontology(k: &Kernel, args: &J) -> Result<J, String> {
         .get("definition")
         .filter(|d| d.is_object())
         .ok_or("missing argument: definition (an ontology object)")?;
-    let props = crate::helpers::parse_properties(&json!({ "properties": def_json }))?;
+    let mut props = crate::helpers::parse_properties(&json!({ "properties": def_json }))?;
+    // the server owns the origin: whatever the caller sent is replaced below
+    props.remove("origin");
+    props.remove("origin_inferred");
     let def = aikoql_kernel::OntologyDef::from_property_map(&props)
         .map_err(|e| format!("invalid ontology: {e}"))?;
     // the read-then-create below must be atomic: unserialised, two first saves each see
@@ -868,8 +926,13 @@ pub(crate) fn tool_save_ontology(k: &Kernel, args: &J) -> Result<J, String> {
     static SAVE_ONTOLOGY: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _one_save_at_a_time = SAVE_ONTOLOGY.lock().unwrap_or_else(|e| e.into_inner());
     crate::http::refuse_newer_ontology_in_scope(k, tenant.as_deref())?;
-    let existing = crate::http::active_ontology_for(k, tenant.as_deref())
-        .filter(|(_, source)| *source == "manual");
+    let active = crate::http::active_ontology_for(k, tenant.as_deref());
+    let (origin, inferred) = origin_for_save(op, active.as_ref());
+    props.insert("origin".into(), Value::Text(origin.as_str().into()));
+    if inferred {
+        props.insert("origin_inferred".into(), Value::Bool(true));
+    }
+    let existing = active.filter(|(_, source)| *source == "manual");
     let metadata = Metadata {
         type_name: ONTOLOGY_TYPE.into(),
         tenant,
@@ -900,6 +963,7 @@ pub(crate) fn tool_save_ontology(k: &Kernel, args: &J) -> Result<J, String> {
         "koid": r.koid.to_hex(),
         "version": r.version,
         "source": "manual",
+        "origin": origin.as_str(),
         "namespace": def.namespace,
     }))
 }

@@ -657,7 +657,7 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
             save[key] = v.clone();
         }
     }
-    let saved = crate::tools::tool_save_ontology(k, &save)?;
+    let saved = crate::tools::save_ontology(k, &save, crate::tools::SaveOp::Publish)?;
     out["saved"] = json!(true);
     out["koid"] = saved["koid"].clone();
     out["version"] = saved["version"].clone();
@@ -1391,7 +1391,7 @@ mod tests {
     }
 
     #[test]
-    fn publishing_over_an_auto_discovered_ontology_keeps_its_classes() {
+    fn source_publish_on_discovered_base_is_hybrid() {
         // Codex review finding: only a manual ontology was a merge base, so a published
         // source ontology shadowed an active auto-discovered one and dropped its classes.
         let (k, crm, shop) = (kernel(), crm_db("auto"), shop_db("auto"));
@@ -1417,14 +1417,299 @@ mod tests {
             assert_eq!(p["base"], "auto-discovered");
             let pin = json!({"expected_version": p["active_version"]});
             tool_sources_ontology(&k, &apply_args(&p, pin), "x").unwrap();
-            let (_, def) = manual(&k).expect("published as the manual ontology");
+            let (ko, def) = manual(&k).expect("published as the manual ontology");
             assert!(
                 def.classes.contains_key("Legacy"),
                 "Legacy survived the publish: {:?}",
                 def.classes.keys().collect::<Vec<_>>()
             );
             assert!(def.classes.contains_key("Customer") && def.classes.contains_key("Order"));
+            assert_eq!(stored_origin(&ko), (Some("hybrid".into()), None));
+            let got = crate::tools::tool_get_ontology(&k, &json!({})).unwrap();
+            assert_eq!(
+                (got["source"].as_str(), got["origin"].as_str()),
+                (Some("manual"), Some("hybrid"))
+            );
         });
+    }
+
+    /// The origin keys a save stored: `(origin, origin_inferred)`.
+    fn stored_origin(ko: &aikoql_kernel::KnowledgeObject) -> (Option<String>, Option<bool>) {
+        use aikoql_kernel::Value;
+        let origin = match ko.properties.get("origin") {
+            Some(Value::Text(s)) => Some(s.clone()),
+            _ => None,
+        };
+        let inferred = match ko.properties.get("origin_inferred") {
+            Some(Value::Bool(b)) => Some(*b),
+            _ => None,
+        };
+        (origin, inferred)
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Base {
+        None,
+        Manual,
+        ManualInferred,
+        Hybrid,
+        Discovered,
+    }
+    const BASES: [Base; 5] = [
+        Base::None,
+        Base::Manual,
+        Base::ManualInferred,
+        Base::Hybrid,
+        Base::Discovered,
+    ];
+
+    fn plain_def() -> J {
+        json!({"namespace": "n", "version": "1.0", "classes": [{"name": "Legacy"}]})
+    }
+
+    /// Stores `base` as the scope's active ontology (plus one object discovery can find).
+    fn make_base(k: &Kernel, base: Base) {
+        seed_object(k, "Legacy", "legacy-1");
+        let remember = |props: J| {
+            crate::tools::tool_remember(
+                k,
+                &json!({"subject": "admin", "roles": ["admin"], "type_name": "Ontology", "properties": props}),
+            )
+            .expect("seed ontology");
+        };
+        match base {
+            Base::None => {}
+            Base::Manual => {
+                crate::tools::tool_save_ontology(k, &json!({"definition": plain_def()})).unwrap();
+            }
+            // what a server without origin stored: no origin keys, no tag
+            Base::ManualInferred => remember(plain_def()),
+            Base::Hybrid => {
+                let mut d = plain_def();
+                d["origin"] = json!("hybrid");
+                remember(d)
+            }
+            Base::Discovered => {
+                crate::tools::tool_discover_ontology(k, &json!({})).unwrap();
+            }
+        }
+    }
+
+    /// The manual-group ontology (the one a REST save or a publish updates), if any.
+    fn manual_group(k: &Kernel) -> Option<aikoql_kernel::KnowledgeObject> {
+        crate::http::active_ontology_for(k, None)
+            .filter(|(_, s)| *s == "manual")
+            .map(|(ko, _)| ko)
+    }
+
+    /// A REST save of the active definition, as Studio sends it, with a forged origin.
+    fn rest_save(k: &Kernel) {
+        let active = crate::http::active_ontology_for(k, None);
+        let mut def = match &active {
+            Some((ko, _)) => {
+                let m: serde_json::Map<String, J> = ko
+                    .properties
+                    .iter()
+                    .map(|(k, v)| (k.clone(), crate::helpers::value_to_json(v)))
+                    .collect();
+                J::Object(m)
+            }
+            None => plain_def(),
+        };
+        def["origin"] = json!("discovered");
+        def["origin_inferred"] = json!(false);
+        let mut args = json!({"definition": def, "subject": "admin", "roles": ["admin"]});
+        if let Some((ko, "manual")) = &active {
+            args["expected_version"] = json!(ko.version);
+        }
+        crate::tools::tool_save_ontology(k, &args).expect("rest save");
+    }
+
+    fn publish(k: &Kernel) {
+        discover(k, "crm");
+        let p =
+            tool_sources_ontology(k, &json!({"sources": ["crm"], "preview": true}), "x").unwrap();
+        let pin = json!({"expected_version": p["active_version"], "subject": "admin", "roles": ["admin"]});
+        tool_sources_ontology(k, &apply_args(&p, pin), "x").expect("publish");
+    }
+
+    #[test]
+    fn origin_truth_table() {
+        // (base, operation) -> the origin keys stored on the manual-group ontology afterwards
+        let hybrid = (Some("hybrid".to_string()), None);
+        let manual = (Some("manual".to_string()), None);
+        for base in BASES {
+            for op in ["rest", "publish", "discovery"] {
+                let tag = format!("origin-{base:?}-{op}").to_lowercase();
+                let (k, crm, shop) = (kernel(), crm_db(&tag), shop_db(&tag));
+                two_sources(&crm, &shop, || {
+                    make_base(&k, base);
+                    let manual_before = manual_group(&k);
+                    match op {
+                        "rest" => rest_save(&k),
+                        "publish" => publish(&k),
+                        _ => {
+                            crate::tools::tool_discover_ontology(&k, &json!({})).unwrap();
+                        }
+                    }
+                    let cell = format!("{base:?} x {op}");
+                    let got = crate::tools::tool_get_ontology(&k, &json!({})).unwrap();
+                    if op == "discovery" {
+                        // discovery writes only its own object, as discovered, and never the manual one
+                        let auto = k
+                            .scan_by_type(
+                                &crate::Subject::with_roles("a", &["admin"]),
+                                crate::ONTOLOGY_TYPE,
+                            )
+                            .unwrap()
+                            .into_iter()
+                            .find(|ko| ko.metadata.tags.iter().any(|t| t == "auto-discovered"))
+                            .expect("discovered ontology");
+                        assert_eq!(
+                            stored_origin(&auto),
+                            (Some("discovered".into()), None),
+                            "{cell}"
+                        );
+                        assert_eq!(
+                            manual_group(&k),
+                            manual_before,
+                            "{cell}: the manual ontology changed"
+                        );
+                        let want = if manual_before.is_some() {
+                            "manual"
+                        } else {
+                            "auto-discovered"
+                        };
+                        assert_eq!(got["source"], want, "{cell}");
+                        return;
+                    }
+                    let want = match (op, base) {
+                        ("publish", _) => hybrid.clone(),
+                        (_, Base::None) | (_, Base::Manual) => manual.clone(),
+                        (_, Base::ManualInferred) => (Some("manual".into()), Some(true)),
+                        (_, Base::Hybrid) | (_, Base::Discovered) => hybrid.clone(),
+                    };
+                    let ko =
+                        manual_group(&k).unwrap_or_else(|| panic!("{cell}: no manual ontology"));
+                    assert_eq!(stored_origin(&ko), want, "{cell}");
+                    assert_eq!(
+                        got["source"], "manual",
+                        "{cell}: a hybrid ontology still reports manual"
+                    );
+                    assert_eq!(
+                        got["koid"],
+                        ko.koid.to_hex(),
+                        "{cell}: selection picks the saved one"
+                    );
+                    assert_eq!(got["origin"], json!(want.0), "{cell}");
+                    assert_eq!(
+                        got["origin_inferred"],
+                        json!(want.1.unwrap_or(false)),
+                        "{cell}"
+                    );
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn source_field_keeps_its_two_values() {
+        for base in BASES {
+            let tag = format!("source-{base:?}").to_lowercase();
+            let (k, crm, shop) = (kernel(), crm_db(&tag), shop_db(&tag));
+            two_sources(&crm, &shop, || {
+                make_base(&k, base);
+                let got = crate::tools::tool_get_ontology(&k, &json!({})).unwrap();
+                let want = match base {
+                    Base::None => J::Null,
+                    Base::Discovered => json!("auto-discovered"),
+                    _ => json!("manual"),
+                };
+                assert_eq!(got["source"], want, "{base:?}: {got}");
+            });
+        }
+    }
+
+    #[test]
+    fn an_inferred_origin_is_reported_with_its_diagnostic() {
+        let (k, crm, shop) = (kernel(), crm_db("inferred"), shop_db("inferred"));
+        two_sources(&crm, &shop, || {
+            make_base(&k, Base::ManualInferred);
+            let got = crate::tools::tool_get_ontology(&k, &json!({})).unwrap();
+            assert_eq!(
+                (got["origin"].as_str(), got["origin_inferred"].as_bool()),
+                (Some("manual"), Some(true))
+            );
+            assert_eq!(got["diagnostics"][0]["code"], "ONT-MIGRATE-001", "{got}");
+            // a REST save keeps it marked; a publish records the operation's origin
+            rest_save(&k);
+            let got = crate::tools::tool_get_ontology(&k, &json!({})).unwrap();
+            assert_eq!(got["origin_inferred"], true, "{got}");
+            publish(&k);
+            let got = crate::tools::tool_get_ontology(&k, &json!({})).unwrap();
+            assert_eq!(
+                (got["origin"].as_str(), got["origin_inferred"].as_bool()),
+                (Some("hybrid"), Some(false))
+            );
+            assert!(
+                got.get("diagnostics")
+                    .is_none_or(|d| d.as_array().is_some_and(|a| a.is_empty())),
+                "{got}"
+            );
+        });
+    }
+
+    #[test]
+    fn selection_precedence_is_unchanged_for_every_legacy_shape() {
+        // selection reads the tag and the commit order, never the origin keys
+        let shapes: [&[(bool, Option<&str>)]; 6] = [
+            &[(false, None)],
+            &[(true, None)],
+            &[(false, None), (true, None)],
+            &[(true, None), (false, None)],
+            &[(true, Some("manual")), (false, Some("discovered"))],
+            &[
+                (false, Some("hybrid")),
+                (false, None),
+                (true, Some("manual")),
+            ],
+        ];
+        for (i, shape) in shapes.iter().enumerate() {
+            let k = kernel();
+            let mut koids = Vec::new();
+            for (tagged, origin) in shape.iter() {
+                let mut d = plain_def();
+                if let Some(o) = origin {
+                    d["origin"] = json!(o);
+                }
+                let tags: Vec<&str> = if *tagged {
+                    vec!["auto-discovered"]
+                } else {
+                    vec![]
+                };
+                let r = crate::tools::tool_remember(
+                    &k,
+                    &json!({"subject": "admin", "roles": ["admin"], "type_name": "Ontology", "tags": tags, "properties": d}),
+                )
+                .unwrap();
+                koids.push((r["koid"].as_str().unwrap().to_string(), *tagged));
+            }
+            // the old rule: the newest untagged, else the newest tagged
+            let want = koids
+                .iter()
+                .rev()
+                .find(|(_, tagged)| !tagged)
+                .or_else(|| koids.iter().rev().find(|(_, tagged)| *tagged))
+                .map(|(koid, tagged)| {
+                    (
+                        koid.clone(),
+                        if *tagged { "auto-discovered" } else { "manual" },
+                    )
+                });
+            let got =
+                crate::http::active_ontology_for(&k, None).map(|(ko, s)| (ko.koid.to_hex(), s));
+            assert_eq!(got, want, "shape {i}");
+        }
     }
 
     #[test]

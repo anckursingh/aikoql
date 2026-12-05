@@ -29,6 +29,62 @@ pub const SCHEMA_VERSION: u32 = 1;
 /// the reader that tells them apart.
 pub const SHARED_RELATIONSHIP_NAMES_WRITABLE: bool = false;
 
+/// Where an ontology came from. Set by the operation that saves it; see [`origin_of`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OntologyOrigin {
+    /// Written by a person.
+    Manual,
+    /// Written by discovery from stored objects.
+    Discovered,
+    /// Imported from another format.
+    Imported,
+    /// Both: discovered or source-derived content a person reviewed or edited.
+    Hybrid,
+    /// A value a newer server wrote, kept exactly as stored.
+    Other(String),
+}
+
+impl OntologyOrigin {
+    pub fn from_text(s: &str) -> Self {
+        match s {
+            "manual" => Self::Manual,
+            "discovered" => Self::Discovered,
+            "imported" => Self::Imported,
+            "hybrid" => Self::Hybrid,
+            other => Self::Other(other.to_string()),
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Manual => "manual",
+            Self::Discovered => "discovered",
+            Self::Imported => "imported",
+            Self::Hybrid => "hybrid",
+            Self::Other(s) => s,
+        }
+    }
+}
+
+/// An ontology KO's origin and whether it was inferred: the stored `origin` (with its stored
+/// `origin_inferred`, absent meaning `false`), else, for an ontology stored before origins were
+/// recorded, inferred from the `auto-discovered` tag alone. Text such as a description is never read.
+pub fn origin_of(ko: &KnowledgeObject) -> KResult<(OntologyOrigin, bool)> {
+    let p = &ko.properties;
+    let inferred = opt_bool(p, "origin_inferred", "ontology")?;
+    match stored_origin(p)? {
+        Some(o) => Ok((o, inferred.unwrap_or(false))),
+        None if ko.metadata.tags.iter().any(|t| t == "auto-discovered") => {
+            Ok((OntologyOrigin::Discovered, true))
+        }
+        None => Ok((OntologyOrigin::Manual, true)),
+    }
+}
+
+fn stored_origin(p: &PropertyMap) -> KResult<Option<OntologyOrigin>> {
+    Ok(opt_text(p, "origin", "ontology")?.map(|s| OntologyOrigin::from_text(&s)))
+}
+
 /// A relationship's identity: its name and its domain (`None` matches any class).
 pub type RelKey = (String, Option<String>);
 
@@ -199,6 +255,10 @@ pub struct OntologyDef {
     pub version: String,
     /// The stored format's version, as stored; `None` when absent, which means 1.
     pub schema_version: Option<u32>,
+    /// The stored origin; `None` when absent. Decoding never infers it: see [`origin_of`].
+    pub origin: Option<OntologyOrigin>,
+    /// The stored `origin_inferred`; `None` when absent.
+    pub origin_inferred: Option<bool>,
     pub classes: BTreeMap<String, ClassDef>,
     /// Keyed by `(name, domain)`; the key always equals the definition's own name and domain.
     pub relationships: BTreeMap<RelKey, RelDef>,
@@ -252,6 +312,8 @@ impl Extra {
 /// The keys each level of a stored ontology knows; every other key is kept in that level's [`Extra`].
 const TOP_KEYS: &[&str] = &[
     "schema_version",
+    "origin",
+    "origin_inferred",
     "namespace",
     "version",
     "classes",
@@ -512,6 +574,12 @@ impl OntologyDef {
         if let Some(v) = self.schema_version {
             m.insert("schema_version".into(), Value::Int(i64::from(v)));
         }
+        if let Some(o) = &self.origin {
+            m.insert("origin".into(), Value::Text(o.as_str().into()));
+        }
+        if let Some(b) = self.origin_inferred {
+            m.insert("origin_inferred".into(), Value::Bool(b));
+        }
 
         // Classes
         let mut classes_list = Vec::new();
@@ -651,6 +719,8 @@ impl OntologyDef {
             opt_text(props, "namespace", "ontology")?.unwrap_or_else(|| "default".into());
         let version = opt_text(props, "version", "ontology")?.unwrap_or_else(|| "1.0".into());
         let schema_version = stored_schema_version(props, None)?;
+        let origin = stored_origin(props)?;
+        let origin_inferred = opt_bool(props, "origin_inferred", "ontology")?;
 
         let mut classes: BTreeMap<String, ClassDef> = BTreeMap::new();
         for (i, item) in opt_list(props, "classes", "ontology")?.iter().enumerate() {
@@ -826,6 +896,8 @@ impl OntologyDef {
             property_defs,
             mappings,
             schema_version,
+            origin,
+            origin_inferred,
             extra: Extra::unknown(props, TOP_KEYS),
         };
         def.validate()?;

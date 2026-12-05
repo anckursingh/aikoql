@@ -28,6 +28,8 @@ const TOP: &[&str] = &[
     "property_defs",
     "mappings",
     "schema_version",
+    "origin",
+    "origin_inferred",
 ];
 const CLASS: &[&str] = &["name", "parent", "description", "properties"];
 const REL: &[&str] = &["name", "domain", "range", "cardinality", "max_count"];

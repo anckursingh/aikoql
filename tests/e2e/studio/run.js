@@ -229,9 +229,12 @@ async function main() {
     ok('Auto-Discover shows a proposal, nothing saved', /Proposal/.test(await page.innerText('#ontology-save-msg')) && !((await (await fetch(BASE + '/api/v1/ontology', { headers: H })).json()).data || {}).properties);
     await page.click('[data-click="discoverOntologySave"]'); await page.waitForTimeout(1500);
     ok('Save discovered ontology persists it', !!((await (await fetch(BASE + '/api/v1/ontology', { headers: H })).json()).data || {}).properties);
+    const originText = async () => (await page.textContent('#ontology-origin').catch(() => '')) || '';
+    ok('the panel shows a discovered origin', /origin: discovered/.test(await originText()), await originText());
     const def = v => JSON.stringify({ namespace: 'e2e-ns', version: v, classes: [{ name: 'Widget' }], relationships: [], mappings: [] });
     await page.fill('#ontology-yaml-input', def('1')); await page.click('[data-click="saveOntology"]'); await page.waitForTimeout(1200);
     ok('first manual save', /saved/i.test(await page.innerText('#ontology-save-msg')), await page.innerText('#ontology-save-msg'));
+    ok('a save edited from a discovered ontology is hybrid, still reported as manual', /origin: hybrid/.test(await originText()) && /\(manual, revision 1\)/.test(await page.innerText('#ontology-status')), await page.innerText('#ontology-status'));
     await page.fill('#ontology-yaml-input', def('2')); await page.click('[data-click="saveOntology"]'); await page.waitForTimeout(1200);
     ok('second save updates in place (CAS)', /revision 2/.test(await page.innerText('#ontology-save-msg')), await page.innerText('#ontology-save-msg'));
     const stale = await fetch(BASE + '/api/v1/ontology', { method: 'POST', headers: H, body: JSON.stringify({ definition: JSON.parse(def('9')), expected_version: 1 }) });
@@ -245,6 +248,12 @@ async function main() {
     ok('tenant save loads its own definition back', /acme-ns/.test(await page.inputValue('#ontology-yaml-input')), await page.inputValue('#ontology-yaml-input'));
     await page.selectOption('#ontology-tenant', ''); await page.waitForTimeout(700);
     ok('switching back to Global shows the global ontology', /e2e-ns/.test(await page.inputValue('#ontology-yaml-input')), await page.inputValue('#ontology-yaml-input'));
+    // an origin is stored text (a newer server may write a value this one doesn't know): never markup
+    await rem({ type_name: 'Ontology', tenant: 'evil', properties: { namespace: 'evil-ns', version: '1', classes: [{ name: 'X' }], origin: HOSTILE } });
+    await page.evaluate(() => { const s = document.getElementById('ontology-tenant'); s.add(new Option('evil', 'evil')); });
+    await page.selectOption('#ontology-tenant', 'evil'); await page.waitForTimeout(700);
+    ok('a hostile stored origin renders as text', /<img src=x onerror/.test(await originText()) && await page.evaluate(() => document.querySelectorAll('#ontology-status img, #ontology-status [onerror]').length === 0 && !window.__pwned), await originText());
+    await page.selectOption('#ontology-tenant', ''); await page.waitForTimeout(700);
 
     // ---- Data Sources: discover, preview, merge, publish, import, query ------
     const tryClick = async sel => { await page.locator(sel).first().click({ timeout: 2000 }).catch(() => {}); await page.waitForTimeout(500); };

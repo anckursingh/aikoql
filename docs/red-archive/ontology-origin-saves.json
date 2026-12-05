@@ -1,0 +1,9 @@
+{
+  "id": "ontology-origin-saves",
+  "pre_fix_commit": "292a3fcd876aa9781915a6fc45a8e67245a6434d",
+  "command": "cargo test -p aikoql --bin aikoql -- origin_truth_table an_inferred_origin source_publish_on_discovered",
+  "captured_at": "2026-12-05T09:16:05Z",
+  "captured_head": "292a3fcd876aa9781915a6fc45a8e67245a6434d",
+  "exit_code": 101,
+  "note": "behavioural RED on 292a3fcd plus the new tests: saves store no origin and GET reports none (truth table, inferred-origin diagnostic, publish on a discovered base)."
+}

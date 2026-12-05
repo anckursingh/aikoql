@@ -1,0 +1,59 @@
+   Compiling aikoql-kernel v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/kernel)
+   Compiling aikoql-storage-v2 v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/storage/aikoql-v2)
+   Compiling aikoql-compiler v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/compiler)
+   Compiling aikoql-vector v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/engines/vector)
+   Compiling aikoql-graph v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/engines/graph)
+   Compiling aikoql-runtime v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/runtime)
+   Compiling aikoql-scheduler v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/engines/scheduler)
+error[E0432]: unresolved imports `aikoql_kernel::knowledge::ontology::origin_of`, `aikoql_kernel::knowledge::ontology::OntologyOrigin`
+ --> crates/kernel/tests/ontology_origin.rs:4:42
+  |
+4 | use aikoql_kernel::knowledge::ontology::{origin_of, OntologyOrigin, ONTOLOGY_TYPE};
+  |                                          ^^^^^^^^^  ^^^^^^^^^^^^^^ no `OntologyOrigin` in `knowledge::ontology`
+  |                                          |
+  |                                          no `origin_of` in `knowledge::ontology`
+
+error[E0609]: no field `origin` on type `aikoql_kernel::OntologyDef`
+  --> crates/kernel/tests/ontology_origin.rs:90:21
+   |
+90 |     assert_eq!((def.origin.clone(), def.origin_inferred), (None, None));
+   |                     ^^^^^^ unknown field
+   |
+   = note: available fields are: `namespace`, `version`, `schema_version`, `classes`, `relationships` ... and 3 others
+
+error[E0609]: no field `origin_inferred` on type `aikoql_kernel::OntologyDef`
+  --> crates/kernel/tests/ontology_origin.rs:90:41
+   |
+90 |     assert_eq!((def.origin.clone(), def.origin_inferred), (None, None));
+   |                                         ^^^^^^^^^^^^^^^ unknown field
+   |
+   = note: available fields are: `namespace`, `version`, `schema_version`, `classes`, `relationships` ... and 3 others
+
+error[E0609]: no field `origin` on type `aikoql_kernel::OntologyDef`
+  --> crates/kernel/tests/ontology_origin.rs:95:14
+   |
+95 |             .origin,
+   |              ^^^^^^ unknown field
+   |
+   = note: available fields are: `namespace`, `version`, `schema_version`, `classes`, `relationships` ... and 3 others
+
+error[E0609]: no field `origin` on type `aikoql_kernel::OntologyDef`
+   --> crates/kernel/tests/ontology_origin.rs:119:28
+    |
+119 |             assert_eq!(def.origin.as_ref(), Some(&origin));
+    |                            ^^^^^^ unknown field
+    |
+    = note: available fields are: `namespace`, `version`, `schema_version`, `classes`, `relationships` ... and 3 others
+
+error[E0609]: no field `origin_inferred` on type `aikoql_kernel::OntologyDef`
+   --> crates/kernel/tests/ontology_origin.rs:120:28
+    |
+120 |             assert_eq!(def.origin_inferred, inferred);
+    |                            ^^^^^^^^^^^^^^^ unknown field
+    |
+    = note: available fields are: `namespace`, `version`, `schema_version`, `classes`, `relationships` ... and 3 others
+
+Some errors have detailed explanations: E0432, E0609.
+For more information about an error, try `rustc --explain E0432`.
+error: could not compile `aikoql-kernel` (test "ontology_origin") due to 6 previous errors
+EXIT=101
