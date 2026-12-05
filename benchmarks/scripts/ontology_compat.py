@@ -7,6 +7,7 @@
     python3 benchmarks/scripts/ontology_compat.py volume --bin B --dataset spider --out O.json
     python3 benchmarks/scripts/ontology_compat.py preview-golden --bin B --golden DIR (--capture | --out O.json)
     python3 benchmarks/scripts/ontology_compat.py proposals --bin B --out O.json [--kills N]
+    python3 benchmarks/scripts/ontology_compat.py discovery-golden --bin B --golden DIR (--capture | --out O.json)
 
 preview-golden records (--capture) or compares the source-publish preview of a fixed set of sources: the
 device-intel case, Dataset A's SQLite source, the first ten prepared Spider databases and every BIRD one. DIR holds
@@ -18,7 +19,11 @@ version. volume publishes every database of a prepared benchmark (run ontology_b
 ontology, one database at a time, and times its round trips. proposals records a discovery run of the device-intel
 case twice and once more after a restart (the retries write nothing), then records every prepared Spider database
 in one run on a clean store, and on N more stores kills the server (SIGKILL) at spread-out points of the same run,
-restarts it, checks the store holds the whole run or none of it, records again and requires the clean run's records. Each check exits non-zero on the first broken
+restarts it, checks the store holds the whole run or none of it, records again and requires the clean run's records.
+discovery-golden records (--capture) or compares what discovery stores in schema and in sample mode for the
+device-intel case, a fixed Mongo collection, a fixed Neo4j label (both seeded through their containers) and five
+prepared Spider databases, and reports how many rows each server says it read; every mode runs twice and must give
+the same result. It also needs AIKOQL_BENCH_MONGO_URL and AIKOQL_BENCH_NEO4J_URL. Each check exits non-zero on the first broken
 expectation; the summary written to --out holds no row value, URL or credential.
 """
 import argparse, copy, json, os, pathlib, platform, secrets, shutil, subprocess, sys, threading, time, urllib.error, urllib.parse
@@ -325,6 +330,134 @@ def check_preview_golden(new, golden, capture, work):
     return {"previews": len(got), "unchanged": True}
 
 
+# discovery-golden: what discovery stores per source and mode, plus what each server says it read.
+TABLE_TYPE = "aikoql:source-table"
+GOLDEN_MONGO_DB, GOLDEN_LABEL = "ontobench_golden", "GoldenPerson"
+
+
+def golden_docs(n=40):
+    """Fixed documents with mixed types, nulls, absent fields and nesting: the profile of all of them is exact."""
+    out = []
+    for i in range(n):
+        d = {"_id": f"p{i:03d}", "name": f"person {i}", "age": i % 7 * 10 if i % 5 else None}
+        if i % 3:
+            d["email"] = f"user{i}@example.test"
+        d["score"] = (i * 1.5) if i % 4 else f"{i}"
+        if i % 2:
+            d["address"] = {"city": f"city {i % 4}", "zip": 10000 + i}
+        out.append(d)
+    return out
+
+
+def golden_cypher(n=30):
+    """Nodes of one label with a mandatory and an optional property and a relationship, created afresh."""
+    lines = [f"MATCH (n:{GOLDEN_LABEL}) DETACH DELETE n;"]
+    for i in range(n):
+        extra = f", nick: 'nick {i}'" if i % 2 else ""
+        lines.append(f"CREATE (:{GOLDEN_LABEL} {{pid: {i}, name: 'person {i}'{extra}}});")
+    lines.append(f"MATCH (a:{GOLDEN_LABEL}), (b:{GOLDEN_LABEL}) WHERE b.pid = a.pid + 1 CREATE (a)-[:KNOWS]->(b);")
+    return "\n".join(lines) + "\n"
+
+
+def stored_containers(srv):
+    """The stored containers of every discovered source, by source then container name, row counts left out: they
+    are estimates the source may change between runs."""
+    g = srv.get(f"{GRAPH}?type={urllib.parse.quote(TABLE_TYPE)}&detail=1")["data"]
+    out = {}
+    for n in g["nodes"]:
+        if n["type_name"] != TABLE_TYPE:
+            continue
+        c = n["properties"]["container"]
+        c = json.loads(c) if isinstance(c, str) else copy.deepcopy(c)
+        c.pop("row_count", None)
+        out.setdefault(n["properties"]["source"], {})[c["name"]] = c
+    return out
+
+
+def _sh(container, args, stdin=b""):
+    r = subprocess.run(["docker", "exec", "-i", container, *args], input=stdin, capture_output=True)
+    if r.returncode:
+        raise CheckError(f"docker exec {args[0]} in {container} failed: {r.stderr.decode(errors='replace')[-300:]}")
+    return r.stdout.decode()
+
+
+def read_counters(boxes):
+    """What each server says it has read so far. Postgres: tuples read from the crm database's tables. ClickHouse:
+    rows read by queries that touched the device_intel database (catalog reads go to the system database). Mongo:
+    documents returned."""
+    pg = _sh(boxes["pg"], ["psql", "-U", "aikoql", "-d", "crm", "-tAc",
+                           "SELECT pg_stat_force_next_flush(); SELECT coalesce(sum(seq_tup_read),0)+coalesce(sum(idx_tup_fetch),0)"
+                           " FROM pg_stat_user_tables"]).split()[-1]
+    _sh(boxes["ch"], ["clickhouse-client", "--password", "aikoql-dev-only", "-q", "SYSTEM FLUSH LOGS"])
+    ch = _sh(boxes["ch"], ["clickhouse-client", "--password", "aikoql-dev-only", "-q",
+                           "SELECT sum(read_rows) FROM system.query_log WHERE type = 'QueryFinish'"
+                           " AND has(databases, 'device_intel')"]).strip()
+    mongo = _sh(boxes["mongo"], ["mongosh", "--quiet", "--eval",
+                                 "Number(db.serverStatus().metrics.document.returned)"]).strip()
+    return {"postgres_tuples": int(pg), "clickhouse_rows": int(ch or 0), "mongo_documents": int(mongo)}
+
+
+def discoveries(new, work, mode):
+    """Discover every golden source in one mode on a fresh store: the stored containers and the server counters'
+    growth. Spider SQLite files are opened read-only by the server and have no counter."""
+    pg, ch = os.environ.get("AIKOQL_BENCH_PG_URL"), os.environ.get("AIKOQL_BENCH_CH_URL")
+    mongo, neo = os.environ.get("AIKOQL_BENCH_MONGO_URL"), os.environ.get("AIKOQL_BENCH_NEO4J_URL")
+    if not (pg and ch and mongo and neo):
+        raise CheckError("set AIKOQL_BENCH_PG_URL, AIKOQL_BENCH_CH_URL, AIKOQL_BENCH_MONGO_URL and AIKOQL_BENCH_NEO4J_URL")
+    boxes = {k: os.environ.get(f"AIKOQL_BENCH_{k.upper()}_CONTAINER", f"ontobench-{v}-1")
+             for k, v in (("pg", "postgres"), ("ch", "clickhouse"), ("mongo", "mongo"), ("neo4j", "neo4j"))}
+    docs = "\n".join(json.dumps(d) for d in golden_docs()).encode()
+    _sh(boxes["mongo"], ["mongoimport", "--quiet", "--drop", "--db", GOLDEN_MONGO_DB, "--collection", "people"], docs)
+    neo_pw = urllib.parse.urlsplit(neo).password or ""
+    _sh(boxes["neo4j"], ["cypher-shell", "-u", "neo4j", "-p", neo_pw], golden_cypher().encode())
+    prepared, cases = prepared_cases("spider")
+    spider = sorted(cases)[:5]
+    sources = [("crm", "postgres", "OB_0"), ("device-intel", "clickhouse", "OB_1", "device_intel"),
+               ("golden-mongo", "mongodb", "OB_2", GOLDEN_MONGO_DB), ("golden-neo4j", "neo4j", "OB_3")]
+    envs = {"OB_0": pg, "OB_1": ch, "OB_2": mongo, "OB_3": neo}
+    for i, c in enumerate(spider):
+        sources.append((f"spider-{i}", "sqlite", f"OB_S{i}"))
+        envs[f"OB_S{i}"] = str((prepared / "dbs" / f"{c}.sqlite").resolve())
+    store = Store(work / mode, sources, envs)
+    srv = store.serve(new)
+    try:
+        before = read_counters(boxes)
+        for src in sources:
+            try:
+                srv.call(DISCOVER, {"source": src[0], "mode": mode})
+            except urllib.error.HTTPError as e:
+                body = e.read().decode(errors="replace")[:300]
+                e.close()
+                raise CheckError(f"{mode} discovery of {src[0]} answered HTTP {e.code}: {body}") from None
+        after = read_counters(boxes)
+        got = stored_containers(srv)
+    finally:
+        srv.stop()
+    return got, {k: after[k] - before[k] for k in after}
+
+
+def check_discovery_golden(new, golden, capture, work):
+    golden = pathlib.Path(golden)
+    out, reads = {}, {}
+    for mode in ("schema", "sample"):
+        got, reads[mode] = discoveries(new, work, mode)
+        again, _ = discoveries(new, work / "again", mode)
+        expect(not diff(got, again), f"{mode} discovery is not stable between two runs: {diff(got, again)[:5]}")
+        out[mode] = got
+    if capture:
+        golden.mkdir(parents=True, exist_ok=False)
+        for mode, got in out.items():
+            (golden / f"{mode}.json").write_text(json.dumps(got, sort_keys=True, indent=1) + "\n", encoding="utf-8")
+        return {"captured": {m: sorted(g) for m, g in out.items()}, "server_reads": reads}
+    changed = {}
+    for mode, got in out.items():
+        want = json.loads((golden / f"{mode}.json").read_text(encoding="utf-8"))
+        if diff(want, got):
+            changed[mode] = diff(want, got)[:8]
+    expect(not changed, f"discovery changed: {changed}")
+    return {"modes": sorted(out), "unchanged": True, "server_reads": reads}
+
+
 def check_volume(new, dataset, work):
     prepared, cases = prepared_cases(dataset)
     envs = {f"OB_{i}": str((prepared / "dbs" / f"{c}.sqlite").resolve()) for i, c in enumerate(cases)}
@@ -484,11 +617,12 @@ def check_proposals(new, kills, work):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("publish-restart", "downgrade", "newer-schema", "volume", "preview-golden", "proposals"):
+    for name in ("publish-restart", "downgrade", "newer-schema", "volume", "preview-golden", "proposals",
+                 "discovery-golden"):
         s = sub.add_parser(name)
         s.add_argument("--bin", required=True)
-        s.add_argument("--out", required=name != "preview-golden")
-        if name == "preview-golden":
+        s.add_argument("--out", required=not name.endswith("-golden"))
+        if name.endswith("-golden"):
             s.add_argument("--golden", required=True)
             s.add_argument("--capture", action="store_true")
         if name in ("downgrade", "newer-schema"):
@@ -514,7 +648,8 @@ def main(argv=None):
         else:
             if not (a.capture or a.out):
                 raise CheckError("give --capture or --out")
-            result = check_preview_golden(pin(a.bin), a.golden, a.capture, work)
+            check = check_preview_golden if a.cmd == "preview-golden" else check_discovery_golden
+            result = check(pin(a.bin), a.golden, a.capture, work)
     except CheckError as e:
         print(f"{a.cmd}: {e} (work folder {work})", file=sys.stderr)
         return 1
