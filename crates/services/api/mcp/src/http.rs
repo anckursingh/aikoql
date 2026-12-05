@@ -150,6 +150,29 @@ pub(crate) fn active_ontology_for(
         .or_else(|| newest(false).map(|ko| (ko, "auto-discovered")))
 }
 
+/// Refuses an ontology save into `tenant`'s scope while any of its ontologies is stored with a
+/// schema version newer than this server writes. A save may create a new object rather than update
+/// the newer one; once selected, that object would hide the newer ontology.
+pub(crate) fn refuse_newer_ontology_in_scope(
+    k: &Kernel,
+    tenant: Option<&str>,
+) -> Result<(), String> {
+    let subj = Subject::with_roles("system", &["admin"]);
+    for ko in k
+        .scan_by_type(&subj, ONTOLOGY_TYPE)
+        .map_err(|e| e.to_string())?
+    {
+        if ko.metadata.tenant.as_deref() == tenant {
+            aikoql_kernel::knowledge::ontology::refuse_newer_ontology(
+                &ko,
+                k.known_ontology_schema(),
+            )
+            .map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn load_ontology_registry(k: &Kernel) -> Arc<OntologyRegistry> {
     let Some((candidate, source)) = active_ontology(k) else {
         info!("no ontology KO found — using empty registry");

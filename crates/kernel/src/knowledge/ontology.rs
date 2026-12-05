@@ -11,6 +11,7 @@
 //!
 //! This module is std-only and free of I/O (same policy as `kom`).
 
+use crate::knowledge::diagnostics::Diagnostic;
 use crate::knowledge::kom::*;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -18,6 +19,10 @@ use std::sync::Arc;
 
 /// Type name used for ontology Knowledge Objects.
 pub const ONTOLOGY_TYPE: &str = "Ontology";
+
+/// The highest stored-ontology `schema_version` this server reads and writes. An absent version
+/// means 1. A newer version is read (its known sections), but never written.
+pub const SCHEMA_VERSION: u32 = 1;
 
 // ---------------------------------------------------------------------------
 // Ontology definition types
@@ -182,7 +187,10 @@ pub struct LinkDef {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct OntologyDef {
     pub namespace: String,
+    /// The owner's version label. The server never sets it.
     pub version: String,
+    /// The stored format's version, as stored; `None` when absent, which means 1.
+    pub schema_version: Option<u32>,
     pub classes: BTreeMap<String, ClassDef>,
     pub relationships: BTreeMap<String, RelDef>,
     pub property_defs: BTreeMap<String, PropertyDef>,
@@ -234,6 +242,7 @@ impl Extra {
 
 /// The keys each level of a stored ontology knows; every other key is kept in that level's [`Extra`].
 const TOP_KEYS: &[&str] = &[
+    "schema_version",
     "namespace",
     "version",
     "classes",
@@ -361,7 +370,72 @@ fn text_map(
     }
 }
 
+fn diagnostic(code: &str, koid: Option<&KOID>) -> KError {
+    let d = Diagnostic::new(code, koid, "schema_version").expect("a code in the table");
+    KError::InvalidObject(d.to_string())
+}
+
+/// The stored `schema_version`: `None` when absent, else a positive integer that fits a `u32`.
+/// Anything else (zero, negative, too large, null or another type) is refused as `ONT-CODEC-002`,
+/// without echoing the value.
+fn stored_schema_version(props: &PropertyMap, koid: Option<&KOID>) -> KResult<Option<u32>> {
+    match props.get("schema_version") {
+        None => Ok(None),
+        Some(Value::Int(n)) if *n >= 1 => u32::try_from(*n)
+            .map(Some)
+            .map_err(|_| diagnostic("ONT-CODEC-002", koid)),
+        Some(_) => Err(diagnostic("ONT-CODEC-002", koid)),
+    }
+}
+
+/// Refuses `ko` when it is an ontology stored with a valid `schema_version` above `known`
+/// (`ONT-CODEC-001`). A stored version that can't be read is not "newer": overwriting it is a
+/// repair, and the decoder reports it on read.
+pub fn refuse_newer_ontology(ko: &KnowledgeObject, known: u32) -> KResult<()> {
+    if ko.metadata.type_name != ONTOLOGY_TYPE {
+        return Ok(());
+    }
+    match stored_schema_version(&ko.properties, Some(&ko.koid)) {
+        Ok(Some(v)) if v > known => Err(diagnostic("ONT-CODEC-001", Some(&ko.koid))),
+        _ => Ok(()),
+    }
+}
+
+/// The write gate for one object, run on every kernel write before anything is stored.
+///
+/// An incoming ontology must carry no `schema_version`, or one in `1..=known`. A stored head that is
+/// a newer ontology may only be written again with identical properties and its type unchanged, so
+/// nothing a newer server stored is lost.
+pub fn check_ontology_write(
+    incoming: &KnowledgeObject,
+    head: Option<&KnowledgeObject>,
+    known: u32,
+) -> KResult<()> {
+    if let Some(h) = head {
+        // the same stored content written again (a tag change, an evidence append) loses nothing
+        if incoming.metadata.type_name == h.metadata.type_name
+            && incoming.properties == h.properties
+        {
+            return Ok(());
+        }
+        refuse_newer_ontology(h, known)?;
+    }
+    if incoming.metadata.type_name == ONTOLOGY_TYPE {
+        if let Some(v) = stored_schema_version(&incoming.properties, Some(&incoming.koid))? {
+            if v > known {
+                return Err(diagnostic("ONT-CODEC-001", Some(&incoming.koid)));
+            }
+        }
+    }
+    Ok(())
+}
+
 impl OntologyDef {
+    /// The stored format's version; absent means 1.
+    pub fn effective_schema_version(&self) -> u32 {
+        self.schema_version.unwrap_or(1)
+    }
+
     /// Encode this ontology definition into a `PropertyMap` suitable for
     /// storage in a Knowledge Object's `properties` block.
     pub fn to_property_map(&self) -> PropertyMap {
@@ -369,6 +443,9 @@ impl OntologyDef {
 
         m.insert("namespace".into(), Value::Text(self.namespace.clone()));
         m.insert("version".into(), Value::Text(self.version.clone()));
+        if let Some(v) = self.schema_version {
+            m.insert("schema_version".into(), Value::Int(i64::from(v)));
+        }
 
         // Classes
         let mut classes_list = Vec::new();
@@ -506,6 +583,7 @@ impl OntologyDef {
         let namespace =
             opt_text(props, "namespace", "ontology")?.unwrap_or_else(|| "default".into());
         let version = opt_text(props, "version", "ontology")?.unwrap_or_else(|| "1.0".into());
+        let schema_version = stored_schema_version(props, None)?;
 
         let mut classes: BTreeMap<String, ClassDef> = BTreeMap::new();
         for (i, item) in opt_list(props, "classes", "ontology")?.iter().enumerate() {
@@ -673,6 +751,7 @@ impl OntologyDef {
             relationships,
             property_defs,
             mappings,
+            schema_version,
             extra: Extra::unknown(props, TOP_KEYS),
         };
         def.validate()?;

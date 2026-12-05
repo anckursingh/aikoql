@@ -1,0 +1,24 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.59s
+     Running unittests src/main.rs (target/debug/deps/aikoql-f2d0e45a20aa4a57)
+
+running 1 test
+test api_rest::tests::m3_a_scope_with_a_newer_ontology_refuses_every_save ... FAILED
+
+failures:
+
+---- api_rest::tests::m3_a_scope_with_a_newer_ontology_refuses_every_save stdout ----
+
+thread 'api_rest::tests::m3_a_scope_with_a_newer_ontology_refuses_every_save' (22140002) panicked at crates/services/api/mcp/src/api_rest.rs:1148:17:
+assertion `left != right` failed: /api/v1/ontology: {"data":{"koid":"01a2453db16600000000000000000000","version":1,"source":"manual","namespace":"mine"}}
+  left: "200 OK"
+ right: "200 OK"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    api_rest::tests::m3_a_scope_with_a_newer_ontology_refuses_every_save
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 563 filtered out; finished in 0.04s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

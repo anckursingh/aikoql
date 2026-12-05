@@ -776,6 +776,7 @@ pub(crate) fn tool_discover_ontology(k: &Kernel, args: &J) -> Result<J, String> 
     if preview {
         return Ok(summary(false, None, None, false));
     }
+    crate::http::refuse_newer_ontology_in_scope(k, tenant.as_deref())?;
     let props = def.to_property_map();
     // Re-discovery updates the scope's existing auto-discovered Ontology KO
     // in place (CAS on its version); identical content writes nothing.
@@ -866,6 +867,7 @@ pub(crate) fn tool_save_ontology(k: &Kernel, args: &J) -> Result<J, String> {
     // directory (a second writer process fails closed) and HA standbys are read-only.
     static SAVE_ONTOLOGY: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _one_save_at_a_time = SAVE_ONTOLOGY.lock().unwrap_or_else(|e| e.into_inner());
+    crate::http::refuse_newer_ontology_in_scope(k, tenant.as_deref())?;
     let existing = crate::http::active_ontology_for(k, tenant.as_deref())
         .filter(|(_, source)| *source == "manual");
     let metadata = Metadata {

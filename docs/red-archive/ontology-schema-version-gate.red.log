@@ -1,0 +1,58 @@
+   Compiling aikoql-kernel v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/kernel)
+error[E0432]: unresolved import `aikoql_kernel::knowledge::ontology::SCHEMA_VERSION`
+ --> crates/kernel/tests/ontology_schema_version.rs:7:57
+  |
+7 | use aikoql_kernel::knowledge::ontology::{ONTOLOGY_TYPE, SCHEMA_VERSION};
+  |                                                         ^^^^^^^^^^^^^^ no `SCHEMA_VERSION` in `knowledge::ontology`
+
+error[E0609]: no field `schema_version` on type `aikoql_kernel::OntologyDef`
+  --> crates/kernel/tests/ontology_schema_version.rs:58:20
+   |
+58 |     assert_eq!(def.schema_version, None);
+   |                    ^^^^^^^^^^^^^^ unknown field
+   |
+   = note: available fields are: `namespace`, `version`, `classes`, `relationships`, `property_defs` ... and 2 others
+
+error[E0599]: no method named `effective_schema_version` found for struct `aikoql_kernel::OntologyDef` in the current scope
+  --> crates/kernel/tests/ontology_schema_version.rs:59:20
+   |
+59 |     assert_eq!(def.effective_schema_version(), 1);
+   |                    ^^^^^^^^^^^^^^^^^^^^^^^^ method not found in `aikoql_kernel::OntologyDef`
+
+error[E0609]: no field `schema_version` on type `aikoql_kernel::OntologyDef`
+  --> crates/kernel/tests/ontology_schema_version.rs:69:20
+   |
+69 |     assert_eq!(def.schema_version, Some(1));
+   |                    ^^^^^^^^^^^^^^ unknown field
+   |
+   = note: available fields are: `namespace`, `version`, `classes`, `relationships`, `property_defs` ... and 2 others
+
+error[E0609]: no field `schema_version` on type `aikoql_kernel::OntologyDef`
+  --> crates/kernel/tests/ontology_schema_version.rs:86:20
+   |
+86 |     assert_eq!(def.schema_version, Some(2));
+   |                    ^^^^^^^^^^^^^^ unknown field
+   |
+   = note: available fields are: `namespace`, `version`, `classes`, `relationships`, `property_defs` ... and 2 others
+
+error[E0599]: no method named `effective_schema_version` found for struct `aikoql_kernel::OntologyDef` in the current scope
+  --> crates/kernel/tests/ontology_schema_version.rs:87:20
+   |
+87 |     assert_eq!(def.effective_schema_version(), 2);
+   |                    ^^^^^^^^^^^^^^^^^^^^^^^^ method not found in `aikoql_kernel::OntologyDef`
+
+error[E0599]: no method named `with_known_ontology_schema` found for struct `aikoql_kernel::Kernel` in the current scope
+   --> crates/kernel/tests/ontology_schema_version.rs:143:10
+    |
+141 |       let k = Kernel::open(store.clone(), clock.clone(), 0xC0FFEE)
+    |  _____________-
+142 | |         .unwrap()
+143 | |         .with_known_ontology_schema(2);
+    | |         -^^^^^^^^^^^^^^^^^^^^^^^^^^ method not found in `aikoql_kernel::Kernel`
+    | |_________|
+    |
+
+Some errors have detailed explanations: E0432, E0599, E0609.
+For more information about an error, try `rustc --explain E0432`.
+error: could not compile `aikoql-kernel` (test "ontology_schema_version") due to 7 previous errors
+EXIT=101

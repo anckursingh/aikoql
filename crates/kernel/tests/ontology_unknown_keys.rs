@@ -27,6 +27,7 @@ const TOP: &[&str] = &[
     "relationships",
     "property_defs",
     "mappings",
+    "schema_version",
 ];
 const CLASS: &[&str] = &["name", "parent", "description", "properties"];
 const REL: &[&str] = &["name", "domain", "range", "cardinality", "max_count"];

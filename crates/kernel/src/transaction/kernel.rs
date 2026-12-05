@@ -696,6 +696,8 @@ pub struct Kernel {
     violation_events: Arc<Mutex<VecDeque<ViolationEvent>>>,
     /// Backend-native constraint capabilities snapshot at open time (C7).
     constraint_caps: ConstraintCapabilities,
+    /// The highest ontology `schema_version` this kernel writes; see `with_known_ontology_schema`.
+    known_ontology_schema: u32,
     relationships: Arc<RelationshipManager>,
     objects: Arc<ObjectManager>,
     /// Optional 32-byte HMAC-SHA256 key for at-rest version signatures.
@@ -915,6 +917,7 @@ impl Kernel {
             constraint_eval: ConstraintEvaluator::new(),
             violation_events: Arc::new(Mutex::new(VecDeque::new())),
             constraint_caps,
+            known_ontology_schema: crate::knowledge::ontology::SCHEMA_VERSION,
             relationships,
             objects,
             access_counts: Arc::new(Mutex::new(HashMap::new())),
@@ -1007,6 +1010,19 @@ impl Kernel {
     /// Enable an in-memory LRU cache for heads and object versions.
     /// Only effective when called on the originally opened kernel (before any
     /// `clone_handle` shares the repository).
+    /// Writes ontologies up to `schema_version` `n` instead of this build's
+    /// [`SCHEMA_VERSION`](crate::knowledge::ontology::SCHEMA_VERSION). Tests use it to stand in for
+    /// a newer server writing to a store that this build then opens.
+    pub fn with_known_ontology_schema(mut self, n: u32) -> Self {
+        self.known_ontology_schema = n;
+        self
+    }
+
+    /// The highest ontology `schema_version` this kernel writes.
+    pub fn known_ontology_schema(&self) -> u32 {
+        self.known_ontology_schema
+    }
+
     pub fn with_cache(mut self, capacity: usize) -> Self {
         if let Some(repo) = Arc::get_mut(&mut self.repo) {
             repo.with_cache(capacity);
@@ -1324,6 +1340,7 @@ impl Kernel {
             constraint_eval: self.constraint_eval.clone(),
             violation_events: self.violation_events.clone(),
             constraint_caps: self.constraint_caps,
+            known_ontology_schema: self.known_ontology_schema,
             relationships: self.relationships.clone(),
             objects: self.objects.clone(),
             access_counts: self.access_counts.clone(),
@@ -2505,6 +2522,11 @@ impl Kernel {
             extensions,
         };
         {
+            crate::knowledge::ontology::check_ontology_write(
+                &ko,
+                head.as_ref(),
+                self.known_ontology_schema,
+            )?;
             let schemas = self.schemas.read().unwrap();
             schemas.validate(&ko, self.constraint_caps.not_null)?;
             // MRFC-0060 Phase C4/C5/C7: domain + check constraint evaluation (skip if backend native)
@@ -2968,6 +2990,11 @@ impl Kernel {
                 Some(changed)
             };
             {
+                crate::knowledge::ontology::check_ontology_write(
+                    &ko,
+                    r.head.as_ref(),
+                    self.known_ontology_schema,
+                )?;
                 let schemas = self.schemas.read().unwrap();
                 schemas.validate(&ko, self.constraint_caps.not_null)?;
                 // MRFC-0060 Phase C7: skip check constraint eval if backend native

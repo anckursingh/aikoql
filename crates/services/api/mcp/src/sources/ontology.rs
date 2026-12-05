@@ -1427,6 +1427,43 @@ mod tests {
         });
     }
 
+    #[test]
+    fn publishing_over_a_newer_ontology_is_refused() {
+        let (k, crm, shop) = (kernel(), crm_db("newer"), shop_db("newer"));
+        two_sources(&crm, &shop, || {
+            // a newer server stored the active ontology with a schema version this build can't write
+            let newer = k.clone_handle().with_known_ontology_schema(2);
+            crate::tools::tool_remember(
+                &newer,
+                &json!({
+                    "subject": "admin", "roles": ["admin"], "type_name": "Ontology",
+                    "tags": ["auto-discovered"],
+                    "properties": {"namespace": "n", "version": "1.0", "schema_version": 2,
+                                   "classes": [{"name": "Legacy"}]},
+                }),
+            )
+            .expect("the newer server stores it");
+            drop(newer);
+            let count = |k: &Kernel| {
+                k.scan_by_type(
+                    &crate::Subject::with_roles("a", &["admin"]),
+                    crate::ONTOLOGY_TYPE,
+                )
+                .unwrap()
+                .len()
+            };
+            let before = count(&k);
+            discover(&k, "crm");
+            let p = tool_sources_ontology(&k, &json!({"sources": ["crm"], "preview": true}), "x")
+                .expect("a preview reads the newer ontology");
+            let pin = json!({"expected_version": p["active_version"]});
+            let err = tool_sources_ontology(&k, &apply_args(&p, pin), "x")
+                .expect_err("publishing would overwrite what the newer server stored");
+            assert!(err.contains("ONT-CODEC-001"), "{err}");
+            assert_eq!(count(&k), before, "a refused publish wrote an ontology");
+        });
+    }
+
     fn seed_object(k: &Kernel, type_name: &str, name: &str) {
         use crate::{
             ExtensionMap, Metadata, Origin, PropertyMap, ReferentialPolicy, RememberRequest, Value,
