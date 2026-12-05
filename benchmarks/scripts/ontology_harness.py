@@ -99,18 +99,19 @@ def predict_case(srv, case, containers, keys=False):
 
 
 class Server:
-    def __init__(self, binary, config, envs, work):
+    def __init__(self, binary, config, envs, work, db=None, password=None):
+        """db and password default to a fresh store under work; pass both to serve one store again."""
         self.work = pathlib.Path(work)
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             self.port = s.getsockname()[1]
         env = {k: v for k, v in os.environ.items() if k not in SCRUB}
-        password = secrets.token_urlsafe(18)
+        password = password or secrets.token_urlsafe(18)
         env.update(envs, AIKOQL_ADMIN_PASSWORD=password)
-        (self.work / "cwd").mkdir()
+        (self.work / "cwd").mkdir(parents=True)
         self.log = open(self.work / "server.log", "wb")
         self.proc = subprocess.Popen(
-            [binary, "serve", "--metrics-addr", f"127.0.0.1:{self.port}", "--config", str(config), str(self.work / "db")],
+            [binary, "serve", "--metrics-addr", f"127.0.0.1:{self.port}", "--config", str(config), str(db or self.work / "db")],
             cwd=self.work / "cwd", env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=self.log)
         try:
             self._wait()

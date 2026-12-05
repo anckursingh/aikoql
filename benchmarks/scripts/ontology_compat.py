@@ -1,0 +1,346 @@
+#!/usr/bin/env python3
+"""Compatibility and volume checks for stored ontologies, on the real binary over a real store.
+
+    python3 benchmarks/scripts/ontology_compat.py publish-restart --bin B --out O.json
+    python3 benchmarks/scripts/ontology_compat.py downgrade --bin B --old-bin OLD --out O.json
+    python3 benchmarks/scripts/ontology_compat.py newer-schema --bin B --old-bin OLD --out O.json
+    python3 benchmarks/scripts/ontology_compat.py volume --bin B --dataset spider --out O.json
+
+The first three run on the seeded device-intelligence case (AIKOQL_BENCH_CH_URL and AIKOQL_BENCH_PG_URL, see
+scripts/case-device-intelligence/README.md). OLD is a build from before ontologies recorded their origin and schema
+version. volume publishes every database of a prepared benchmark (run ontology_bench.py run DATASET first) into one
+ontology, one database at a time, and times its round trips. Each check exits non-zero on the first broken
+expectation; the summary written to --out holds no row value, URL or credential.
+"""
+import argparse, copy, json, os, pathlib, platform, secrets, shutil, subprocess, sys, time, urllib.error, urllib.parse
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))  # siblings, even under python3 -I
+import ontology_dataset as od  # noqa: E402
+import ontology_fetch as F
+from ontology_harness import Server, _commit, _refusal, _version, config_toml
+
+DISCOVER, PUBLISH, ONTOLOGY = "/api/v1/sources/discover", "/api/v1/sources/ontology", "/api/v1/ontology"
+DEVICE = ("crm", "device-intel")
+# Unknown keys a newer server might write, at the top and in a class. Every value keeps its type through JSON.
+FUTURE = {"kind": "metric", "n": 3, "ratio": 2.5, "ok": True, "none": None, "tags": ["a", "b"], "at": {"x": -1}}
+CANARY = "canary-7e1d-stored-text"
+
+
+class CheckError(Exception):
+    pass
+
+
+def expect(ok, what):
+    if not ok:
+        raise CheckError(what)
+
+
+def diff(a, b, path="$"):
+    """Where two JSON values differ, as paths; a value and its type must both match (1 is not 1.0 or True)."""
+    if type(a) is not type(b):
+        return [path]
+    if isinstance(a, dict):
+        return [p for k in sorted(a.keys() | b.keys())
+                for p in ([f"{path}.{k}"] if k not in a or k not in b else diff(a[k], b[k], f"{path}.{k}"))]
+    if isinstance(a, list):
+        if len(a) != len(b):
+            return [path]
+        return [p for i, (x, y) in enumerate(zip(a, b)) for p in diff(x, y, f"{path}[{i}]")]
+    return [] if a == b else [path]
+
+
+class Store:
+    """One data directory, served by one server after another."""
+
+    def __init__(self, work, sources, envs):
+        self.work, self.envs, self.runs = pathlib.Path(work), envs, 0
+        self.work.mkdir(parents=True)
+        self.password = secrets.token_urlsafe(18)
+        (self.work / "aikoql.toml").write_text(config_toml(sources))
+
+    def serve(self, binary, db=None):
+        self.runs += 1
+        return Server(binary, self.work / "aikoql.toml", self.envs, self.work / f"run{self.runs}",
+                      db=db or self.work / "db", password=self.password)
+
+
+def device_store(work):
+    ch, pg = os.environ.get("AIKOQL_BENCH_CH_URL"), os.environ.get("AIKOQL_BENCH_PG_URL")
+    if not (ch and pg):
+        raise CheckError("set AIKOQL_BENCH_CH_URL and AIKOQL_BENCH_PG_URL to the seeded device-intel case")
+    return Store(work, [("crm", "postgres", "OB_0"), ("device-intel", "clickhouse", "OB_1", "device_intel")],
+                 {"OB_0": pg, "OB_1": ch})
+
+
+def active(srv):
+    return srv.get(ONTOLOGY).get("data", {})
+
+
+def rows(srv, query):
+    return srv.get("/api/aikoql?query=" + urllib.parse.quote(query)).get("results", [])
+
+
+def save(srv, definition, version, **extra):
+    return srv.call(ONTOLOGY, {"definition": definition, "expected_version": version, **extra})
+
+
+def publish(srv, sources, timings=None):
+    """Discover and publish sources over the active ontology with every suggested link, as a reviewer would."""
+    for n in sources:
+        srv.call(DISCOVER, {"source": n})
+    t = time.perf_counter()
+    preview = srv.call(PUBLISH, {"sources": list(sources), "preview": True})
+    rels = [{"name": l["name"], "from": l["from"], "to": l["to"]} for l in preview.get("links", [])]
+    body = {"sources": list(sources), "preview": False, "fingerprints": preview.get("fingerprints"),
+            "relationships": rels}
+    if preview.get("active_version") is not None:
+        body["expected_version"] = preview["active_version"]
+    out = srv.call(PUBLISH, body)
+    if timings is not None:
+        timings.append(time.perf_counter() - t)
+    return out
+
+
+def discovered_then_published(srv):
+    """A discovered base from imported rows, then a source publish over it: (base, published)."""
+    for n in DEVICE:
+        srv.call(DISCOVER, {"source": n})
+    srv.call("/api/v1/sources/import", {"source": "crm", "containers": ["accounts"]})
+    srv.call("/api/v1/discover-ontology", {"preview": False})
+    base = active(srv)
+    expect((base.get("source"), base.get("origin"), base.get("origin_inferred")) == ("auto-discovered", "discovered", False),
+           f"the discovered base reads {base.get('source')}/{base.get('origin')}/{base.get('origin_inferred')}")
+    publish(srv, DEVICE)
+    # rows are typed by the mapping an import finds, so these come after the publish
+    srv.call("/api/v1/sources/import", {"source": "device-intel", "containers": ["devices"]})
+    return base, active(srv)
+
+
+def expect_published(o, when):
+    got = (o.get("source"), o.get("origin"), o.get("origin_inferred"), "diagnostics" in o)
+    expect(got == ("manual", "hybrid", False, False), f"{when}: the published ontology reads {got}")
+
+
+def check_publish_restart(new, work):
+    store = device_store(work)
+    srv = store.serve(new)
+    try:
+        _, before = discovered_then_published(srv)
+        expect_published(before, "before the restart")
+        devices = len(rows(srv, "MATCH Device RETURN *"))
+        expect(devices > 0, "no Device row through the published ontology")
+    finally:
+        srv.stop()
+    srv = store.serve(new)
+    try:
+        after = active(srv)
+        expect_published(after, "after the restart")
+        expect(not diff(before, after), f"the restart changed the ontology at {diff(before, after)}")
+        expect(len(rows(srv, "MATCH Device RETURN *")) == devices, "the restart changed the Device rows")
+    finally:
+        srv.stop()
+    return {"before_restart": {"source": "manual", "origin": "hybrid", "origin_inferred": False},
+            "after_restart": "identical", "device_rows": devices,
+            "classes": len(after["properties"]["classes"]), "relationships": len(after["properties"]["relationships"])}
+
+
+def with_future_keys(props):
+    p = copy.deepcopy(props)
+    p["x_future_section"] = FUTURE
+    p["classes"][0]["x_future_class"] = FUTURE
+    return p
+
+
+def check_downgrade(new, old, work):
+    store = device_store(work)
+    srv = store.serve(new)
+    try:
+        _, published = discovered_then_published(srv)
+        save(srv, with_future_keys(published["properties"]), published["version"])
+        written = active(srv)
+        expect_published(written, "after an edit adding unknown keys")
+        expect(written["properties"]["x_future_section"] == FUTURE, "the edit lost an unknown key")
+    finally:
+        srv.stop()
+    # the older build reads the same store, and its queries compile against it
+    srv = store.serve(old)
+    try:
+        seen = active(srv)
+        old_props = diff(written["properties"], seen.get("properties"))
+        expect(not old_props, f"the older build reads different properties at {old_props}")
+        old_rows = len(rows(srv, "MATCH Device RETURN *"))
+        expect(old_rows > 0, "the older build compiles no Device query against the newer ontology")
+    finally:
+        srv.stop()
+    old_log = (srv.work / "server.log").read_text(errors="replace")
+    warned = [l for l in old_log.lower().splitlines() if "warn" in l and "ontolog" in l]
+    expect(not warned, f"the older build logged {len(warned)} ontology warnings")
+    # back on this build: the REST round trip keeps origin and the unknown keys, equal as values
+    srv = store.serve(new)
+    try:
+        back = active(srv)
+        expect(not diff(written["properties"], back["properties"]), "the downgrade changed the stored ontology")
+        save(srv, back["properties"], back["version"])
+        again = active(srv)
+        lost = diff(written["properties"], again["properties"])
+        expect(not lost, f"the REST round trip changed {lost}")
+        expect_published(again, "after the REST round trip")
+    finally:
+        srv.stop()
+    # what a save on the older build does to the same keys, on a copy: the rollback note
+    shutil.copytree(store.work / "db", store.work / "db-old-save")
+    srv = store.serve(old, db=store.work / "db-old-save")
+    try:
+        here = active(srv)
+        save(srv, here["properties"], here["version"])
+        old_save_lost = diff(written["properties"], active(srv)["properties"])
+    finally:
+        srv.stop()
+    return {"older_build_reads": "identical properties", "older_build_device_rows": old_rows,
+            "round_trip_after_downgrade": "identical, origin hybrid", "older_build_rest_save_changes": old_save_lost}
+
+
+def newer_definition():
+    return {"namespace": "ns", "version": "1.0", "schema_version": 2,
+            "classes": [{"name": "Device", "description": CANARY}],
+            "relationships": [], "property_defs": [], "mappings": [], "metrics": [{"name": "revenue"}]}
+
+
+def refused_by(call, code, what):
+    got = _refusal(call)
+    expect(got is not None, f"{what}: accepted")
+    status, body = got
+    text = body.decode(errors="replace")
+    expect(400 <= status < 500 and code in text, f"{what}: HTTP {status} without {code}")
+    expect(CANARY not in text, f"{what}: the refusal echoed stored text")
+    return status
+
+
+def check_newer_schema(new, old, work):
+    store = device_store(work)
+    srv = store.serve(old)  # a build without the gate stands in for a newer server
+    try:
+        srv.call(ONTOLOGY, {"definition": newer_definition()})
+    finally:
+        srv.stop()
+    srv = store.serve(new)
+    try:
+        head = active(srv)
+        p = head.get("properties", {})
+        expect(p.get("schema_version") == 2 and p.get("metrics") == [{"name": "revenue"}],
+               "this build did not read the newer ontology as stored")
+        v1 = {k: v for k, v in p.items() if k != "schema_version"}
+        for n in DEVICE:
+            srv.call(DISCOVER, {"source": n})
+        preview = srv.call(PUBLISH, {"sources": list(DEVICE), "preview": True})
+        writes = {
+            "REST save, unchanged": lambda: save(srv, p, head["version"]),
+            "REST save, as version 1": lambda: save(srv, v1, head["version"]),
+            "source publish": lambda: srv.call(PUBLISH, {"sources": list(DEVICE), "preview": False,
+                                                         "fingerprints": preview.get("fingerprints"),
+                                                         "expected_version": head["version"]}),
+            "discovery": lambda: srv.call("/api/v1/discover-ontology", {"preview": False}),
+            "remember, update": lambda: srv.call("/api/v1/remember", {"type_name": "Ontology", "koid": head["koid"],
+                                                                      "properties": v1}),
+            "remember, create": lambda: srv.call("/api/v1/remember", {"type_name": "Ontology",
+                                                                      "properties": newer_definition()}),
+        }
+        statuses = {what: refused_by(w, "ONT-CODEC-001", what) for what, w in writes.items()}
+        expect(not diff(head, active(srv)), "a refused save changed the active ontology")
+    finally:
+        srv.stop()
+    srv = store.serve(new)
+    try:
+        expect(not diff(head, active(srv)), "the newer ontology changed across a restart")
+    finally:
+        srv.stop()
+    return {"read": "schema_version 2 and its unknown section", "refused": statuses, "after_refusals": "unchanged"}
+
+
+def check_volume(new, dataset, work):
+    prepared = F.cache_dir() / "prepared" / f"{dataset}-v{od.STRIPPER_VERSION}.{od.SPLIT_VERSION}"
+    truth = prepared / "truth.json"
+    if not truth.is_file():
+        raise CheckError(f"no prepared {dataset}: run ontology_bench.py run {dataset} first")
+    cases = sorted(c["case"] for c in json.loads(truth.read_text(encoding="utf-8"))["cases"])
+    envs = {f"OB_{i}": str((prepared / "dbs" / f"{c}.sqlite").resolve()) for i, c in enumerate(cases)}
+    store = Store(work, [(c, "sqlite", f"OB_{i}") for i, c in enumerate(cases)], envs)
+    publishes, failed = [], []
+    srv = store.serve(new)
+    try:
+        for c in cases:
+            try:
+                publish(srv, [c], publishes)
+            except urllib.error.HTTPError as e:
+                e.close()
+                failed.append(e.code)
+        expect(not failed, f"{len(failed)} of {len(cases)} publishes were refused: HTTP {sorted(set(failed))}")
+        t = time.perf_counter()
+        before = active(srv)
+        get_s = time.perf_counter() - t
+        t = time.perf_counter()
+        save(srv, before["properties"], before["version"])
+        save_s = time.perf_counter() - t
+        after = active(srv)
+        expect(not diff(before["properties"], after["properties"]), "the REST round trip changed the ontology")
+    finally:
+        srv.stop()
+    t = time.perf_counter()
+    srv = store.serve(new)
+    try:
+        restart_s = time.perf_counter() - t
+        expect(not diff(after, active(srv)), "the restart changed the ontology")
+    finally:
+        srv.stop()
+    p = after["properties"]
+    ms = lambda s: round(s * 1000, 1)
+    return {"databases": len(cases), "classes": len(p["classes"]), "relationships": len(p["relationships"]),
+            "mappings": len(p["mappings"]), "bytes": len(json.dumps(p, sort_keys=True)),
+            "publish_ms": {"first": ms(publishes[0]), "last": ms(publishes[-1]), "total": ms(sum(publishes)),
+                           "max": ms(max(publishes))},
+            "get_ms": ms(get_s), "rest_save_ms": ms(save_s), "restart_to_healthy_ms": ms(restart_s),
+            "round_trip": "identical", "after_restart": "identical"}
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    for name in ("publish-restart", "downgrade", "newer-schema", "volume"):
+        s = sub.add_parser(name)
+        s.add_argument("--bin", required=True)
+        s.add_argument("--out", required=True)
+        if name in ("downgrade", "newer-schema"):
+            s.add_argument("--old-bin", required=True)
+        if name == "volume":
+            s.add_argument("--dataset", choices=sorted(F.DATASETS), required=True)
+    a = ap.parse_args(argv)
+    pin = lambda b: str(pathlib.Path(b).resolve())
+    work = F.cache_dir() / "runs" / f"compat-{a.cmd}-{time.strftime('%Y%m%dT%H%M%S')}-{time.time_ns() % 10**6}"
+    try:
+        if a.cmd == "publish-restart":
+            result = check_publish_restart(pin(a.bin), work)
+        elif a.cmd == "downgrade":
+            result = check_downgrade(pin(a.bin), pin(a.old_bin), work)
+        elif a.cmd == "newer-schema":
+            result = check_newer_schema(pin(a.bin), pin(a.old_bin), work)
+        else:
+            result = check_volume(pin(a.bin), a.dataset, work)
+    except CheckError as e:
+        print(f"{a.cmd}: {e} (work folder {work})", file=sys.stderr)
+        return 1
+    summary = {"check": a.cmd, "binary": _version(pin(a.bin)), "commit": _commit(), "platform": platform.platform(),
+               "result": result}
+    if a.cmd in ("downgrade", "newer-schema"):
+        # both builds may print the same version: the checkout the older one was built in names it
+        built = subprocess.run(["git", "rev-parse", "HEAD"], cwd=pathlib.Path(pin(a.old_bin)).parent,
+                               capture_output=True, text=True).stdout.strip()
+        summary["older_binary"] = {"version": _version(pin(a.old_bin)), "commit": built or None}
+    if a.cmd == "volume":
+        summary["dataset"] = a.dataset
+    pathlib.Path(a.out).write_text(json.dumps(summary, sort_keys=True, indent=1) + "\n", encoding="utf-8")
+    print(json.dumps(summary, sort_keys=True, indent=1))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

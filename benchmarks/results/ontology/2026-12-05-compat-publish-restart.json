@@ -1,0 +1,17 @@
+{
+ "binary": "aikoql 0.5.2",
+ "check": "publish-restart",
+ "commit": "01bd05959b8718e43b54f7a9f3b6ef5323987627",
+ "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+ "result": {
+  "after_restart": "identical",
+  "before_restart": {
+   "origin": "hybrid",
+   "origin_inferred": false,
+   "source": "manual"
+  },
+  "classes": 6,
+  "device_rows": 3000,
+  "relationships": 2
+ }
+}

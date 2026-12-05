@@ -1,0 +1,25 @@
+{
+ "binary": "aikoql 0.5.2",
+ "check": "volume",
+ "commit": "01bd05959b8718e43b54f7a9f3b6ef5323987627",
+ "dataset": "bird_dev",
+ "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+ "result": {
+  "after_restart": "identical",
+  "bytes": 106988,
+  "classes": 73,
+  "databases": 11,
+  "get_ms": 6.0,
+  "mappings": 75,
+  "publish_ms": {
+   "first": 9.8,
+   "last": 14.1,
+   "max": 20.8,
+   "total": 159.8
+  },
+  "relationships": 31,
+  "rest_save_ms": 9.6,
+  "restart_to_healthy_ms": 225.0,
+  "round_trip": "identical"
+ }
+}
