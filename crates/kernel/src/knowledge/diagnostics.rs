@@ -121,6 +121,13 @@ pub const DIAGNOSTIC_CODES: &[DiagnosticCode] = &[
         remediation: "discover fewer sources in one run",
     },
     DiagnosticCode {
+        code: "ONT-GOV-003",
+        area: "GOV",
+        severity: Severity::Warning,
+        summary: "more merge suggestions than one preview or run keeps; the best by score are kept",
+        remediation: "discover fewer sources together to see the rest",
+    },
+    DiagnosticCode {
         code: "ONT-SEC-001",
         area: "SEC",
         severity: Severity::Error,

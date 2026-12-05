@@ -1,0 +1,9 @@
+{
+  "id": "merge-cap-counted",
+  "pre_fix_commit": "4df2783db2d1fd40531a4593ee77af3c63756e1a",
+  "command": "cargo test -p aikoql-ingestion --lib merges_past_the_cap",
+  "captured_at": "2026-12-05T18:54:43Z",
+  "captured_head": "4df2783db2d1fd40531a4593ee77af3c63756e1a",
+  "exit_code": 101,
+  "note": "RED: suggest_merges truncated to 200 and said nothing about the rest. GREEN: suggest_merges_counted returns the best 200 (score, then names: a total order) and how many past the cap were left out; suggest_merges keeps its output."
+}

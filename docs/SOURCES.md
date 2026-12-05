@@ -149,7 +149,8 @@ The preview shows suggestions and writes nothing. To keep them, with their evide
 `POST /api/v1/sources/proposals {sources, tenant?}`. It stores one record per proposal (a key, a link, a
 class merge, and each class, mapping, property definition and relationship of the draft), one record per
 piece of evidence behind them, and one record for the run, all in one transaction: a run is stored whole or
-not at all. The response is `{run, proposals, evidence, written, already_recorded, fingerprints}`.
+not at all. The response is
+`{run, proposals, evidence, written, already_recorded, fingerprints, warnings}`.
 
 - **What is recorded.** Only what discovery proposes from the sources' recorded schemas. The owner's merges,
   keys, links and assertions are decisions, made on publish, and are not proposals.
@@ -174,6 +175,8 @@ not at all. The response is `{run, proposals, evidence, written, already_recorde
   id that was never stored.
 - **Size.** One run names at most 200 sources and records at most 20 000 proposals (`ONT-GOV-002`); all
   166 Spider databases in one run make 6 626 proposals with their declared foreign keys, and 5 845 without them.
+- **Merge suggestions** stop at the best 200 by score, in the preview and in a run alike; past that, both
+  say how many were left out (`ONT-GOV-003`).
 
 ## Reconciling sources: claims and contradictions
 

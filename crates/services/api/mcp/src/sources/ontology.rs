@@ -7,8 +7,8 @@ use super::{
 use crate::helpers::value_to_json;
 use crate::{json, Kernel, J};
 use aikoql_ingestion::{
-    definition_from_sources_all, suggest_identities, suggest_links, suggest_merges, AssertSpec,
-    ClassMerge, ClassStatus, LinkSpec, SourceInput,
+    definition_from_sources_all, suggest_identities, suggest_links, suggest_merges_counted,
+    AssertSpec, ClassMerge, ClassStatus, LinkSpec, SourceInput,
 };
 use std::collections::BTreeMap;
 
@@ -553,7 +553,9 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
         })
         .collect();
     // advice only: pairs the reviewer already merged are not offered again
-    let suggestions: Vec<J> = suggest_merges(&inputs)
+    let (merge_suggestions, merges_cut) = suggest_merges_counted(&inputs);
+    warnings.extend(super::merges_cut_warning(merges_cut));
+    let suggestions: Vec<J> = merge_suggestions
         .into_iter()
         .filter(|s| {
             !merges

@@ -288,7 +288,8 @@ fn record_sources(k: &Kernel, args: &crate::J) -> Result<crate::J, String> {
         class_merge_proposals, draft_proposals, identity_proposals, link_proposals, ProposalContext,
     };
     use aikoql_ingestion::{
-        definition_from_sources, suggest_identities, suggest_links, suggest_merges, SourceInput,
+        definition_from_sources, suggest_identities, suggest_links, suggest_merges_counted,
+        SourceInput,
     };
     use aikoql_kernel::knowledge::proposal::{run_id, CompatibilityImpact, ProposalKind};
     use aikoql_kernel::Value;
@@ -372,7 +373,8 @@ fn record_sources(k: &Kernel, args: &crate::J) -> Result<crate::J, String> {
     let err = |e: aikoql_kernel::KError| e.to_string();
     let mut proposals = identity_proposals(&keys, &ctx).map_err(err)?;
     proposals.extend(link_proposals(&suggest_links(&inputs, &declared), &ctx).map_err(err)?);
-    proposals.extend(class_merge_proposals(&suggest_merges(&inputs), &ctx).map_err(err)?);
+    let (merges, merges_cut) = suggest_merges_counted(&inputs);
+    proposals.extend(class_merge_proposals(&merges, &ctx).map_err(err)?);
     proposals.extend(draft_proposals(&definition_from_sources(&inputs, &[]), &ctx).map_err(err)?);
 
     // what publishing each would do, against the ontology this run read
@@ -447,6 +449,7 @@ fn record_sources(k: &Kernel, args: &crate::J) -> Result<crate::J, String> {
         "run": r.run.to_hex(), "proposals": r.proposals, "evidence": r.evidence,
         "written": r.written, "already_recorded": r.already_recorded,
         "fingerprints": fingerprints,
+        "warnings": super::merges_cut_warning(merges_cut).into_iter().collect::<Vec<_>>(),
     }))
 }
 
@@ -1099,6 +1102,63 @@ mod tests {
         assert!(
             e.starts_with(crate::sources::INVALID) && e.contains(list_error),
             "{e}"
+        );
+    }
+
+    /// More merge suggestions than the cap: the preview and the record say how many were left
+    /// out, with a code, instead of dropping them silently.
+    #[test]
+    fn merges_past_the_cap_are_reported_by_preview_and_record() {
+        use crate::sources::ontology::tool_sources_ontology;
+        use crate::sources::service::tool_sources_discover;
+        use crate::sources::testkit::{conn, make, sqlite_source, tmp_db};
+        use crate::sources::with_test_sources;
+        let names: Vec<String> = (0..21).map(|i| format!("m{i:02}")).collect();
+        let dbs: Vec<_> = names
+            .iter()
+            .map(|n| {
+                let p = tmp_db(&format!("cap-{n}"));
+                make(
+                    &p,
+                    "CREATE TABLE orders (id INTEGER PRIMARY KEY, total REAL, note TEXT);",
+                );
+                p
+            })
+            .collect();
+        let _serial = crate::http::ontology_serial();
+        with_test_sources(
+            names.iter().map(|n| sqlite_source(n, None)).collect(),
+            names
+                .iter()
+                .zip(&dbs)
+                .map(|(n, p)| (n.clone(), conn(p)))
+                .collect(),
+            || {
+                let k = kernel();
+                for n in &names {
+                    tool_sources_discover(&k, &serde_json::json!({"source": n}), "x").unwrap();
+                }
+                let cut = |v: &serde_json::Value| {
+                    v["warnings"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|w| w.as_str())
+                        .filter(|w| w.contains("ONT-GOV-003") && w.contains(" 10 "))
+                        .count()
+                };
+                let preview = tool_sources_ontology(
+                    &k,
+                    &serde_json::json!({"sources": names, "preview": true}),
+                    "x",
+                )
+                .unwrap();
+                assert_eq!(cut(&preview), 1, "{}", preview["warnings"]);
+                let admin =
+                    serde_json::json!({"sources": names, "subject": "admin", "roles": ["admin"]});
+                let recorded = tool_sources_proposals(&k, &admin, "x").unwrap();
+                assert_eq!(cut(&recorded), 1, "{recorded}");
+            },
         );
     }
 

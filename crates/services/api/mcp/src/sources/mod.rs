@@ -641,3 +641,10 @@ mod config_tests {
         }
     }
 }
+
+/// The warning for merge suggestions left out past the suggester's cap, if any were.
+pub(crate) fn merges_cut_warning(cut: usize) -> Option<String> {
+    (cut > 0).then(|| {
+        format!("ONT-GOV-003: {cut} merge suggestions past the best 200 were left out; discover fewer sources together to see them")
+    })
+}

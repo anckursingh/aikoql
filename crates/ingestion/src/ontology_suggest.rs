@@ -429,6 +429,11 @@ pub fn suggest_links(
 /// not from comparing every pair - bounded for thousands of containers; a pair
 /// that is similar only through contained field names needs a name signal too.
 pub fn suggest_merges(sources: &[SourceInput]) -> Vec<MergeSuggestion> {
+    suggest_merges_counted(sources).0
+}
+
+/// [`suggest_merges`], and how many suggestions past the cap of 200 were left out.
+pub fn suggest_merges_counted(sources: &[SourceInput]) -> (Vec<MergeSuggestion>, usize) {
     let items: Vec<Item> = sources
         .iter()
         .flat_map(|s| {
@@ -491,8 +496,9 @@ pub fn suggest_merges(sources: &[SourceInput]) -> Vec<MergeSuggestion> {
             .then(x.a.cmp(&y.a))
             .then(x.b.cmp(&y.b))
     });
+    let cut = out.len().saturating_sub(MAX_SUGGESTIONS);
     out.truncate(MAX_SUGGESTIONS);
-    out
+    (out, cut)
 }
 
 #[cfg(test)]
@@ -520,6 +526,33 @@ mod tests {
                 meta: b,
             },
         ])
+    }
+
+    /// Past the cap, the suggestions kept are the best by score then name, and how many were cut
+    /// is said, never dropped silently.
+    #[test]
+    fn merges_past_the_cap_are_counted_not_dropped_silently() {
+        let cols: &[Col] = &[
+            ID,
+            ("total", "integer", false, false, true),
+            ("note", "text", false, false, true),
+        ];
+        let metas: Vec<ConnectorMetadata> = (0..21)
+            .map(|i| meta("postgres", &format!("s{i:02}"), &[("orders", cols)]))
+            .collect();
+        let names: Vec<String> = (0..21).map(|i| format!("s{i:02}")).collect();
+        let inputs: Vec<SourceInput> = names
+            .iter()
+            .zip(&metas)
+            .map(|(n, m)| SourceInput {
+                name: n,
+                kind: "postgres",
+                meta: m,
+            })
+            .collect();
+        let (kept, cut) = suggest_merges_counted(&inputs);
+        assert_eq!((kept.len(), cut), (200, 210 - 200));
+        assert_eq!(kept, suggest_merges(&inputs));
     }
 
     fn crm() -> ConnectorMetadata {
