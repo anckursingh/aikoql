@@ -1,0 +1,29 @@
+   Compiling aikoql-kernel v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/kernel)
+   Compiling aikoql-storage-v2 v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/storage/aikoql-v2)
+   Compiling aikoql-compiler v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/compiler)
+   Compiling aikoql-vector v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/engines/vector)
+   Compiling aikoql-graph v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/engines/graph)
+   Compiling aikoql-runtime v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/runtime)
+   Compiling aikoql-scheduler v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/engines/scheduler)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.99s
+     Running tests/ontology_proposal_store.rs (target/debug/deps/ontology_proposal_store-79e96f7a3b599e8b)
+
+running 1 test
+test an_update_keeping_an_evidences_edge_goes_through ... FAILED
+
+failures:
+
+---- an_update_keeping_an_evidences_edge_goes_through stdout ----
+
+thread 'an_update_keeping_an_evidences_edge_goes_through' (23357447) panicked at crates/kernel/tests/ontology_proposal_store.rs:452:67:
+called `Result::unwrap()` on an `Err` value: InvalidObject("ONT-SEC-001 (error) ontology 00000000271000000001000000c0ffee record: proposal, evidence and discovery run records are written only by discovery; record a discovery run instead of writing these records or their edges")
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    an_update_keeping_an_evidences_edge_goes_through
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 8 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test ontology_proposal_store`
+EXIT=101

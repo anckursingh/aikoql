@@ -902,16 +902,25 @@ pub fn is_record_type(ty: &str) -> bool {
 }
 
 /// Outside discovery's own write path, no write may create or change a record, turn one into
-/// another type, or add, keep or drop an `EVIDENCES` edge. `discovery` is true only on that path.
+/// another type, or add, drop or change an `EVIDENCES` edge. A write that leaves an object's
+/// edges as stored (a schema migration, say) is not discovery's concern. `discovery` is true only
+/// on that path.
 pub fn check_reserved_write(
     incoming: &KnowledgeObject,
     head: Option<&KnowledgeObject>,
     discovery: bool,
 ) -> KResult<()> {
-    let evidences = |ko: &KnowledgeObject| ko.relationships.iter().any(|r| r.rel_type == EVIDENCES);
+    fn evidences(ko: Option<&KnowledgeObject>) -> Vec<&crate::RelationshipRef> {
+        ko.map_or_else(Vec::new, |ko| {
+            ko.relationships
+                .iter()
+                .filter(|r| r.rel_type == EVIDENCES)
+                .collect()
+        })
+    }
     let touches = is_record_type(&incoming.metadata.type_name)
-        || evidences(incoming)
-        || head.is_some_and(|h| is_record_type(&h.metadata.type_name) || evidences(h));
+        || head.is_some_and(|h| is_record_type(&h.metadata.type_name))
+        || evidences(Some(incoming)) != evidences(head);
     if touches && !discovery {
         return Err(diagnostic_at("ONT-SEC-001", Some(&incoming.koid), "record"));
     }

@@ -433,3 +433,27 @@ fn an_evidences_edge_is_not_dropped_outside_discovery() {
         vec![edge(EVIDENCES, e_id, Direction::Inbound)]
     );
 }
+
+/// A write that leaves an object's `EVIDENCES` edges exactly as stored changes nothing that is
+/// discovery's: a schema migration, or any update keeping them, still goes through.
+#[test]
+fn an_update_keeping_an_evidences_edge_goes_through() {
+    let k = kernel();
+    let (_, e_props, e_id) = records(None)[1].clone();
+    write(&k, create(EVIDENCE_TYPE, None, Some(e_id), e_props)).unwrap();
+    let kept = vec![edge(EVIDENCES, e_id, Direction::Inbound)];
+    let mut note = create("note", None, None, PropertyMap::new());
+    note.properties.insert("n".into(), Value::Int(1));
+    note.relationships = kept.clone();
+    let id = write(&k, note).unwrap().koid;
+    let mut r = RememberRequest::update(ctx(None), id, meta("note", None));
+    r.properties.insert("n".into(), Value::Int(2));
+    r.relationships = kept.clone();
+    let done = k.transact(vec![TransactionOp::new(ctx(None), r)]).unwrap();
+    assert_eq!(done[0].version, 2);
+    let stored = k.get(ctx(None), &id).unwrap();
+    assert_eq!(
+        (stored.properties["n"].clone(), stored.relationships),
+        (Value::Int(2), kept)
+    );
+}
