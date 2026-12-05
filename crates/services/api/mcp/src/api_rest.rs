@@ -66,7 +66,7 @@ pub fn route_v1(
 
     let result: Result<J, String> = route_inner(
         method,
-        clean_path,
+        path,
         &folded_body,
         kernel,
         db_path,
@@ -151,7 +151,8 @@ fn route_inner(
         )
     };
 
-    match (method, path) {
+    // routes match on the path alone; the graph route reads the query string itself
+    match (method, path.split('?').next().unwrap_or(path)) {
         // P3-M1 (auth005): the allowlist — spec, ABI, metrics-info. health,
         // metrics, and login live in the root-level handler.
         ("GET", "/api/v1/openapi.json") => openapi_spec(),
@@ -1195,6 +1196,34 @@ mod tests {
             serde_json::json!({"definition": m3_def("acme", "AcmeClass"), "tenant": "acme"}),
         );
         assert_eq!(status, "200 OK", "{body}");
+        m3_cleanup(k, db);
+    }
+
+    /// The graph route reads its query string: a type filter keeps only that type, and detail
+    /// brings the properties.
+    #[test]
+    fn the_graph_route_reads_its_filters() {
+        let (k, db) = m3_kernel("graph-filters");
+        for ty in ["Alpha", "Beta"] {
+            let body = serde_json::json!({"type_name": ty, "properties": {"name": ty}});
+            let (status, out) = m3_call(&k, &db, "POST", "/api/v1/remember", body);
+            assert_eq!(status, "200 OK", "{out}");
+        }
+        let (status, out) = m3_call(
+            &k,
+            &db,
+            "GET",
+            "/api/v1/graph?type=Alpha&detail=1",
+            serde_json::json!({}),
+        );
+        assert_eq!(status, "200 OK", "{out}");
+        let nodes = out["data"]["nodes"].as_array().expect("nodes").clone();
+        let types: Vec<&str> = nodes
+            .iter()
+            .map(|n| n["type_name"].as_str().unwrap())
+            .collect();
+        assert_eq!(types, ["Alpha"], "{out}");
+        assert_eq!(nodes[0]["properties"]["name"], "Alpha", "{out}");
         m3_cleanup(k, db);
     }
 

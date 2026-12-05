@@ -29,7 +29,7 @@ import ontology_fetch as F
 from ontology_harness import Server, _commit, _refusal, _version, config_toml
 
 DISCOVER, PUBLISH, ONTOLOGY = "/api/v1/sources/discover", "/api/v1/sources/ontology", "/api/v1/ontology"
-GRAPH = "/api/graph"  # the v1 alias drops the query string
+GRAPH = "/api/v1/graph"
 DEVICE = ("crm", "device-intel")
 # Unknown keys a newer server might write, at the top and in a class. Every value keeps its type through JSON.
 FUTURE = {"kind": "metric", "n": 3, "ratio": 2.5, "ok": True, "none": None, "tags": ["a", "b"], "at": {"x": -1}}
@@ -384,7 +384,7 @@ def records(srv):
     time."""
     out = {}
     for ty in RECORD_TYPES:
-        g = srv.get(f"{GRAPH}?type={urllib.parse.quote(ty)}&detail=1")
+        g = srv.get(f"{GRAPH}?type={urllib.parse.quote(ty)}&detail=1")["data"]
         out[ty] = {n["koid"]: (n["lifecycle"]["state"], unclocked(n["properties"]),
                                sorted((r["type"], r["target"], r["direction"]) for r in n["relationships"]),
                                unclocked(n["extensions"]))
