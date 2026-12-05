@@ -68,8 +68,8 @@ pub const DIAGNOSTIC_CODES: &[DiagnosticCode] = &[
         code: "ONT-CODEC-001",
         area: "CODEC",
         severity: Severity::Error,
-        summary: "the ontology uses a newer schema version than this server can write",
-        remediation: "upgrade the server before changing this ontology; reading it still works",
+        summary: "it uses a newer schema version than this server can write",
+        remediation: "upgrade the server before changing it; reading it still works",
     },
     DiagnosticCode {
         code: "ONT-CODEC-002",
@@ -143,12 +143,14 @@ pub const DIAGNOSTIC_CODES: &[DiagnosticCode] = &[
     },
 ];
 
-/// A diagnostic about one stored ontology.
+/// A diagnostic about one stored ontology, or one proposal, evidence or run record.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Diagnostic {
     code: &'static DiagnosticCode,
     object: Option<KOID>,
     section: &'static str,
+    /// What the object is: "ontology", or "record".
+    noun: &'static str,
 }
 
 impl PartialEq for DiagnosticCode {
@@ -172,7 +174,14 @@ impl Diagnostic {
             code,
             object: object.copied(),
             section,
+            noun: "ontology",
         })
+    }
+
+    /// The same diagnostic, about a proposal, evidence or run record.
+    pub fn on_record(mut self) -> Self {
+        self.noun = "record";
+        self
     }
 
     pub fn code(&self) -> &'static str {
@@ -200,17 +209,17 @@ impl fmt::Display for Diagnostic {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "{} ({}) ontology",
+            "{} ({}) {}",
             self.code.code,
-            self.code.severity.as_str()
+            self.code.severity.as_str(),
+            self.noun
         )?;
         if let Some(k) = &self.object {
             write!(f, " {k}")?;
         }
-        write!(
-            f,
-            " {}: {}; {}",
-            self.section, self.code.summary, self.code.remediation
-        )
+        if self.section != self.noun {
+            write!(f, " {}", self.section)?;
+        }
+        write!(f, ": {}; {}", self.code.summary, self.code.remediation)
     }
 }

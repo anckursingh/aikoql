@@ -125,6 +125,8 @@ fn refused_with(res: KResult<impl std::fmt::Debug>, code: &str) {
     let e = res.expect_err("the write was accepted").to_string();
     assert!(e.contains(code), "{code}: {e}");
     assert!(!e.contains(CANARY), "the refusal echoes stored text: {e}");
+    // it names what was refused: a record, never an ontology
+    assert!(e.contains(") record") && !e.contains("ontology"), "{e}");
 }
 
 #[test]

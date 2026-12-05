@@ -10,7 +10,7 @@
 //! makes it one. Both records keep every key this server does not know, like the ontology codec.
 
 use super::codec::encode_value;
-use super::ontology::diagnostic_at;
+use super::diagnostics::Diagnostic;
 use super::ontology::{opt_list, opt_text, stored_schema_version, text_list, wrong, Extra};
 use crate::{KError, KResult, KnowledgeObject, PropertyMap, Value, KOID};
 use sha2::{Digest, Sha256};
@@ -863,14 +863,14 @@ pub fn check_record_write(
             return Ok(());
         }
         if matches!(stored_schema_version(&h.properties, None), Ok(Some(v)) if v > known) {
-            return Err(diagnostic_at("ONT-CODEC-001", koid, "schema_version"));
+            return Err(record_diagnostic("ONT-CODEC-001", koid, "schema_version"));
         }
     }
     let ty = incoming.metadata.type_name.as_str();
     if !is_record_type(ty) {
         return Ok(());
     }
-    let malformed = |_| diagnostic_at("ONT-STRUCT-001", koid, "record");
+    let malformed = |_| record_diagnostic("ONT-STRUCT-001", koid, "record");
     let tenant = incoming.metadata.tenant.as_deref();
     let props = &incoming.properties;
     let (version, id) = match ty {
@@ -888,12 +888,18 @@ pub fn check_record_write(
         }
     };
     if version.is_some_and(|v| v > known) {
-        return Err(diagnostic_at("ONT-CODEC-001", koid, "schema_version"));
+        return Err(record_diagnostic("ONT-CODEC-001", koid, "schema_version"));
     }
     if id != incoming.koid {
-        return Err(diagnostic_at("ONT-STRUCT-002", koid, "record"));
+        return Err(record_diagnostic("ONT-STRUCT-002", koid, "record"));
     }
     Ok(())
+}
+
+/// A refusal about a record, named as one.
+fn record_diagnostic(code: &str, koid: Option<&KOID>, section: &str) -> KError {
+    let d = Diagnostic::new(code, koid, section).expect("a code and section in the table");
+    KError::InvalidObject(d.on_record().to_string())
 }
 
 /// Whether objects of this type are proposal, evidence or discovery run records.
@@ -922,7 +928,11 @@ pub fn check_reserved_write(
         || head.is_some_and(|h| is_record_type(&h.metadata.type_name))
         || evidences(Some(incoming)) != evidences(head);
     if touches && !discovery {
-        return Err(diagnostic_at("ONT-SEC-001", Some(&incoming.koid), "record"));
+        return Err(record_diagnostic(
+            "ONT-SEC-001",
+            Some(&incoming.koid),
+            "record",
+        ));
     }
     Ok(())
 }
