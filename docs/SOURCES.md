@@ -153,6 +153,9 @@ not at all. The response is `{run, proposals, evidence, written, already_recorde
 
 - **What is recorded.** Only what discovery proposes from the sources' recorded schemas. The owner's merges,
   keys, links and assertions are decisions, made on publish, and are not proposals.
+- **Machine-derived.** Every record is stored as derived by discovery (`authority: agent_derived`,
+  `epistemic_status: inferred`; evidence `observed`), never as a person's assertion: recording a run
+  approves nothing.
 - **Scores, not confidences.** Each proposal keeps the suggester's number as `score`, with the
   `policy_version` that computed it and its per-signal parts. None of these numbers is calibrated, so none
   is stored as a confidence.
@@ -169,8 +172,8 @@ not at all. The response is `{run, proposals, evidence, written, already_recorde
   be forgotten; a later run that sees an erased proposal proposes it again.
 - **Tenants.** A run is recorded in its tenant. Another tenant's records read as not found, exactly like an
   id that was never stored.
-- **Size.** One run records at most 20 000 proposals (`ONT-GOV-002`); all 166 Spider databases in one run
-  make about 6 600.
+- **Size.** One run names at most 200 sources and records at most 20 000 proposals (`ONT-GOV-002`); all
+  166 Spider databases in one run make about 6 600.
 
 ## Reconciling sources: claims and contradictions
 

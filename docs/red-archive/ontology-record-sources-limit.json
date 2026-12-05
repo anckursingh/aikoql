@@ -1,0 +1,9 @@
+{
+  "id": "ontology-record-sources-limit",
+  "pre_fix_commit": "0dc80e692f29d492f11faedbedffbf4b120c569b",
+  "command": "cargo test -p aikoql --bin aikoql sources::proposals::tests::a_run_may_name",
+  "captured_at": "2026-12-05T14:52:07Z",
+  "captured_head": "0dc80e692f29d492f11faedbedffbf4b120c569b",
+  "exit_code": 101,
+  "note": "RED: the record route refused 200 source names (cap 50), so one run could not cover all 166 Spider databases. GREEN: MAX_RUN_SOURCES = 200; 201 still refused before any source is read."
+}

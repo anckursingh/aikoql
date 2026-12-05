@@ -3,13 +3,14 @@
 
 use aikoql_ingestion::proposal_adapters::Proposed;
 use aikoql_kernel::knowledge::diagnostics::Diagnostic;
+use aikoql_kernel::knowledge::kom::{EpistemicStatus, Origin};
 use aikoql_kernel::knowledge::proposal::{
     EvidenceDef, ProposalDef, ProposalSet, RunDef, SourceRef, EVIDENCES, EVIDENCE_TYPE,
     PROPOSAL_TYPE, RUN_TYPE,
 };
 use aikoql_kernel::{
-    Direction, KError, Kernel, KnowledgeContext, KnowledgeObject, Metadata, RelationshipRef,
-    RememberRequest, TransactionOp, KOID,
+    Authority, Direction, KError, Kernel, KnowledgeContext, KnowledgeObject, Metadata,
+    RelationshipRef, RememberRequest, Scope, TransactionOp, Value, KOID,
 };
 use std::collections::BTreeMap;
 
@@ -72,9 +73,25 @@ fn existing(
     }
 }
 
-fn create(ctx: &KnowledgeContext, ty: &str, tenant: Option<&str>, id: KOID) -> RememberRequest {
+/// A new record. Discovery derived it: the caller only asked for it to be recorded and approved
+/// nothing. A transaction does not stamp these, so the recorder does.
+fn create(
+    ctx: &KnowledgeContext,
+    ty: &str,
+    tenant: Option<&str>,
+    id: KOID,
+    status: EpistemicStatus,
+) -> RememberRequest {
     let mut r = RememberRequest::create(ctx.clone(), meta(ty, tenant));
     r.koid = Some(id);
+    r.origin = Origin::Reason;
+    for (key, v) in [
+        (KnowledgeObject::EXT_EPISTEMIC_STATUS, status.as_str()),
+        ("authority", Authority::for_origin(&r.origin).as_str()),
+        ("scope", Scope::for_origin(&r.origin).as_str()),
+    ] {
+        r.extensions.insert(key.into(), Value::Text(v.into()));
+    }
     r
 }
 
@@ -144,7 +161,8 @@ pub(crate) fn plan_run(
     let mut ops = Vec::new();
     for (id, e) in &evidence {
         if existing(k, ctx, id, EVIDENCE_TYPE)?.is_none() {
-            let mut r = create(ctx, EVIDENCE_TYPE, tenant, *id);
+            // evidence says what was seen in a source's schema, not what was concluded from it
+            let mut r = create(ctx, EVIDENCE_TYPE, tenant, *id, EpistemicStatus::Observed);
             r.properties = e.to_property_map();
             ops.push(TransactionOp::new(ctx.clone(), r));
         }
@@ -158,7 +176,7 @@ pub(crate) fn plan_run(
         }
         let r = match existing(k, ctx, id, PROPOSAL_TYPE)? {
             None => {
-                let mut r = create(ctx, PROPOSAL_TYPE, tenant, *id);
+                let mut r = create(ctx, PROPOSAL_TYPE, tenant, *id, EpistemicStatus::Inferred);
                 r.properties = p.to_property_map();
                 r.relationships = evidences(p);
                 r
@@ -174,6 +192,8 @@ pub(crate) fn plan_run(
                 }
                 let mut r = RememberRequest::update(ctx.clone(), *id, meta(PROPOSAL_TYPE, tenant));
                 r.expected_version = Some(ko.version);
+                // a transaction writes extensions as given: keep the stored ones
+                r.extensions = ko.extensions.clone();
                 r.properties = merged.to_property_map();
                 r.relationships = evidences(&merged);
                 r
@@ -183,7 +203,7 @@ pub(crate) fn plan_run(
     }
     run.proposal_count = set.len() as u64;
     run.evidence_count = evidence.len() as u64;
-    let mut r = create(ctx, RUN_TYPE, tenant, run_id);
+    let mut r = create(ctx, RUN_TYPE, tenant, run_id, EpistemicStatus::Inferred);
     r.properties = run.to_property_map();
     ops.push(TransactionOp::new(ctx.clone(), r));
     let report = RunReport {
@@ -225,6 +245,9 @@ const PUBLISHED: &str = "aikoql:published-ontology";
 /// `POST /api/v1/sources/proposals {sources, tenant?}`: record what the named sources propose,
 /// with the evidence behind it, as one run. Only what discovery itself proposes is recorded; the
 /// owner's merges, keys, links and assertions are decisions, made on publish.
+/// The most sources one recorded run may name; the run itself is bounded by its proposal cap.
+const MAX_RUN_SOURCES: usize = 200;
+
 pub(crate) fn tool_sources_proposals(
     k: &Kernel,
     args: &crate::J,
@@ -272,13 +295,13 @@ fn record_sources(k: &Kernel, args: &crate::J) -> Result<crate::J, String> {
     let o = args_obj(args)?;
     let tenant = tenant_arg(o)?;
     let mut names: Vec<String> = match o.get("sources") {
-        Some(crate::J::Array(a)) if !a.is_empty() && a.len() <= 50 => a
+        Some(crate::J::Array(a)) if !a.is_empty() && a.len() <= MAX_RUN_SOURCES => a
             .iter()
             .map(|n| name_arg(Some(n), "sources[]"))
             .collect::<Result<_, _>>()?,
         _ => {
             return Err(format!(
-                "{INVALID}sources must be a list of 1-50 source names"
+                "{INVALID}sources must be a list of 1-{MAX_RUN_SOURCES} source names"
             ))
         }
     };
@@ -593,6 +616,38 @@ mod tests {
             assert_eq!(report.evidence, want_evidence.len() as u64);
             assert_eq!(stored(&k, tenant, EVIDENCE_TYPE).len(), want_evidence.len());
             assert_eq!(stored(&k, tenant, RUN_TYPE).len(), 1);
+        }
+    }
+
+    /// Nobody approved what discovery proposes: its records are machine-derived, never stamped as
+    /// a person's assertion, and a later run's merge keeps that. Evidence records what was seen.
+    #[test]
+    fn discovery_records_are_machine_derived_not_human_approved() {
+        use aikoql_kernel::knowledge::kom::Origin;
+        let k = kernel();
+        record_run(&k, &ctx(None), &input(None, "fp-crm", 1_000)).unwrap();
+        record_run(&k, &ctx(None), &input(None, "fp-crm-2", 2_000)).unwrap();
+        let text = |ko: &KnowledgeObject, key: &str| match ko.extensions.get(key) {
+            Some(Value::Text(t)) => t.clone(),
+            other => panic!("{key}: {other:?}"),
+        };
+        for (ty, status) in [
+            (PROPOSAL_TYPE, "inferred"),
+            (RUN_TYPE, "inferred"),
+            (EVIDENCE_TYPE, "observed"),
+        ] {
+            let all = stored(&k, None, ty);
+            assert!(!all.is_empty(), "{ty}");
+            for ko in all {
+                let what = format!("{ty} v{}", ko.version);
+                assert_eq!(ko.lifecycle.origin, Origin::Reason, "{what}");
+                assert_eq!(text(&ko, "authority"), "agent_derived", "{what}");
+                assert_eq!(
+                    text(&ko, KnowledgeObject::EXT_EPISTEMIC_STATUS),
+                    status,
+                    "{what}"
+                );
+            }
         }
     }
 
@@ -1000,6 +1055,24 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// One run may cover a whole estate of sources (Spider has 166 databases): up to 200 names
+    /// pass the list check, and more are refused before any source is read.
+    #[test]
+    fn a_run_may_name_up_to_200_sources() {
+        let k = kernel();
+        let names = |n: usize| -> Vec<String> { (0..n).map(|i| format!("s{i:03}")).collect() };
+        let list_error = "must be a list of 1-200 source names";
+        let e = tool_sources_proposals(&k, &serde_json::json!({"sources": names(200)}), "x")
+            .unwrap_err();
+        assert!(!e.contains("must be a list"), "200 names refused: {e}");
+        let e = tool_sources_proposals(&k, &serde_json::json!({"sources": names(201)}), "x")
+            .unwrap_err();
+        assert!(
+            e.starts_with(crate::sources::INVALID) && e.contains(list_error),
+            "{e}"
+        );
     }
 
     /// The route records what the sources propose, against the published ontology it read: a
