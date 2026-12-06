@@ -2981,7 +2981,9 @@ mod tests {
         let owner = admin.replace("dbname=knowledge", &format!("dbname={db}"));
         postgres::Client::connect(&owner, postgres::NoTls)
             .unwrap()
-            .batch_execute(&setup.replace("{role}", role))
+            // ANALYZE now: autovacuum would otherwise move reltuples (the row-count estimate) between two
+            // reads that a test compares
+            .batch_execute(&format!("{}; ANALYZE;", setup.replace("{role}", role)))
             .unwrap();
         (in_db(role), reset)
     }
@@ -3245,7 +3247,8 @@ mod tests {
                    CREATE TABLE notes (body TEXT); INSERT INTO notes VALUES ('a'), ('b');
                    CREATE VIEW staff_v AS SELECT name FROM hr.staff;
                    CREATE TABLE pairs (b INT, a INT, PRIMARY KEY (a, b));
-                   INSERT INTO pairs SELECT 20001 - i, i FROM generate_series(1, 20000) i;"#,
+                   INSERT INTO pairs SELECT 20001 - i, i FROM generate_series(1, 20000) i;
+                   ANALYZE;"#,
             )
             .unwrap();
         let mut s = src("pg", SourceKind::Postgres);
