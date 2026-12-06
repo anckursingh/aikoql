@@ -139,6 +139,10 @@ What each kind can do:
 | mongodb | `_id` | by server setting (`maxTimeMS`); not proven by a test | — a refusal is an ordinary failure (`unsupported`) | excluded paths are projected away on the server; profiles the fields of the documents it read, and a field it did not reach before the budget ran out is `budget`; a document larger than the byte budget is never kept, so a collection of only such documents profiles as all `budget` |
 | neo4j | first nodes (a label has no key) | by server setting (`max-execution-time`) plus a client timeout; not proven by a test | — a refusal is an ordinary failure (`unsupported`) | the reply is capped at twice the byte budget plus 1 MiB |
 
+Only stored tables are read. A view, a foreign or integration table, a dictionary or a queue runs work of
+its own (a view may aggregate a whole table), so Postgres and ClickHouse never sample one: its profile
+reads `method none` and its fields `unsupported`.
+
 "Not proven" means the setting is sent and honoured by the engines we tested, but no test watches the
 server stop. The time budget always ends our side of the read.
 
