@@ -106,12 +106,30 @@ fn the_byte_budget_stops_the_cursor() {
     let c = MongoConnector::connect_with_timeout(&uri, &name, Some(30_000)).unwrap();
     let s = c.sample_docs("c", &[], true, 5_000, 2_000, 60_000).unwrap();
     assert_eq!(s.stopped, Some("bytes"));
+    // a document that would pass the budget is not kept: the budget is never exceeded
     let size = mongodb::bson::to_vec(&s.docs[0]).unwrap().len() as u64;
     assert!(
-        s.bytes >= 2_000 && s.bytes < 2_000 + size,
+        s.bytes <= 2_000 && s.bytes > 2_000 - size,
         "{} bytes",
         s.bytes
     );
+    drop_db(&uri, &name);
+}
+
+#[test]
+fn a_document_larger_than_the_budget_is_never_kept() {
+    // one 5 MB document first: kept whole, it would pass a 1 MiB budget five times over
+    let mut docs = vec![doc! {"_id": 0, "big": "x".repeat(5 << 20)}];
+    docs.extend(many(10).into_iter().map(|mut d| {
+        d.insert("_id", d.get_i64("_id").unwrap() + 1);
+        d
+    }));
+    let Some((uri, name)) = db("huge", docs) else {
+        return;
+    };
+    let c = MongoConnector::connect_with_timeout(&uri, &name, Some(30_000)).unwrap();
+    let s = c.sample_docs("c", &[], true, 100, 1 << 20, 60_000).unwrap();
+    assert_eq!((s.docs.len(), s.bytes, s.stopped), (0, 0, Some("bytes")));
     drop_db(&uri, &name);
 }
 

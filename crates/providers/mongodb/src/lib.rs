@@ -326,7 +326,8 @@ impl MongoConnector {
 
     /// At most `limit` documents of `name` (in `_id` order when `by_id`, else first documents), with the
     /// `exclude` paths projected away on the server so they never reach this process. `maxTimeMS` bounds
-    /// the server's time; the cursor fetches small batches and stops once `max_bytes` of BSON are kept.
+    /// the server's time; the cursor fetches small batches and never keeps more than `max_bytes` of BSON (a document that would
+    /// pass it ends the read).
     /// Either budget gives a partial sample, not an error.
     pub fn sample_docs(
         &self,
@@ -398,13 +399,14 @@ impl MongoConnector {
                     }
                     Err(e) => return Err(format!("sample {name}: {e}")),
                 };
-                if s.bytes >= max_bytes {
-                    s.stopped = Some("bytes");
-                    break;
-                }
+                // a document is kept whole or not at all: one that would pass the budget ends the read
                 let size = mongodb::bson::to_vec(&d)
                     .map_err(|e| format!("sample {name}: {e}"))?
                     .len() as u64;
+                if s.bytes.saturating_add(size) > max_bytes {
+                    s.stopped = Some("bytes");
+                    break;
+                }
                 s.bytes += size;
                 s.docs.push(d);
             }
