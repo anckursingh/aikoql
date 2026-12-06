@@ -22,7 +22,7 @@ pub struct ConnectorMetadata {
     pub references: Vec<ReferenceInfo>,
     /// Server version, if known.
     pub version: Option<String>,
-    /// The container list was cut at a configured maximum.
+    /// The container list, or some container's field list (`fields_truncated`), was cut at a maximum.
     #[serde(default)]
     pub truncated: bool,
 }
@@ -49,6 +49,10 @@ pub struct ContainerInfo {
     /// unknown, not none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub indexes_unknown: Option<String>,
+    /// The field list was cut to the first fields by name: the fields after the last one kept are unknown,
+    /// not absent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fields_truncated: bool,
     /// CHECK constraints, as the source reports their definition.
     #[serde(default)]
     pub checks: Vec<CheckInfo>,

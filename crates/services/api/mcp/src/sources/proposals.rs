@@ -936,7 +936,7 @@ mod tests {
             label: "db".into(),
             containers: vec![map_mongo(
                 "visits",
-                &aikoql_mongodb::profile_from_docs(&docs),
+                &aikoql_mongodb::profile_from_docs(&docs, usize::MAX).0,
                 Mode::Sample,
             )],
             ..Default::default()

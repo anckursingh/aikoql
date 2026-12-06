@@ -32,6 +32,9 @@ pub struct ContainerDiff {
     /// The indexes became unknown or known again: (old reason, new reason), an empty side known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub indexes_unknown: Option<(String, String)>,
+    /// The field list became cut or whole: (old, new).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fields_truncated: Option<(bool, bool)>,
 }
 
 impl ContainerDiff {
@@ -47,6 +50,7 @@ impl ContainerDiff {
             && self.redefined_checks.is_empty()
             && self.property_changes.is_empty()
             && self.indexes_unknown.is_none()
+            && self.fields_truncated.is_none()
     }
 }
 
@@ -99,6 +103,9 @@ impl ConnectorMetadata {
                     i.method.as_deref().unwrap_or(""),
                     i.predicate.as_deref().unwrap_or("")
                 ));
+            }
+            if c.fields_truncated {
+                lines.push(format!("X|{}|fields", c.name));
             }
             if let Some(why) = &c.indexes_unknown {
                 lines.push(format!("U|{}|indexes|{why}", c.name));
@@ -199,6 +206,10 @@ pub fn diff_metadata(old: &ConnectorMetadata, new: &ConnectorMetadata) -> Schema
                 .collect()
         };
         let (ot, nt) = (types(oc), types(nc));
+        // a cut list knows its fields only up to the last name it kept; past that, absent is unknown
+        let known = |c: &ContainerInfo, name: &str| {
+            !c.fields_truncated || c.fields.iter().any(|f| f.name.as_str() >= name)
+        };
         // indexes nobody could read did not appear or vanish: only their being unknown changed
         let unknown = oc.indexes_unknown.is_some() || nc.indexes_unknown.is_some();
         let (added_indexes, removed_indexes, redefined_indexes) = if unknown {
@@ -240,15 +251,17 @@ pub fn diff_metadata(old: &ConnectorMetadata, new: &ConnectorMetadata) -> Schema
             redefined_checks,
             property_changes,
             indexes_unknown,
+            fields_truncated: (oc.fields_truncated != nc.fields_truncated)
+                .then_some((oc.fields_truncated, nc.fields_truncated)),
             name: nc.name.clone(),
             added_fields: nt
                 .keys()
-                .filter(|k| !ot.contains_key(*k))
+                .filter(|k| !ot.contains_key(*k) && known(oc, k))
                 .cloned()
                 .collect(),
             removed_fields: ot
                 .keys()
-                .filter(|k| !nt.contains_key(*k))
+                .filter(|k| !nt.contains_key(*k) && known(nc, k))
                 .cloned()
                 .collect(),
             type_changes: nt
@@ -437,6 +450,37 @@ mod tests {
             .is_none());
         let back: ConnectorMetadata = serde_json::from_value(j).unwrap();
         assert_eq!(back.fingerprint(), unknown.fingerprint());
+    }
+
+    #[test]
+    fn a_cut_field_list_is_its_own_identity_and_its_tail_is_not_reported_removed() {
+        // orders holds customer_id < id < note < total; the cut keeps the first two by name
+        let whole = with(|c| {
+            c.fields.push(field("note", "text"));
+            c.fields.push(field("total", "int"));
+        });
+        let cut = with(|c| c.fields_truncated = true);
+        assert_ne!(cut.fingerprint(), meta().fingerprint());
+        let d = diff_metadata(&whole, &cut);
+        assert_eq!(d.changed.len(), 1, "{d:?}");
+        let c = &d.changed[0];
+        assert!(c.removed_fields.is_empty(), "{c:?}");
+        assert_eq!(c.fields_truncated, Some((false, true)));
+        // and the other way: fields past the old cut were never known missing, so they did not appear
+        let back = diff_metadata(&cut, &whole);
+        assert!(back.changed[0].added_fields.is_empty(), "{back:?}");
+        // a field before the cut is still a real change
+        let early = with(|c| {
+            c.fields_truncated = true;
+            c.fields.retain(|f| f.name != "customer_id");
+            c.fields.push(field("amount", "int"));
+        });
+        let d = diff_metadata(&cut, &early);
+        assert_eq!(d.changed[0].removed_fields, ["customer_id"]);
+        assert_eq!(d.changed[0].added_fields, ["amount"]);
+        assert!(serde_json::to_value(meta()).unwrap()["containers"][1]
+            .get("fields_truncated")
+            .is_none());
     }
 
     #[test]

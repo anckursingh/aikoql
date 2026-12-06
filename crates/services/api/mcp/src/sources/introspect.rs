@@ -664,9 +664,10 @@ struct Read {
     columns: Option<Vec<String>>,
 }
 
-/// Most fields profiled per container: past it a field is unprofiled for budget, so a container of
-/// thousands of tiny fields cannot turn a bounded read into a record many times its size.
-const PROFILE_FIELDS: usize = 1_000;
+/// Most fields per container, in the schema of a schemaless source and in any profile: past it a schema
+/// keeps the first fields by name and says it was cut, and a profile leaves the rest unprofiled for
+/// budget, so thousands of tiny fields cannot turn a bounded read into a record many times its size.
+const MAX_FIELDS: usize = 1_000;
 
 /// A sampler's whole error when the source refused the read for lack of privilege; each connector that can
 /// tell a refusal apart returns exactly this.
@@ -723,7 +724,7 @@ fn profile_containers(
         for f in &c.fields {
             if excluded(&f.name) {
                 profile.unprofiled.insert(f.name.clone(), Unknown::Excluded);
-            } else if read.len() == PROFILE_FIELDS {
+            } else if read.len() == MAX_FIELDS {
                 profile.unprofiled.insert(f.name.clone(), Unknown::Budget);
                 wide = true;
             } else {
@@ -783,7 +784,7 @@ fn profile_containers(
                         if excluded(name) {
                             continue;
                         }
-                        if fields.len() == PROFILE_FIELDS {
+                        if fields.len() == MAX_FIELDS {
                             profile.unprofiled.insert(name.clone(), Unknown::Budget);
                             wide = true;
                             continue;
@@ -894,14 +895,14 @@ fn mongo_meta(
         .into_iter()
         .filter(|n| !n.starts_with("system."))
         .collect();
-    let (names, truncated) = cap(names, max);
+    let (names, mut truncated) = cap(names, max);
     let mut containers = Vec::with_capacity(names.len());
     for n in &names {
-        containers.push(map_mongo(
-            n,
-            &c.introspect_collection_sampled(n, sample)?,
-            mode,
-        ));
+        let (stats, cut) = c.introspect_collection_sampled(n, sample, MAX_FIELDS)?;
+        let mut container = map_mongo(n, &stats, mode);
+        container.fields_truncated = cut;
+        truncated |= cut;
+        containers.push(container);
     }
     let keys: BTreeMap<String, Vec<String>> = names
         .iter()
@@ -930,7 +931,8 @@ fn mongo_meta(
                         a.budget.bytes,
                         ms,
                     )?;
-                    let stats = aikoql_mongodb::profile_from_docs(&s.docs);
+                    // one past the budget, so the loop still sees the documents were wider than it
+                    let (stats, _) = aikoql_mongodb::profile_from_docs(&s.docs, MAX_FIELDS + 1);
                     // the fields of these documents, so the same documents always give the same profile
                     let names: Vec<String> = stats.iter().map(|f| f.name.clone()).collect();
                     let observed = stats
@@ -1364,8 +1366,8 @@ mod tests {
             },
         );
         let w = &pr.containers["w"];
-        assert_eq!(asked, PROFILE_FIELDS);
-        assert_eq!(w.fields.len(), PROFILE_FIELDS);
+        assert_eq!(asked, MAX_FIELDS);
+        assert_eq!(w.fields.len(), MAX_FIELDS);
         assert_eq!(w.profile.exhausted.as_deref(), Some("fields"));
         assert_eq!(
             w.profile.unprofiled.get("c01499"),
@@ -1381,9 +1383,9 @@ mod tests {
             |_, cols, _, _| one_row(cols, Some(names.clone())),
         );
         let w = &pr.containers["w"];
-        assert_eq!(w.fields.len(), PROFILE_FIELDS);
+        assert_eq!(w.fields.len(), MAX_FIELDS);
         assert_eq!(w.profile.exhausted.as_deref(), Some("fields"));
-        assert_eq!(w.profile.unprofiled.len(), 3_000 - PROFILE_FIELDS);
+        assert_eq!(w.profile.unprofiled.len(), 3_000 - MAX_FIELDS);
     }
 
     #[test]
@@ -2973,7 +2975,12 @@ mod tests {
                 .map(String::from)
                 .to_vec(),
         )]);
-        let (_, pr) = profile_with(&s, &uri).unwrap();
+        let (meta, pr) = profile_with(&s, &uri).unwrap();
+        // the schema pass keeps the first fields by name, and says its list was cut
+        let hc = meta.containers.iter().find(|c| c.name == "h").unwrap();
+        assert_eq!(hc.fields.len(), MAX_FIELDS);
+        assert!(hc.fields_truncated && meta.truncated);
+        assert!(hc.fields.iter().any(|f| f.name == "_id"));
         assert_bounded(&pr);
         let h = &pr.containers["h"];
         assert_eq!(
@@ -2981,7 +2988,7 @@ mod tests {
             ("key_order", 3)
         );
         // 3000 tiny fields in one document: the field budget keeps the record smaller than what was read
-        assert_eq!(h.fields.len(), PROFILE_FIELDS);
+        assert_eq!(h.fields.len(), MAX_FIELDS);
         assert_eq!(h.profile.exhausted.as_deref(), Some("fields"));
         let size = serde_json::to_string(h).unwrap().len() as u64;
         assert!(size < h.profile.bytes_read.unwrap(), "{size} bytes stored");

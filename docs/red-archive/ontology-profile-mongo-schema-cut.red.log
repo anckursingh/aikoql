@@ -1,0 +1,31 @@
+
+running 2 tests
+sources::service::tests::indexes_that_could_not_be_read_come_back_as_a_warning --- FAILED
+sources::introspect::tests::live_mongo_hostile_documents_are_cut_counted_and_never_numbers_when_not_finite --- FAILED
+
+failures:
+
+---- sources::service::tests::indexes_that_could_not_be_read_come_back_as_a_warning stdout ----
+
+thread 'sources::service::tests::indexes_that_could_not_be_read_come_back_as_a_warning' (24761910) panicked at crates/services/api/mcp/src/sources/service.rs:361:9:
+assertion `left == right` failed: []
+  left: 0
+ right: 1
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- sources::introspect::tests::live_mongo_hostile_documents_are_cut_counted_and_never_numbers_when_not_finite stdout ----
+
+thread 'sources::introspect::tests::live_mongo_hostile_documents_are_cut_counted_and_never_numbers_when_not_finite' (24761909) panicked at crates/services/api/mcp/src/sources/introspect.rs:2977:9:
+assertion `left == right` failed
+  left: 3072
+ right: 1000
+
+
+failures:
+    sources::introspect::tests::live_mongo_hostile_documents_are_cut_counted_and_never_numbers_when_not_finite
+    sources::service::tests::indexes_that_could_not_be_read_come_back_as_a_warning
+
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 625 filtered out; finished in 0.08s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

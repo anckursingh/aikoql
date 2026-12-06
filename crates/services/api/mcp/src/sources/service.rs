@@ -131,37 +131,49 @@ fn discover(k: &Kernel, args: &J) -> Result<J, String> {
     Ok(reply)
 }
 
-/// What the caller should know about a discovery that still succeeded: today, indexes the source's user
-/// may not read (reported as unknown, not as none).
+/// What the caller should know about a discovery that still succeeded: indexes the source's user may not
+/// read (reported as unknown, not as none), and field lists cut at the field maximum.
 fn warnings(kind: super::SourceKind, meta: &aikoql_ingestion::ConnectorMetadata) -> Vec<String> {
+    let list = |names: &[&str]| {
+        let more = if names.len() > 10 { ", ..." } else { "" };
+        format!("{}{more}", names[..names.len().min(10)].join(", "))
+    };
     let mut by_reason: std::collections::BTreeMap<&str, Vec<&str>> = Default::default();
     for c in &meta.containers {
         if let Some(why) = &c.indexes_unknown {
             by_reason.entry(why).or_default().push(&c.name);
         }
     }
-    by_reason
+    let hint = match kind {
+        super::SourceKind::Clickhouse => {
+            "; grant the source's user SELECT ON system.data_skipping_indices to see them"
+        }
+        _ => "",
+    };
+    let mut out: Vec<String> = by_reason
         .into_iter()
         .map(|(why, names)| {
-            let shown: Vec<&str> = names.iter().take(10).copied().collect();
-            let more = if names.len() > shown.len() {
-                ", ..."
-            } else {
-                ""
-            };
-            let hint = match kind {
-                super::SourceKind::Clickhouse => {
-                    "; grant the source's user SELECT ON system.data_skipping_indices to see them"
-                }
-                _ => "",
-            };
             format!(
-                "indexes of {} containers are unknown ({why}): {}{more}{hint}",
+                "indexes of {} containers are unknown ({why}): {}{hint}",
                 names.len(),
-                shown.join(", ")
+                list(&names)
             )
         })
-        .collect()
+        .collect();
+    let cut: Vec<&str> = meta
+        .containers
+        .iter()
+        .filter(|c| c.fields_truncated)
+        .map(|c| c.name.as_str())
+        .collect();
+    if !cut.is_empty() {
+        out.push(format!(
+            "fields of {} containers were cut to the first fields by name; the rest are unknown: {}",
+            cut.len(),
+            list(&cut)
+        ));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -349,6 +361,21 @@ mod tests {
             ..Default::default()
         };
         assert!(warnings(crate::sources::SourceKind::Clickhouse, &known).is_empty());
+        let wide = ConnectorMetadata {
+            containers: vec![ContainerInfo {
+                name: "events".into(),
+                fields_truncated: true,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let w = warnings(crate::sources::SourceKind::Mongodb, &wide);
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(
+            w[0].contains("fields of 1 containers were cut") && w[0].contains("events"),
+            "{}",
+            w[0]
+        );
         // the reply always carries the list, empty when nothing is unknown
         let db = crm_db("warn");
         let k = kernel();
