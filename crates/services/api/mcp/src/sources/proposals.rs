@@ -221,7 +221,8 @@ pub(crate) fn record_run(
     Ok(plan.report)
 }
 
-/// The policies one recorded run applies, in the order they propose.
+/// The policies one recorded run applies, in the order they propose; the term rule follows them, named
+/// with its dictionary version.
 const POLICIES: [&str; 4] = [
     "suggest_identities/1",
     "suggest_links/1",
@@ -346,7 +347,11 @@ fn record_sources(k: &Kernel, args: &crate::J) -> Result<crate::J, String> {
         snapshot: Some(base),
         ..Default::default()
     });
-    let policies: Vec<String> = POLICIES.iter().map(|p| p.to_string()).collect();
+    let policies: Vec<String> = POLICIES
+        .iter()
+        .map(|p| p.to_string())
+        .chain([format!("terms/{}", aikoql_ingestion::TERMS_VERSION)])
+        .collect();
     let created_at = k.clock_now();
     let ctx = ProposalContext {
         tenant: tenant.as_deref(),
@@ -1294,6 +1299,12 @@ mod tests {
                     "{terms:?}"
                 );
                 assert!(!terms.iter().any(|c| c.contains("\"orders\"")), "{terms:?}");
+                // the term rule is one of the run's policies, so a store recorded before it, or under an
+                // older dictionary, records the terms as a new run instead of reading the run as done
+                let runs = stored(&k, None, RUN_TYPE);
+                let run = RunDef::from_property_map(&runs[0].properties).unwrap();
+                let want = format!("terms/{}", aikoql_ingestion::TERMS_VERSION);
+                assert!(run.policies.contains(&want), "{:?}", run.policies);
             },
         );
     }

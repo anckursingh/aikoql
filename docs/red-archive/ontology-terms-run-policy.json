@@ -1,0 +1,9 @@
+{
+  "id": "ontology-terms-run-policy",
+  "pre_fix_commit": "4712ac693c15b066528b7ceb27c778444d316e37",
+  "command": "cargo test -q -p aikoql --bin aikoql sources::proposals::tests::the_route_records_a_term",
+  "captured_at": "2026-12-06T18:05:29Z",
+  "captured_head": "4712ac693c15b066528b7ceb27c778444d316e37",
+  "exit_code": 101,
+  "note": "Term proposals were added to the recorded run without a policy entry, so a store that recorded the same sources before terms existed (or under an older dictionary) read the run as already recorded and never gained the terms. The test fails until the run's policies name terms with the dictionary version."
+}
