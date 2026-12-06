@@ -1,0 +1,20 @@
+
+running 1 test
+sources::introspect::tests::live_clickhouse_the_query_log_shows_an_excluded_column_was_never_read --- FAILED
+
+failures:
+
+---- sources::introspect::tests::live_clickhouse_the_query_log_shows_an_excluded_column_was_never_read stdout ----
+
+thread 'sources::introspect::tests::live_clickhouse_the_query_log_shows_an_excluded_column_was_never_read' (24606583) panicked at crates/services/api/mcp/src/sources/introspect.rs:2624:9:
+SSN was read: ["src_excl_ch_94045.staff.SSN,src_excl_ch_94045.staff.id,src_excl_ch_94045.staff.name"]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    sources::introspect::tests::live_clickhouse_the_query_log_shows_an_excluded_column_was_never_read
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 610 filtered out; finished in 0.10s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

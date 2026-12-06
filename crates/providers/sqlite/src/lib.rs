@@ -1017,4 +1017,50 @@ mod tests {
         let (objs, cut) = c.import_table_limited(&schema, None, 0).unwrap();
         assert_eq!((objs.len(), cut), (0, true));
     }
+
+    /// SQLite's authorizer sees every column a statement reads, ORDER BY keys included; it records here,
+    /// never denies (a denied read would only look like an unreadable table).
+    #[test]
+    fn a_sample_reads_only_the_columns_it_names() {
+        use rusqlite::hooks::{AuthAction, Authorization};
+        use std::sync::{Arc, Mutex};
+        let path = std::env::temp_dir().join(format!("authz-{}.sqlite", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT, ssn TEXT, k TEXT);
+                 INSERT INTO t VALUES (1, 'a', 's1', 'x'), (2, 'b', 's2', 'y');",
+            )
+            .unwrap();
+        let mut c = SqliteConnector::open_read_only(path.to_str().unwrap(), 1_000).unwrap();
+        let seen = Arc::new(Mutex::new(std::collections::BTreeSet::new()));
+        let log = seen.clone();
+        c.conn
+            .authorizer(Some(move |ctx: rusqlite::hooks::AuthContext<'_>| {
+                if let AuthAction::Read {
+                    table_name,
+                    column_name,
+                } = ctx.action
+                {
+                    if table_name == "t" {
+                        log.lock().unwrap().insert(column_name.to_string());
+                    }
+                }
+                Authorization::Allow
+            }))
+            .unwrap();
+        let s = c
+            .sample_rows("t", &["name", "k"], &["id"], 10, 64, 1 << 20, 60_000)
+            .unwrap();
+        assert_eq!(s.rows.len(), 2);
+        let read: Vec<String> = seen.lock().unwrap().iter().cloned().collect();
+        assert_eq!(read, ["id", "k", "name"], "ssn is never read");
+        seen.lock().unwrap().clear();
+        c.sample_rows("t", &["name"], &[], 10, 64, 1 << 20, 60_000)
+            .unwrap();
+        let read: Vec<String> = seen.lock().unwrap().iter().cloned().collect();
+        assert_eq!(read, ["name"]);
+        let _ = std::fs::remove_file(path);
+    }
 }

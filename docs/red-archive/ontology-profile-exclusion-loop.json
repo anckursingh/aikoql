@@ -1,0 +1,9 @@
+{
+  "id": "ontology-profile-exclusion-loop",
+  "pre_fix_commit": "880a7aea1e8219c637f0ed1fa7a40df78bb3077e",
+  "command": "cargo test -q -p aikoql --bin aikoql an_excluded_column_is_never",
+  "captured_at": "2026-12-06T07:11:13Z",
+  "captured_head": "880a7aea1e8219c637f0ed1fa7a40df78bb3077e",
+  "exit_code": 101,
+  "note": "RED on a mutation of the generic profile loop: the rule that an excluded path covers its children (\"p\" covers \"p.city\") was cut to exact names, so the sampler was asked for \"p.city\". A second mutation, keeping a column the sampler names back although it is excluded, also fails this test (not archived). GREEN is the loop as committed: the recording sampler is never asked for an excluded column or ordered by an excluded key, and no excluded name is kept."
+}

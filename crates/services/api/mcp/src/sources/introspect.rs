@@ -1295,6 +1295,102 @@ mod tests {
     }
 
     #[test]
+    fn an_excluded_column_is_never_asked_for_or_kept() {
+        let field = |n: &str| FieldInfo {
+            name: n.into(),
+            ..Default::default()
+        };
+        let containers = vec![
+            ContainerInfo {
+                name: "Users".into(),
+                fields: ["id", "email", "P", "p.city", "pX", "ssn"]
+                    .map(field)
+                    .to_vec(),
+                ..Default::default()
+            },
+            ContainerInfo {
+                name: "orders".into(),
+                fields: ["sid", "oid", "total"].map(field).to_vec(),
+                ..Default::default()
+            },
+        ];
+        let keys = BTreeMap::from([
+            ("Users".to_string(), vec!["id".to_string()]),
+            (
+                "orders".to_string(),
+                vec!["oid".to_string(), "sid".to_string()],
+            ),
+        ]);
+        let a = ProfileArgs {
+            budget: ProfileBudget {
+                rows: 10,
+                bytes: 1 << 20,
+                ms: 4_000,
+            },
+            deadline: Instant::now() + Duration::from_secs(4),
+            // names match without regard to case here; "p" covers "P" and "p.city" but not "pX"
+            exclude: BTreeMap::from([(
+                "users".into(),
+                vec!["ID".into(), "p".into(), "SSN".into()],
+            )]),
+            reveal: BTreeMap::from([("users".into(), vec!["ssn".into()])]),
+        };
+        let mut asked: Vec<(String, Vec<String>, Vec<String>)> = Vec::new();
+        let pr = profile_containers(
+            &containers,
+            &keys,
+            &a,
+            |x, y| x.eq_ignore_ascii_case(y),
+            |c, cols, order, _| {
+                asked.push((
+                    c.name.clone(),
+                    cols.iter().map(|s| s.to_string()).collect(),
+                    order.iter().map(|s| s.to_string()).collect(),
+                ));
+                // a schemaless reader may name what it saw: an excluded name in its reply is dropped
+                let mut names: Vec<String> = cols.iter().map(|s| s.to_string()).collect();
+                if c.name == "Users" {
+                    names.push("SSN".into());
+                }
+                Ok(Read {
+                    rows: vec![vec![Some("v".into()); names.len()]],
+                    bytes: 1,
+                    stopped: None,
+                    observed: BTreeMap::new(),
+                    columns: Some(names),
+                })
+            },
+        );
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            asked,
+            vec![
+                // the key is excluded, so the read is not ordered by it
+                ("Users".into(), s(&["email", "pX"]), vec![]),
+                (
+                    "orders".into(),
+                    s(&["sid", "oid", "total"]),
+                    s(&["oid", "sid"])
+                ),
+            ]
+        );
+        let u = &pr.containers["Users"];
+        assert_eq!(u.profile.method, "first_rows");
+        assert_eq!(
+            u.fields.keys().collect::<Vec<_>>(),
+            vec!["email", "pX"],
+            "nothing excluded is kept, even revealed or named back"
+        );
+        for f in ["id", "P", "p.city", "ssn"] {
+            assert_eq!(
+                u.profile.unprofiled.get(f),
+                Some(&aikoql_ingestion::Unknown::Excluded),
+                "{f}"
+            );
+        }
+    }
+
+    #[test]
     fn same_seed_same_profile() {
         let p = profile_db("det");
         let s = src("crm", SourceKind::Sqlite);
@@ -2098,6 +2194,83 @@ mod tests {
     }
 
     #[test]
+    fn live_postgres_an_excluded_column_the_role_cannot_read_is_never_asked_for() {
+        let Some(admin) = live("AIKOQL_TEST_PG_DSN") else {
+            return;
+        };
+        let (db, role) = ("src_excl_pg", "src_excl_reader");
+        let mut c = postgres::Client::connect(&admin, postgres::NoTls).unwrap();
+        // one statement each: DROP DATABASE cannot run inside the transaction a batch opens
+        let reset = |c: &mut postgres::Client| {
+            for q in [
+                format!("DROP DATABASE IF EXISTS {db}"),
+                format!("DROP ROLE IF EXISTS {role}"),
+            ] {
+                c.batch_execute(&q).unwrap();
+            }
+        };
+        reset(&mut c);
+        c.batch_execute(&format!("CREATE DATABASE {db}")).unwrap();
+        c.batch_execute(&format!("CREATE ROLE {role} LOGIN PASSWORD 'excl-only'"))
+            .unwrap();
+        let in_db = |user: &str, pass: &str| {
+            let mut kept: Vec<&str> = admin
+                .split_whitespace()
+                .filter(|kv| {
+                    !["user=", "password=", "dbname="]
+                        .iter()
+                        .any(|k| kv.starts_with(k))
+                })
+                .collect();
+            let tail = format!("user={user} password={pass} dbname={db}");
+            kept.push(&tail);
+            kept.join(" ")
+        };
+        let owner = admin.replace("dbname=knowledge", &format!("dbname={db}"));
+        // the role may read id and name; "SSN" is only referenceable, so it is visible but unreadable
+        postgres::Client::connect(&owner, postgres::NoTls)
+            .unwrap()
+            .batch_execute(&format!(
+                r#"CREATE SCHEMA hr;
+                   CREATE TABLE hr.staff (id INT PRIMARY KEY, name TEXT, "SSN" TEXT);
+                   INSERT INTO hr.staff SELECT i, 'n' || (i % 7), 'ssn-' || i FROM generate_series(1, 500) i;
+                   GRANT USAGE ON SCHEMA hr TO {role};
+                   GRANT SELECT (id, name) ON hr.staff TO {role};
+                   GRANT REFERENCES ("SSN") ON hr.staff TO {role};"#
+            ))
+            .unwrap();
+        let reader = in_db(role, "excl-only");
+        let mut s = src("pg", SourceKind::Postgres);
+        s.exclude = BTreeMap::from([("staff".into(), vec!["SSN".into()])]);
+        let (meta, pr) = profile_with(&s, &reader).unwrap();
+        assert!(
+            meta.containers[0].fields.iter().any(|f| f.name == "SSN"),
+            "the schema still names the excluded column"
+        );
+        assert_eq!(
+            serde_json::to_string(&meta).unwrap(),
+            serde_json::to_string(&introspect_with(&s, &reader, Mode::Sample).unwrap()).unwrap()
+        );
+        // a denied read would surface only as an unprofiled table, so the read itself must have happened
+        let staff = &pr.containers["staff"];
+        assert_eq!(
+            (staff.profile.method.as_str(), staff.profile.rows_read),
+            ("key_order", 100)
+        );
+        assert_eq!(staff.fields["name"].samples, 100);
+        assert_eq!(
+            staff.profile.unprofiled.get("SSN"),
+            Some(&aikoql_ingestion::Unknown::Excluded)
+        );
+        // without the exclusion the same role is refused: the grant is what proves the column was not read
+        s.exclude.clear();
+        let (_, open) = profile_with(&s, &reader).unwrap();
+        let staff = &open.containers["staff"].profile;
+        assert_eq!((staff.method.as_str(), staff.rows_read), ("none", 0));
+        reset(&mut c);
+    }
+
+    #[test]
     fn live_postgres_profile_mode_reads_within_budget_and_matches_names_exactly() {
         let Some(admin) = live("AIKOQL_TEST_PG_DSN") else {
             return;
@@ -2406,6 +2579,60 @@ mod tests {
         );
         let notes = &pr.containers["notes"].profile;
         assert_eq!((notes.method.as_str(), notes.rows_read), ("first_rows", 2));
+    }
+
+    #[test]
+    fn live_clickhouse_the_query_log_shows_an_excluded_column_was_never_read() {
+        let Some(url) = live("AIKOQL_TEST_CLICKHOUSE_URL") else {
+            return;
+        };
+        let (scheme, rest) = url.split_once("://").unwrap();
+        let (ui, host) = rest.rsplit_once('@').unwrap();
+        let (u, pw) = ui.split_once(':').unwrap();
+        let ch = |sql: &str| {
+            ureq::post(&format!("{scheme}://{host}/"))
+                .set("X-ClickHouse-User", u)
+                .set("X-ClickHouse-Key", pw)
+                .send_string(sql)
+                .unwrap()
+                .into_string()
+                .unwrap()
+        };
+        // a database of this run only, so the log rows of earlier runs do not count
+        let db = format!("src_excl_ch_{}", std::process::id());
+        for sql in [
+            format!("DROP DATABASE IF EXISTS {db}"),
+            format!("CREATE DATABASE {db}"),
+            format!("CREATE TABLE {db}.staff (id UInt64, name String, SSN String) ENGINE = MergeTree ORDER BY id"),
+            format!("INSERT INTO {db}.staff SELECT number + 1, concat('n', toString(number % 7)), concat('ssn-', toString(number)) FROM numbers(500)"),
+        ] {
+            ch(&sql);
+        }
+        let mut s = src("ch", SourceKind::Clickhouse);
+        s.database = Some(db.clone());
+        s.exclude = BTreeMap::from([("staff".into(), vec!["SSN".into()])]);
+        let (_, pr) = profile_with(&s, &url).unwrap();
+        let staff = &pr.containers["staff"];
+        assert_eq!(
+            (staff.profile.method.as_str(), staff.profile.rows_read),
+            ("key_order", 100)
+        );
+        ch("SYSTEM FLUSH LOGS");
+        // the server's own record of the columns each finished read of this database touched
+        let read = ch(&format!(
+            "SELECT arrayStringConcat(columns, ',') FROM system.query_log \
+             WHERE type = 'QueryFinish' AND query_kind = 'Select' AND has(databases, '{db}') FORMAT TSV"
+        ));
+        let rows: Vec<&str> = read.lines().collect();
+        assert!(
+            rows.iter().any(|r| r.contains(&format!("{db}.staff.name"))),
+            "the profile read is in the log: {rows:?}"
+        );
+        assert!(
+            rows.iter().all(|r| !r.contains(&format!("{db}.staff.SSN"))),
+            "SSN was read: {rows:?}"
+        );
+        ch(&format!("DROP DATABASE IF EXISTS {db}"));
     }
 
     #[test]
