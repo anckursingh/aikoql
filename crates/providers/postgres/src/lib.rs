@@ -329,17 +329,21 @@ impl PostgresConnector {
             )
             .map_err(|e| format!("introspect columns for {}: {}", table_name, e))?;
 
-        // Discover primary keys.
+        // The primary key in key order, from the catalog: information_schema.table_constraints hides a
+        // constraint from a role that may only SELECT, the usual discovery role.
+        let schema = self.table_schema_name(table_name)?;
         let pk_rows = self
             .client
             .query(
-                "SELECT kcu.column_name
-                 FROM information_schema.table_constraints tc
-                 JOIN information_schema.key_column_usage kcu
-                   ON tc.constraint_name = kcu.constraint_name
-                 WHERE tc.table_name = $1 AND tc.constraint_type = 'PRIMARY KEY'
-                 ORDER BY kcu.ordinal_position",
-                &[&table_name],
+                "SELECT a.attname::text
+                 FROM pg_constraint con
+                 JOIN pg_class cl ON cl.oid = con.conrelid
+                 JOIN pg_namespace n ON n.oid = cl.relnamespace
+                 CROSS JOIN LATERAL unnest(con.conkey) WITH ORDINALITY AS k(attnum, ord)
+                 JOIN pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = k.attnum
+                 WHERE con.contype = 'p' AND cl.relname = $1 AND n.nspname = $2
+                 ORDER BY k.ord",
+                &[&table_name, &schema],
             )
             .map_err(|e| format!("introspect PKs for {}: {}", table_name, e))?;
 
@@ -394,7 +398,7 @@ impl PostgresConnector {
             columns,
             primary_keys: pks,
             row_count_estimate: count,
-            schema: self.table_schema_name(table_name)?,
+            schema,
             unique_groups,
             indexes,
             checks: self.checks(table_name)?,

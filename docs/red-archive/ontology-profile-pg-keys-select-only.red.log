@@ -1,0 +1,22 @@
+
+running 1 test
+sources::introspect::tests::live_postgres_a_select_only_role_still_sees_the_keys --- FAILED
+
+failures:
+
+---- sources::introspect::tests::live_postgres_a_select_only_role_still_sees_the_keys stdout ----
+
+thread 'sources::introspect::tests::live_postgres_a_select_only_role_still_sees_the_keys' (24633481) panicked at crates/services/api/mcp/src/sources/introspect.rs:2449:9:
+assertion `left == right` failed: both key columns, in column order
+  left: []
+ right: ["b", "a"]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    sources::introspect::tests::live_postgres_a_select_only_role_still_sees_the_keys
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 617 filtered out; finished in 0.24s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

@@ -2360,6 +2360,39 @@ mod tests {
     }
 
     #[test]
+    fn live_postgres_a_select_only_role_still_sees_the_keys() {
+        let Some(admin) = live("AIKOQL_TEST_PG_DSN") else {
+            return;
+        };
+        // the usual discovery role: it may read, and owns nothing
+        let (dsn, reset) = pg_role_db(
+            &admin,
+            "src_keys_pg",
+            "src_keys_reader",
+            "CREATE SCHEMA hr;
+             CREATE TABLE hr.pairs (b INT, a INT, note TEXT, PRIMARY KEY (a, b));
+             INSERT INTO hr.pairs SELECT 20001 - i, i, 'x' FROM generate_series(1, 20000) i;
+             GRANT USAGE ON SCHEMA hr TO {role};
+             GRANT SELECT ON hr.pairs TO {role};",
+        );
+        let mut s = src("pg", SourceKind::Postgres);
+        s.reveal = BTreeMap::from([("pairs".into(), vec!["a".into()])]);
+        let (meta, pr) = profile_with(&s, &dsn).unwrap();
+        let keys: Vec<&str> = meta.containers[0]
+            .fields
+            .iter()
+            .filter(|f| f.is_primary_key)
+            .map(|f| f.name.as_str())
+            .collect();
+        assert_eq!(keys, ["b", "a"], "both key columns, in column order");
+        let pairs = &pr.containers["pairs"];
+        assert_eq!(pairs.profile.method, "key_order");
+        // key order (a, b): a = 1..=100
+        assert_eq!(pairs.fields["a"].max.as_deref(), Some("100"));
+        reset();
+    }
+
+    #[test]
     fn live_postgres_no_select_privilege_still_discovers_the_schema() {
         let Some(admin) = live("AIKOQL_TEST_PG_DSN") else {
             return;
