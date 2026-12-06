@@ -439,6 +439,21 @@ pub(crate) struct Profiled {
     pub fields: BTreeMap<String, FieldProfile>,
 }
 
+/// Attach stored profiles to the containers and fields of `meta` they were taken from.
+pub(crate) fn attach_profiles(
+    meta: &mut ConnectorMetadata,
+    mut profiles: BTreeMap<String, Profiled>,
+) {
+    for c in &mut meta.containers {
+        if let Some(p) = profiles.remove(&c.name) {
+            for f in &mut c.fields {
+                f.profile = p.fields.get(&f.name).cloned();
+            }
+            c.profile = Some(p.profile);
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
 pub(crate) struct Profiles {
     pub containers: BTreeMap<String, Profiled>,
@@ -1477,6 +1492,9 @@ mod tests {
     /// defaults and writes the first candidate of every sampled column as label lines the benchmark scores.
     ///   AIKOQL_SEMTYPES_SAMPLE=SAMPLE.json AIKOQL_SEMTYPES_SPLIT=dev AIKOQL_SEMTYPES_OUT=PRED.jsonl
     ///   AIKOQL_SEMTYPES_DBS=spider=DIR,bird_dev=DIR cargo test -p aikoql --bin aikoql semtypes_through_profile -- --ignored
+    /// With AIKOQL_SEMTYPES_CHAT_URL, _CHAT_MODEL and optionally _CHAT_KEY_ENV (the name of the variable
+    /// holding the key) it also asks that model about the sampled columns left without a type, through
+    /// the type model's own request, and writes those labels to AIKOQL_SEMTYPES_OUT_MODEL. Dev only.
     #[test]
     #[ignore]
     fn semtypes_through_profile() {
@@ -1495,11 +1513,19 @@ mod tests {
             .as_array()
             .unwrap();
         let s = |c: &serde_json::Value, k: &str| c[k].as_str().unwrap().to_string();
-        let mut dbs: BTreeMap<(String, String), Profiles> = BTreeMap::new();
-        let mut out = String::new();
+        let chat = std::env::var("AIKOQL_SEMTYPES_CHAT_URL").ok();
+        if chat.is_some() {
+            assert_eq!(
+                env("AIKOQL_SEMTYPES_SPLIT"),
+                "dev",
+                "a model is only ever asked about dev columns"
+            );
+        }
+        let mut dbs: BTreeMap<(String, String), (ConnectorMetadata, Profiles)> = BTreeMap::new();
+        let mut labels: Vec<(serde_json::Value, String)> = Vec::new();
         for c in cols {
             let (ds, db) = (s(c, "dataset"), s(c, "db"));
-            let pr = dbs.entry((ds.clone(), db.clone())).or_insert_with(|| {
+            let (_, pr) = dbs.entry((ds.clone(), db.clone())).or_insert_with(|| {
                 let file = Path::new(&dirs[&ds]).join(format!("{db}.sqlite"));
                 let mut cfg = src(&db, SourceKind::Sqlite);
                 cfg.sample_limit = 100;
@@ -1513,7 +1539,6 @@ mod tests {
                         reveal: BTreeMap::new(),
                     })
                 })
-                .map(|(_, p)| p)
                 .unwrap_or_default()
             });
             let label = pr
@@ -1523,10 +1548,79 @@ mod tests {
                 .and_then(|f| f.semantic_types.as_ref())
                 .and_then(|t| t.first())
                 .map_or("none".to_string(), |t| t.semantic_type.as_str().to_string());
-            let line = serde_json::json!({"dataset": ds, "db": db, "table": s(c, "table"), "column": s(c, "column"), "label": label});
-            out.push_str(&format!("{line}\n"));
+            let line = serde_json::json!({"dataset": ds, "db": db, "table": s(c, "table"), "column": s(c, "column")});
+            labels.push((line, label));
         }
-        std::fs::write(env("AIKOQL_SEMTYPES_OUT"), out).unwrap();
+        let write = |path: String, labels: &[(serde_json::Value, String)]| {
+            let mut out = String::new();
+            for (line, label) in labels {
+                let mut line = line.clone();
+                line["label"] = label.as_str().into();
+                out.push_str(&format!("{line}\n"));
+            }
+            std::fs::write(path, out).unwrap();
+        };
+        write(env("AIKOQL_SEMTYPES_OUT"), &labels);
+        let Some(url) = chat else { return };
+        let cfg = crate::chat::client::ChatConfig {
+            url,
+            model: env("AIKOQL_SEMTYPES_CHAT_MODEL"),
+            api_key_env: std::env::var("AIKOQL_SEMTYPES_CHAT_KEY_ENV").ok(),
+            timeout_secs: 60,
+        };
+        let model: std::sync::Arc<dyn aikoql_ingestion::TypeModel> =
+            std::sync::Arc::new(crate::chat::types::ChatTypeModel::new(
+                crate::chat::client::HttpModel::new(cfg.clone()),
+                &cfg.model,
+            ));
+        let (mut calls, mut asked, mut named) = (0, 0, 0);
+        for ((ds, db), (meta, pr)) in &dbs {
+            let mut m = meta.clone();
+            attach_profiles(&mut m, pr.containers.clone());
+            let input = [aikoql_ingestion::SourceInput {
+                name: db,
+                kind: "sqlite",
+                meta: &m,
+            }];
+            let here =
+                |l: &serde_json::Value| l["dataset"] == ds.as_str() && l["db"] == db.as_str();
+            let sampled: Vec<(String, String)> = labels
+                .iter()
+                .filter(|(l, _)| here(l))
+                .map(|(l, _)| (s(l, "table"), s(l, "column")))
+                .collect();
+            let mut gaps: Vec<aikoql_ingestion::GapColumn> =
+                aikoql_ingestion::model_columns(&input)
+                    .into_iter()
+                    .filter(|g| sampled.contains(&(g.container.clone(), g.field.clone())))
+                    .collect();
+            for (i, g) in gaps.iter_mut().enumerate() {
+                g.sent.id = i;
+            }
+            let r = aikoql_ingestion::run_type_model(
+                std::sync::Arc::clone(&model),
+                &gaps,
+                Duration::from_secs(300),
+            );
+            assert!(r.completed(), "{db}: {:?}", r.warnings);
+            calls += r.calls;
+            asked += gaps.len();
+            for (i, t) in &r.accepted {
+                let g = &gaps[*i];
+                for (l, label) in labels.iter_mut() {
+                    if here(l)
+                        && l["table"] == g.container.as_str()
+                        && l["column"] == g.field.as_str()
+                        && label == "none"
+                    {
+                        *label = t.as_str().to_string();
+                        named += 1;
+                    }
+                }
+            }
+        }
+        eprintln!("type model: {calls} requests, {asked} columns asked, {named} named");
+        write(env("AIKOQL_SEMTYPES_OUT_MODEL"), &labels);
     }
 
     #[test]

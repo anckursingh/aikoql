@@ -288,16 +288,8 @@ fn with_profiles(
     src: &super::SourceConfig,
     meta: &aikoql_ingestion::ConnectorMetadata,
 ) -> Result<aikoql_ingestion::ConnectorMetadata, String> {
-    let mut profiles = super::store::latest_profiles(k, src)?;
     let mut out = meta.clone();
-    for c in &mut out.containers {
-        if let Some(p) = profiles.remove(&c.name) {
-            for f in &mut c.fields {
-                f.profile = p.fields.get(&f.name).cloned();
-            }
-            c.profile = Some(p.profile);
-        }
-    }
+    super::introspect::attach_profiles(&mut out, super::store::latest_profiles(k, src)?);
     Ok(out)
 }
 
