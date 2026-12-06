@@ -128,6 +128,17 @@ storing one profile per container (`aikoql:source-profile`). It never moves the 
 - **Unknown is never zero.** A statistic that was not measured is absent and named with its reason:
   `unsupported`, `budget`, `excluded`, `not_permitted` (the source refused the read; the schema is still
   recorded), `privacy`. Studio shows it as "unknown".
+- **Type and personal-data candidates.** Each profiled field lists `semantic_types`: what kind of value
+  it may hold (`email`, `phone`, `url`, `country`, `region`, `currency`, `unit`, `date`, `timestamp`,
+  `identifier`, `uuid`, `enumeration`, `boolean`, `postal_code`, `address`), each with how many of the
+  values tried matched it (`matched` of `of`), the detector and its version. A value type needs at least
+  4 in 5 of those values; the declared type, the name and the key are weaker signals. Empty means measured,
+  nothing matched; absent means not measured. `pii` lists personal-data classes (`email`, `phone`,
+  `person_name`, `address`, `date_of_birth`, `government_id`, `payment_card`, `ip_address`) with their
+  `basis`: `values` or the field's `name` alone. An excluded field is never read, so its classes, from its
+  name only, are in the container's `pii`. Both are candidates for a person to review, never facts, and a
+  personal-data class is never a reason to read or reveal a field. Studio shows them as
+  "type (candidate)" and "personal data (candidate)".
 
 What each kind can do:
 
@@ -211,12 +222,12 @@ recorded in the published mapping.
 ## Recording what discovery proposes
 
 The preview shows suggestions and writes nothing. To keep them, with their evidence, record a run:
-`POST /api/v1/sources/proposals {sources, tenant?}`. It stores one record per proposal (a key, a link, a
+`POST /api/v1/sources/proposals {sources, type_model?, type_model_budget_ms?, tenant?}`. It stores one record per proposal (a key, a link, a
 class merge, and each class, mapping, property definition and relationship of the draft), one record per
 piece of evidence behind them, and one record for the run, all in one transaction: a run is stored whole or
 not at all. The response is
 `{run, proposals, evidence, written, already_recorded, fingerprints, warnings}`.
-Over MCP the same call is the `record_discovery_run` tool (`{sources, tenant?}`), admin only. Over the network the token's tenant applies and `tenant` is ignored: a tenant's token records in
+Over MCP the same call is the `record_discovery_run` tool (same arguments), admin only. Over the network the token's tenant applies and `tenant` is ignored: a tenant's token records in
 its own tenant, and a token with no tenant records only untenanted sources.
 
 - **What is recorded.** Only what discovery proposes from the sources' recorded schemas. The owner's merges,
@@ -245,6 +256,20 @@ its own tenant, and a token with no tenant records only untenanted sources.
   id that was never stored.
 - **Size.** One run names at most 200 sources and records at most 20 000 proposals (`ONT-GOV-002`); all
   166 Spider databases in one run make 6 626 proposals with their declared foreign keys, and 5 845 without them.
+- **Terms.** Where the naming dictionary expanded a spelling (`qty` → quantity), the run proposes a term
+  that lists every spelling it saw across the run's sources and how many names use it, with up to the first 50 of
+  those containers and fields as evidence. A name the
+  dictionary left alone, or changed only in case, proposes nothing. The run's policies record the
+  dictionary's version (`terms/<version>`).
+- **An optional type model.** `type_model: true` asks the configured `[chat]` model about the fields no
+  detector typed (refused when none is configured). It is told only table and field names, declared types,
+  masked patterns and counts, never a value; an excluded or unread field is sent by name only. At most
+  1 000 fields per run, 50 per request, all within `type_model_budget_ms` (default 30 000, at most
+  120 000). Its answer is kept only if every request answers in time and names only the fields it was
+  asked about and types from the list above, at most two per field; otherwise all of it is dropped with a
+  warning and the run records the deterministic result alone. Kept answers are semantic-type proposals
+  with basis `model_assisted`, the model's provider and name as evidence, and no score; the run's
+  policies record `type_model/<prompt version>:<model>`. The reply's `type_model` says what happened.
 - **Merge suggestions** stop at the best 200 by score, in the preview and in a run alike; past that, both
   say how many were left out (`ONT-GOV-003`).
 
@@ -301,7 +326,7 @@ the **physical** container name, tagged `src:<source>`.
 | `POST /api/v1/sources/discover` `{source, mode?, budget?, tenant?}` | admin | read and record the schema (and, with `mode: "profile"`, the profiles) |
 | `POST /api/v1/sources/profiles` `{source, tenant?}` | admin | the profiles the last profile run stored |
 | `POST /api/v1/sources/ontology` | admin | preview / publish |
-| `POST /api/v1/sources/proposals` `{sources, tenant?}` | admin | record what discovery proposes |
+| `POST /api/v1/sources/proposals` `{sources, type_model?, type_model_budget_ms?, tenant?}` | admin | record what discovery proposes |
 | `POST /api/v1/sources/import` `{source, containers, tenant?}` | admin | copy tables |
 
 MCP twins, admin only and in the session's own tenant: `discover_source` (discover) and `source_profiles`

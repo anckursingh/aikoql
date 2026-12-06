@@ -1,0 +1,9 @@
+{
+  "id": "ontology-studio-candidates",
+  "pre_fix_commit": "ea28f64ce5d85f8eda5f72617820168c9908ccee",
+  "command": "node tests/e2e/studio/run.js",
+  "captured_at": "2026-12-06T18:52:37Z",
+  "captured_head": "ea28f64ce5d85f8eda5f72617820168c9908ccee",
+  "exit_code": 1,
+  "note": "Studio's profile table showed no semantic-type or personal-data candidates, and none of those names were tested as hostile markup; the two e2e checks fail (197/199) until the table has 'type (candidate)' and 'personal data (candidate)' columns that render every name as text."
+}

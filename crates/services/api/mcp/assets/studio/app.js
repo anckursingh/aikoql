@@ -2300,6 +2300,7 @@ const UNKNOWN_WHY = {unsupported: 'not measurable here', budget: 'budget ran out
 // A statistic that was not measured: "unknown" and the reason, never a number.
 function unknownText(why) { return 'unknown' + (why ? ' (' + (UNKNOWN_WHY[why] || why) + ')' : ''); }
 function pct(r, why) { return r === null || r === undefined ? unknownText(why) : (r * 100).toFixed(r > 0 && r < 0.01 ? 1 : 0) + '%'; }
+function piiText(list) { return (list || []).map(q => q.class + ' (' + q.basis + ')').join(', ') || 'none'; }
 function renderProfiles(profiles) {
   const names = Object.keys(profiles || {}).sort();
   if (!names.length) return '<div class="empty-state">No profiles stored yet.</div>';
@@ -2310,16 +2311,21 @@ function renderProfiles(profiles) {
       + (c.bytes_read !== undefined ? ' · ' + c.bytes_read + ' bytes' : '') + (c.exhausted ? ' · stopped: ' + c.exhausted + ' budget' : '');
     h += '<div class="card src-profile" style="margin-top:8px;"><h4>'+esc(n)+'</h4>'
       + '<div style="font-size:11px;color:var(--muted);">'+esc(read)+'</div>'
-      + '<table class="mono" style="font-size:11px;margin-top:4px;"><tr><th>field</th><th>nulls</th><th>distinct</th><th>patterns</th><th>values</th></tr>';
+      + '<table class="mono" style="font-size:11px;margin-top:4px;"><tr><th>field</th><th>nulls</th><th>distinct</th><th>patterns</th><th>values</th><th>type (candidate)</th><th>personal data (candidate)</th></tr>';
     const fields = p.fields || {};
     Object.keys(fields).sort().slice(0, 200).forEach(f => {
       const x = fields[f];
       const pats = (x.patterns || []).slice(0, 3).map(v => v.value + ' ×' + v.count).join(', ');
       const vals = x.min !== undefined ? x.min + ' … ' + x.max : unknownText(u(x, 'min'));
-      h += '<tr><td>'+esc(f)+'</td><td>'+esc(pct(x.null_ratio, u(x, 'null_ratio')))+'</td><td>'+esc(x.distinct !== undefined ? x.distinct : unknownText(u(x, 'distinct')))+'</td><td>'+esc(pats || unknownText(u(x, 'patterns')))+'</td><td>'+esc(vals)+'</td></tr>';
+      // candidates, never facts: a type with how many sampled values matched it, a personal-data class with its basis
+      let types = unknownText(u(x, 'semantic_types'));
+      if (x.semantic_types) types = x.semantic_types.map(t => t.type + ' ' + t.matched + '/' + t.of).join(', ') || 'none';
+      const pii = piiText(x.pii);
+      h += '<tr><td>'+esc(f)+'</td><td>'+esc(pct(x.null_ratio, u(x, 'null_ratio')))+'</td><td>'+esc(x.distinct !== undefined ? x.distinct : unknownText(u(x, 'distinct')))+'</td><td>'+esc(pats || unknownText(u(x, 'patterns')))+'</td><td>'+esc(vals)+'</td><td>'+esc(types)+'</td><td>'+esc(pii)+'</td></tr>';
     });
     Object.keys(c.unprofiled || {}).sort().slice(0, 200).forEach(f => {
-      h += '<tr><td>'+esc(f)+'</td><td colspan="4">'+esc(unknownText(c.unprofiled[f]))+'</td></tr>';
+      const pii = piiText((c.pii || {})[f]);
+      h += '<tr><td>'+esc(f)+'</td><td colspan="5">'+esc(unknownText(c.unprofiled[f]))+'</td><td>'+esc(pii)+'</td></tr>';
     });
     h += '</table></div>';
   });
