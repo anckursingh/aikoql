@@ -219,6 +219,10 @@ fn unwrap_type(declared: &str) -> (String, bool, bool) {
     }
 }
 
+/// The whole error of a statement the server refused for lack of privilege (exception code 497,
+/// ACCESS_DENIED); compared by equality, so no table name or server text can pass for it.
+pub const NOT_PERMITTED: &str = "not permitted";
+
 impl ClickHouseConnector {
     /// Connect (one `SELECT version()`); `url` may carry `user:password@`.
     pub fn connect_with_timeout(
@@ -293,6 +297,12 @@ impl ClickHouseConnector {
         }
         let resp = match req.send_string(sql) {
             Ok(r) => r,
+            // ACCESS_DENIED: the whole error is the marker, so a caller can tell a refusal from a failure
+            Err(ureq::Error::Status(_, r))
+                if r.header("X-ClickHouse-Exception-Code") == Some("497") =>
+            {
+                return Err(NOT_PERMITTED.to_string());
+            }
             Err(ureq::Error::Status(code, r)) => {
                 let body = r.into_string().unwrap_or_default();
                 return Err(format!(
@@ -908,6 +918,8 @@ mod tests {
         /// (bytes per chunk, pause) to drip the body slowly.
         drip: Option<(usize, Duration)>,
         location: Option<String>,
+        /// Sent as `X-ClickHouse-Exception-Code`, as the server does with an error.
+        code: Option<u16>,
     }
 
     impl Reply {
@@ -918,6 +930,7 @@ mod tests {
                 before: Duration::ZERO,
                 drip: None,
                 location: None,
+                code: None,
             }
         }
         fn raw(status: u16, body: Vec<u8>) -> Self {
@@ -927,6 +940,7 @@ mod tests {
                 before: Duration::ZERO,
                 drip: None,
                 location: None,
+                code: None,
             }
         }
     }
@@ -986,6 +1000,9 @@ mod tests {
                 if let Some(l) = &r.location {
                     head.push_str(&format!("Location: {l}\r\n"));
                 }
+                if let Some(c) = r.code {
+                    head.push_str(&format!("X-ClickHouse-Exception-Code: {c}\r\n"));
+                }
                 head.push_str("\r\n");
                 let _ = s.write_all(head.as_bytes());
                 match r.drip {
@@ -1042,6 +1059,45 @@ mod tests {
 
     fn connect(url: &str) -> Result<ClickHouseConnector, String> {
         ClickHouseConnector::connect_with_timeout(url, "analytics", Some(3_000))
+    }
+
+    /// A server that refuses the sample statement itself, as `refuse` says; every catalog query is answered.
+    fn refusing(refuse: fn() -> Reply) -> Router {
+        let catalog = happy();
+        Box::new(move |sql| {
+            if sql.contains("system.") || sql.contains("version()") {
+                catalog(sql)
+            } else {
+                refuse()
+            }
+        })
+    }
+
+    #[test]
+    fn a_refused_sample_is_not_permitted_and_only_the_code_says_so() {
+        // the reply of a 24.8 server to a user holding SHOW but not SELECT on the table
+        let (url, _) = serve(refusing(|| {
+            Reply {
+            code: Some(497),
+            ..Reply::raw(500, b"Code: 497. DB::Exception: peek: Not enough privileges. To execute this query, it's necessary to have the grant SELECT(name) ON d.t. (ACCESS_DENIED) (version 24.8.14.39 (official build))".to_vec())
+        }
+        }));
+        let c = connect(&url).unwrap();
+        let e = c
+            .sample_rows("events", &["note"], &[], 10, 64, 1 << 20, 1_000)
+            .unwrap_err();
+        assert_eq!(e, NOT_PERMITTED);
+        // text that reads like a refusal, under another code, is an ordinary failure
+        let (url, _) = serve(refusing(|| Reply {
+            code: Some(60),
+            ..Reply::raw(500, b"not permitted".to_vec())
+        }));
+        let e = connect(&url)
+            .unwrap()
+            .sample_rows("events", &["note"], &[], 10, 64, 1 << 20, 1_000)
+            .unwrap_err();
+        assert_ne!(e, NOT_PERMITTED);
+        assert!(e.starts_with("clickhouse returned HTTP 500"), "{e}");
     }
 
     #[test]
@@ -1281,6 +1337,7 @@ mod tests {
                     before: Duration::ZERO,
                     drip: Some((1, Duration::from_millis(100))),
                     location: None,
+                    code: None,
                 }
             }
         }));
@@ -1615,6 +1672,7 @@ mod tests {
             before: Duration::ZERO,
             drip: Some((1, Duration::from_millis(100))),
             location: None,
+            code: None,
         }));
         let c = ClickHouseConnector::connect_with_timeout(&url, "d", Some(1_000)).unwrap();
         let started = Instant::now();

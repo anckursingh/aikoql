@@ -104,6 +104,10 @@ pub struct PostgresConnector {
     client: Client,
 }
 
+/// The whole error of a sample the server refused for lack of privilege (SQLSTATE 42501); compared by
+/// equality, so no table name or server text can pass for it.
+pub const NOT_PERMITTED: &str = "not permitted";
+
 impl PostgresConnector {
     /// Connect to a PostgreSQL database.
     /// `conn_str` format: `host=localhost user=postgres dbname=mydb`
@@ -180,7 +184,13 @@ impl PostgresConnector {
             cols.join(", "),
             limit.min(i64::MAX as u64)
         );
-        let fail = |e: postgres::Error| format!("sample {table}: {e}");
+        let fail = |e: postgres::Error| {
+            if e.code() == Some(&SqlState::INSUFFICIENT_PRIVILEGE) {
+                NOT_PERMITTED.to_string()
+            } else {
+                format!("sample {table}: {e}")
+            }
+        };
         let mut tx = self.client.transaction().map_err(fail)?;
         // 0 would mean no limit at all; text forms pinned so the same rows sample identically anywhere
         tx.batch_execute(&format!(

@@ -661,6 +661,10 @@ struct Read {
     columns: Option<Vec<String>>,
 }
 
+/// A sampler's whole error when the source refused the read for lack of privilege; each connector that can
+/// tell a refusal apart returns exactly this.
+const NOT_PERMITTED: &str = "not permitted";
+
 /// One bounded sample per container, through the connector's `sample(container, columns, order, ms)`,
 /// ordered by the container's key from `keys` when it has one; `same` is the dialect's rule for two names
 /// being the same. A container the sample could not read keeps
@@ -784,6 +788,8 @@ fn profile_containers(
                         fields.insert(name.clone(), fp);
                     }
                 }
+                // before the time arm: a refusal that arrives late is still a refusal
+                Err(e) if e == NOT_PERMITTED => not_read(&mut profile, Unknown::NotPermitted),
                 Err(_) if std::time::Instant::now() >= a.deadline => {
                     not_read(&mut profile, Unknown::Budget)
                 }
@@ -1292,6 +1298,12 @@ mod tests {
             },
         );
         assert!(floor[0] > 25 && floor[0] <= 100, "{floor:?}");
+    }
+
+    #[test]
+    fn every_connector_names_a_refusal_the_same_way() {
+        assert_eq!(aikoql_postgres::NOT_PERMITTED, NOT_PERMITTED);
+        assert_eq!(aikoql_clickhouse::NOT_PERMITTED, NOT_PERMITTED);
     }
 
     #[test]
@@ -2193,53 +2205,63 @@ mod tests {
         std::env::var(var).ok().filter(|v| !v.trim().is_empty())
     }
 
-    #[test]
-    fn live_postgres_an_excluded_column_the_role_cannot_read_is_never_asked_for() {
-        let Some(admin) = live("AIKOQL_TEST_PG_DSN") else {
-            return;
-        };
-        let (db, role) = ("src_excl_pg", "src_excl_reader");
-        let mut c = postgres::Client::connect(&admin, postgres::NoTls).unwrap();
+    /// A fresh database `db` set up by `setup` (run as its owner; `{role}` names the role), and a login
+    /// role `role` with only what `setup` grants it. The role's DSN, and a reset that drops both.
+    fn pg_role_db(admin: &str, db: &str, role: &str, setup: &str) -> (String, impl Fn() + use<>) {
+        let (admin_s, db_s, role_s) = (admin.to_string(), db.to_string(), role.to_string());
         // one statement each: DROP DATABASE cannot run inside the transaction a batch opens
-        let reset = |c: &mut postgres::Client| {
+        let reset = move || {
+            let mut c = postgres::Client::connect(&admin_s, postgres::NoTls).unwrap();
             for q in [
-                format!("DROP DATABASE IF EXISTS {db}"),
-                format!("DROP ROLE IF EXISTS {role}"),
+                format!("DROP DATABASE IF EXISTS {db_s}"),
+                format!("DROP ROLE IF EXISTS {role_s}"),
             ] {
                 c.batch_execute(&q).unwrap();
             }
         };
-        reset(&mut c);
+        reset();
+        let mut c = postgres::Client::connect(admin, postgres::NoTls).unwrap();
         c.batch_execute(&format!("CREATE DATABASE {db}")).unwrap();
-        c.batch_execute(&format!("CREATE ROLE {role} LOGIN PASSWORD 'excl-only'"))
+        c.batch_execute(&format!("CREATE ROLE {role} LOGIN PASSWORD 'role-only'"))
             .unwrap();
-        let in_db = |user: &str, pass: &str| {
-            let mut kept: Vec<&str> = admin
+        let in_db = |user: &str| {
+            let mut kept: Vec<String> = admin
                 .split_whitespace()
                 .filter(|kv| {
                     !["user=", "password=", "dbname="]
                         .iter()
                         .any(|k| kv.starts_with(k))
                 })
+                .map(String::from)
                 .collect();
-            let tail = format!("user={user} password={pass} dbname={db}");
-            kept.push(&tail);
+            kept.push(format!("user={user} password=role-only dbname={db}"));
             kept.join(" ")
         };
         let owner = admin.replace("dbname=knowledge", &format!("dbname={db}"));
-        // the role may read id and name; "SSN" is only referenceable, so it is visible but unreadable
         postgres::Client::connect(&owner, postgres::NoTls)
             .unwrap()
-            .batch_execute(&format!(
-                r#"CREATE SCHEMA hr;
-                   CREATE TABLE hr.staff (id INT PRIMARY KEY, name TEXT, "SSN" TEXT);
-                   INSERT INTO hr.staff SELECT i, 'n' || (i % 7), 'ssn-' || i FROM generate_series(1, 500) i;
-                   GRANT USAGE ON SCHEMA hr TO {role};
-                   GRANT SELECT (id, name) ON hr.staff TO {role};
-                   GRANT REFERENCES ("SSN") ON hr.staff TO {role};"#
-            ))
+            .batch_execute(&setup.replace("{role}", role))
             .unwrap();
-        let reader = in_db(role, "excl-only");
+        (in_db(role), reset)
+    }
+
+    #[test]
+    fn live_postgres_an_excluded_column_the_role_cannot_read_is_never_asked_for() {
+        let Some(admin) = live("AIKOQL_TEST_PG_DSN") else {
+            return;
+        };
+        // the role may read id and name; "SSN" is only referenceable, so it is visible but unreadable
+        let (reader, reset) = pg_role_db(
+            &admin,
+            "src_excl_pg",
+            "src_excl_reader",
+            r#"CREATE SCHEMA hr;
+               CREATE TABLE hr.staff (id INT PRIMARY KEY, name TEXT, "SSN" TEXT);
+               INSERT INTO hr.staff SELECT i, 'n' || (i % 7), 'ssn-' || i FROM generate_series(1, 500) i;
+               GRANT USAGE ON SCHEMA hr TO {role};
+               GRANT SELECT (id, name) ON hr.staff TO {role};
+               GRANT REFERENCES ("SSN") ON hr.staff TO {role};"#,
+        );
         let mut s = src("pg", SourceKind::Postgres);
         s.exclude = BTreeMap::from([("staff".into(), vec!["SSN".into()])]);
         let (meta, pr) = profile_with(&s, &reader).unwrap();
@@ -2267,7 +2289,58 @@ mod tests {
         let (_, open) = profile_with(&s, &reader).unwrap();
         let staff = &open.containers["staff"].profile;
         assert_eq!((staff.method.as_str(), staff.rows_read), ("none", 0));
-        reset(&mut c);
+        assert_eq!(
+            staff.unprofiled.get("name"),
+            Some(&aikoql_ingestion::Unknown::NotPermitted),
+            "a refused read says so"
+        );
+        reset();
+    }
+
+    #[test]
+    fn live_postgres_no_select_privilege_still_discovers_the_schema() {
+        let Some(admin) = live("AIKOQL_TEST_PG_DSN") else {
+            return;
+        };
+        // every column is visible (REFERENCES) and none is readable (no SELECT anywhere)
+        let (reader, reset) = pg_role_db(
+            &admin,
+            "src_nosel_pg",
+            "src_nosel_reader",
+            r#"CREATE TABLE staff (id INT PRIMARY KEY, name TEXT);
+               INSERT INTO staff SELECT i, 'n' || i FROM generate_series(1, 50) i;
+               GRANT REFERENCES (id, name) ON staff TO {role};"#,
+        );
+        let s = src("pg", SourceKind::Postgres);
+        let (meta, pr) = profile_with(&s, &reader).unwrap();
+        let names: Vec<&str> = meta.containers[0]
+            .fields
+            .iter()
+            .map(|f| f.name.as_str())
+            .collect();
+        assert_eq!(names, ["id", "name"]);
+        assert_eq!(
+            serde_json::to_string(&meta).unwrap(),
+            serde_json::to_string(&introspect_with(&s, &reader, Mode::Sample).unwrap()).unwrap()
+        );
+        let staff = &pr.containers["staff"];
+        assert_eq!(
+            (
+                staff.profile.method.as_str(),
+                staff.profile.rows_read,
+                staff.profile.exhausted.as_deref()
+            ),
+            ("none", 0, None)
+        );
+        assert!(staff.fields.is_empty());
+        for f in ["id", "name"] {
+            assert_eq!(
+                staff.profile.unprofiled.get(f),
+                Some(&aikoql_ingestion::Unknown::NotPermitted),
+                "{f}"
+            );
+        }
+        reset();
     }
 
     #[test]

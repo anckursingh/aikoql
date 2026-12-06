@@ -1,0 +1,32 @@
+
+running 4 tests
+. 1/4
+sources::introspect::tests::live_postgres_no_select_privilege_still_discovers_the_schema --- FAILED
+sources::introspect::tests::live_postgres_an_excluded_column_the_role_cannot_read_is_never_asked_for --- FAILED
+.
+failures:
+
+---- sources::introspect::tests::live_postgres_no_select_privilege_still_discovers_the_schema stdout ----
+
+thread 'sources::introspect::tests::live_postgres_no_select_privilege_still_discovers_the_schema' (24615649) panicked at crates/services/api/mcp/src/sources/introspect.rs:2330:13:
+assertion `left == right` failed: id
+  left: Some(Unsupported)
+ right: Some(NotPermitted)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- sources::introspect::tests::live_postgres_an_excluded_column_the_role_cannot_read_is_never_asked_for stdout ----
+
+thread 'sources::introspect::tests::live_postgres_an_excluded_column_the_role_cannot_read_is_never_asked_for' (24615648) panicked at crates/services/api/mcp/src/sources/introspect.rs:2285:9:
+assertion `left == right` failed: a refused read says so
+  left: Some(Unsupported)
+ right: Some(NotPermitted)
+
+
+failures:
+    sources::introspect::tests::live_postgres_an_excluded_column_the_role_cannot_read_is_never_asked_for
+    sources::introspect::tests::live_postgres_no_select_privilege_still_discovers_the_schema
+
+test result: FAILED. 2 passed; 2 failed; 0 ignored; 0 measured; 609 filtered out; finished in 0.29s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101
