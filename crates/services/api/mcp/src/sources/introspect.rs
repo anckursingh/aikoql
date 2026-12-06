@@ -2081,7 +2081,7 @@ mod tests {
     }
 
     #[test]
-    fn an_excluded_column_is_never_asked_for_or_kept() {
+    fn excluded_column_is_never_read() {
         let field = |n: &str| FieldInfo {
             name: n.into(),
             ..Default::default()

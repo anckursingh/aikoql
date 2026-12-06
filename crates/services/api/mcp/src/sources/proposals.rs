@@ -1815,7 +1815,7 @@ mod tests {
     /// What a model names is a proposal and nothing more: the preview, the publish and the published
     /// ontology are the same whether a model was asked or not, and its proposals stay proposed.
     #[test]
-    fn preview_and_publish_are_the_same_with_the_model_on_or_off() {
+    fn model_candidate_is_never_published_unreviewed() {
         use crate::sources::ontology::tool_sources_ontology;
         use aikoql_kernel::knowledge::proposal::{ProposalKind, ProposalStatus};
         let go = |on: bool, tag: &str| {
