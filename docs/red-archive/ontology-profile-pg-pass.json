@@ -1,0 +1,9 @@
+{
+  "id": "ontology-profile-pg-pass",
+  "pre_fix_commit": "560110a0840c61fc3d4e28ebbb67c183d4cbf188",
+  "command": "env PATH=/Users/pukku/.cargo/bin:/Users/pukku/.rustup/toolchains/esp/xtensa-esp-elf/esp-16.1.0_20260609/xtensa-esp-elf/bin:/Users/pukku/.rustup/toolchains/esp/xtensa-esp-elf/esp-16.1.0_20260609/xtensa-esp-elf/bin:/Users/pukku/.cargo/bin:/Users/pukku/.local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/System/Cryptexes/App/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/local/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/appleinternal/bin:/pkg/env/global/bin:/Library/Apple/usr/bin:/opt/homebrew/bin:/Users/pukku/.rustup/toolchains/esp/xtensa-esp-elf/esp-16.1.0_20260609/xtensa-esp-elf/bin:/Users/pukku/.cargo/bin:/Users/pukku/.local/bin:/opt/homebrew/sbin:/Users/pukku/.docker/bin:/Users/pukku/.docker/bin AIKOQL_TEST_PG_DSN=host=127.0.0.1 port=5433 user=aikoql password=aikoql-dev-only dbname=knowledge cargo test -q -p aikoql --bin aikoql sources::introspect::tests::live_postgres_profile",
+  "captured_at": "2026-12-06T06:34:30Z",
+  "captured_head": "560110a0840c61fc3d4e28ebbb67c183d4cbf188",
+  "exit_code": 101,
+  "note": "RED: profile mode refused Postgres ('not supported'). GREEN (live, ontobench Postgres): the same profile loop as SQLite through a per-connector sample function; Postgres names match exactly, so an exclude entry 'ssn' is reported unmatched while 'SSN' is excluded; schema-qualified tables (hr.staff) are sampled in their schema. Golden after: schema and sample unchanged, Postgres 0 tuples in both."
+}

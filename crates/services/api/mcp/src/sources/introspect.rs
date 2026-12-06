@@ -469,7 +469,7 @@ pub(crate) fn profile_within(
     conn: &str,
     ms: u64,
 ) -> Result<(ConnectorMetadata, Profiles), String> {
-    if src.kind != SourceKind::Sqlite {
+    if !matches!(src.kind, SourceKind::Sqlite | SourceKind::Postgres) {
         return Err(format!(
             "source {}: profile mode is not supported for {} yet",
             src.name,
@@ -512,7 +512,7 @@ fn run(
         let none = |p: Parts| (p, Profiles::default());
         match kind {
             SourceKind::Sqlite => sqlite_meta(&conn_owned, ms, max, own, profile.as_ref()),
-            SourceKind::Postgres => postgres_meta(&conn_owned, ms, max).map(none),
+            SourceKind::Postgres => postgres_meta(&conn_owned, ms, max, profile.as_ref()),
             SourceKind::Mongodb => {
                 mongo_meta(&conn_owned, &database, ms, max, sample, mode, own).map(none)
             }
@@ -596,13 +596,36 @@ fn sqlite_meta(
         })
         .collect();
     let profiles = profile
-        .map(|a| sqlite_profile(&mut c, &containers, a))
+        .map(|a| {
+            // SQLite matches names without regard to ASCII case
+            profile_containers(
+                &containers,
+                a,
+                |x, y| x.eq_ignore_ascii_case(y),
+                |t, cols, order, ms| {
+                    c.sample_rows(
+                        &t.name,
+                        cols,
+                        order,
+                        a.budget.rows,
+                        PROFILE_CHARS,
+                        a.budget.bytes,
+                        ms,
+                    )
+                    .map(|s| Read {
+                        rows: s.rows,
+                        bytes: s.bytes,
+                        stopped: s.stopped,
+                    })
+                },
+            )
+        })
         .unwrap_or_default();
     Ok(((containers, references, truncated, None), profiles))
 }
 
-/// What SQLite profiling measures; a statistic it could not measure carries its reason.
-const SQLITE_STATS: [&str; 10] = [
+/// What SQL profiling measures; a statistic it could not measure carries its reason.
+const SQL_STATS: [&str; 10] = [
     "presence_ratio",
     "null_ratio",
     "distinct",
@@ -618,26 +641,33 @@ const SQLITE_STATS: [&str; 10] = [
 /// distinct and uniqueness are measured on the cut values.
 const PROFILE_CHARS: usize = 64;
 
-/// One bounded sample per container. A container the sample could not read keeps its schema and says why.
-fn sqlite_profile(
-    conn: &mut aikoql_sqlite::SqliteConnector,
+/// The rows one container's sample read.
+struct Read {
+    rows: Vec<Vec<Option<String>>>,
+    bytes: u64,
+    stopped: Option<&'static str>,
+}
+
+/// One bounded sample per container, through the connector's `sample(container, columns, order, ms)`;
+/// `same` is the dialect's rule for two names being the same. A container the sample could not read keeps
+/// its schema and says why.
+fn profile_containers(
     containers: &[ContainerInfo],
     a: &ProfileArgs,
+    same: fn(&str, &str) -> bool,
+    mut sample: impl FnMut(&ContainerInfo, &[&str], &[&str], u64) -> Result<Read, String>,
 ) -> Profiles {
     use aikoql_ingestion::Unknown;
-    // SQLite matches names without regard to ASCII case
     let named = |map: &BTreeMap<String, Vec<String>>, t: &str, f: &str| {
-        map.iter().any(|(mt, cols)| {
-            mt.eq_ignore_ascii_case(t) && cols.iter().any(|c| c.eq_ignore_ascii_case(f))
-        })
+        map.iter()
+            .any(|(mt, cols)| same(mt, t) && cols.iter().any(|c| same(c, f)))
     };
     let mut out = Profiles::default();
     for (t, cols) in &a.exclude {
         for col in cols {
-            let found = containers.iter().any(|c| {
-                c.name.eq_ignore_ascii_case(t)
-                    && c.fields.iter().any(|f| f.name.eq_ignore_ascii_case(col))
-            });
+            let found = containers
+                .iter()
+                .any(|c| same(&c.name, t) && c.fields.iter().any(|f| same(&f.name, col)));
             if !found {
                 out.unmatched_exclude.push((t.clone(), col.clone()));
             }
@@ -648,7 +678,7 @@ fn sqlite_profile(
         let mut profile = ContainerProfile {
             method: "none".into(),
             budget: a.budget.clone(),
-            capabilities: SQLITE_STATS.iter().map(|s| s.to_string()).collect(),
+            capabilities: SQL_STATS.iter().map(|s| s.to_string()).collect(),
             ..Default::default()
         };
         let mut fields = BTreeMap::new();
@@ -690,15 +720,7 @@ fn sqlite_profile(
                 (&[][..], "first_rows")
             };
             let ms = u64::try_from(left.as_millis()).unwrap_or(u64::MAX);
-            match conn.sample_rows(
-                &c.name,
-                &read,
-                order,
-                a.budget.rows,
-                PROFILE_CHARS,
-                a.budget.bytes,
-                ms,
-            ) {
+            match sample(c, &read, order, ms) {
                 Ok(s) if s.stopped == Some("time") && s.rows.is_empty() => {
                     not_read(&mut profile, Unknown::Budget)
                 }
@@ -733,7 +755,12 @@ fn sqlite_profile(
     out
 }
 
-fn postgres_meta(conn: &str, ms: u64, max: usize) -> Result<Parts, String> {
+fn postgres_meta(
+    conn: &str,
+    ms: u64,
+    max: usize,
+    profile: Option<&ProfileArgs>,
+) -> Result<(Parts, Profiles), String> {
     let mut c = aikoql_postgres::PostgresConnector::connect_with_timeout(conn, Some(ms))?;
     c.read_only_session()?;
     if !c.is_read_only()? {
@@ -746,7 +773,34 @@ fn postgres_meta(conn: &str, ms: u64, max: usize) -> Result<Parts, String> {
         containers.push(map_postgres(&c.introspect_table_with(n, false)?));
     }
     let references = map_pg_fks(&c.introspect_foreign_keys()?, &included);
-    Ok((containers, references, truncated, None))
+    let profiles = profile
+        .map(|a| {
+            // quoted Postgres names keep their case
+            profile_containers(
+                &containers,
+                a,
+                |x, y| x == y,
+                |t, cols, order, ms| {
+                    c.sample_rows(
+                        t.schema.as_deref(),
+                        &t.name,
+                        cols,
+                        order,
+                        a.budget.rows,
+                        PROFILE_CHARS,
+                        a.budget.bytes,
+                        ms,
+                    )
+                    .map(|s| Read {
+                        rows: s.rows,
+                        bytes: s.bytes,
+                        stopped: s.stopped,
+                    })
+                },
+            )
+        })
+        .unwrap_or_default();
+    Ok(((containers, references, truncated, None), profiles))
 }
 
 fn mongo_meta(
@@ -1032,7 +1086,7 @@ mod tests {
 
     #[test]
     fn profile_names_the_kinds_it_cannot_profile_yet() {
-        let e = profile_with(&src("pg", SourceKind::Postgres), "postgres://nowhere").unwrap_err();
+        let e = profile_with(&src("m", SourceKind::Mongodb), "mongodb://nowhere").unwrap_err();
         assert!(e.contains("not supported"), "{e}");
     }
 
@@ -1738,6 +1792,63 @@ mod tests {
 
     fn live(var: &str) -> Option<String> {
         std::env::var(var).ok().filter(|v| !v.trim().is_empty())
+    }
+
+    #[test]
+    fn live_postgres_profile_mode_reads_within_budget_and_matches_names_exactly() {
+        let Some(admin) = live("AIKOQL_TEST_PG_DSN") else {
+            return;
+        };
+        let mut c = postgres::Client::connect(&admin, postgres::NoTls).unwrap();
+        c.batch_execute("DROP DATABASE IF EXISTS src_profile_pg")
+            .unwrap();
+        c.batch_execute("CREATE DATABASE src_profile_pg").unwrap();
+        let private = admin.replace("dbname=knowledge", "dbname=src_profile_pg");
+        postgres::Client::connect(&private, postgres::NoTls)
+            .unwrap()
+            .batch_execute(
+                r#"CREATE SCHEMA hr;
+                   CREATE TABLE hr.staff (id INT PRIMARY KEY, name TEXT, "SSN" TEXT);
+                   INSERT INTO hr.staff SELECT i, 'n' || (i % 7), 'ssn-' || i FROM generate_series(1, 500) i;
+                   CREATE TABLE notes (body TEXT); INSERT INTO notes VALUES ('a'), ('b');"#,
+            )
+            .unwrap();
+        let mut s = src("pg", SourceKind::Postgres);
+        // quoted Postgres names keep their case: "ssn" is not the column "SSN"
+        s.exclude = BTreeMap::from([("staff".into(), vec!["SSN".into(), "ssn".into()])]);
+        s.reveal = BTreeMap::from([("staff".into(), vec!["name".into()])]);
+        let (meta, pr) = profile_with(&s, &private).unwrap();
+        assert_eq!(
+            serde_json::to_string(&meta).unwrap(),
+            serde_json::to_string(&introspect_with(&s, &private, Mode::Sample).unwrap()).unwrap()
+        );
+        let staff = &pr.containers["staff"];
+        assert_eq!(
+            (
+                staff.profile.method.as_str(),
+                staff.profile.rows_read,
+                staff.profile.exhausted.as_deref()
+            ),
+            ("key_order", 100, Some("rows"))
+        );
+        assert_eq!(
+            staff.profile.unprofiled.get("SSN"),
+            Some(&aikoql_ingestion::Unknown::Excluded)
+        );
+        assert!(!staff.fields.contains_key("SSN"));
+        assert_eq!(staff.fields["name"].distinct, Some(7));
+        assert!(staff.fields["name"].top_k.is_some(), "revealed");
+        assert_eq!(
+            pr.unmatched_exclude,
+            vec![("staff".to_string(), "ssn".to_string())]
+        );
+        let notes = &pr.containers["notes"].profile;
+        assert_eq!((notes.method.as_str(), notes.rows_read), ("first_rows", 2));
+        let (_, late) = profile_within(&s, &private, 0).unwrap();
+        assert!(late
+            .containers
+            .values()
+            .all(|c| c.profile.rows_read == 0 && c.profile.exhausted.as_deref() == Some("time")));
     }
 
     #[test]
