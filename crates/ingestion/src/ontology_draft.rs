@@ -1214,8 +1214,8 @@ mod tests {
         m.containers[0].fields[0].provenance = Provenance::Observed;
         m.containers[0].fields[0].profile = Some(FieldProfile {
             types: vec!["Int32".into(), "Null".into()],
-            presence_ratio: 0.9,
-            null_ratio: 0.1,
+            presence_ratio: Some(0.9),
+            null_ratio: Some(0.1),
             samples: 100,
             ..Default::default()
         });
@@ -1249,8 +1249,8 @@ mod tests {
         m.containers[0].fields[0].provenance = Provenance::Observed;
         m.containers[0].fields[0].profile = Some(FieldProfile {
             types: types.iter().map(|t| t.to_string()).collect(),
-            presence_ratio: 1.0,
-            null_ratio: 0.0,
+            presence_ratio: Some(1.0),
+            null_ratio: Some(0.0),
             samples: 10,
             ..Default::default()
         });

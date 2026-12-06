@@ -78,8 +78,8 @@ fn new_statistics_do_not_change_the_fingerprint() {
         f.provenance = Provenance::Observed;
         f.profile = Some(FieldProfile {
             types: vec![f.data_type.clone()],
-            presence_ratio: 1.0,
-            null_ratio: 0.0,
+            presence_ratio: Some(1.0),
+            null_ratio: Some(0.0),
             samples: 40,
             ..Default::default()
         });
@@ -140,8 +140,8 @@ fn every_statistic_survives_a_round_trip() {
         let mut r = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
         let p = FieldProfile {
             types: (0..r.next() % 3).map(|_| r.text()).collect(),
-            presence_ratio: (r.next() % 1001) as f64 / 1000.0,
-            null_ratio: (r.next() % 1001) as f64 / 1000.0,
+            presence_ratio: r.maybe(|r| (r.next() % 1001) as f64 / 1000.0),
+            null_ratio: r.maybe(|r| (r.next() % 1001) as f64 / 1000.0),
             samples: r.next() % 10_000,
             method: r.maybe(|r| r.text()),
             distinct: r.maybe(|r| r.next() % 10_000),

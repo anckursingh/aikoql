@@ -122,8 +122,12 @@ pub struct ValueCount {
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FieldProfile {
     pub types: Vec<String>,
-    pub presence_ratio: f64,
-    pub null_ratio: f64,
+    /// Share of sampled records holding the field; absent when not measured (see `unknown`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presence_ratio: Option<f64>,
+    /// Share of sampled records holding the field as null; absent when not measured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub null_ratio: Option<f64>,
     pub samples: u64,
     /// How the rows were chosen (`first_rows`, `key_order`, `mongo_sample`, ...).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -213,6 +217,11 @@ pub struct ReferenceInfo {
     pub to_fields: Vec<String>,
     /// Relationship name (FK constraint name, edge label, etc.).
     pub name: Option<String>,
+}
+
+/// A measured ratio with two decimals, or `unknown`.
+fn ratio(r: Option<f64>) -> String {
+    r.map_or_else(|| "unknown".to_string(), |r| format!("{r:.2}"))
 }
 
 /// The domain class a container proposes: singular PascalCase.
@@ -361,13 +370,13 @@ pub fn connector_metadata_to_ir(meta: &ConnectorMetadata) -> KnowledgeIr {
                 facts.push(FactCandidate {
                     snippet: None,
                     statement: format!(
-                        "{}.{}.{} observed: types=[{}] presence={:.2} null={:.2} samples={}",
+                        "{}.{}.{} observed: types=[{}] presence={} null={} samples={}",
                         meta.label,
                         container.name,
                         field.name,
                         p.types.join(", "),
-                        p.presence_ratio,
-                        p.null_ratio,
+                        ratio(p.presence_ratio),
+                        ratio(p.null_ratio),
                         p.samples
                     ),
                     entities: vec![entity_name.clone()],
@@ -647,8 +656,8 @@ mod tests {
         meta.containers[0].fields[0].provenance = Provenance::Observed;
         meta.containers[0].fields[0].profile = Some(FieldProfile {
             types: vec!["Int".into(), "Null".into()],
-            presence_ratio: 0.91,
-            null_ratio: 0.04,
+            presence_ratio: Some(0.91),
+            null_ratio: Some(0.04),
             samples: 1000,
             ..Default::default()
         });

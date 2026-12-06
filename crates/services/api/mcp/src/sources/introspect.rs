@@ -186,8 +186,8 @@ pub(super) fn map_mongo(
                     provenance: Provenance::Observed,
                     profile: (mode == Mode::Sample).then(|| FieldProfile {
                         types: f.types.clone(),
-                        presence_ratio: f.presence_ratio(),
-                        null_ratio: f.null_ratio(),
+                        presence_ratio: Some(f.presence_ratio()),
+                        null_ratio: Some(f.null_ratio()),
                         samples: f.samples,
                         ..Default::default()
                     }),
@@ -212,12 +212,15 @@ fn map_neo4j(label: &str, props: &[aikoql_neo4j::LabelProp], mode: Mode) -> Cont
                 },
                 nullable: !p.mandatory,
                 provenance: Provenance::Observed,
-                // the schema procedure reports types and "mandatory", not ratios: samples = 0
+                // the schema procedure reports types and "mandatory", never how many nodes it looked at:
+                // presence and nulls are unknown, not numbers from zero samples
                 profile: (mode == Mode::Sample).then(|| FieldProfile {
                     types: p.types.clone(),
-                    presence_ratio: if p.mandatory { 1.0 } else { 0.0 },
-                    null_ratio: 0.0,
                     samples: 0,
+                    unknown: ["presence_ratio", "null_ratio"]
+                        .into_iter()
+                        .map(|s| (s.to_string(), aikoql_ingestion::Unknown::Unsupported))
+                        .collect(),
                     ..Default::default()
                 }),
                 ..Default::default()
@@ -953,7 +956,7 @@ mod tests {
             .all(|f| f.provenance == aikoql_ingestion::Provenance::Observed));
         let p = f(&sample, "age").profile.unwrap();
         assert_eq!(p.types, ["Int32", "Null"]);
-        assert!((p.presence_ratio - 0.9).abs() < 1e-9 && p.samples == 10);
+        assert!((p.presence_ratio.unwrap() - 0.9).abs() < 1e-9 && p.samples == 10);
         assert_eq!(
             f(&sample, "age").data_type,
             "Int32",
@@ -991,6 +994,60 @@ mod tests {
             .fields
             .iter()
             .all(|f| f.profile.is_none()));
+    }
+
+    /// A connector reports a statistic only when it measured it. Neo4j's schema procedure gives types and
+    /// whether a property is on every node, never how many nodes were looked at, so presence and nulls are
+    /// unknown with their reason, not 0.0 or 1.0 from zero samples. Mongo measures both over its sample.
+    #[test]
+    fn unsupported_statistic_is_unknown() {
+        let props = vec![
+            aikoql_neo4j::LabelProp {
+                name: "name".into(),
+                types: vec!["String".into()],
+                mandatory: true,
+            },
+            aikoql_neo4j::LabelProp {
+                name: "nick".into(),
+                types: vec!["String".into()],
+                mandatory: false,
+            },
+        ];
+        for f in map_neo4j("Person", &props, Mode::Sample).fields {
+            let p = serde_json::to_value(f.profile.as_ref().unwrap()).unwrap();
+            for stat in ["presence_ratio", "null_ratio"] {
+                assert!(
+                    p.get(stat).is_none(),
+                    "{}: {stat} was invented: {p}",
+                    f.name
+                );
+                assert_eq!(p["unknown"][stat], "unsupported", "{}: {p}", f.name);
+            }
+            assert_eq!(p["samples"], 0, "{p}");
+            assert_eq!(p["types"], serde_json::json!(["String"]));
+        }
+        let stat = |name: &str, present: u64| aikoql_mongodb::FieldStats {
+            name: name.into(),
+            types: vec!["String".into()],
+            present,
+            nulls: 0,
+            samples: 4,
+        };
+        let stats = vec![stat("_id", 4), stat("nick", 2)];
+        for f in map_mongo("people", &stats, Mode::Sample).fields {
+            let p = serde_json::to_value(f.profile.as_ref().unwrap()).unwrap();
+            assert!(p.get("unknown").is_none(), "{p}");
+            assert_eq!(p["samples"], 4);
+            let want = if f.name == "nick" { 0.5 } else { 1.0 };
+            assert_eq!(p["presence_ratio"], want, "{}: {p}", f.name);
+            assert_eq!(p["null_ratio"], 0.0);
+        }
+        for c in [
+            map_neo4j("Person", &props, Mode::Schema),
+            map_mongo("people", &stats, Mode::Schema),
+        ] {
+            assert!(c.fields.iter().all(|f| f.profile.is_none()));
+        }
     }
 
     fn ch_table(name: &str, engine: &str, dependents: &[&str]) -> aikoql_clickhouse::TableSchema {

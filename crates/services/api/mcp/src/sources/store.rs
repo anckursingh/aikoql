@@ -453,8 +453,8 @@ mod tests {
         m.containers[0].fields[1].provenance = Provenance::Observed;
         m.containers[0].fields[1].profile = Some(FieldProfile {
             types: vec!["Int32".into(), "Null".into()],
-            presence_ratio: 0.91,
-            null_ratio: 0.04,
+            presence_ratio: Some(0.91),
+            null_ratio: Some(0.04),
             samples: 1000,
             ..Default::default()
         });

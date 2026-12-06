@@ -194,8 +194,8 @@ fn random_meta(r: &mut Rng, kind: &str) -> ConnectorMetadata {
                 },
                 profile: observed.then(|| FieldProfile {
                     types: vec![r.pick(&["Int32", "String", "Null", "Double"]).into()],
-                    presence_ratio: (r.below(100) as f64) / 100.0,
-                    null_ratio: 0.0,
+                    presence_ratio: Some((r.below(100) as f64) / 100.0),
+                    null_ratio: Some(0.0),
                     samples: r.below(1000) as u64,
                     ..Default::default()
                 }),

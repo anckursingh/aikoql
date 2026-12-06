@@ -467,8 +467,8 @@ mod tests {
     fn observed_ratios_do_not_change_the_fingerprint_but_observed_types_do() {
         let profile = |types: &[&str], presence: f64| FieldProfile {
             types: types.iter().map(|t| t.to_string()).collect(),
-            presence_ratio: presence,
-            null_ratio: 0.0,
+            presence_ratio: Some(presence),
+            null_ratio: Some(0.0),
             samples: 100,
             ..Default::default()
         };
