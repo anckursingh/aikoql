@@ -1,0 +1,9 @@
+{
+  "id": "ontology-profile-unreached-at-row-limit",
+  "pre_fix_commit": "62d047f2169447d96f19734803067cf64071bd81",
+  "command": "cargo test -p aikoql --bin aikoql a_schemaless_read_cut_by_the_row_limit",
+  "captured_at": "2026-12-06T11:50:25Z",
+  "captured_head": "62d047f2169447d96f19734803067cf64071bd81",
+  "exit_code": 101,
+  "note": "The unreached-field marking keyed on the sampler's `stopped`, which a row-limit stop never sets; a field past the row limit was still absent from both the profile and unprofiled. Now keyed on the profile's `exhausted`."
+}

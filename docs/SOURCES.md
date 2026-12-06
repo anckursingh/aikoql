@@ -136,7 +136,7 @@ What each kind can do:
 | postgres | primary key (from `pg_constraint`, so a SELECT-only role sees it) | **proven**: the statement is cancelled on the server (tested against `pg_stat_activity`) | `not_permitted` | |
 | clickhouse | the plain-column prefix of the primary key | by server setting (`max_execution_time`); not proven by a test | `not_permitted` (exception 497 only) | a string column that is not valid UTF-8 is profiled; importing it still fails (Known limits) |
 | sqlite | primary key | **proven**: the read is interrupted in this process | — (a file the server can open is readable) | |
-| mongodb | `_id` | by server setting (`maxTimeMS`); not proven by a test | — a refusal is an ordinary failure (`unsupported`) | excluded paths are projected away on the server; profiles the fields of the documents it read |
+| mongodb | `_id` | by server setting (`maxTimeMS`); not proven by a test | — a refusal is an ordinary failure (`unsupported`) | excluded paths are projected away on the server; profiles the fields of the documents it read, and a field it did not reach before the budget ran out is `budget`; a document larger than the byte budget is never kept, so a collection of only such documents profiles as all `budget` |
 | neo4j | first nodes (a label has no key) | by server setting (`max-execution-time`) plus a client timeout; not proven by a test | — a refusal is an ordinary failure (`unsupported`) | the reply is capped at twice the byte budget plus 1 MiB |
 
 "Not proven" means the setting is sent and honoured by the engines we tested, but no test watches the
