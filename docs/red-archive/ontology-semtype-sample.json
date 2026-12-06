@@ -1,0 +1,9 @@
+{
+  "id": "ontology-semtype-sample",
+  "pre_fix_commit": "e01a93ce63df803e934b75458d9724416f42ef35",
+  "command": "python3 benchmarks/scripts/test_ontology_semtypes.py",
+  "captured_at": "2026-12-06T15:24:24Z",
+  "captured_head": "e01a93ce63df803e934b75458d9724416f42ef35",
+  "exit_code": 1,
+  "note": "Semantic-type truth needs a frozen, seeded column sample drawn from each dataset's own dev and held-out databases, and label files checked against a closed vocabulary."
+}
