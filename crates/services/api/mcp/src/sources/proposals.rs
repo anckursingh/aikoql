@@ -240,6 +240,91 @@ const PUBLISHED: &str = "aikoql:published-ontology";
 /// The most sources one recorded run may name; the run itself is bounded by its proposal cap.
 const MAX_RUN_SOURCES: usize = 200;
 
+/// The time a requested type model gets by default, and at most, in milliseconds.
+const TYPE_MODEL_BUDGET_MS: u64 = 30_000;
+const TYPE_MODEL_BUDGET_MAX_MS: u64 = 120_000;
+
+#[cfg(test)]
+static TEST_TYPE_MODEL: std::sync::Mutex<Option<std::sync::Arc<dyn aikoql_ingestion::TypeModel>>> =
+    std::sync::Mutex::new(None);
+
+/// Run `f` with `model` as the configured type model (tests only).
+#[cfg(test)]
+pub(crate) fn with_type_model<R>(
+    model: Option<std::sync::Arc<dyn aikoql_ingestion::TypeModel>>,
+    f: impl FnOnce() -> R,
+) -> R {
+    *TEST_TYPE_MODEL.lock().unwrap_or_else(|e| e.into_inner()) = model;
+    let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+    *TEST_TYPE_MODEL.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    match out {
+        Ok(v) => v,
+        Err(p) => std::panic::resume_unwind(p),
+    }
+}
+
+/// The type model the server is configured with: the `[chat]` endpoint, if any.
+fn configured_type_model() -> Option<std::sync::Arc<dyn aikoql_ingestion::TypeModel>> {
+    #[cfg(test)]
+    {
+        TEST_TYPE_MODEL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+    #[cfg(not(test))]
+    {
+        use crate::chat::{client::HttpModel, types::ChatTypeModel};
+        crate::chat::client::CHAT_CONFIG.get().map(|c| {
+            std::sync::Arc::new(ChatTypeModel::new(HttpModel::new(c.clone()), &c.model))
+                as std::sync::Arc<dyn aikoql_ingestion::TypeModel>
+        })
+    }
+}
+
+/// `meta` with the source's stored profiles attached to its containers and fields.
+fn with_profiles(
+    k: &Kernel,
+    src: &super::SourceConfig,
+    meta: &aikoql_ingestion::ConnectorMetadata,
+) -> Result<aikoql_ingestion::ConnectorMetadata, String> {
+    let mut profiles = super::store::latest_profiles(k, src)?;
+    let mut out = meta.clone();
+    for c in &mut out.containers {
+        if let Some(p) = profiles.remove(&c.name) {
+            for f in &mut c.fields {
+                f.profile = p.fields.get(&f.name).cloned();
+            }
+            c.profile = Some(p.profile);
+        }
+    }
+    Ok(out)
+}
+
+/// `type_model` and `type_model_budget_ms`: whether the caller asks a model, and for how long.
+fn type_model_args(
+    o: &serde_json::Map<String, crate::J>,
+) -> Result<Option<std::time::Duration>, String> {
+    use super::INVALID;
+    let on = match o.get("type_model") {
+        None | Some(crate::J::Null) => false,
+        Some(crate::J::Bool(b)) => *b,
+        Some(_) => return Err(format!("{INVALID}type_model must be true or false")),
+    };
+    let ms = match o.get("type_model_budget_ms") {
+        None | Some(crate::J::Null) => TYPE_MODEL_BUDGET_MS,
+        Some(v) => match v.as_u64() {
+            Some(ms) if (1..=TYPE_MODEL_BUDGET_MAX_MS).contains(&ms) => ms,
+            _ => {
+                return Err(format!(
+                    "{INVALID}type_model_budget_ms must be 1-{TYPE_MODEL_BUDGET_MAX_MS}"
+                ))
+            }
+        },
+    };
+    Ok(on.then(|| std::time::Duration::from_millis(ms)))
+}
+
 pub(crate) fn tool_sources_proposals(
     k: &Kernel,
     args: &crate::J,
@@ -288,6 +373,15 @@ fn record_sources(k: &Kernel, args: &crate::J) -> Result<crate::J, String> {
 
     let o = args_obj(args)?;
     let tenant = tenant_arg(o)?;
+    let model = match type_model_args(o)? {
+        None => None,
+        Some(budget) => Some((
+            configured_type_model().ok_or_else(|| {
+                format!("{INVALID}type_model was requested but no type model is configured ([chat] in the server config)")
+            })?,
+            budget,
+        )),
+    };
     let mut names: Vec<String> = match o.get("sources") {
         Some(crate::J::Array(a)) if !a.is_empty() && a.len() <= MAX_RUN_SOURCES => a
             .iter()
@@ -347,11 +441,44 @@ fn record_sources(k: &Kernel, args: &crate::J) -> Result<crate::J, String> {
         snapshot: Some(base),
         ..Default::default()
     });
-    let policies: Vec<String> = POLICIES
+    let mut policies: Vec<String> = POLICIES
         .iter()
         .map(|p| p.to_string())
         .chain([format!("terms/{}", aikoql_ingestion::TERMS_VERSION)])
         .collect();
+    // a model run that completed is its own run; one that failed or ran late is the deterministic run
+    let asked = match model {
+        None => None,
+        Some((m, budget)) => {
+            // the stored profiles joined onto a copy of each snapshot: they never move a fingerprint
+            // and the deterministic proposers above never see them
+            let profiled = snapshots
+                .iter()
+                .map(|(src, meta)| with_profiles(k, src, meta))
+                .collect::<Result<Vec<_>, _>>()?;
+            let profiled_inputs: Vec<SourceInput> = snapshots
+                .iter()
+                .zip(&profiled)
+                .map(|((s, _), m)| SourceInput {
+                    name: &s.name,
+                    kind: s.kind.as_str(),
+                    meta: m,
+                })
+                .collect();
+            let gaps = aikoql_ingestion::model_columns(&profiled_inputs);
+            let run = aikoql_ingestion::run_type_model(std::sync::Arc::clone(&m), &gaps, budget);
+            Some((m.identity(), gaps, run))
+        }
+    };
+    if let Some((who, _, run)) = &asked {
+        if run.completed() && run.calls > 0 {
+            policies.push(format!(
+                "type_model/{}:{}",
+                aikoql_ingestion::TYPE_PROMPT_VERSION,
+                who.model
+            ));
+        }
+    }
     let created_at = k.clock_now();
     let ctx = ProposalContext {
         tenant: tenant.as_deref(),
@@ -373,6 +500,12 @@ fn record_sources(k: &Kernel, args: &crate::J) -> Result<crate::J, String> {
     proposals.extend(class_merge_proposals(&merges, &ctx).map_err(err)?);
     proposals.extend(draft_proposals(&definition_from_sources(&inputs, &[]), &ctx).map_err(err)?);
     proposals.extend(term_proposals(&ctx).map_err(err)?);
+    if let Some((who, gaps, run)) = &asked {
+        proposals.extend(
+            aikoql_ingestion::proposal_adapters::type_model_proposals(&ctx, gaps, run, who)
+                .map_err(err)?,
+        );
+    }
 
     // what publishing each would do, against the ontology this run read
     let text = |v: &Value, key: &str| match v {
@@ -442,12 +575,24 @@ fn record_sources(k: &Kernel, args: &crate::J) -> Result<crate::J, String> {
     };
     let ctx = KnowledgeContext::new(crate::session::subject_of(args));
     let r = record_run(k, &ctx, &input)?;
-    Ok(serde_json::json!({
+    let mut warnings: Vec<String> = super::merges_cut_warning(merges_cut).into_iter().collect();
+    let mut reply = serde_json::json!({
         "run": r.run.to_hex(), "proposals": r.proposals, "evidence": r.evidence,
         "written": r.written, "already_recorded": r.already_recorded,
         "fingerprints": fingerprints,
-        "warnings": super::merges_cut_warning(merges_cut).into_iter().collect::<Vec<_>>(),
-    }))
+    });
+    if let Some((who, _, run)) = asked {
+        reply["type_model"] = serde_json::json!({
+            "provider": who.provider, "model": who.model,
+            "prompt_version": aikoql_ingestion::TYPE_PROMPT_VERSION,
+            "completed": run.completed(), "calls": run.calls,
+            "accepted": if run.completed() { run.accepted.len() } else { 0 },
+            "skipped": run.skipped,
+        });
+        warnings.extend(run.warnings);
+    }
+    reply["warnings"] = serde_json::json!(warnings);
+    Ok(reply)
 }
 
 #[cfg(test)]
@@ -1468,5 +1613,210 @@ mod tests {
                 );
             },
         );
+    }
+
+    /// A model fake for the route: records every request, answers `enumeration` for the first column
+    /// asked about, or blocks until the test releases it.
+    struct FakeTypeModel {
+        calls: std::sync::Mutex<Vec<String>>,
+        gate: Option<std::sync::Mutex<std::sync::mpsc::Receiver<()>>>,
+    }
+
+    impl aikoql_ingestion::TypeModel for FakeTypeModel {
+        fn identity(&self) -> aikoql_ingestion::ModelIdentity {
+            aikoql_ingestion::ModelIdentity {
+                provider: "fake".into(),
+                model: "fake-1".into(),
+            }
+        }
+        fn suggest(
+            &self,
+            columns: &[aikoql_ingestion::ModelColumn],
+        ) -> Result<Vec<aikoql_ingestion::ModelSuggestion>, String> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(serde_json::to_string(columns).unwrap());
+            if let Some(g) = &self.gate {
+                g.lock().unwrap().recv().ok();
+            }
+            Ok(vec![serde_json::from_value(
+                serde_json::json!({"id": columns[0].id, "type": "enumeration"}),
+            )
+            .unwrap()])
+        }
+    }
+
+    fn fake_model(gate: Option<std::sync::mpsc::Receiver<()>>) -> std::sync::Arc<FakeTypeModel> {
+        std::sync::Arc::new(FakeTypeModel {
+            calls: std::sync::Mutex::new(Vec::new()),
+            gate: gate.map(std::sync::Mutex::new),
+        })
+    }
+
+    /// Discover the CRM in profile mode, install `model`, and run `f` against the kernel.
+    fn with_profiled_crm<R>(
+        tag: &str,
+        model: Option<std::sync::Arc<FakeTypeModel>>,
+        f: impl FnOnce(&Kernel) -> R,
+    ) -> R {
+        use crate::sources::service::tool_sources_discover;
+        use crate::sources::testkit::{conn, crm_db, sqlite_source};
+        use crate::sources::with_test_sources;
+        let crm = crm_db(tag);
+        let _serial = crate::http::ontology_serial();
+        with_test_sources(
+            vec![sqlite_source("crm", None)],
+            vec![("crm".into(), conn(&crm))],
+            || {
+                let k = kernel();
+                tool_sources_discover(
+                    &k,
+                    &serde_json::json!({"source": "crm", "mode": "profile"}),
+                    "x",
+                )
+                .unwrap();
+                let m = model.map(|m| m as std::sync::Arc<dyn aikoql_ingestion::TypeModel>);
+                super::with_type_model(m, || f(&k))
+            },
+        )
+    }
+
+    fn record(k: &Kernel, extra: serde_json::Value) -> Result<serde_json::Value, String> {
+        let mut args =
+            serde_json::json!({"sources": ["crm"], "subject": "admin", "roles": ["admin"]});
+        for (key, v) in extra.as_object().unwrap() {
+            args[key] = v.clone();
+        }
+        tool_sources_proposals(k, &args, "x")
+    }
+
+    fn kinds(k: &Kernel) -> Vec<(ProposalDef, KOID)> {
+        stored(k, None, PROPOSAL_TYPE)
+            .iter()
+            .map(|ko| {
+                (
+                    ProposalDef::from_property_map(&ko.properties).unwrap(),
+                    ko.koid,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn no_model_requested_sends_nothing() {
+        let model = fake_model(None);
+        with_profiled_crm("tm-off", Some(model.clone()), |k| {
+            let r = record(k, serde_json::json!({})).unwrap();
+            assert!(r.get("type_model").is_none(), "{r}");
+            assert!(kinds(k)
+                .iter()
+                .all(|(p, _)| p.kind
+                    != aikoql_kernel::knowledge::proposal::ProposalKind::SemanticType));
+        });
+        assert!(model.calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_requested_model_records_model_assisted_types() {
+        use aikoql_kernel::knowledge::proposal::{Basis, ProposalKind};
+        let model = fake_model(None);
+        with_profiled_crm("tm-on", Some(model.clone()), |k| {
+            let r = record(k, serde_json::json!({"type_model": true})).unwrap();
+            assert_eq!(r["type_model"]["completed"], true, "{r}");
+            assert_eq!(r["type_model"]["accepted"], 1, "{r}");
+            let typed: Vec<ProposalDef> = kinds(k)
+                .into_iter()
+                .map(|(p, _)| p)
+                .filter(|p| p.kind == ProposalKind::SemanticType)
+                .collect();
+            assert_eq!(typed.len(), 1);
+            assert_eq!(typed[0].basis, Basis::ModelAssisted);
+            let run = RunDef::from_property_map(&stored(k, None, RUN_TYPE)[0].properties).unwrap();
+            let want = format!(
+                "type_model/{}:fake-1",
+                aikoql_ingestion::TYPE_PROMPT_VERSION
+            );
+            assert!(run.policies.contains(&want), "{:?}", run.policies);
+        });
+        // the CRM's email column has a type; only the others were asked about, by name, type and shape
+        let calls = model.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert!(!calls[0].contains("\"email\""), "{}", calls[0]);
+        assert!(!calls[0].contains("a@x.test"), "{}", calls[0]);
+    }
+
+    #[test]
+    fn a_model_run_is_its_own_run() {
+        let model = fake_model(None);
+        with_profiled_crm("tm-runs", Some(model), |k| {
+            let off = record(k, serde_json::json!({})).unwrap();
+            let on = record(k, serde_json::json!({"type_model": true})).unwrap();
+            assert_ne!(off["run"], on["run"]);
+            assert_eq!(on["already_recorded"], false, "{on}");
+            let again = record(k, serde_json::json!({"type_model": true})).unwrap();
+            assert_eq!(again["run"], on["run"]);
+            assert_eq!(again["already_recorded"], true, "{again}");
+        });
+    }
+
+    #[test]
+    fn a_late_model_leaves_the_deterministic_run() {
+        let (release, gate) = std::sync::mpsc::channel();
+        let model = fake_model(Some(gate));
+        with_profiled_crm("tm-late", Some(model), |k| {
+            let off = record(k, serde_json::json!({})).unwrap();
+            let late = record(
+                k,
+                serde_json::json!({"type_model": true, "type_model_budget_ms": 50}),
+            )
+            .unwrap();
+            assert_eq!(
+                late["run"], off["run"],
+                "a late model is the deterministic run"
+            );
+            assert_eq!(late["already_recorded"], true);
+            assert_eq!(late["type_model"]["completed"], false);
+            let w = late["warnings"].to_string();
+            assert!(w.contains("time budget"), "{w}");
+        });
+        release.send(()).unwrap();
+    }
+
+    #[test]
+    fn deterministic_proposals_are_identical_with_the_model_on_or_off() {
+        use aikoql_kernel::knowledge::proposal::ProposalKind;
+        let ids = |on: bool, tag: &str| {
+            with_profiled_crm(tag, Some(fake_model(None)), |k| {
+                record(k, serde_json::json!({"type_model": on})).unwrap();
+                let mut v: Vec<KOID> = kinds(k)
+                    .into_iter()
+                    .filter(|(p, _)| p.kind != ProposalKind::SemanticType)
+                    .map(|(_, id)| id)
+                    .collect();
+                v.sort();
+                v
+            })
+        };
+        let off = ids(false, "tm-same-off");
+        assert!(!off.is_empty());
+        assert_eq!(off, ids(true, "tm-same-on"));
+    }
+
+    #[test]
+    fn a_type_model_request_needs_a_model_and_a_sane_budget() {
+        with_profiled_crm("tm-none", None, |k| {
+            let e = record(k, serde_json::json!({"type_model": true})).unwrap_err();
+            assert!(e.contains("no type model"), "{e}");
+        });
+        with_profiled_crm("tm-budget", Some(fake_model(None)), |k| {
+            for bad in [
+                serde_json::json!({"type_model": true, "type_model_budget_ms": 0}),
+                serde_json::json!({"type_model": true, "type_model_budget_ms": 10_000_000}),
+                serde_json::json!({"type_model": "yes"}),
+            ] {
+                assert!(record(k, bad.clone()).is_err(), "{bad}");
+            }
+        });
     }
 }
