@@ -329,6 +329,24 @@ impl MongoConnector {
             .build();
         let timed_out = |e: &mongodb::error::Error| matches!(&*e.kind, mongodb::error::ErrorKind::Command(c) if c.code == MAX_TIME_MS_EXPIRED);
         self.block(async {
+            use mongodb::results::CollectionType;
+            // only stored documents: a view runs a pipeline of its own
+            let mut specs = self
+                .db
+                .list_collections()
+                .filter(doc! { "name": name })
+                .await
+                .map_err(|e| format!("sample {name}: {e}"))?;
+            match specs.next().await {
+                Some(Ok(spec))
+                    if matches!(
+                        spec.collection_type,
+                        CollectionType::Collection | CollectionType::Timeseries
+                    ) => {}
+                Some(Ok(_)) => return Err(format!("sample {name}: not a stored collection")),
+                Some(Err(e)) => return Err(format!("sample {name}: {e}")),
+                None => return Err(format!("sample {name}: no such collection")),
+            }
             let coll = self.db.collection::<Document>(name);
             let mut s = DocSample {
                 ordered: by_id,

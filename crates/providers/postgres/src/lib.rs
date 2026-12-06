@@ -189,6 +189,19 @@ impl PostgresConnector {
             max_ms.clamp(1, i32::MAX as u64)
         ))
         .map_err(fail)?;
+        // only stored rows: a view runs a query of its own and a foreign table calls another server
+        let kind: Option<String> = tx
+            .query_one(
+                "SELECT relkind::text FROM pg_catalog.pg_class WHERE oid = to_regclass($1)",
+                &[&relation],
+            )
+            .map_err(fail)?
+            .get(0);
+        match kind.as_deref() {
+            Some("r" | "p" | "m") => {}
+            Some(k) => return Err(format!("sample {table}: not a stored table (relkind {k})")),
+            None => return Err(format!("sample {table}: no such table")),
+        }
         let mut s = Sample {
             ordered: !order_by.is_empty(),
             ..Default::default()

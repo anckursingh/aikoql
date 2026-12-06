@@ -203,3 +203,27 @@ fn a_time_budget_gives_a_partial_sample_not_an_error() {
     assert!(s.rows.is_empty());
     assert!(c.list_tables().is_ok(), "the session is usable afterwards");
 }
+
+#[test]
+fn only_stored_tables_are_sampled() {
+    let Some(dsn) = db(
+        "stored",
+        "CREATE TABLE t (id INT PRIMARY KEY, v TEXT); INSERT INTO t VALUES (1, 'x');
+         CREATE VIEW v AS SELECT id, v FROM t;
+         CREATE MATERIALIZED VIEW m AS SELECT id, v FROM t;",
+    ) else {
+        return;
+    };
+    let mut c = connect(&dsn);
+    // a view runs a query of its own (a foreign table calls another server): neither is a harmless read
+    let e = c
+        .sample_rows(None, "v", &["v"], &[], 5, 64, 1 << 20, 60_000)
+        .unwrap_err();
+    assert!(e.contains("not a stored table"), "{e}");
+    for stored in ["t", "m"] {
+        let s = c
+            .sample_rows(None, stored, &["v"], &[], 5, 64, 1 << 20, 60_000)
+            .unwrap();
+        assert_eq!(s.rows, vec![vec![Some("x".to_string())]], "{stored}");
+    }
+}

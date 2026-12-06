@@ -1,0 +1,58 @@
+
+running 1 test
+only_stored_tables_are_sampled --- FAILED
+
+failures:
+
+---- only_stored_tables_are_sampled stdout ----
+
+thread 'only_stored_tables_are_sampled' (24569181) panicked at crates/providers/postgres/tests/sample_rows.rs:221:10:
+called `Result::unwrap_err()` on an `Ok` value: Sample { rows: [[Some("x")]], bytes: 1, stopped: None, ordered: false, server_reads: None }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    only_stored_tables_are_sampled
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.19s
+
+error: test failed, to rerun pass `-p aikoql-postgres --test sample_rows`
+
+running 1 test
+only_stored_tables_are_sampled --- FAILED
+
+failures:
+
+---- only_stored_tables_are_sampled stdout ----
+
+thread 'only_stored_tables_are_sampled' (24569279) panicked at crates/providers/clickhouse/tests/sample_rows.rs:208:14:
+called `Result::unwrap_err()` on an `Ok` value: Sample { rows: [], bytes: 0, stopped: None, ordered: false, server_reads: Some(0) }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    only_stored_tables_are_sampled
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.03s
+
+error: test failed, to rerun pass `-p aikoql-clickhouse --test sample_rows`
+
+running 1 test
+only_stored_collections_are_sampled --- FAILED
+
+failures:
+
+---- only_stored_collections_are_sampled stdout ----
+
+thread 'only_stored_collections_are_sampled' (24569524) panicked at crates/providers/mongodb/tests/sample_docs.rs:151:67:
+called `Result::unwrap_err()` on an `Ok` value: DocSample { docs: [Document({"_id": Int32(1), "v": String("x")})], bytes: 23, stopped: None, ordered: false }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    only_stored_collections_are_sampled
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.04s
+
+error: test failed, to rerun pass `-p aikoql-mongodb --test sample_docs`
+EXIT=1

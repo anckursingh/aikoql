@@ -2024,6 +2024,7 @@ mod tests {
                    CREATE TABLE hr.staff (id INT PRIMARY KEY, name TEXT, "SSN" TEXT);
                    INSERT INTO hr.staff SELECT i, 'n' || (i % 7), 'ssn-' || i FROM generate_series(1, 500) i;
                    CREATE TABLE notes (body TEXT); INSERT INTO notes VALUES ('a'), ('b');
+                   CREATE VIEW staff_v AS SELECT name FROM hr.staff;
                    CREATE TABLE pairs (b INT, a INT, PRIMARY KEY (a, b));
                    INSERT INTO pairs SELECT 20001 - i, i FROM generate_series(1, 20000) i;"#,
             )
@@ -2067,6 +2068,13 @@ mod tests {
         );
         let notes = &pr.containers["notes"].profile;
         assert_eq!((notes.method.as_str(), notes.rows_read), ("first_rows", 2));
+        // a view runs a query of its own: it keeps its schema and is not sampled
+        let view = &pr.containers["staff_v"].profile;
+        assert_eq!((view.method.as_str(), view.rows_read), ("none", 0));
+        assert_eq!(
+            view.unprofiled.get("name"),
+            Some(&aikoql_ingestion::Unknown::Unsupported)
+        );
         let (_, late) = profile_within(&s, &private, 0).unwrap();
         assert!(late
             .containers

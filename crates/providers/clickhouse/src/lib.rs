@@ -533,6 +533,23 @@ impl ClickHouseConnector {
             ("wait_end_of_query", "1"),
         ];
         let params = [("db", self.database.as_str()), ("t", table)];
+        // only stored rows: an integration engine calls out to another system, a queue consumes messages,
+        // a view or dictionary runs work of its own
+        let engine = self
+            .query(
+                "SELECT engine FROM system.tables WHERE database = {db:String} AND name = {t:String}",
+                &params,
+            )?
+            .first()
+            .and_then(|r| r.get("engine")?.as_str().map(String::from))
+            .ok_or_else(|| format!("sample {table}: no such table"))?;
+        let stored = engine.ends_with("MergeTree")
+            || matches!(engine.as_str(), "Memory" | "Log" | "TinyLog" | "StripeLog");
+        if !stored {
+            return Err(format!(
+                "sample {table}: not a stored table (engine {engine})"
+            ));
+        }
         let resp = self.send(&sql, &params, &settings)?;
         let server_reads = resp
             .header("X-ClickHouse-Summary")

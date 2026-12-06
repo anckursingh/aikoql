@@ -185,3 +185,34 @@ fn a_time_budget_gives_a_partial_sample_not_an_error() {
     assert!(reads < 3_000_000, "{reads} rows read");
     admin(&url, &format!("DROP DATABASE {name}"));
 }
+
+#[test]
+fn only_stored_tables_are_sampled() {
+    let Some((url, name)) = db(
+        "stored",
+        "CREATE TABLE DB.t (v String) ENGINE = MergeTree ORDER BY v;;
+         INSERT INTO DB.t VALUES ('x');;
+         CREATE TABLE DB.mem (v String) ENGINE = Memory;;
+         INSERT INTO DB.mem VALUES ('x');;
+         CREATE TABLE DB.nothing (v String) ENGINE = Null;;
+         CREATE TABLE DB.remote (v String) ENGINE = URL('http://127.0.0.1:9/never', CSV);;
+         CREATE VIEW DB.view AS SELECT v FROM DB.t",
+    ) else {
+        return;
+    };
+    let c = connect(&url, &name);
+    // an integration engine calls out to another system; a view runs a query of its own
+    for refused in ["nothing", "remote", "view"] {
+        let e = c
+            .sample_rows(refused, &["v"], &[], 5, 64, 1 << 20, 60_000)
+            .unwrap_err();
+        assert!(e.contains("not a stored table"), "{refused}: {e}");
+    }
+    for stored in ["t", "mem"] {
+        let s = c
+            .sample_rows(stored, &["v"], &[], 5, 64, 1 << 20, 60_000)
+            .unwrap();
+        assert_eq!(s.rows, vec![vec![Some("x".to_string())]], "{stored}");
+    }
+    admin(&url, &format!("DROP DATABASE {name}"));
+}

@@ -132,3 +132,32 @@ fn a_time_budget_gives_a_partial_sample_not_an_error() {
     assert!(s.docs.len() < 200_000);
     drop_db(&uri, &name);
 }
+
+#[test]
+fn only_stored_collections_are_sampled() {
+    let Some((uri, name)) = db("stored", vec![doc! {"_id": 1, "v": "x"}]) else {
+        return;
+    };
+    rt().block_on(async {
+        let client = mongodb::Client::with_uri_str(&uri).await.unwrap();
+        client
+            .database(&name)
+            .run_command(doc! {"create": "view", "viewOn": "c", "pipeline": [{"$match": {}}]})
+            .await
+            .unwrap();
+    });
+    let c = MongoConnector::connect_with_timeout(&uri, &name, Some(30_000)).unwrap();
+    // a view runs a pipeline of its own
+    let e = c
+        .sample_docs("view", &[], false, 5, 1 << 20, 60_000)
+        .unwrap_err();
+    assert!(e.contains("not a stored collection"), "{e}");
+    assert_eq!(
+        c.sample_docs("c", &[], false, 5, 1 << 20, 60_000)
+            .unwrap()
+            .docs
+            .len(),
+        1
+    );
+    drop_db(&uri, &name);
+}
