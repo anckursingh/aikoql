@@ -164,6 +164,36 @@ class Generator(unittest.TestCase):
                 self.assertNotIn(canary, name)
                 self.assertNotIn(canary, json.dumps(t.get("columns", [])))
 
+    def test_every_column_and_document_path_has_one_semantic_type_from_the_vocabulary(self):
+        from ontology_semtypes import VOCABULARY
+
+        def paths(doc, prefix=""):
+            for k, v in doc.items():
+                yield prefix + k
+                if isinstance(v, dict):
+                    yield from paths(v, prefix + k + ".")
+
+        for seed, split in ((7, "dev"), (8, "heldout")):
+            g = A.generate(seed, accounts=40, split=split)
+            sem = g["truth"]["cases"][0]["semtypes"]
+            want = set()
+            for src, s in g["sources"].items():
+                for t, tab in s["tables"].items():
+                    if "columns" in tab:
+                        want |= {f"{src}.{t}.{c}" for c, _ in tab["columns"]}
+                    else:
+                        want |= {f"{src}.{t}.{p}" for doc in tab["rows"] for p in paths(doc)}
+            self.assertEqual(set(sem), want, split)
+            self.assertLessEqual(set(sem.values()), set(VOCABULARY))
+            n = A._names(seed, split)
+            for col, label in (("crm.accounts.email", "email"), ("crm.accounts.phone", "phone"),
+                               ("crm.accounts.created_at", "date"), ("crm.subscriptions.plan", "enumeration"),
+                               ("crm.subscriptions.amount", "none"), ("shop.shipments.carrier", "enumeration"),
+                               (f"shop.customers.{n['cust_phone']}", "phone"), (f"events.profiles.{n['prof_mail']}", "email"),
+                               ("events.activity." + ".".join(n["customer"]), "identifier"),
+                               ("events.activity." + n["customer"][0], "none"), (f"shop.invoices.{n['payer']}", "identifier")):
+                self.assertEqual(sem[col], label, (split, col))
+
     def test_the_truth_scores_perfectly_against_itself(self):
         t = self.ds["truth"]
         p = {"dataset_sha256": t["sha256"], "cases": [{"case": c["case"], "edges": c["edges"]} for c in t["cases"]]}

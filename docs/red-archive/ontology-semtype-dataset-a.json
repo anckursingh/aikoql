@@ -1,0 +1,9 @@
+{
+  "id": "ontology-semtype-dataset-a",
+  "pre_fix_commit": "00e38da1b441cc4db01c549be023cd7c8dc5cdd0",
+  "command": "python3 benchmarks/scripts/test_ontology_dataset_a.py",
+  "captured_at": "2026-12-06T15:26:55Z",
+  "captured_head": "00e38da1b441cc4db01c549be023cd7c8dc5cdd0",
+  "exit_code": 1,
+  "note": "Dataset A's truth had no semantic types; the generator knows each column's meaning exactly, so its truth now names one per column and document path."
+}
