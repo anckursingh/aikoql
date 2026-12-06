@@ -451,6 +451,7 @@ async function main() {
     ok('an ingested document says it is not saved and offers Save', /not saved/.test(await storyRow().innerText()) && await storyRow().locator('[data-click="saveDocument"]').count() === 1, await storyRow().innerText());
     await page.click('[data-click="compileDocument"]'); await page.waitForTimeout(2500);
     ok('Compile says it is a preview and that nothing is stored', /Preview — nothing is stored/.test(await page.textContent('#doc-compile-result')));
+    ok('the ontology a document compiles to is labelled experimental, with its code', /Ontology Proposals[\s\S]*experimental, not evaluated[\s\S]*ONT-GOV-001/.test(await page.textContent('#doc-compile-result')), await page.textContent('#doc-compile-result'));
     await storyRow().locator('[data-click="saveDocument"]').click();
     for (let i = 0; i < 80 && !/complete|incomplete/.test(await storyRow().innerText()); i++) await sleep(500);
     const savedText = await storyRow().innerText();

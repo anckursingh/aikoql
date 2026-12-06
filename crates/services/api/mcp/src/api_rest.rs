@@ -1459,6 +1459,37 @@ mod tests {
         m3_cleanup(k, db);
     }
 
+    /// The ontology a document compiles to comes from an extractor nobody has evaluated: the reply says so.
+    #[test]
+    fn a_compiled_document_labels_its_ontology_experimental() {
+        use base64::Engine;
+        let (k, db) = m3_kernel("compile-experimental");
+        let text =
+            "Acme Corp hired Jane Doe on 2024-01-05. Jane Doe works for Acme Corp in Berlin.";
+        let (s, ingested) = m3_call(
+            &k,
+            &db,
+            "POST",
+            "/api/v1/documents",
+            serde_json::json!({"filename": "note.txt", "mime_type": "text/plain",
+                "content_base64": base64::engine::general_purpose::STANDARD.encode(text)}),
+        );
+        assert_eq!(s, "200 OK", "{ingested}");
+        let (s, body) = m3_call(
+            &k,
+            &db,
+            "POST",
+            "/api/v1/documents/compile",
+            serde_json::json!({ "koid": ingested["data"]["koid"] }),
+        );
+        assert_eq!(s, "200 OK", "{body}");
+        let ontology = &body["data"]["ontology"];
+        assert_eq!(ontology["experimental"], true, "{ontology}");
+        let warnings = ontology["warnings"].to_string();
+        assert!(warnings.contains("ONT-GOV-001"), "{warnings}");
+        m3_cleanup(k, db);
+    }
+
     #[test]
     fn m8_an_image_reports_its_ocr_outcome_through_ingest_and_compile() {
         use base64::Engine;

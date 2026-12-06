@@ -1008,6 +1008,14 @@ pub(crate) fn tool_document_compile(k: &Kernel, args: &J, db_path: &str) -> Resu
         obj.insert("koid".into(), serde_json::Value::String(hex.to_string()));
         obj.insert("mime_type".into(), serde_json::Value::String(mime_type));
     }
+    // the document path's ontology comes from an extractor nobody has evaluated: say so in the reply
+    if result["ontology"].is_object() {
+        let code = aikoql_ingestion::proposal_adapters::EXPERIMENTAL;
+        let why = aikoql_kernel::knowledge::diagnostics::Diagnostic::lookup(code)
+            .map_or(code.to_string(), |d| format!("{}: {}", d.code, d.summary));
+        result["ontology"]["experimental"] = json!(true);
+        result["ontology"]["warnings"] = json!([why]);
+    }
     bound_compile_result(&mut result, limit);
     bound_compile_text(&mut result, max_text);
     // an agent must never mistake a partial preview for the knowledge: say what this is

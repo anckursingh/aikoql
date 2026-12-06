@@ -2132,7 +2132,13 @@ async function compileDocument(koid) {
     html += '</details>';
 
     // ── Ontology ──
-    html += '<details style="margin-top:8px;"><summary><b>Ontology Proposals</b> ('+esc(r.ontology.classes.length)+' classes, '+esc(r.ontology.properties.length)+' properties, '+esc(r.ontology.relationships.length)+' relationships)</summary>';
+    // the document path's extractor is not evaluated: the reply says so, and so does this block
+    html += '<details style="margin-top:8px;"><summary><b>Ontology Proposals</b> ('+esc(r.ontology.classes.length)+' classes, '+esc(r.ontology.properties.length)+' properties, '+esc(r.ontology.relationships.length)+' relationships)';
+    if (r.ontology.experimental) html += ' <span class="badge" style="color:var(--yellow);">experimental, not evaluated</span>';
+    html += '</summary>';
+    if ((r.ontology.warnings || []).length) {
+      html += '<div style="margin-top:6px;font-size:11px;color:var(--muted);">'+esc(r.ontology.warnings.join('; '))+'</div>';
+    }
     if (r.ontology.classes.length) {
       html += '<div style="margin-top:6px;"><b>Classes:</b> '+esc(r.ontology.classes.map(c=>c.name+' (parent: '+(c.parent||'none')+')').join(', '))+'</div>';
     }
