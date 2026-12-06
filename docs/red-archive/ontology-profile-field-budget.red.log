@@ -1,0 +1,22 @@
+
+running 1 test
+sources::introspect::tests::a_container_wider_than_the_field_budget_profiles_the_first_fields_and_says_so --- FAILED
+
+failures:
+
+---- sources::introspect::tests::a_container_wider_than_the_field_budget_profiles_the_first_fields_and_says_so stdout ----
+
+thread 'sources::introspect::tests::a_container_wider_than_the_field_budget_profiles_the_first_fields_and_says_so' (24642688) panicked at crates/services/api/mcp/src/sources/introspect.rs:1352:9:
+assertion `left == right` failed
+  left: 1500
+ right: 1000
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    sources::introspect::tests::a_container_wider_than_the_field_budget_profiles_the_first_fields_and_says_so
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 620 filtered out; finished in 0.02s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

@@ -175,7 +175,7 @@ pub struct ContainerProfile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bytes_read: Option<u64>,
     pub budget: ProfileBudget,
-    /// The budget that ran out (`rows`, `bytes`, `time`), if one did.
+    /// The budget that ran out (`rows`, `bytes`, `time`, `fields`), if one did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exhausted: Option<String>,
     /// The statistics this connector can measure.

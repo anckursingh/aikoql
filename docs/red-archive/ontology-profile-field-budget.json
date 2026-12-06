@@ -1,0 +1,9 @@
+{
+  "id": "ontology-profile-field-budget",
+  "pre_fix_commit": "7142f9b5d91420c1e0d2c957f8b7cd8fe4ffb67e",
+  "command": "cargo test -q -p aikoql --bin aikoql a_container_wider_than",
+  "captured_at": "2026-12-06T07:34:34Z",
+  "captured_head": "7142f9b5d91420c1e0d2c957f8b7cd8fe4ffb67e",
+  "exit_code": 101,
+  "note": "RED against the committed code, found by the hostile-documents test: one Mongo document with 3,000 small fields gave a profile of 3,072 fields and an 877 KB stored record from about 1 MB read, and nothing bounded the record by field count (a 16 MB document of tiny fields would make one far larger). The recording-sampler test shows the loop asked for all 1,500 columns of a wide table. GREEN: at most PROFILE_FIELDS (1,000) fields are profiled per container; a table is never asked for the rest, a schemaless reader's extra names are dropped, each field past the budget is unprofiled for budget, and the profile says exhausted: fields."
+}

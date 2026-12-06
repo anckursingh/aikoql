@@ -661,6 +661,10 @@ struct Read {
     columns: Option<Vec<String>>,
 }
 
+/// Most fields profiled per container: past it a field is unprofiled for budget, so a container of
+/// thousands of tiny fields cannot turn a bounded read into a record many times its size.
+const PROFILE_FIELDS: usize = 1_000;
+
 /// A sampler's whole error when the source refused the read for lack of privilege; each connector that can
 /// tell a refusal apart returns exactly this.
 const NOT_PERMITTED: &str = "not permitted";
@@ -712,9 +716,13 @@ fn profile_containers(
         };
         let mut fields = BTreeMap::new();
         let mut read = Vec::new();
+        let mut wide = false;
         for f in &c.fields {
             if excluded(&f.name) {
                 profile.unprofiled.insert(f.name.clone(), Unknown::Excluded);
+            } else if read.len() == PROFILE_FIELDS {
+                profile.unprofiled.insert(f.name.clone(), Unknown::Budget);
+                wide = true;
             } else {
                 read.push(f.name.as_str());
             }
@@ -772,6 +780,11 @@ fn profile_containers(
                         if excluded(name) {
                             continue;
                         }
+                        if fields.len() == PROFILE_FIELDS {
+                            profile.unprofiled.insert(name.clone(), Unknown::Budget);
+                            wide = true;
+                            continue;
+                        }
                         let values: Vec<Option<String>> =
                             s.rows.iter().map(|r| r[i].clone()).collect();
                         let mut fp = aikoql_ingestion::profile_values(
@@ -795,6 +808,9 @@ fn profile_containers(
                 }
                 Err(_) => not_read(&mut profile, Unknown::Unsupported),
             }
+        }
+        if wide && profile.exhausted.is_none() {
+            profile.exhausted = Some("fields".into());
         }
         out.containers
             .insert(c.name.clone(), Profiled { profile, fields });
@@ -1298,6 +1314,73 @@ mod tests {
             },
         );
         assert!(floor[0] > 25 && floor[0] <= 100, "{floor:?}");
+    }
+
+    #[test]
+    fn a_container_wider_than_the_field_budget_profiles_the_first_fields_and_says_so() {
+        let wide = |n: usize| ContainerInfo {
+            name: "w".into(),
+            fields: (0..n)
+                .map(|i| FieldInfo {
+                    name: format!("c{i:05}"),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let a = ProfileArgs {
+            budget: ProfileBudget {
+                rows: 10,
+                bytes: 1 << 20,
+                ms: 4_000,
+            },
+            deadline: Instant::now() + Duration::from_secs(4),
+            exclude: BTreeMap::new(),
+            reveal: BTreeMap::new(),
+        };
+        let one_row = |cols: &[&str], names: Option<Vec<String>>| {
+            let n = names.as_ref().map_or(cols.len(), Vec::len);
+            Ok(Read {
+                rows: vec![vec![Some("v".into()); n]],
+                bytes: n as u64,
+                stopped: None,
+                observed: BTreeMap::new(),
+                columns: names,
+            })
+        };
+        // a table: the columns past the budget are never asked for
+        let mut asked = 0;
+        let pr = profile_containers(
+            &[wide(1_500)],
+            &BTreeMap::new(),
+            &a,
+            |x, y| x == y,
+            |_, cols, _, _| {
+                asked = cols.len();
+                one_row(cols, None)
+            },
+        );
+        let w = &pr.containers["w"];
+        assert_eq!(asked, PROFILE_FIELDS);
+        assert_eq!(w.fields.len(), PROFILE_FIELDS);
+        assert_eq!(w.profile.exhausted.as_deref(), Some("fields"));
+        assert_eq!(
+            w.profile.unprofiled.get("c01499"),
+            Some(&aikoql_ingestion::Unknown::Budget)
+        );
+        // a schemaless reader names what it saw: only the budget's worth is kept
+        let names: Vec<String> = (0..3_000).map(|i| format!("f{i:05}")).collect();
+        let pr = profile_containers(
+            &[wide(1)],
+            &BTreeMap::new(),
+            &a,
+            |x, y| x == y,
+            |_, cols, _, _| one_row(cols, Some(names.clone())),
+        );
+        let w = &pr.containers["w"];
+        assert_eq!(w.fields.len(), PROFILE_FIELDS);
+        assert_eq!(w.profile.exhausted.as_deref(), Some("fields"));
+        assert_eq!(w.profile.unprofiled.len(), 3_000 - PROFILE_FIELDS);
     }
 
     #[test]
