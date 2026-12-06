@@ -22,6 +22,12 @@ url_env = "CRM_DSN"          # the NAME of an environment variable that holds th
 # max_containers = 500       # cap on tables/collections/labels read (1-100000)
 # timeout_secs = 15          # per call (1-600)
 # import_max_rows = 10000    # per container, per import (1-100000000)
+# profile_max_bytes = 1048576  # bytes a profile run keeps per container (1-67108864)
+
+# [sources.exclude]            # columns a profile never reads, by container
+# customers = ["ssn"]          # a path covers its children: "address" covers "address.city"
+# [sources.reveal]             # columns whose raw values (min, max, quantiles, top values) a profile may keep
+# orders = ["status"]
 ```
 
 Connection strings per kind (always read from the environment variable named by `url_env`):
@@ -72,8 +78,8 @@ What each kind reports beyond columns and keys (all part of the schema fingerpri
 | kind | indexes | constraints | other |
 |---|---|---|---|
 | postgres | every secondary index, with method, uniqueness, key columns or expressions, and a partial index's predicate | CHECK constraints (named); a full unique index on plain columns counts as a uniqueness guarantee, an expression or partial one is recorded but never claimed | schema namespace |
-| neo4j | property indexes (range, text, point, vector, fulltext) | uniqueness and node-key (unique groups), existence and node-key (mandatory properties) — best effort: older servers or a role without `SHOW` privileges report none | |
-| clickhouse | data-skipping indexes | — | engine, sorting / primary / partition key, views and materialized views with their defining query and `derived_from` lineage to the tables they read; a materialized view's hidden `.inner*` storage table is not a container |
+| neo4j | property indexes (range, text, point, vector, fulltext) | uniqueness and node-key (unique groups), existence and node-key (mandatory properties) — best effort: older servers or a role without `SHOW` privileges report none, which here means unknown (see Known limits) | |
+| clickhouse | data-skipping indexes; a user without `SELECT` on `system.data_skipping_indices` gets them as **unknown**, with a warning | — | engine, sorting / primary / partition key, views and materialized views with their defining query and `derived_from` lineage to the tables they read; a materialized view's hidden `.inner*` storage table is not a container |
 | mongodb | — | — | observed field types as a union (`Int32|String`), presence and null ratios in `sample` mode |
 | sqlite | unique indexes only | — | |
 
@@ -85,6 +91,61 @@ diff. Row counts are not part of the schema fingerprint.
 catalog, it infers names and types from a small sample (≤20 records) and keeps no ratios. `"sample"`
 samples `sample_limit` records and keeps a value profile (observed types, presence and null ratios).
 Declared types (SQL, ClickHouse) and observed types (Mongo, Neo4j) are marked differently.
+
+A MongoDB schema keeps at most 1 000 fields per collection: `_id`, then the first fields by name. A cut
+collection says so (`fields_truncated`, and the source's `truncated`), and the diff never reports fields
+past the last name it kept as removed or added: there, absent means unknown. SQL schemas are not cut; the
+engines bound their column counts themselves.
+
+### Warnings
+
+A discovery that succeeds can still know less than usual. The reply's `warnings` list says what, and the
+source list (`GET /api/v1/sources`, the Studio card) repeats it for the last run until a run no longer has it:
+
+- **indexes unknown** — the source's user may not read its index catalog. The indexes are recorded as
+  unknown, never as none, so a later run with the grant reports them as becoming known, not as added. For
+  ClickHouse the warning names the grant: `SELECT ON system.data_skipping_indices`.
+- **fields cut** — a collection had more than 1 000 fields.
+
+### Profiles
+
+`mode: "profile"` records the `sample` schema and also reads a bounded sample of each container's values,
+storing one profile per container (`aikoql:source-profile`). It never moves the schema fingerprint.
+
+- **Bounded.** Per container at most `sample_limit` rows and `profile_max_bytes` bytes of values, and the
+  whole run three quarters of `timeout_secs`, shared out evenly so one slow table cannot starve the rest.
+  Values are cut to 64 characters in the query. A call may ask for less with `budget: {rows?, bytes?, ms?}`
+  (each 1 to the source's own limit; profile mode only), never for more. At most 1 000 fields a container
+  are profiled; past that the profile says `exhausted: "fields"`.
+- **Read in key order** where the container has a key (`method: "key_order"`), else its first rows
+  (`first_rows`). Each profile records what it read: method, rows, bytes, the budget it ran under and the
+  one that ran out (`rows`, `bytes`, `time`, `fields`).
+- **Private by default.** A profile stores counts, ratios and **masked patterns** (letters become `A`/`a`,
+  digits `9`, runs collapsed: never a character of a value). Raw values — min, max, quantiles, top values —
+  only for columns listed in `[sources.reveal]`. Columns in `[sources.exclude]` are never asked for: the
+  query does not name them. For SQLite, Postgres and ClickHouse this is proven against the engine's own
+  record of what was read; MongoDB projects them away on the server, and Neo4j is never sent their names.
+- **Unknown is never zero.** A statistic that was not measured is absent and named with its reason:
+  `unsupported`, `budget`, `excluded`, `not_permitted` (the source refused the read; the schema is still
+  recorded), `privacy`. Studio shows it as "unknown".
+
+What each kind can do:
+
+| kind | rows chosen by | the source's own work stops at the deadline | a refused read | notes |
+|---|---|---|---|---|
+| postgres | primary key (from `pg_constraint`, so a SELECT-only role sees it) | **proven**: the statement is cancelled on the server (tested against `pg_stat_activity`) | `not_permitted` | |
+| clickhouse | the plain-column prefix of the primary key | by server setting (`max_execution_time`); not proven by a test | `not_permitted` (exception 497 only) | a string column that is not valid UTF-8 is profiled; importing it still fails (Known limits) |
+| sqlite | primary key | **proven**: the read is interrupted in this process | — (a file the server can open is readable) | |
+| mongodb | `_id` | by server setting (`maxTimeMS`); not proven by a test | — a refusal is an ordinary failure (`unsupported`) | excluded paths are projected away on the server; profiles the fields of the documents it read |
+| neo4j | first nodes (a label has no key) | by server setting (`max-execution-time`) plus a client timeout; not proven by a test | — a refusal is an ordinary failure (`unsupported`) | the reply is capped at twice the byte budget plus 1 MiB |
+
+"Not proven" means the setting is sent and honoured by the engines we tested, but no test watches the
+server stop. The time budget always ends our side of the read.
+
+Read the stored profiles with `POST /api/v1/sources/profiles {source, tenant?}` (or the `source_profiles`
+MCP tool). A run reports `rows_read`, `bytes_read` and `duration_ms`, writes them to the audit line, and
+adds them to the metrics scrape (`aikoql_source_discoveries_total{mode}`, `aikoql_source_discovery_seconds_total`,
+`aikoql_source_profile_rows_total`, `aikoql_source_profile_bytes_total`).
 
 ## From schema to ontology
 
@@ -233,10 +294,14 @@ the **physical** container name, tagged `src:<source>`.
 | route | role | |
 |---|---|---|
 | `GET /api/v1/sources[?tenant=]` | admin | configured sources + last run |
-| `POST /api/v1/sources/discover` `{source, mode?, tenant?}` | admin | read and record the schema |
+| `POST /api/v1/sources/discover` `{source, mode?, budget?, tenant?}` | admin | read and record the schema (and, with `mode: "profile"`, the profiles) |
+| `POST /api/v1/sources/profiles` `{source, tenant?}` | admin | the profiles the last profile run stored |
 | `POST /api/v1/sources/ontology` | admin | preview / publish |
 | `POST /api/v1/sources/proposals` `{sources, tenant?}` | admin | record what discovery proposes |
 | `POST /api/v1/sources/import` `{source, containers, tenant?}` | admin | copy tables |
+
+MCP twins, admin only and in the session's own tenant: `discover_source` (discover) and `source_profiles`
+(profiles), beside `record_discovery_run` (proposals).
 
 Statuses: `400` invalid request / nothing to publish / not yet discovered, `404` source not found,
 `409` stale preview or version conflict, `502` the source failed (`source <name>: …`).
@@ -276,5 +341,12 @@ mid-import then resume; a silent source; and route fuzz.
 - No Studio form for adding a source: sources are operator configuration by design.
 - Publishing merges relationships by name: a discovered link whose name already connects other classes is
   not added, and the preview says so (`ONT-REL-003`).
+- A Neo4j role that may not list indexes or constraints gets none recorded, not "unknown" as ClickHouse does.
+- Importing a ClickHouse string column that is not valid UTF-8 fails the import; profiles read such columns.
+  Replacing the bytes would change the imported data, so the fix (import as raw bytes, or name the column in
+  the error) is still to be chosen.
+- MongoDB and Neo4j cannot tell a refused read from other failures, so their profiles say `unsupported`
+  where Postgres and ClickHouse say `not_permitted`.
+- There is no request to cancel a running discovery; a profile ends at its time budget.
 - Recorded proposals are kept, not acted on: nothing yet publishes from them, and Studio shows the preview,
   not recorded runs.
