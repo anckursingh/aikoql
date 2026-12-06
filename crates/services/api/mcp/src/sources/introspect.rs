@@ -3530,7 +3530,15 @@ mod tests {
             .send_json(&body)
             .unwrap();
         let conn = uri.replacen("://", &format!("://{user}:{pass}@"), 1);
-        let m = introspect_with(&src("g", SourceKind::Neo4j), &conn, Mode::Sample).unwrap();
+        let m = introspect_with(&src("g", SourceKind::Neo4j), &conn, Mode::Sample);
+        // the nodes go before any assertion: left behind, they show up in every later discovery of this server
+        ureq::post(&format!("{}/db/neo4j/tx/commit", uri.trim_end_matches('/')))
+            .set("Authorization", &auth)
+            .send_json(serde_json::json!({"statements": [
+                {"statement": "MATCH (n:T7Person) DETACH DELETE n"}
+            ]}))
+            .unwrap();
+        let m = m.unwrap();
         let person = m.containers.iter().find(|c| c.name == "T7Person").unwrap();
         assert!(
             !person
