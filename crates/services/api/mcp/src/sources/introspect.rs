@@ -1384,6 +1384,129 @@ mod tests {
     }
 
     #[test]
+    fn seeded_fuzz_of_the_profile_loop_keeps_exclusion_privacy_and_bounds() {
+        struct Rng(u64);
+        impl Rng {
+            fn next(&mut self) -> u64 {
+                self.0 ^= self.0 << 13;
+                self.0 ^= self.0 >> 7;
+                self.0 ^= self.0 << 17;
+                self.0
+            }
+            fn pick<'a>(&mut self, v: &'a [&'a str]) -> &'a str {
+                v[(self.next() % v.len() as u64) as usize]
+            }
+        }
+        let names = [
+            "id", "ID", "p", "p.city", "P.City", "pX", "a\"b", "x`;\n--", "é", "漢", "", ".",
+        ];
+        let values = [
+            "NaN",
+            "inf",
+            "-1e308",
+            "0",
+            "",
+            " ",
+            "\u{0}",
+            "\u{202e}x",
+            "🙂🙂🙂",
+            "secretWORD99",
+        ];
+        for seed in 1..=1_000u64 {
+            let mut r = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+            let fields: Vec<FieldInfo> = (0..1 + r.next() % 6)
+                .map(|_| FieldInfo {
+                    name: r.pick(&names).to_string(),
+                    ..Default::default()
+                })
+                .collect();
+            let c = ContainerInfo {
+                name: r.pick(&["t", "T", "a\"b"]).to_string(),
+                fields,
+                ..Default::default()
+            };
+            let pick_list = |r: &mut Rng| -> Vec<String> {
+                (0..r.next() % 3)
+                    .map(|_| r.pick(&names).to_string())
+                    .collect()
+            };
+            let a = ProfileArgs {
+                budget: ProfileBudget {
+                    rows: 5,
+                    bytes: 1 << 20,
+                    ms: 1_000,
+                },
+                deadline: Instant::now() + Duration::from_secs(1),
+                exclude: BTreeMap::from([(c.name.to_lowercase(), pick_list(&mut r))]),
+                reveal: BTreeMap::from([(c.name.to_lowercase(), pick_list(&mut r))]),
+            };
+            let same: fn(&str, &str) -> bool = if seed % 2 == 0 {
+                |x, y| x.eq_ignore_ascii_case(y)
+            } else {
+                |x, y| x == y
+            };
+            let rows: Vec<Vec<Option<String>>> = (0..r.next() % 6)
+                .map(|_| {
+                    (0..c.fields.len())
+                        .map(|_| {
+                            (!r.next().is_multiple_of(4))
+                                .then(|| format!("{}{}", r.pick(&values), r.next() % 3))
+                        })
+                        .collect()
+                })
+                .collect();
+            let keys = BTreeMap::from([(c.name.clone(), vec![c.fields[0].name.clone()])]);
+            let mut asked: Vec<String> = Vec::new();
+            let pr = profile_containers(
+                std::slice::from_ref(&c),
+                &keys,
+                &a,
+                same,
+                |_, cols, order, _| {
+                    asked.extend(cols.iter().chain(order).map(|s| s.to_string()));
+                    Ok(Read {
+                        rows: rows.iter().map(|row| row[..cols.len()].to_vec()).collect(),
+                        bytes: 0,
+                        stopped: None,
+                        observed: BTreeMap::new(),
+                        columns: None,
+                    })
+                },
+            );
+            let excluded = |f: &str| {
+                a.exclude.iter().any(|(t, cols)| {
+                    same(t, &c.name)
+                        && cols.iter().any(|e| {
+                            same(e, f)
+                                || f.get(..e.len()).is_some_and(|h| same(h, e))
+                                    && f.as_bytes().get(e.len()) == Some(&b'.')
+                        })
+                })
+            };
+            let revealed = |f: &str| {
+                a.reveal
+                    .iter()
+                    .any(|(t, cols)| same(t, &c.name) && cols.iter().any(|e| same(e, f)))
+            };
+            for f in &asked {
+                assert!(!excluded(f), "seed {seed}: asked for excluded {f:?}");
+            }
+            let p = &pr.containers[&c.name];
+            assert_bounded(&pr);
+            for (f, fp) in &p.fields {
+                assert!(!excluded(f), "seed {seed}: kept excluded {f:?}");
+                if !revealed(f) {
+                    let json = serde_json::to_string(fp).unwrap();
+                    assert!(
+                        !json.contains("secretWORD"),
+                        "seed {seed}: {f:?} leaked {json}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn every_connector_names_a_refusal_the_same_way() {
         assert_eq!(aikoql_postgres::NOT_PERMITTED, NOT_PERMITTED);
         assert_eq!(aikoql_clickhouse::NOT_PERMITTED, NOT_PERMITTED);
@@ -1483,6 +1606,75 @@ mod tests {
                 "{f}"
             );
         }
+    }
+
+    /// What hostile values must never do to a profile: nothing kept is longer than the cut, and patterns
+    /// are shapes only.
+    fn assert_bounded(pr: &Profiles) {
+        for (name, c) in &pr.containers {
+            for (f, p) in &c.fields {
+                let kept = p
+                    .min
+                    .iter()
+                    .chain(p.max.iter())
+                    .chain(p.quantiles.iter().flatten())
+                    .chain(p.top_k.iter().flatten().map(|v| &v.value));
+                for v in kept {
+                    assert!(v.chars().count() <= PROFILE_CHARS, "{name}.{f}: {v:?}");
+                }
+                for pat in p.patterns.iter().flatten() {
+                    assert!(
+                        pat.value.chars().count() <= 32,
+                        "{name}.{f}: {:?}",
+                        pat.value
+                    );
+                    assert!(
+                        pat.value
+                            .chars()
+                            .all(|ch| matches!(ch, 'A' | 'a' | '9' | '?' | ' ')
+                                || ch.is_ascii_punctuation()),
+                        "{name}.{f}: {:?}",
+                        pat.value
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn hostile_sqlite_values_are_cut_counted_and_never_numbers_when_not_finite() {
+        let p = tmp_db("hostile-values");
+        make(
+            &p,
+            "CREATE TABLE h (id INTEGER PRIMARY KEY, big TEXT, uni TEXT, bin BLOB, num REAL);
+             INSERT INTO h VALUES
+               (1, replace(hex(zeroblob(500000)), '0', 'x'), '🙂é漢' || char(0x202e) || 'e' || char(0x301),
+                x'fffe00' || randomblob(200), 9e999),
+               (2, '', char(0), x'', -9e999),
+               (3, NULL, NULL, NULL, 1.5);",
+        );
+        let mut s = src("crm", SourceKind::Sqlite);
+        s.reveal = BTreeMap::from([(
+            "h".into(),
+            vec!["big".into(), "uni".into(), "bin".into(), "num".into()],
+        )]);
+        let (_, pr) = profile_with(&s, p.to_str().unwrap()).unwrap();
+        assert_bounded(&pr);
+        let h = &pr.containers["h"];
+        assert_eq!(
+            (h.profile.method.as_str(), h.profile.rows_read),
+            ("key_order", 3)
+        );
+        // a million characters arrive cut in the query, not read whole
+        assert!(
+            h.profile.bytes_read.unwrap() < 4 * 64 * 5,
+            "{:?}",
+            h.profile.bytes_read
+        );
+        assert_eq!(h.fields["big"].max.as_deref().map(str::len), Some(64));
+        // infinities are not numbers to measure: no outliers, and text order for min and max
+        assert!(h.fields["num"].outliers.is_none());
+        assert_eq!(h.fields["uni"].samples, 3);
     }
 
     #[test]
@@ -2476,6 +2668,54 @@ mod tests {
     }
 
     #[test]
+    fn live_postgres_hostile_values_are_cut_counted_and_never_numbers_when_not_finite() {
+        let Some(admin) = live("AIKOQL_TEST_PG_DSN") else {
+            return;
+        };
+        let (dsn, reset) = pg_role_db(
+            &admin,
+            "src_hostile_pg",
+            "src_hostile_reader",
+            r#"CREATE TABLE h (id INT PRIMARY KEY, f FLOAT8, n NUMERIC, ts TIMESTAMPTZ, big TEXT,
+                               bin BYTEA, doc JSONB, uni TEXT, arr INT[]);
+               INSERT INTO h VALUES
+                 (1, 'NaN', 'NaN', 'infinity', repeat('x', 1000000), '\xfffe00'::bytea,
+                  (SELECT (repeat('{"a":', 100) || '1' || repeat('}', 100))::jsonb),
+                  '🙂é漢' || chr(8238) || 'e' || chr(769), ARRAY[1, NULL, 3]),
+                 (2, 'Infinity', 'Infinity', '-infinity', '', '\x'::bytea, 'null'::jsonb, chr(1), '{}'),
+                 (3, '-Infinity', '-Infinity', NULL, NULL, NULL, NULL, NULL, NULL);
+               GRANT SELECT ON h TO {role};"#,
+        );
+        let mut s = src("pg", SourceKind::Postgres);
+        s.reveal = BTreeMap::from([(
+            "h".into(),
+            ["f", "n", "ts", "big", "bin", "doc", "uni", "arr"]
+                .map(String::from)
+                .to_vec(),
+        )]);
+        let (_, pr) = profile_with(&s, &dsn).unwrap();
+        assert_bounded(&pr);
+        let h = &pr.containers["h"];
+        assert_eq!(
+            (h.profile.method.as_str(), h.profile.rows_read),
+            ("key_order", 3)
+        );
+        assert!(
+            h.profile.bytes_read.unwrap() < 9 * 64 * 3 * 4,
+            "{:?}",
+            h.profile.bytes_read
+        );
+        for f in ["f", "n"] {
+            assert!(
+                h.fields[f].outliers.is_none(),
+                "{f}: not finite, not a number"
+            );
+        }
+        assert_eq!(h.fields["doc"].samples, 3);
+        reset();
+    }
+
+    #[test]
     fn live_postgres_no_select_privilege_still_discovers_the_schema() {
         let Some(admin) = live("AIKOQL_TEST_PG_DSN") else {
             return;
@@ -2690,6 +2930,69 @@ mod tests {
     }
 
     #[test]
+    fn live_mongo_hostile_documents_are_cut_counted_and_never_numbers_when_not_finite() {
+        use mongodb::bson::{doc, spec::BinarySubtype, Binary, Bson, Document};
+        let Some(uri) = live("AIKOQL_TEST_MONGO_URI") else {
+            return;
+        };
+        let mut deep = doc! {"leaf": 1};
+        for _ in 0..90 {
+            deep = doc! {"a": deep};
+        }
+        let wide: Document = (0..3_000)
+            .map(|i| (format!("k{i}"), Bson::Int32(i)))
+            .collect();
+        let docs = vec![
+            doc! {"_id": 1, "f": f64::NAN, "big": "x".repeat(1_000_000),
+            "bin": Binary { subtype: BinarySubtype::Generic, bytes: vec![0xff, 0xfe, 0, 0xc3] },
+            "uni": "🙂é漢\u{202e}e\u{301}", "deep": deep, "a.b": "dotted"},
+            doc! {"_id": 2, "f": f64::INFINITY, "big": "", "uni": "\u{1}", "wide": wide},
+            doc! {"_id": 3, "f": f64::NEG_INFINITY, "big": Bson::Null},
+        ];
+        let name = format!("src_hostile_mongo_{}", std::process::id());
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let client = mongodb::Client::with_uri_str(&uri).await.unwrap();
+            let db = client.database(&name);
+            db.drop().await.unwrap();
+            db.collection::<Document>("h")
+                .insert_many(docs)
+                .await
+                .unwrap();
+        });
+        let mut s = src("m", SourceKind::Mongodb);
+        s.database = Some(name.clone());
+        s.reveal = BTreeMap::from([(
+            "h".into(),
+            ["f", "big", "bin", "uni", "deep", "a.b"]
+                .map(String::from)
+                .to_vec(),
+        )]);
+        let (_, pr) = profile_with(&s, &uri).unwrap();
+        assert_bounded(&pr);
+        let h = &pr.containers["h"];
+        assert_eq!(
+            (h.profile.method.as_str(), h.profile.rows_read),
+            ("key_order", 3)
+        );
+        // 3000 tiny fields in one document: the field budget keeps the record smaller than what was read
+        assert_eq!(h.fields.len(), PROFILE_FIELDS);
+        assert_eq!(h.profile.exhausted.as_deref(), Some("fields"));
+        let size = serde_json::to_string(h).unwrap().len() as u64;
+        assert!(size < h.profile.bytes_read.unwrap(), "{size} bytes stored");
+        // nesting past the walker's depth is one opaque field, not a deeper path
+        assert!(
+            h.fields.keys().all(|k| k.split('.').count() <= 66),
+            "a path past the depth cap"
+        );
+        assert!(h.fields["f"].outliers.is_none(), "not finite, not a number");
+        rt.block_on(async {
+            let client = mongodb::Client::with_uri_str(&uri).await.unwrap();
+            client.database(&name).drop().await.unwrap();
+        });
+    }
+
+    #[test]
     fn live_mongo_profile_mode_keeps_presence_and_never_reads_excluded_paths() {
         use mongodb::bson::{doc, Document};
         let Some(uri) = live("AIKOQL_TEST_MONGO_URI") else {
@@ -2887,6 +3190,67 @@ mod tests {
     }
 
     #[test]
+    fn live_clickhouse_hostile_values_are_cut_counted_and_never_numbers_when_not_finite() {
+        let Some(url) = live("AIKOQL_TEST_CLICKHOUSE_URL") else {
+            return;
+        };
+        let (scheme, rest) = url.split_once("://").unwrap();
+        let (ui, host) = rest.rsplit_once('@').unwrap();
+        let (u, pw) = ui.split_once(':').unwrap();
+        let ch = |sql: &str| {
+            ureq::post(&format!("{scheme}://{host}/"))
+                .set("X-ClickHouse-User", u)
+                .set("X-ClickHouse-Key", pw)
+                .send_string(sql)
+                .unwrap();
+        };
+        let db = format!("src_hostile_ch_{}", std::process::id());
+        for sql in [
+            format!("DROP DATABASE IF EXISTS {db}"),
+            format!("CREATE DATABASE {db}"),
+            format!(
+                "CREATE TABLE {db}.h (id UInt64, f Float64, big String, bin String, uni String, \
+                 arr Array(Nullable(String)), m Map(String, String), d Date32) ENGINE = MergeTree ORDER BY id"
+            ),
+            format!(
+                "INSERT INTO {db}.h VALUES \
+                 (1, nan, repeat('x', 1000000), unhex('FFFE00C3'), concat('🙂é漢', char(226, 128, 174), 'é'), \
+                  ['a', NULL], map('k', 'v'), '2299-12-31'), \
+                 (2, inf, '', '', char(1), [], map(), '1900-01-01'), \
+                 (3, -inf, 'x', unhex('80'), '', [NULL], map('', ''), '1970-01-01')"
+            ),
+        ] {
+            ch(&sql);
+        }
+        let mut s = src("ch", SourceKind::Clickhouse);
+        s.database = Some(db.clone());
+        s.reveal = BTreeMap::from([(
+            "h".into(),
+            ["f", "big", "bin", "uni", "arr", "m", "d"]
+                .map(String::from)
+                .to_vec(),
+        )]);
+        let (_, pr) = profile_with(&s, &url).unwrap();
+        assert_bounded(&pr);
+        let h = &pr.containers["h"];
+        assert_eq!(
+            (h.profile.method.as_str(), h.profile.rows_read),
+            ("key_order", 3)
+        );
+        assert!(
+            h.profile.bytes_read.unwrap() < 8 * 64 * 3 * 4,
+            "{:?}",
+            h.profile.bytes_read
+        );
+        assert!(h.fields["f"].outliers.is_none(), "not finite, not a number");
+        assert_eq!(
+            h.fields["bin"].samples, 3,
+            "bytes that are not UTF-8 are still read"
+        );
+        ch(&format!("DROP DATABASE IF EXISTS {db}"));
+    }
+
+    #[test]
     fn live_clickhouse_reports_keys_and_wrapped_types() {
         let (Some(url), Some(db)) = (
             live("AIKOQL_TEST_CLICKHOUSE_URL"),
@@ -2921,6 +3285,66 @@ mod tests {
                 .unwrap()
                 .is_primary_key
         );
+    }
+
+    #[test]
+    fn live_neo4j_hostile_properties_are_cut_counted_and_never_numbers_when_not_finite() {
+        let (Some(uri), Some(user), Some(pass)) = (
+            live("AIKOQL_TEST_NEO4J_URI"),
+            live("AIKOQL_TEST_NEO4J_USER"),
+            live("AIKOQL_TEST_NEO4J_PASSWORD"),
+        ) else {
+            return;
+        };
+        let auth = format!(
+            "Basic {}",
+            aikoql_neo4j::base64_encode(&format!("{user}:{pass}"))
+        );
+        let lbl = format!("HostileProps_{}", std::process::id());
+        // the endpoint answers 200 with the errors in the body
+        let tx = |statement: String| {
+            let r: serde_json::Value =
+                ureq::post(&format!("{}/db/neo4j/tx/commit", uri.trim_end_matches('/')))
+                    .set("Authorization", &auth)
+                    .send_json(serde_json::json!({"statements": [{"statement": statement}]}))
+                    .unwrap()
+                    .into_json()
+                    .unwrap();
+            assert_eq!(r["errors"], serde_json::json!([]), "{statement}");
+        };
+        tx(format!("MATCH (n:`{lbl}`) DETACH DELETE n"));
+        tx(format!(
+            "CREATE (:`{lbl}` {{f: 0.0 / 0.0, big: reduce(s = '', i IN range(1, 20) | s + s + 'x'), \
+               uni: '🙂é漢\\u202eé', list: [1, 2, 3], when: datetime('2299-12-31T00:00:00Z')}}), \
+             (:`{lbl}` {{f: 1.0 / 0.0, big: '', uni: '\\u0001'}}), \
+             (:`{lbl}` {{f: -1.0 / 0.0}})"
+        ));
+        let conn = uri.replacen("://", &format!("://{user}:{pass}@"), 1);
+        let mut s = src("g", SourceKind::Neo4j);
+        s.reveal = BTreeMap::from([(
+            lbl.clone(),
+            ["f", "big", "uni", "list", "when"]
+                .map(String::from)
+                .to_vec(),
+        )]);
+        let result = profile_with(&s, &conn);
+        tx(format!("MATCH (n:`{lbl}`) DETACH DELETE n"));
+        let (_, pr) = result.unwrap();
+        let mine = Profiles {
+            containers: pr
+                .containers
+                .into_iter()
+                .filter(|(k, _)| *k == lbl)
+                .collect(),
+            unmatched_exclude: vec![],
+        };
+        assert_bounded(&mine);
+        let h = &mine.containers[&lbl];
+        assert_eq!(
+            (h.profile.method.as_str(), h.profile.rows_read),
+            ("first_rows", 3)
+        );
+        assert!(h.fields["f"].outliers.is_none(), "not finite, not a number");
     }
 
     #[test]

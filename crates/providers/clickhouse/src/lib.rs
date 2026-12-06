@@ -555,6 +555,8 @@ impl ClickHouseConnector {
             ("result_overflow_mode", "break"),
             ("max_threads", "1"),
             ("output_format_json_quote_denormals", "1"),
+            // a String may hold any bytes; unchecked, they reach the JSON as is and the reply cannot be read
+            ("output_format_json_validate_utf8", "1"),
             // the summary header then carries the final read_rows
             ("wait_end_of_query", "1"),
         ];
