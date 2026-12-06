@@ -46,6 +46,20 @@ pub struct SkipIndex {
     pub granularity: u64,
 }
 
+/// A bounded sample of a few columns, every value as ClickHouse's text form (`None` is NULL).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Sample {
+    pub rows: Vec<Vec<Option<String>>>,
+    /// Bytes of the values kept.
+    pub bytes: u64,
+    /// What ended the read early: `"bytes"`, `"time"` or `"scan"` (the server's cap on rows read).
+    pub stopped: Option<&'static str>,
+    /// The rows came in key order (a key was named), not first rows.
+    pub ordered: bool,
+    /// Rows the server read for the sample (`X-ClickHouse-Summary`).
+    pub server_reads: Option<u64>,
+}
+
 pub struct ClickHouseConnector {
     base: String,
     database: String,
@@ -257,11 +271,14 @@ impl ClickHouseConnector {
             .agent
             .post(&format!("{}/", self.base))
             .query("readonly", "1")
-            .query("default_format", "JSONEachRow")
-            .query(
+            .query("default_format", "JSONEachRow");
+        // a caller's own time limit replaces the connection's, never sits beside it
+        if !extra.iter().any(|(k, _)| *k == "max_execution_time") {
+            req = req.query(
                 "max_execution_time",
                 &(self.limit.as_secs().max(1)).to_string(),
             );
+        }
         for (k, v) in extra {
             req = req.query(k, v);
         }
@@ -451,6 +468,127 @@ impl ClickHouseConnector {
         let truncated = objects.len() as u64 > max_rows;
         objects.truncate(usize::try_from(max_rows).unwrap_or(usize::MAX));
         Ok((objects, truncated))
+    }
+
+    /// At most `limit` rows of `columns`, ordered by `order_by` when it names a key, else first rows (one
+    /// thread, so the same parts give the same rows). Values are cut to `max_chars` characters in the
+    /// statement. The server bounds its own work: time, rows scanned and result bytes `break` into a
+    /// partial result. The client stops once `max_bytes` are kept (each cell charged at least a byte).
+    /// The server's `read_rows` comes back as `server_reads`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn sample_rows(
+        &self,
+        table: &str,
+        columns: &[&str],
+        order_by: &[&str],
+        limit: u64,
+        max_chars: usize,
+        max_bytes: u64,
+        max_ms: u64,
+    ) -> Result<Sample, String> {
+        use std::io::{BufRead, Read};
+        if columns.is_empty() {
+            return Err(format!("sample {table}: no columns"));
+        }
+        let started = std::time::Instant::now();
+        let cols: Vec<String> = columns
+            .iter()
+            .map(|c| {
+                format!(
+                    "substringUTF8(toString({}), 1, {max_chars})",
+                    quote_ident(c)
+                )
+            })
+            .collect();
+        let order = if order_by.is_empty() {
+            String::new()
+        } else {
+            let keys: Vec<String> = order_by.iter().map(|k| quote_ident(k)).collect();
+            format!(" ORDER BY {}", keys.join(", "))
+        };
+        let sql = format!(
+            "SELECT {} FROM {{db:Identifier}}.{{t:Identifier}}{order} LIMIT {limit} FORMAT JSONCompactEachRow",
+            cols.join(", ")
+        );
+        // a part's granules hold 8192 rows: an in-order read of a few rows still touches whole granules
+        let scan = limit.saturating_mul(16).max(1 << 20);
+        let (scan_s, secs, result) = (
+            scan.to_string(),
+            format!("{:.3}", (max_ms.max(1) as f64) / 1000.0),
+            max_bytes
+                .saturating_mul(2)
+                .saturating_add(1 << 16)
+                .to_string(),
+        );
+        let settings = [
+            ("max_execution_time", secs.as_str()),
+            ("timeout_overflow_mode", "break"),
+            ("max_rows_to_read", scan_s.as_str()),
+            ("read_overflow_mode", "break"),
+            ("max_result_bytes", result.as_str()),
+            ("result_overflow_mode", "break"),
+            ("max_threads", "1"),
+            ("output_format_json_quote_denormals", "1"),
+            // the summary header then carries the final read_rows
+            ("wait_end_of_query", "1"),
+        ];
+        let params = [("db", self.database.as_str()), ("t", table)];
+        let resp = self.send(&sql, &params, &settings)?;
+        let server_reads = resp
+            .header("X-ClickHouse-Summary")
+            .and_then(|h| serde_json::from_str::<serde_json::Value>(h).ok())
+            .and_then(|v| v.get("read_rows")?.as_str()?.parse::<u64>().ok());
+        let mut s = Sample {
+            ordered: !order_by.is_empty(),
+            server_reads,
+            ..Default::default()
+        };
+        let mut reader = std::io::BufReader::new(resp.into_reader().take(MAX_IMPORT_BYTES + 1));
+        let (mut charged, mut line) = (0u64, Vec::new());
+        loop {
+            line.clear();
+            let n = (&mut reader)
+                .take(MAX_BODY as u64 + 1)
+                .read_until(b'\n', &mut line)
+                .map_err(|e| {
+                    if is_timeout(&e, started.elapsed(), self.limit) {
+                        "clickhouse timed out".to_string()
+                    } else {
+                        "clickhouse unreachable".to_string()
+                    }
+                })?;
+            if n == 0 {
+                break;
+            }
+            if n > MAX_BODY && !line.ends_with(b"\n") {
+                return Err("clickhouse sample row too large".into());
+            }
+            if line.iter().all(u8::is_ascii_whitespace) {
+                continue;
+            }
+            if charged >= max_bytes {
+                s.stopped = Some("bytes");
+                break;
+            }
+            let row: Vec<Option<String>> = serde_json::from_slice(&line)
+                .map_err(|_| "clickhouse reply was not JSON".to_string())?;
+            for v in row.iter().flatten() {
+                s.bytes += v.len() as u64;
+            }
+            charged += row
+                .iter()
+                .map(|v| v.as_ref().map_or(1, |v| (v.len() as u64).max(1)))
+                .sum::<u64>();
+            s.rows.push(row);
+        }
+        if s.stopped.is_none() {
+            if started.elapsed().as_millis() >= u128::from(max_ms) {
+                s.stopped = Some("time");
+            } else if s.server_reads.is_some_and(|r| r >= scan) {
+                s.stopped = Some("scan");
+            }
+        }
+        Ok(s)
     }
 
     /// A server message made safe to show: control characters out, the

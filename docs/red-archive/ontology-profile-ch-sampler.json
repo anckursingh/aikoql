@@ -1,0 +1,9 @@
+{
+  "id": "ontology-profile-ch-sampler",
+  "pre_fix_commit": "d664b3f5072f77bf4166bed48f5456cd387215ae",
+  "command": "env PATH=/Users/pukku/.cargo/bin:/Users/pukku/.rustup/toolchains/esp/xtensa-esp-elf/esp-16.1.0_20260609/xtensa-esp-elf/bin:/Users/pukku/.rustup/toolchains/esp/xtensa-esp-elf/esp-16.1.0_20260609/xtensa-esp-elf/bin:/Users/pukku/.cargo/bin:/Users/pukku/.local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/System/Cryptexes/App/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/local/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/appleinternal/bin:/pkg/env/global/bin:/Library/Apple/usr/bin:/opt/homebrew/bin:/Users/pukku/.rustup/toolchains/esp/xtensa-esp-elf/esp-16.1.0_20260609/xtensa-esp-elf/bin:/Users/pukku/.cargo/bin:/Users/pukku/.local/bin:/opt/homebrew/sbin:/Users/pukku/.docker/bin:/Users/pukku/.docker/bin AIKOQL_TEST_CLICKHOUSE_URL=http://default:aikoql-dev-only@127.0.0.1:8123 cargo test -q -p aikoql-clickhouse --test sample_rows",
+  "captured_at": "2026-12-06T06:37:55Z",
+  "captured_head": "d664b3f5072f77bf4166bed48f5456cd387215ae",
+  "exit_code": 101,
+  "note": "RED: ClickHouseConnector::sample_rows did not exist (8 E0599). GREEN (live, ontobench ClickHouse 24.8 via AIKOQL_TEST_CLICKHOUSE_URL): LIMIT and substringUTF8 cut in the statement; max_execution_time, max_rows_to_read and max_result_bytes all with overflow mode break; max_threads=1; wait_end_of_query so X-ClickHouse-Summary read_rows is final. The time test also asserts the server read fewer than the 3,000,000 rows. Mutations: no LIMIT fails profile_stays_within_budget; timeout_overflow_mode=throw turns the 1 ms budget into an HTTP 408 error."
+}
