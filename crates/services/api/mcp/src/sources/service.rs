@@ -115,6 +115,9 @@ mod tests {
     use crate::json;
     use crate::sources::testkit::*;
     use crate::sources::{with_test_sources, INVALID};
+    use aikoql_kernel::StorageEngine;
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
 
     fn run<R>(name: &str, tenant: Option<&str>, db: &std::path::Path, f: impl FnOnce() -> R) -> R {
         with_test_sources(
@@ -211,6 +214,53 @@ mod tests {
             tool_sources_discover(&k, &json!({"source": "crm"}), "x").unwrap();
             let left = store::latest_profiles(&k, &src).unwrap();
             assert_eq!(left.keys().collect::<Vec<_>>(), ["customers"]);
+        });
+    }
+
+    #[test]
+    fn no_raw_value_of_a_hidden_column_is_stored_or_returned() {
+        let engine = Arc::new(aikoql_kernel::MemoryEngine::new());
+        let k = Arc::new(
+            Kernel::open(
+                engine.clone(),
+                Arc::new(aikoql_kernel::ManualClock::new(10_000)),
+                0xBEEF,
+            )
+            .unwrap(),
+        );
+        let db = tmp_db("raw");
+        make(
+            &db,
+            "CREATE TABLE people (id INTEGER PRIMARY KEY, email TEXT, secret TEXT, tier TEXT);
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 50)
+             INSERT INTO people SELECT i, 'canaryMail' || i || '@q.test', 'canarySecret' || i,
+                 'canaryTier' || (i % 2) FROM n;",
+        );
+        let mut src = sqlite_source("crm", None);
+        src.exclude = BTreeMap::from([("people".into(), vec!["secret".into()])]);
+        src.reveal = BTreeMap::from([("people".into(), vec!["tier".into(), "secret".into()])]);
+        with_test_sources(vec![src], vec![("crm".into(), conn(&db))], || {
+            let reply =
+                tool_sources_discover(&k, &json!({"source": "crm", "mode": "profile"}), "x")
+                    .unwrap();
+            assert_eq!(reply["profiles_written"], 1);
+            // every byte the store holds, keys and values, as the engine has them
+            let stored: Vec<u8> = engine
+                .scan(b"")
+                .unwrap()
+                .into_iter()
+                .flat_map(|(key, value)| key.into_iter().chain(value))
+                .collect();
+            let held = |text: &[u8], needle: &str| {
+                text.windows(needle.len()).any(|w| w == needle.as_bytes())
+            };
+            // a revealed column's values are stored as written: the scan can see a value when one is there
+            assert!(held(&stored, "canaryTier1"), "revealed values are kept");
+            let sent = reply.to_string();
+            for hidden in ["canaryMail", "canarySecret"] {
+                assert!(!held(&stored, hidden), "{hidden} was stored");
+                assert!(!sent.contains(hidden), "{hidden} was returned");
+            }
         });
     }
 
