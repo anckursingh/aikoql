@@ -277,6 +277,11 @@ pub use connector_bridge::{
     TypeCandidate, Unknown, ValueCount,
 };
 
+mod schema_files;
+pub use schema_files::{
+    graphql_metadata, openapi_metadata, rust_metadata, SCHEMA_FILE_MAX_BYTES,
+    SCHEMA_FILE_MAX_DEPTH, SCHEMA_FILE_MAX_FIELDS,
+};
 mod semantic_types;
 mod terms;
 pub use semantic_types::{

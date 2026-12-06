@@ -1,0 +1,9 @@
+{
+  "id": "ontology-schema-file-readers",
+  "pre_fix_commit": "a5c9f0285acc06762e9d34e94ebf7d6300d66113",
+  "command": "cargo test -p aikoql-ingestion --test schema_files",
+  "captured_at": "2026-12-06T19:06:00Z",
+  "captured_head": "a5c9f0285acc06762e9d34e94ebf7d6300d66113",
+  "exit_code": 101,
+  "note": "No reader turned an OpenAPI, GraphQL or Rust schema file into entities and properties; the 11 rule and hostile-input tests fail against stub readers until each reader applies its inclusion rules, caps fields and refuses oversized, broken or too-deeply nested input."
+}
