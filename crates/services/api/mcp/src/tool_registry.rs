@@ -41,7 +41,7 @@ pub(crate) const TOOL_GROUPS: &[(&str, &str, &[&str])] = &[
     ]),
     ("ingestion", "documents, connectors, schema and ontology discovery, secret filtering", &[
         "document_ingest", "document_list", "document_status", "document_compile", "document_commit", "document_uncommit", "document_objects", "reconcile", "connector_bridge",
-        "filter_secrets", "discover_schema", "discover_ontology", "record_discovery_run",
+        "filter_secrets", "discover_schema", "discover_ontology", "record_discovery_run", "discover_source", "source_profiles",
     ]),
     ("engineering", "the engineering knowledge compiler: components, decisions, requirements, change validation", &[
         "explain_component", "explain_decision", "trace_requirement", "validate_change", "propose_update",
@@ -67,7 +67,7 @@ pub(crate) const TOOL_GROUPS: &[(&str, &str, &[&str])] = &[
 /// AG-01: set once at serve start from `--tool-profile` (unset = full).
 pub(crate) static CORE_PROFILE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 /// The `code` profile: a coding agent that only looks code up. Every tool definition is paid for on every
-/// turn, so this lists four (about 600 tokens) where the full surface is 113 (about 14,500).
+/// turn, so this lists four (about 600 tokens) where the full surface is 115 (about 15,000).
 pub(crate) static CODE_PROFILE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 
 pub(crate) const CODE_TOOLS: &[&str] =
@@ -299,6 +299,8 @@ pub(crate) fn tools_list() -> J {
             {"name": "propose_update", "description": "Propose a knowledge update: add/remove facts, update entities, add/remove relations. Enters reconciliation workflow (PROPOSED → VALIDATED → ACCEPTED/REJECTED). aikoql: PROPOSE KNOWLEDGE UPDATE. (MRFC-0070-A6)", "inputSchema": {"type": "object", "properties": {"koid": {"type": "string"}, "action": {"type": "string", "enum": ["add_fact", "remove_fact", "update_entity", "add_relation", "remove_relation"]}, "target_entity": {"type": "string"}, "new_facts": {"type": "array", "items": {"type": "string"}}, "remove_facts": {"type": "array", "items": {"type": "string"}}, "new_relations": {"type": "array", "items": {"type": "array", "items": {"type": "string"}}}, "justification": {"type": "string"}, "agent_id": {"type": "string"}, "subject": {"type": "string"}}, "required": ["koid", "action"]}},
             {"name": "discover_schema", "description": "Discover all types and their properties in the database (MRFC-0040 agent experience).", "inputSchema": {"type": "object", "properties": {}}},
             {"name": "record_discovery_run", "description": "Record what discovery suggests for configured sources (keys, links, class merges, the draft ontology) as proposals with their evidence, in one transaction. Admin only. Approves and publishes nothing; recording the same sources again writes nothing. Same as POST /api/v1/sources/proposals.", "inputSchema": {"type": "object", "properties": {"sources": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 200, "description": "Configured source names, each discovered first"}, "tenant": {"type": "string", "description": "Tenant to record in (stdio only); over the network the token's tenant applies and this is ignored"}}, "required": ["sources"]}},
+            {"name": "discover_source", "description": "Read a configured source's schema and record it as a snapshot; with mode \"profile\" also read a bounded sample of each container's values and store a profile (counts, null and distinct ratios, masked patterns; raw values only for columns the operator reveals). Admin only. Unknown statistics are reported as unknown with a reason, never as zero. Same as POST /api/v1/sources/discover.", "inputSchema": {"type": "object", "properties": {"source": {"type": "string", "description": "A configured source name"}, "mode": {"type": "string", "enum": ["schema", "sample", "profile"], "description": "schema (default) reads catalogs; sample adds observed types and ratios; profile adds a value profile"}, "budget": {"type": "object", "properties": {"rows": {"type": "integer", "minimum": 1}, "bytes": {"type": "integer", "minimum": 1}, "ms": {"type": "integer", "minimum": 1}}, "additionalProperties": false, "description": "Profile mode only: lower the source's own row, byte and time limits for this run"}, "tenant": {"type": "string", "description": "Tenant of the source (stdio only); over the network the token's tenant applies and this is ignored"}}, "required": ["source"]}},
+            {"name": "source_profiles", "description": "The value profiles the last profile run of a configured source stored, by container: what was read (method, rows, bytes, the budget that ran out) and each field's statistics. Admin only. Same as POST /api/v1/sources/profiles.", "inputSchema": {"type": "object", "properties": {"source": {"type": "string", "description": "A configured source name"}, "tenant": {"type": "string", "description": "Tenant of the source (stdio only); over the network the token's tenant applies and this is ignored"}}, "required": ["source"]}},
             {"name": "discover_ontology", "description": "Auto-discover an ontology from all stored Knowledge Objects: classes, properties, relationships, and source mappings (MRFC-0041). Saves the ontology as an Ontology KO.", "inputSchema": {"type": "object", "properties": {}}},
             {"name": "health", "description": "Health check with readiness, journal seq, journal lag, object count, connection pool, uptime (MRFC-0040).", "inputSchema": {"type": "object", "properties": {}}},
             {"name": "agent_memory", "description": "Store or retrieve agent memories with TTL. Write: key + value. Read: no key. agent_id defaults to the caller; over TCP it is always the token's agent. (MRFC-0040)", "inputSchema": {"type": "object", "properties": {"agent_id": {"type": "string"}, "key": {"type": "string"}, "value": {}, "ttl": {"type": "integer"}}}},
@@ -526,6 +528,8 @@ pub(crate) fn call_tool(
         "record_discovery_run" => {
             crate::sources::proposals::tool_sources_proposals(k, args, db_path)
         }
+        "discover_source" => crate::sources::service::tool_sources_discover(k, args, db_path),
+        "source_profiles" => crate::sources::service::tool_sources_profiles(k, args, db_path),
         "health" => tool_health(k).map(|h| crate::tools::admin::health_for(args, h)),
         "agent_memory" => tool_agent_memory(k, args),
         "memory_search" => tool_memory_search(k, args),

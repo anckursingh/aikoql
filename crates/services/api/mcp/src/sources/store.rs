@@ -182,19 +182,24 @@ pub(crate) fn record_profiles(
     Ok(written)
 }
 
-/// The stored profiles of the source, by container (read by the surface's profile route; tests only for now).
-#[cfg(test)]
+/// The stored profiles of the source, by container.
 pub(crate) fn latest_profiles(
     k: &Kernel,
     src: &SourceConfig,
 ) -> Result<BTreeMap<String, super::introspect::Profiled>, String> {
-    Ok(owned(k, src, T_PROFILE)?
+    owned(k, src, T_PROFILE)?
         .iter()
-        .filter_map(|ko| {
-            let p = serde_json::from_value(json_of(ko, "profile")).ok()?;
-            Some((text(ko, "name")?.to_string(), p))
+        .map(|ko| {
+            let name = text(ko, "name").unwrap_or_default().to_string();
+            match serde_json::from_value(json_of(ko, "profile")) {
+                Ok(p) => Ok((name, p)),
+                Err(_) => Err(format!(
+                    "source {}: the stored profile of {name} is unreadable",
+                    src.name
+                )),
+            }
         })
-        .collect())
+        .collect()
 }
 
 pub(crate) fn record_snapshot(
@@ -298,22 +303,32 @@ pub(crate) fn record_snapshot(
     })
 }
 
-/// `{fingerprint, containers, truncated}` of the last recorded schema, or null.
+/// `{fingerprint, containers, truncated, container_names, warnings}` of the last recorded schema, or
+/// null; `warnings` says the same of it as the run that recorded it did.
 pub(crate) fn last_summary(k: &Kernel, src: &SourceConfig) -> Result<J, String> {
     Ok(match owned(k, src, T_SOURCE)?.into_iter().next() {
         None => J::Null,
         Some(ko) => {
-            let mut names: Vec<String> = owned(k, src, T_TABLE)?
+            let tables = owned(k, src, T_TABLE)?;
+            let mut names: Vec<String> = tables
                 .iter()
                 .filter_map(|t| text(t, "name").map(String::from))
                 .collect();
             names.sort();
             names.truncate(500);
+            let seen = ConnectorMetadata {
+                containers: tables
+                    .iter()
+                    .filter_map(|t| serde_json::from_value(json_of(t, "container")).ok())
+                    .collect(),
+                ..Default::default()
+            };
             json!({
                 "fingerprint": text(&ko, "fingerprint"),
                 "containers": json_of(&ko, "containers"),
                 "truncated": json_of(&ko, "truncated"),
                 "container_names": names,
+                "warnings": super::service::warnings(src.kind, &seen),
             })
         }
     })
@@ -427,6 +442,25 @@ mod tests {
 
     fn head(k: &Kernel) -> u64 {
         k.journal_head().unwrap().0
+    }
+
+    #[test]
+    fn an_unreadable_stored_profile_is_an_error_not_a_gap() {
+        let k = kernel();
+        let s = src("crm", None);
+        write(
+            &k,
+            &s,
+            T_PROFILE,
+            None,
+            props_of(
+                &json!({"source": "crm", "name": "orders", "hash": "x", "profile": "garbage"}),
+            ),
+            "test",
+        )
+        .unwrap();
+        let e = latest_profiles(&k, &s).unwrap_err();
+        assert!(e.contains("orders"), "{e}");
     }
 
     #[test]

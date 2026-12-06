@@ -453,31 +453,59 @@ struct ProfileArgs {
     reveal: BTreeMap<String, Vec<String>>,
 }
 
-pub(crate) fn profile_source(src: &SourceConfig) -> Result<(ConnectorMetadata, Profiles), String> {
-    profile_with(src, &src.connection()?)
+/// The most a profile of `src` may read: its `sample_limit` rows, `profile_max_bytes` bytes and three
+/// quarters of its timeout. A caller's budget may lower these, never raise them.
+pub(crate) fn profile_ceiling(src: &SourceConfig) -> ProfileBudget {
+    ProfileBudget {
+        rows: u64::from(src.sample_limit),
+        bytes: src.profile_max_bytes,
+        ms: src.timeout_secs.saturating_mul(750),
+    }
 }
 
+/// Profile mode within `budget` (checked by the caller against `profile_ceiling`).
+pub(crate) fn profile_source(
+    src: &SourceConfig,
+    budget: ProfileBudget,
+) -> Result<(ConnectorMetadata, Profiles), String> {
+    profile_budgeted(src, &src.connection()?, budget)
+}
+
+#[cfg(test)]
 /// Profile mode: the sample-mode schema exactly as `sample` returns it, plus a bounded profile of each
-/// container's values. Profiling takes at most three quarters of the source's timeout.
+/// container's values, within the source's ceiling.
 pub(crate) fn profile_with(
     src: &SourceConfig,
     conn: &str,
 ) -> Result<(ConnectorMetadata, Profiles), String> {
-    profile_within(src, conn, src.timeout_secs.saturating_mul(750))
+    profile_budgeted(src, conn, profile_ceiling(src))
 }
 
+#[cfg(test)]
 /// Profile mode with `ms` for profiling (what tests use to run out of time).
 pub(crate) fn profile_within(
     src: &SourceConfig,
     conn: &str,
     ms: u64,
 ) -> Result<(ConnectorMetadata, Profiles), String> {
-    let args = ProfileArgs {
-        budget: ProfileBudget {
-            rows: u64::from(src.sample_limit),
-            bytes: src.profile_max_bytes,
+    profile_budgeted(
+        src,
+        conn,
+        ProfileBudget {
             ms,
+            ..profile_ceiling(src)
         },
+    )
+}
+
+fn profile_budgeted(
+    src: &SourceConfig,
+    conn: &str,
+    budget: ProfileBudget,
+) -> Result<(ConnectorMetadata, Profiles), String> {
+    let ms = budget.ms;
+    let args = ProfileArgs {
+        budget,
         deadline: std::time::Instant::now() + std::time::Duration::from_millis(ms),
         exclude: src.exclude.clone(),
         reveal: src.reveal.clone(),
