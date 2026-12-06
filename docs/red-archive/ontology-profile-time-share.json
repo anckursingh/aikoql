@@ -1,0 +1,9 @@
+{
+  "id": "ontology-profile-time-share",
+  "pre_fix_commit": "e5e66b8856ff16913b282c39001134022b9e9be9",
+  "command": "env PATH=/Users/pukku/.cargo/bin:/Users/pukku/.rustup/toolchains/esp/xtensa-esp-elf/esp-16.1.0_20260609/xtensa-esp-elf/bin:/Users/pukku/.rustup/toolchains/esp/xtensa-esp-elf/esp-16.1.0_20260609/xtensa-esp-elf/bin:/Users/pukku/.cargo/bin:/Users/pukku/.local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/System/Cryptexes/App/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/local/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/appleinternal/bin:/pkg/env/global/bin:/Library/Apple/usr/bin:/opt/homebrew/bin:/Users/pukku/.rustup/toolchains/esp/xtensa-esp-elf/esp-16.1.0_20260609/xtensa-esp-elf/bin:/Users/pukku/.cargo/bin:/Users/pukku/.local/bin:/opt/homebrew/sbin:/Users/pukku/.docker/bin:/Users/pukku/.docker/bin cargo test -q -p aikoql --bin aikoql sources::introspect::tests::each_container",
+  "captured_at": "2026-12-06T07:02:50Z",
+  "captured_head": "e5e66b8856ff16913b282c39001134022b9e9be9",
+  "exit_code": 101,
+  "note": "RED: every container was given all the profiling time left ([3999, 3996, 3996, 3996] ms for four containers in 4 s), so one slow table could spend the time of every table after it. GREEN: each container gets an even share of what is left, with a floor of min(left, 250 ms); measured with a recording sampler, no server needed."
+}

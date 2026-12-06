@@ -694,7 +694,7 @@ fn profile_containers(
             }
         }
     }
-    for c in containers {
+    for (at, c) in containers.iter().enumerate() {
         let excluded = |f: &str| {
             a.exclude
                 .iter()
@@ -743,7 +743,11 @@ fn profile_containers(
             } else {
                 (&[][..], "first_rows")
             };
-            let ms = u64::try_from(left.as_millis()).unwrap_or(u64::MAX);
+            // an even share of what is left, so one slow table cannot spend the time of those after it;
+            // a floor keeps a late container's share usable
+            let share = (left / u32::try_from(containers.len() - at).unwrap_or(u32::MAX))
+                .max(left.min(std::time::Duration::from_millis(250)));
+            let ms = u64::try_from(share.as_millis()).unwrap_or(u64::MAX);
             match sample(c, &read, order, ms) {
                 Ok(s) if s.stopped == Some("time") && s.rows.is_empty() => {
                     not_read(&mut profile, Unknown::Budget)
@@ -1221,6 +1225,73 @@ mod tests {
         );
         // key order (a, b) reads a = 1..=100; column order (b, a) would read a = 19901..=20000
         assert_eq!(t.fields["a"].max.as_deref(), Some("100"));
+    }
+
+    #[test]
+    fn each_container_gets_a_fair_share_of_the_time_left() {
+        let containers: Vec<ContainerInfo> = (0..4)
+            .map(|i| ContainerInfo {
+                name: format!("t{i}"),
+                fields: vec![FieldInfo {
+                    name: "v".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+            .collect();
+        let a = ProfileArgs {
+            budget: ProfileBudget {
+                rows: 10,
+                bytes: 1 << 20,
+                ms: 4_000,
+            },
+            deadline: Instant::now() + Duration::from_millis(4_000),
+            exclude: BTreeMap::new(),
+            reveal: BTreeMap::new(),
+        };
+        let mut given = Vec::new();
+        profile_containers(
+            &containers,
+            &BTreeMap::new(),
+            &a,
+            |x, y| x == y,
+            |_, _, _, ms| {
+                given.push(ms);
+                Ok(Read {
+                    rows: vec![],
+                    bytes: 0,
+                    stopped: None,
+                    observed: BTreeMap::new(),
+                    columns: None,
+                })
+            },
+        );
+        // one slow table must not spend the time of the tables after it
+        assert!(given[0] <= 1_000 && given[0] >= 900, "{given:?}");
+        assert!(given.iter().all(|ms| *ms <= 4_000), "{given:?}");
+        // a container late in a long list still gets a usable floor, never more than is left
+        let late = ProfileArgs {
+            deadline: Instant::now() + Duration::from_millis(100),
+            ..a
+        };
+        let mut floor = Vec::new();
+        profile_containers(
+            &containers,
+            &BTreeMap::new(),
+            &late,
+            |x, y| x == y,
+            |_, _, _, ms| {
+                floor.push(ms);
+                Ok(Read {
+                    rows: vec![],
+                    bytes: 0,
+                    stopped: None,
+                    observed: BTreeMap::new(),
+                    columns: None,
+                })
+            },
+        );
+        assert!(floor[0] > 25 && floor[0] <= 100, "{floor:?}");
     }
 
     #[test]
