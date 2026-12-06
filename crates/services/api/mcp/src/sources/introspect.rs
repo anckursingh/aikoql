@@ -560,8 +560,10 @@ fn sqlite_meta(
     let (names, truncated) = cap(c.list_tables()?, max);
     let included: HashSet<String> = names.iter().cloned().collect();
     let mut containers = Vec::with_capacity(names.len());
+    let mut keys = BTreeMap::new();
     for n in &names {
         let t = c.introspect_table_with(n, false)?;
+        keys.insert(t.name.clone(), t.primary_key.clone());
         containers.push(ContainerInfo {
             name: t.name.clone(),
             fields: t
@@ -602,6 +604,7 @@ fn sqlite_meta(
             // SQLite matches names without regard to ASCII case
             profile_containers(
                 &containers,
+                &keys,
                 a,
                 |x, y| x.eq_ignore_ascii_case(y),
                 |t, cols, order, ms| {
@@ -654,11 +657,13 @@ struct Read {
     observed: BTreeMap<String, FieldProfile>,
 }
 
-/// One bounded sample per container, through the connector's `sample(container, columns, order, ms)`;
-/// `same` is the dialect's rule for two names being the same. A container the sample could not read keeps
+/// One bounded sample per container, through the connector's `sample(container, columns, order, ms)`,
+/// ordered by the container's key from `keys` when it has one; `same` is the dialect's rule for two names
+/// being the same. A container the sample could not read keeps
 /// its schema and says why.
 fn profile_containers(
     containers: &[ContainerInfo],
+    keys: &BTreeMap<String, Vec<String>>,
     a: &ProfileArgs,
     same: fn(&str, &str) -> bool,
     mut sample: impl FnMut(&ContainerInfo, &[&str], &[&str], u64) -> Result<Read, String>,
@@ -722,12 +727,11 @@ fn profile_containers(
         } else if left.is_zero() {
             not_read(&mut profile, Unknown::Budget);
         } else {
-            let keys: Vec<&str> = c
-                .fields
-                .iter()
-                .filter(|f| f.is_primary_key)
-                .map(|f| f.name.as_str())
-                .collect();
+            // the connector's key in key order: column order would defeat the index
+            let keys: Vec<&str> = keys
+                .get(&c.name)
+                .map(|k| k.iter().map(String::as_str).collect())
+                .unwrap_or_default();
             // ordering by an excluded key would name it in the query
             let keyed = !keys.is_empty() && !keys.iter().any(|k| excluded(k));
             let (order, method) = if keyed {
@@ -791,8 +795,11 @@ fn postgres_meta(
     let (names, truncated) = cap(c.list_tables()?, max);
     let included: HashSet<String> = names.iter().cloned().collect();
     let mut containers = Vec::with_capacity(names.len());
+    let mut keys = BTreeMap::new();
     for n in &names {
-        containers.push(map_postgres(&c.introspect_table_with(n, false)?));
+        let t = c.introspect_table_with(n, false)?;
+        keys.insert(t.name.clone(), t.primary_keys.clone());
+        containers.push(map_postgres(&t));
     }
     let references = map_pg_fks(&c.introspect_foreign_keys()?, &included);
     let profiles = profile
@@ -800,6 +807,7 @@ fn postgres_meta(
             // quoted Postgres names keep their case
             profile_containers(
                 &containers,
+                &keys,
                 a,
                 |x, y| x == y,
                 |t, cols, order, ms| {
@@ -854,11 +862,16 @@ fn mongo_meta(
             mode,
         ));
     }
+    let keys: BTreeMap<String, Vec<String>> = names
+        .iter()
+        .map(|n| (n.clone(), vec!["_id".to_string()]))
+        .collect();
     let profiles = profile
         .map(|a| {
             // Mongo names are case-sensitive
             profile_containers(
                 &containers,
+                &keys,
                 a,
                 |x, y| x == y,
                 |t, cols, order, ms| {
@@ -965,8 +978,10 @@ fn neo4j_meta(
     let profiles = profile
         .map(|a| {
             // Neo4j names are case-sensitive; a label has no key, so samples are first nodes
+            let keys = BTreeMap::new();
             profile_containers(
                 &containers,
+                &keys,
                 a,
                 |x, y| x == y,
                 |t, cols, _, ms| {
@@ -1028,11 +1043,25 @@ fn clickhouse_meta(
     tables.truncate(max);
     let version = Some(c.version().to_string()).filter(|v| !v.is_empty());
     let containers: Vec<ContainerInfo> = tables.iter().map(map_clickhouse).collect();
+    // the primary key may hold expressions (toDate(ts)): its plain-column prefix still reads in order
+    let keys: BTreeMap<String, Vec<String>> = tables
+        .iter()
+        .map(|t| {
+            let cols: Vec<String> = t
+                .primary_key
+                .iter()
+                .take_while(|k| t.columns.iter().any(|c| &c.name == *k))
+                .cloned()
+                .collect();
+            (t.name.clone(), cols)
+        })
+        .collect();
     let profiles = profile
         .map(|a| {
             // ClickHouse names are case-sensitive
             profile_containers(
                 &containers,
+                &keys,
                 a,
                 |x, y| x == y,
                 |t, cols, order, ms| {
@@ -1151,6 +1180,28 @@ mod tests {
             ),
             ("first_rows", 2, None)
         );
+    }
+
+    #[test]
+    fn a_composite_key_is_read_in_key_order_not_column_order() {
+        let p = tmp_db("keyorder");
+        // the key is (a, b) though b is declared first; a rises as b falls, so the two orders differ
+        make(
+            &p,
+            "CREATE TABLE t (b INTEGER, a INTEGER, note TEXT, PRIMARY KEY (a, b));
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 20000)
+             INSERT INTO t SELECT 20001 - i, i, 'x' FROM n;",
+        );
+        let mut s = src("crm", SourceKind::Sqlite);
+        s.reveal = BTreeMap::from([("t".into(), vec!["a".into()])]);
+        let (_, pr) = profile_with(&s, p.to_str().unwrap()).unwrap();
+        let t = &pr.containers["t"];
+        assert_eq!(
+            (t.profile.method.as_str(), t.profile.rows_read),
+            ("key_order", 100)
+        );
+        // key order (a, b) reads a = 1..=100; column order (b, a) would read a = 19901..=20000
+        assert_eq!(t.fields["a"].max.as_deref(), Some("100"));
     }
 
     #[test]
@@ -1972,14 +2023,24 @@ mod tests {
                 r#"CREATE SCHEMA hr;
                    CREATE TABLE hr.staff (id INT PRIMARY KEY, name TEXT, "SSN" TEXT);
                    INSERT INTO hr.staff SELECT i, 'n' || (i % 7), 'ssn-' || i FROM generate_series(1, 500) i;
-                   CREATE TABLE notes (body TEXT); INSERT INTO notes VALUES ('a'), ('b');"#,
+                   CREATE TABLE notes (body TEXT); INSERT INTO notes VALUES ('a'), ('b');
+                   CREATE TABLE pairs (b INT, a INT, PRIMARY KEY (a, b));
+                   INSERT INTO pairs SELECT 20001 - i, i FROM generate_series(1, 20000) i;"#,
             )
             .unwrap();
         let mut s = src("pg", SourceKind::Postgres);
         // quoted Postgres names keep their case: "ssn" is not the column "SSN"
         s.exclude = BTreeMap::from([("staff".into(), vec!["SSN".into(), "ssn".into()])]);
-        s.reveal = BTreeMap::from([("staff".into(), vec!["name".into()])]);
+        s.reveal = BTreeMap::from([
+            ("staff".into(), vec!["name".into()]),
+            ("pairs".into(), vec!["a".into()]),
+        ]);
         let (meta, pr) = profile_with(&s, &private).unwrap();
+        // a composite key reads in key order (a, b), not column order (b, a)
+        assert_eq!(
+            pr.containers["pairs"].fields["a"].max.as_deref(),
+            Some("100")
+        );
         assert_eq!(
             serde_json::to_string(&meta).unwrap(),
             serde_json::to_string(&introspect_with(&s, &private, Mode::Sample).unwrap()).unwrap()
@@ -2271,9 +2332,18 @@ mod tests {
         s.exclude = BTreeMap::from([("ProfPerson".into(), vec!["ssn".into()])]);
         s.reveal = BTreeMap::from([("ProfPerson".into(), vec!["name".into()])]);
         let (meta, pr) = profile_with(&s, &conn).unwrap();
+        // only this test's label: other live tests create labels in the same database meanwhile
+        let mine = |m: &ConnectorMetadata| {
+            let c = m
+                .containers
+                .iter()
+                .find(|c| c.name == "ProfPerson")
+                .unwrap();
+            serde_json::to_string(c).unwrap()
+        };
         assert_eq!(
-            serde_json::to_string(&meta).unwrap(),
-            serde_json::to_string(&introspect_with(&s, &conn, Mode::Sample).unwrap()).unwrap()
+            mine(&meta),
+            mine(&introspect_with(&s, &conn, Mode::Sample).unwrap())
         );
         let p = &pr.containers["ProfPerson"];
         assert_eq!(

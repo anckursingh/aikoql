@@ -30,6 +30,8 @@ pub struct ColumnInfo {
 pub struct TableSchema {
     pub name: String,
     pub columns: Vec<ColumnInfo>,
+    /// The primary key's columns in key order (not declaration order).
+    pub primary_key: Vec<String>,
     pub row_count: i64,
     /// Column groups under a UNIQUE constraint or unique index (single and composite).
     pub unique_groups: Vec<Vec<String>>,
@@ -191,9 +193,13 @@ impl SqliteConnector {
             .map_err(|e| format!("query table_info: {}", e))?;
 
         let mut columns = Vec::new();
+        let mut key: Vec<(i64, String)> = Vec::new();
         for r in col_rows {
             let (name, col_type, notnull, pk_order) =
                 r.map_err(|e| format!("column row: {}", e))?;
+            if pk_order > 0 {
+                key.push((pk_order, name.clone()));
+            }
             columns.push(ColumnInfo {
                 name,
                 sqlite_type: col_type,
@@ -218,9 +224,11 @@ impl SqliteConnector {
             -1
         };
 
+        key.sort();
         Ok(TableSchema {
             name: table_name.to_string(),
             columns,
+            primary_key: key.into_iter().map(|(_, n)| n).collect(),
             row_count: count,
             unique_groups: self.unique_groups(table_name)?,
         })

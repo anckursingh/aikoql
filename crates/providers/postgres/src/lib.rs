@@ -314,7 +314,8 @@ impl PostgresConnector {
                  FROM information_schema.table_constraints tc
                  JOIN information_schema.key_column_usage kcu
                    ON tc.constraint_name = kcu.constraint_name
-                 WHERE tc.table_name = $1 AND tc.constraint_type = 'PRIMARY KEY'",
+                 WHERE tc.table_name = $1 AND tc.constraint_type = 'PRIMARY KEY'
+                 ORDER BY kcu.ordinal_position",
                 &[&table_name],
             )
             .map_err(|e| format!("introspect PKs for {}: {}", table_name, e))?;
