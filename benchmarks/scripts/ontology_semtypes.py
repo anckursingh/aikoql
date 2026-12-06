@@ -28,7 +28,8 @@ VOCABULARY:
 
 Each column gets the one label that fits its values and its name best; a column whose values contradict its
 name is labelled by its values. Where two readings fit: a year alone is none; a city name alone is none, not
-address; a code that is a number is identifier and one that is a word is enumeration; a unit named only in the
+address; a short code that names one thing (a room, an office) is identifier, and a type or status code is
+enumeration when it is words or letters and identifier when it is a number; a unit named only in the
 column name is none; a nationality is country; a column with no values is labelled by its name. The data stays where it is (CC BY-SA): sample and labels are written outside
 the repository.
 """
