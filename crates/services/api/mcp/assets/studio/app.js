@@ -2326,7 +2326,7 @@ async function discoverSource(name, mode) {
   out.innerHTML = '<div class="loading">' + esc(busy) + '</div>';
   try {
     const d = (await apiPost('/api/v1/sources/discover', sourcesBody(mode ? {source: name, mode: mode} : {source: name}))).data;
-    let h = '<div class="card">'+esc(d.source + ': ' + d.containers + ' containers, ' + d.references + ' references' + (d.truncated ? ' (truncated)' : '') + (d.changed ? ' — schema changed since the last run' : ' — unchanged'))+'<div style="font-size:11px;color:var(--muted);">'+esc(describeDiff(d.diff))+'</div>'
+    let h = '<div class="card">'+esc(d.source + ': ' + d.containers + (d.containers === 1 ? ' container, ' : ' containers, ') + d.references + (d.references === 1 ? ' reference' : ' references') + (d.truncated ? ' (truncated)' : '') + (d.changed ? ' — schema changed since the last run' : ' — unchanged'))+'<div style="font-size:11px;color:var(--muted);">'+esc(describeDiff(d.diff))+'</div>'
       + sourceWarnings(d.warnings);
     if (mode === 'profile') {
       h += '<div style="font-size:11px;margin-top:4px;">'+esc(d.profiled + ' tables profiled · ' + d.rows_read + ' rows read · ' + d.bytes_read + ' bytes · ' + d.duration_ms + ' ms')+'</div>';
