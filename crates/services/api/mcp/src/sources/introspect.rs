@@ -469,10 +469,7 @@ pub(crate) fn profile_within(
     conn: &str,
     ms: u64,
 ) -> Result<(ConnectorMetadata, Profiles), String> {
-    if !matches!(
-        src.kind,
-        SourceKind::Sqlite | SourceKind::Postgres | SourceKind::Clickhouse
-    ) {
+    if src.kind == SourceKind::Neo4j {
         return Err(format!(
             "source {}: profile mode is not supported for {} yet",
             src.name,
@@ -516,9 +513,16 @@ fn run(
         match kind {
             SourceKind::Sqlite => sqlite_meta(&conn_owned, ms, max, own, profile.as_ref()),
             SourceKind::Postgres => postgres_meta(&conn_owned, ms, max, profile.as_ref()),
-            SourceKind::Mongodb => {
-                mongo_meta(&conn_owned, &database, ms, max, sample, mode, own).map(none)
-            }
+            SourceKind::Mongodb => mongo_meta(
+                &conn_owned,
+                &database,
+                ms,
+                max,
+                sample,
+                mode,
+                own,
+                profile.as_ref(),
+            ),
             SourceKind::Neo4j => neo4j_meta(&conn_owned, ms, max, sample, mode).map(none),
             SourceKind::Clickhouse => {
                 clickhouse_meta(&conn_owned, &database, ms, max, profile.as_ref())
@@ -621,6 +625,7 @@ fn sqlite_meta(
                         rows: s.rows,
                         bytes: s.bytes,
                         stopped: s.stopped,
+                        observed: BTreeMap::new(),
                     })
                 },
             )
@@ -651,6 +656,9 @@ struct Read {
     rows: Vec<Vec<Option<String>>>,
     bytes: u64,
     stopped: Option<&'static str>,
+    /// What a schemaless source saw of each field (types, presence, nulls, samples): it replaces the
+    /// counts from `rows`, where a missing field and a null both read as `None`.
+    observed: BTreeMap<String, FieldProfile>,
 }
 
 /// One bounded sample per container, through the connector's `sample(container, columns, order, ms)`;
@@ -667,6 +675,12 @@ fn profile_containers(
         map.iter()
             .any(|(mt, cols)| same(mt, t) && cols.iter().any(|c| same(c, f)))
     };
+    // an excluded path covers its children ("p" covers "p.city"): excluding more is the safe side
+    let covers = |e: &str, f: &str| {
+        same(e, f)
+            || f.get(..e.len()).is_some_and(|head| same(head, e))
+                && f.as_bytes().get(e.len()) == Some(&b'.')
+    };
     let mut out = Profiles::default();
     for (t, cols) in &a.exclude {
         for col in cols {
@@ -679,7 +693,11 @@ fn profile_containers(
         }
     }
     for c in containers {
-        let excluded = |f: &str| named(&a.exclude, &c.name, f);
+        let excluded = |f: &str| {
+            a.exclude
+                .iter()
+                .any(|(mt, cols)| same(mt, &c.name) && cols.iter().any(|e| covers(e, f)))
+        };
         let mut profile = ContainerProfile {
             method: "none".into(),
             budget: a.budget.clone(),
@@ -745,6 +763,12 @@ fn profile_containers(
                             named(&a.reveal, &c.name, name),
                         );
                         fp.method = Some(method.into());
+                        if let Some(o) = s.observed.get(*name) {
+                            fp.types = o.types.clone();
+                            fp.presence_ratio = o.presence_ratio;
+                            fp.null_ratio = o.null_ratio;
+                            fp.samples = o.samples;
+                        }
                         fields.insert(name.to_string(), fp);
                     }
                 }
@@ -800,6 +824,7 @@ fn postgres_meta(
                         rows: s.rows,
                         bytes: s.bytes,
                         stopped: s.stopped,
+                        observed: BTreeMap::new(),
                     })
                 },
             )
@@ -808,6 +833,7 @@ fn postgres_meta(
     Ok(((containers, references, truncated, None), profiles))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn mongo_meta(
     uri: &str,
     database: &str,
@@ -816,7 +842,8 @@ fn mongo_meta(
     sample: u32,
     mode: Mode,
     own: std::time::Duration,
-) -> Result<Parts, String> {
+    profile: Option<&ProfileArgs>,
+) -> Result<(Parts, Profiles), String> {
     let started = std::time::Instant::now();
     let c = aikoql_mongodb::MongoConnector::connect_with_timeout(uri, database, Some(ms))?
         .with_deadline(own.saturating_sub(started.elapsed()));
@@ -834,7 +861,61 @@ fn mongo_meta(
             mode,
         ));
     }
-    Ok((containers, Vec::new(), truncated, None))
+    let profiles = profile
+        .map(|a| {
+            // Mongo names are case-sensitive
+            profile_containers(
+                &containers,
+                a,
+                |x, y| x == y,
+                |t, cols, order, ms| {
+                    let hidden: Vec<&str> = a
+                        .exclude
+                        .iter()
+                        .filter(|(k, _)| **k == t.name)
+                        .flat_map(|(_, v)| v.iter().map(String::as_str))
+                        .collect();
+                    let s = c.sample_docs(
+                        &t.name,
+                        &hidden,
+                        !order.is_empty(),
+                        a.budget.rows,
+                        a.budget.bytes,
+                        ms,
+                    )?;
+                    let observed = aikoql_mongodb::profile_from_docs(&s.docs)
+                        .into_iter()
+                        .map(|f| {
+                            let p = FieldProfile {
+                                types: f.types.clone(),
+                                presence_ratio: Some(f.presence_ratio()),
+                                null_ratio: Some(f.null_ratio()),
+                                samples: f.samples,
+                                ..Default::default()
+                            };
+                            (f.name, p)
+                        })
+                        .collect();
+                    let rows = s
+                        .docs
+                        .iter()
+                        .map(|d| {
+                            cols.iter()
+                                .map(|p| aikoql_mongodb::value_text(d, p, PROFILE_CHARS))
+                                .collect()
+                        })
+                        .collect();
+                    Ok(Read {
+                        rows,
+                        bytes: s.bytes,
+                        stopped: s.stopped,
+                        observed,
+                    })
+                },
+            )
+        })
+        .unwrap_or_default();
+    Ok(((containers, Vec::new(), truncated, None), profiles))
 }
 
 /// A Neo4j connector from `http(s)://user:password@host[:port]`, every request
@@ -918,6 +999,7 @@ fn clickhouse_meta(
                         rows: s.rows,
                         bytes: s.bytes,
                         stopped: s.stopped,
+                        observed: BTreeMap::new(),
                     })
                 },
             )
@@ -1122,7 +1204,7 @@ mod tests {
 
     #[test]
     fn profile_names_the_kinds_it_cannot_profile_yet() {
-        let e = profile_with(&src("m", SourceKind::Mongodb), "mongodb://nowhere").unwrap_err();
+        let e = profile_with(&src("g", SourceKind::Neo4j), "http://u:p@nowhere").unwrap_err();
         assert!(e.contains("not supported"), "{e}");
     }
 
@@ -1936,6 +2018,94 @@ mod tests {
         // the data was not touched
         let rows = p.query("SELECT count(*) FROM parent", &[]).unwrap();
         assert_eq!(rows[0].get::<_, i64>(0), 1);
+    }
+
+    #[test]
+    fn live_mongo_profile_mode_keeps_presence_and_never_reads_excluded_paths() {
+        use mongodb::bson::{doc, Document};
+        let Some(uri) = live("AIKOQL_TEST_MONGO_URI") else {
+            return;
+        };
+        let docs: Vec<Document> = (0..500i64)
+            .map(|i| {
+                let mut d = doc! {
+                    "_id": i,
+                    "name": format!("n{}", i % 7),
+                    "ssn": format!("CANARY-{i}"),
+                    "p": {"secret": format!("CANARY-p{i}"), "city": "Oslo"},
+                };
+                if i % 2 == 0 {
+                    d.insert("nick", format!("k{i}"));
+                }
+                d
+            })
+            .collect();
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let client = mongodb::Client::with_uri_str(&uri).await.unwrap();
+            let db = client.database("src_profile_mongo");
+            db.drop().await.unwrap();
+            db.collection::<Document>("people")
+                .insert_many(docs)
+                .await
+                .unwrap();
+        });
+        let mut s = src("m", SourceKind::Mongodb);
+        s.database = Some("src_profile_mongo".into());
+        s.sample_limit = 100;
+        // Mongo names are case-sensitive; a parent path covers its children
+        s.exclude = BTreeMap::from([(
+            "people".into(),
+            vec!["ssn".into(), "p.secret".into(), "SSN".into()],
+        )]);
+        // "p" is revealed: its raw value would show "p.secret" if the server had sent it
+        s.reveal = BTreeMap::from([("people".into(), vec!["name".into(), "p".into()])]);
+        let (_, pr) = profile_with(&s, &uri).unwrap();
+        let people = &pr.containers["people"];
+        assert_eq!(
+            people.fields["p"].top_k.as_ref().unwrap()[0].value,
+            r#"{"city":"Oslo"}"#
+        );
+        assert_eq!(
+            (
+                people.profile.method.as_str(),
+                people.profile.rows_read,
+                people.profile.exhausted.as_deref()
+            ),
+            ("key_order", 100, Some("rows"))
+        );
+        for hidden in ["ssn", "p.secret"] {
+            assert_eq!(
+                people.profile.unprofiled.get(hidden),
+                Some(&aikoql_ingestion::Unknown::Excluded),
+                "{hidden}"
+            );
+        }
+        let json = serde_json::to_string(&pr).unwrap();
+        assert!(
+            !json.contains("CANARY"),
+            "an excluded value reached the profile"
+        );
+        // missing is not null: half the documents have no nick, none has a null one
+        let nick = &people.fields["nick"];
+        assert_eq!(
+            (nick.presence_ratio, nick.null_ratio, nick.samples),
+            (Some(0.5), Some(0.0), 100)
+        );
+        assert_eq!(nick.distinct, Some(50));
+        assert_eq!(nick.types, ["String"]);
+        assert_eq!(people.fields["name"].distinct, Some(7));
+        assert!(people.fields["name"].top_k.is_some(), "revealed");
+        assert_eq!(people.fields["p.city"].distinct, Some(1));
+        assert_eq!(
+            pr.unmatched_exclude,
+            vec![("people".to_string(), "SSN".to_string())]
+        );
+        let again = profile_with(&s, &uri).unwrap().1;
+        assert_eq!(
+            serde_json::to_string(&again).unwrap(),
+            json,
+            "same seed, same profile"
+        );
     }
 
     #[test]

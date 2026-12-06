@@ -104,6 +104,31 @@ pub fn profile_from_docs(docs: &[Document]) -> Vec<FieldStats> {
         .collect()
 }
 
+/// The value at a dotted `path` as text cut to `max_chars` characters; `None` when it is missing or null
+/// (field statistics tell the two apart).
+pub fn value_text(doc: &Document, path: &str, max_chars: usize) -> Option<String> {
+    let mut parts = path.split('.');
+    let mut v = doc.get(parts.next()?)?;
+    for part in parts {
+        v = match v {
+            Bson::Document(d) => d.get(part)?,
+            _ => return None,
+        };
+    }
+    let text = match v {
+        Bson::Null => return None,
+        Bson::String(s) => s.clone(),
+        Bson::Int32(n) => n.to_string(),
+        Bson::Int64(n) => n.to_string(),
+        Bson::Double(x) => x.to_string(),
+        Bson::Boolean(b) => b.to_string(),
+        Bson::ObjectId(o) => o.to_hex(),
+        Bson::DateTime(t) => t.try_to_rfc3339_string().unwrap_or_else(|_| t.to_string()),
+        other => other.clone().into_relaxed_extjson().to_string(),
+    };
+    Some(text.chars().take(max_chars).collect())
+}
+
 fn bson_type_name(b: &Bson) -> String {
     match b {
         Bson::Document(_) => "Document".into(),
@@ -545,6 +570,26 @@ fn deterministic_koid(table: &str, parts: &[String]) -> KOID {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn value_text_reads_dotted_paths_and_tells_nothing_from_null() {
+        let d = doc! {"a": {"b": 1.5, "n": Bson::Null}, "s": "é漢字", "x": [1, 2], "i": 7i64};
+        assert_eq!(value_text(&d, "a.b", 64).as_deref(), Some("1.5"));
+        assert_eq!(value_text(&d, "a.n", 64), None);
+        assert_eq!(value_text(&d, "a.missing", 64), None);
+        assert_eq!(value_text(&d, "s.deeper", 64), None);
+        assert_eq!(
+            value_text(&d, "s", 2).as_deref(),
+            Some("é漢"),
+            "cut by characters"
+        );
+        assert_eq!(value_text(&d, "x", 64).as_deref(), Some("[1,2]"));
+        assert_eq!(
+            value_text(&d, "a", 64).as_deref(),
+            Some(r#"{"b":1.5,"n":null}"#)
+        );
+        assert_eq!(value_text(&d, "i", 64).as_deref(), Some("7"));
+    }
 
     #[test]
     fn an_operation_that_never_returns_fails_at_the_deadline() {
