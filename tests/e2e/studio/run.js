@@ -265,6 +265,7 @@ async function main() {
     ok('Discover reports the container count', /2 containers/.test(await page.innerText('#sources-result').catch(() => '')), await page.innerText('#sources-result').catch(() => 'no panel'));
     await tryClick('[data-click="discoverSource"][data-name="shop"]');
     await tryClick('[data-click="discoverSource"][data-name="weird"]');
+    ok('the Data Sources intro explains Profile', /Profile<\/b> also reads a bounded sample/.test(await page.innerHTML('#panel-sources').catch(() => '')), 'intro');
     ok('a one-table discovery says "1 container"', /weird: 1 container, /.test(await page.innerText('#sources-result').catch(() => '')), await page.innerText('#sources-result').catch(() => 'no panel'));
     // ---- profiles: what was read, and unknown never shown as a number ----
     await page.locator('[data-click="discoverSource"][data-name="crm"][data-mode="profile"]').first().click({ timeout: 2000 }).catch(() => {});

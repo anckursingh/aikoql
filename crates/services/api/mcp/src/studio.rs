@@ -636,7 +636,7 @@ td a:hover { text-decoration: underline; }
       <div class="panel" id="panel-sources">
         <div class="card" style="margin-bottom:12px;">
           <h3>🗄️ Data Sources</h3>
-          <p style="font-size:11px;color:var(--muted);">External databases the operator configured in <code>aikoql.toml</code>. <b>Discover</b> reads the schema only (no rows) and records it as knowledge. <b>Preview</b> proposes one ontology class per table; merging and <b>Publish</b> are explicit, and what you wrote by hand is never changed. <b>Import</b> copies chosen tables as objects.</p>
+          <p style="font-size:11px;color:var(--muted);">External databases the operator configured in <code>aikoql.toml</code>. <b>Discover</b> reads the schema only (no rows) and records it as knowledge. <b>Profile</b> also reads a bounded sample of each stored table and keeps counts and masked patterns, never raw values unless revealed; what it could not measure shows as unknown. <b>Preview</b> proposes one ontology class per table; merging and <b>Publish</b> are explicit, and what you wrote by hand is never changed. <b>Import</b> copies chosen tables as objects.</p>
           <label style="font-size:11px;color:var(--muted);">Tenant <select id="sources-tenant" data-change="loadSourcesPanel"><option value="">Global</option></select></label>
         </div>
         <div id="sources-list"><div class="loading">Loading sources...</div></div>
