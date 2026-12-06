@@ -219,6 +219,27 @@ fn unwrap_type(declared: &str) -> (String, bool, bool) {
     }
 }
 
+/// A request that failed: the message, and the server's exception code when it sent one.
+struct Failed {
+    exception: Option<String>,
+    msg: String,
+}
+
+impl From<String> for Failed {
+    fn from(msg: String) -> Failed {
+        Failed {
+            exception: None,
+            msg,
+        }
+    }
+}
+
+impl From<Failed> for String {
+    fn from(f: Failed) -> String {
+        f.msg
+    }
+}
+
 /// The whole error of a statement the server refused for lack of privilege (exception code 497,
 /// ACCESS_DENIED); compared by equality, so no table name or server text can pass for it.
 pub const NOT_PERMITTED: &str = "not permitted";
@@ -269,7 +290,7 @@ impl ClickHouseConnector {
         sql: &str,
         params: &[(&str, &str)],
         extra: &[(&str, &str)],
-    ) -> Result<ureq::Response, String> {
+    ) -> Result<ureq::Response, Failed> {
         let started = std::time::Instant::now();
         let mut req = self
             .agent
@@ -297,37 +318,32 @@ impl ClickHouseConnector {
         }
         let resp = match req.send_string(sql) {
             Ok(r) => r,
-            // ACCESS_DENIED: the whole error is the marker, so a caller can tell a refusal from a failure
-            Err(ureq::Error::Status(_, r))
-                if r.header("X-ClickHouse-Exception-Code") == Some("497") =>
-            {
-                return Err(NOT_PERMITTED.to_string());
-            }
             Err(ureq::Error::Status(code, r)) => {
+                let exception = r.header("X-ClickHouse-Exception-Code").map(String::from);
                 let body = r.into_string().unwrap_or_default();
-                return Err(format!(
-                    "clickhouse returned HTTP {code}: {}",
-                    self.scrub(&body)
-                ));
+                return Err(Failed {
+                    exception,
+                    msg: format!("clickhouse returned HTTP {code}: {}", self.scrub(&body)),
+                });
             }
             Err(ureq::Error::Transport(t)) => {
                 // a connect that never completed (refused, or no answer within the limit) is an unreachable host; "timed out" is a server that stalled
-                return Err(
+                return Err(Failed::from(
                     if t.kind() != ureq::ErrorKind::ConnectionFailed
                         && is_timeout(&t, started.elapsed(), self.limit)
                     {
-                        "clickhouse timed out".into()
+                        "clickhouse timed out".to_string()
                     } else {
-                        "clickhouse unreachable".into()
+                        "clickhouse unreachable".to_string()
                     },
-                );
+                ));
             }
         };
         if resp.status() >= 300 {
-            return Err(format!(
+            return Err(Failed::from(format!(
                 "clickhouse sent an unexpected redirect (HTTP {})",
                 resp.status()
-            ));
+            )));
         }
         Ok(resp)
     }
@@ -560,7 +576,15 @@ impl ClickHouseConnector {
                 "sample {table}: not a stored table (engine {engine})"
             ));
         }
-        let resp = self.send(&sql, &params, &settings)?;
+        // ACCESS_DENIED becomes the whole marker here only: other callers keep the server's text, which
+        // names the missing grant
+        let resp = self.send(&sql, &params, &settings).map_err(|e| {
+            if e.exception.as_deref() == Some("497") {
+                NOT_PERMITTED.to_string()
+            } else {
+                e.msg
+            }
+        })?;
         let server_reads = resp
             .header("X-ClickHouse-Summary")
             .and_then(|h| serde_json::from_str::<serde_json::Value>(h).ok())
@@ -1098,6 +1122,19 @@ mod tests {
             .unwrap_err();
         assert_ne!(e, NOT_PERMITTED);
         assert!(e.starts_with("clickhouse returned HTTP 500"), "{e}");
+        // a refused catalog query keeps the server's text (cut to 160 characters), not the marker
+        let (url, _) = serve(Box::new(|sql| {
+            if sql.contains("version()") {
+                happy()(sql)
+            } else {
+                Reply {
+                    code: Some(497),
+                    ..Reply::raw(500, b"Code: 497. DB::Exception: peek: Not enough privileges. To execute this query, it's necessary to have the grant SELECT(`table`, name, type, expr, granularity, database) ON system.data_skipping_indices.".to_vec())
+                }
+            }
+        }));
+        let e = connect(&url).unwrap().introspect_all(100).unwrap_err();
+        assert!(e.contains("Not enough privileges"), "{e}");
     }
 
     #[test]
