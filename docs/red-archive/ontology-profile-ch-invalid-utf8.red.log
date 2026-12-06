@@ -1,0 +1,22 @@
+
+running 1 test
+sources::introspect::tests::live_clickhouse_hostile_values_are_cut_counted_and_never_numbers_when_not_finite --- FAILED
+
+failures:
+
+---- sources::introspect::tests::live_clickhouse_hostile_values_are_cut_counted_and_never_numbers_when_not_finite stdout ----
+
+thread 'sources::introspect::tests::live_clickhouse_hostile_values_are_cut_counted_and_never_numbers_when_not_finite' (24647458) panicked at crates/services/api/mcp/src/sources/introspect.rs:3230:9:
+assertion `left == right` failed
+  left: ("none", 0)
+ right: ("key_order", 3)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    sources::introspect::tests::live_clickhouse_hostile_values_are_cut_counted_and_never_numbers_when_not_finite
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 622 filtered out; finished in 0.06s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

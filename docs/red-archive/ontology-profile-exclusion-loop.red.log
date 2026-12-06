@@ -1,0 +1,22 @@
+
+running 1 test
+sources::introspect::tests::an_excluded_column_is_never_asked_for_or_kept --- FAILED
+
+failures:
+
+---- sources::introspect::tests::an_excluded_column_is_never_asked_for_or_kept stdout ----
+
+thread 'sources::introspect::tests::an_excluded_column_is_never_asked_for_or_kept' (24601601) panicked at crates/services/api/mcp/src/sources/introspect.rs:1360:9:
+assertion `left == right` failed
+  left: [("Users", ["email", "p.city", "pX"], []), ("orders", ["sid", "oid", "total"], ["oid", "sid"])]
+ right: [("Users", ["email", "pX"], []), ("orders", ["sid", "oid", "total"], ["oid", "sid"])]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    sources::introspect::tests::an_excluded_column_is_never_asked_for_or_kept
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 608 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

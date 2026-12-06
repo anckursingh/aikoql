@@ -1,0 +1,9 @@
+{
+  "id": "ontology-profile-mongo-pass",
+  "pre_fix_commit": "db5b02b2ff4cb99a7a8702d1a2702641482affc3",
+  "command": "env PATH=/Users/pukku/.cargo/bin:/Users/pukku/.rustup/toolchains/esp/xtensa-esp-elf/esp-16.1.0_20260609/xtensa-esp-elf/bin:/Users/pukku/.rustup/toolchains/esp/xtensa-esp-elf/esp-16.1.0_20260609/xtensa-esp-elf/bin:/Users/pukku/.cargo/bin:/Users/pukku/.local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/System/Cryptexes/App/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/local/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/appleinternal/bin:/pkg/env/global/bin:/Library/Apple/usr/bin:/opt/homebrew/bin:/Users/pukku/.rustup/toolchains/esp/xtensa-esp-elf/esp-16.1.0_20260609/xtensa-esp-elf/bin:/Users/pukku/.cargo/bin:/Users/pukku/.local/bin:/opt/homebrew/sbin:/Users/pukku/.docker/bin:/Users/pukku/.docker/bin AIKOQL_TEST_MONGO_URI=mongodb://127.0.0.1:27017 cargo test -q -p aikoql --bin aikoql sources::introspect::tests::live_mongo_profile",
+  "captured_at": "2026-12-06T06:44:22Z",
+  "captured_head": "db5b02b2ff4cb99a7a8702d1a2702641482affc3",
+  "exit_code": 101,
+  "note": "RED: profile mode refused Mongo ('not supported'). GREEN (live, ontobench Mongo): the shared loop with observed per-field types/presence/nulls (missing is not null: nick presence 0.5, null 0.0 over 100 documents); excluded paths are projected away on the server and a parent covers its children; no CANARY value reaches the profile; two runs give byte-identical profiles. Mutation: passing no exclusion to the server puts p.secret into the revealed parent 'p' and the test fails. Golden after: schema and sample unchanged, Mongo 20 and 40 documents, Postgres 0 tuples, ClickHouse 0 rows."
+}

@@ -1,0 +1,9 @@
+{
+  "id": "ontology-profile-ch-index-refused",
+  "pre_fix_commit": "8a768d8f8b77b45a91b202ffebf23e60db97a936",
+  "command": "cargo test -q -p aikoql-clickhouse --lib refused_skip_indexes",
+  "captured_at": "2026-12-06T09:23:30Z",
+  "captured_head": "8a768d8f8b77b45a91b202ffebf23e60db97a936",
+  "exit_code": 101,
+  "note": "RED with only the stub flag: a 497 on system.data_skipping_indices failed the whole discovery"
+}

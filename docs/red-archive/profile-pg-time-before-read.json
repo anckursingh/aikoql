@@ -1,0 +1,9 @@
+{
+  "id": "profile-pg-time-before-read",
+  "pre_fix_commit": "3f1a24dad28053985247dd2667930c470525d8c3",
+  "command": "cargo test -p aikoql-postgres --test sample_rows a_time_budget_spent_before",
+  "captured_at": "2026-12-06T13:58:02Z",
+  "captured_head": "3f1a24dad28053985247dd2667930c470525d8c3",
+  "exit_code": 101,
+  "note": "CI's 1 ms time-budget test failed with 'db error': the statement timeout can cancel the catalog check, the counter query or the bind, and only a cancel during the read was a time stop. Reproduced by a second session holding the table's lock, so the bind waits out a 200 ms budget."
+}

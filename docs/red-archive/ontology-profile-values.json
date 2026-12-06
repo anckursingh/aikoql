@@ -1,0 +1,9 @@
+{
+  "id": "ontology-profile-values",
+  "pre_fix_commit": "eb88dd80b654d453805616487d527bae4728fe9d",
+  "command": "cargo test -p aikoql-ingestion --test profile_values",
+  "captured_at": "2026-12-06T06:05:29Z",
+  "captured_head": "eb88dd80b654d453805616487d527bae4728fe9d",
+  "exit_code": 101,
+  "note": "RED: there was no way to turn one column's sampled values into statistics (profile_values does not exist). GREEN: profile_values gives nulls, distinct and uniqueness exactly over the sample; an empty or all-null sample names what it could not measure; min, max, quantiles and top values only for a revealed column (numbers compare as numbers), otherwise unknown for privacy; masked patterns with counts; outliers counted for finite numbers only. Seeded property test (2,000 seeds of hostile Unicode, controls and punctuation): a pattern holds only A, a, 9, ?, ASCII punctuation and spaces, at most 32 characters, at most 5 per column, and no value reaches the profile. Mutation: keeping non-ASCII characters in a pattern fails the property test."
+}

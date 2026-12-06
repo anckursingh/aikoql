@@ -1,0 +1,22 @@
+
+running 1 test
+sources::introspect::tests::live_postgres_an_excluded_column_the_role_cannot_read_is_never_asked_for --- FAILED
+
+failures:
+
+---- sources::introspect::tests::live_postgres_an_excluded_column_the_role_cannot_read_is_never_asked_for stdout ----
+
+thread 'sources::introspect::tests::live_postgres_an_excluded_column_the_role_cannot_read_is_never_asked_for' (24604950) panicked at crates/services/api/mcp/src/sources/introspect.rs:2249:9:
+assertion `left == right` failed
+  left: ("none", 0)
+ right: ("key_order", 100)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    sources::introspect::tests::live_postgres_an_excluded_column_the_role_cannot_read_is_never_asked_for
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 609 filtered out; finished in 0.21s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

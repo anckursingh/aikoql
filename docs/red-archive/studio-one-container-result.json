@@ -1,0 +1,9 @@
+{
+  "id": "studio-one-container-result",
+  "pre_fix_commit": "8717ac56646ec7618aa05e44a6f87903cec417a9",
+  "command": "node tests/e2e/studio/run.js",
+  "captured_at": "2026-12-06T13:14:03Z",
+  "captured_head": "8717ac56646ec7618aa05e44a6f87903cec417a9",
+  "exit_code": 1,
+  "note": "The discover result line said '1 containers' (and '1 references'); the source card already said '1 container'."
+}

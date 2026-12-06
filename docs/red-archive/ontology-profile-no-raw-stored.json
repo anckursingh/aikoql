@@ -1,0 +1,9 @@
+{
+  "id": "ontology-profile-no-raw-stored",
+  "pre_fix_commit": "e20bc9b533a10ed7dc1e5cc29c7466a3d726d9e9",
+  "command": "cargo test -q -p aikoql --bin aikoql no_raw_value_of_a_hidden",
+  "captured_at": "2026-12-06T07:16:04Z",
+  "captured_head": "e20bc9b533a10ed7dc1e5cc29c7466a3d726d9e9",
+  "exit_code": 101,
+  "note": "RED on a mutation of the generic profile loop: every column was treated as revealed, so the top values of the hidden email column were stored and the store's own bytes held canaryMail. GREEN is the loop as committed: a scan of every key and value in the storage engine, and the reply sent to the caller, hold no value of an unrevealed or excluded column. The revealed column's values are found in the same scan, so the scan can see a value when one is stored."
+}

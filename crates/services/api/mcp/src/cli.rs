@@ -62,7 +62,7 @@ pub(crate) fn print_usage() {
         "  --follow HOST:PORT       Serve as a read replica of that leader (writes answer NOT_LEADER)\n",
         "  --archive DIR|s3://BUCKET[/PREFIX] [--archive-log-ms MS] [--archive-snapshot-secs S] [--archive-keep N]  Continuous archive (PITR)\n",
         "  --ha-lease PATH|s3://BUCKET/KEY|k8s://NS/NAME --ha-node ID [--ha-ttl-ms MS]  Automatic failover on a shared lease\n",
-        "  --tool-profile P        Tools listed to agents: \"full\" (default, 113 tools, ~14,500 tokens a turn), \"core\" (13) or \"code\" (4: a code lookup, ~900)\n",
+        "  --tool-profile P        Tools listed to agents: \"full\" (default, 115 tools, ~15,000 tokens a turn), \"core\" (13) or \"code\" (4: a code lookup, ~900)\n",
         "  --embedding-provider P  Embedding provider: \"candle\" (default), \"http\", or \"ollama\"\n",
         "  --embedding-base-url U  OpenAI-compatible base URL (default: http://localhost:11434)\n",
         "  --embedding-model M     Model id: a local model installed with `model install` (default: sentence-transformers/all-MiniLM-L6-v2), or with the http provider an endpoint model (default: nomic-embed-text)\n",

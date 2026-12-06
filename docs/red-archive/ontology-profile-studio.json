@@ -1,0 +1,9 @@
+{
+  "id": "ontology-profile-studio",
+  "pre_fix_commit": "a3094aa78f6a849f7ed393cb936d8b35465a9fdb",
+  "command": "node tests/e2e/studio/run.js",
+  "captured_at": "2026-12-06T11:16:15Z",
+  "captured_head": "a3094aa78f6a849f7ed393cb936d8b35465a9fdb",
+  "exit_code": 1,
+  "note": "RED: the built Studio had no Profile button, no profile view and no warnings; a run whose indexes became unknown read as +0 -0 fields"
+}

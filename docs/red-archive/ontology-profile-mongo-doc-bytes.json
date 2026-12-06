@@ -1,0 +1,9 @@
+{
+  "id": "ontology-profile-mongo-doc-bytes",
+  "pre_fix_commit": "af2aa32709a9ccd54ef478cbc121577421ab3b22",
+  "command": "cargo test -q -p aikoql-mongodb --test sample_docs",
+  "captured_at": "2026-12-06T11:45:46Z",
+  "captured_head": "af2aa32709a9ccd54ef478cbc121577421ab3b22",
+  "exit_code": 101,
+  "note": "RED (Codex review finding): a Mongo sample kept a whole document past the byte budget, 5 MB against 1 MiB"
+}

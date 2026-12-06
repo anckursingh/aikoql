@@ -1,0 +1,9 @@
+{
+  "id": "studio-profile-intro",
+  "pre_fix_commit": "818a1c536c98439f621732f487e414ead9978d8d",
+  "command": "node tests/e2e/studio/run.js",
+  "captured_at": "2026-12-06T13:22:41Z",
+  "captured_head": "818a1c536c98439f621732f487e414ead9978d8d",
+  "exit_code": 1,
+  "note": "The Data Sources intro named every button but Profile."
+}

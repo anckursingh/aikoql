@@ -1818,8 +1818,8 @@ fn src_mongo_sampled_profile_reports_presence_and_types() {
     );
     let conn =
         aikoql_mongodb::MongoConnector::connect(&live.mongo_uri, &live.mongo_db).expect("mongo");
-    let stats = conn
-        .introspect_collection_sampled(coll, 100)
+    let (stats, _) = conn
+        .introspect_collection_sampled(coll, 100, 1_000)
         .expect("sampled");
     let age = stats.iter().find(|s| s.name == "age").expect("age");
     assert_eq!(age.types, ["Int32", "Null", "String"]);

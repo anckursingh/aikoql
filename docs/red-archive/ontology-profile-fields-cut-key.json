@@ -1,0 +1,9 @@
+{
+  "id": "ontology-profile-fields-cut-key",
+  "pre_fix_commit": "670eb1fb9c5bc4852243c226eacbc104de842b07",
+  "command": "cargo test -q -p aikoql-ingestion --lib a_cut_field_list",
+  "captured_at": "2026-12-06T09:41:04Z",
+  "captured_head": "670eb1fb9c5bc4852243c226eacbc104de842b07",
+  "exit_code": 101,
+  "note": "RED: the pinned _id counted as the last kept name, so a cut PascalCase tail (sorting below _id) read as removed fields"
+}

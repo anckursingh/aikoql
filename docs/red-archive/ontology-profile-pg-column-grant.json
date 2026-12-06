@@ -1,0 +1,9 @@
+{
+  "id": "ontology-profile-pg-column-grant",
+  "pre_fix_commit": "880a7aea1e8219c637f0ed1fa7a40df78bb3077e",
+  "command": "cargo test -q -p aikoql --bin aikoql live_postgres_an_excluded",
+  "captured_at": "2026-12-06T07:13:09Z",
+  "captured_head": "880a7aea1e8219c637f0ed1fa7a40df78bb3077e",
+  "exit_code": 101,
+  "note": "RED on a mutation of the generic profile loop: the exclusion check was disabled, so the profile asked Postgres for \"SSN\", which the role holds only REFERENCES on; the server refused the read and the table came back unprofiled (none, 0 rows) instead of key_order with 100 rows. GREEN is the loop as committed: the role, which has SELECT on id and name only, profiles the table, so the server never served the excluded column. The same role without the exclusion is refused, which shows the grant is what does the proving."
+}

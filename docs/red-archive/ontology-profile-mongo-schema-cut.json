@@ -1,0 +1,9 @@
+{
+  "id": "ontology-profile-mongo-schema-cut",
+  "pre_fix_commit": "9a55371c44b148289294867e04ee0eed6fc0f3c2",
+  "command": "cargo test -q -p aikoql --bin aikoql -- live_mongo_hostile indexes_that_could_not_be_read",
+  "captured_at": "2026-12-06T09:31:05Z",
+  "captured_head": "9a55371c44b148289294867e04ee0eed6fc0f3c2",
+  "exit_code": 101,
+  "note": "RED with stubs: the live schema pass of a 3000-field document kept 3072 fields; no warning for a cut list"
+}

@@ -272,8 +272,8 @@ pub use reconcile::{
 mod connector_bridge;
 pub use connector_bridge::{
     class_name_for_container, connector_metadata_to_ir, discover_connector_schema, CheckInfo,
-    ConnectorMetadata, ContainerInfo, FieldInfo, FieldProfile, IndexInfo, Provenance,
-    ReferenceInfo,
+    ConnectorMetadata, ContainerInfo, ContainerProfile, FieldInfo, FieldProfile, IndexInfo,
+    ProfileBudget, Provenance, ReferenceInfo, Unknown, ValueCount,
 };
 
 mod ontology_draft;
@@ -283,6 +283,8 @@ pub use ontology_draft::{
     ClassStatus, DefinitionDraft, DraftClass, LinkSpec, SourceInput,
 };
 mod ontology_suggest;
+mod profile;
+pub use profile::profile_values;
 pub mod proposal_adapters;
 pub use ontology_suggest::{
     published_view, suggest_identities, suggest_links, suggest_merges, suggest_merges_counted,

@@ -30,6 +30,8 @@ pub struct ColumnInfo {
 pub struct TableSchema {
     pub name: String,
     pub columns: Vec<ColumnInfo>,
+    /// The primary key's columns in key order (not declaration order).
+    pub primary_key: Vec<String>,
     pub row_count: i64,
     /// Column groups under a UNIQUE constraint or unique index (single and composite).
     pub unique_groups: Vec<Vec<String>>,
@@ -47,6 +49,20 @@ pub struct ForeignKeyInfo {
     pub child_columns: Vec<String>,
     pub parent_table: String,
     pub parent_columns: Vec<String>,
+}
+
+/// A bounded sample of a few columns, every value as text (`None` is NULL, a blob is hex).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Sample {
+    pub rows: Vec<Vec<Option<String>>>,
+    /// Bytes of the values kept.
+    pub bytes: u64,
+    /// The budget that ended the read early: `"bytes"` or `"time"`.
+    pub stopped: Option<&'static str>,
+    /// The rows came in key order (a key was named), not first rows.
+    pub ordered: bool,
+    /// SQLite's count of virtual-machine steps the statement took.
+    pub vm_steps: u64,
 }
 
 // ---------------------------------------------------------------------------
@@ -177,9 +193,13 @@ impl SqliteConnector {
             .map_err(|e| format!("query table_info: {}", e))?;
 
         let mut columns = Vec::new();
+        let mut key: Vec<(i64, String)> = Vec::new();
         for r in col_rows {
             let (name, col_type, notnull, pk_order) =
                 r.map_err(|e| format!("column row: {}", e))?;
+            if pk_order > 0 {
+                key.push((pk_order, name.clone()));
+            }
             columns.push(ColumnInfo {
                 name,
                 sqlite_type: col_type,
@@ -204,9 +224,11 @@ impl SqliteConnector {
             -1
         };
 
+        key.sort();
         Ok(TableSchema {
             name: table_name.to_string(),
             columns,
+            primary_key: key.into_iter().map(|(_, n)| n).collect(),
             row_count: count,
             unique_groups: self.unique_groups(table_name)?,
         })
@@ -351,6 +373,125 @@ impl SqliteConnector {
             schemas.push(self.introspect_table(t)?);
         }
         Ok(schemas)
+    }
+
+    /// At most `limit` rows of `columns`, ordered by `order_by` when it names a key (else first rows).
+    /// Values are cut to `max_chars` in the statement; reading stops once `max_bytes` are kept or after
+    /// `max_ms`, and either budget gives a partial sample, not an error. The byte budget charges each cell
+    /// at least one byte, so memory stays bounded however wide the rows are.
+    #[allow(clippy::too_many_arguments)]
+    pub fn sample_rows(
+        &mut self,
+        table: &str,
+        columns: &[&str],
+        order_by: &[&str],
+        limit: u64,
+        max_chars: usize,
+        max_bytes: u64,
+        max_ms: u64,
+    ) -> Result<Sample, String> {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        if columns.is_empty() {
+            return Err(format!("sample {table}: no columns"));
+        }
+        let q = |n: &str| format!("\"{}\"", n.replace('"', "\"\""));
+        let cut = max_chars.min(i32::MAX as usize);
+        let cols: Vec<String> = columns
+            .iter()
+            .map(|c| format!("substr({}, 1, {cut})", q(c)))
+            .collect();
+        let order = if order_by.is_empty() {
+            String::new()
+        } else {
+            let keys: Vec<String> = order_by.iter().map(|k| q(k)).collect();
+            format!(" ORDER BY {}", keys.join(", "))
+        };
+        let sql = format!(
+            "SELECT {} FROM {}{order} LIMIT {}",
+            cols.join(", "),
+            q(table),
+            limit.min(i64::MAX as u64)
+        );
+        let timed_out = std::sync::Arc::new(AtomicBool::new(false));
+        let (flag, start) = (timed_out.clone(), std::time::Instant::now());
+        let budget = std::time::Duration::from_millis(max_ms);
+        self.conn
+            .progress_handler(
+                1_000,
+                Some(move || {
+                    let over = start.elapsed() >= budget;
+                    if over {
+                        flag.store(true, Ordering::Relaxed);
+                    }
+                    over
+                }),
+            )
+            .map_err(|e| format!("sample {table}: {e}"))?;
+        let out = self.read_sample(&sql, columns.len(), cut, max_bytes, &timed_out);
+        let cleared = self.conn.progress_handler(0, None::<fn() -> bool>);
+        let mut s = out
+            .and_then(|s| cleared.map(|()| s))
+            .map_err(|e| format!("sample {table}: {e}"))?;
+        s.ordered = !order_by.is_empty();
+        Ok(s)
+    }
+
+    fn read_sample(
+        &self,
+        sql: &str,
+        width: usize,
+        max_chars: usize,
+        max_bytes: u64,
+        timed_out: &std::sync::atomic::AtomicBool,
+    ) -> rusqlite::Result<Sample> {
+        use rusqlite::types::ValueRef;
+        let mut stmt = self.conn.prepare(sql)?;
+        let mut s = Sample::default();
+        // the budget charges every cell at least a byte: a wide row of NULLs still costs memory
+        let mut charged = 0u64;
+        {
+            let mut rows = stmt.query([])?;
+            loop {
+                let row = match rows.next() {
+                    Ok(Some(r)) => r,
+                    Ok(None) => break,
+                    // our own time budget interrupted the statement: keep what was read
+                    Err(_) if timed_out.load(std::sync::atomic::Ordering::Relaxed) => {
+                        s.stopped = Some("time");
+                        break;
+                    }
+                    Err(e) => return Err(e),
+                };
+                if charged >= max_bytes {
+                    s.stopped = Some("bytes");
+                    break;
+                }
+                let mut vals = Vec::with_capacity(width);
+                for i in 0..width {
+                    let v = match row.get_ref(i)? {
+                        ValueRef::Null => None,
+                        ValueRef::Integer(n) => Some(n.to_string()),
+                        ValueRef::Real(x) => Some(x.to_string()),
+                        ValueRef::Text(t) => Some(String::from_utf8_lossy(t).into_owned()),
+                        ValueRef::Blob(b) => Some(
+                            b.iter()
+                                .map(|x| format!("{x:02x}"))
+                                .collect::<String>()
+                                .chars()
+                                .take(max_chars)
+                                .collect(),
+                        ),
+                    };
+                    let len = v.as_ref().map_or(0, |v| v.len() as u64);
+                    s.bytes += len;
+                    charged += len.max(1);
+                    vals.push(v);
+                }
+                s.rows.push(vals);
+            }
+        }
+        s.vm_steps = stmt.get_status(rusqlite::StatementStatus::VmStep) as u64;
+        Ok(s)
     }
 
     // ------------------------------------------------------------------
@@ -875,5 +1016,51 @@ mod tests {
         );
         let (objs, cut) = c.import_table_limited(&schema, None, 0).unwrap();
         assert_eq!((objs.len(), cut), (0, true));
+    }
+
+    /// SQLite's authorizer sees every column a statement reads, ORDER BY keys included; it records here,
+    /// never denies (a denied read would only look like an unreadable table).
+    #[test]
+    fn a_sample_reads_only_the_columns_it_names() {
+        use rusqlite::hooks::{AuthAction, Authorization};
+        use std::sync::{Arc, Mutex};
+        let path = std::env::temp_dir().join(format!("authz-{}.sqlite", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT, ssn TEXT, k TEXT);
+                 INSERT INTO t VALUES (1, 'a', 's1', 'x'), (2, 'b', 's2', 'y');",
+            )
+            .unwrap();
+        let mut c = SqliteConnector::open_read_only(path.to_str().unwrap(), 1_000).unwrap();
+        let seen = Arc::new(Mutex::new(std::collections::BTreeSet::new()));
+        let log = seen.clone();
+        c.conn
+            .authorizer(Some(move |ctx: rusqlite::hooks::AuthContext<'_>| {
+                if let AuthAction::Read {
+                    table_name,
+                    column_name,
+                } = ctx.action
+                {
+                    if table_name == "t" {
+                        log.lock().unwrap().insert(column_name.to_string());
+                    }
+                }
+                Authorization::Allow
+            }))
+            .unwrap();
+        let s = c
+            .sample_rows("t", &["name", "k"], &["id"], 10, 64, 1 << 20, 60_000)
+            .unwrap();
+        assert_eq!(s.rows.len(), 2);
+        let read: Vec<String> = seen.lock().unwrap().iter().cloned().collect();
+        assert_eq!(read, ["id", "k", "name"], "ssn is never read");
+        seen.lock().unwrap().clear();
+        c.sample_rows("t", &["name"], &[], 10, 64, 1 << 20, 60_000)
+            .unwrap();
+        let read: Vec<String> = seen.lock().unwrap().iter().cloned().collect();
+        assert_eq!(read, ["name"]);
+        let _ = std::fs::remove_file(path);
     }
 }

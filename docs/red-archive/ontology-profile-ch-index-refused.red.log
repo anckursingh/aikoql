@@ -1,0 +1,20 @@
+
+running 1 test
+tests::refused_skip_indexes_are_unknown_and_the_rest_is_still_discovered --- FAILED
+
+failures:
+
+---- tests::refused_skip_indexes_are_unknown_and_the_rest_is_still_discovered stdout ----
+
+thread 'tests::refused_skip_indexes_are_unknown_and_the_rest_is_still_discovered' (24721388) panicked at crates/providers/clickhouse/src/lib.rs:1161:60:
+called `Result::unwrap()` on an `Err` value: "clickhouse returned HTTP 500: Code: 497. DB::Exception: peek: Not enough privileges. (ACCESS_DENIED)"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    tests::refused_skip_indexes_are_unknown_and_the_rest_is_still_discovered
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 19 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p aikoql-clickhouse --lib`
+EXIT=101

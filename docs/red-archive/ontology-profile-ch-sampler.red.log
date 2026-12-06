@@ -1,0 +1,83 @@
+error[E0599]: no method named `sample_rows` found for struct `ClickHouseConnector` in the current scope
+  --> crates/providers/clickhouse/tests/sample_rows.rs:58:10
+   |
+57 |       let s = c
+   |  _____________-
+58 | |         .sample_rows("t", &["name", "note"], &["id"], 50, 64, 1 << 20, 60_000)
+   | |         -^^^^^^^^^^^ method not found in `ClickHouseConnector`
+   | |_________|
+   |
+
+error[E0599]: no method named `sample_rows` found for struct `ClickHouseConnector` in the current scope
+  --> crates/providers/clickhouse/tests/sample_rows.rs:67:10
+   |
+66 |       let first = c
+   |  _________________-
+67 | |         .sample_rows("t", &["name"], &[], 50, 64, 1 << 20, 60_000)
+   | |         -^^^^^^^^^^^ method not found in `ClickHouseConnector`
+   | |_________|
+   |
+
+error[E0599]: no method named `sample_rows` found for struct `ClickHouseConnector` in the current scope
+  --> crates/providers/clickhouse/tests/sample_rows.rs:85:10
+   |
+84 |       let s = c
+   |  _____________-
+85 | |         .sample_rows("t", &["note"], &[], 1_000, 10, 1 << 20, 60_000)
+   | |         -^^^^^^^^^^^ method not found in `ClickHouseConnector`
+   | |_________|
+   |
+
+error[E0599]: no method named `sample_rows` found for struct `ClickHouseConnector` in the current scope
+  --> crates/providers/clickhouse/tests/sample_rows.rs:95:10
+   |
+94 |       let s = c
+   |  _____________-
+95 | |         .sample_rows("t", &["note"], &["id"], 5_000, 64, 2_000, 60_000)
+   | |         -^^^^^^^^^^^ method not found in `ClickHouseConnector`
+   | |_________|
+   |
+
+error[E0599]: no method named `sample_rows` found for struct `ClickHouseConnector` in the current scope
+   --> crates/providers/clickhouse/tests/sample_rows.rs:114:10
+    |
+113 |       let s = c
+    |  _____________-
+114 | |         .sample_rows("v", &["a", "b", "c", "d", "e"], &[], 10, 64, 1 << 20, 60_000)
+    | |         -^^^^^^^^^^^ method not found in `ClickHouseConnector`
+    | |_________|
+    |
+
+error[E0599]: no method named `sample_rows` found for struct `ClickHouseConnector` in the current scope
+   --> crates/providers/clickhouse/tests/sample_rows.rs:142:10
+    |
+141 |       let s = c
+    |  _____________-
+142 | |         .sample_rows(
+    | |         -^^^^^^^^^^^ method not found in `ClickHouseConnector`
+    | |_________|
+    |
+
+error[E0599]: no method named `sample_rows` found for struct `ClickHouseConnector` in the current scope
+   --> crates/providers/clickhouse/tests/sample_rows.rs:157:10
+    |
+156 |       assert!(c
+    |  _____________-
+157 | |         .sample_rows("no_such", &["a"], &[], 5, 64, 1 << 20, 60_000)
+    | |         -^^^^^^^^^^^ method not found in `ClickHouseConnector`
+    | |_________|
+    |
+
+error[E0599]: no method named `sample_rows` found for struct `ClickHouseConnector` in the current scope
+   --> crates/providers/clickhouse/tests/sample_rows.rs:172:10
+    |
+171 |       let s = c
+    |  _____________-
+172 | |         .sample_rows("t", &["name"], &["note"], 10, 64, 1 << 20, 1)
+    | |         -^^^^^^^^^^^ method not found in `ClickHouseConnector`
+    | |_________|
+    |
+
+For more information about this error, try `rustc --explain E0599`.
+error: could not compile `aikoql-clickhouse` (test "sample_rows") due to 8 previous errors
+EXIT=101

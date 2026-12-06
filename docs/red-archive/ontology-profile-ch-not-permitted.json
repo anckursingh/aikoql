@@ -1,0 +1,9 @@
+{
+  "id": "ontology-profile-ch-not-permitted",
+  "pre_fix_commit": "9f8c04afb06dc732b68700a8560da2f3a81b533f",
+  "command": "cargo test -q -p aikoql-clickhouse --lib a_refused_sample",
+  "captured_at": "2026-12-06T07:21:09Z",
+  "captured_head": "9f8c04afb06dc732b68700a8560da2f3a81b533f",
+  "exit_code": 101,
+  "note": "RED on the ClickHouse sampler with the exception-code check removed: the reply a 24.8 server really sends a user holding SHOW but not SELECT (HTTP 500, X-ClickHouse-Exception-Code 497, body captured from a throwaway clickhouse-server:24.8 with access management) came back as the server's text. GREEN: code 497 alone makes the error exactly NOT_PERMITTED; a body reading 'not permitted' under another code stays an ordinary failure. End to end against that server, the restricted user's profile listed both columns in the schema and marked them not_permitted. Found there: discovery itself needs SELECT on system.data_skipping_indices, which a SHOW-only user lacks."
+}

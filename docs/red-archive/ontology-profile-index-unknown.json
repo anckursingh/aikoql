@@ -1,0 +1,9 @@
+{
+  "id": "ontology-profile-index-unknown",
+  "pre_fix_commit": "8a768d8f8b77b45a91b202ffebf23e60db97a936",
+  "command": "cargo test -q -p aikoql-ingestion --lib indexes_the_source_would_not_show",
+  "captured_at": "2026-12-06T09:23:30Z",
+  "captured_head": "8a768d8f8b77b45a91b202ffebf23e60db97a936",
+  "exit_code": 101,
+  "note": "RED with only stub fields: unknown indexes must have their own fingerprint and diff entry, distinct from none"
+}

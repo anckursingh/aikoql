@@ -1,0 +1,9 @@
+{
+  "id": "ontology-profile-ch-invalid-utf8",
+  "pre_fix_commit": "7142f9b5d91420c1e0d2c957f8b7cd8fe4ffb67e",
+  "command": "cargo test -q -p aikoql --bin aikoql live_clickhouse_hostile",
+  "captured_at": "2026-12-06T07:36:54Z",
+  "captured_head": "7142f9b5d91420c1e0d2c957f8b7cd8fe4ffb67e",
+  "exit_code": 101,
+  "note": "RED on the ClickHouse sampler without output_format_json_validate_utf8: a String column holding bytes that are not UTF-8 (unhex('FFFE00C3')) reached the JSON reply as raw bytes, the reply could not be parsed, and the whole table came back unprofiled (none, 0 rows) though every other column was fine. GREEN: the server replaces invalid sequences with U+FFFD, as the SQLite reader does on its side, and the table is profiled in key order. The import path has the same raw-bytes behaviour; it is left for the owner to rule on, since replacing bytes there would change imported data."
+}

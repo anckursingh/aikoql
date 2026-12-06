@@ -1,0 +1,9 @@
+{
+  "id": "ontology-profile-pg-not-permitted",
+  "pre_fix_commit": "9f8c04afb06dc732b68700a8560da2f3a81b533f",
+  "command": "cargo test -q -p aikoql --bin aikoql live_postgres_",
+  "captured_at": "2026-12-06T07:19:21Z",
+  "captured_head": "9f8c04afb06dc732b68700a8560da2f3a81b533f",
+  "exit_code": 101,
+  "note": "RED against the committed code: a Postgres role with REFERENCES on every column and no SELECT anywhere still gets its schema, but its refused profile read was reported as unsupported, the same as a connector that cannot measure. The control half of the column-grant test showed the same. GREEN: the Postgres sampler returns exactly NOT_PERMITTED for SQLSTATE 42501, and the profile loop reports not_permitted for each column, ahead of the time check so a late refusal is still a refusal."
+}

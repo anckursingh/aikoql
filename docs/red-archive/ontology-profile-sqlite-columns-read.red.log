@@ -1,0 +1,22 @@
+
+running 1 test
+tests::a_sample_reads_only_the_columns_it_names --- FAILED
+
+failures:
+
+---- tests::a_sample_reads_only_the_columns_it_names stdout ----
+
+thread 'tests::a_sample_reads_only_the_columns_it_names' (24602753) panicked at crates/providers/sqlite/src/lib.rs:1058:9:
+assertion `left == right` failed: ssn is never read
+  left: ["id", "k", "name", "ssn"]
+ right: ["id", "k", "name"]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    tests::a_sample_reads_only_the_columns_it_names
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 15 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p aikoql-sqlite --lib`
+EXIT=101

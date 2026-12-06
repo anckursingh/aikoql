@@ -1,0 +1,9 @@
+{
+  "id": "ontology-profile-neo4j-sampler",
+  "pre_fix_commit": "9fb9fc238402f55a4efe384738d2a3554c748237",
+  "command": "env PATH=/Users/pukku/.cargo/bin:/Users/pukku/.rustup/toolchains/esp/xtensa-esp-elf/esp-16.1.0_20260609/xtensa-esp-elf/bin:/Users/pukku/.rustup/toolchains/esp/xtensa-esp-elf/esp-16.1.0_20260609/xtensa-esp-elf/bin:/Users/pukku/.cargo/bin:/Users/pukku/.local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/System/Cryptexes/App/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/local/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/appleinternal/bin:/pkg/env/global/bin:/Library/Apple/usr/bin:/opt/homebrew/bin:/Users/pukku/.rustup/toolchains/esp/xtensa-esp-elf/esp-16.1.0_20260609/xtensa-esp-elf/bin:/Users/pukku/.cargo/bin:/Users/pukku/.local/bin:/opt/homebrew/sbin:/Users/pukku/.docker/bin:/Users/pukku/.docker/bin AIKOQL_TEST_NEO4J_URI=http://127.0.0.1:7474 AIKOQL_TEST_NEO4J_USER=neo4j AIKOQL_TEST_NEO4J_PASSWORD=password-dev-only cargo test -q -p aikoql-neo4j --test sample_nodes",
+  "captured_at": "2026-12-06T06:48:46Z",
+  "captured_head": "9fb9fc238402f55a4efe384738d2a3554c748237",
+  "exit_code": 101,
+  "note": "RED: Neo4jConnector::sample_nodes did not exist (6 E0599). GREEN (live, ontobench Neo4j 5.26 community): WITH n LIMIT $limit; property names as a parameter; strings cut in the statement with IS :: STRING (Neo4j 5.9+); the max-execution-time header makes the server end the transaction (TransactionTimedOutClientConfiguration) and the sample is empty with stopped time. No per-query read counter exists over the HTTP API. Mutations: no LIMIT returns 20,000 rows; no header lets the 300,000-node read finish and the time test fails."
+}

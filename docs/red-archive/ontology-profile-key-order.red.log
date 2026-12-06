@@ -1,0 +1,32 @@
+
+running 36 tests
+............................ 28/36
+sources::introspect::tests::a_composite_key_is_read_in_key_order_not_column_order --- FAILED
+. 30/36
+sources::introspect::tests::live_postgres_profile_mode_reads_within_budget_and_matches_names_exactly --- FAILED
+.....
+failures:
+
+---- sources::introspect::tests::a_composite_key_is_read_in_key_order_not_column_order stdout ----
+
+thread 'sources::introspect::tests::a_composite_key_is_read_in_key_order_not_column_order' (24560732) panicked at crates/services/api/mcp/src/sources/introspect.rs:1172:9:
+assertion `left == right` failed
+  left: Some("20000")
+ right: Some("100")
+
+---- sources::introspect::tests::live_postgres_profile_mode_reads_within_budget_and_matches_names_exactly stdout ----
+
+thread 'sources::introspect::tests::live_postgres_profile_mode_reads_within_budget_and_matches_names_exactly' (24560771) panicked at crates/services/api/mcp/src/sources/introspect.rs:2008:9:
+assertion `left == right` failed
+  left: Some("20000")
+ right: Some("100")
+
+
+failures:
+    sources::introspect::tests::a_composite_key_is_read_in_key_order_not_column_order
+    sources::introspect::tests::live_postgres_profile_mode_reads_within_budget_and_matches_names_exactly
+
+test result: FAILED. 34 passed; 2 failed; 0 ignored; 0 measured; 570 filtered out; finished in 1.11s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

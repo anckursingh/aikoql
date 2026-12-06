@@ -1,0 +1,9 @@
+{
+  "id": "ontology-profile-ch-query-log",
+  "pre_fix_commit": "880a7aea1e8219c637f0ed1fa7a40df78bb3077e",
+  "command": "cargo test -q -p aikoql --bin aikoql live_clickhouse_the_query_log",
+  "captured_at": "2026-12-06T07:14:04Z",
+  "captured_head": "880a7aea1e8219c637f0ed1fa7a40df78bb3077e",
+  "exit_code": 101,
+  "note": "RED on a mutation of the generic profile loop: the exclusion check was disabled, and ClickHouse's own system.query_log lists staff.SSN among the columns the profile read. GREEN is the loop as committed: the log's columns for every finished read of the test database name staff.name and never staff.SSN, and the profile itself read 100 rows in key order, so the check cannot pass vacuously."
+}

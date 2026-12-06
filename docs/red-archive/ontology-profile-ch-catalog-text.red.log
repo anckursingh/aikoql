@@ -1,0 +1,20 @@
+
+running 1 test
+tests::a_refused_sample_is_not_permitted_and_only_the_code_says_so --- FAILED
+
+failures:
+
+---- tests::a_refused_sample_is_not_permitted_and_only_the_code_says_so stdout ----
+
+thread 'tests::a_refused_sample_is_not_permitted_and_only_the_code_says_so' (24625603) panicked at crates/providers/clickhouse/src/lib.rs:1142:9:
+not permitted
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    tests::a_refused_sample_is_not_permitted_and_only_the_code_says_so
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 18 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p aikoql-clickhouse --lib`
+EXIT=101

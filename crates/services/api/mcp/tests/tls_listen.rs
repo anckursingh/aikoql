@@ -54,6 +54,16 @@ fn tmp(name: &str) -> PathBuf {
     p
 }
 
+/// One test at a time. Each picks free ports by binding and releasing them, then starts a server on
+/// them; a sibling test's server starting in between could take one of those ports, so this test's
+/// client reached the wrong server and was reset (8-9 of 25 runs failed under CPU load in parallel,
+/// 0 of 25 serially).
+fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    // a failed test poisons the lock; the next one still runs
+    ONE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 struct Server(Child);
 impl Drop for Server {
     fn drop(&mut self) {
@@ -154,6 +164,7 @@ fn strs(v: &[String]) -> Vec<&str> {
 /// handshake, a write and a read back, several frames each way.
 #[test]
 fn tls001_mcp_over_tls_on_any_interface() {
+    let _one = one_at_a_time();
     let (db, port) = (tmp("001"), free_port());
     let listen = format!("0.0.0.0:{port}");
     let _srv = serve(
@@ -190,6 +201,7 @@ fn tls001_mcp_over_tls_on_any_interface() {
 /// A plaintext client on the TLS port never gets a JSON-RPC answer.
 #[test]
 fn tls002_plaintext_client_is_not_served() {
+    let _one = one_at_a_time();
     let (db, port) = (tmp("002"), free_port());
     let listen = format!("127.0.0.1:{port}");
     let _srv = serve(
@@ -217,6 +229,7 @@ fn tls002_plaintext_client_is_not_served() {
 /// Without TLS a non-loopback bind still fails closed (exit 2).
 #[test]
 fn tls003_plaintext_non_loopback_still_refused() {
+    let _one = one_at_a_time();
     let db = tmp("003");
     let out = Command::new(bin())
         .args(["serve", "--listen", "0.0.0.0:0", "--tcp-token", "t::admin"])
@@ -236,6 +249,7 @@ fn tls003_plaintext_non_loopback_still_refused() {
 /// The framed native protocol rides the same TLS: HELLO answers HELLO.
 #[test]
 fn tls004_native_protocol_over_tls() {
+    let _one = one_at_a_time();
     let (db, mcp, native) = (tmp("004"), free_port(), free_port());
     let (l, n) = (format!("127.0.0.1:{mcp}"), format!("0.0.0.0:{native}"));
     let _srv = serve(
@@ -266,6 +280,7 @@ fn tls004_native_protocol_over_tls() {
 /// The env form (the Docker path): AIKOQL_TLS_CERT / AIKOQL_TLS_KEY.
 #[test]
 fn tls005_tls_from_the_environment() {
+    let _one = one_at_a_time();
     let (db, port) = (tmp("005"), free_port());
     let listen = format!("0.0.0.0:{port}");
     let env = [
@@ -281,6 +296,7 @@ fn tls005_tls_from_the_environment() {
 /// A certificate without its key (or the reverse) is a startup error.
 #[test]
 fn tls006_cert_and_key_go_together() {
+    let _one = one_at_a_time();
     let db = tmp("006");
     let out = Command::new(bin())
         .args([
@@ -308,6 +324,7 @@ fn tls006_cert_and_key_go_together() {
 /// waits outside the TLS lock, so the drain's socket close wakes it).
 #[test]
 fn tls007_shutdown_drains_an_open_tls_connection() {
+    let _one = one_at_a_time();
     let (db, port) = (tmp("007"), free_port());
     let listen = format!("127.0.0.1:{port}");
     let mut srv = serve(
@@ -367,6 +384,7 @@ fn https(port: u16, req: &str) -> String {
 /// certificate, on a non-loopback bind armed with allow_remote_http + a login.
 #[test]
 fn tls008_https_surface_on_any_interface() {
+    let _one = one_at_a_time();
     let (db, port) = (tmp("008"), free_port());
     let metrics = format!("0.0.0.0:{port}");
     let env = [
@@ -404,6 +422,7 @@ fn tls008_https_surface_on_any_interface() {
 /// session tokens must not cross the network in plaintext.
 #[test]
 fn tls009_remote_plaintext_http_refused() {
+    let _one = one_at_a_time();
     let db = tmp("009");
     let mut child = Command::new(bin())
         .args(["serve", "--metrics-addr", "0.0.0.0:0"])
@@ -448,6 +467,7 @@ fn tls009_remote_plaintext_http_refused() {
 /// drain's socket close there, only by the read-timeout wake.
 #[test]
 fn tls010_shutdown_drains_an_open_plain_connection() {
+    let _one = one_at_a_time();
     let (db, port) = (tmp("010"), free_port());
     let listen = format!("127.0.0.1:{port}");
     let mut srv = serve(&db, &["--listen", &listen], &[]);

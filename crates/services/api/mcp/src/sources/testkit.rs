@@ -46,6 +46,9 @@ pub(crate) fn sqlite_source(name: &str, tenant: Option<&str>) -> SourceConfig {
         max_containers: 500,
         timeout_secs: 3,
         import_max_rows: 100_000,
+        profile_max_bytes: 1 << 20,
+        exclude: Default::default(),
+        reveal: Default::default(),
     }
 }
 

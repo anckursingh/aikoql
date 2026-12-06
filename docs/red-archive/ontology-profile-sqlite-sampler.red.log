@@ -1,0 +1,125 @@
+   Compiling libc v0.2.189
+   Compiling typenum v1.20.1
+   Compiling cc v1.4.0
+   Compiling proc-macro2 v1.0.107
+   Compiling quote v1.0.47
+   Compiling zerocopy v0.8.56
+   Compiling memchr v2.8.3
+   Compiling serde_core v1.0.229
+   Compiling serde v1.0.229
+   Compiling hashbrown v0.17.1
+   Compiling bitflags v2.13.1
+   Compiling aho-corasick v1.1.5
+   Compiling smallvec v1.15.2
+   Compiling generic-array v0.14.7
+   Compiling hashlink v0.12.2
+   Compiling syn v3.0.3
+   Compiling ring v0.17.14
+   Compiling libsqlite3-sys v0.39.1
+   Compiling inout v0.1.4
+   Compiling block-buffer v0.10.4
+   Compiling regex-automata v0.4.18
+   Compiling getrandom v0.2.17
+   Compiling cpufeatures v0.2.17
+   Compiling rand_core v0.6.4
+   Compiling crypto-common v0.1.7
+   Compiling password-hash v0.5.0
+   Compiling universal-hash v0.5.1
+   Compiling cipher v0.4.4
+   Compiling digest v0.10.7
+   Compiling polyval v0.6.2
+   Compiling aead v0.5.2
+   Compiling ctr v0.9.2
+   Compiling ghash v0.5.1
+   Compiling aes v0.8.4
+   Compiling chacha20 v0.9.1
+   Compiling blake2 v0.10.6
+   Compiling poly1305 v0.8.0
+   Compiling sha2 v0.10.9
+   Compiling argon2 v0.5.3
+   Compiling aes-gcm v0.10.3
+   Compiling chacha20poly1305 v0.10.1
+   Compiling hmac v0.12.1
+   Compiling regex v1.13.1
+   Compiling tokio-macros v2.7.2
+   Compiling serde_derive v1.0.229
+   Compiling ppv-lite86 v0.2.21
+   Compiling tokio v1.53.1
+   Compiling rand_chacha v0.3.1
+   Compiling rand v0.8.7
+   Compiling rusqlite v0.41.1
+   Compiling aikoql-kernel v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/kernel)
+   Compiling aikoql-sqlite v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/providers/sqlite)
+error[E0599]: no method named `sample_rows` found for struct `SqliteConnector` in the current scope
+  --> crates/providers/sqlite/tests/sample_rows.rs:32:10
+   |
+31 |       let s = c
+   |  _____________-
+32 | |         .sample_rows("t", &["name", "note"], &["id"], 50, 64, 1 << 20, 60_000)
+   | |         -^^^^^^^^^^^ method not found in `SqliteConnector`
+   | |_________|
+   |
+
+error[E0599]: no method named `sample_rows` found for struct `SqliteConnector` in the current scope
+  --> crates/providers/sqlite/tests/sample_rows.rs:56:10
+   |
+55 |       let s = c
+   |  _____________-
+56 | |         .sample_rows("t", &["note"], &[], 1_000, 10, 1 << 20, 60_000)
+   | |         -^^^^^^^^^^^ method not found in `SqliteConnector`
+   | |_________|
+   |
+
+error[E0599]: no method named `sample_rows` found for struct `SqliteConnector` in the current scope
+  --> crates/providers/sqlite/tests/sample_rows.rs:66:10
+   |
+65 |       let s = c
+   |  _____________-
+66 | |         .sample_rows("t", &["note"], &["id"], 1_000, 80, 2_000, 60_000)
+   | |         -^^^^^^^^^^^ method not found in `SqliteConnector`
+   | |_________|
+   |
+
+error[E0599]: no method named `sample_rows` found for struct `SqliteConnector` in the current scope
+  --> crates/providers/sqlite/tests/sample_rows.rs:82:10
+   |
+81 |       let s = c
+   |  _____________-
+82 | |         .sample_rows("v", &["a", "b", "c"], &[], 10, 64, 1 << 20, 60_000)
+   | |         -^^^^^^^^^^^ method not found in `SqliteConnector`
+   | |_________|
+   |
+
+error[E0599]: no method named `sample_rows` found for struct `SqliteConnector` in the current scope
+   --> crates/providers/sqlite/tests/sample_rows.rs:105:10
+    |
+104 |       let s = c
+    |  _____________-
+105 | |         .sample_rows(
+    | |         -^^^^^^^^^^^ method not found in `SqliteConnector`
+    | |_________|
+    |
+
+error[E0599]: no method named `sample_rows` found for struct `SqliteConnector` in the current scope
+   --> crates/providers/sqlite/tests/sample_rows.rs:120:10
+    |
+119 |       assert!(c
+    |  _____________-
+120 | |         .sample_rows("no_such", &["a"], &[], 5, 64, 1 << 20, 60_000)
+    | |         -^^^^^^^^^^^ method not found in `SqliteConnector`
+    | |_________|
+    |
+
+error[E0599]: no method named `sample_rows` found for struct `SqliteConnector` in the current scope
+   --> crates/providers/sqlite/tests/sample_rows.rs:132:10
+    |
+131 |       let s = c
+    |  _____________-
+132 | |         .sample_rows("t", &["name"], &["note"], 10, 64, 1 << 20, 0)
+    | |         -^^^^^^^^^^^ method not found in `SqliteConnector`
+    | |_________|
+    |
+
+For more information about this error, try `rustc --explain E0599`.
+error: could not compile `aikoql-sqlite` (test "sample_rows") due to 7 previous errors
+EXIT=101

@@ -1,0 +1,20 @@
+
+running 1 test
+sources::introspect::tests::live_mongo_profiles_the_fields_of_the_documents_it_read --- FAILED
+
+failures:
+
+---- sources::introspect::tests::live_mongo_profiles_the_fields_of_the_documents_it_read stdout ----
+
+thread 'sources::introspect::tests::live_mongo_profiles_the_fields_of_the_documents_it_read' (24573444) panicked at crates/services/api/mcp/src/sources/introspect.rs:2171:46:
+no entry found for key
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    sources::introspect::tests::live_mongo_profiles_the_fields_of_the_documents_it_read
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 606 filtered out; finished in 0.19s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

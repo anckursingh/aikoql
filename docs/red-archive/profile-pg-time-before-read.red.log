@@ -1,0 +1,84 @@
+   Compiling libc v0.2.189
+   Compiling unicode-ident v1.0.24
+   Compiling proc-macro2 v1.0.107
+   Compiling quote v1.0.47
+   Compiling zeroize v1.9.0
+   Compiling zerocopy v0.8.56
+   Compiling cc v1.4.0
+   Compiling serde_core v1.0.229
+   Compiling smallvec v1.15.2
+   Compiling aho-corasick v1.1.5
+   Compiling serde v1.0.229
+   Compiling futures-task v0.3.33
+   Compiling futures-util v0.3.33
+   Compiling log v0.4.34
+   Compiling getrandom v0.2.17
+   Compiling cpufeatures v0.2.17
+   Compiling socket2 v0.6.5
+   Compiling mio v1.2.2
+   Compiling cpufeatures v0.3.0
+   Compiling rand_core v0.6.4
+   Compiling getrandom v0.4.3
+   Compiling sha2 v0.11.0
+   Compiling crypto-common v0.1.7
+   Compiling syn v3.0.3
+   Compiling rand v0.10.2
+   Compiling parking_lot_core v0.9.12
+   Compiling universal-hash v0.5.1
+   Compiling cipher v0.4.4
+   Compiling digest v0.10.7
+   Compiling ring v0.17.14
+   Compiling polyval v0.6.2
+   Compiling aead v0.5.2
+   Compiling chacha20 v0.9.1
+   Compiling postgres-protocol v0.6.12
+   Compiling ghash v0.5.1
+   Compiling aes v0.8.4
+   Compiling ctr v0.9.2
+   Compiling blake2 v0.10.6
+   Compiling parking_lot v0.12.5
+   Compiling poly1305 v0.8.0
+   Compiling password-hash v0.5.0
+   Compiling postgres-types v0.2.14
+   Compiling regex-automata v0.4.18
+   Compiling whoami v2.1.2
+   Compiling argon2 v0.5.3
+   Compiling chacha20poly1305 v0.10.1
+   Compiling aes-gcm v0.10.3
+   Compiling sha2 v0.10.9
+   Compiling hmac v0.12.1
+   Compiling tokio-macros v2.7.2
+   Compiling async-trait v0.1.91
+   Compiling serde_derive v1.0.229
+   Compiling regex v1.13.1
+   Compiling tokio v1.53.1
+   Compiling ppv-lite86 v0.2.21
+   Compiling rand_chacha v0.3.1
+   Compiling rand v0.8.7
+   Compiling tokio-util v0.7.19
+   Compiling aikoql-kernel v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/kernel)
+   Compiling tokio-postgres v0.7.18
+   Compiling postgres v0.19.14
+   Compiling aikoql-postgres v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/providers/postgres)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 7.85s
+     Running tests/sample_rows.rs (target/debug/deps/sample_rows-0b6baac3406be359)
+
+running 1 test
+test a_time_budget_spent_before_the_read_is_still_a_time_stop ... FAILED
+
+failures:
+
+---- a_time_budget_spent_before_the_read_is_still_a_time_stop stdout ----
+
+thread 'a_time_budget_spent_before_the_read_is_still_a_time_stop' (25412631) panicked at crates/providers/postgres/tests/sample_rows.rs:220:10:
+a budget that ran out is a partial sample, not an error: "sample t: db error"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    a_time_budget_spent_before_the_read_is_still_a_time_stop
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 6 filtered out; finished in 0.41s
+
+error: test failed, to rerun pass `-p aikoql-postgres --test sample_rows`
+EXIT=101
