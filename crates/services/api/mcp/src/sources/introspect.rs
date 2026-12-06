@@ -1590,12 +1590,23 @@ mod tests {
         let (named, pr) = run_with(["ssn", "email", "card_number"], &[]);
         let (plain, _) = run_with(["a", "b", "c"], &[]);
         // the same reads, column for column: a personal-data name never adds, drops or reorders one
-        let shape = |c: &[(String, Vec<String>, usize)]| {
+        let renamed = |c: &[(String, Vec<String>, usize)]| {
             c.iter()
-                .map(|(t, cols, o)| (t.clone(), cols.len(), *o))
+                .map(|(t, cols, o)| {
+                    let cols: Vec<String> = cols
+                        .iter()
+                        .map(|c| match c.as_str() {
+                            "ssn" => "a".to_string(),
+                            "email" => "b".to_string(),
+                            "card_number" => "c".to_string(),
+                            other => other.to_string(),
+                        })
+                        .collect();
+                    (t.clone(), cols, *o)
+                })
                 .collect::<Vec<_>>()
         };
-        assert_eq!(shape(&named), shape(&plain));
+        assert_eq!(renamed(&named), plain);
         assert_eq!(named.len(), 1);
         let f = &pr.containers["t"].fields;
         use aikoql_ingestion::{PiiBasis, PiiClass};

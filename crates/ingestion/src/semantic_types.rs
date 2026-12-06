@@ -192,7 +192,9 @@ fn first_distinct(values: &[Option<String>]) -> (Vec<&str>, u64, u64) {
     let mut non_null = 0u64;
     for v in values.iter().flatten() {
         non_null += 1;
-        if seen.insert(v.as_str()) && first.len() < DETECT_VALUES {
+        // cut first: a value is judged by its first 64 characters, so it is counted by them too
+        let v = cut(v.trim());
+        if seen.insert(v) && first.len() < DETECT_VALUES {
             first.push(v);
         }
     }
@@ -229,13 +231,18 @@ pub fn name_semantic_type(name: &str) -> Option<T> {
     let has = |words: &[&str]| t.iter().any(|x| words.contains(&x.as_str()));
     let starts = |p: &str| t.iter().any(|x| x.starts_with(p));
     let last = t.last().map(String::as_str).unwrap_or("");
-    Some(if has(&["mail"]) || starts("email") {
+    // MailCity, MailZip: a mailing address's parts, so "mail" counts only as the last word
+    Some(if last == "mail" || starts("email") {
         T::Email
     } else if has(&["uuid", "guid"]) {
         T::Uuid
     } else if has(&["uri", "website", "homepage"]) || starts("url") {
         T::Url
-    } else if has(&["telephone", "tel", "mobile", "cell", "fax"]) || starts("phone") {
+    } else if has(&["telephone", "tel", "mobile", "fax"])
+        || starts("phone")
+        // cell_count, cell_type: a cell of a grid or a body
+        || (has(&["cell"]) && (t.len() == 1 || has(&["number", "no", "num"])))
+    {
         T::Phone
     } else if has(&["zip", "zipcode", "postcode", "postal"]) {
         T::PostalCode
@@ -256,7 +263,9 @@ pub fn name_semantic_type(name: &str) -> Option<T> {
         T::Currency
     } else if has(&["state", "province", "region", "county"]) {
         T::Region
-    } else if has(&["address", "street", "addr"]) && !has(&["ip"]) {
+    } else if has(&["address", "street", "addr"])
+        && !has(&["ip", "mac", "wallet", "memory", "web", "server", "contract"])
+    {
         T::Address
     } else if has(&["datetime", "timestamp"]) || (has(&["date"]) && has(&["time"])) {
         T::Timestamp
@@ -528,7 +537,7 @@ fn phone(v: &str) -> bool {
         && (7..=15).contains(&n)
         && seps > 0
         && !v.starts_with('-')
-        && !v[1..].contains('+')
+        && !v.get(1..).is_some_and(|rest| rest.contains('+'))
         && !(v.matches('.').count() == 1 && v.bytes().all(|b| b.is_ascii_digit() || b == b'.'))
         && v.parse::<std::net::Ipv4Addr>().is_err()
         && !date(v)
@@ -793,8 +802,7 @@ pub fn detect_pii(name: &str, values: Option<&[&str]>) -> Vec<PiiCandidate> {
             ["ssn", "passport", "aadhaar", "nino"]
                 .iter()
                 .any(|w| has(w))
-                || (has("national") && has("id"))
-                || (has("tax") && has("id"))
+                || after("id", &["national", "tax"])
                 || (has("social") && has("security")),
         ),
         (

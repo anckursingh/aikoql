@@ -141,3 +141,24 @@ fn seeded_fuzz_never_panics() {
         }
     }
 }
+
+#[test]
+fn government_id_words_must_name_the_id_itself() {
+    for name in [
+        "national_team_id",
+        "tax_rate_id",
+        "national_park",
+        "tax_amount",
+        "MailCity",
+        "cell_count",
+    ] {
+        assert!(
+            classes(name, None).is_empty(),
+            "{name}: {:?}",
+            classes(name, None)
+        );
+    }
+    for name in ["national_id", "tax_id", "NationalID"] {
+        assert_eq!(classes(name, None), [(P::GovernmentId, B::Name)], "{name}");
+    }
+}

@@ -520,3 +520,50 @@ fn a_key_or_an_id_name_outranks_repetition_and_a_specific_name_outranks_a_key() 
     };
     assert_eq!(best(&zip), Some(T::PostalCode));
 }
+
+#[test]
+fn compound_names_are_read_by_what_they_name_not_by_a_word_inside() {
+    // a mailing address's parts, not email
+    assert_eq!(name_semantic_type("MailZip"), Some(T::PostalCode));
+    assert_eq!(name_semantic_type("MailState"), Some(T::Region));
+    assert_ne!(name_semantic_type("MailCity"), Some(T::Email));
+    assert_eq!(name_semantic_type("email"), Some(T::Email));
+    assert_eq!(name_semantic_type("contact_mail"), Some(T::Email));
+    // a cell of a grid or a body, not a phone
+    for n in ["cell_count", "cell_type", "CellLine"] {
+        assert_ne!(name_semantic_type(n), Some(T::Phone), "{n}");
+    }
+    for n in ["cell", "cell_phone", "cell_number", "CellNo"] {
+        assert_eq!(name_semantic_type(n), Some(T::Phone), "{n}");
+    }
+    // network and wallet addresses are not street addresses
+    for n in [
+        "mac_address",
+        "wallet_address",
+        "ip_address",
+        "memory_address",
+    ] {
+        assert_ne!(name_semantic_type(n), Some(T::Address), "{n}");
+    }
+    assert_eq!(name_semantic_type("home_address"), Some(T::Address));
+}
+
+#[test]
+fn values_are_cut_before_they_are_counted() {
+    // three values, each written ten ways that differ only past the 64th character: three distinct values
+    let values: Vec<Option<String>> = (0..30)
+        .map(|i| {
+            Some(format!(
+                "status {} {}{i}",
+                ["open", "closed", "held"][i % 3],
+                "a".repeat(70)
+            ))
+        })
+        .collect();
+    let c = aikoql_ingestion::semantic_types_of("v", None, false, &values);
+    assert_eq!(
+        c.first().map(|t| t.semantic_type.clone()),
+        Some(T::Enumeration),
+        "{c:?}"
+    );
+}
