@@ -1,0 +1,9 @@
+{
+  "id": "ontology-profile-neo4j-pass",
+  "pre_fix_commit": "d50c1ef1de09aab2f03d6199703dc2bd35e2d8ee",
+  "command": "env PATH=/Users/pukku/.cargo/bin:/Users/pukku/.rustup/toolchains/esp/xtensa-esp-elf/esp-16.1.0_20260609/xtensa-esp-elf/bin:/Users/pukku/.rustup/toolchains/esp/xtensa-esp-elf/esp-16.1.0_20260609/xtensa-esp-elf/bin:/Users/pukku/.cargo/bin:/Users/pukku/.local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/System/Cryptexes/App/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/local/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/appleinternal/bin:/pkg/env/global/bin:/Library/Apple/usr/bin:/opt/homebrew/bin:/Users/pukku/.rustup/toolchains/esp/xtensa-esp-elf/esp-16.1.0_20260609/xtensa-esp-elf/bin:/Users/pukku/.cargo/bin:/Users/pukku/.local/bin:/opt/homebrew/sbin:/Users/pukku/.docker/bin:/Users/pukku/.docker/bin AIKOQL_TEST_NEO4J_URI=http://127.0.0.1:7474 AIKOQL_TEST_NEO4J_USER=neo4j AIKOQL_TEST_NEO4J_PASSWORD=password-dev-only cargo test -q -p aikoql --bin aikoql sources::introspect::tests::live_neo4j_profile",
+  "captured_at": "2026-12-06T06:50:07Z",
+  "captured_head": "d50c1ef1de09aab2f03d6199703dc2bd35e2d8ee",
+  "exit_code": 101,
+  "note": "RED: profile mode refused Neo4j ('not supported'). GREEN (live, ontobench Neo4j): the shared loop, first nodes (a label has no key); excluded properties are never named in the statement and no CANARY reaches the profile; presence is measured (replacing sample mode's unknown) and null_ratio is 0 because Neo4j stores no nulls. Every source kind now profiles, so the 'not supported' test is gone. Golden after: schema and sample unchanged (once leftover test labels from panicked mutation runs were removed)."
+}

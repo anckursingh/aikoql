@@ -469,13 +469,6 @@ pub(crate) fn profile_within(
     conn: &str,
     ms: u64,
 ) -> Result<(ConnectorMetadata, Profiles), String> {
-    if src.kind == SourceKind::Neo4j {
-        return Err(format!(
-            "source {}: profile mode is not supported for {} yet",
-            src.name,
-            src.kind.as_str()
-        ));
-    }
     let args = ProfileArgs {
         budget: ProfileBudget {
             rows: u64::from(src.sample_limit),
@@ -508,9 +501,9 @@ fn run(
     );
     // the connector ends its own work just inside the gate's limit, so the thread returns
     let own = std::time::Duration::from_millis(ms + 1_000);
-    let result = GATE.run(std::time::Duration::from_millis(ms + 1_500), move || {
-        let none = |p: Parts| (p, Profiles::default());
-        match kind {
+    let result = GATE.run(
+        std::time::Duration::from_millis(ms + 1_500),
+        move || match kind {
             SourceKind::Sqlite => sqlite_meta(&conn_owned, ms, max, own, profile.as_ref()),
             SourceKind::Postgres => postgres_meta(&conn_owned, ms, max, profile.as_ref()),
             SourceKind::Mongodb => mongo_meta(
@@ -523,12 +516,12 @@ fn run(
                 own,
                 profile.as_ref(),
             ),
-            SourceKind::Neo4j => neo4j_meta(&conn_owned, ms, max, sample, mode).map(none),
+            SourceKind::Neo4j => neo4j_meta(&conn_owned, ms, max, sample, mode, profile.as_ref()),
             SourceKind::Clickhouse => {
                 clickhouse_meta(&conn_owned, &database, ms, max, profile.as_ref())
             }
-        }
-    });
+        },
+    );
     let ((containers, references, truncated, version), profiles) =
         result.map_err(|e| format!("source {}: {}", src.name, scrub(&e, conn)))?;
     Ok((
@@ -935,7 +928,14 @@ pub(super) fn neo4j_connector(conn: &str, ms: u64) -> Result<aikoql_neo4j::Neo4j
     )
 }
 
-fn neo4j_meta(conn: &str, ms: u64, max: usize, sample: u32, mode: Mode) -> Result<Parts, String> {
+fn neo4j_meta(
+    conn: &str,
+    ms: u64,
+    max: usize,
+    sample: u32,
+    mode: Mode,
+    profile: Option<&ProfileArgs>,
+) -> Result<(Parts, Profiles), String> {
     let c = neo4j_connector(conn, ms)?;
     let (labels, truncated) = cap(c.list_labels()?, max);
     let included: HashSet<String> = labels.iter().cloned().collect();
@@ -962,7 +962,57 @@ fn neo4j_meta(conn: &str, ms: u64, max: usize, sample: u32, mode: Mode) -> Resul
             name: Some(rel),
         })
         .collect();
-    Ok((containers, references, truncated, None))
+    let profiles = profile
+        .map(|a| {
+            // Neo4j names are case-sensitive; a label has no key, so samples are first nodes
+            profile_containers(
+                &containers,
+                a,
+                |x, y| x == y,
+                |t, cols, _, ms| {
+                    let s = c.sample_nodes(
+                        &t.name,
+                        cols,
+                        a.budget.rows,
+                        PROFILE_CHARS,
+                        a.budget.bytes,
+                        ms,
+                    )?;
+                    // a missing property is the only "null" Neo4j has: presence is measured, nulls are none
+                    let n = s.rows.len() as u64;
+                    let observed = cols
+                        .iter()
+                        .enumerate()
+                        .map(|(i, name)| {
+                            let present = s.rows.iter().filter(|r| r[i].is_some()).count() as u64;
+                            let types = t
+                                .fields
+                                .iter()
+                                .find(|f| f.name == *name)
+                                .and_then(|f| f.profile.as_ref())
+                                .map(|p| p.types.clone())
+                                .unwrap_or_default();
+                            let p = FieldProfile {
+                                types,
+                                presence_ratio: (n > 0).then(|| present as f64 / n as f64),
+                                null_ratio: (n > 0).then_some(0.0),
+                                samples: n,
+                                ..Default::default()
+                            };
+                            (name.to_string(), p)
+                        })
+                        .collect();
+                    Ok(Read {
+                        rows: s.rows,
+                        bytes: s.bytes,
+                        stopped: s.stopped,
+                        observed,
+                    })
+                },
+            )
+        })
+        .unwrap_or_default();
+    Ok(((containers, references, truncated, None), profiles))
 }
 
 fn clickhouse_meta(
@@ -1200,12 +1250,6 @@ mod tests {
                 c.profile.unprofiled
             );
         }
-    }
-
-    #[test]
-    fn profile_names_the_kinds_it_cannot_profile_yet() {
-        let e = profile_with(&src("g", SourceKind::Neo4j), "http://u:p@nowhere").unwrap_err();
-        assert!(e.contains("not supported"), "{e}");
     }
 
     fn tmp_db(tag: &str) -> PathBuf {
@@ -2198,6 +2242,63 @@ mod tests {
                 .unwrap()
                 .is_primary_key
         );
+    }
+
+    #[test]
+    fn live_neo4j_profile_mode_measures_presence_and_never_names_excluded_properties() {
+        let (Some(uri), Some(user), Some(pass)) = (
+            live("AIKOQL_TEST_NEO4J_URI"),
+            live("AIKOQL_TEST_NEO4J_USER"),
+            live("AIKOQL_TEST_NEO4J_PASSWORD"),
+        ) else {
+            return;
+        };
+        let auth = format!(
+            "Basic {}",
+            aikoql_neo4j::base64_encode(&format!("{user}:{pass}"))
+        );
+        let body = serde_json::json!({"statements": [
+            {"statement": "MATCH (n:ProfPerson) DETACH DELETE n"},
+            {"statement": "UNWIND range(0, 299) AS i CREATE (p:ProfPerson {name: 'n' + (i % 7), ssn: 'CANARY-' + i}) \
+                           FOREACH (_ IN CASE WHEN i % 2 = 0 THEN [1] ELSE [] END | SET p.nick = 'k' + i)"},
+        ]});
+        ureq::post(&format!("{}/db/neo4j/tx/commit", uri.trim_end_matches('/')))
+            .set("Authorization", &auth)
+            .send_json(&body)
+            .unwrap();
+        let conn = uri.replacen("://", &format!("://{user}:{pass}@"), 1);
+        let mut s = src("g", SourceKind::Neo4j);
+        s.exclude = BTreeMap::from([("ProfPerson".into(), vec!["ssn".into()])]);
+        s.reveal = BTreeMap::from([("ProfPerson".into(), vec!["name".into()])]);
+        let (meta, pr) = profile_with(&s, &conn).unwrap();
+        assert_eq!(
+            serde_json::to_string(&meta).unwrap(),
+            serde_json::to_string(&introspect_with(&s, &conn, Mode::Sample).unwrap()).unwrap()
+        );
+        let p = &pr.containers["ProfPerson"];
+        assert_eq!(
+            (p.profile.method.as_str(), p.profile.rows_read),
+            ("first_rows", 100)
+        );
+        assert_eq!(
+            p.profile.unprofiled.get("ssn"),
+            Some(&aikoql_ingestion::Unknown::Excluded)
+        );
+        assert!(!serde_json::to_string(&pr).unwrap().contains("CANARY"));
+        // a measured presence replaces sample mode's unknown; Neo4j stores no nulls
+        let nick = &p.fields["nick"];
+        assert_eq!((nick.null_ratio, nick.samples), (Some(0.0), 100));
+        assert!(nick.presence_ratio.is_some_and(|r| r > 0.0 && r < 1.0));
+        assert!(!nick.unknown.contains_key("presence_ratio"));
+        assert_eq!(nick.types, ["String"]);
+        assert_eq!(p.fields["name"].distinct, Some(7));
+        assert!(p.fields["name"].top_k.is_some(), "revealed");
+        ureq::post(&format!("{}/db/neo4j/tx/commit", uri.trim_end_matches('/')))
+            .set("Authorization", &auth)
+            .send_json(serde_json::json!({"statements": [
+                {"statement": "MATCH (n:ProfPerson) DETACH DELETE n"}
+            ]}))
+            .unwrap();
     }
 
     #[test]
