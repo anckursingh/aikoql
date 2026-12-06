@@ -327,7 +327,17 @@ jobs:
   connectors:
     name: Connector certification — live pg/pgvector/mongo/neo4j
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 35
+    env:
+      AIKOQL_TEST_PG_DSN: host=localhost port=5432 user=aikoql password=aikoql-ci dbname=knowledge
+      AIKOQL_TEST_PGVECTOR_DSN: host=localhost port=5432 user=aikoql password=aikoql-ci dbname=knowledge
+      AIKOQL_TEST_MONGO_URI: mongodb://localhost:27017
+      AIKOQL_TEST_MONGO_DB: knowledge
+      AIKOQL_TEST_NEO4J_URI: http://localhost:7474
+      AIKOQL_TEST_NEO4J_USER: neo4j
+      AIKOQL_TEST_NEO4J_PASSWORD: aikoql-ci
+      AIKOQL_TEST_CLICKHOUSE_URL: http://aikoql:aikoql-ci@localhost:8123
+      AIKOQL_TEST_CLICKHOUSE_DB: analytics
     services:
       pg:
         image: pgvector/pgvector:pg16
@@ -383,16 +393,14 @@ jobs:
       # version + Cargo.lock).
       - uses: Swatinem/rust-cache@v2
       - run: cargo test -p aikoql --test connector_certification -- --nocapture
-        env:
-          AIKOQL_TEST_PG_DSN: host=localhost port=5432 user=aikoql password=aikoql-ci dbname=knowledge
-          AIKOQL_TEST_PGVECTOR_DSN: host=localhost port=5432 user=aikoql password=aikoql-ci dbname=knowledge
-          AIKOQL_TEST_MONGO_URI: mongodb://localhost:27017
-          AIKOQL_TEST_MONGO_DB: knowledge
-          AIKOQL_TEST_NEO4J_URI: http://localhost:7474
-          AIKOQL_TEST_NEO4J_USER: neo4j
-          AIKOQL_TEST_NEO4J_PASSWORD: aikoql-ci
-          AIKOQL_TEST_CLICKHOUSE_URL: http://aikoql:aikoql-ci@localhost:8123
-          AIKOQL_TEST_CLICKHOUSE_DB: analytics
+      # bounded samplers per connector, then the profile pass end to end against the same servers
+      - run: |
+          cargo test -p aikoql-sqlite --test sample_rows
+          cargo test -p aikoql-postgres --test sample_rows
+          cargo test -p aikoql-clickhouse --test sample_rows
+          cargo test -p aikoql-mongodb --test sample_docs
+          cargo test -p aikoql-neo4j --test sample_nodes
+          cargo test -p aikoql --bin aikoql sources::introspect::tests::live_
 
   # MVP-QA-001 §23: certification artifacts must always match the §9.1
   # registry — --self-test pins the decision logic, --check regenerates and
