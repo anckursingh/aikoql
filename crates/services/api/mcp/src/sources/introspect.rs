@@ -622,6 +622,7 @@ fn sqlite_meta(
                         bytes: s.bytes,
                         stopped: s.stopped,
                         observed: BTreeMap::new(),
+                        columns: None,
                     })
                 },
             )
@@ -655,6 +656,9 @@ struct Read {
     /// What a schemaless source saw of each field (types, presence, nulls, samples): it replaces the
     /// counts from `rows`, where a missing field and a null both read as `None`.
     observed: BTreeMap<String, FieldProfile>,
+    /// The columns of `rows` when the read decided them itself (a schemaless source profiles the fields
+    /// of the documents it read, not of a random schema sample); otherwise the columns asked for.
+    columns: Option<Vec<String>>,
 }
 
 /// One bounded sample per container, through the connector's `sample(container, columns, order, ms)`,
@@ -752,7 +756,14 @@ fn profile_containers(
                         .stopped
                         .map(String::from)
                         .or_else(|| (profile.rows_read == a.budget.rows).then(|| "rows".into()));
-                    for (i, name) in read.iter().enumerate() {
+                    let names: Vec<String> = s
+                        .columns
+                        .clone()
+                        .unwrap_or_else(|| read.iter().map(|n| n.to_string()).collect());
+                    for (i, name) in names.iter().enumerate() {
+                        if excluded(name) {
+                            continue;
+                        }
                         let values: Vec<Option<String>> =
                             s.rows.iter().map(|r| r[i].clone()).collect();
                         let mut fp = aikoql_ingestion::profile_values(
@@ -760,13 +771,13 @@ fn profile_containers(
                             named(&a.reveal, &c.name, name),
                         );
                         fp.method = Some(method.into());
-                        if let Some(o) = s.observed.get(*name) {
+                        if let Some(o) = s.observed.get(name) {
                             fp.types = o.types.clone();
                             fp.presence_ratio = o.presence_ratio;
                             fp.null_ratio = o.null_ratio;
                             fp.samples = o.samples;
                         }
-                        fields.insert(name.to_string(), fp);
+                        fields.insert(name.clone(), fp);
                     }
                 }
                 Err(_) if std::time::Instant::now() >= a.deadline => {
@@ -826,6 +837,7 @@ fn postgres_meta(
                         bytes: s.bytes,
                         stopped: s.stopped,
                         observed: BTreeMap::new(),
+                        columns: None,
                     })
                 },
             )
@@ -874,7 +886,7 @@ fn mongo_meta(
                 &keys,
                 a,
                 |x, y| x == y,
-                |t, cols, order, ms| {
+                |t, _cols, order, ms| {
                     let hidden: Vec<&str> = a
                         .exclude
                         .iter()
@@ -889,7 +901,10 @@ fn mongo_meta(
                         a.budget.bytes,
                         ms,
                     )?;
-                    let observed = aikoql_mongodb::profile_from_docs(&s.docs)
+                    let stats = aikoql_mongodb::profile_from_docs(&s.docs);
+                    // the fields of these documents, so the same documents always give the same profile
+                    let names: Vec<String> = stats.iter().map(|f| f.name.clone()).collect();
+                    let observed = stats
                         .into_iter()
                         .map(|f| {
                             let p = FieldProfile {
@@ -906,7 +921,8 @@ fn mongo_meta(
                         .docs
                         .iter()
                         .map(|d| {
-                            cols.iter()
+                            names
+                                .iter()
                                 .map(|p| aikoql_mongodb::value_text(d, p, PROFILE_CHARS))
                                 .collect()
                         })
@@ -916,6 +932,7 @@ fn mongo_meta(
                         bytes: s.bytes,
                         stopped: s.stopped,
                         observed,
+                        columns: Some(names),
                     })
                 },
             )
@@ -1022,6 +1039,7 @@ fn neo4j_meta(
                         bytes: s.bytes,
                         stopped: s.stopped,
                         observed,
+                        columns: None,
                     })
                 },
             )
@@ -1079,6 +1097,7 @@ fn clickhouse_meta(
                         bytes: s.bytes,
                         stopped: s.stopped,
                         observed: BTreeMap::new(),
+                        columns: None,
                     })
                 },
             )
@@ -2131,6 +2150,48 @@ mod tests {
         // the data was not touched
         let rows = p.query("SELECT count(*) FROM parent", &[]).unwrap();
         assert_eq!(rows[0].get::<_, i64>(0), 1);
+    }
+
+    #[test]
+    fn live_mongo_profiles_the_fields_of_the_documents_it_read() {
+        use mongodb::bson::{doc, Document};
+        let Some(uri) = live("AIKOQL_TEST_MONGO_URI") else {
+            return;
+        };
+        // "rare" is in 2 of 10000 documents, both among the first by _id: a random schema sample of 100
+        // almost never sees it, the profile's own documents always do
+        let docs: Vec<Document> = (0..10_000i64)
+            .map(|i| {
+                let mut d = doc! {"_id": i, "v": i % 3};
+                if i < 2 {
+                    d.insert("rare", "r");
+                }
+                d
+            })
+            .collect();
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let client = mongodb::Client::with_uri_str(&uri).await.unwrap();
+            let db = client.database("src_profile_mongo_sparse");
+            db.drop().await.unwrap();
+            for chunk in docs.chunks(5_000) {
+                db.collection::<Document>("c")
+                    .insert_many(chunk.to_vec())
+                    .await
+                    .unwrap();
+            }
+        });
+        let mut s = src("m", SourceKind::Mongodb);
+        s.database = Some("src_profile_mongo_sparse".into());
+        let runs: Vec<String> = (0..3)
+            .map(|_| serde_json::to_string(&profile_with(&s, &uri).unwrap().1).unwrap())
+            .collect();
+        assert!(
+            runs.iter().all(|r| *r == runs[0]),
+            "the profile changed between runs"
+        );
+        let (_, pr) = profile_with(&s, &uri).unwrap();
+        let rare = &pr.containers["c"].fields["rare"];
+        assert_eq!((rare.presence_ratio, rare.samples), (Some(0.02), 100));
     }
 
     #[test]
