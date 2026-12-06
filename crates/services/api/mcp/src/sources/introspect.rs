@@ -2213,7 +2213,8 @@ mod tests {
         let reset = move || {
             let mut c = postgres::Client::connect(&admin_s, postgres::NoTls).unwrap();
             for q in [
-                format!("DROP DATABASE IF EXISTS {db_s}"),
+                // FORCE: an abandoned call may still hold a connection
+                format!("DROP DATABASE IF EXISTS {db_s} WITH (FORCE)"),
                 format!("DROP ROLE IF EXISTS {role_s}"),
             ] {
                 c.batch_execute(&q).unwrap();
@@ -2294,6 +2295,67 @@ mod tests {
             Some(&aikoql_ingestion::Unknown::NotPermitted),
             "a refused read says so"
         );
+        reset();
+    }
+
+    #[test]
+    fn live_postgres_a_cancelled_profile_stops_its_source_query() {
+        let Some(admin) = live("AIKOQL_TEST_PG_DSN") else {
+            return;
+        };
+        let (dsn, reset) = pg_role_db(
+            &admin,
+            "src_cancel_pg",
+            "src_cancel_reader",
+            "CREATE TABLE t (id INT PRIMARY KEY, v TEXT);
+             INSERT INTO t SELECT i, 'v' || i FROM generate_series(1, 1000) i;
+             GRANT SELECT ON t TO {role};",
+        );
+        let owner = admin.replace("dbname=knowledge", "dbname=src_cancel_pg");
+        // another session holds the table, so the profile's read waits on the lock; dropping the
+        // client (a panic included) ends the session and frees it
+        let mut locker = postgres::Client::connect(&owner, postgres::NoTls).unwrap();
+        locker
+            .batch_execute("BEGIN; LOCK TABLE t IN ACCESS EXCLUSIVE MODE")
+            .unwrap();
+        let mut watch = postgres::Client::connect(&admin, postgres::NoTls).unwrap();
+        let waiting = |watch: &mut postgres::Client| -> i64 {
+            watch
+                .query_one(
+                    "SELECT count(*) FROM pg_stat_activity WHERE datname = 'src_cancel_pg' \
+                     AND state = 'active' AND query LIKE 'SELECT left(%'",
+                    &[],
+                )
+                .unwrap()
+                .get(0)
+        };
+        let s = src("pg", SourceKind::Postgres);
+        let gate = std::sync::Arc::new(Gate::new(2));
+        let started = Instant::now();
+        let g = gate.clone();
+        let caller = std::thread::spawn(move || {
+            g.run(Duration::from_millis(200), move || {
+                profile_within(&s, &dsn, 2_000).map(|_| ())
+            })
+        });
+        // the run is really blocked at the source before it is given up
+        let seen = Instant::now() + Duration::from_secs(2);
+        while waiting(&mut watch) == 0 && Instant::now() < seen {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(waiting(&mut watch), 1, "the sample is waiting on the lock");
+        let e = caller.join().unwrap().unwrap_err();
+        assert!(e.starts_with("timed out"), "{e}");
+        assert_eq!(gate.stuck(), 1);
+        // given up, the read still ends at the source within its own time share, lock still held
+        let bound = started + Duration::from_millis(2_000 + 1_000);
+        while (waiting(&mut watch) > 0 || gate.stuck() > 0) && Instant::now() < bound {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(waiting(&mut watch), 0, "the source query still runs");
+        assert_eq!(gate.stuck(), 0, "the abandoned call came home");
+        locker.batch_execute("ROLLBACK").unwrap();
+        drop(locker);
         reset();
     }
 
