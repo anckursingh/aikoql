@@ -378,3 +378,70 @@ fn readers_survive_mutated_input() {
         }
     }
 }
+
+#[test]
+fn rust_where_clauses_and_raw_identifiers() {
+    let src = r#"
+pub struct H<F> where F: Fn(u8) -> u8 { pub f: F }
+pub struct W<T> where [T; 4]: Copy, T: Default { pub t: T }
+pub struct T2<T>(T) where T: Copy;
+pub struct U<T> where T: Copy;
+pub struct Raw { pub r#type: Option<u8>, r#match: u8 }
+"#;
+    let m = rust_metadata("x", src).unwrap();
+    assert_eq!(
+        shape(&m),
+        ["H: f", "Raw: match, type", "W: t"],
+        "a where clause holds brackets and semicolons; r# is escape syntax, not part of the name"
+    );
+    assert!(field(&m, "Raw", "type").nullable);
+}
+
+#[test]
+fn openapi_ref_budget_marks_the_entity_and_pointer_escapes_resolve() {
+    let mut parts: Vec<String> = (0..300)
+        .map(|i| format!(r##"{{"$ref": "#/components/schemas/P{i}"}}"##))
+        .collect();
+    parts.push(r#"{"properties": {"own": {"type": "string"}}}"#.into());
+    let mut schemas: Vec<String> = (0..300)
+        .map(|i| format!(r#""P{i}": {{"properties": {{"p{i}": {{"type": "string"}}}}}}"#))
+        .collect();
+    schemas.push(format!(r#""Big": {{"allOf": [{}]}}"#, parts.join(",")));
+    let doc = format!(
+        r#"{{"components": {{"schemas": {{{}}}}}}}"#,
+        schemas.join(",")
+    );
+    let m = openapi_metadata("x", &doc).unwrap();
+    let big = m.containers.iter().find(|c| c.name == "Big").unwrap();
+    assert!(
+        big.fields_truncated,
+        "properties past the reference budget are unknown, not absent"
+    );
+    assert!(m
+        .containers
+        .iter()
+        .filter(|c| c.name != "Big")
+        .all(|c| !c.fields_truncated));
+
+    // JSON Pointer escapes in a $ref: ~1 is '/', ~0 is '~'
+    let doc = r##"{"components": {"schemas": {
+      "A/B": {"properties": {"ab": {"type": "string"}}},
+      "C~D": {"properties": {"cd": {"type": "string"}}},
+      "E": {"allOf": [{"$ref": "#/components/schemas/A~1B"}, {"$ref": "#/components/schemas/C~0D"}],
+            "properties": {"link": {"$ref": "#/components/schemas/A~1B"}}}}}}"##;
+    let m = openapi_metadata("x", doc).unwrap();
+    assert_eq!(shape(&m), ["A/B: ab", "C~D: cd", "E: ab, cd, link"]);
+    assert_eq!(field(&m, "E", "link").data_type, "A/B");
+}
+
+#[test]
+fn graphql_legacy_implements_lists() {
+    for sdl in [
+        "type Film implements Node, Named { id: ID! } type Person { name: String }",
+        "type Film implements Node Named { id: ID! } type Person { name: String }",
+        "type Film implements Node, Named @key(fields: \"id\") { id: ID! } type Person { name: String }",
+    ] {
+        let m = graphql_metadata("x", sdl).unwrap_or_else(|e| panic!("{sdl}: {e}"));
+        assert_eq!(shape(&m), ["Film: id", "Person: name"], "{sdl}");
+    }
+}

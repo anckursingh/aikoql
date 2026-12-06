@@ -27,7 +27,8 @@ struct Prop {
     nullable: bool,
 }
 
-type Entity = (String, Vec<Prop>);
+/// Name, properties, and whether the property list was cut short.
+type Entity = (String, Vec<Prop>, bool);
 
 fn check_size(src: &str) -> Result<(), String> {
     if src.len() > SCHEMA_FILE_MAX_BYTES {
@@ -62,8 +63,8 @@ fn metadata(kind: &str, label: &str, entities: Vec<Entity>, cut: bool) -> Connec
     let mut truncated = cut;
     let containers = entities
         .into_iter()
-        .map(|(name, mut props)| {
-            let fields_truncated = props.len() > SCHEMA_FILE_MAX_FIELDS;
+        .map(|(name, mut props, cut)| {
+            let fields_truncated = cut || props.len() > SCHEMA_FILE_MAX_FIELDS;
             props.truncate(SCHEMA_FILE_MAX_FIELDS);
             truncated |= fields_truncated;
             ContainerInfo {
@@ -112,7 +113,7 @@ pub fn openapi_metadata(label: &str, json: &str) -> Result<ConnectorMetadata, St
         let (object, props, budget_ran_out) = resolve(schemas, name, schema);
         cut |= budget_ran_out;
         if object {
-            entities.push((name.clone(), props));
+            entities.push((name.clone(), props, budget_ran_out));
         }
     }
     Ok(metadata("openapi", label, entities, cut))
@@ -135,9 +136,7 @@ fn resolve<'a>(
     while let Some((s, follow)) = work.pop() {
         if let Some(r) = s.get("$ref").and_then(Value::as_str) {
             if follow {
-                let target = r
-                    .strip_prefix("#/components/schemas/")
-                    .and_then(|t| schemas.get_key_value(t));
+                let target = ref_name(r).and_then(|t| schemas.get_key_value(t.as_str()));
                 if let Some((k, v)) = target {
                     if seen.insert(k.as_str()) {
                         refs += 1;
@@ -177,9 +176,16 @@ fn resolve<'a>(
     (object, props, false)
 }
 
+/// The schema a `#/components/schemas/…` reference names, JSON Pointer escapes decoded (`~1` is `/`,
+/// `~0` is `~`).
+fn ref_name(r: &str) -> Option<String> {
+    r.strip_prefix("#/components/schemas/")
+        .map(|n| n.replace("~1", "/").replace("~0", "~"))
+}
+
 fn openapi_type(v: &Value) -> String {
     if let Some(r) = v.get("$ref").and_then(Value::as_str) {
-        return r.rsplit('/').next().unwrap_or(r).to_string();
+        return ref_name(r).unwrap_or_else(|| r.rsplit('/').next().unwrap_or(r).to_string());
     }
     match v.get("type") {
         Some(Value::String(t)) => t.clone(),
@@ -420,14 +426,16 @@ impl GraphQl {
     fn object(&mut self) -> Result<Entity, String> {
         let name = self.name()?;
         if self.at_name("implements") {
+            // `A & B`, or the older `A, B` and `A B` (the lexer drops commas)
             self.i += 1;
-            if self.at('&') {
-                self.i += 1;
-            }
-            self.name()?;
-            while self.at('&') {
-                self.i += 1;
-                self.name()?;
+            loop {
+                match self.peek() {
+                    Some(GTok::Punct('&')) => self.i += 1,
+                    Some(GTok::Name(n)) if !GRAPHQL_DEFINITIONS.contains(&n.as_str()) => {
+                        self.i += 1
+                    }
+                    _ => break,
+                }
             }
         }
         self.directives()?;
@@ -454,7 +462,7 @@ impl GraphQl {
             }
             self.i += 1;
         }
-        Ok((name, props))
+        Ok((name, props, false))
     }
 }
 
@@ -507,7 +515,7 @@ pub fn graphql_metadata(label: &str, sdl: &str) -> Result<ConnectorMetadata, Str
     });
     let entities = objects
         .into_iter()
-        .filter(|(n, props)| {
+        .filter(|(n, props, _)| {
             !props.is_empty()
                 && !roots.contains(n)
                 && !n.ends_with("Connection")
@@ -767,6 +775,11 @@ fn is_pub(t: &[RTok], at: usize) -> bool {
     }
 }
 
+/// `r#type` names the identifier `type`; tokens keep the `r#` so keywords are never matched by mistake.
+fn unraw(ident: &str) -> &str {
+    ident.strip_prefix("r#").unwrap_or(ident)
+}
+
 fn is_option(ty: &str) -> bool {
     ty.contains('<') && ty.split('<').next().and_then(|p| p.rsplit("::").next()) == Some("Option")
 }
@@ -780,9 +793,11 @@ fn read_struct(t: &[RTok], at: usize, depth: usize) -> Result<(usize, Option<Ent
     };
     let mut i = at + 2;
     let mut angle = 0usize;
+    let mut where_clause = false;
     loop {
         match t.get(i) {
             None => return Err(format!("the struct {} has no body", quoted(name))),
+            Some(RTok::Ident(w)) if angle == 0 && w == "where" => where_clause = true,
             Some(RTok::Punct('<')) => {
                 angle += 1;
                 if depth + angle > SCHEMA_FILE_MAX_DEPTH {
@@ -791,7 +806,13 @@ fn read_struct(t: &[RTok], at: usize, depth: usize) -> Result<(usize, Option<Ent
             }
             Some(RTok::Punct('>')) => angle = angle.saturating_sub(1),
             Some(RTok::Punct('{')) if angle == 0 => break,
-            Some(RTok::Punct('(' | ';')) if angle == 0 => return Ok((i, None)),
+            Some(RTok::Punct(';')) if angle == 0 => return Ok((i, None)),
+            Some(RTok::Punct('(')) if angle == 0 && !where_clause => return Ok((i, None)),
+            // brackets in a where clause (`Fn(u8)`, `[T; 4]`) may hold `;` or `{`
+            Some(RTok::Punct('(' | '[')) if angle == 0 => {
+                i = skip_rust_group(t, i, depth)?;
+                continue;
+            }
             _ => {}
         }
         i += 1;
@@ -829,7 +850,7 @@ fn read_struct(t: &[RTok], at: usize, depth: usize) -> Result<(usize, Option<Ent
                 }
                 let (next, ty) = read_rust_type(t, i + 2, depth + 1)?;
                 props.push(Prop {
-                    name: field.clone(),
+                    name: unraw(field).to_string(),
                     nullable: is_option(&ty),
                     data_type: ty,
                 });
@@ -841,7 +862,9 @@ fn read_struct(t: &[RTok], at: usize, depth: usize) -> Result<(usize, Option<Ent
             other => return Err(format!("unexpected {} in a struct body", rdescribe(other))),
         }
     }
-    let entity = (is_pub(t, at) && !name.ends_with("Builder")).then(|| (name.clone(), props));
+    let name = unraw(name);
+    let entity =
+        (is_pub(t, at) && !name.ends_with("Builder")).then(|| (name.to_string(), props, false));
     Ok((i, entity))
 }
 

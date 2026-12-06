@@ -159,13 +159,13 @@ impl TypeModelRun {
 }
 
 /// The reply's suggestions, or why the whole reply is refused: it may only name columns it was asked
-/// about, types in the vocabulary, each pair once, and at most two types per column.
+/// about, types in the vocabulary, and at most one type per column, as the model is told.
 /// A column's id is its index in the columns asked about.
 fn check(
     batch: &[ModelColumn],
     reply: Vec<ModelSuggestion>,
 ) -> Result<Vec<(usize, SemanticType)>, String> {
-    if reply.len() > batch.len() * 2 {
+    if reply.len() > batch.len() {
         return Err(format!(
             "{} suggestions for {} columns",
             reply.len(),
@@ -183,8 +183,8 @@ fn check(
         if matches!(t, SemanticType::Other(_)) {
             return Err("a suggestion names a type outside the vocabulary".into());
         }
-        if !seen.insert((s.id, t.clone())) {
-            return Err("a suggestion is repeated".into());
+        if !seen.insert(s.id) {
+            return Err("a column was given more than one type".into());
         }
         out.push((s.id, t));
     }

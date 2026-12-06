@@ -266,7 +266,7 @@ its own tenant, and a token with no tenant records only untenanted sources.
   masked patterns and counts, never a value; an excluded or unread field is sent by name only. At most
   1 000 fields per run, 50 per request, all within `type_model_budget_ms` (default 30 000, at most
   120 000). Its answer is kept only if every request answers in time and names only the fields it was
-  asked about and types from the list above, at most two per field; otherwise all of it is dropped with a
+  asked about and types from the list above, at most one per field; otherwise all of it is dropped with a
   warning and the run records the deterministic result alone. Kept answers are semantic-type proposals
   with basis `model_assisted`, the model's provider and name as evidence, and no score; the run's
   policies record `type_model/<prompt version>:<model>`. The reply's `type_model` says what happened.

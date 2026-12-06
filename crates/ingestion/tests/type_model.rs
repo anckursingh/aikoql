@@ -243,6 +243,8 @@ fn replies_outside_the_request_are_rejected() {
         vec![says(first, "colour")],
         vec![says(first, "none")],
         vec![says(first, "email"), says(first, "email")],
+        // the model is told at most one type a column
+        vec![says(first, "email"), says(first, "url")],
         (0..cols.len() * 2 + 1)
             .map(|_| says(first, "url"))
             .collect(),
@@ -282,7 +284,9 @@ fn seeded_fuzz_over_replies_never_accepts_what_was_not_asked() {
             &cols,
             Duration::from_secs(30),
         );
+        let mut columns = std::collections::BTreeSet::new();
         for (i, t) in &run.accepted {
+            assert!(columns.insert(*i), "seed {seed}: two types for one column");
             assert!(ids.contains(&cols[*i].sent.id), "seed {seed}");
             assert!(!matches!(t, SemanticType::Other(_)), "seed {seed}: {t:?}");
         }
