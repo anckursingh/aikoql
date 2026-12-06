@@ -120,6 +120,54 @@ pub(crate) fn prometheus_recall_metrics() -> String {
     )
 }
 
+static SOURCE_RUNS: [AtomicU64; 3] = [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)];
+static SOURCE_MS: AtomicU64 = AtomicU64::new(0);
+static SOURCE_ROWS: AtomicU64 = AtomicU64::new(0);
+static SOURCE_BYTES: AtomicU64 = AtomicU64::new(0);
+const SOURCE_MODES: [&str; 3] = ["schema", "sample", "profile"];
+
+/// One source discovery that returned a result: its mode, and for a profile the rows and bytes it read.
+pub(crate) fn record_source_discovery(mode: &str, rows: u64, bytes: u64, elapsed: Duration) {
+    if let Some(i) = SOURCE_MODES.iter().position(|m| *m == mode) {
+        SOURCE_RUNS[i].fetch_add(1, Ordering::Relaxed);
+    }
+    SOURCE_MS.fetch_add(
+        u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
+        Ordering::Relaxed,
+    );
+    SOURCE_ROWS.fetch_add(rows, Ordering::Relaxed);
+    SOURCE_BYTES.fetch_add(bytes, Ordering::Relaxed);
+}
+
+/// Source discovery totals: runs by mode, time spent, and the rows and bytes profiles read. Every line
+/// renders from the start; no source name is a label.
+pub(crate) fn prometheus_source_metrics() -> String {
+    let mut out = String::from(
+        "# HELP aikoql_source_discoveries_total Source discovery runs that returned a result, by mode.\n\
+         # TYPE aikoql_source_discoveries_total counter\n",
+    );
+    for (m, n) in SOURCE_MODES.iter().zip(&SOURCE_RUNS) {
+        out.push_str(&format!(
+            "aikoql_source_discoveries_total{{mode=\"{m}\"}} {}\n",
+            n.load(Ordering::Relaxed)
+        ));
+    }
+    out + &format!(
+        "# HELP aikoql_source_discovery_seconds_total Time spent in source discovery runs.\n\
+         # TYPE aikoql_source_discovery_seconds_total counter\n\
+         aikoql_source_discovery_seconds_total {:.3}\n\
+         # HELP aikoql_source_profile_rows_total Rows read by source profiles.\n\
+         # TYPE aikoql_source_profile_rows_total counter\n\
+         aikoql_source_profile_rows_total {}\n\
+         # HELP aikoql_source_profile_bytes_total Value bytes read by source profiles.\n\
+         # TYPE aikoql_source_profile_bytes_total counter\n\
+         aikoql_source_profile_bytes_total {}\n",
+        SOURCE_MS.load(Ordering::Relaxed) as f64 / 1000.0,
+        SOURCE_ROWS.load(Ordering::Relaxed),
+        SOURCE_BYTES.load(Ordering::Relaxed)
+    )
+}
+
 /// A persistent, size-rotated log file. Every line the server logs also lands here, so what
 /// happened is still on disk after a restart, a crash or a closed terminal.
 #[derive(Clone)]

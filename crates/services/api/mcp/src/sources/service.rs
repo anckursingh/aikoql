@@ -38,9 +38,14 @@ pub(crate) fn tool_sources_discover(k: &Kernel, args: &J, db_path: &str) -> Resu
             args,
             "discovered",
             &format!(
-                "source={} changed={} fp={}",
+                "source={} changed={}{} ms={} fp={}",
                 r["source"].as_str().unwrap_or(""),
                 r["changed"],
+                match (r.get("rows_read"), r.get("bytes_read")) {
+                    (Some(rows), Some(bytes)) => format!(" rows={rows} bytes={bytes}"),
+                    _ => String::new(),
+                },
+                r["duration_ms"],
                 r["fingerprint"]
                     .as_str()
                     .unwrap_or("")
@@ -80,6 +85,7 @@ fn discover(k: &Kernel, args: &J) -> Result<J, String> {
         }
     };
     let src = find_source(&name, tenant.as_deref())?;
+    let started = std::time::Instant::now();
     let (meta, profiles) = match mode {
         Some(mode) => (introspect_source(&src, mode)?, None),
         None => {
@@ -100,12 +106,27 @@ fn discover(k: &Kernel, args: &J) -> Result<J, String> {
         "truncated": meta.truncated,
         "version": meta.version,
     });
-    if let Some(p) = profiles {
-        let written = store::record_profiles(k, &src, &p)?;
+    let (mut rows, mut bytes) = (0u64, 0u64);
+    if let Some(p) = &profiles {
+        let written = store::record_profiles(k, &src, p)?;
+        for c in p.containers.values() {
+            rows = rows.saturating_add(c.profile.rows_read);
+            bytes = bytes.saturating_add(c.profile.bytes_read.unwrap_or(0));
+        }
         reply["profiled"] = json!(p.containers.len());
         reply["profiles_written"] = json!(written);
         reply["unmatched_exclude"] = json!(p.unmatched_exclude);
+        reply["rows_read"] = json!(rows);
+        reply["bytes_read"] = json!(bytes);
     }
+    let elapsed = started.elapsed();
+    reply["duration_ms"] = json!(u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX));
+    let mode = match mode {
+        Some(Mode::Schema) => "schema",
+        Some(Mode::Sample) => "sample",
+        None => "profile",
+    };
+    crate::observability::record_source_discovery(mode, rows, bytes, elapsed);
     Ok(reply)
 }
 
@@ -261,6 +282,48 @@ mod tests {
                 assert!(!held(&stored, hidden), "{hidden} was stored");
                 assert!(!sent.contains(hidden), "{hidden} was returned");
             }
+        });
+    }
+
+    #[test]
+    fn discovery_reports_rows_bytes_and_duration() {
+        let k = kernel();
+        let db = crm_db("report");
+        let audit_db = tmp_db("report-audit");
+        let audit_db = audit_db.to_str().unwrap();
+        let counter = |name: &str| -> u64 {
+            crate::observability::prometheus_source_metrics()
+                .lines()
+                .find_map(|l| l.strip_prefix(name)?.trim().parse().ok())
+                .unwrap_or_else(|| panic!("{name} missing"))
+        };
+        let before = (
+            counter("aikoql_source_profile_rows_total"),
+            counter("aikoql_source_profile_bytes_total"),
+            counter("aikoql_source_discoveries_total{mode=\"profile\"}"),
+        );
+        run("crm", None, &db, || {
+            let r =
+                tool_sources_discover(&k, &json!({"source": "crm", "mode": "profile"}), audit_db)
+                    .unwrap();
+            // customers holds one row, orders none
+            assert_eq!(r["rows_read"], 1);
+            let bytes = r["bytes_read"].as_u64().unwrap();
+            assert!(bytes > 0);
+            assert!(r["duration_ms"].is_u64(), "{r}");
+            let log = std::fs::read_to_string(crate::audit::audit_log_path(audit_db)).unwrap();
+            let line: J = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+            let detail = line["detail"].as_str().unwrap();
+            assert!(
+                detail.contains(&format!("rows=1 bytes={bytes} ms=")),
+                "{detail}"
+            );
+            // other tests count too, so the scrape grew by at least this run
+            assert!(counter("aikoql_source_profile_rows_total") > before.0);
+            assert!(counter("aikoql_source_profile_bytes_total") >= before.1 + bytes);
+            assert!(counter("aikoql_source_discoveries_total{mode=\"profile\"}") > before.2);
+            let schema = tool_sources_discover(&k, &json!({"source": "crm"}), audit_db).unwrap();
+            assert!(schema["duration_ms"].is_u64() && schema.get("rows_read").is_none());
         });
     }
 
