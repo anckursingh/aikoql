@@ -49,6 +49,20 @@ pub struct ForeignKeyInfo {
     pub parent_columns: Vec<String>,
 }
 
+/// A bounded sample of a few columns, every value as text (`None` is NULL, a blob is hex).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Sample {
+    pub rows: Vec<Vec<Option<String>>>,
+    /// Bytes of the values kept.
+    pub bytes: u64,
+    /// The budget that ended the read early: `"bytes"` or `"time"`.
+    pub stopped: Option<&'static str>,
+    /// The rows came in key order (a key was named), not first rows.
+    pub ordered: bool,
+    /// SQLite's count of virtual-machine steps the statement took.
+    pub vm_steps: u64,
+}
+
 // ---------------------------------------------------------------------------
 // Connector
 // ---------------------------------------------------------------------------
@@ -351,6 +365,120 @@ impl SqliteConnector {
             schemas.push(self.introspect_table(t)?);
         }
         Ok(schemas)
+    }
+
+    /// At most `limit` rows of `columns`, ordered by `order_by` when it names a key (else first rows).
+    /// Values are cut to `max_chars` in the statement; reading stops once `max_bytes` are kept or after
+    /// `max_ms`, and either budget gives a partial sample, not an error.
+    #[allow(clippy::too_many_arguments)]
+    pub fn sample_rows(
+        &mut self,
+        table: &str,
+        columns: &[&str],
+        order_by: &[&str],
+        limit: u64,
+        max_chars: usize,
+        max_bytes: u64,
+        max_ms: u64,
+    ) -> Result<Sample, String> {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        if columns.is_empty() {
+            return Err(format!("sample {table}: no columns"));
+        }
+        let q = |n: &str| format!("\"{}\"", n.replace('"', "\"\""));
+        let cut = max_chars.min(i32::MAX as usize);
+        let cols: Vec<String> = columns
+            .iter()
+            .map(|c| format!("substr({}, 1, {cut})", q(c)))
+            .collect();
+        let order = if order_by.is_empty() {
+            String::new()
+        } else {
+            let keys: Vec<String> = order_by.iter().map(|k| q(k)).collect();
+            format!(" ORDER BY {}", keys.join(", "))
+        };
+        let sql = format!(
+            "SELECT {} FROM {}{order} LIMIT {}",
+            cols.join(", "),
+            q(table),
+            limit.min(i64::MAX as u64)
+        );
+        let timed_out = std::sync::Arc::new(AtomicBool::new(false));
+        let (flag, start) = (timed_out.clone(), std::time::Instant::now());
+        let budget = std::time::Duration::from_millis(max_ms);
+        self.conn
+            .progress_handler(
+                1_000,
+                Some(move || {
+                    let over = start.elapsed() >= budget;
+                    if over {
+                        flag.store(true, Ordering::Relaxed);
+                    }
+                    over
+                }),
+            )
+            .map_err(|e| format!("sample {table}: {e}"))?;
+        let out = self.read_sample(&sql, columns.len(), cut, max_bytes, &timed_out);
+        let cleared = self.conn.progress_handler(0, None::<fn() -> bool>);
+        let mut s = out
+            .and_then(|s| cleared.map(|()| s))
+            .map_err(|e| format!("sample {table}: {e}"))?;
+        s.ordered = !order_by.is_empty();
+        Ok(s)
+    }
+
+    fn read_sample(
+        &self,
+        sql: &str,
+        width: usize,
+        max_chars: usize,
+        max_bytes: u64,
+        timed_out: &std::sync::atomic::AtomicBool,
+    ) -> rusqlite::Result<Sample> {
+        use rusqlite::types::ValueRef;
+        let mut stmt = self.conn.prepare(sql)?;
+        let mut s = Sample::default();
+        {
+            let mut rows = stmt.query([])?;
+            loop {
+                let row = match rows.next() {
+                    Ok(Some(r)) => r,
+                    Ok(None) => break,
+                    // our own time budget interrupted the statement: keep what was read
+                    Err(_) if timed_out.load(std::sync::atomic::Ordering::Relaxed) => {
+                        s.stopped = Some("time");
+                        break;
+                    }
+                    Err(e) => return Err(e),
+                };
+                if s.bytes >= max_bytes {
+                    s.stopped = Some("bytes");
+                    break;
+                }
+                let mut vals = Vec::with_capacity(width);
+                for i in 0..width {
+                    let v = match row.get_ref(i)? {
+                        ValueRef::Null => None,
+                        ValueRef::Integer(n) => Some(n.to_string()),
+                        ValueRef::Real(x) => Some(x.to_string()),
+                        ValueRef::Text(t) => Some(String::from_utf8_lossy(t).into_owned()),
+                        ValueRef::Blob(b) => Some(
+                            b.iter()
+                                .map(|x| format!("{x:02x}"))
+                                .collect::<String>()
+                                .chars()
+                                .take(max_chars)
+                                .collect(),
+                        ),
+                    };
+                    s.bytes += v.as_ref().map_or(0, |v| v.len() as u64);
+                    vals.push(v);
+                }
+                s.rows.push(vals);
+            }
+        }
+        s.vm_steps = stmt.get_status(rusqlite::StatementStatus::VmStep) as u64;
+        Ok(s)
     }
 
     // ------------------------------------------------------------------
