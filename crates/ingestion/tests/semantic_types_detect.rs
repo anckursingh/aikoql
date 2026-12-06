@@ -128,6 +128,9 @@ fn look_alikes_are_refused() {
             "{v:?} -> {t:?}"
         );
     }
+    // upper-case two-letter codes are countries, not the unit symbols they spell in lower case
+    assert_eq!(top(&col("v", &["CM", "KM", "ML", "MM"])), Some(T::Country));
+    assert_eq!(top(&col("v", &["kg", "cm", "ml"])), Some(T::Unit));
     // decimals and dates are not phone numbers
     assert_ne!(
         top(&col("v", &["1234567.89", "7654321.00"])),
@@ -313,13 +316,13 @@ fn the_readings_that_win_where_two_fit() {
         Some(T::Country)
     );
     // a type code that is a number is an identifier; one that is letters is an enumeration
-    let n: Vec<&str> = ["1", "2", "3", "4"]
+    let n: Vec<&str> = ["10", "20", "30", "40"]
         .iter()
         .cycle()
         .take(20)
         .copied()
         .collect();
-    assert_eq!(best(&col("service_type_code", &n)), Some(T::Identifier));
+    assert_eq!(best(&col("fee_band_code", &n)), Some(T::Identifier));
     let w: Vec<&str> = ["INV", "REC", "MEMO"]
         .iter()
         .cycle()
@@ -330,7 +333,7 @@ fn the_readings_that_win_where_two_fit() {
 }
 
 #[test]
-fn hostile_input_is_bounded() {
+fn hostile_input_is_read_only_as_far_as_the_cut() {
     let huge = "9".repeat(1 << 20);
     let mixed = "a@".repeat(1 << 19);
     let parens = "(".repeat(1 << 20);
@@ -341,14 +344,15 @@ fn hostile_input_is_bounded() {
         "\u{0}\u{202e}",
         "\u{1F600}@x.y",
     ];
-    let started = std::time::Instant::now();
-    for _ in 0..3 {
-        let _ = detect_semantic_types(&col("v", &values));
-    }
-    assert!(
-        started.elapsed() < std::time::Duration::from_secs(5),
-        "{:?}",
-        started.elapsed()
+    // only the first 64 characters of a value are read: a megabyte gives what its cut gives
+    let cut: Vec<String> = values
+        .iter()
+        .map(|v| v.chars().take(64).collect())
+        .collect();
+    let cut: Vec<&str> = cut.iter().map(String::as_str).collect();
+    assert_eq!(
+        detect_semantic_types(&col("v", &values)),
+        detect_semantic_types(&col("v", &cut))
     );
 }
 

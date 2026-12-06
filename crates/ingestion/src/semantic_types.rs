@@ -504,7 +504,8 @@ fn unit(v: &str) -> bool {
         .map_or(lower.len(), |(i, _)| i);
     let (num, rest) = lower.split_at(split);
     if num.is_empty() {
-        return lower.len() >= 2 && lower != "in" && UNITS.contains(&lower.as_str());
+        // lower case only: upper-case CM, MM, GB are country codes
+        return v.len() >= 2 && v != "in" && UNITS.contains(&v);
     }
     number(num) && UNITS.contains(&rest.trim_start())
 }
