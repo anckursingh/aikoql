@@ -1,0 +1,373 @@
+   Compiling proc-macro2 v1.0.107
+   Compiling unicode-ident v1.0.24
+   Compiling quote v1.0.47
+   Compiling libc v0.2.189
+   Compiling cfg-if v1.0.4
+   Compiling typenum v1.20.1
+   Compiling version_check v0.9.5
+   Compiling shlex v2.0.1
+   Compiling find-msvc-tools v0.1.9
+   Compiling serde_core v1.0.229
+   Compiling serde v1.0.229
+   Compiling stable_deref_trait v1.2.1
+   Compiling subtle v2.6.1
+   Compiling generic-array v0.14.7
+   Compiling memchr v2.8.3
+   Compiling zerocopy v0.8.56
+   Compiling autocfg v1.5.1
+   Compiling regex-syntax v0.8.11
+   Compiling num-traits v0.2.19
+   Compiling zmij v1.0.23
+   Compiling itoa v1.0.18
+   Compiling crossbeam-utils v0.8.22
+   Compiling aho-corasick v1.1.5
+   Compiling jobserver v0.1.35
+   Compiling block-buffer v0.10.4
+   Compiling cc v1.4.0
+   Compiling syn v2.0.119
+   Compiling syn v3.0.3
+   Compiling getrandom v0.2.17
+   Compiling rand_core v0.6.4
+   Compiling cpufeatures v0.2.17
+   Compiling crypto-common v0.1.7
+   Compiling hybrid-array v0.4.14
+   Compiling digest v0.10.7
+   Compiling getrandom v0.4.3
+   Compiling rand_core v0.10.1
+   Compiling regex-automata v0.4.18
+   Compiling inout v0.1.4
+   Compiling zeroize v1.9.0
+   Compiling either v1.17.0
+   Compiling crc32fast v1.5.3
+   Compiling bitflags v2.13.1
+   Compiling cipher v0.4.4
+   Compiling universal-hash v0.5.1
+   Compiling crossbeam-epoch v0.9.20
+   Compiling tree-sitter-language v0.1.7
+   Compiling pkg-config v0.3.33
+   Compiling getrandom v0.3.4
+   Compiling serde_json v1.0.151
+   Compiling opaque-debug v0.3.1
+   Compiling pin-project-lite v0.2.17
+   Compiling byteorder v1.5.0
+   Compiling zstd-sys v2.1.2+zstd.1.5.7
+   Compiling crossbeam-deque v0.8.7
+   Compiling foldhash v0.2.0
+   Compiling hashbrown v0.17.1
+   Compiling crypto-common v0.2.2
+   Compiling equivalent v1.0.2
+   Compiling thiserror v2.0.21
+   Compiling crunchy v0.2.4
+   Compiling rayon-core v1.13.0
+   Compiling rustversion v1.0.23
+   Compiling regex v1.13.1
+   Compiling polyval v0.6.2
+   Compiling ring v0.17.14
+   Compiling synstructure v0.13.2
+   Compiling serde_derive v1.0.229
+   Compiling displaydoc v0.2.7
+   Compiling thiserror-impl v2.0.21
+   Compiling deranged v0.5.8
+   Compiling sha2 v0.10.9
+   Compiling aead v0.5.2
+   Compiling strsim v0.11.1
+   Compiling zstd-safe v8.2.0
+   Compiling writeable v0.6.3
+   Compiling time-core v0.1.9
+   Compiling base64ct v1.8.3
+   Compiling powerfmt v0.2.0
+   Compiling smallvec v1.15.2
+   Compiling simd-adler32 v0.3.10
+   Compiling ident_case v1.0.1
+   Compiling litemap v0.8.2
+   Compiling num-conv v0.2.2
+   Compiling log v0.4.34
+   Compiling darling_core v0.23.0
+   Compiling password-hash v0.5.0
+   Compiling zerocopy-derive v0.8.56
+   Compiling zerofrom-derive v0.1.7
+   Compiling yoke-derive v0.8.2
+   Compiling zerovec-derive v0.11.3
+   Compiling time v0.3.55
+   Compiling tokio-macros v2.7.2
+   Compiling async-trait v0.1.91
+   Compiling zerofrom v0.1.8
+   Compiling ghash v0.5.1
+   Compiling poly1305 v0.8.0
+   Compiling yoke v0.8.3
+   Compiling ctr v0.9.2
+   Compiling aes v0.8.4
+   Compiling chacha20 v0.9.1
+   Compiling block-padding v0.4.2
+   Compiling blake2 v0.10.6
+   Compiling ownedbytes v0.9.0
+   Compiling prettyplease v0.2.37
+   Compiling zerovec v0.11.6
+   Compiling zerotrie v0.2.4
+   Compiling utf8_iter v1.0.4
+   Compiling rustix v1.1.4
+   Compiling icu_normalizer_data v2.2.0
+   Compiling icu_properties_data v2.2.0
+   Compiling typeid v1.0.3
+   Compiling untrusted v0.9.0
+   Compiling adler2 v2.0.1
+   Compiling miniz_oxide v0.8.9
+   Compiling tinystr v0.8.3
+   Compiling potential_utf v0.1.5
+   Compiling tantivy-common v0.27.0
+   Compiling icu_locale_core v2.2.0
+   Compiling icu_collections v2.2.0
+   Compiling darling_macro v0.23.0
+   Compiling argon2 v0.5.3
+   Compiling inout v0.2.5
+   Compiling chacha20poly1305 v0.10.1
+   Compiling aes-gcm v0.10.3
+   Compiling tokio v1.53.1
+   Compiling rayon v1.12.0
+   Compiling futures-macro v0.3.33
+   Compiling bitpacking v0.9.3
+   Compiling rand_core v0.9.5
+   Compiling icu_provider v2.2.0
+   Compiling hmac v0.12.1
+   Compiling errno v0.3.14
+   Compiling slab v0.4.12
+   Compiling futures-core v0.3.33
+   Compiling erased-serde v0.4.10
+   Compiling futures-task v0.3.33
+   Compiling once_cell v1.21.4
+   Compiling utf8-ranges v1.0.5
+   Compiling zlib-rs v0.6.8
+   Compiling tantivy-fst v0.5.0
+   Compiling futures-util v0.3.33
+   Compiling indexmap v2.14.0
+   Compiling ppv-lite86 v0.2.21
+   Compiling tantivy-bitpacker v0.27.0
+   Compiling darling v0.23.0
+   Compiling rand_chacha v0.3.1
+   Compiling rand_chacha v0.9.0
+   Compiling cipher v0.5.2
+   Compiling rand v0.8.7
+   Compiling uuid v1.24.0
+   Compiling itertools v0.14.0
+   Compiling block-buffer v0.12.1
+   Compiling murmurhash32 v0.4.0
+   Compiling tinyvec_macros v0.1.1
+   Compiling base64 v0.23.1
+   Compiling const-oid v0.10.2
+   Compiling cfg_aliases v0.2.2
+   Compiling minimal-lexical v0.2.1
+   Compiling typetag v0.2.23
+   Compiling nom v7.1.3
+   Compiling digest v0.11.3
+   Compiling nix v0.31.3
+   Compiling bon-macros v3.9.3
+   Compiling tantivy-stacker v0.27.0
+   Compiling aikoql-kernel v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/kernel)
+   Compiling tinyvec v1.12.0
+   Compiling icu_properties v2.2.0
+   Compiling icu_normalizer v2.2.0
+   Compiling rand v0.9.5
+   Compiling half v2.7.1
+   Compiling arc-swap v1.9.2
+   Compiling typetag-impl v0.2.23
+   Compiling lru v0.18.5
+   Compiling ordered-float v5.3.0
+   Compiling cpufeatures v0.3.0
+   Compiling memmap2 v0.9.11
+   Compiling fastrand v2.5.0
+   Compiling fnv v1.0.7
+   Compiling inventory v0.3.24
+   Compiling fastdivide v0.4.2
+   Compiling core-foundation-sys v0.8.7
+   Compiling alloc-no-stdlib v2.0.4
+   Compiling downcast-rs v2.0.2
+   Compiling tantivy-query-grammar v0.27.0
+   Compiling alloc-stdlib v0.2.4
+   Compiling tempfile v3.27.0
+   Compiling iana-time-zone v0.1.65
+   Compiling idna_adapter v1.2.2
+   Compiling unicode-normalization v0.1.25
+   Compiling flate2 v1.1.9
+   Compiling tree-sitter v0.25.10
+   Compiling fs4 v0.13.1
+   Compiling tantivy-tokenizer-api v0.7.0
+   Compiling sketches-ddsketch v0.4.1
+   Compiling serde-tuple-vec-map v1.0.1
+   Compiling measure_time v0.9.0
+   Compiling tree-sitter-typescript v0.23.2
+   Compiling tree-sitter-python v0.25.0
+   Compiling tree-sitter-java v0.23.5
+   Compiling chacha20 v0.10.1
+   Compiling num-integer v0.1.47
+   Compiling crossbeam-channel v0.5.16
+   Compiling frostem v1.20260821.8
+   Compiling datasketches v0.5.0
+   Compiling plotters-backend v0.3.7
+   Compiling anstyle v1.0.14
+   Compiling rustc-hash v2.1.3
+   Compiling lz4_flex v0.14.0
+   Compiling htmlescape v0.3.1
+   Compiling oneshot v0.1.13
+   Compiling census v0.4.2
+   Compiling unicode-properties v0.1.4
+   Compiling unicode-bidi v0.3.18
+   Compiling cpubits v0.1.1
+   Compiling unwrap-infallible v1.0.0
+   Compiling levenshtein_automata v0.2.1
+   Compiling percent-encoding v2.3.2
+   Compiling mysql_common v0.37.3
+   Compiling clap_lex v1.1.0
+   Compiling ciborium-io v0.2.2
+   Compiling bumpalo v3.20.3
+   Compiling clap_builder v4.6.6
+   Compiling bon v3.9.3
+   Compiling ciborium-ll v0.2.2
+   Compiling stringprep v0.1.5
+   Compiling zopfli v0.8.4
+   Compiling form_urlencoded v1.2.3
+   Compiling aes v0.9.3
+   Compiling num-bigint v0.4.8
+   Compiling plotters-svg v0.3.7
+   Compiling rand v0.10.2
+   Compiling chrono v0.4.45
+   Compiling idna v1.1.0
+   Compiling brotli-decompressor v5.0.3
+   Compiling fast-hnsw v1.0.1
+   Compiling sha2 v0.11.0
+   Compiling md-5 v0.11.0
+   Compiling ecb v0.2.1
+   Compiling cbc v0.2.1
+   Compiling derive_utils v0.15.1
+   Compiling itertools v0.10.5
+   Compiling sha1 v0.10.7
+   Compiling btoi v0.5.0
+   Compiling nom v8.0.0
+   Compiling encoding_rs v0.8.35
+   Compiling bytes v1.12.1
+   Compiling same-file v1.0.6
+   Compiling mysql v28.0.3
+   Compiling cast v0.3.0
+   Compiling typed-path v0.13.0
+   Compiling weezl v0.2.1
+   Compiling base64 v0.22.1
+   Compiling streaming-iterator v0.1.9
+   Compiling rangemap v1.7.1
+   Compiling saturating v0.1.0
+   Compiling criterion-plot v0.5.0
+   Compiling walkdir v2.5.0
+   Compiling io-enum v1.2.1
+   Compiling zip v9.1.3
+   Compiling aikoql-storage-v2 v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/storage/aikoql-v2)
+   Compiling url v2.5.9
+   Compiling clap v4.6.6
+   Compiling plotters v0.3.7
+   Compiling ciborium v0.2.2
+   Compiling pem v4.0.0
+   Compiling tinytemplate v1.2.1
+   Compiling crossbeam-queue v0.3.13
+   Compiling lopdf v0.46.0
+   Compiling socket2 v0.6.5
+   Compiling is-terminal v0.4.17
+   Compiling twox-hash v2.1.4
+   Compiling bufstream v0.1.4
+   Compiling oorandom v11.1.5
+   Compiling anes v0.1.6
+   Compiling aikoql-graph v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/engines/graph)
+   Compiling criterion v0.5.1
+   Compiling zstd v0.14.3
+   Compiling tantivy-sstable v0.27.0
+   Compiling tantivy-columnar v0.27.0
+   Compiling tantivy v0.27.0
+   Compiling aikoql-ingestion v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/ingestion)
+   Compiling aikoql-vector v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/engines/vector)
+   Compiling aikoql-scheduler v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/engines/scheduler)
+error[E0432]: unresolved imports `aikoql_ingestion::PiiBasis`, `aikoql_ingestion::PiiCandidate`, `aikoql_ingestion::PiiClass`, `aikoql_ingestion::SemanticType`, `aikoql_ingestion::TypeCandidate`
+ --> crates/ingestion/tests/profile_semantic_types.rs:5:38
+  |
+5 | use aikoql_ingestion::{FieldProfile, PiiBasis, PiiCandidate, PiiClass, SemanticType, TypeCandidate, Unknown};
+  |                                      ^^^^^^^^  ^^^^^^^^^^^^  ^^^^^^^^  ^^^^^^^^^^^^  ^^^^^^^^^^^^^ no `TypeCandidate` in the root
+  |                                      |         |             |         |
+  |                                      |         |             |         no `SemanticType` in the root
+  |                                      |         |             no `PiiClass` in the root
+  |                                      |         no `PiiCandidate` in the root
+  |                                      no `PiiBasis` in the root
+  |
+help: a similar name exists in the module
+  |
+5 - use aikoql_ingestion::{FieldProfile, PiiBasis, PiiCandidate, PiiClass, SemanticType, TypeCandidate, Unknown};
+5 + use aikoql_ingestion::{FieldProfile, PiiBasis, FactCandidate, PiiClass, SemanticType, TypeCandidate, Unknown};
+  |
+help: a similar name exists in the module
+  |
+5 - use aikoql_ingestion::{FieldProfile, PiiBasis, PiiCandidate, PiiClass, SemanticType, TypeCandidate, Unknown};
+5 + use aikoql_ingestion::{FieldProfile, PiiBasis, PiiCandidate, PiiClass, SemanticType, FactCandidate, Unknown};
+  |
+
+error[E0560]: struct `FieldProfile` has no field named `semantic_types`
+  --> crates/ingestion/tests/profile_semantic_types.rs:21:9
+   |
+21 |         semantic_types: Some(vec![
+   |         ^^^^^^^^^^^^^^ `FieldProfile` does not have this field
+   |
+   = note: available fields are: `types`, `presence_ratio`, `null_ratio`, `method`, `distinct` ... and 8 others
+
+error[E0560]: struct `FieldProfile` has no field named `pii`
+  --> crates/ingestion/tests/profile_semantic_types.rs:25:9
+   |
+25 |         pii: Some(vec![PiiCandidate {
+   |         ^^^ `FieldProfile` does not have this field
+   |
+   = note: available fields are: `types`, `presence_ratio`, `null_ratio`, `method`, `distinct` ... and 8 others
+
+error[E0560]: struct `FieldProfile` has no field named `semantic_types`
+  --> crates/ingestion/tests/profile_semantic_types.rs:45:9
+   |
+45 |         semantic_types: Some(Vec::new()),
+   |         ^^^^^^^^^^^^^^ `FieldProfile` does not have this field
+   |
+   = note: available fields are: `types`, `presence_ratio`, `null_ratio`, `samples`, `method` ... and 9 others
+
+error[E0560]: struct `FieldProfile` has no field named `pii`
+  --> crates/ingestion/tests/profile_semantic_types.rs:46:9
+   |
+46 |         pii: Some(Vec::new()),
+   |         ^^^ `FieldProfile` does not have this field
+   |
+   = note: available fields are: `types`, `presence_ratio`, `null_ratio`, `samples`, `method` ... and 9 others
+
+error[E0609]: no field `semantic_types` on type `FieldProfile`
+  --> crates/ingestion/tests/profile_semantic_types.rs:54:59
+   |
+54 |         serde_json::from_str::<FieldProfile>(&b).unwrap().semantic_types,
+   |                                                           ^^^^^^^^^^^^^^ unknown field
+   |
+   = note: available fields are: `types`, `presence_ratio`, `null_ratio`, `samples`, `method` ... and 9 others
+
+error[E0609]: no field `semantic_types` on type `FieldProfile`
+  --> crates/ingestion/tests/profile_semantic_types.rs:58:59
+   |
+58 |         serde_json::from_str::<FieldProfile>(&a).unwrap().semantic_types,
+   |                                                           ^^^^^^^^^^^^^^ unknown field
+   |
+   = note: available fields are: `types`, `presence_ratio`, `null_ratio`, `samples`, `method` ... and 9 others
+
+error[E0609]: no field `semantic_types` on type `FieldProfile`
+  --> crates/ingestion/tests/profile_semantic_types.rs:68:11
+   |
+68 |         p.semantic_types.as_ref().unwrap()[0].semantic_type,
+   |           ^^^^^^^^^^^^^^ unknown field
+   |
+   = note: available fields are: `types`, `presence_ratio`, `null_ratio`, `samples`, `method` ... and 9 others
+
+error[E0609]: no field `pii` on type `FieldProfile`
+  --> crates/ingestion/tests/profile_semantic_types.rs:71:18
+   |
+71 |     assert_eq!(p.pii.as_ref().unwrap()[0].class, PiiClass::Other("biometric".into()));
+   |                  ^^^ unknown field
+   |
+   = note: available fields are: `types`, `presence_ratio`, `null_ratio`, `samples`, `method` ... and 9 others
+
+Some errors have detailed explanations: E0432, E0560, E0609.
+For more information about an error, try `rustc --explain E0432`.
+error: could not compile `aikoql-ingestion` (test "profile_semantic_types") due to 9 previous errors
+EXIT=101

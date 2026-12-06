@@ -273,7 +273,8 @@ mod connector_bridge;
 pub use connector_bridge::{
     class_name_for_container, connector_metadata_to_ir, discover_connector_schema, CheckInfo,
     ConnectorMetadata, ContainerInfo, ContainerProfile, FieldInfo, FieldProfile, IndexInfo,
-    ProfileBudget, Provenance, ReferenceInfo, Unknown, ValueCount,
+    PiiBasis, PiiCandidate, PiiClass, ProfileBudget, Provenance, ReferenceInfo, SemanticType,
+    TypeCandidate, Unknown, ValueCount,
 };
 
 mod ontology_draft;

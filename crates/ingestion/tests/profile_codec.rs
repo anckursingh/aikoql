@@ -3,8 +3,9 @@
 //! survives a round trip.
 
 use aikoql_ingestion::{
-    discover_connector_schema, ContainerInfo, ContainerProfile, FieldProfile, ProfileBudget,
-    Provenance, Unknown, ValueCount,
+    discover_connector_schema, ContainerInfo, ContainerProfile, FieldProfile, PiiBasis,
+    PiiCandidate, PiiClass, ProfileBudget, Provenance, SemanticType, TypeCandidate, Unknown,
+    ValueCount,
 };
 use std::collections::BTreeMap;
 
@@ -56,6 +57,20 @@ fn full(p: &FieldProfile, seed: u64) -> FieldProfile {
         }]),
         outliers: Some(seed % 5),
         unknown: BTreeMap::from([("quantiles".to_string(), Unknown::Privacy)]),
+        semantic_types: Some(vec![TypeCandidate {
+            semantic_type: SemanticType::ALL[(seed % SemanticType::ALL.len() as u64) as usize]
+                .clone(),
+            matched: seed,
+            of: seed + 1,
+            detector: "values".into(),
+            version: "1".into(),
+        }]),
+        pii: Some(vec![PiiCandidate {
+            class: PiiClass::Email,
+            basis: PiiBasis::Name,
+            detector: "names".into(),
+            version: "1".into(),
+        }]),
         ..p.clone()
     }
 }
@@ -169,6 +184,37 @@ fn every_statistic_survives_a_round_trip() {
             unknown: (0..r.next() % 3)
                 .map(|_| (r.text(), reasons[(r.next() % 5) as usize]))
                 .collect(),
+            // a known name, or any text (a newer server's name), each read back as written
+            semantic_types: r.maybe(|r| {
+                (0..r.next() % 4)
+                    .map(|_| TypeCandidate {
+                        semantic_type: if r.next() % 3 == 0 {
+                            SemanticType::parse(&r.text())
+                        } else {
+                            SemanticType::ALL[(r.next() % SemanticType::ALL.len() as u64) as usize]
+                                .clone()
+                        },
+                        matched: r.next() % 99,
+                        of: r.next() % 99,
+                        detector: r.text(),
+                        version: r.text(),
+                    })
+                    .collect()
+            }),
+            pii: r.maybe(|r| {
+                (0..r.next() % 3)
+                    .map(|_| PiiCandidate {
+                        class: if r.next() % 3 == 0 {
+                            PiiClass::parse(&r.text())
+                        } else {
+                            PiiClass::ALL[(r.next() % PiiClass::ALL.len() as u64) as usize].clone()
+                        },
+                        basis: PiiBasis::ALL[(r.next() % 2) as usize].clone(),
+                        detector: r.text(),
+                        version: r.text(),
+                    })
+                    .collect()
+            }),
         };
         let back: FieldProfile = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
         assert_eq!(back, p, "seed {seed}");

@@ -1,0 +1,9 @@
+{
+  "id": "ontology-semtype-model",
+  "pre_fix_commit": "5ba969172d150a37b785567003abc1580b977b5b",
+  "command": "cargo test -p aikoql-ingestion --test profile_semantic_types",
+  "captured_at": "2026-12-06T15:30:04Z",
+  "captured_head": "5ba969172d150a37b785567003abc1580b977b5b",
+  "exit_code": 101,
+  "note": "Field profiles had no place for semantic-type or personal-data candidates. Not measured (absent, with its reason) and measured-but-nothing (empty list) must be different stored forms; a name a newer server writes must be kept, not refused."
+}
