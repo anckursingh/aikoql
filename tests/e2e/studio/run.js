@@ -279,12 +279,12 @@ async function main() {
     // a source that hid its indexes: the warning and the diff say so, as text (SQLite never does, so the reply is stubbed)
     const stub = { source: 'crm', containers: 1, references: 0, truncated: false, changed: true, fingerprint: 'f', previous_fingerprint: 'e',
       diff: { added_containers: [], removed_containers: [], changed: [{ name: HOSTILE, added_fields: [], removed_fields: [], type_changes: [], indexes_unknown: ['', 'not permitted'] }] },
-      warnings: ['indexes of 1 containers are unknown (not permitted): ' + HOSTILE.replace('__pwned', '__pwned2')] };
+      warnings: ['indexes of 1 container are unknown (not permitted): ' + HOSTILE.replace('__pwned', '__pwned2')] };
     await page.route('**/api/v1/sources/discover', r => r.fulfill({ contentType: 'application/json', body: JSON.stringify({ data: stub }) }));
     await tryClick('[data-click="discoverSource"][data-name="crm"]');
     await page.unroute('**/api/v1/sources/discover');
     const warned = await page.textContent('#sources-result').catch(() => '');
-    ok('a discovery warning is shown, as text', /indexes of 1 containers are unknown \(not permitted\)/.test(warned) && /indexes now unknown \(not permitted\)/.test(warned)
+    ok('a discovery warning is shown, as text', /indexes of 1 container are unknown \(not permitted\)/.test(warned) && /indexes now unknown \(not permitted\)/.test(warned)
       && await page.evaluate(() => document.querySelectorAll('#sources-result img, #sources-result [onerror]').length === 0 && !window.__pwned2), warned.slice(0, 300));
     await page.locator('.src-pick[data-name="crm"]').check({ timeout: 2000 }).catch(() => {});
     await page.locator('.src-pick[data-name="shop"]').check({ timeout: 2000 }).catch(() => {});

@@ -202,6 +202,7 @@ pub(super) fn warnings(
     kind: super::SourceKind,
     meta: &aikoql_ingestion::ConnectorMetadata,
 ) -> Vec<String> {
+    let count = |n: usize| format!("{n} container{}", if n == 1 { "" } else { "s" });
     let list = |names: &[&str]| {
         let more = if names.len() > 10 { ", ..." } else { "" };
         format!("{}{more}", names[..names.len().min(10)].join(", "))
@@ -222,8 +223,8 @@ pub(super) fn warnings(
         .into_iter()
         .map(|(why, names)| {
             format!(
-                "indexes of {} containers are unknown ({why}): {}{hint}",
-                names.len(),
+                "indexes of {} are unknown ({why}): {}{hint}",
+                count(names.len()),
                 list(&names)
             )
         })
@@ -236,8 +237,8 @@ pub(super) fn warnings(
         .collect();
     if !cut.is_empty() {
         out.push(format!(
-            "fields of {} containers were cut to the first fields by name; the rest are unknown: {}",
-            cut.len(),
+            "fields of {} were cut to the first fields by name; the rest are unknown: {}",
+            count(cut.len()),
             list(&cut)
         ));
     }
@@ -440,7 +441,7 @@ mod tests {
         let w = warnings(crate::sources::SourceKind::Mongodb, &wide);
         assert_eq!(w.len(), 1, "{w:?}");
         assert!(
-            w[0].contains("fields of 1 containers were cut") && w[0].contains("events"),
+            w[0].contains("fields of 1 container were cut") && w[0].contains("events"),
             "{}",
             w[0]
         );
@@ -570,11 +571,11 @@ mod tests {
             assert!(w[0]
                 .as_str()
                 .unwrap()
-                .contains("indexes of 1 containers are unknown"));
+                .contains("indexes of 1 container are unknown"));
             assert!(w[1]
                 .as_str()
                 .unwrap()
-                .contains("fields of 1 containers were cut"));
+                .contains("fields of 1 container were cut"));
         });
     }
 

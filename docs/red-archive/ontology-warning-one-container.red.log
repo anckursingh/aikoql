@@ -1,0 +1,44 @@
+   Compiling aikoql v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/services/api/mcp)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.83s
+     Running unittests src/main.rs (target/debug/deps/aikoql-1306180f34f4407c)
+
+running 16 tests
+test sources::service::tests::indexes_that_could_not_be_read_come_back_as_a_warning ... FAILED
+test sources::service::tests::a_failing_source_is_a_secret_free_source_error_and_records_nothing ... ok
+test sources::service::tests::a_profile_budget_only_lowers_the_source_limits ... ok
+test sources::service::tests::no_raw_value_of_a_hidden_column_is_stored_or_returned ... ok
+test sources::service::tests::mcp_discovers_and_reads_profiles_as_admin_in_the_sessions_tenant ... ok
+test sources::service::tests::list_shows_only_this_tenants_sources_with_their_last_run ... ok
+test sources::service::tests::invalid_arguments_are_client_errors ... ok
+test sources::service::tests::discover_records_a_snapshot_then_reports_no_change_then_the_diff ... ok
+test sources::service::tests::argument_fuzz_never_panics_and_never_5xx_for_client_errors ... ok
+test sources::service::tests::discovery_reports_rows_bytes_and_duration ... ok
+test sources::service::tests::profile_mode_keeps_profiles_apart_from_the_schema ... ok
+test sources::service::tests::the_profile_route_reads_what_the_last_profile_stored ... ok
+test sources::service::tests::the_sources_list_keeps_the_warnings_of_the_last_run ... FAILED
+test sources::service::tests::unknown_and_foreign_tenant_sources_look_identical ... ok
+test sources::service::tests::the_audit_line_has_ids_and_no_connection_detail ... ok
+test sources::service::tests::tenant_isolation_of_profiles ... ok
+
+failures:
+
+---- sources::service::tests::indexes_that_could_not_be_read_come_back_as_a_warning stdout ----
+
+thread 'sources::service::tests::indexes_that_could_not_be_read_come_back_as_a_warning' (25093427) panicked at crates/services/api/mcp/src/sources/service.rs:442:9:
+fields of 1 containers were cut to the first fields by name; the rest are unknown: events
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- sources::service::tests::the_sources_list_keeps_the_warnings_of_the_last_run stdout ----
+
+thread 'sources::service::tests::the_sources_list_keeps_the_warnings_of_the_last_run' (25093447) panicked at crates/services/api/mcp/src/sources/service.rs:570:13:
+assertion failed: w[0].as_str().unwrap().contains("indexes of 1 container are unknown")
+
+
+failures:
+    sources::service::tests::indexes_that_could_not_be_read_come_back_as_a_warning
+    sources::service::tests::the_sources_list_keeps_the_warnings_of_the_last_run
+
+test result: FAILED. 14 passed; 2 failed; 0 ignored; 0 measured; 618 filtered out; finished in 0.33s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101
