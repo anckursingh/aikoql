@@ -45,6 +45,10 @@ pub struct ContainerInfo {
     /// Secondary indexes (and unique indexes), in key-column order.
     #[serde(default)]
     pub indexes: Vec<IndexInfo>,
+    /// Why the indexes could not be read (`"not permitted"`); `indexes` is then empty and means
+    /// unknown, not none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub indexes_unknown: Option<String>,
     /// CHECK constraints, as the source reports their definition.
     #[serde(default)]
     pub checks: Vec<CheckInfo>,

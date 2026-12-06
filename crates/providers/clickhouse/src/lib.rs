@@ -35,6 +35,8 @@ pub struct TableSchema {
     pub dependents: Vec<String>,
     /// Data-skipping indexes.
     pub skip_indexes: Vec<SkipIndex>,
+    /// The user may not read `system.data_skipping_indices`: `skip_indexes` is unknown, not empty.
+    pub skip_indexes_unknown: bool,
 }
 
 /// A data-skipping index: `INDEX name expr TYPE kind GRANULARITY n`.
@@ -351,6 +353,15 @@ impl ClickHouseConnector {
     /// Run one read-only statement; `params` become `param_<name>` query
     /// parameters bound to `{name:Type}` placeholders in `sql`.
     fn query(&self, sql: &str, params: &[(&str, &str)]) -> Result<Vec<serde_json::Value>, String> {
+        self.query_failed(sql, params).map_err(String::from)
+    }
+
+    /// `query`, keeping the server's exception code of a refused statement.
+    fn query_failed(
+        &self,
+        sql: &str,
+        params: &[(&str, &str)],
+    ) -> Result<Vec<serde_json::Value>, Failed> {
         let started = std::time::Instant::now();
         let resp = self.send(sql, params, &[])?;
         use std::io::Read;
@@ -366,7 +377,7 @@ impl ClickHouseConnector {
                 }
             })?;
         if body.len() > MAX_BODY {
-            return Err("clickhouse reply too large".into());
+            return Err(Failed::from("clickhouse reply too large".to_string()));
         }
         let text =
             String::from_utf8(body).map_err(|_| "clickhouse reply was not UTF-8".to_string())?;
@@ -375,7 +386,8 @@ impl ClickHouseConnector {
             .map(|l| {
                 serde_json::from_str(l).map_err(|_| "clickhouse reply was not JSON".to_string())
             })
-            .collect()
+            .collect::<Result<_, String>>()
+            .map_err(Failed::from)
     }
 
     /// Up to `max_rows` rows of a table as objects, in sorting-key order; the
@@ -702,11 +714,16 @@ impl ClickHouseConnector {
             ),
             &params,
         )?;
-        let skips = self.query(
+        // a user may see the tables but not this catalog: the indexes are then unknown, never none
+        let (skips, skips_unknown) = match self.query_failed(
             "SELECT table, name, type, expr, granularity FROM system.data_skipping_indices \
              WHERE database = {db:String} ORDER BY table, name LIMIT 100000",
             &params,
-        )?;
+        ) {
+            Ok(rows) => (rows, false),
+            Err(e) if e.exception.as_deref() == Some("497") => (Vec::new(), true),
+            Err(e) => return Err(e.msg),
+        };
         let mut out: Vec<TableSchema> = tables
             .iter()
             .take(max_tables + 1)
@@ -721,6 +738,7 @@ impl ClickHouseConnector {
                 as_select: str_field(t, "as_select"),
                 dependents: str_array(t, "dependencies_table"),
                 skip_indexes: Vec::new(),
+                skip_indexes_unknown: skips_unknown,
             })
             .collect();
         for s in &skips {
@@ -1126,17 +1144,51 @@ mod tests {
         assert!(e.starts_with("clickhouse returned HTTP 500"), "{e}");
         // a refused catalog query keeps the server's text (cut to 160 characters), not the marker
         let (url, _) = serve(Box::new(|sql| {
-            if sql.contains("version()") {
-                happy()(sql)
-            } else {
+            if sql.contains("system.columns") {
                 Reply {
                     code: Some(497),
-                    ..Reply::raw(500, b"Code: 497. DB::Exception: peek: Not enough privileges. To execute this query, it's necessary to have the grant SELECT(`table`, name, type, expr, granularity, database) ON system.data_skipping_indices.".to_vec())
+                    ..Reply::raw(500, b"Code: 497. DB::Exception: peek: Not enough privileges. To execute this query, it's necessary to have the grant SELECT(name) ON system.columns.".to_vec())
                 }
+            } else {
+                happy()(sql)
             }
         }));
         let e = connect(&url).unwrap().introspect_all(100).unwrap_err();
         assert!(e.contains("Not enough privileges"), "{e}");
+    }
+
+    #[test]
+    fn refused_skip_indexes_are_unknown_and_the_rest_is_still_discovered() {
+        // a user with SHOW on the tables but no SELECT on system.data_skipping_indices
+        let deny = |code: u16| -> Router {
+            Box::new(move |sql| {
+                if sql.contains("system.data_skipping_indices") {
+                    Reply {
+                        code: Some(code),
+                        ..Reply::raw(500, b"Code: 497. DB::Exception: peek: Not enough privileges. (ACCESS_DENIED)".to_vec())
+                    }
+                } else {
+                    happy()(sql)
+                }
+            })
+        };
+        let (url, _) = serve(deny(497));
+        let t = connect(&url).unwrap().introspect_all(100).unwrap();
+        assert_eq!(t.len(), 3);
+        assert!(t
+            .iter()
+            .all(|t| t.skip_indexes_unknown && t.skip_indexes.is_empty()));
+        assert_eq!(
+            t.iter().find(|t| t.name == "events").unwrap().columns.len(),
+            5
+        );
+        // any other failure of that query still fails the discovery
+        let (url, _) = serve(deny(60));
+        assert!(connect(&url).unwrap().introspect_all(100).is_err());
+        // and a user who may read them sees them as known
+        let (url, _) = serve(happy());
+        let t = connect(&url).unwrap().introspect_all(100).unwrap();
+        assert!(t.iter().all(|t| !t.skip_indexes_unknown));
     }
 
     #[test]
@@ -1582,6 +1634,7 @@ mod tests {
             as_select: String::new(),
             dependents: Vec::new(),
             skip_indexes: Vec::new(),
+            skip_indexes_unknown: false,
         }
     }
 

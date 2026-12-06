@@ -1,0 +1,9 @@
+{
+  "id": "ontology-profile-index-warning",
+  "pre_fix_commit": "8a768d8f8b77b45a91b202ffebf23e60db97a936",
+  "command": "cargo test -q -p aikoql --bin aikoql -- live_clickhouse_a_show_only indexes_that_could_not_be_read",
+  "captured_at": "2026-12-06T09:23:30Z",
+  "captured_head": "8a768d8f8b77b45a91b202ffebf23e60db97a936",
+  "exit_code": 101,
+  "note": "RED with an empty warnings stub; live half run against a throwaway 24.8 server with access management (port 18124), SHOW-only user failed discovery with 497"
+}

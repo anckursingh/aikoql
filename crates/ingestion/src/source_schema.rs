@@ -29,6 +29,9 @@ pub struct ContainerDiff {
     /// (property, old value, new value); an absent side is the empty string.
     #[serde(default)]
     pub property_changes: Vec<(String, String, String)>,
+    /// The indexes became unknown or known again: (old reason, new reason), an empty side known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub indexes_unknown: Option<(String, String)>,
 }
 
 impl ContainerDiff {
@@ -43,6 +46,7 @@ impl ContainerDiff {
             && self.removed_checks.is_empty()
             && self.redefined_checks.is_empty()
             && self.property_changes.is_empty()
+            && self.indexes_unknown.is_none()
     }
 }
 
@@ -95,6 +99,9 @@ impl ConnectorMetadata {
                     i.method.as_deref().unwrap_or(""),
                     i.predicate.as_deref().unwrap_or("")
                 ));
+            }
+            if let Some(why) = &c.indexes_unknown {
+                lines.push(format!("U|{}|indexes|{why}", c.name));
             }
             for k in &c.checks {
                 lines.push(format!("K|{}|{}|{}", c.name, k.name, k.expression));
@@ -192,8 +199,19 @@ pub fn diff_metadata(old: &ConnectorMetadata, new: &ConnectorMetadata) -> Schema
                 .collect()
         };
         let (ot, nt) = (types(oc), types(nc));
-        let (added_indexes, removed_indexes, redefined_indexes) =
-            named_diff(&oc.indexes, &nc.indexes, |i| (&i.name, i));
+        // indexes nobody could read did not appear or vanish: only their being unknown changed
+        let unknown = oc.indexes_unknown.is_some() || nc.indexes_unknown.is_some();
+        let (added_indexes, removed_indexes, redefined_indexes) = if unknown {
+            Default::default()
+        } else {
+            named_diff(&oc.indexes, &nc.indexes, |i| (&i.name, i))
+        };
+        let indexes_unknown = (oc.indexes_unknown != nc.indexes_unknown).then(|| {
+            (
+                oc.indexes_unknown.clone().unwrap_or_default(),
+                nc.indexes_unknown.clone().unwrap_or_default(),
+            )
+        });
         let (added_checks, removed_checks, redefined_checks) =
             named_diff(&oc.checks, &nc.checks, |k| (&k.name, k));
         let property_changes = oc
@@ -221,6 +239,7 @@ pub fn diff_metadata(old: &ConnectorMetadata, new: &ConnectorMetadata) -> Schema
             removed_checks,
             redefined_checks,
             property_changes,
+            indexes_unknown,
             name: nc.name.clone(),
             added_fields: nt
                 .keys()
@@ -375,6 +394,49 @@ mod tests {
         });
         assert_ne!(engine.fingerprint(), base);
         assert_ne!(engine.fingerprint(), engine2.fingerprint());
+    }
+
+    #[test]
+    fn indexes_the_source_would_not_show_are_unknown_not_none() {
+        let none = meta();
+        let unknown = with(|c| c.indexes_unknown = Some("not permitted".into()));
+        // "unknown" is its own identity; "none" keeps the fingerprint it always had
+        assert_ne!(unknown.fingerprint(), none.fingerprint());
+        assert_eq!(
+            none.fingerprint(),
+            "3e6cd8bb904df197be7502db49c1b476a73791e8923ac7c284ef853279129ed1"
+        );
+        // losing sight of known indexes is reported as that, never as the indexes being dropped
+        let known = with(|c| {
+            c.indexes
+                .push(idx("orders_customer_idx", &["customer_id"], false))
+        });
+        let d = diff_metadata(&known, &unknown);
+        assert_eq!(d.changed.len(), 1, "{d:?}");
+        let c = &d.changed[0];
+        assert!(
+            c.removed_indexes.is_empty() && c.added_indexes.is_empty(),
+            "{c:?}"
+        );
+        assert_eq!(
+            c.indexes_unknown,
+            Some((String::new(), "not permitted".into()))
+        );
+        let back = diff_metadata(&unknown, &known);
+        assert!(back.changed[0].added_indexes.is_empty());
+        assert_eq!(
+            back.changed[0].indexes_unknown,
+            Some(("not permitted".into(), String::new()))
+        );
+        assert!(diff_metadata(&unknown, &unknown).is_empty());
+        // and it survives a round trip through the stored JSON; absent when known
+        let j = serde_json::to_value(&unknown).unwrap();
+        assert_eq!(j["containers"][1]["indexes_unknown"], "not permitted");
+        assert!(serde_json::to_value(&none).unwrap()["containers"][1]
+            .get("indexes_unknown")
+            .is_none());
+        let back: ConnectorMetadata = serde_json::from_value(j).unwrap();
+        assert_eq!(back.fingerprint(), unknown.fingerprint());
     }
 
     #[test]

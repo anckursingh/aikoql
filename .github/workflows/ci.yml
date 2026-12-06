@@ -379,6 +379,8 @@ jobs:
           CLICKHOUSE_USER: aikoql
           CLICKHOUSE_PASSWORD: aikoql-ci
           CLICKHOUSE_DB: analytics
+          # lets the live tests create a SHOW-only user
+          CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
         ports:
           - 8123:8123
         options: >-

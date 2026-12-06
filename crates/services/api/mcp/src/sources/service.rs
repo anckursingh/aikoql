@@ -105,6 +105,7 @@ fn discover(k: &Kernel, args: &J) -> Result<J, String> {
         "references": meta.references.len(),
         "truncated": meta.truncated,
         "version": meta.version,
+        "warnings": warnings(src.kind, &meta),
     });
     let (mut rows, mut bytes) = (0u64, 0u64);
     if let Some(p) = &profiles {
@@ -128,6 +129,39 @@ fn discover(k: &Kernel, args: &J) -> Result<J, String> {
     };
     crate::observability::record_source_discovery(mode, rows, bytes, elapsed);
     Ok(reply)
+}
+
+/// What the caller should know about a discovery that still succeeded: today, indexes the source's user
+/// may not read (reported as unknown, not as none).
+fn warnings(kind: super::SourceKind, meta: &aikoql_ingestion::ConnectorMetadata) -> Vec<String> {
+    let mut by_reason: std::collections::BTreeMap<&str, Vec<&str>> = Default::default();
+    for c in &meta.containers {
+        if let Some(why) = &c.indexes_unknown {
+            by_reason.entry(why).or_default().push(&c.name);
+        }
+    }
+    by_reason
+        .into_iter()
+        .map(|(why, names)| {
+            let shown: Vec<&str> = names.iter().take(10).copied().collect();
+            let more = if names.len() > shown.len() {
+                ", ..."
+            } else {
+                ""
+            };
+            let hint = match kind {
+                super::SourceKind::Clickhouse => {
+                    "; grant the source's user SELECT ON system.data_skipping_indices to see them"
+                }
+                _ => "",
+            };
+            format!(
+                "indexes of {} containers are unknown ({why}): {}{more}{hint}",
+                names.len(),
+                shown.join(", ")
+            )
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -282,6 +316,45 @@ mod tests {
                 assert!(!held(&stored, hidden), "{hidden} was stored");
                 assert!(!sent.contains(hidden), "{hidden} was returned");
             }
+        });
+    }
+
+    #[test]
+    fn indexes_that_could_not_be_read_come_back_as_a_warning() {
+        use aikoql_ingestion::{ConnectorMetadata, ContainerInfo};
+        let c = |name: &str, unknown: Option<&str>| ContainerInfo {
+            name: name.into(),
+            indexes_unknown: unknown.map(String::from),
+            ..Default::default()
+        };
+        let meta = ConnectorMetadata {
+            containers: vec![
+                c("a", Some("not permitted")),
+                c("b", None),
+                c("c", Some("not permitted")),
+            ],
+            ..Default::default()
+        };
+        let w = warnings(crate::sources::SourceKind::Clickhouse, &meta);
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(
+            w[0].contains("indexes of 2 containers are unknown (not permitted)")
+                && w[0].contains("a, c")
+                && w[0].contains("SELECT ON system.data_skipping_indices"),
+            "{}",
+            w[0]
+        );
+        let known = ConnectorMetadata {
+            containers: vec![c("b", None)],
+            ..Default::default()
+        };
+        assert!(warnings(crate::sources::SourceKind::Clickhouse, &known).is_empty());
+        // the reply always carries the list, empty when nothing is unknown
+        let db = crm_db("warn");
+        let k = kernel();
+        run("crm", None, &db, || {
+            let r = tool_sources_discover(&k, &json!({"source": "crm"}), "x").unwrap();
+            assert_eq!(r["warnings"], json!([]));
         });
     }
 

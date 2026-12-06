@@ -315,6 +315,9 @@ fn map_clickhouse(t: &aikoql_clickhouse::TableSchema) -> ContainerInfo {
                 predicate: None,
             })
             .collect(),
+        indexes_unknown: t
+            .skip_indexes_unknown
+            .then(|| aikoql_clickhouse::NOT_PERMITTED.to_string()),
         ..Default::default()
     }
 }
@@ -2200,6 +2203,7 @@ mod tests {
             },
             dependents: dependents.iter().map(|d| d.to_string()).collect(),
             skip_indexes: Vec::new(),
+            skip_indexes_unknown: false,
         }
     }
 
@@ -2267,6 +2271,7 @@ mod tests {
             as_select: String::new(),
             dependents: Vec::new(),
             skip_indexes: Vec::new(),
+            skip_indexes_unknown: false,
         };
         let c = map_clickhouse(&t);
         assert_eq!(
@@ -3187,6 +3192,61 @@ mod tests {
             "SSN was read: {rows:?}"
         );
         ch(&format!("DROP DATABASE IF EXISTS {db}"));
+    }
+
+    #[test]
+    fn live_clickhouse_a_show_only_user_still_discovers_with_indexes_unknown() {
+        let Some(url) = live("AIKOQL_TEST_CLICKHOUSE_URL") else {
+            return;
+        };
+        let (scheme, rest) = url.split_once("://").unwrap();
+        let (ui, host) = rest.rsplit_once('@').unwrap();
+        let (u, pw) = ui.split_once(':').unwrap();
+        let ch = |sql: &str| {
+            ureq::post(&format!("{scheme}://{host}/"))
+                .set("X-ClickHouse-User", u)
+                .set("X-ClickHouse-Key", pw)
+                .send_string(sql)
+                .map_err(|e| e.to_string())
+        };
+        let (db, user) = (
+            format!("src_show_ch_{}", std::process::id()),
+            format!("src_show_{}", std::process::id()),
+        );
+        if ch(&format!("DROP USER IF EXISTS {user}")).is_err() {
+            eprintln!("skipped: the test user cannot manage users (set CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1)");
+            return;
+        }
+        for sql in [
+            format!("DROP DATABASE IF EXISTS {db}"),
+            format!("CREATE DATABASE {db}"),
+            format!("CREATE TABLE {db}.staff (id UInt64, name String, INDEX idx_name name TYPE bloom_filter GRANULARITY 4) ENGINE = MergeTree ORDER BY id"),
+            format!("CREATE USER {user} IDENTIFIED BY 'show-only-pw'"),
+            format!("GRANT SHOW ON {db}.* TO {user}"),
+        ] {
+            ch(&sql).unwrap();
+        }
+        let mut s = src("ch", SourceKind::Clickhouse);
+        s.database = Some(db.clone());
+        let shown = format!("{scheme}://{user}:show-only-pw@{host}");
+        let meta = introspect_with(&s, &shown, Mode::Schema);
+        let full = introspect_with(&s, &url, Mode::Schema);
+        let _ = ch(&format!("DROP USER IF EXISTS {user}"));
+        let _ = ch(&format!("DROP DATABASE IF EXISTS {db}"));
+        let meta = meta.unwrap();
+        let staff = meta.containers.iter().find(|c| c.name == "staff").unwrap();
+        assert_eq!(staff.fields.len(), 2);
+        assert_eq!(
+            (staff.indexes.len(), staff.indexes_unknown.as_deref()),
+            (0, Some(aikoql_clickhouse::NOT_PERMITTED))
+        );
+        let full = full.unwrap();
+        let staff = full.containers.iter().find(|c| c.name == "staff").unwrap();
+        assert_eq!(
+            (staff.indexes.len(), staff.indexes_unknown.as_deref()),
+            (1, None)
+        );
+        assert_ne!(meta.fingerprint(), full.fingerprint());
     }
 
     #[test]
