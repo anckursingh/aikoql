@@ -1,6 +1,6 @@
 //! Terms: a container or field name read as lower-case words, with only unambiguous abbreviations expanded
-//! from a versioned dictionary; and Term proposals for names that are spelled more than one way or were
-//! expanded, never one per column.
+//! from a versioned dictionary; and Term proposals for names read through an abbreviation, never one per
+//! column and never for formatting alone.
 
 use aikoql_ingestion::proposal_adapters::{term_proposals, ProposalContext};
 use aikoql_ingestion::{discover_connector_schema, normalize_term, SourceInput, TERMS_VERSION};
@@ -77,7 +77,7 @@ fn ctx<'a>(
 type Col = (&'static str, &'static str, bool, bool, bool);
 
 #[test]
-fn one_term_proposal_per_name_spelled_more_than_one_way_or_expanded() {
+fn one_term_proposal_per_name_read_through_an_abbreviation() {
     let crm = discover_connector_schema(
         "postgres",
         "db",
@@ -139,7 +139,7 @@ fn one_term_proposal_per_name_spelled_more_than_one_way_or_expanded() {
             v => panic!("{v:?}"),
         })
         .collect();
-    // customer id: three spellings; orders and Orders differ only in case, which is spelling, not a synonym;
+    // customer id: cust_id was read through the dictionary; orders and Orders differ only in formatting;
     // email and total: one spelling, never expanded
     assert_eq!(terms, ["customer id"]);
     let customer = &got[0];
@@ -212,7 +212,7 @@ fn one_term_proposal_per_name_spelled_more_than_one_way_or_expanded() {
 }
 
 #[test]
-fn names_that_differ_only_in_case_propose_nothing_unless_expanded() {
+fn names_that_differ_only_in_formatting_propose_nothing_unless_expanded() {
     let a = discover_connector_schema(
         "postgres",
         "db",
@@ -221,6 +221,7 @@ fn names_that_differ_only_in_case_propose_nothing_unless_expanded() {
             &[
                 ("Account_ID", "integer", true, false, true),
                 ("Name", "text", false, true, false),
+                ("OrderDate", "date", false, true, false),
                 ("Qty", "integer", false, true, false),
             ][..] as &[Col],
         )],
@@ -234,6 +235,7 @@ fn names_that_differ_only_in_case_propose_nothing_unless_expanded() {
             &[
                 ("account_id", "integer", true, false, true),
                 ("name", "text", false, true, false),
+                ("order_date", "date", false, true, false),
                 ("qty", "integer", false, true, false),
             ][..] as &[Col],
         )],
@@ -264,7 +266,7 @@ fn names_that_differ_only_in_case_propose_nothing_unless_expanded() {
             v => panic!("{v:?}"),
         })
         .collect();
-    // only the abbreviation is proposed: the case-only pairs carry no new spelling
+    // only the abbreviation is proposed: case, separators and camel case are formatting, not a new word
     assert_eq!(terms, [Value::Text("quantity".into())]);
 }
 

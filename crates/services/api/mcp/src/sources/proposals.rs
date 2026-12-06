@@ -1248,10 +1248,10 @@ mod tests {
         );
     }
 
-    /// A name spelled one way in one source and another way in the next is recorded as one Term proposal,
-    /// with a naming-match evidence for each place.
+    /// A name read through an abbreviation in one source and written out in the next is recorded as one
+    /// Term proposal, with a naming-match evidence for each place.
     #[test]
-    fn the_route_records_a_term_spelled_two_ways() {
+    fn the_route_records_a_term_read_through_an_abbreviation() {
         use crate::sources::service::tool_sources_discover;
         use crate::sources::testkit::{conn, crm_db, make, sqlite_source, tmp_db};
         use crate::sources::with_test_sources;
@@ -1286,7 +1286,7 @@ mod tests {
                 let terms: Vec<String> =
                     terms.iter().map(|p| format!("{:?}", p.candidate)).collect();
                 // crm.orders.customer_id and shop.Orders.cust_id; crm.orders and shop.Orders differ only in
-                // case, which is one spelling and proposes nothing
+                // formatting and propose nothing
                 assert!(
                     terms
                         .iter()
