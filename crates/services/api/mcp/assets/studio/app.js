@@ -2253,7 +2253,9 @@ function describeDiff(d) {
   (d.changed || []).forEach(c => parts.push(c.name + ': +' + (c.added_fields || []).length + ' -' + (c.removed_fields || []).length + ' fields, ' + (c.type_changes || []).length + ' retyped'
     + ((c.added_indexes || []).length + (c.removed_indexes || []).length + (c.redefined_indexes || []).length ? ', indexes +' + (c.added_indexes || []).length + ' -' + (c.removed_indexes || []).length + ' ~' + (c.redefined_indexes || []).length : '')
     + ((c.added_checks || []).length + (c.removed_checks || []).length + (c.redefined_checks || []).length ? ', checks +' + (c.added_checks || []).length + ' -' + (c.removed_checks || []).length + ' ~' + (c.redefined_checks || []).length : '')
-    + ((c.property_changes || []).length ? ', ' + c.property_changes.length + ' storage setting(s) changed' : '')));
+    + ((c.property_changes || []).length ? ', ' + c.property_changes.length + ' storage setting(s) changed' : '')
+    + (c.indexes_unknown ? (c.indexes_unknown[1] ? ', indexes now unknown (' + c.indexes_unknown[1] + ')' : ', indexes known again') : '')
+    + (c.fields_truncated ? (c.fields_truncated[1] ? ', field list now cut' : ', field list whole again') : '')));
   return parts.join('; ');
 }
 function renderSourceCard(s) {
@@ -2262,8 +2264,10 @@ function renderSourceCard(s) {
   return '<div class="card" style="margin-bottom:10px;">'
     + '<label style="float:right;font-size:11px;"><input type="checkbox" class="src-pick" data-name="'+esc(s.name)+'"> include in ontology</label>'
     + '<h4>'+esc(s.name)+' <span class="badge badge-cyan">'+esc(s.kind)+'</span> <span style="font-size:11px;color:var(--muted);">'+esc(s.tenant ? '@' + s.tenant : '')+'</span></h4>'
-    + '<div style="font-size:11px;color:var(--muted);margin:4px 0;">'+esc(last ? last.containers + (last.containers === 1 ? ' container' : ' containers') + (last.truncated ? ' (list truncated)' : '') + ' · schema ' + String(last.fingerprint).slice(0, 10) : 'not discovered yet')+'</div>'
-    + '<button class="btn btn-pri btn-sm" data-click="discoverSource" data-name="'+esc(s.name)+'">Discover</button>'
+    + '<div style="font-size:11px;color:var(--muted);margin:4px 0;">'+esc(last ? last.containers + (last.containers === 1 ? ' container' : ' containers') + (last.truncated ? ' (truncated)' : '') + ' · schema ' + String(last.fingerprint).slice(0, 10) : 'not discovered yet')+'</div>'
+    + sourceWarnings(last ? last.warnings : [])
+    + '<button class="btn btn-pri btn-sm" data-click="discoverSource" data-name="'+esc(s.name)+'">Discover</button> '
+    + '<button class="btn btn-sec btn-sm" data-click="discoverSource" data-name="'+esc(s.name)+'" data-mode="profile" title="Read a bounded sample of each table and keep a value profile">Profile</button>'
     + '<div style="margin:8px 0;font-size:11px;">'
     + names.map(n => '<label style="display:inline-block;margin-right:12px;"><input type="checkbox" class="imp-pick" data-source="'+esc(s.name)+'" data-name="'+esc(n)+'"> '+esc(n)+'</label>').join('')
     + '</div>'
@@ -2280,12 +2284,54 @@ async function loadSourcesPanel() {
     list.innerHTML = '<div class="card" style="border-color:var(--red);">'+esc(e.message)+'</div>';
   }
 }
-async function discoverSource(name) {
+// What a discovery could not see; every line is the server's text, shown as text.
+function sourceWarnings(list) {
+  if (!list || !list.length) return '';
+  return '<div class="src-warnings" role="status" style="font-size:11px;color:var(--orange);margin:4px 0;">'
+    + list.map(w => '<div>⚠ '+esc(w)+'</div>').join('') + '</div>';
+}
+const UNKNOWN_WHY = {unsupported: 'not measurable here', budget: 'budget ran out', excluded: 'excluded', not_permitted: 'not permitted', privacy: 'private'};
+// A statistic that was not measured: "unknown" and the reason, never a number.
+function unknownText(why) { return 'unknown' + (why ? ' (' + (UNKNOWN_WHY[why] || why) + ')' : ''); }
+function pct(r, why) { return r === null || r === undefined ? unknownText(why) : (r * 100).toFixed(r > 0 && r < 0.01 ? 1 : 0) + '%'; }
+function renderProfiles(profiles) {
+  const names = Object.keys(profiles || {}).sort();
+  if (!names.length) return '<div class="empty-state">No profiles stored yet.</div>';
+  let h = '';
+  names.slice(0, 50).forEach(n => {
+    const p = profiles[n], c = p.profile || {}, u = (x, k) => (x.unknown || {})[k];
+    h += '<div class="card src-profile" style="margin-top:8px;"><h4>'+esc(n)+'</h4>'
+      + '<div style="font-size:11px;color:var(--muted);">'+esc('method ' + c.method + ' · ' + c.rows_read + ' rows read'
+      + (c.bytes_read !== undefined ? ' · ' + c.bytes_read + ' bytes' : '') + (c.exhausted ? ' · stopped: ' + c.exhausted + ' budget' : ''))+'</div>'
+      + '<table class="mono" style="font-size:11px;margin-top:4px;"><tr><th>field</th><th>nulls</th><th>distinct</th><th>patterns</th><th>values</th></tr>';
+    const fields = p.fields || {};
+    Object.keys(fields).sort().slice(0, 200).forEach(f => {
+      const x = fields[f];
+      const pats = (x.patterns || []).slice(0, 3).map(v => v.value + ' ×' + v.count).join(', ');
+      const vals = x.min !== undefined ? x.min + ' … ' + x.max : unknownText(u(x, 'min'));
+      h += '<tr><td>'+esc(f)+'</td><td>'+esc(pct(x.null_ratio, u(x, 'null_ratio')))+'</td><td>'+esc(x.distinct !== undefined ? x.distinct : unknownText(u(x, 'distinct')))+'</td><td>'+esc(pats || unknownText(u(x, 'patterns')))+'</td><td>'+esc(vals)+'</td></tr>';
+    });
+    Object.keys(c.unprofiled || {}).sort().slice(0, 200).forEach(f => {
+      h += '<tr><td>'+esc(f)+'</td><td colspan="4">'+esc(unknownText(c.unprofiled[f]))+'</td></tr>';
+    });
+    h += '</table></div>';
+  });
+  if (names.length > 50) h += '<div style="font-size:11px;color:var(--muted);">' + esc('Showing 50 of ' + names.length + ' tables.') + '</div>';
+  return h;
+}
+async function discoverSource(name, mode) {
   const out = document.getElementById('sources-result');
-  out.innerHTML = '<div class="loading">Reading the schema...</div>';
+  out.innerHTML = '<div class="loading">' + (mode === 'profile' ? 'Reading the schema and profiling the values...' : 'Reading the schema...') + '</div>';
   try {
-    const d = (await apiPost('/api/v1/sources/discover', sourcesBody({source: name}))).data;
-    out.innerHTML = '<div class="card">'+esc(d.source + ': ' + d.containers + ' containers, ' + d.references + ' references' + (d.truncated ? ' (truncated)' : '') + (d.changed ? ' — schema changed since the last run' : ' — unchanged'))+'<div style="font-size:11px;color:var(--muted);">'+esc(describeDiff(d.diff))+'</div></div>';
+    const d = (await apiPost('/api/v1/sources/discover', sourcesBody(mode ? {source: name, mode: mode} : {source: name}))).data;
+    let h = '<div class="card">'+esc(d.source + ': ' + d.containers + ' containers, ' + d.references + ' references' + (d.truncated ? ' (truncated)' : '') + (d.changed ? ' — schema changed since the last run' : ' — unchanged'))+'<div style="font-size:11px;color:var(--muted);">'+esc(describeDiff(d.diff))+'</div>'
+      + sourceWarnings(d.warnings);
+    if (mode === 'profile') {
+      h += '<div style="font-size:11px;margin-top:4px;">'+esc(d.profiled + ' tables profiled · ' + d.rows_read + ' rows read · ' + d.bytes_read + ' bytes · ' + d.duration_ms + ' ms')+'</div>';
+      const p = (await apiPost('/api/v1/sources/profiles', sourcesBody({source: name}))).data;
+      h += renderProfiles(p.profiles);
+    }
+    out.innerHTML = h + '</div>';
     loadSourcesPanel();
   } catch (e) {
     out.innerHTML = '<div class="card" style="border-color:var(--red);">'+esc(e.message)+'</div>';
@@ -2581,7 +2627,7 @@ const ACTIONS = Object.assign(Object.create(null), {
   browsePage: el => browsePage(Number(el.dataset.dir)),
   browseClose: el => { browse.koid = null; return renderBrowse(); },
   loadSourcesPanel: el => loadSourcesPanel(),
-  discoverSource: el => discoverSource(el.dataset.name),
+  discoverSource: el => discoverSource(el.dataset.name, el.dataset.mode),
   previewSourceOntology: el => previewSources(),
   mergeSelectedClasses: el => mergeSelectedClasses(),
   applySuggestion: el => applySuggestion(Number(el.dataset.index)),

@@ -113,7 +113,7 @@ async function main() {
   const crmDb = path.join(dir, 'crm.sqlite'), shopDb = path.join(dir, 'shop.sqlite'), weirdDb = path.join(dir, 'weird.sqlite');
   mkdb(crmDb, "CREATE TABLE customers (id INTEGER PRIMARY KEY, email TEXT NOT NULL); CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER REFERENCES customers(id), total REAL); INSERT INTO customers VALUES (1, 'a@x.test');");
   mkdb(shopDb, "CREATE TABLE clients (id INTEGER PRIMARY KEY, email_address TEXT NOT NULL); INSERT INTO clients VALUES (7, 'b@y.test'), (1, 'changed@y.test');");
-  mkdb(weirdDb, 'CREATE TABLE "<img src=x onerror=window.__pwned=1>" (id INTEGER PRIMARY KEY, "<b>col</b>" TEXT);');
+  mkdb(weirdDb, 'CREATE TABLE "<img src=x onerror=window.__pwned=1>" (id INTEGER PRIMARY KEY, "<b>col</b>" TEXT); INSERT INTO "<img src=x onerror=window.__pwned=1>" VALUES (1, \'<img src=x onerror=window.__pwned=1>\');');
   const sourcesToml = ['crm', 'shop', 'weird'].map(n => `[[sources]]\nname = "${n}"\nkind = "sqlite"\nurl_env = "E2E_${n.toUpperCase()}_DB"\n`).join('\n');
   const chatState = { companyKoid: '' };
   const chatStub = await startChatStub(chatState);
@@ -265,6 +265,27 @@ async function main() {
     ok('Discover reports the container count', /2 containers/.test(await page.innerText('#sources-result').catch(() => '')), await page.innerText('#sources-result').catch(() => 'no panel'));
     await tryClick('[data-click="discoverSource"][data-name="shop"]');
     await tryClick('[data-click="discoverSource"][data-name="weird"]');
+    // ---- profiles: what was read, and unknown never shown as a number ----
+    await page.locator('[data-click="discoverSource"][data-name="crm"][data-mode="profile"]').first().click({ timeout: 2000 }).catch(() => {});
+    await page.waitForTimeout(1500);
+    const prof = await page.innerText('#sources-result').catch(() => '');
+    ok('a profile shows the method and the rows it read', /method key_order/.test(prof) && /1 rows read/.test(prof) && /tables profiled/.test(prof), prof.slice(0, 400));
+    ok('a statistic that was not measured reads unknown, with its reason', /unknown \(private\)/.test(prof), prof.slice(0, 400));
+    await page.locator('[data-click="discoverSource"][data-name="weird"][data-mode="profile"]').first().click({ timeout: 2000 }).catch(() => {});
+    await page.waitForTimeout(1500);
+    const hostileProf = await page.textContent('#sources-result').catch(() => '');
+    ok('a profile of hostile names and values renders as text', /<img src=x onerror/.test(hostileProf) && /<b>col<\/b>/.test(hostileProf)
+      && await page.evaluate(() => document.querySelectorAll('#sources-result img, #sources-result [onerror], #sources-result b').length === 0 && !window.__pwned), hostileProf.slice(0, 300));
+    // a source that hid its indexes: the warning and the diff say so, as text (SQLite never does, so the reply is stubbed)
+    const stub = { source: 'crm', containers: 1, references: 0, truncated: false, changed: true, fingerprint: 'f', previous_fingerprint: 'e',
+      diff: { added_containers: [], removed_containers: [], changed: [{ name: HOSTILE, added_fields: [], removed_fields: [], type_changes: [], indexes_unknown: ['', 'not permitted'] }] },
+      warnings: ['indexes of 1 containers are unknown (not permitted): ' + HOSTILE.replace('__pwned', '__pwned2')] };
+    await page.route('**/api/v1/sources/discover', r => r.fulfill({ contentType: 'application/json', body: JSON.stringify({ data: stub }) }));
+    await tryClick('[data-click="discoverSource"][data-name="crm"]');
+    await page.unroute('**/api/v1/sources/discover');
+    const warned = await page.textContent('#sources-result').catch(() => '');
+    ok('a discovery warning is shown, as text', /indexes of 1 containers are unknown \(not permitted\)/.test(warned) && /indexes now unknown \(not permitted\)/.test(warned)
+      && await page.evaluate(() => document.querySelectorAll('#sources-result img, #sources-result [onerror]').length === 0 && !window.__pwned2), warned.slice(0, 300));
     await page.locator('.src-pick[data-name="crm"]').check({ timeout: 2000 }).catch(() => {});
     await page.locator('.src-pick[data-name="shop"]').check({ timeout: 2000 }).catch(() => {});
     await tryClick('[data-click="previewSourceOntology"]');
