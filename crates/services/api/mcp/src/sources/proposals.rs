@@ -1273,20 +1273,27 @@ mod tests {
                 }
                 let admin = serde_json::json!({"sources": ["crm", "shop"], "subject": "admin", "roles": ["admin"]});
                 tool_sources_proposals(&k, &admin, "x").unwrap();
-                let terms: Vec<String> = stored(&k, None, PROPOSAL_TYPE)
+                let terms: Vec<ProposalDef> = stored(&k, None, PROPOSAL_TYPE)
                     .iter()
                     .map(|ko| ProposalDef::from_property_map(&ko.properties).unwrap())
                     .filter(|p| p.kind == ProposalKind::Term)
-                    .map(|p| format!("{:?}", p.candidate))
                     .collect();
-                // crm.orders.customer_id and shop.Orders.cust_id; crm.orders and shop.Orders
+                // a published ontology holds no terms yet, so publishing a term is always new
+                assert!(terms
+                    .iter()
+                    .all(|p| p.impact
+                        == aikoql_kernel::knowledge::proposal::CompatibilityImpact::New));
+                let terms: Vec<String> =
+                    terms.iter().map(|p| format!("{:?}", p.candidate)).collect();
+                // crm.orders.customer_id and shop.Orders.cust_id; crm.orders and shop.Orders differ only in
+                // case, which is one spelling and proposes nothing
                 assert!(
                     terms
                         .iter()
                         .any(|c| c.contains("\"customer id\"") && c.contains("cust_id")),
                     "{terms:?}"
                 );
-                assert!(terms.iter().any(|c| c.contains("\"orders\"")), "{terms:?}");
+                assert!(!terms.iter().any(|c| c.contains("\"orders\"")), "{terms:?}");
             },
         );
     }

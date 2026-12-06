@@ -139,8 +139,9 @@ fn one_term_proposal_per_name_spelled_more_than_one_way_or_expanded() {
             v => panic!("{v:?}"),
         })
         .collect();
-    // customer id: three spellings; orders: two; email and total: one spelling, never expanded
-    assert_eq!(terms, ["customer id", "orders"]);
+    // customer id: three spellings; orders and Orders differ only in case, which is spelling, not a synonym;
+    // email and total: one spelling, never expanded
+    assert_eq!(terms, ["customer id"]);
     let customer = &got[0];
     assert_eq!(customer.proposal.kind, ProposalKind::Term);
     assert_eq!(customer.proposal.basis, Basis::DeterministicInference);
@@ -208,6 +209,63 @@ fn one_term_proposal_per_name_spelled_more_than_one_way_or_expanded() {
             .collect::<Vec<_>>()
     };
     assert_eq!(ids(&got), ids(&again));
+}
+
+#[test]
+fn names_that_differ_only_in_case_propose_nothing_unless_expanded() {
+    let a = discover_connector_schema(
+        "postgres",
+        "db",
+        &[(
+            "Account",
+            &[
+                ("Account_ID", "integer", true, false, true),
+                ("Name", "text", false, true, false),
+                ("Qty", "integer", false, true, false),
+            ][..] as &[Col],
+        )],
+        &[],
+    );
+    let b = discover_connector_schema(
+        "sqlite",
+        "db",
+        &[(
+            "account",
+            &[
+                ("account_id", "integer", true, false, true),
+                ("name", "text", false, true, false),
+                ("qty", "integer", false, true, false),
+            ][..] as &[Col],
+        )],
+        &[],
+    );
+    let snaps: BTreeMap<String, String> = [
+        ("a".to_string(), "fp-a".to_string()),
+        ("b".to_string(), "fp-b".to_string()),
+    ]
+    .into();
+    let inputs = [
+        SourceInput {
+            name: "a",
+            kind: "postgres",
+            meta: &a,
+        },
+        SourceInput {
+            name: "b",
+            kind: "sqlite",
+            meta: &b,
+        },
+    ];
+    let terms: Vec<Value> = term_proposals(&ctx(&snaps, &inputs))
+        .unwrap()
+        .iter()
+        .map(|p| match &p.proposal.candidate {
+            Value::Map(m) => m["term"].clone(),
+            v => panic!("{v:?}"),
+        })
+        .collect();
+    // only the abbreviation is proposed: the case-only pairs carry no new spelling
+    assert_eq!(terms, [Value::Text("quantity".into())]);
 }
 
 #[test]

@@ -490,7 +490,7 @@ pub fn resolution_proposals(
 /// Most places one term's evidence names; the candidate still counts them all.
 const TERM_EVIDENCE: usize = 50;
 
-/// One Term proposal per term that is spelled more than one way across the sources' container and field
+/// One Term proposal per term that is spelled more than one way, ignoring case, across the sources' container and field
 /// names, or that was read through an abbreviation; a name spelled one way and read as written proposes
 /// nothing. Each place the term was seen is a naming-match evidence, at most `TERM_EVIDENCE` of them.
 pub fn term_proposals(ctx: &ProposalContext) -> KResult<Vec<Proposed>> {
@@ -522,7 +522,9 @@ pub fn term_proposals(ctx: &ProposalContext) -> KResult<Vec<Proposed>> {
     }
     let mut out = Vec::new();
     for (term, (spellings, expanded, places)) in terms {
-        if spellings.len() < 2 && !expanded {
+        // names that differ only in case are one spelling, not a synonym worth a review
+        let distinct: BTreeSet<String> = spellings.iter().map(|s| s.to_lowercase()).collect();
+        if distinct.len() < 2 && !expanded {
             continue;
         }
         let spellings: Vec<String> = spellings.into_iter().collect();

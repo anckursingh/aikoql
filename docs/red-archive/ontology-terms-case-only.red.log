@@ -1,0 +1,32 @@
+
+running 6 tests
+.. 2/6
+one_term_proposal_per_name_spelled_more_than_one_way_or_expanded --- FAILED
+names_that_differ_only_in_case_propose_nothing_unless_expanded --- FAILED
+..
+failures:
+
+---- one_term_proposal_per_name_spelled_more_than_one_way_or_expanded stdout ----
+
+thread 'one_term_proposal_per_name_spelled_more_than_one_way_or_expanded' (25826342) panicked at crates/ingestion/tests/terms.rs:144:5:
+assertion `left == right` failed
+  left: ["customer id", "orders"]
+ right: ["customer id"]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- names_that_differ_only_in_case_propose_nothing_unless_expanded stdout ----
+
+thread 'names_that_differ_only_in_case_propose_nothing_unless_expanded' (25826340) panicked at crates/ingestion/tests/terms.rs:268:5:
+assertion `left == right` failed
+  left: [Text("account"), Text("account id"), Text("name"), Text("quantity")]
+ right: [Text("quantity")]
+
+
+failures:
+    names_that_differ_only_in_case_propose_nothing_unless_expanded
+    one_term_proposal_per_name_spelled_more_than_one_way_or_expanded
+
+test result: FAILED. 4 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p aikoql-ingestion --test terms`
+EXIT=101
