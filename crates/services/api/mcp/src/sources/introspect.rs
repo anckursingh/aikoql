@@ -469,7 +469,10 @@ pub(crate) fn profile_within(
     conn: &str,
     ms: u64,
 ) -> Result<(ConnectorMetadata, Profiles), String> {
-    if !matches!(src.kind, SourceKind::Sqlite | SourceKind::Postgres) {
+    if !matches!(
+        src.kind,
+        SourceKind::Sqlite | SourceKind::Postgres | SourceKind::Clickhouse
+    ) {
         return Err(format!(
             "source {}: profile mode is not supported for {} yet",
             src.name,
@@ -517,7 +520,9 @@ fn run(
                 mongo_meta(&conn_owned, &database, ms, max, sample, mode, own).map(none)
             }
             SourceKind::Neo4j => neo4j_meta(&conn_owned, ms, max, sample, mode).map(none),
-            SourceKind::Clickhouse => clickhouse_meta(&conn_owned, &database, ms, max).map(none),
+            SourceKind::Clickhouse => {
+                clickhouse_meta(&conn_owned, &database, ms, max, profile.as_ref())
+            }
         }
     });
     let ((containers, references, truncated, version), profiles) =
@@ -879,17 +884,48 @@ fn neo4j_meta(conn: &str, ms: u64, max: usize, sample: u32, mode: Mode) -> Resul
     Ok((containers, references, truncated, None))
 }
 
-fn clickhouse_meta(url: &str, database: &str, ms: u64, max: usize) -> Result<Parts, String> {
+fn clickhouse_meta(
+    url: &str,
+    database: &str,
+    ms: u64,
+    max: usize,
+    profile: Option<&ProfileArgs>,
+) -> Result<(Parts, Profiles), String> {
     let c = aikoql_clickhouse::ClickHouseConnector::connect_with_timeout(url, database, Some(ms))?;
     let mut tables = c.introspect_all(max)?;
     let truncated = tables.len() > max;
     tables.truncate(max);
     let version = Some(c.version().to_string()).filter(|v| !v.is_empty());
+    let containers: Vec<ContainerInfo> = tables.iter().map(map_clickhouse).collect();
+    let profiles = profile
+        .map(|a| {
+            // ClickHouse names are case-sensitive
+            profile_containers(
+                &containers,
+                a,
+                |x, y| x == y,
+                |t, cols, order, ms| {
+                    c.sample_rows(
+                        &t.name,
+                        cols,
+                        order,
+                        a.budget.rows,
+                        PROFILE_CHARS,
+                        a.budget.bytes,
+                        ms,
+                    )
+                    .map(|s| Read {
+                        rows: s.rows,
+                        bytes: s.bytes,
+                        stopped: s.stopped,
+                    })
+                },
+            )
+        })
+        .unwrap_or_default();
     Ok((
-        tables.iter().map(map_clickhouse).collect(),
-        clickhouse_lineage(&tables),
-        truncated,
-        version,
+        (containers, clickhouse_lineage(&tables), truncated, version),
+        profiles,
     ))
 }
 
@@ -1900,6 +1936,61 @@ mod tests {
         // the data was not touched
         let rows = p.query("SELECT count(*) FROM parent", &[]).unwrap();
         assert_eq!(rows[0].get::<_, i64>(0), 1);
+    }
+
+    #[test]
+    fn live_clickhouse_profile_mode_reads_within_budget_and_matches_names_exactly() {
+        let Some(url) = live("AIKOQL_TEST_CLICKHOUSE_URL") else {
+            return;
+        };
+        let (scheme, rest) = url.split_once("://").unwrap();
+        let (ui, host) = rest.rsplit_once('@').unwrap();
+        let (u, pw) = ui.split_once(':').unwrap();
+        for sql in [
+            "DROP DATABASE IF EXISTS src_profile_ch",
+            "CREATE DATABASE src_profile_ch",
+            "CREATE TABLE src_profile_ch.staff (id UInt64, name String, SSN String) ENGINE = MergeTree ORDER BY id",
+            "INSERT INTO src_profile_ch.staff SELECT number + 1, concat('n', toString(number % 7)), concat('ssn-', toString(number)) FROM numbers(500)",
+            "CREATE TABLE src_profile_ch.notes (body String) ENGINE = MergeTree ORDER BY tuple()",
+            "INSERT INTO src_profile_ch.notes VALUES ('a'), ('b')",
+        ] {
+            ureq::post(&format!("{scheme}://{host}/"))
+                .set("X-ClickHouse-User", u)
+                .set("X-ClickHouse-Key", pw)
+                .send_string(sql)
+                .unwrap();
+        }
+        let mut s = src("ch", SourceKind::Clickhouse);
+        s.database = Some("src_profile_ch".into());
+        // ClickHouse names are case-sensitive: "ssn" is not the column "SSN"
+        s.exclude = BTreeMap::from([("staff".into(), vec!["SSN".into(), "ssn".into()])]);
+        s.reveal = BTreeMap::from([("staff".into(), vec!["name".into()])]);
+        let (meta, pr) = profile_with(&s, &url).unwrap();
+        assert_eq!(
+            serde_json::to_string(&meta).unwrap(),
+            serde_json::to_string(&introspect_with(&s, &url, Mode::Sample).unwrap()).unwrap()
+        );
+        let staff = &pr.containers["staff"];
+        assert_eq!(
+            (
+                staff.profile.method.as_str(),
+                staff.profile.rows_read,
+                staff.profile.exhausted.as_deref()
+            ),
+            ("key_order", 100, Some("rows"))
+        );
+        assert_eq!(
+            staff.profile.unprofiled.get("SSN"),
+            Some(&aikoql_ingestion::Unknown::Excluded)
+        );
+        assert_eq!(staff.fields["name"].distinct, Some(7));
+        assert_eq!(staff.fields["id"].min.as_deref(), None, "not revealed");
+        assert_eq!(
+            pr.unmatched_exclude,
+            vec![("staff".to_string(), "ssn".to_string())]
+        );
+        let notes = &pr.containers["notes"].profile;
+        assert_eq!((notes.method.as_str(), notes.rows_read), ("first_rows", 2));
     }
 
     #[test]
