@@ -114,7 +114,7 @@ mod tests {
     use super::*;
     use crate::json;
     use crate::sources::testkit::*;
-    use crate::sources::{with_test_sources, INVALID};
+    use crate::sources::{with_test_sources, SourceConfig, INVALID};
     use aikoql_kernel::StorageEngine;
     use std::collections::BTreeMap;
     use std::sync::Arc;
@@ -262,6 +262,66 @@ mod tests {
                 assert!(!sent.contains(hidden), "{hidden} was returned");
             }
         });
+    }
+
+    #[test]
+    fn tenant_isolation_of_profiles() {
+        // one store; the source "crm" belongs to acme, then is configured for globex over another database
+        let k = kernel();
+        let (a, b) = (tmp_db("tenant-a"), tmp_db("tenant-b"));
+        make(
+            &a,
+            "CREATE TABLE customers (id INTEGER PRIMARY KEY, v TEXT); INSERT INTO customers VALUES (1, 'acmeCanary');",
+        );
+        make(
+            &b,
+            "CREATE TABLE invoices (id INTEGER PRIMARY KEY, v TEXT); INSERT INTO invoices VALUES (1, 'globexCanary');",
+        );
+        let source = |tenant: &str, table: &str| {
+            let mut s = sqlite_source("crm", Some(tenant));
+            s.reveal = BTreeMap::from([(table.into(), vec!["v".into()])]);
+            s
+        };
+        let (acme, globex) = (source("acme", "customers"), source("globex", "invoices"));
+        let profile = |src: &SourceConfig, db: &std::path::Path, tenant: &str| {
+            with_test_sources(vec![src.clone()], vec![("crm".into(), conn(db))], || {
+                tool_sources_discover(
+                    &k,
+                    &json!({"source": "crm", "mode": "profile", "tenant": tenant}),
+                    "x",
+                )
+            })
+        };
+        assert_eq!(profile(&acme, &a, "acme").unwrap()["profiles_written"], 1);
+        // globex's first run finds nothing of acme's to reuse, replace or remove
+        assert_eq!(
+            profile(&globex, &b, "globex").unwrap()["profiles_written"],
+            1
+        );
+        let held = |src: &SourceConfig| {
+            let p = store::latest_profiles(&k, src).unwrap();
+            (
+                p.keys().cloned().collect::<Vec<_>>(),
+                serde_json::to_string(&p).unwrap(),
+            )
+        };
+        let (acme_keys, acme_json) = held(&acme);
+        let (globex_keys, globex_json) = held(&globex);
+        assert_eq!(
+            (acme_keys, globex_keys),
+            (vec!["customers".to_string()], vec!["invoices".to_string()])
+        );
+        assert!(acme_json.contains("acmeCanary") && !acme_json.contains("globex"));
+        assert!(globex_json.contains("globexCanary") && !globex_json.contains("acme"));
+        // the same name with no tenant holds nothing of either
+        assert!(store::latest_profiles(&k, &sqlite_source("crm", None))
+            .unwrap()
+            .is_empty());
+        // asking for the other tenant's source is the same answer as a source that does not exist
+        assert_eq!(
+            profile(&globex, &b, "acme").unwrap_err(),
+            crate::sources::NOT_FOUND
+        );
     }
 
     #[test]

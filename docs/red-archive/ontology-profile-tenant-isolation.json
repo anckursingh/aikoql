@@ -1,0 +1,9 @@
+{
+  "id": "ontology-profile-tenant-isolation",
+  "pre_fix_commit": "71bdb6cf2bbf6e640bd0b25d77c9cd6ab21686c0",
+  "command": "cargo test -q -p aikoql --bin aikoql tenant_isolation_of_profiles",
+  "captured_at": "2026-12-06T07:40:13Z",
+  "captured_head": "71bdb6cf2bbf6e640bd0b25d77c9cd6ab21686c0",
+  "exit_code": 101,
+  "note": "RED on a mutation of the store: the tenant check in owned() was removed. Two tenants stayed apart (the kernel scopes a tenant subject's scan), but a source of the same name with no tenant then read every tenant's profiles, revealed values included. GREEN: each tenant reads only its own profiles, a run for one tenant neither reuses nor removes another's, the untenanted source holds nothing of either, and asking for another tenant's source is the same NOT_FOUND as a source that does not exist."
+}
