@@ -2300,9 +2300,10 @@ function renderProfiles(profiles) {
   let h = '';
   names.slice(0, 50).forEach(n => {
     const p = profiles[n], c = p.profile || {}, u = (x, k) => (x.unknown || {})[k];
+    const read = 'method ' + c.method + ' · ' + c.rows_read + ' rows read'
+      + (c.bytes_read !== undefined ? ' · ' + c.bytes_read + ' bytes' : '') + (c.exhausted ? ' · stopped: ' + c.exhausted + ' budget' : '');
     h += '<div class="card src-profile" style="margin-top:8px;"><h4>'+esc(n)+'</h4>'
-      + '<div style="font-size:11px;color:var(--muted);">'+esc('method ' + c.method + ' · ' + c.rows_read + ' rows read'
-      + (c.bytes_read !== undefined ? ' · ' + c.bytes_read + ' bytes' : '') + (c.exhausted ? ' · stopped: ' + c.exhausted + ' budget' : ''))+'</div>'
+      + '<div style="font-size:11px;color:var(--muted);">'+esc(read)+'</div>'
       + '<table class="mono" style="font-size:11px;margin-top:4px;"><tr><th>field</th><th>nulls</th><th>distinct</th><th>patterns</th><th>values</th></tr>';
     const fields = p.fields || {};
     Object.keys(fields).sort().slice(0, 200).forEach(f => {
@@ -2321,7 +2322,8 @@ function renderProfiles(profiles) {
 }
 async function discoverSource(name, mode) {
   const out = document.getElementById('sources-result');
-  out.innerHTML = '<div class="loading">' + (mode === 'profile' ? 'Reading the schema and profiling the values...' : 'Reading the schema...') + '</div>';
+  const busy = mode === 'profile' ? 'Reading the schema and profiling the values...' : 'Reading the schema...';
+  out.innerHTML = '<div class="loading">' + esc(busy) + '</div>';
   try {
     const d = (await apiPost('/api/v1/sources/discover', sourcesBody(mode ? {source: name, mode: mode} : {source: name}))).data;
     let h = '<div class="card">'+esc(d.source + ': ' + d.containers + ' containers, ' + d.references + ' references' + (d.truncated ? ' (truncated)' : '') + (d.changed ? ' — schema changed since the last run' : ' — unchanged'))+'<div style="font-size:11px;color:var(--muted);">'+esc(describeDiff(d.diff))+'</div>'
