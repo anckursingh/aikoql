@@ -1,0 +1,9 @@
+{
+  "id": "ontology-terms-recorded",
+  "pre_fix_commit": "7855fd91b609566ca7a9b630de088925db372094",
+  "command": "cargo test -p aikoql --bin aikoql the_route_records_a_term_spelled_two_ways",
+  "captured_at": "2026-12-06T17:16:05Z",
+  "captured_head": "7855fd91b609566ca7a9b630de088925db372094",
+  "exit_code": 101,
+  "note": "Recording a discovery run wrote no Term proposals, so a name spelled two ways across two sources was never put to review."
+}

@@ -278,7 +278,7 @@ pub fn name_semantic_type(name: &str) -> Option<T> {
 }
 
 /// Lower-case words of a name: `contactEmail`, `URLPath` and `zip_code` split as a reader would.
-fn tokens(name: &str) -> Vec<String> {
+pub(crate) fn tokens(name: &str) -> Vec<String> {
     let chars: Vec<char> = name.chars().take(128).collect();
     let mut out = Vec::new();
     let mut cur = String::new();

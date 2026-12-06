@@ -1,0 +1,5 @@
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_terms.py", line 9, in <module>
+    from ontology_terms import load_truth, score_terms, words
+ModuleNotFoundError: No module named 'ontology_terms'. Did you mean: 'ontology_fetch'?
+EXIT=1

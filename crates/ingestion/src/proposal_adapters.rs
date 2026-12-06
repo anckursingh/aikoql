@@ -14,7 +14,7 @@ use aikoql_kernel::knowledge::proposal::{
     Basis, EvidenceDef, EvidenceKind, ProposalDef, ProposalKind, Signal, SourceRef,
 };
 use aikoql_kernel::{KError, KResult, Value, KOID};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The warning on everything the document path proposes: its extractors are not evaluated.
 pub const EXPERIMENTAL: &str = "ONT-GOV-001";
@@ -485,6 +485,89 @@ pub fn resolution_proposals(
             )
         })
         .collect()
+}
+
+/// Most places one term's evidence names; the candidate still counts them all.
+const TERM_EVIDENCE: usize = 50;
+
+/// One Term proposal per term that is spelled more than one way across the sources' container and field
+/// names, or that was read through an abbreviation; a name spelled one way and read as written proposes
+/// nothing. Each place the term was seen is a naming-match evidence, at most `TERM_EVIDENCE` of them.
+pub fn term_proposals(ctx: &ProposalContext) -> KResult<Vec<Proposed>> {
+    type Place = (String, String, Option<String>);
+    let m = Method {
+        name: "terms",
+        basis: Basis::DeterministicInference,
+        warnings: &[],
+    };
+    let mut terms: BTreeMap<String, (BTreeSet<String>, bool, BTreeSet<Place>)> = BTreeMap::new();
+    for s in ctx.sources {
+        for c in &s.meta.containers {
+            let names = std::iter::once((c.name.as_str(), None)).chain(
+                c.fields
+                    .iter()
+                    .map(|f| (f.name.as_str(), Some(f.name.clone()))),
+            );
+            for (name, field) in names {
+                let t = crate::normalize_term(name);
+                if t.text.is_empty() {
+                    continue;
+                }
+                let e = terms.entry(t.text).or_default();
+                e.0.insert(name.to_string());
+                e.1 |= t.expanded;
+                e.2.insert((s.name.to_string(), c.name.clone(), field));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for (term, (spellings, expanded, places)) in terms {
+        if spellings.len() < 2 && !expanded {
+            continue;
+        }
+        let spellings: Vec<String> = spellings.into_iter().collect();
+        let refs: Vec<SourceRef> = places
+            .iter()
+            .take(TERM_EVIDENCE)
+            .map(|(source, container, field)| SourceRef {
+                source: source.clone(),
+                container: Some(container.clone()),
+                field: field.clone(),
+                snapshot: ctx.snapshot(source),
+                ..Default::default()
+            })
+            .collect();
+        let evidence = refs
+            .iter()
+            .map(|at| {
+                let name = at
+                    .field
+                    .as_deref()
+                    .or(at.container.as_deref())
+                    .unwrap_or("");
+                ctx.evidence(
+                    &m,
+                    &term,
+                    EvidenceKind::NamingMatch,
+                    Some(at.clone()),
+                    text_map([("name", name), ("term", term.as_str())]),
+                    Vec::new(),
+                )
+            })
+            .collect();
+        let candidate = Value::Map(BTreeMap::from([
+            ("term".to_string(), text(&term)),
+            ("spellings".to_string(), texts(&spellings)),
+            ("expanded".to_string(), Value::Bool(expanded)),
+            (
+                "occurrences".to_string(),
+                Value::Int(i64::try_from(places.len()).unwrap_or(i64::MAX)),
+            ),
+            ("dictionary_version".to_string(), text(crate::TERMS_VERSION)),
+        ]));
+        out.push(ctx.propose(&m, ProposalKind::Term, candidate, refs, None, evidence)?);
+    }
+    Ok(out)
 }
 
 fn score(confidence: f32) -> Option<f64> {

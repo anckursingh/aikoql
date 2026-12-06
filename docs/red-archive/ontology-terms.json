@@ -1,0 +1,9 @@
+{
+  "id": "ontology-terms",
+  "pre_fix_commit": "7855fd91b609566ca7a9b630de088925db372094",
+  "command": "cargo test -p aikoql-ingestion --test terms",
+  "captured_at": "2026-12-06T17:13:25Z",
+  "captured_head": "7855fd91b609566ca7a9b630de088925db372094",
+  "exit_code": 101,
+  "note": "Names had no term reading and no Term proposals: cust_id, custId and customer_id must read as one term, only unambiguous abbreviations expand, and a term is proposed only when spelled more than one way or expanded, with bounded evidence and an order-independent result."
+}
