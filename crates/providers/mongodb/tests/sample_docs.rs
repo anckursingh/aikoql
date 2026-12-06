@@ -1,6 +1,6 @@
 //! `sample_docs` reads a bounded sample of a collection: `$limit` and an exclusion `$project` run on the
-//! server, `maxTimeMS` bounds the time, a byte budget stops the cursor, and the server's own
-//! `scannedObjects` counter shows the collection was not read in full. Env-gated on
+//! server, `maxTimeMS` bounds the time, a byte budget stops the cursor, and the database profiler's
+//! `docsExamined` shows the collection was not read in full. Env-gated on
 //! `AIKOQL_TEST_MONGO_URI`.
 
 use aikoql_mongodb::MongoConnector;
@@ -37,18 +37,39 @@ fn drop_db(uri: &str, name: &str) {
     });
 }
 
-/// The server's count of documents examined so far (all databases).
-fn scanned(uri: &str) -> i64 {
+/// Turns on the profiler for this test's database only, so no other test's reads are counted.
+fn profile_on(uri: &str, name: &str) {
     rt().block_on(async {
         let client = mongodb::Client::with_uri_str(uri).await.unwrap();
-        let s = client
-            .database("admin")
-            .run_command(doc! {"serverStatus": 1})
+        client
+            .database(name)
+            .run_command(doc! {"profile": 2})
             .await
             .unwrap();
-        let m = s.get_document("metrics").unwrap();
-        let q = m.get_document("queryExecutor").unwrap();
-        q.get_i64("scannedObjects").unwrap()
+    });
+}
+
+/// Documents examined by the reads of collection `c` the profiler saw (aggregate and its getMores).
+fn examined(uri: &str, name: &str) -> i64 {
+    rt().block_on(async {
+        let client = mongodb::Client::with_uri_str(uri).await.unwrap();
+        let d = client.database(name);
+        d.run_command(doc! {"profile": 0}).await.unwrap();
+        let mut cur = d
+            .collection::<Document>("system.profile")
+            .find(doc! {"ns": format!("{name}.c"), "op": {"$in": ["command", "getmore"]}})
+            .await
+            .unwrap();
+        let mut n = 0;
+        while cur.advance().await.unwrap() {
+            let e = cur.deserialize_current().unwrap();
+            n += match e.get("docsExamined") {
+                Some(mongodb::bson::Bson::Int32(x)) => i64::from(*x),
+                Some(mongodb::bson::Bson::Int64(x)) => *x,
+                _ => 0,
+            };
+        }
+        n
     })
 }
 
@@ -64,9 +85,10 @@ fn profile_stays_within_budget() {
         return;
     };
     let c = MongoConnector::connect_with_timeout(&uri, &name, Some(30_000)).unwrap();
-    let before = scanned(&uri);
+    profile_on(&uri, &name);
     let s = c.sample_docs("c", &[], true, 50, 1 << 20, 60_000).unwrap();
-    let examined = scanned(&uri) - before;
+    let examined = examined(&uri, &name);
+    assert!(examined > 0, "the profiler saw the read");
     assert_eq!(s.docs.len(), 50);
     assert!(s.ordered && s.stopped.is_none());
     assert_eq!(s.docs[0].get_i64("_id").unwrap(), 0, "key order");
