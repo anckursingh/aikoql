@@ -461,3 +461,57 @@ fn names_that_reference_another_row_are_identifiers() {
         Some(T::Phone)
     );
 }
+
+#[test]
+fn a_reference_found_later_marks_the_column_a_key_once() {
+    let mut c = detect_semantic_types(&col("home_player", &["26235", "37112"]));
+    assert!(c.is_empty(), "{c:?}");
+    aikoql_ingestion::mark_key(&mut c);
+    aikoql_ingestion::mark_key(&mut c);
+    assert_eq!(c.len(), 1);
+    assert_eq!(
+        (c[0].semantic_type.clone(), c[0].detector.as_str()),
+        (T::Identifier, "key")
+    );
+    // values first, the name next, the key last: a specific name says more than "a key"
+    let mut c = detect_semantic_types(&col("contact_email", &["a@b.co", "c@d.io"]));
+    aikoql_ingestion::mark_key(&mut c);
+    let order: Vec<&str> = c.iter().map(|t| t.detector.as_str()).collect();
+    assert_eq!(order, ["values", "name", "key"]);
+    // a reference repeats a few values of the table it points to: that makes it a key, not a closed set
+    let codes = ["TR000", "TR001", "TR002"];
+    let mut c = detect_semantic_types(&Column {
+        non_null: Some(900),
+        distinct: Some(3),
+        ..col("molecule", &codes)
+    });
+    assert_eq!(c[0].semantic_type, T::Enumeration);
+    aikoql_ingestion::mark_key(&mut c);
+    assert_eq!(c[0].semantic_type, T::Identifier);
+}
+
+#[test]
+fn a_key_or_an_id_name_outranks_repetition_and_a_specific_name_outranks_a_key() {
+    let codes = ["TR000", "TR001", "TR002"];
+    let repeated = |name| Column {
+        non_null: Some(900),
+        distinct: Some(3),
+        ..col(name, &codes)
+    };
+    assert_eq!(best(&repeated("molecule_id")), Some(T::Identifier));
+    assert_eq!(
+        best(&Column {
+            is_key: true,
+            ..repeated("molecule")
+        }),
+        Some(T::Identifier)
+    );
+    // a worded type code still goes by its values
+    assert_eq!(best(&repeated("molecule_type_code")), Some(T::Enumeration));
+    // the key of a table of postal codes holds postal codes
+    let zip = Column {
+        is_key: true,
+        ..col("zip_code", &["501", "544", "601"])
+    };
+    assert_eq!(best(&zip), Some(T::PostalCode));
+}

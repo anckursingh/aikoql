@@ -553,8 +553,9 @@ fn run(
             }
         },
     );
-    let ((containers, references, truncated, version), profiles) =
+    let ((containers, references, truncated, version), mut profiles) =
         result.map_err(|e| format!("source {}: {}", src.name, scrub(&e, conn)))?;
+    mark_reference_keys(&references, &mut profiles);
     Ok((
         ConnectorMetadata {
             connector_type: src.kind.as_str().to_string(),
@@ -566,6 +567,24 @@ fn run(
         },
         profiles,
     ))
+}
+
+/// A column that references another container is a key as well: the detectors saw only its own container's key.
+fn mark_reference_keys(references: &[ReferenceInfo], profiles: &mut Profiles) {
+    for r in references {
+        let Some(p) = profiles.containers.get_mut(&r.from_container) else {
+            continue;
+        };
+        for f in &r.from_fields {
+            if let Some(c) = p
+                .fields
+                .get_mut(f)
+                .and_then(|fp| fp.semantic_types.as_mut())
+            {
+                aikoql_ingestion::mark_key(c);
+            }
+        }
+    }
 }
 
 type Parts = (Vec<ContainerInfo>, Vec<ReferenceInfo>, bool, Option<String>);
@@ -824,6 +843,13 @@ fn profile_containers(
                             named(&a.reveal, &c.name, name),
                         );
                         fp.method = Some(method.into());
+                        let info = c.fields.iter().find(|f| same(&f.name, name));
+                        fp.semantic_types = Some(aikoql_ingestion::semantic_types_of(
+                            name,
+                            info.map(|f| f.data_type.as_str()).filter(|d| !d.is_empty()),
+                            info.is_some_and(|f| f.is_primary_key),
+                            &values,
+                        ));
                         if let Some(o) = s.observed.get(name) {
                             fp.types = o.types.clone();
                             fp.presence_ratio = o.presence_ratio;
@@ -1358,6 +1384,192 @@ mod tests {
             },
         );
         assert!(floor[0] > 25 && floor[0] <= 100, "{floor:?}");
+    }
+
+    #[test]
+    fn a_profile_names_each_read_fields_semantic_type_without_holding_a_value() {
+        let field = |n: &str, ty: &str, pk: bool| FieldInfo {
+            name: n.into(),
+            data_type: ty.into(),
+            is_primary_key: pk,
+            ..Default::default()
+        };
+        let c = ContainerInfo {
+            name: "people".into(),
+            fields: vec![
+                field("pk", "INTEGER", true),
+                field("contact", "TEXT", false),
+                field("standing", "TEXT", false),
+                field("ssn", "TEXT", false),
+                field("seen", "TIMESTAMP", false),
+            ],
+            ..Default::default()
+        };
+        let a = ProfileArgs {
+            budget: ProfileBudget {
+                rows: 100,
+                bytes: 1 << 20,
+                ms: 4_000,
+            },
+            deadline: Instant::now() + Duration::from_secs(4),
+            exclude: [("people".to_string(), vec!["ssn".to_string()])].into(),
+            reveal: BTreeMap::new(),
+        };
+        let rows: Vec<Vec<Option<String>>> = (1..=30)
+            .map(|i| {
+                vec![
+                    Some(i.to_string()),
+                    Some(format!("person{i}@mail.example")),
+                    Some(["active", "lapsed", "banned"][i % 3].to_string()),
+                    None,
+                ]
+            })
+            .collect();
+        let pr = profile_containers(
+            &[c],
+            &BTreeMap::new(),
+            &a,
+            |x, y| x == y,
+            |_, cols, _, _| {
+                assert!(!cols.contains(&"ssn"), "an excluded column is never read");
+                Ok(Read {
+                    rows: rows.clone(),
+                    bytes: 1_000,
+                    stopped: None,
+                    observed: BTreeMap::new(),
+                    columns: None,
+                })
+            },
+        );
+        let f = &pr.containers["people"].fields;
+        let first = |n: &str| {
+            f[n].semantic_types.as_ref().expect("measured")[0]
+                .semantic_type
+                .clone()
+        };
+        use aikoql_ingestion::SemanticType as T;
+        assert_eq!(first("contact"), T::Email);
+        assert_eq!(first("standing"), T::Enumeration);
+        assert!(f["pk"]
+            .semantic_types
+            .as_ref()
+            .unwrap()
+            .iter()
+            .any(|t| t.semantic_type == T::Identifier && t.detector == "key"));
+        // no values at all: measured, and the declared type still speaks
+        assert_eq!(first("seen"), T::Timestamp);
+        // an excluded column is not profiled, so it has no candidates either
+        assert!(!f.contains_key("ssn"));
+        // a candidate is a type and counts: no value of the column, revealed or not, is in it
+        let json = serde_json::to_string(f).unwrap();
+        for leak in ["person1@mail.example", "lapsed", "banned"] {
+            assert!(!json.contains(leak), "{leak} in {json}");
+        }
+    }
+
+    /// Benchmark, not a check: profiles each database of a semantic-type sample's split with the product's
+    /// defaults and writes the first candidate of every sampled column as label lines the benchmark scores.
+    ///   AIKOQL_SEMTYPES_SAMPLE=SAMPLE.json AIKOQL_SEMTYPES_SPLIT=dev AIKOQL_SEMTYPES_OUT=PRED.jsonl
+    ///   AIKOQL_SEMTYPES_DBS=spider=DIR,bird_dev=DIR cargo test -p aikoql --bin aikoql semtypes_through_profile -- --ignored
+    #[test]
+    #[ignore]
+    fn semtypes_through_profile() {
+        let env = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("{k} is not set"));
+        let sample: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(env("AIKOQL_SEMTYPES_SAMPLE")).unwrap())
+                .unwrap();
+        let dirs: BTreeMap<String, String> = env("AIKOQL_SEMTYPES_DBS")
+            .split(',')
+            .filter_map(|d| {
+                d.split_once('=')
+                    .map(|(a, b)| (a.to_string(), b.to_string()))
+            })
+            .collect();
+        let cols = sample[env("AIKOQL_SEMTYPES_SPLIT").as_str()]
+            .as_array()
+            .unwrap();
+        let s = |c: &serde_json::Value, k: &str| c[k].as_str().unwrap().to_string();
+        let mut dbs: BTreeMap<(String, String), Profiles> = BTreeMap::new();
+        let mut out = String::new();
+        for c in cols {
+            let (ds, db) = (s(c, "dataset"), s(c, "db"));
+            let pr = dbs.entry((ds.clone(), db.clone())).or_insert_with(|| {
+                let file = Path::new(&dirs[&ds]).join(format!("{db}.sqlite"));
+                let mut cfg = src(&db, SourceKind::Sqlite);
+                cfg.sample_limit = 100;
+                cfg.timeout_secs = 15;
+                run(&cfg, file.to_str().unwrap(), Mode::Sample, {
+                    let b = profile_ceiling(&cfg);
+                    Some(ProfileArgs {
+                        deadline: Instant::now() + Duration::from_millis(b.ms),
+                        budget: b,
+                        exclude: BTreeMap::new(),
+                        reveal: BTreeMap::new(),
+                    })
+                })
+                .map(|(_, p)| p)
+                .unwrap_or_default()
+            });
+            let label = pr
+                .containers
+                .get(&s(c, "table"))
+                .and_then(|t| t.fields.get(&s(c, "column")))
+                .and_then(|f| f.semantic_types.as_ref())
+                .and_then(|t| t.first())
+                .map_or("none".to_string(), |t| t.semantic_type.as_str().to_string());
+            let line = serde_json::json!({"dataset": ds, "db": db, "table": s(c, "table"), "column": s(c, "column"), "label": label});
+            out.push_str(&format!("{line}\n"));
+        }
+        std::fs::write(env("AIKOQL_SEMTYPES_OUT"), out).unwrap();
+    }
+
+    #[test]
+    fn a_column_that_references_another_table_is_a_key_candidate() {
+        let fp = |t: &str| aikoql_ingestion::FieldProfile {
+            semantic_types: Some(aikoql_ingestion::semantic_types_of(
+                t,
+                None,
+                false,
+                &[Some("17".into()), Some("4".into())],
+            )),
+            ..Default::default()
+        };
+        let mut pr = Profiles::default();
+        pr.containers.insert(
+            "match".into(),
+            Profiled {
+                profile: Default::default(),
+                fields: [
+                    ("home".to_string(), fp("home")),
+                    ("away".to_string(), fp("away")),
+                ]
+                .into(),
+            },
+        );
+        let refs = [ReferenceInfo {
+            from_container: "match".into(),
+            from_fields: vec!["home".into()],
+            to_container: "player".into(),
+            to_fields: vec!["id".into()],
+            name: None,
+        }];
+        mark_reference_keys(&refs, &mut pr);
+        let f = &pr.containers["match"].fields;
+        let key = |n: &str| {
+            f[n].semantic_types
+                .as_ref()
+                .unwrap()
+                .iter()
+                .any(|t| t.detector == "key")
+        };
+        assert!(key("home") && !key("away"));
+        // a reference to a container or field that was not profiled is skipped, not an error
+        let stray = [ReferenceInfo {
+            from_container: "gone".into(),
+            from_fields: vec!["x".into()],
+            ..refs[0].clone()
+        }];
+        mark_reference_keys(&stray, &mut pr);
     }
 
     #[test]

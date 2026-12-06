@@ -52,7 +52,7 @@ fn rank(t: &T) -> usize {
 }
 
 /// Candidates, strongest first: value matches (at least 4 in 5 of the values tried), then the declared type,
-/// the key and the name. A column whose values contradict its name is read by its values.
+/// the name and the key; an enumeration read from repetition alone yields to a key or an `_id` name. A column whose values contradict its name is read by its values.
 pub fn detect_semantic_types(c: &Column) -> Vec<TypeCandidate> {
     let values: Vec<&str> = c
         .values
@@ -128,11 +128,13 @@ pub fn detect_semantic_types(c: &Column) -> Vec<TypeCandidate> {
     if let Some(t) = c.declared.and_then(declared_type) {
         out.push(candidate(t, 0, 0, "declared"));
     }
-    if c.is_key {
-        out.push(candidate(T::Identifier, of, of, "key"));
-    }
     if let Some(t) = named {
         out.push(candidate(t, 0, 0, "name"));
+    }
+    if c.is_key {
+        mark_key(&mut out);
+    } else if tokens(c.name).last().is_some_and(|t| t == "id") {
+        repetition_yields(&mut out);
     }
     out
 }
@@ -149,6 +151,64 @@ fn declared_type(d: &str) -> Option<T> {
         T::Uuid
     } else {
         return None;
+    })
+}
+
+/// Marks a column a key, part of its container's key or a reference to another's, once. The key candidate
+/// counts no values and comes after the value, declared-type and name candidates (a key named zip_code holds
+/// postal codes), except an enumeration read from repetition alone, which it outranks.
+pub fn mark_key(c: &mut Vec<TypeCandidate>) {
+    if c.iter().any(|t| t.detector == "key") {
+        return;
+    }
+    c.push(TypeCandidate {
+        semantic_type: T::Identifier,
+        matched: 0,
+        of: 0,
+        detector: "key".into(),
+        version: SEMANTIC_DETECTOR_VERSION.into(),
+    });
+    repetition_yields(c);
+}
+
+/// A key repeats a few values of what it points to: repetition alone no longer makes it a closed set.
+fn repetition_yields(c: &mut Vec<TypeCandidate>) {
+    if let Some(i) = c
+        .iter()
+        .position(|t| t.detector == "values" && t.semantic_type == T::Enumeration)
+    {
+        let e = c.remove(i);
+        c.push(e);
+    }
+}
+
+/// Distinct values handed to the detectors per column, first seen first: the shape they were tuned on.
+const DETECT_VALUES: usize = 8;
+
+/// Candidates for one sampled column (`None` is a null): its first distinct values, with the sample's
+/// non-null and distinct counts, so a value repeated in many rows weighs once.
+pub fn semantic_types_of(
+    name: &str,
+    declared: Option<&str>,
+    is_key: bool,
+    values: &[Option<String>],
+) -> Vec<TypeCandidate> {
+    let mut seen = BTreeSet::new();
+    let mut first: Vec<&str> = Vec::new();
+    let mut non_null = 0u64;
+    for v in values.iter().flatten() {
+        non_null += 1;
+        if seen.insert(v.as_str()) && first.len() < DETECT_VALUES {
+            first.push(v);
+        }
+    }
+    detect_semantic_types(&Column {
+        name,
+        declared,
+        is_key,
+        non_null: Some(non_null),
+        distinct: Some(seen.len() as u64),
+        values: &first,
     })
 }
 

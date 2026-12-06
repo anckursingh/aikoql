@@ -1,0 +1,34 @@
+   Compiling aikoql-ingestion v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/ingestion)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.32s
+     Running tests/semantic_types_detect.rs (target/debug/deps/semantic_types_detect-48ce00211f402b7e)
+
+running 2 tests
+test a_key_or_an_id_name_outranks_repetition_and_a_specific_name_outranks_a_key ... FAILED
+test a_reference_found_later_marks_the_column_a_key_once ... FAILED
+
+failures:
+
+---- a_key_or_an_id_name_outranks_repetition_and_a_specific_name_outranks_a_key stdout ----
+
+thread 'a_key_or_an_id_name_outranks_repetition_and_a_specific_name_outranks_a_key' (25658878) panicked at crates/ingestion/tests/semantic_types_detect.rs:501:5:
+assertion `left == right` failed
+  left: Some(Enumeration)
+ right: Some(Identifier)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- a_reference_found_later_marks_the_column_a_key_once stdout ----
+
+thread 'a_reference_found_later_marks_the_column_a_key_once' (25658879) panicked at crates/ingestion/tests/semantic_types_detect.rs:480:5:
+assertion `left == right` failed
+  left: ["values", "key", "name"]
+ right: ["values", "name", "key"]
+
+
+failures:
+    a_key_or_an_id_name_outranks_repetition_and_a_specific_name_outranks_a_key
+    a_reference_found_later_marks_the_column_a_key_once
+
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 16 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql-ingestion --test semantic_types_detect`
+EXIT=101

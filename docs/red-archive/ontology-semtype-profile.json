@@ -1,0 +1,9 @@
+{
+  "id": "ontology-semtype-profile",
+  "pre_fix_commit": "2efc3385e634d61ec3fa631ab3e4216e29084ba3",
+  "command": "cargo test -p aikoql --bin aikoql a_profile_names_each_read_fields_semantic_type",
+  "captured_at": "2026-12-06T15:49:40Z",
+  "captured_head": "2efc3385e634d61ec3fa631ab3e4216e29084ba3",
+  "exit_code": 101,
+  "note": "Profile mode measured statistics but named no semantic type: a read field must carry candidates from its values, declared type and key, an excluded field none, and no candidate may hold a value of the column."
+}
