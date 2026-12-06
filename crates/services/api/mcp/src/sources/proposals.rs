@@ -1811,4 +1811,38 @@ mod tests {
             }
         });
     }
+
+    /// What a model names is a proposal and nothing more: the preview, the publish and the published
+    /// ontology are the same whether a model was asked or not, and its proposals stay proposed.
+    #[test]
+    fn preview_and_publish_are_the_same_with_the_model_on_or_off() {
+        use crate::sources::ontology::tool_sources_ontology;
+        use aikoql_kernel::knowledge::proposal::{ProposalKind, ProposalStatus};
+        let go = |on: bool, tag: &str| {
+            with_profiled_crm(tag, Some(fake_model(None)), |k| {
+                let ask = |a: serde_json::Value| tool_sources_ontology(k, &a, "x").unwrap();
+                let before = ask(serde_json::json!({"sources": ["crm"], "preview": true}));
+                let r = record(k, serde_json::json!({"type_model": on})).unwrap();
+                let preview = ask(serde_json::json!({"sources": ["crm"], "preview": true}));
+                assert_eq!(before, preview, "recording a run changed the preview");
+                let published = ask(serde_json::json!({
+                    "sources": ["crm"], "preview": false, "fingerprints": preview["fingerprints"]
+                }));
+                let after = ask(serde_json::json!({"sources": ["crm"], "preview": true}));
+                let typed: Vec<ProposalDef> = kinds(k)
+                    .into_iter()
+                    .map(|(p, _)| p)
+                    .filter(|p| p.kind == ProposalKind::SemanticType)
+                    .collect();
+                assert_eq!(typed.len(), usize::from(on), "{r}");
+                assert!(typed.iter().all(|p| p.status == ProposalStatus::Proposed));
+                (preview, published, after)
+            })
+        };
+        let off = go(false, "c7-off");
+        let on = go(true, "c7-on");
+        assert_eq!(off.0, on.0, "preview");
+        assert_eq!(off.1, on.1, "publish");
+        assert_eq!(off.2, on.2, "the published ontology");
+    }
 }
