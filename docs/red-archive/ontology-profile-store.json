@@ -1,0 +1,9 @@
+{
+  "id": "ontology-profile-store",
+  "pre_fix_commit": "746dead761a195bec502d4011334754a92da3795",
+  "command": "env PATH=/Users/pukku/.cargo/bin:/Users/pukku/.rustup/toolchains/esp/xtensa-esp-elf/esp-16.1.0_20260609/xtensa-esp-elf/bin:/Users/pukku/.rustup/toolchains/esp/xtensa-esp-elf/esp-16.1.0_20260609/xtensa-esp-elf/bin:/Users/pukku/.cargo/bin:/Users/pukku/.local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/System/Cryptexes/App/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/local/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/appleinternal/bin:/pkg/env/global/bin:/Library/Apple/usr/bin:/opt/homebrew/bin:/Users/pukku/.rustup/toolchains/esp/xtensa-esp-elf/esp-16.1.0_20260609/xtensa-esp-elf/bin:/Users/pukku/.cargo/bin:/Users/pukku/.local/bin:/opt/homebrew/sbin:/Users/pukku/.docker/bin:/Users/pukku/.docker/bin cargo test -q -p aikoql --bin aikoql sources::service",
+  "captured_at": "2026-12-06T06:18:57Z",
+  "captured_head": "746dead761a195bec502d4011334754a92da3795",
+  "exit_code": 101,
+  "note": "RED: profiles had no store (latest_profiles missing). GREEN: profiles are their own records apart from the schema, so the fingerprint never moves and a schema run never erases one; unchanged profiles write nothing; a dropped container's profile is tombstoned. Mutation: skipping that tombstone fails profile_mode_keeps_profiles_apart_from_the_schema."
+}

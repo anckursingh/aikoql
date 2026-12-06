@@ -1,0 +1,21 @@
+error[E0425]: cannot find function `latest_profiles` in module `store`
+   --> crates/services/api/mcp/src/sources/service.rs:153:33
+    |
+153 |             let stored = store::latest_profiles(&k, &src).unwrap();
+    |                                 ^^^^^^^^^^^^^^^ not found in `store`
+
+error[E0425]: cannot find function `latest_profiles` in module `store`
+   --> crates/services/api/mcp/src/sources/service.rs:179:24
+    |
+179 |                 store::latest_profiles(&k, &src).unwrap()["orders"].profile.rows_read,
+    |                        ^^^^^^^^^^^^^^^ not found in `store`
+
+error[E0425]: cannot find function `latest_profiles` in module `store`
+   --> crates/services/api/mcp/src/sources/service.rs:185:31
+    |
+185 |             let left = store::latest_profiles(&k, &src).unwrap();
+    |                               ^^^^^^^^^^^^^^^ not found in `store`
+
+For more information about this error, try `rustc --explain E0425`.
+error: could not compile `aikoql` (bin "aikoql" test) due to 3 previous errors
+EXIT=101

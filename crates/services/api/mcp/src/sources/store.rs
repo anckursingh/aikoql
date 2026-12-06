@@ -1,9 +1,12 @@
 //! The source's schema as knowledge: `aikoql:source` (one per source),
 //! `aikoql:source-table` (one per container, fields and references as
-//! properties) and `aikoql:schema-run` (one per run that changed something).
+//! properties), `aikoql:schema-run` (one per run that changed something) and
+//! `aikoql:source-profile` (one per profiled container, kept apart from the schema
+//! so a profile never moves the fingerprint and a schema run never erases one).
 //! Versions give schema history through the normal MVCC; an unchanged
 //! fingerprint writes nothing. No connection string is ever stored.
 
+use super::introspect::Profiles;
 use super::SourceConfig;
 use crate::helpers::{parse_properties, value_to_json};
 use crate::{
@@ -21,6 +24,7 @@ use std::sync::Mutex;
 pub(crate) const T_SOURCE: &str = "aikoql:source";
 pub(crate) const T_TABLE: &str = "aikoql:source-table";
 pub(crate) const T_RUN: &str = "aikoql:schema-run";
+pub(crate) const T_PROFILE: &str = "aikoql:source-profile";
 
 /// One snapshot writer at a time: a check-then-write over KOs must not race
 /// with itself (single-node; discovery is a rare admin action).
@@ -108,15 +112,89 @@ fn write(
     Ok(r.koid.to_hex())
 }
 
-/// Hash of a container's schema (row counts are volatile and excluded).
-fn container_hash(c: &ContainerInfo) -> String {
-    let mut stable = c.clone();
-    stable.row_count = None;
-    let body = serde_json::to_string(&stable).unwrap_or_default();
+fn sha_hex(body: &str) -> String {
     Sha256::digest(body.as_bytes())
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
+}
+
+/// Hash of a container's schema (row counts are volatile and excluded).
+fn container_hash(c: &ContainerInfo) -> String {
+    let mut stable = c.clone();
+    stable.row_count = None;
+    sha_hex(&serde_json::to_string(&stable).unwrap_or_default())
+}
+
+fn tombstone(
+    k: &Kernel,
+    src: &SourceConfig,
+    ko: &KnowledgeObject,
+    why: &str,
+) -> Result<(), String> {
+    k.forget(
+        subject(src),
+        &ko.koid,
+        ForgetMode::Tombstone,
+        Some(ko.version),
+        Some(why.into()),
+    )
+    .map(|_| ())
+    .map_err(|e| e.to_string())
+}
+
+fn by_name(kos: Vec<KnowledgeObject>) -> BTreeMap<String, KnowledgeObject> {
+    kos.into_iter()
+        .filter_map(|ko| text(&ko, "name").map(|n| (n.to_string(), ko.clone())))
+        .collect()
+}
+
+/// Store each container's profile; an unchanged one writes nothing and one for a container no longer
+/// profiled is tombstoned. Returns how many profiles were written.
+pub(crate) fn record_profiles(
+    k: &Kernel,
+    src: &SourceConfig,
+    profiles: &Profiles,
+) -> Result<usize, String> {
+    let _writer = WRITER.lock().unwrap_or_else(|e| e.into_inner());
+    let mut existing = by_name(owned(k, src, T_PROFILE)?);
+    let mut written = 0;
+    for (name, p) in &profiles.containers {
+        let body = serde_json::to_value(p).map_err(|e| e.to_string())?;
+        let hash = sha_hex(&body.to_string());
+        let old = existing.remove(name);
+        if old.as_ref().and_then(|ko| text(ko, "hash")) == Some(hash.as_str()) {
+            continue;
+        }
+        write(
+            k,
+            src,
+            T_PROFILE,
+            old.as_ref(),
+            props_of(&json!({"source": src.name, "name": name, "hash": hash, "profile": body})),
+            "source profile recorded",
+        )?;
+        written += 1;
+    }
+    for gone in existing.values() {
+        tombstone(k, src, gone, "container no longer profiled")?;
+    }
+    Ok(written)
+}
+
+/// The stored profiles of the source, by container (read by the surface's profile route; tests only for now).
+#[cfg(test)]
+pub(crate) fn latest_profiles(
+    k: &Kernel,
+    src: &SourceConfig,
+) -> Result<BTreeMap<String, super::introspect::Profiled>, String> {
+    Ok(owned(k, src, T_PROFILE)?
+        .iter()
+        .filter_map(|ko| {
+            let p = serde_json::from_value(json_of(ko, "profile")).ok()?;
+            Some((text(ko, "name")?.to_string(), p))
+        })
+        .collect())
 }
 
 pub(crate) fn record_snapshot(
@@ -163,10 +241,7 @@ pub(crate) fn record_snapshot(
         "source schema recorded",
     )?;
 
-    let mut existing: BTreeMap<String, KnowledgeObject> = owned(k, src, T_TABLE)?
-        .into_iter()
-        .filter_map(|ko| text(&ko, "name").map(|n| (n.to_string(), ko.clone())))
-        .collect();
+    let mut existing = by_name(owned(k, src, T_TABLE)?);
     for c in &meta.containers {
         let hash = container_hash(c);
         let old = existing.remove(&c.name);
@@ -188,15 +263,15 @@ pub(crate) fn record_snapshot(
             "source table recorded",
         )?;
     }
-    for (_, gone) in existing {
-        k.forget(
-            subject(src),
-            &gone.koid,
-            ForgetMode::Tombstone,
-            Some(gone.version),
-            Some("container no longer in the source".into()),
-        )
-        .map_err(|e| e.to_string())?;
+    if !existing.is_empty() {
+        // a container that left the source takes its profile with it
+        let mut profiles = by_name(owned(k, src, T_PROFILE)?);
+        for (name, gone) in &existing {
+            tombstone(k, src, gone, "container no longer in the source")?;
+            if let Some(p) = profiles.remove(name) {
+                tombstone(k, src, &p, "container no longer in the source")?;
+            }
+        }
     }
 
     let run_koid = write(
@@ -302,6 +377,9 @@ mod tests {
             max_containers: 500,
             timeout_secs: 5,
             import_max_rows: 100_000,
+            profile_max_bytes: 1 << 20,
+            exclude: Default::default(),
+            reveal: Default::default(),
         }
     }
 

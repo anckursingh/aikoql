@@ -1,6 +1,6 @@
 //! `GET /api/v1/sources` and `POST /api/v1/sources/discover`.
 
-use super::introspect::{introspect_source, Mode};
+use super::introspect::{introspect_source, profile_source, Mode};
 use super::{args_obj, audit, find_source, name_arg, store, tenant_arg, INVALID};
 use crate::{json, Kernel, J};
 
@@ -67,16 +67,28 @@ fn discover(k: &Kernel, args: &J) -> Result<J, String> {
     let o = args_obj(args)?;
     let name = name_arg(o.get("source"), "source")?;
     let tenant = tenant_arg(o)?;
+    // None: profile mode
     let mode = match o.get("mode") {
-        None | Some(J::Null) => Mode::Schema,
-        Some(J::String(m)) if m == "schema" => Mode::Schema,
-        Some(J::String(m)) if m == "sample" => Mode::Sample,
-        _ => return Err(format!("{INVALID}mode must be \"schema\" or \"sample\"")),
+        None | Some(J::Null) => Some(Mode::Schema),
+        Some(J::String(m)) if m == "schema" => Some(Mode::Schema),
+        Some(J::String(m)) if m == "sample" => Some(Mode::Sample),
+        Some(J::String(m)) if m == "profile" => None,
+        _ => {
+            return Err(format!(
+                "{INVALID}mode must be \"schema\", \"sample\" or \"profile\""
+            ))
+        }
     };
     let src = find_source(&name, tenant.as_deref())?;
-    let meta = introspect_source(&src, mode)?;
+    let (meta, profiles) = match mode {
+        Some(mode) => (introspect_source(&src, mode)?, None),
+        None => {
+            let (meta, profiles) = profile_source(&src)?;
+            (meta, Some(profiles))
+        }
+    };
     let out = store::record_snapshot(k, &src, &meta)?;
-    Ok(json!({
+    let mut reply = json!({
         "source": src.name,
         "changed": out.changed,
         "fingerprint": out.fingerprint,
@@ -87,7 +99,14 @@ fn discover(k: &Kernel, args: &J) -> Result<J, String> {
         "references": meta.references.len(),
         "truncated": meta.truncated,
         "version": meta.version,
-    }))
+    });
+    if let Some(p) = profiles {
+        let written = store::record_profiles(k, &src, &p)?;
+        reply["profiled"] = json!(p.containers.len());
+        reply["profiles_written"] = json!(written);
+        reply["unmatched_exclude"] = json!(p.unmatched_exclude);
+    }
+    Ok(reply)
 }
 
 #[cfg(test)]
@@ -135,6 +154,63 @@ mod tests {
                 json!(["phone"])
             );
             assert_eq!(third["previous_fingerprint"], first["fingerprint"]);
+        });
+    }
+
+    #[test]
+    fn profile_mode_keeps_profiles_apart_from_the_schema() {
+        let k = kernel();
+        let db = crm_db("prof");
+        run("crm", None, &db, || {
+            let src = find_source("crm", None).unwrap();
+            let first =
+                tool_sources_discover(&k, &json!({"source": "crm", "mode": "profile"}), "x")
+                    .unwrap();
+            assert_eq!(
+                first["changed"], true,
+                "the first run records the schema too"
+            );
+            assert_eq!(first["profiled"], 2);
+            assert_eq!(first["profiles_written"], 2);
+            assert_eq!(first["unmatched_exclude"], json!([]));
+            let stored = store::latest_profiles(&k, &src).unwrap();
+            assert_eq!(stored["customers"].profile.rows_read, 1);
+            assert_eq!(stored["orders"].profile.rows_read, 0);
+            // the profile never moves the fingerprint: a schema run after it is no change
+            let schema = tool_sources_discover(&k, &json!({"source": "crm"}), "x").unwrap();
+            assert_eq!(
+                (schema["changed"].clone(), schema["fingerprint"].clone()),
+                (json!(false), first["fingerprint"].clone())
+            );
+            let before = head(&k);
+            let again =
+                tool_sources_discover(&k, &json!({"source": "crm", "mode": "profile"}), "x")
+                    .unwrap();
+            assert_eq!(
+                (again["changed"].clone(), again["profiles_written"].clone()),
+                (json!(false), json!(0))
+            );
+            assert_eq!(head(&k), before, "an unchanged profile writes nothing");
+            make(&db, "INSERT INTO orders VALUES (1, 1, 9.5);");
+            let grown =
+                tool_sources_discover(&k, &json!({"source": "crm", "mode": "profile"}), "x")
+                    .unwrap();
+            assert_eq!(
+                (grown["changed"].clone(), grown["profiles_written"].clone()),
+                (json!(false), json!(1)),
+                "new rows refresh the profile, not the schema"
+            );
+            assert_eq!(
+                store::latest_profiles(&k, &src).unwrap()["orders"]
+                    .profile
+                    .rows_read,
+                1
+            );
+            // a container that leaves the source takes its profile with it, whichever mode notices
+            make(&db, "DROP TABLE orders;");
+            tool_sources_discover(&k, &json!({"source": "crm"}), "x").unwrap();
+            let left = store::latest_profiles(&k, &src).unwrap();
+            assert_eq!(left.keys().collect::<Vec<_>>(), ["customers"]);
         });
     }
 
