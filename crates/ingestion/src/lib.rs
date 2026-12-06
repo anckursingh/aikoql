@@ -279,8 +279,8 @@ pub use connector_bridge::{
 
 mod semantic_types;
 pub use semantic_types::{
-    detect_semantic_types, mark_key, name_semantic_type, semantic_types_of, Column,
-    SEMANTIC_DETECTOR_VERSION,
+    detect_pii, detect_semantic_types, mark_key, name_semantic_type, pii_of, semantic_types_of,
+    Column, SEMANTIC_DETECTOR_VERSION,
 };
 
 mod ontology_draft;

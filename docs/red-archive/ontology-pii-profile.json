@@ -1,0 +1,9 @@
+{
+  "id": "ontology-pii-profile",
+  "pre_fix_commit": "79b7134d14b3deb52dbe1b305d0ce13d6bde8bbb",
+  "command": "bash -c cargo test -p aikoql-ingestion --test pii_detect --test profile_codec --test semantic_types_detect; r1=$?; cargo test -p aikoql --bin aikoql personal_data_names_change_no_query; r2=$?; [ $r1 -eq 0 ] && [ $r2 -eq 0 ]",
+  "captured_at": "2026-12-06T17:05:37Z",
+  "captured_head": "79b7134d14b3deb52dbe1b305d0ce13d6bde8bbb",
+  "exit_code": 1,
+  "note": "Profile mode named no personal-data class: a read field must carry candidates from its values or name, an excluded field (never read) a name-only candidate beside its reason, and a personal-data name must not change any query. Also: an SSN must not read as a phone number."
+}

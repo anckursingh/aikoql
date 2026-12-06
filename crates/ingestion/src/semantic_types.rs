@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::{SemanticType as T, TypeCandidate};
+use crate::{PiiBasis, PiiCandidate, PiiClass, SemanticType as T, TypeCandidate};
 
 /// Bumped whenever a detector's answer can change for the same input.
 pub const SEMANTIC_DETECTOR_VERSION: &str = "1";
@@ -185,14 +185,8 @@ fn repetition_yields(c: &mut Vec<TypeCandidate>) {
 /// Distinct values handed to the detectors per column, first seen first: the shape they were tuned on.
 const DETECT_VALUES: usize = 8;
 
-/// Candidates for one sampled column (`None` is a null): its first distinct values, with the sample's
-/// non-null and distinct counts, so a value repeated in many rows weighs once.
-pub fn semantic_types_of(
-    name: &str,
-    declared: Option<&str>,
-    is_key: bool,
-    values: &[Option<String>],
-) -> Vec<TypeCandidate> {
+/// The first distinct values of a sampled column (`None` is a null), with its non-null and distinct counts.
+fn first_distinct(values: &[Option<String>]) -> (Vec<&str>, u64, u64) {
     let mut seen = BTreeSet::new();
     let mut first: Vec<&str> = Vec::new();
     let mut non_null = 0u64;
@@ -202,14 +196,31 @@ pub fn semantic_types_of(
             first.push(v);
         }
     }
+    (first, non_null, seen.len() as u64)
+}
+
+/// Candidates for one sampled column (`None` is a null): its first distinct values, with the sample's
+/// non-null and distinct counts, so a value repeated in many rows weighs once.
+pub fn semantic_types_of(
+    name: &str,
+    declared: Option<&str>,
+    is_key: bool,
+    values: &[Option<String>],
+) -> Vec<TypeCandidate> {
+    let (first, non_null, distinct) = first_distinct(values);
     detect_semantic_types(&Column {
         name,
         declared,
         is_key,
         non_null: Some(non_null),
-        distinct: Some(seen.len() as u64),
+        distinct: Some(distinct),
         values: &first,
     })
+}
+
+/// Personal-data candidates for one sampled column, from the same distinct values the type detectors see.
+pub fn pii_of(name: &str, values: &[Option<String>]) -> Vec<PiiCandidate> {
+    detect_pii(name, Some(&first_distinct(values).0))
 }
 
 /// The type a column's name alone points to, for columns whose values were never read.
@@ -521,6 +532,7 @@ fn phone(v: &str) -> bool {
         && !(v.matches('.').count() == 1 && v.bytes().all(|b| b.is_ascii_digit() || b == b'.'))
         && v.parse::<std::net::Ipv4Addr>().is_err()
         && !date(v)
+        && !ssn(v)
 }
 
 const CURRENCIES: &[&str] = &[
@@ -689,4 +701,171 @@ fn region(v: &str) -> bool {
         return REGION_CODES.split(' ').any(|c| c == v);
     }
     REGION_NAMES.split('|').any(|c| c.eq_ignore_ascii_case(v))
+}
+
+/// Personal-data classes a column may hold: from its values when at least 4 in 5 of them show the class,
+/// otherwise from its name alone (`values` is `None` for a column that was never read, such as an excluded
+/// one). One candidate per class; a candidate never holds a value.
+pub fn detect_pii(name: &str, values: Option<&[&str]>) -> Vec<PiiCandidate> {
+    let values: Vec<&str> = values
+        .unwrap_or_default()
+        .iter()
+        .map(|v| cut(v.trim()))
+        .filter(|v| !v.is_empty())
+        .collect();
+    let shown = |f: fn(&str) -> bool| {
+        let m = values.iter().filter(|v| f(v)).count();
+        m > 0 && m * 5 >= values.len() * 4
+    };
+    let t = tokens(name);
+    let has = |w: &str| t.iter().any(|x| x == w);
+    let after = |w: &str, before: &[&str]| {
+        t.windows(2)
+            .any(|p| p[1] == w && before.contains(&p[0].as_str()))
+    };
+    let named_type = name_semantic_type(name);
+    let person = [
+        "first",
+        "last",
+        "full",
+        "given",
+        "family",
+        "middle",
+        "maiden",
+        "person",
+        "customer",
+        "employee",
+        "contact",
+        "user",
+        "student",
+        "patient",
+        "author",
+        "driver",
+        "member",
+        "owner",
+        "manager",
+        "teacher",
+        "professor",
+        "player",
+        "actor",
+        "artist",
+        "director",
+        "writer",
+        "staff",
+    ];
+    let classes: [(PiiClass, bool, bool); 8] = [
+        (PiiClass::Email, shown(email), named_type == Some(T::Email)),
+        (
+            PiiClass::Phone,
+            shown(|v| phone(v) && !ssn(v)),
+            named_type == Some(T::Phone),
+        ),
+        (
+            PiiClass::PersonName,
+            false,
+            [
+                "firstname",
+                "lastname",
+                "surname",
+                "forename",
+                "fullname",
+                "givenname",
+                "familyname",
+                "middlename",
+            ]
+            .iter()
+            .any(|w| has(w))
+                || after("name", &person),
+        ),
+        (
+            PiiClass::Address,
+            shown(address),
+            named_type == Some(T::Address),
+        ),
+        (
+            PiiClass::DateOfBirth,
+            false,
+            has("dob") || has("birthdate") || has("birthday") || (has("birth") && has("date")),
+        ),
+        (
+            PiiClass::GovernmentId,
+            shown(ssn),
+            ["ssn", "passport", "aadhaar", "nino"]
+                .iter()
+                .any(|w| has(w))
+                || (has("national") && has("id"))
+                || (has("tax") && has("id"))
+                || (has("social") && has("security")),
+        ),
+        (
+            PiiClass::PaymentCard,
+            shown(payment_card),
+            has("creditcard")
+                || (has("credit") && has("card"))
+                || (has("card")
+                    && t.iter()
+                        .any(|x| matches!(x.as_str(), "number" | "no" | "num")))
+                || (has("cc") && has("number")),
+        ),
+        (
+            PiiClass::IpAddress,
+            shown(|v| v.parse::<std::net::IpAddr>().is_ok()),
+            ["ip", "ipv4", "ipv6", "ipaddress"].iter().any(|w| has(w)),
+        ),
+    ];
+    classes
+        .into_iter()
+        .filter(|(_, by_values, by_name)| *by_values || *by_name)
+        .map(|(class, by_values, _)| PiiCandidate {
+            class,
+            basis: if by_values {
+                PiiBasis::Values
+            } else {
+                PiiBasis::Name
+            },
+            detector: if by_values { "values" } else { "name" }.into(),
+            version: SEMANTIC_DETECTOR_VERSION.into(),
+        })
+        .collect()
+}
+
+/// A US social security number written ddd-dd-dddd.
+fn ssn(v: &str) -> bool {
+    let p: Vec<&str> = v.split('-').collect();
+    p.len() == 3
+        && p.iter()
+            .zip([3, 2, 4])
+            .all(|(g, n)| g.len() == n && digits(g))
+}
+
+/// 13 to 19 digits, grouped by spaces or dashes or not at all, that pass the Luhn checksum.
+fn payment_card(v: &str) -> bool {
+    if !v
+        .bytes()
+        .all(|b| b.is_ascii_digit() || b == b' ' || b == b'-')
+    {
+        return false;
+    }
+    let d: Vec<u32> = v
+        .bytes()
+        .filter(u8::is_ascii_digit)
+        .map(|b| u32::from(b - b'0'))
+        .collect();
+    let sum: u32 = d
+        .iter()
+        .rev()
+        .enumerate()
+        .map(|(i, &x)| {
+            if i % 2 == 1 {
+                if x * 2 > 9 {
+                    x * 2 - 9
+                } else {
+                    x * 2
+                }
+            } else {
+                x
+            }
+        })
+        .sum();
+    (13..=19).contains(&d.len()) && sum.is_multiple_of(10)
 }

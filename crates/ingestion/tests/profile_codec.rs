@@ -117,6 +117,15 @@ fn new_statistics_do_not_change_the_fingerprint() {
             exhausted: seed.is_multiple_of(2).then(|| "rows".to_string()),
             capabilities: vec!["distinct".into(), "patterns".into()],
             unprofiled: BTreeMap::from([("secret".to_string(), Unknown::Excluded)]),
+            pii: BTreeMap::from([(
+                "secret".to_string(),
+                vec![PiiCandidate {
+                    class: PiiClass::GovernmentId,
+                    basis: PiiBasis::Name,
+                    detector: "name".into(),
+                    version: "1".into(),
+                }],
+            )]),
         });
         assert_eq!(m.fingerprint(), before, "seed {seed}");
     }
@@ -242,5 +251,33 @@ fn reasons_are_stable_lower_snake_case_words() {
             "\"not_permitted\"",
             "\"privacy\""
         ]
+    );
+}
+
+#[test]
+fn a_container_profile_without_excluded_personal_data_is_stored_as_before() {
+    let plain = ContainerProfile {
+        method: "first_rows".into(),
+        unprofiled: BTreeMap::from([("secret".to_string(), Unknown::Excluded)]),
+        ..Default::default()
+    };
+    let json = serde_json::to_string(&plain).unwrap();
+    assert!(!json.contains("pii"), "{json}");
+    let marked = ContainerProfile {
+        pii: BTreeMap::from([(
+            "secret".to_string(),
+            vec![PiiCandidate {
+                class: PiiClass::GovernmentId,
+                basis: PiiBasis::Name,
+                detector: "name".into(),
+                version: "1".into(),
+            }],
+        )]),
+        ..plain
+    };
+    let json = serde_json::to_string(&marked).unwrap();
+    assert_eq!(
+        serde_json::from_str::<ContainerProfile>(&json).unwrap(),
+        marked
     );
 }

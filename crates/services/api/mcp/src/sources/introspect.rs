@@ -771,6 +771,11 @@ fn profile_containers(
         for f in &c.fields {
             if excluded(&f.name) {
                 profile.unprofiled.insert(f.name.clone(), Unknown::Excluded);
+                // never read: its name alone may still say what personal data it holds
+                let by_name = aikoql_ingestion::detect_pii(&f.name, None);
+                if !by_name.is_empty() {
+                    profile.pii.insert(f.name.clone(), by_name);
+                }
             } else if read.len() == MAX_FIELDS {
                 profile.unprofiled.insert(f.name.clone(), Unknown::Budget);
                 wide = true;
@@ -850,6 +855,7 @@ fn profile_containers(
                             info.is_some_and(|f| f.is_primary_key),
                             &values,
                         ));
+                        fp.pii = Some(aikoql_ingestion::pii_of(name, &values));
                         if let Some(o) = s.observed.get(name) {
                             fp.types = o.types.clone();
                             fp.presence_ratio = o.presence_ratio;
@@ -1521,6 +1527,102 @@ mod tests {
             out.push_str(&format!("{line}\n"));
         }
         std::fs::write(env("AIKOQL_SEMTYPES_OUT"), out).unwrap();
+    }
+
+    #[test]
+    fn personal_data_names_change_no_query_and_an_excluded_column_is_marked_by_its_name_only() {
+        let run_with = |names: [&str; 3], exclude: &[&str]| {
+            let c = ContainerInfo {
+                name: "t".into(),
+                fields: names
+                    .iter()
+                    .map(|n| FieldInfo {
+                        name: n.to_string(),
+                        data_type: "TEXT".into(),
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            };
+            let a = ProfileArgs {
+                budget: ProfileBudget {
+                    rows: 100,
+                    bytes: 1 << 20,
+                    ms: 4_000,
+                },
+                deadline: Instant::now() + Duration::from_secs(4),
+                exclude: [(
+                    "t".to_string(),
+                    exclude.iter().map(|s| s.to_string()).collect(),
+                )]
+                .into(),
+                reveal: BTreeMap::new(),
+            };
+            let mut calls = Vec::new();
+            let pr = profile_containers(
+                &[c],
+                &BTreeMap::new(),
+                &a,
+                |x, y| x == y,
+                |t, cols, order, _| {
+                    calls.push((
+                        t.name.clone(),
+                        cols.iter().map(|c| c.to_string()).collect::<Vec<_>>(),
+                        order.len(),
+                    ));
+                    Ok(Read {
+                        rows: (0..20)
+                            .map(|i| {
+                                cols.iter()
+                                    .map(|_| Some(format!("4111 1111 1111 {:04}", 1111 + i)))
+                                    .collect()
+                            })
+                            .collect(),
+                        bytes: 100,
+                        stopped: None,
+                        observed: BTreeMap::new(),
+                        columns: None,
+                    })
+                },
+            );
+            (calls, pr)
+        };
+        let (named, pr) = run_with(["ssn", "email", "card_number"], &[]);
+        let (plain, _) = run_with(["a", "b", "c"], &[]);
+        // the same reads, column for column: a personal-data name never adds, drops or reorders one
+        let shape = |c: &[(String, Vec<String>, usize)]| {
+            c.iter()
+                .map(|(t, cols, o)| (t.clone(), cols.len(), *o))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(shape(&named), shape(&plain));
+        assert_eq!(named.len(), 1);
+        let f = &pr.containers["t"].fields;
+        use aikoql_ingestion::{PiiBasis, PiiClass};
+        assert!(f["ssn"]
+            .pii
+            .as_ref()
+            .unwrap()
+            .iter()
+            .any(|c| c.class == PiiClass::GovernmentId && c.basis == PiiBasis::Name));
+        assert_eq!(pr.containers["t"].profile.pii.len(), 0);
+        // excluded: never read, and marked by its name alone beside the reason it was not read
+        let (calls, pr) = run_with(["ssn", "email", "card_number"], &["ssn"]);
+        assert!(calls
+            .iter()
+            .all(|(_, cols, _)| !cols.contains(&"ssn".to_string())));
+        let t = &pr.containers["t"];
+        assert!(!t.fields.contains_key("ssn"));
+        assert_eq!(
+            t.profile.pii["ssn"]
+                .iter()
+                .map(|c| (c.class.clone(), c.basis.clone()))
+                .collect::<Vec<_>>(),
+            [(PiiClass::GovernmentId, PiiBasis::Name)]
+        );
+        // an excluded column whose name says nothing personal gets no entry
+        let (_, pr) = run_with(["ssn", "email", "notes"], &["notes"]);
+        assert!(!pr.containers["t"].profile.pii.contains_key("notes"));
     }
 
     #[test]

@@ -306,6 +306,9 @@ pub struct ContainerProfile {
     /// Fields with no profile, and why.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub unprofiled: std::collections::BTreeMap<String, Unknown>,
+    /// Personal-data classes of excluded fields, read from their names alone: those fields are never read.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub pii: std::collections::BTreeMap<String, Vec<PiiCandidate>>,
 }
 
 /// A column, field, or property within a container.

@@ -131,6 +131,11 @@ fn look_alikes_are_refused() {
     // upper-case two-letter codes are countries, not the unit symbols they spell in lower case
     assert_eq!(top(&col("v", &["CM", "KM", "ML", "MM"])), Some(T::Country));
     assert_eq!(top(&col("v", &["kg", "cm", "ml"])), Some(T::Unit));
+    // a social security number is not a phone number
+    assert_ne!(
+        top(&col("v", &["078-05-1120", "219-09-9999"])),
+        Some(T::Phone)
+    );
     // decimals and dates are not phone numbers
     assert_ne!(
         top(&col("v", &["1234567.89", "7654321.00"])),
