@@ -199,14 +199,22 @@ impl PostgresConnector {
             max_ms.clamp(1, i32::MAX as u64)
         ))
         .map_err(fail)?;
+        // the timeout can cancel any statement from here on, not only the read: each one is a time stop
+        let cancelled = |e: &postgres::Error| e.code() == Some(&SqlState::QUERY_CANCELED);
+        let timed_out = || Sample {
+            ordered: !order_by.is_empty(),
+            stopped: Some("time"),
+            ..Default::default()
+        };
         // only stored rows: a view runs a query of its own and a foreign table calls another server
-        let kind: Option<String> = tx
-            .query_one(
-                "SELECT relkind::text FROM pg_catalog.pg_class WHERE oid = to_regclass($1)",
-                &[&relation],
-            )
-            .map_err(fail)?
-            .get(0);
+        let kind: Option<String> = match tx.query_one(
+            "SELECT relkind::text FROM pg_catalog.pg_class WHERE oid = to_regclass($1)",
+            &[&relation],
+        ) {
+            Ok(r) => r.get(0),
+            Err(e) if cancelled(&e) => return Ok(timed_out()),
+            Err(e) => return Err(fail(e)),
+        };
         match kind.as_deref() {
             Some("r" | "p" | "m") => {}
             Some(k) => return Err(format!("sample {table}: not a stored table (relkind {k})")),
@@ -217,22 +225,30 @@ impl PostgresConnector {
             ..Default::default()
         };
         // the counter can hold earlier, not yet flushed transactions too (Postgres 15+): read the delta
-        let counted = |tx: &mut postgres::Transaction| -> Option<i64> {
+        let counted = |tx: &mut postgres::Transaction| -> Result<Option<i64>, postgres::Error> {
             tx.query_one(
                 "SELECT (coalesce(seq_tup_read, 0) + coalesce(idx_tup_fetch, 0))::bigint
                  FROM pg_stat_xact_user_tables WHERE relid = to_regclass($1)",
                 &[&relation],
             )
-            .ok()
-            .and_then(|r| r.get(0))
+            .map(|r| r.get(0))
         };
-        let before = counted(&mut tx).unwrap_or(0);
-        let portal = tx.bind(&sql, &[]).map_err(fail)?;
+        let before = match counted(&mut tx) {
+            Ok(n) => n.unwrap_or(0),
+            Err(e) if cancelled(&e) => return Ok(timed_out()),
+            Err(_) => 0,
+        };
+        // planning takes the table's lock: a session holding it makes the bind wait out the budget
+        let portal = match tx.bind(&sql, &[]) {
+            Ok(p) => p,
+            Err(e) if cancelled(&e) => return Ok(timed_out()),
+            Err(e) => return Err(fail(e)),
+        };
         let mut charged = 0u64;
         'read: loop {
             let batch = match tx.query_portal(&portal, BATCH) {
                 Ok(b) => b,
-                Err(e) if e.code() == Some(&SqlState::QUERY_CANCELED) => {
+                Err(e) if cancelled(&e) => {
                     s.stopped = Some("time");
                     // the transaction is aborted: no counters to ask for
                     return Ok(s);
@@ -263,7 +279,10 @@ impl PostgresConnector {
             }
         }
         drop(portal);
-        s.server_reads = counted(&mut tx).and_then(|n| u64::try_from(n - before).ok());
+        s.server_reads = counted(&mut tx)
+            .ok()
+            .flatten()
+            .and_then(|n| u64::try_from(n - before).ok());
         tx.rollback().map_err(fail)?;
         Ok(s)
     }

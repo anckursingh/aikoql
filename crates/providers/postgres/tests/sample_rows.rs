@@ -205,6 +205,29 @@ fn a_time_budget_gives_a_partial_sample_not_an_error() {
 }
 
 #[test]
+fn a_time_budget_spent_before_the_read_is_still_a_time_stop() {
+    let Some(dsn) = db(
+        "locked",
+        "CREATE TABLE t (id INT PRIMARY KEY, v TEXT); INSERT INTO t VALUES (1, 'x');",
+    ) else {
+        return;
+    };
+    // another session holds the table: planning the read waits on its lock until the budget runs out
+    let mut holder = Client::connect(&dsn, NoTls).unwrap();
+    let mut lock = holder.transaction().unwrap();
+    lock.batch_execute("LOCK TABLE t IN ACCESS EXCLUSIVE MODE")
+        .unwrap();
+    let mut c = connect(&dsn);
+    let s = c
+        .sample_rows(None, "t", &["v"], &["id"], 10, 64, 1 << 20, 200)
+        .expect("a budget that ran out is a partial sample, not an error");
+    assert_eq!(s.stopped, Some("time"));
+    assert!(s.rows.is_empty());
+    lock.rollback().unwrap();
+    assert!(c.list_tables().is_ok(), "the session is usable afterwards");
+}
+
+#[test]
 fn only_stored_tables_are_sampled() {
     let Some(dsn) = db(
         "stored",
