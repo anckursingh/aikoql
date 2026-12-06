@@ -1,0 +1,20 @@
+
+running 1 test
+source_schema::tests::a_cut_field_list_is_its_own_identity_and_its_tail_is_not_reported_removed --- FAILED
+
+failures:
+
+---- source_schema::tests::a_cut_field_list_is_its_own_identity_and_its_tail_is_not_reported_removed stdout ----
+
+thread 'source_schema::tests::a_cut_field_list_is_its_own_identity_and_its_tail_is_not_reported_removed' (24810430) panicked at crates/ingestion/src/source_schema.rs:494:9:
+SchemaDiff { added_containers: [], removed_containers: [], changed: [ContainerDiff { name: "orders", added_fields: [], removed_fields: ["Zip"], type_changes: [], added_indexes: [], removed_indexes: [], redefined_indexes: [], added_checks: [], removed_checks: [], redefined_checks: [], property_changes: [], indexes_unknown: None, fields_truncated: Some((false, true)) }] }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    source_schema::tests::a_cut_field_list_is_its_own_identity_and_its_tail_is_not_reported_removed
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 547 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql-ingestion --lib`
+EXIT=101

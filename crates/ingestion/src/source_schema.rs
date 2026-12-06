@@ -206,9 +206,13 @@ pub fn diff_metadata(old: &ConnectorMetadata, new: &ConnectorMetadata) -> Schema
                 .collect()
         };
         let (ot, nt) = (types(oc), types(nc));
-        // a cut list knows its fields only up to the last name it kept; past that, absent is unknown
+        // a cut list knows its fields only up to the last name it kept; past that, absent is unknown. The
+        // key is kept whatever its name, so it is not the boundary
         let known = |c: &ContainerInfo, name: &str| {
-            !c.fields_truncated || c.fields.iter().any(|f| f.name.as_str() >= name)
+            !c.fields_truncated
+                || c.fields
+                    .iter()
+                    .any(|f| !f.is_primary_key && f.name.as_str() >= name)
         };
         // indexes nobody could read did not appear or vanish: only their being unknown changed
         let unknown = oc.indexes_unknown.is_some() || nc.indexes_unknown.is_some();
@@ -478,6 +482,22 @@ mod tests {
         let d = diff_metadata(&cut, &early);
         assert_eq!(d.changed[0].removed_fields, ["customer_id"]);
         assert_eq!(d.changed[0].added_fields, ["amount"]);
+        // the pinned key is not the boundary: "_id" sorts after capitals, which a cut tail may hold
+        let key = |name: &str| FieldInfo {
+            is_primary_key: true,
+            ..field(name, "ObjectId")
+        };
+        let pascal = |cut: bool, names: &[&str]| {
+            with(|c| {
+                c.fields = vec![key("_id")];
+                c.fields.extend(names.iter().map(|n| field(n, "String")));
+                c.fields_truncated = cut;
+            })
+        };
+        let d = diff_metadata(&pascal(false, &["Apple", "Zip"]), &pascal(true, &["Apple"]));
+        assert!(d.changed[0].removed_fields.is_empty(), "{d:?}");
+        let d = diff_metadata(&pascal(true, &["Apple"]), &pascal(false, &["Apple", "Zip"]));
+        assert!(d.changed[0].added_fields.is_empty(), "{d:?}");
         assert!(serde_json::to_value(meta()).unwrap()["containers"][1]
             .get("fields_truncated")
             .is_none());
