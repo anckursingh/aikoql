@@ -112,6 +112,36 @@ fn bson_type_name(b: &Bson) -> String {
     }
 }
 
+/// A bounded sample of a collection's documents.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DocSample {
+    pub docs: Vec<Document>,
+    /// BSON bytes of the documents kept.
+    pub bytes: u64,
+    /// The budget that ended the read early: `"bytes"` or `"time"`.
+    pub stopped: Option<&'static str>,
+    /// The documents came in `_id` order, not first documents.
+    pub ordered: bool,
+}
+
+/// The shortest set of paths that covers `paths`: a parent covers its children (the server refuses a
+/// projection naming both).
+fn covering(paths: &[&str]) -> Vec<String> {
+    let mut v: Vec<&str> = paths.to_vec();
+    v.sort_unstable();
+    v.dedup();
+    let mut out: Vec<String> = Vec::new();
+    for p in v {
+        if !out.iter().any(|q| {
+            p.strip_prefix(q.as_str())
+                .is_some_and(|r| r.starts_with('.'))
+        }) {
+            out.push(p.to_string());
+        }
+    }
+    out
+}
+
 pub struct MongoConnector {
     rt: Runtime,
     #[allow(dead_code)]
@@ -238,6 +268,76 @@ impl MongoConnector {
             Ok::<_, String>(out)
         })?;
         Ok(profile_from_docs(&docs))
+    }
+
+    /// At most `limit` documents of `name` (in `_id` order when `by_id`, else first documents), with the
+    /// `exclude` paths projected away on the server so they never reach this process. `maxTimeMS` bounds
+    /// the server's time; the cursor fetches small batches and stops once `max_bytes` of BSON are kept.
+    /// Either budget gives a partial sample, not an error.
+    pub fn sample_docs(
+        &self,
+        name: &str,
+        exclude: &[&str],
+        by_id: bool,
+        limit: u64,
+        max_bytes: u64,
+        max_ms: u64,
+    ) -> Result<DocSample, String> {
+        use futures_util::StreamExt;
+        const MAX_TIME_MS_EXPIRED: i32 = 50;
+        let mut pipeline = Vec::new();
+        if by_id {
+            pipeline.push(doc! { "$sort": { "_id": 1 } });
+        }
+        pipeline.push(doc! { "$limit": i64::try_from(limit).unwrap_or(i64::MAX).max(1) });
+        let hidden = covering(exclude);
+        if !hidden.is_empty() {
+            let mut p = Document::new();
+            for h in hidden {
+                p.insert(h, 0);
+            }
+            pipeline.push(doc! { "$project": p });
+        }
+        let opts = mongodb::options::AggregateOptions::builder()
+            .max_time(std::time::Duration::from_millis(max_ms.max(1)))
+            .batch_size(64)
+            .build();
+        let timed_out = |e: &mongodb::error::Error| matches!(&*e.kind, mongodb::error::ErrorKind::Command(c) if c.code == MAX_TIME_MS_EXPIRED);
+        self.block(async {
+            let coll = self.db.collection::<Document>(name);
+            let mut s = DocSample {
+                ordered: by_id,
+                ..Default::default()
+            };
+            let mut cursor = match coll.aggregate(pipeline).with_options(opts).await {
+                Ok(c) => c,
+                Err(e) if timed_out(&e) => {
+                    s.stopped = Some("time");
+                    return Ok(s);
+                }
+                Err(e) => return Err(format!("sample {name}: {e}")),
+            };
+            while let Some(d) = cursor.next().await {
+                let d = match d {
+                    Ok(d) => d,
+                    Err(e) if timed_out(&e) => {
+                        s.stopped = Some("time");
+                        break;
+                    }
+                    Err(e) => return Err(format!("sample {name}: {e}")),
+                };
+                if s.bytes >= max_bytes {
+                    s.stopped = Some("bytes");
+                    break;
+                }
+                let size = mongodb::bson::to_vec(&d)
+                    .map_err(|e| format!("sample {name}: {e}"))?
+                    .len() as u64;
+                s.bytes += size;
+                s.docs.push(d);
+            }
+            Ok(s)
+        })
     }
 
     pub fn introspect_all(&self) -> Result<Vec<CollectionSchema>, String> {
