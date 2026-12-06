@@ -6,7 +6,7 @@
 
 The sample draws columns from each dataset's dev and held-out databases (the split named in its truth file;
 hard-negative copies are never drawn), each with its declared type, counts and up to 8 distinct values in
-first-seen order, cut to 64 characters. Labels are JSON lines {db, table, column, label}, label one of
+first-seen order, cut to 64 characters. Labels are JSON lines {dataset, db, table, column, label}, label one of
 VOCABULARY:
 
   email        an email address
@@ -93,14 +93,15 @@ def sample_columns(datasets, per_split, seed):
 
 
 def load_labels(path):
-    """{(db, table, column): label} from a JSON-lines file; refuses unknown labels and duplicates."""
+    """{(dataset, db, table, column): label} from a JSON-lines file (two datasets may share a database name);
+    refuses unknown labels and duplicates."""
     out = {}
     for n, line in enumerate(pathlib.Path(path).read_text().splitlines(), 1):
         if not line.strip():
             continue
         try:
             r = json.loads(line)
-            key, label = (r["db"], r["table"], r["column"]), r["label"]
+            key, label = (r["dataset"], r["db"], r["table"], r["column"]), r["label"]
         except (ValueError, KeyError, TypeError) as e:
             raise LabelError(f"{path} line {n}: {e}") from None
         if label not in VOCABULARY:
@@ -153,7 +154,7 @@ def main(argv=None):
     truth, got = load_labels(a.truth), load_labels(a.pred)
     if a.split:
         path, split = a.split.rsplit(":", 1)
-        keep = {(r["db"], r["table"], r["column"]) for r in json.loads(pathlib.Path(path).read_text())[split]}
+        keep = {(r["dataset"], r["db"], r["table"], r["column"]) for r in json.loads(pathlib.Path(path).read_text())[split]}
         truth = {k: v for k, v in truth.items() if k in keep}
     print(json.dumps(score_labels(truth, got), indent=1))
     return 0

@@ -92,20 +92,31 @@ class Labels(unittest.TestCase):
         self.assertEqual(len(VOCABULARY), len(set(VOCABULARY)))
 
     def test_a_label_outside_the_vocabulary_is_refused_with_its_line(self):
-        self.write([{"db": "a", "table": "t", "column": "c", "label": "email"},
-                    {"db": "a", "table": "t", "column": "d", "label": "e-mail"}])
+        self.write([{"dataset": "x", "db": "a", "table": "t", "column": "c", "label": "email"},
+                    {"dataset": "x", "db": "a", "table": "t", "column": "d", "label": "e-mail"}])
         with self.assertRaisesRegex(LabelError, "line 2"):
             load_labels(self.path)
 
     def test_a_column_labelled_twice_is_refused(self):
-        self.write([{"db": "a", "table": "t", "column": "c", "label": "email"},
-                    {"db": "a", "table": "t", "column": "c", "label": "none"}])
+        self.write([{"dataset": "x", "db": "a", "table": "t", "column": "c", "label": "email"},
+                    {"dataset": "x", "db": "a", "table": "t", "column": "c", "label": "none"}])
         with self.assertRaisesRegex(LabelError, "twice"):
             load_labels(self.path)
 
+    def test_the_same_database_name_in_two_datasets_is_two_columns(self):
+        # Spider and BIRD both ship a formula_1 database
+        self.write([{"dataset": "spider", "db": "formula_1", "table": "races", "column": "name", "label": "none"},
+                    {"dataset": "bird_dev", "db": "formula_1", "table": "races", "column": "name", "label": "none"}])
+        self.assertEqual(len(load_labels(self.path)), 2)
+
+    def test_a_label_without_its_dataset_is_refused(self):
+        self.write([{"db": "a", "table": "t", "column": "c", "label": "email"}])
+        with self.assertRaisesRegex(LabelError, "line 1"):
+            load_labels(self.path)
+
     def test_scoring_counts_exact_matches_and_a_missing_prediction_as_wrong(self):
-        truth = {("a", "t", "c"): "email", ("a", "t", "d"): "none", ("a", "t", "e"): "date"}
-        got = {("a", "t", "c"): "email", ("a", "t", "d"): "phone"}
+        truth = {("x", "a", "t", "c"): "email", ("x", "a", "t", "d"): "none", ("x", "a", "t", "e"): "date"}
+        got = {("x", "a", "t", "c"): "email", ("x", "a", "t", "d"): "phone"}
         r = score_labels(truth, got)
         self.assertEqual((r["total"], r["correct"]), (3, 1))
         self.assertEqual(r["confusion"]["none"]["phone"], 1)

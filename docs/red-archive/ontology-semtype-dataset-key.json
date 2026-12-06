@@ -1,0 +1,9 @@
+{
+  "id": "ontology-semtype-dataset-key",
+  "pre_fix_commit": "c58ebb95b072b32af59ef1478d41139707766250",
+  "command": "python3 benchmarks/scripts/test_ontology_semtypes.py",
+  "captured_at": "2026-12-06T15:28:26Z",
+  "captured_head": "c58ebb95b072b32af59ef1478d41139707766250",
+  "exit_code": 1,
+  "note": "Spider and BIRD both ship a formula_1 database: labels keyed on (db, table, column) collided, so four sampled columns could not be labelled. The dataset is now part of the key and required."
+}

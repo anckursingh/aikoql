@@ -1,0 +1,26 @@
+..F.E......
+======================================================================
+ERROR: test_the_same_database_name_in_two_datasets_is_two_columns (__main__.Labels.test_the_same_database_name_in_two_datasets_is_two_columns)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_semtypes.py", line 110, in test_the_same_database_name_in_two_datasets_is_two_columns
+    self.assertEqual(len(load_labels(self.path)), 2)
+                         ~~~~~~~~~~~^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_semtypes.py", line 109, in load_labels
+    raise LabelError(f"{path} line {n}: {key} labelled twice")
+ontology_semtypes.LabelError: /var/folders/hq/50v7jlgn0hj__fj_2pr9xlhr0000gn/T/tmp3v5ili0c/labels.jsonl line 2: ('formula_1', 'races', 'name') labelled twice
+
+======================================================================
+FAIL: test_a_label_without_its_dataset_is_refused (__main__.Labels.test_a_label_without_its_dataset_is_refused)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_semtypes.py", line 114, in test_a_label_without_its_dataset_is_refused
+    with self.assertRaisesRegex(LabelError, "line 1"):
+         ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: LabelError not raised
+
+----------------------------------------------------------------------
+Ran 11 tests in 0.021s
+
+FAILED (failures=1, errors=1)
+EXIT=1
