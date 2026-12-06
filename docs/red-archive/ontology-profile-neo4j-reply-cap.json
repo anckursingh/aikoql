@@ -1,0 +1,9 @@
+{
+  "id": "ontology-profile-neo4j-reply-cap",
+  "pre_fix_commit": "2088f11cad469e5fcf3662ef0317706e731d509a",
+  "command": "env PATH=/Users/pukku/.cargo/bin:/Users/pukku/.rustup/toolchains/esp/xtensa-esp-elf/esp-16.1.0_20260609/xtensa-esp-elf/bin:/Users/pukku/.rustup/toolchains/esp/xtensa-esp-elf/esp-16.1.0_20260609/xtensa-esp-elf/bin:/Users/pukku/.cargo/bin:/Users/pukku/.local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/System/Cryptexes/App/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/local/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/appleinternal/bin:/pkg/env/global/bin:/Library/Apple/usr/bin:/opt/homebrew/bin:/Users/pukku/.rustup/toolchains/esp/xtensa-esp-elf/esp-16.1.0_20260609/xtensa-esp-elf/bin:/Users/pukku/.cargo/bin:/Users/pukku/.local/bin:/opt/homebrew/sbin:/Users/pukku/.docker/bin:/Users/pukku/.docker/bin AIKOQL_TEST_NEO4J_URI=http://127.0.0.1:7474 AIKOQL_TEST_NEO4J_USER=neo4j AIKOQL_TEST_NEO4J_PASSWORD=password-dev-only cargo test -q -p aikoql-neo4j --test sample_nodes a_reply",
+  "captured_at": "2026-12-06T07:03:35Z",
+  "captured_head": "2088f11cad469e5fcf3662ef0317706e731d509a",
+  "exit_code": 101,
+  "note": "RED: a node with a 300,000-element list (about 2.4 MB of JSON, lists are not cut in the statement) was read whole despite a 1,000-byte budget. GREEN: the reply is read through a cap of 2 x budget + 1 MiB and refused as too large past it (the profile says unsupported). Found while fixing it: Neo4j enforces max-execution-time only at its transaction monitor interval (2 s by default), so the time test was flaky (1 failure in 4); the request now also times out on the client at the budget + 200 ms and reports time. The header alone was shown working by the sampler archive's mutation."
+}

@@ -185,3 +185,20 @@ fn a_time_budget_gives_a_partial_sample_not_an_error() {
     assert!(s.rows.is_empty(), "the server ended the transaction");
     run(&l, &format!("MATCH (x:`{lbl}`) DETACH DELETE x"));
 }
+
+#[test]
+fn a_reply_far_past_the_byte_budget_is_refused_not_read() {
+    let Some(l) = live() else {
+        return;
+    };
+    let lbl = label("huge");
+    run(&l, &format!("MATCH (x:`{lbl}`) DETACH DELETE x"));
+    // a list is not cut in the statement: about 2.4 MB of JSON for one node
+    run(&l, &format!("CREATE (:`{lbl}` {{big: range(1, 300000)}})"));
+    let c = connect(&l);
+    let e = c
+        .sample_nodes(&lbl, &["big"], 10, 64, 1_000, 60_000)
+        .unwrap_err();
+    assert!(e.contains("too large"), "{e}");
+    run(&l, &format!("MATCH (x:`{lbl}`) DETACH DELETE x"));
+}

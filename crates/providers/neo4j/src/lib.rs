@@ -258,18 +258,48 @@ impl Neo4jConnector {
             "props": props,
             "cut": max_chars,
         }}]});
-        let resp = self
+        // the server ends the transaction only when its transaction monitor next runs (every 2 s by
+        // default), so the client also gives up a little after the budget and reports the time spent
+        let started = std::time::Instant::now();
+        let budget = std::time::Duration::from_millis(max_ms.max(1));
+        let out_of_time = || started.elapsed() >= budget;
+        let mut s = Sample::default();
+        let resp = match self
             .agent
             .post(&format!("{}/db/neo4j/tx/commit", self.base_url))
+            .timeout(budget + std::time::Duration::from_millis(200))
             .set("Authorization", &self.auth)
             .set("Content-Type", "application/json")
             .set("max-execution-time", &max_ms.max(1).to_string())
             .send_json(&body)
-            .map_err(|e| format!("sample {label}: {e}"))?;
-        let neo: Neo4jResponse = resp
-            .into_json()
+        {
+            Ok(r) => r,
+            Err(ureq::Error::Transport(_)) if out_of_time() => {
+                s.stopped = Some("time");
+                return Ok(s);
+            }
+            Err(e) => return Err(format!("sample {label}: {e}")),
+        };
+        // lists are not cut in the statement: the reply is read only up to a cap tied to the budget
+        let cap = max_bytes.saturating_mul(2).saturating_add(1 << 20);
+        let mut body = Vec::new();
+        if let Err(e) = std::io::Read::read_to_end(
+            &mut std::io::Read::take(resp.into_reader(), cap.saturating_add(1)),
+            &mut body,
+        ) {
+            if out_of_time() {
+                s.stopped = Some("time");
+                return Ok(s);
+            }
+            return Err(format!("sample {label}: {e}"));
+        }
+        if body.len() as u64 > cap {
+            return Err(format!(
+                "sample {label}: reply too large for the byte budget"
+            ));
+        }
+        let neo: Neo4jResponse = serde_json::from_slice(&body)
             .map_err(|e| format!("sample {label}: parse response: {e}"))?;
-        let mut s = Sample::default();
         if let Some(e) = neo.errors.first() {
             if e.code.contains("TransactionTimedOut") {
                 s.stopped = Some("time");
