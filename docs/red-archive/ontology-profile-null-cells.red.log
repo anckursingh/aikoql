@@ -1,0 +1,22 @@
+
+running 1 test
+a_wide_table_of_nulls_still_uses_up_the_byte_budget --- FAILED
+
+failures:
+
+---- a_wide_table_of_nulls_still_uses_up_the_byte_budget stdout ----
+
+thread 'a_wide_table_of_nulls_still_uses_up_the_byte_budget' (24475762) panicked at crates/providers/sqlite/tests/sample_rows.rs:157:5:
+assertion `left == right` failed
+  left: None
+ right: Some("bytes")
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    a_wide_table_of_nulls_still_uses_up_the_byte_budget
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.09s
+
+error: test failed, to rerun pass `-p aikoql-sqlite --test sample_rows`
+EXIT=101

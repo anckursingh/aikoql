@@ -135,3 +135,27 @@ fn a_time_budget_gives_a_partial_sample_not_an_error() {
     assert!(s.rows.is_empty());
     let _ = std::fs::remove_file(path);
 }
+
+#[test]
+fn a_wide_table_of_nulls_still_uses_up_the_byte_budget() {
+    // every cell costs memory even when it holds nothing, so a NULL counts as a byte
+    let cols: Vec<String> = (0..500).map(|i| format!("c{i}")).collect();
+    let path = db(
+        "nulls",
+        &format!(
+            "CREATE TABLE w (id INTEGER PRIMARY KEY, {});
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000)
+             INSERT INTO w (id) SELECT i FROM n;",
+            cols.join(", ")
+        ),
+    );
+    let mut c = SqliteConnector::open_read_only(&path, 1_000).unwrap();
+    let names: Vec<&str> = cols.iter().map(String::as_str).collect();
+    let s = c
+        .sample_rows("w", &names, &["id"], 2_000, 64, 10_000, 60_000)
+        .unwrap();
+    assert_eq!(s.stopped, Some("bytes"));
+    assert_eq!(s.rows.len(), 20, "500 one-byte cells a row, 10000 bytes");
+    assert_eq!(s.bytes, 0, "bytes counts value bytes only");
+    let _ = std::fs::remove_file(path);
+}

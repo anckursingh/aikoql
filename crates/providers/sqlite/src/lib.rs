@@ -369,7 +369,8 @@ impl SqliteConnector {
 
     /// At most `limit` rows of `columns`, ordered by `order_by` when it names a key (else first rows).
     /// Values are cut to `max_chars` in the statement; reading stops once `max_bytes` are kept or after
-    /// `max_ms`, and either budget gives a partial sample, not an error.
+    /// `max_ms`, and either budget gives a partial sample, not an error. The byte budget charges each cell
+    /// at least one byte, so memory stays bounded however wide the rows are.
     #[allow(clippy::too_many_arguments)]
     pub fn sample_rows(
         &mut self,
@@ -438,6 +439,8 @@ impl SqliteConnector {
         use rusqlite::types::ValueRef;
         let mut stmt = self.conn.prepare(sql)?;
         let mut s = Sample::default();
+        // the budget charges every cell at least a byte: a wide row of NULLs still costs memory
+        let mut charged = 0u64;
         {
             let mut rows = stmt.query([])?;
             loop {
@@ -451,7 +454,7 @@ impl SqliteConnector {
                     }
                     Err(e) => return Err(e),
                 };
-                if s.bytes >= max_bytes {
+                if charged >= max_bytes {
                     s.stopped = Some("bytes");
                     break;
                 }
@@ -471,7 +474,9 @@ impl SqliteConnector {
                                 .collect(),
                         ),
                     };
-                    s.bytes += v.as_ref().map_or(0, |v| v.len() as u64);
+                    let len = v.as_ref().map_or(0, |v| v.len() as u64);
+                    s.bytes += len;
+                    charged += len.max(1);
                     vals.push(v);
                 }
                 s.rows.push(vals);

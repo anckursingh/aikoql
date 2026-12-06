@@ -1,0 +1,9 @@
+{
+  "id": "ontology-profile-null-cells",
+  "pre_fix_commit": "563a49ef59d43284497d003ead76e8f1195dd90c",
+  "command": "env PATH=/Users/pukku/.cargo/bin:/Users/pukku/.rustup/toolchains/esp/xtensa-esp-elf/esp-16.1.0_20260609/xtensa-esp-elf/bin:/Users/pukku/.rustup/toolchains/esp/xtensa-esp-elf/esp-16.1.0_20260609/xtensa-esp-elf/bin:/Users/pukku/.cargo/bin:/Users/pukku/.local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/System/Cryptexes/App/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/local/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/appleinternal/bin:/pkg/env/global/bin:/Library/Apple/usr/bin:/opt/homebrew/bin:/Users/pukku/.rustup/toolchains/esp/xtensa-esp-elf/esp-16.1.0_20260609/xtensa-esp-elf/bin:/Users/pukku/.cargo/bin:/Users/pukku/.local/bin:/opt/homebrew/sbin:/Users/pukku/.docker/bin:/Users/pukku/.docker/bin cargo test -q -p aikoql-sqlite --test sample_rows a_wide_table",
+  "captured_at": "2026-12-06T06:14:55Z",
+  "captured_head": "563a49ef59d43284497d003ead76e8f1195dd90c",
+  "exit_code": 101,
+  "note": "RED: a 500-column all-NULL table read every row (stopped None): NULLs cost no bytes, so the byte budget never bounded memory. GREEN: each cell is charged at least one byte; bytes still reports value bytes only."
+}
