@@ -629,3 +629,70 @@ fn from_json(j: &serde_json::Value) -> Value {
         J::Object(o) => Value::Map(o.iter().map(|(k, v)| (k.clone(), from_json(v))).collect()),
     }
 }
+
+/// One semantic-type proposal per type a completed model run named for a column, resting on the model
+/// (`model_assisted`) with one model-output evidence that records who answered and under which prompt
+/// version. Nothing when the run did not complete: its suggestions were dropped. No score: a model's
+/// own number is not calibrated.
+pub fn type_model_proposals(
+    ctx: &ProposalContext,
+    columns: &[crate::GapColumn],
+    run: &crate::TypeModelRun,
+    who: &crate::ModelIdentity,
+) -> KResult<Vec<Proposed>> {
+    let m = Method {
+        name: "type_model",
+        basis: Basis::ModelAssisted,
+        warnings: &[],
+    };
+    let mut out = Vec::new();
+    if !run.completed() {
+        return Ok(out);
+    }
+    for (i, t) in &run.accepted {
+        let c = columns.get(*i).ok_or_else(|| {
+            KError::InvalidObject(
+                "a model suggestion names a column that was not asked about".into(),
+            )
+        })?;
+        let at = SourceRef {
+            source: c.source.clone(),
+            container: Some(c.container.clone()),
+            field: Some(c.field.clone()),
+            snapshot: ctx.snapshot(&c.source),
+            ..Default::default()
+        };
+        let ty = t.as_str();
+        let about = [
+            ("type", ty),
+            ("provider", who.provider.as_str()),
+            ("model", who.model.as_str()),
+            ("prompt_version", crate::TYPE_PROMPT_VERSION),
+        ];
+        let evidence = ctx.evidence(
+            &m,
+            &format!("{}.{}.{}", c.source, c.container, c.field),
+            EvidenceKind::ModelOutput,
+            Some(at.clone()),
+            text_map(about),
+            Vec::new(),
+        );
+        let mut candidate = text_map(about);
+        for (k, v) in [
+            ("source", &c.source),
+            ("container", &c.container),
+            ("field", &c.field),
+        ] {
+            candidate.insert(k.to_string(), text(v));
+        }
+        out.push(ctx.propose(
+            &m,
+            ProposalKind::SemanticType,
+            Value::Map(candidate),
+            vec![at],
+            None,
+            vec![evidence],
+        )?);
+    }
+    Ok(out)
+}

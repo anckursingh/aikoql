@@ -284,6 +284,11 @@ pub use semantic_types::{
     Column, SEMANTIC_DETECTOR_VERSION,
 };
 pub use terms::{normalize_term, NormalizedTerm, TERMS_VERSION};
+mod type_model;
+pub use type_model::{
+    model_columns, run_type_model, GapColumn, ModelColumn, ModelIdentity, ModelSuggestion,
+    TypeModel, TypeModelRun, MODEL_BATCH, MODEL_MAX_COLUMNS, TYPE_PROMPT_VERSION,
+};
 
 mod ontology_draft;
 pub use ontology_draft::{
