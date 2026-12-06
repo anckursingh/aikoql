@@ -277,6 +277,11 @@ pub use connector_bridge::{
     TypeCandidate, Unknown, ValueCount,
 };
 
+mod semantic_types;
+pub use semantic_types::{
+    detect_semantic_types, name_semantic_type, Column, SEMANTIC_DETECTOR_VERSION,
+};
+
 mod ontology_draft;
 pub use ontology_draft::{
     declared_identity, definition_from_sources, definition_from_sources_all,
