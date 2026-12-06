@@ -1,0 +1,22 @@
+
+running 1 test
+sources::introspect::tests::a_schemaless_read_cut_by_a_budget_names_the_fields_it_never_reached --- FAILED
+
+failures:
+
+---- sources::introspect::tests::a_schemaless_read_cut_by_a_budget_names_the_fields_it_never_reached stdout ----
+
+thread 'sources::introspect::tests::a_schemaless_read_cut_by_a_budget_names_the_fields_it_never_reached' (24961001) panicked at crates/services/api/mcp/src/sources/introspect.rs:1394:9:
+assertion `left == right` failed: every field asked for is accounted for
+  left: []
+ right: ["_id", "big", "name"]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    sources::introspect::tests::a_schemaless_read_cut_by_a_budget_names_the_fields_it_never_reached
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 632 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

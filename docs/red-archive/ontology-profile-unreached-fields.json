@@ -1,0 +1,9 @@
+{
+  "id": "ontology-profile-unreached-fields",
+  "pre_fix_commit": "af2aa32709a9ccd54ef478cbc121577421ab3b22",
+  "command": "cargo test -q -p aikoql --bin aikoql a_schemaless_read_cut",
+  "captured_at": "2026-12-06T11:46:35Z",
+  "captured_head": "af2aa32709a9ccd54ef478cbc121577421ab3b22",
+  "exit_code": 101,
+  "note": "A schemaless read stopped by a budget before reaching some fields left them absent from both the profile and unprofiled, so a reader could not tell 'not reached' from 'not there'. They are now unknown (budget)."
+}

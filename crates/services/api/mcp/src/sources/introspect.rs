@@ -832,6 +832,17 @@ fn profile_containers(
                         }
                         fields.insert(name.clone(), fp);
                     }
+                    // a schemaless read cut short never saw some fields: unknown, never silently absent
+                    if s.stopped.is_some() {
+                        for f in &read {
+                            if !fields.contains_key(*f) {
+                                profile
+                                    .unprofiled
+                                    .entry(f.to_string())
+                                    .or_insert(Unknown::Budget);
+                            }
+                        }
+                    }
                 }
                 // before the time arm: a refusal that arrives late is still a refusal
                 Err(e) if e == NOT_PERMITTED => not_read(&mut profile, Unknown::NotPermitted),
@@ -1347,6 +1358,60 @@ mod tests {
             },
         );
         assert!(floor[0] > 25 && floor[0] <= 100, "{floor:?}");
+    }
+
+    #[test]
+    fn a_schemaless_read_cut_by_a_budget_names_the_fields_it_never_reached() {
+        // the first document alone passed the byte budget: no document, so no field was seen
+        let c = ContainerInfo {
+            name: "docs".into(),
+            fields: ["_id", "big", "name"]
+                .iter()
+                .map(|n| FieldInfo {
+                    name: n.to_string(),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let a = ProfileArgs {
+            budget: ProfileBudget {
+                rows: 10,
+                bytes: 100,
+                ms: 4_000,
+            },
+            deadline: Instant::now() + Duration::from_secs(4),
+            exclude: BTreeMap::new(),
+            reveal: BTreeMap::new(),
+        };
+        let pr = profile_containers(
+            &[c],
+            &BTreeMap::new(),
+            &a,
+            |x, y| x == y,
+            |_, _, _, _| {
+                Ok(Read {
+                    rows: Vec::new(),
+                    bytes: 0,
+                    stopped: Some("bytes"),
+                    observed: BTreeMap::new(),
+                    columns: Some(Vec::new()),
+                })
+            },
+        );
+        let d = &pr.containers["docs"];
+        assert_eq!(d.profile.exhausted.as_deref(), Some("bytes"));
+        assert!(d.fields.is_empty());
+        assert_eq!(
+            d.profile.unprofiled.keys().collect::<Vec<_>>(),
+            ["_id", "big", "name"],
+            "every field asked for is accounted for"
+        );
+        assert!(d
+            .profile
+            .unprofiled
+            .values()
+            .all(|w| *w == aikoql_ingestion::Unknown::Budget));
     }
 
     #[test]
