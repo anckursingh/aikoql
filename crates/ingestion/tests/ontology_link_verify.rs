@@ -732,5 +732,6 @@ fn many_text_keys_are_checked_within_the_deadline() {
     let v = case.run(&mut Fake::new(Probed::Found(0)), 100, started + budget);
     let took = started.elapsed();
     assert!(v.links.len() + v.rejected.len() > n, "{}", v.links.len());
-    assert!(took < budget * 4, "{took:?}");
+    // generous for slow runners; rebuilding the key sets per candidate took 4.9 s here (debug)
+    assert!(took < Duration::from_secs(3), "{took:?}");
 }

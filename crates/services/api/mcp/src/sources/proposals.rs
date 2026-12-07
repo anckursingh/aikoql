@@ -2257,6 +2257,36 @@ mod tests {
                     .filter(|(f, _)| f == "shop.elimination.wrestler_id")
                     .collect();
                 assert_eq!(recorded.len(), 2, "{recorded:?}");
+                // accepting both publishes both
+                let both: Vec<serde_json::Value> = p["links"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|l| l["from"] == "shop.elimination.wrestler_id")
+                    .map(|l| serde_json::json!({"name": l["name"], "from": l["from"], "to": l["to"]}))
+                    .collect();
+                let r = crate::sources::ontology::tool_sources_ontology(
+                    k,
+                    &serde_json::json!({"sources": ["shop"], "preview": false,
+                        "fingerprints": p["fingerprints"], "relationships": both}),
+                    "x",
+                )
+                .unwrap();
+                assert_eq!(r["saved"], true, "{r}");
+                let q = preview(k, None);
+                let published: BTreeSet<(String, String)> = q["published"]["links"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|l| l["from"] == "shop.elimination.wrestler_id")
+                    .map(|l| {
+                        (
+                            l["name"].as_str().unwrap().into(),
+                            l["to"].as_str().unwrap().into(),
+                        )
+                    })
+                    .collect();
+                assert_eq!(published.len(), 2, "{}", q["published"]);
             },
         );
     }
