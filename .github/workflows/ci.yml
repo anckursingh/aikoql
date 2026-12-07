@@ -739,7 +739,7 @@ jobs:
           if [ -n "$base" ] && [ "$base" != "0000000000000000000000000000000000000000" ] && \
              git fetch --depth=1 origin "$base" >/dev/null 2>&1 && \
              changed="$(git diff --name-only "$base" HEAD)"; then
-            if ! printf '%s\n' "$changed" | grep -qE '^crates/storage/|^crates/kernel/|^crates/engines/vector/|^scripts/perf-smoke|^scripts/artifact_schema\.py|^scripts/test_artifact_schema\.py|^artifacts/storage-engine-v2/perf-smoke-baseline'; then
+            if ! printf '%s\n' "$changed" | grep -qE '^crates/storage/|^crates/kernel/|^crates/engines/vector/|^Cargo\.lock$|^Cargo\.toml$|^scripts/perf-smoke|^scripts/artifact_schema\.py|^scripts/test_artifact_schema\.py|^artifacts/storage-engine-v2/perf-smoke-baseline'; then
               echo "no perf-smoke path changed — fast exit"
               run=false
             fi
@@ -788,7 +788,7 @@ jobs:
           if [ -n "$base" ] && [ "$base" != "0000000000000000000000000000000000000000" ] && \
              git fetch --depth=1 origin "$base" >/dev/null 2>&1 && \
              changed="$(git diff --name-only "$base" HEAD)"; then
-            if ! printf '%s\n' "$changed" | grep -qE '^crates/storage/|^crates/kernel/|^crates/engines/vector/|^scripts/perf-smoke|^scripts/artifact_schema\.py|^scripts/test_artifact_schema\.py|^artifacts/storage-engine-v2/perf-smoke-baseline'; then
+            if ! printf '%s\n' "$changed" | grep -qE '^crates/storage/|^crates/kernel/|^crates/engines/vector/|^Cargo\.lock$|^Cargo\.toml$|^scripts/perf-smoke|^scripts/artifact_schema\.py|^scripts/test_artifact_schema\.py|^artifacts/storage-engine-v2/perf-smoke-baseline'; then
               echo "no perf-smoke path changed — fast exit"
               run=false
             fi

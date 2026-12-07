@@ -1185,8 +1185,8 @@ if not gate:
     sys.exit(f"{job}: no fast-exit step with id: gate")
 text = "\n".join(steps[gate[0]])
 problems = []
-if 'GITHUB_OUTPUT' not in text:
-    problems.append("the gate step writes no run output")
+if not re.search(r'echo "run=\$run" >> "\$GITHUB_OUTPUT"', text):
+    problems.append("the gate step does not write its run output (echo \"run=$run\" >> \"$GITHUB_OUTPUT\")")
 if '...HEAD' in text:
     problems.append("the gate step diffs base...HEAD (no merge base in a shallow checkout)")
 for st in steps[gate[0] + 1:]:
