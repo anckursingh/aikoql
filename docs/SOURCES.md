@@ -254,8 +254,9 @@ rejected, junctions, candidates_cut, kept_cut, probes, probes_cut, written}`. Th
 source and schema (`aikoql:source-links`); the same verdict on the same data writes nothing.
 
 The preview and a recorded run then choose links the same way: within a source whose check applies to its
-current schema, the checked links replace the name rule's from the columns the check considered; the
-name rule's links from any other column, and across sources, stand. Rejected links are shown apart in
+current schema, a checked link replaces the name rule's from the same column to the same table; every
+other name-rule link (to a table the check did not try, from a column it did not look at, or across
+sources) stands, unchecked. Rejected links are shown apart in
 `rejected_links` (what was measured, no score) and never proposed; a link over a composite key is shown
 in `composite_links` (whole only in its `join`, so it is not offered for Accept) and recorded with its
 whole join; `junctions` names the tables whose key is made of their links. A checked link carries `predicate`, `join {from, to, cardinality}`, its

@@ -247,7 +247,7 @@ pub(crate) struct StoredLinks {
     pub links: Vec<aikoql_ingestion::LinkSuggestion>,
     pub rejected: Vec<aikoql_ingestion::LinkSuggestion>,
     pub junctions: Vec<String>,
-    pub considered: Vec<String>,
+    pub considered: Vec<(String, String)>,
     pub digest: String,
 }
 
@@ -285,8 +285,8 @@ pub(crate) fn latest_links(
 }
 
 /// The links one set of sources offers, the same for preview and a recorded run: within a source
-/// whose link check applies, the checked links replace the name rule's from the columns it
-/// considered; from any other column, and across sources, the name rule's stand.
+/// whose link check applies, the checked links replace the name rule's from each column to each
+/// parent it considered; any other name-rule link, and every link across sources, stands.
 pub(crate) struct ChosenLinks {
     /// Single-column links: whole in their `from` and `to`.
     pub links: Vec<aikoql_ingestion::LinkSuggestion>,
@@ -315,19 +315,29 @@ pub(crate) fn choose_links(
         let Some(stored) = latest_links(k, src, &meta.fingerprint())? else {
             continue;
         };
-        // by whole field path: a source name may itself hold a dot
-        let paths: std::collections::BTreeSet<String> = meta
+        // field path -> container path, by whole path: a source name may itself hold a dot
+        let container_of: std::collections::BTreeMap<String, String> = meta
             .containers
             .iter()
             .flat_map(|c| {
-                c.fields
-                    .iter()
-                    .map(move |f| format!("{}.{}.{}", src.name, c.name, f.name))
+                c.fields.iter().map(move |f| {
+                    (
+                        format!("{}.{}.{}", src.name, c.name, f.name),
+                        format!("{}.{}", src.name, c.name),
+                    )
+                })
             })
             .collect();
-        let considered: std::collections::BTreeSet<&String> = stored.considered.iter().collect();
-        out.links
-            .retain(|l| !(considered.contains(&l.from) && paths.contains(&l.to)));
+        let considered: std::collections::BTreeSet<(&str, &str)> = stored
+            .considered
+            .iter()
+            .map(|(f, p)| (f.as_str(), p.as_str()))
+            .collect();
+        out.links.retain(|l| {
+            !container_of
+                .get(&l.to)
+                .is_some_and(|p| considered.contains(&(l.from.as_str(), p.as_str())))
+        });
         let (composite, single): (Vec<_>, Vec<_>) = stored
             .links
             .into_iter()

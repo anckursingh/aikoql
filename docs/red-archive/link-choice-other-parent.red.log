@@ -1,0 +1,20 @@
+
+running 1 test
+sources::proposals::tests::a_check_of_one_parent_never_hides_the_name_rule_link_to_another --- FAILED
+
+failures:
+
+---- sources::proposals::tests::a_check_of_one_parent_never_hides_the_name_rule_link_to_another stdout ----
+
+thread 'sources::proposals::tests::a_check_of_one_parent_never_hides_the_name_rule_link_to_another' (28298879) panicked at crates/services/api/mcp/src/sources/proposals.rs:2198:17:
+{"published":{"identities":{},"links":[],"assertions":[]},"links":[],"rejected_links":[{"name":"for_elimination","from":"shop.elimination.wrestler_id","to":"shop.elimination.elimination_id","policy_version":"suggest_links/2","evidence":["wrestler_id (values) of elimination names the key of elimination (elimination_id)"],"predicate":"elimination","join":{"from":["shop.elimination.wrestler_id"],"to":["shop.elimination.elimination_id"],"cardinality":"one_to_one"},"signals":[{"name":"values","score":0.5},{"name":"inclusion","score":0.6666666666666666}],"verification":{"status":"rejected","reason":"dangling","method":"in_memory","checked":6,"found":4,"observed_at":10000}}],"composite_links":[],"junctions":[],"identities":[{"container":"shop.elimination","columns":["elimination_id"],"confidence":1.0,"evidence":["declared by the source: primary key"],"declared":true,"published":false},{"container":"shop.wrestler","columns":["wrestler_id"],"confidence":1.0,"evidence":["declared by the source: primary key"],"declared":true,"published":false}],"classes":[{"name":"Elimination","sources":["shop.elimination"],"status":"new"},{"name":"Wrestler","sources":["shop.wrestler"],"status":"new"}],"adds":["Elimination","Wrestler"],"refreshed":[],"untouched":[],"mappings":[{"source":"sqlite","physical_type":"elimination","class":"Elimination","property_map":{"elimination_id":"elimination_id","wrestler_id":"wrestler_id","team":"team"},"identity":["elimination_id"]},{"source":"sqlite","physical_type":"wrestler","class":"Wrestler","property_map":{"wrestler_id":"wrestler_id","name":"name"},"identity":["wrestler_id"]}],"warnings":["property wrestler_id has conflicting types (Int, Text); widened to Text"],"fingerprints":{"shop":"b07ac4e1edc7500d9aa36c086e50741af7f341b84665a5cb8e7e1d98d7985a6e"},"active_version":null,"base":"none","suggestions":[],"preview":true}
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    sources::proposals::tests::a_check_of_one_parent_never_hides_the_name_rule_link_to_another
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 667 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

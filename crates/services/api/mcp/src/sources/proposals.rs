@@ -2158,6 +2158,54 @@ mod tests {
     }
 
     #[test]
+    fn a_check_of_one_parent_never_hides_the_name_rule_link_to_another() {
+        use crate::sources::testkit::{make, tmp_db};
+        // the child's text column cannot be compared with the integer key the name rule points at,
+        // so the check only tries a parent picked by values, and rejects it
+        let db = tmp_db("other-parent");
+        make(
+            &db,
+            "CREATE TABLE wrestler (wrestler_id INT, name TEXT, PRIMARY KEY (wrestler_id));
+             CREATE TABLE elimination (elimination_id TEXT, wrestler_id TEXT, team TEXT,
+                                       PRIMARY KEY (elimination_id));
+             INSERT INTO wrestler VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd'), (5, 'e'), (6, 'f'),
+                                         (7, 'g'), (8, 'h'), (9, 'i'), (10, 'j');
+             INSERT INTO elimination VALUES ('1', '1', 'x'), ('2', '2', 'x'), ('3', '4', 'y'),
+                                            ('4', '5', 'y'), ('5', '7', 'x'), ('6', '9', 'y');",
+        );
+        let pairs = |k: &Kernel| -> BTreeSet<(String, String)> {
+            preview(k, None)["links"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|l| {
+                    (
+                        l["from"].as_str().unwrap().into(),
+                        l["to"].as_str().unwrap().into(),
+                    )
+                })
+                .collect()
+        };
+        with_shop(
+            &db,
+            |_| {},
+            |k| {
+                discover(k, "schema", None);
+                let named = pairs(k);
+                let want = (
+                    "shop.elimination.wrestler_id".to_string(),
+                    "shop.wrestler.wrestler_id".to_string(),
+                );
+                assert!(named.contains(&want), "{named:?}");
+                let k2 = kernel();
+                discover(&k2, "profile", None);
+                let p = preview(&k2, None);
+                assert!(pairs(&k2).contains(&want), "{p}");
+            },
+        );
+    }
+
+    #[test]
     fn a_composite_link_is_never_offered_as_a_one_column_link() {
         use crate::sources::testkit::{make, tmp_db};
         let db = tmp_db("composite-link");
