@@ -108,6 +108,22 @@ class Parse(unittest.TestCase):
         got = H.predict_case(Fake(), "db", {"ship", "lines"}, mode="profile")
         self.assertEqual([e["child_cols"] for e in got["edges"]], [["order_id", "line_no"]])
 
+    def test_a_profile_case_keeps_the_link_check_counts_and_nothing_else(self):
+        check = {"verified": 1, "unverified": 1, "rejected": 1, "probes": 2, "probes_cut": 0, "kept_cut": 0}
+        link = {"from": "db.a.b_id", "to": "db.b.id", "confidence": 0.7,
+                "verification": {"status": "unverified", "reason": "budget", "checked": 3}}
+        gone = {"from": "db.c.b_id", "to": "db.b.id", "verification": {"status": "rejected", "reason": "dangling"}}
+
+        class Fake:
+            def call(self, path, body):
+                if path.endswith("/discover"):
+                    return {"links": check}
+                return {"links": [link], "rejected_links": [gone]}
+        got = H.predict_case(Fake(), "db", {"a", "b", "c"}, mode="profile")
+        self.assertEqual(got["link_check"], {**check, "reasons": {"budget": 1, "dangling": 1}})
+        # schema mode sends and keeps what the baseline did
+        self.assertNotIn("link_check", H.predict_case(Fake(), "db", {"a", "b", "c"}))
+
     def test_the_policy_label_names_the_mode(self):
         self.assertEqual(H.policy_label("schema"), "name rule (suggest_links)")
         self.assertIn("profile", H.policy_label("profile"))

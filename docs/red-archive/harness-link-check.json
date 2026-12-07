@@ -1,0 +1,9 @@
+{
+  "id": "harness-link-check",
+  "pre_fix_commit": "c86682bb1e976f0c69dd0e16088898c65cf5c010",
+  "command": "bash -c cd benchmarks/scripts && python3 -m unittest test_ontology_harness -k link_check",
+  "captured_at": "2026-12-07T21:02:09Z",
+  "captured_head": "c86682bb1e976f0c69dd0e16088898c65cf5c010",
+  "exit_code": 1,
+  "note": "The benchmark harness kept no link-check counts per case, so a link left unverified by a spent budget or a probe cap could not be told from a real miss."
+}

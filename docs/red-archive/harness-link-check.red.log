@@ -1,0 +1,15 @@
+E
+======================================================================
+ERROR: test_a_profile_case_keeps_the_link_check_counts_and_nothing_else (test_ontology_harness.Parse.test_a_profile_case_keeps_the_link_check_counts_and_nothing_else)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_harness.py", line 123, in test_a_profile_case_keeps_the_link_check_counts_and_nothing_else
+    self.assertEqual(got["link_check"], {**check, "reasons": {"budget": 1, "dangling": 1}})
+                     ~~~^^^^^^^^^^^^^^
+KeyError: 'link_check'
+
+----------------------------------------------------------------------
+Ran 1 test in 0.000s
+
+FAILED (errors=1)
+EXIT=1

@@ -8,7 +8,7 @@ REST routes Studio uses, so a link can never cross two unrelated databases. Each
 edge scored at its confidence. A database that still declares a foreign key is refused: run on stripped copies.
 The server is always stopped; its log stays in the work folder.
 """
-import argparse, json, os, pathlib, platform, re, secrets, shutil, socket, sqlite3, subprocess, sys, time, urllib.error, urllib.request
+import argparse, collections, json, os, pathlib, platform, re, secrets, shutil, socket, sqlite3, subprocess, sys, time, urllib.error, urllib.request
 
 PLAIN = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 SCRUB = ("AIKOQL_LICENSE", "AIKOQL_LICENSE_PUBLIC_KEY", "AIKOQL_OIDC_MOCK", "AIKOQL_OIDC_ISSUER", "AIKOQL_ADMIN_PASSWORD")
@@ -119,6 +119,12 @@ def predict_case(srv, case, containers, keys=False, mode="schema"):
         out = {"case": case, "edges": [to_edge(l, case, containers, False) for l in links]}
         if mode != "schema":
             out["junctions"] = [to_container(j, case, containers) for j in preview.get("junctions", [])]
+            # counts only: what the check did, and why links stayed unverified or were rejected
+            reasons = collections.Counter(
+                (l.get("verification") or {}).get("reason")
+                for l in preview.get("links", []) + preview.get("composite_links", []) + preview.get("rejected_links", []))
+            reasons.pop(None, None)
+            out["link_check"] = {**(found.get("links") or {}), "reasons": dict(sorted(reasons.items()))}
         return out
     except urllib.error.HTTPError as e:
         e.close()  # an error response holds an open body
