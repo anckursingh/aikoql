@@ -160,7 +160,11 @@
   "model_columns_asked": 103,
   "model_columns_named": 56,
   "model_requests": 42,
-  "model": "deepseek-chat (deepseek-flash, thinking off)"
+  "model": "deepseek-chat (deepseek-flash, thinking off)",
+  "deepseek_changed": {
+   "columns_changed": 56,
+   "changed_right": 7
+  }
  },
  "thinking": {
   "note": "deepseek-flash thinks by default; the product's request does not turn it off. With thinking every route run at the default budget was dropped, and the dev scoring run's first long request timed out, so the thinking-on dev score was not measured. The legacy model name deepseek-chat answers as deepseek-flash with thinking off (2026-12-07).",
@@ -262,5 +266,30 @@
   }
  ],
  "load_extrapolation": "1.4-2.6 s per request with thinking off; the 1000-column cap is 20 sequential requests, about 28-51 s: the default 30 s budget is marginal, the 120 s maximum covers it. Not measured.",
- "spend_usd": "under about 0.25 in total at peak prices; 0.034 of it logged exactly (the first, direct run was not logged)"
+ "spend_usd": "under about 0.25 in total at peak prices; 0.034 of it logged exactly (the first, direct run was not logged)",
+ "claude_models": {
+  "what": "The same dev scoring with a Claude model in place of DeepSeek: a local OpenAI-style endpoint answering each request with a fresh `claude -p` (Claude Code CLI 2.1.330) in an empty directory, plain system prompt, no tools, no MCP servers, no saved session; the product's prompt sent unchanged. Wall time includes CLI start-up, so only the API time is kept. In 5 of the Sonnet requests the CLI also used Haiku internally; the answers are Sonnet's.",
+  "runs": [
+   {
+    "model": "claude-haiku-5-5",
+    "correct": 171,
+    "total": 200,
+    "columns_changed": 28,
+    "changed_right": 12,
+    "requests": 42,
+    "api_ms_min": 1639,
+    "api_ms_max": 6849
+   },
+   {
+    "model": "claude-sonnet-5-5",
+    "correct": 178,
+    "total": 200,
+    "columns_changed": 14,
+    "changed_right": 8,
+    "requests": 42,
+    "api_ms_min": 689,
+    "api_ms_max": 4508
+   }
+  ]
+ }
 }
