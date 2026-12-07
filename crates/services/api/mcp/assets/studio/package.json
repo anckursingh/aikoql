@@ -7,7 +7,7 @@
     "@codemirror/language": "6.10.8",
     "@codemirror/theme-one-dark": "6.1.2",
     "codemirror": "6.0.1",
-    "vis-network": "9.1.2"
+    "vis-network": "10.1.5"
   },
   "devDependencies": {
     "esbuild": "0.24.0"
