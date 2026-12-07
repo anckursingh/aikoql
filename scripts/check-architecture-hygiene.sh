@@ -294,18 +294,20 @@ done
 # competitor_bench/Cargo.lock (the paths that can move the gate-5 ratio)
 # + the wiring self-paths — crates/compiler + crates/runtime are gone
 # (they cannot move the 1M storage ratio, and a non-matching PR must not
-# pay a 1M guard run).
+# pay a 1M guard run). The guard triggers on merges to main (the push
+# block), not per PR.
 if grep -qE '^  paths:|^    paths:' "$CIWF"; then
   echo "ARCH: ci.yml carries a workflow-level path filter — a required check can pend (§16)" >&2
   fail=1
 fi
+# The guard runs on merges to main only (no pull_request trigger since
+# 2026-12-07), so the push block is its one change trigger: each path must
+# sit inside that block, not merely somewhere in the file (a path dropped
+# from the trigger but left in a comment must still fail).
+push_block="$(awk '/^  push:/ { on=1; next } on && /^  [a-z_]+:|^[^ #]/ { on=0 } on' "$BENCH")"
 for path in crates/storage crates/kernel crates/engines benchmarks scripts/competitor_bench Cargo.lock; do
-  # BOTH trigger blocks (pull_request AND push) must carry each path: a
-  # path dropped from one block keeps a whole-file grep green while the
-  # per-PR guard silently dies for it — the L-20 mutation harness caught
-  # exactly that (m7-remove-protected-path).
-  if [ "$(grep -c "'$path" "$BENCH")" -lt 2 ]; then
-    echo "ARCH: $BENCH trigger paths lack the CI-06 protected path: $path" >&2
+  if ! printf '%s\n' "$push_block" | grep -q "^ *- '$path"; then
+    echo "ARCH: $BENCH push trigger lacks the CI-06 protected path: $path" >&2
     fail=1
   fi
 done
@@ -1153,6 +1155,50 @@ for _wf in .github/workflows/*.yml; do
       fi
     fi
   done
+done
+
+# Fast exits (2026-12-07): a step's `exit 0` ends only that step, so the
+# perf-smoke and coverage-floor jobs ran their full work on every PR while
+# printing "fast exit"; and `base...HEAD` needs a merge base the shallow
+# checkout lacks. Each fast-exit job's check step (id: gate) must write a
+# `run` output, every later step must be conditioned on it, and the
+# diff must be the two-commit form.
+for job in perf-smoke perf-smoke-linux coverage-floor; do
+  if ! python3 - "$CIWF" "$job" <<'EOF'
+import re, sys
+wf, job = sys.argv[1], sys.argv[2]
+lines = open(wf).read().split("\n")
+try:
+    start = lines.index(f"  {job}:")
+except ValueError:
+    sys.exit(f"job {job} missing")
+end = next((i for i in range(start + 1, len(lines)) if re.match(r"^  [a-z0-9_-]+:$", lines[i])), len(lines))
+steps, cur = [], None
+for line in lines[start:end]:
+    if line.startswith("      - "):
+        cur = [line]
+        steps.append(cur)
+    elif cur is not None:
+        cur.append(line)
+gate = [i for i, st in enumerate(steps) if any(l.strip() == "id: gate" for l in st)]
+if not gate:
+    sys.exit(f"{job}: no fast-exit step with id: gate")
+text = "\n".join(steps[gate[0]])
+problems = []
+if not re.search(r'echo "run=\$run" >> "\$GITHUB_OUTPUT"', text):
+    problems.append("the gate step does not write its run output (echo \"run=$run\" >> \"$GITHUB_OUTPUT\")")
+if '...HEAD' in text:
+    problems.append("the gate step diffs base...HEAD (no merge base in a shallow checkout)")
+for st in steps[gate[0] + 1:]:
+    if not any(l.strip() == "if: steps.gate.outputs.run == 'true'" for l in st):
+        problems.append("a later step is not conditioned on the gate: " + st[0].strip())
+if problems:
+    sys.exit(f"{job}: " + "; ".join(problems))
+EOF
+  then
+    echo "ARCH: $CIWF $job fast exit does not skip its work" >&2
+    fail=1
+  fi
 done
 
 if [ $fail -ne 0 ]; then exit 1; fi

@@ -1,0 +1,7 @@
+ARCH: .github/workflows/benchmark.yml trigger paths lack the CI-06 protected path: crates/storage
+ARCH: .github/workflows/benchmark.yml trigger paths lack the CI-06 protected path: crates/kernel
+ARCH: .github/workflows/benchmark.yml trigger paths lack the CI-06 protected path: crates/engines
+ARCH: .github/workflows/benchmark.yml trigger paths lack the CI-06 protected path: benchmarks
+ARCH: .github/workflows/benchmark.yml trigger paths lack the CI-06 protected path: scripts/competitor_bench
+ARCH: .github/workflows/benchmark.yml trigger paths lack the CI-06 protected path: Cargo.lock
+EXIT=1

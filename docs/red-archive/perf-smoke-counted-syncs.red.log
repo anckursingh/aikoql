@@ -1,0 +1,108 @@
+EE...EEEEEE.E.E
+======================================================================
+ERROR: test_one_extra_sync_over_the_windows_baseline_fails (__main__.CommittedBaselineTest.test_one_extra_sync_over_the_windows_baseline_fails)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/ci-guard/scripts/test_perf_smoke_check.py", line 104, in test_one_extra_sync_over_the_windows_baseline_fails
+    psc.check_syncs({"fsyncs_per_commit": self.cells["fsyncs_per_commit"] + 1.0}, self.cells)
+    ^^^^^^^^^^^^^^^
+AttributeError: module 'perf_smoke_check' has no attribute 'check_syncs'
+
+======================================================================
+ERROR: test_the_measured_windows_spread_keeps_its_headroom (__main__.CommittedBaselineTest.test_the_measured_windows_spread_keeps_its_headroom)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/ci-guard/scripts/test_perf_smoke_check.py", line 100, in test_the_measured_windows_spread_keeps_its_headroom
+    self.assertLess(ratio, 0.8 * psc.WRITE_WALL_BOUND, f"sample {per_sync}")
+                                 ^^^^^^^^^^^^^^^^^^^^
+AttributeError: module 'perf_smoke_check' has no attribute 'WRITE_WALL_BOUND'
+
+======================================================================
+ERROR: test_an_over_budget_cell_still_reports_the_rest_then_fails (__main__.EveryCellReportedTest.test_an_over_budget_cell_still_reports_the_rest_then_fails)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/ci-guard/scripts/test_perf_smoke_check.py", line 155, in test_an_over_budget_cell_still_reports_the_rest_then_fails
+    psc.main()
+    ~~~~~~~~^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/ci-guard/scripts/perf-smoke-check.py", line 161, in main
+    compact = load(COMPACT)
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/ci-guard/scripts/test_perf_smoke_check.py", line 148, in <lambda>
+    psc.load = lambda p: ({"cells": {"fsyncs_per_commit": 3.0}} if p == psc.SYNCS  # 3 syncs per commit: over
+                                                                        ^^^^^^^^^
+AttributeError: module 'perf_smoke_check' has no attribute 'SYNCS'
+
+======================================================================
+ERROR: test_one_extra_sync_over_the_linux_baseline_fails (__main__.LinuxBaselineTest.test_one_extra_sync_over_the_linux_baseline_fails)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/ci-guard/scripts/test_perf_smoke_check.py", line 126, in test_one_extra_sync_over_the_linux_baseline_fails
+    psc.check_syncs({"fsyncs_per_commit": self.cells["fsyncs_per_commit"] + 1.0}, self.cells)
+    ^^^^^^^^^^^^^^^
+AttributeError: module 'perf_smoke_check' has no attribute 'check_syncs'
+
+======================================================================
+ERROR: test_the_measured_linux_spread_keeps_its_headroom (__main__.LinuxBaselineTest.test_the_measured_linux_spread_keeps_its_headroom)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/ci-guard/scripts/test_perf_smoke_check.py", line 122, in test_the_measured_linux_spread_keeps_its_headroom
+    self.assertLess(ratio, 0.8 * psc.WRITE_WALL_BOUND, f"sample {per_sync}")
+                                 ^^^^^^^^^^^^^^^^^^^^
+AttributeError: module 'perf_smoke_check' has no attribute 'WRITE_WALL_BOUND'
+
+======================================================================
+ERROR: test_a_missing_count_fails_by_name (__main__.SyncCountTest.test_a_missing_count_fails_by_name)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/ci-guard/scripts/test_perf_smoke_check.py", line 79, in test_a_missing_count_fails_by_name
+    psc.check_syncs(cells, CELLS)
+    ^^^^^^^^^^^^^^^
+AttributeError: module 'perf_smoke_check' has no attribute 'check_syncs'
+
+======================================================================
+ERROR: test_one_extra_sync_per_commit_fails (__main__.SyncCountTest.test_one_extra_sync_per_commit_fails)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/ci-guard/scripts/test_perf_smoke_check.py", line 73, in test_one_extra_sync_per_commit_fails
+    psc.check_syncs({"fsyncs_per_commit": 2.0}, CELLS)
+    ^^^^^^^^^^^^^^^
+AttributeError: module 'perf_smoke_check' has no attribute 'check_syncs'
+
+======================================================================
+ERROR: test_one_sync_per_commit_passes (__main__.SyncCountTest.test_one_sync_per_commit_passes)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/ci-guard/scripts/test_perf_smoke_check.py", line 69, in test_one_sync_per_commit_passes
+    self.assertEqual(psc.check_syncs({"fsyncs_per_commit": 1.0}, CELLS), 1.0)
+                     ^^^^^^^^^^^^^^^
+AttributeError: module 'perf_smoke_check' has no attribute 'check_syncs'
+
+======================================================================
+ERROR: test_a_slow_machine_passes (__main__.WriteCellTest.test_a_slow_machine_passes)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/ci-guard/scripts/test_perf_smoke_check.py", line 48, in test_a_slow_machine_passes
+    self.assertLess(ratio, psc.WRITE_WALL_BOUND)
+                           ^^^^^^^^^^^^^^^^^^^^
+AttributeError: module 'perf_smoke_check' has no attribute 'WRITE_WALL_BOUND'
+
+======================================================================
+ERROR: test_the_worst_measured_runner_noise_passes (__main__.WriteCellTest.test_the_worst_measured_runner_noise_passes)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/ci-guard/scripts/test_perf_smoke_check.py", line 52, in test_the_worst_measured_runner_noise_passes
+    psc.check_write(rows(964_666, 160_286), {"write_per_sync": 2.0})
+    ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/ci-guard/scripts/perf-smoke-check.py", line 103, in check_write
+    raise OverBudget(f"ingestion (W6) {ratio:.2f}x per machine sync vs baseline — over the {SYNC_BOUND}x budget")
+perf_smoke_check.OverBudget: ingestion (W6) 3.01x per machine sync vs baseline — over the 1.35x budget
+
+----------------------------------------------------------------------
+Ran 15 tests in 0.005s
+
+FAILED (errors=10)
+write_per_sync: 2350000 ns / 1000000 ns sync = 2.35 vs baseline 2.30 = 1.02x (bound 1.35x)
+write_per_sync: 2130000 ns / 1000000 ns sync = 2.13 vs baseline 2.00 = 1.06x (bound 1.35x)
+write_per_sync: 7218326 ns / 7000000 ns sync = 1.03 vs baseline 1.00 = 1.03x (bound 1.35x)
+write_per_sync: 9000000 ns / 1000000 ns sync = 9.00 vs baseline 1.00 = 9.00x (bound 1.35x)
+write_per_sync: 964666 ns / 160286 ns sync = 6.02 vs baseline 2.00 = 3.01x (bound 1.35x)
+EXIT=1

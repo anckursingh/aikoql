@@ -724,34 +724,44 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Fast exit — no smoke path changed
+        id: gate
         shell: bash
         run: |
           set -euo pipefail
+          # The later steps run only on run=true: an `exit 0` here would end this step alone.
+          # Two-commit diff: a three-dot diff needs a merge base the shallow checkout lacks.
           if [ "${{ github.event_name }}" = "pull_request" ]; then
             base="${{ github.event.pull_request.base.sha }}"
           else
             base="${{ github.event.before }}"
           fi
+          run=true
           if [ -n "$base" ] && [ "$base" != "0000000000000000000000000000000000000000" ] && \
-             git fetch --depth=1 origin "$base" >/dev/null 2>&1; then
-            if ! git diff --name-only "$base...HEAD" | grep -qE '^crates/storage/|^crates/kernel/|^crates/engines/vector/|^scripts/perf-smoke|^scripts/artifact_schema\.py|^scripts/test_artifact_schema\.py|^artifacts/storage-engine-v2/perf-smoke-baseline'; then
+             git fetch --depth=1 origin "$base" >/dev/null 2>&1 && \
+             changed="$(git diff --name-only "$base" HEAD)"; then
+            if ! printf '%s\n' "$changed" | grep -qE '^crates/storage/|^crates/kernel/|^crates/engines/vector/|^Cargo\.lock$|^Cargo\.toml$|^scripts/perf-smoke|^scripts/artifact_schema\.py|^scripts/test_artifact_schema\.py|^artifacts/storage-engine-v2/perf-smoke-baseline'; then
               echo "no perf-smoke path changed — fast exit"
-              exit 0
+              run=false
             fi
           fi
-          echo "perf-smoke path changed — running the full smoke"
+          if [ "$run" = true ]; then echo "perf-smoke path changed — running the full smoke"; fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@stable
+        if: steps.gate.outputs.run == 'true'
       # CI-05: cargo cache in every build job (default key = OS + rust
       # version + Cargo.lock).
       - uses: Swatinem/rust-cache@v2
+        if: steps.gate.outputs.run == 'true'
       # P5-M47: the checker scripts validate their evidence schema and the
       # artifact freshness stamp — the pins must hold before the gate runs.
       - name: Checker schema pins
+        if: steps.gate.outputs.run == 'true'
         shell: bash
         run: |
           python scripts/test_artifact_schema.py
           python scripts/test_perf_smoke_check.py
       - name: Perf smoke cells + budget check
+        if: steps.gate.outputs.run == 'true'
         shell: bash
         run: bash scripts/perf-smoke.sh
 
@@ -763,34 +773,44 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Fast exit — no smoke path changed
+        id: gate
         shell: bash
         run: |
           set -euo pipefail
+          # The later steps run only on run=true: an `exit 0` here would end this step alone.
+          # Two-commit diff: a three-dot diff needs a merge base the shallow checkout lacks.
           if [ "${{ github.event_name }}" = "pull_request" ]; then
             base="${{ github.event.pull_request.base.sha }}"
           else
             base="${{ github.event.before }}"
           fi
+          run=true
           if [ -n "$base" ] && [ "$base" != "0000000000000000000000000000000000000000" ] && \
-             git fetch --depth=1 origin "$base" >/dev/null 2>&1; then
-            if ! git diff --name-only "$base...HEAD" | grep -qE '^crates/storage/|^crates/kernel/|^crates/engines/vector/|^scripts/perf-smoke|^scripts/artifact_schema\.py|^scripts/test_artifact_schema\.py|^artifacts/storage-engine-v2/perf-smoke-baseline'; then
+             git fetch --depth=1 origin "$base" >/dev/null 2>&1 && \
+             changed="$(git diff --name-only "$base" HEAD)"; then
+            if ! printf '%s\n' "$changed" | grep -qE '^crates/storage/|^crates/kernel/|^crates/engines/vector/|^Cargo\.lock$|^Cargo\.toml$|^scripts/perf-smoke|^scripts/artifact_schema\.py|^scripts/test_artifact_schema\.py|^artifacts/storage-engine-v2/perf-smoke-baseline'; then
               echo "no perf-smoke path changed — fast exit"
-              exit 0
+              run=false
             fi
           fi
-          echo "perf-smoke path changed — running the full smoke"
+          if [ "$run" = true ]; then echo "perf-smoke path changed — running the full smoke"; fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@stable
+        if: steps.gate.outputs.run == 'true'
       # CI-05: cargo cache in every build job (default key = OS + rust
       # version + Cargo.lock).
       - uses: Swatinem/rust-cache@v2
+        if: steps.gate.outputs.run == 'true'
       # P5-M47: the checker scripts validate their evidence schema and the
       # artifact freshness stamp — the pins must hold before the gate runs.
       - name: Checker schema pins
+        if: steps.gate.outputs.run == 'true'
         shell: bash
         run: |
           python scripts/test_artifact_schema.py
           python scripts/test_perf_smoke_check.py
       - name: Perf smoke cells + budget check
+        if: steps.gate.outputs.run == 'true'
         shell: bash
         env:
           PERF_SMOKE_BASELINE: artifacts/storage-engine-v2/perf-smoke-baseline-linux.json
@@ -808,32 +828,42 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Fast exit — no storage path changed
+        id: gate
         shell: bash
         run: |
           set -euo pipefail
+          # The later steps run only on run=true: an `exit 0` here would end this step alone.
+          # Two-commit diff: a three-dot diff needs a merge base the shallow checkout lacks.
           if [ "${{ github.event_name }}" = "pull_request" ]; then
             base="${{ github.event.pull_request.base.sha }}"
           else
             base="${{ github.event.before }}"
           fi
+          run=true
           if [ -n "$base" ] && [ "$base" != "0000000000000000000000000000000000000000" ] && \
-             git fetch --depth=1 origin "$base" >/dev/null 2>&1; then
-            if ! git diff --name-only "$base...HEAD" | grep -qE '^crates/storage/|^scripts/check-coverage-floor\.sh|^artifacts/coverage/coverage-baseline\.json'; then
+             git fetch --depth=1 origin "$base" >/dev/null 2>&1 && \
+             changed="$(git diff --name-only "$base" HEAD)"; then
+            if ! printf '%s\n' "$changed" | grep -qE '^crates/storage/|^scripts/check-coverage-floor\.sh|^artifacts/coverage/coverage-baseline\.json'; then
               echo "no coverage-floor path changed — fast exit"
-              exit 0
+              run=false
             fi
           fi
-          echo "coverage-floor path changed — running the floor check"
+          if [ "$run" = true ]; then echo "coverage-floor path changed — running the floor check"; fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@stable
+        if: steps.gate.outputs.run == 'true'
         with:
           components: llvm-tools-preview
       # CI-05: cargo cache in every build job (default key = OS + rust
       # version + Cargo.lock).
       - uses: Swatinem/rust-cache@v2
+        if: steps.gate.outputs.run == 'true'
       - uses: taiki-e/install-action@v2
+        if: steps.gate.outputs.run == 'true'
         with:
           tool: cargo-llvm-cov
       - name: Coverage floor check
+        if: steps.gate.outputs.run == 'true'
         shell: bash
         run: bash scripts/check-coverage-floor.sh
 
@@ -917,8 +947,8 @@ jobs:
           # P5-M0 (gd001): the baseline-certification guard
           # (.github/workflows/benchmark.yml's guard job, CI-02) must stay
           # wired — it runs
-          # the 1M v2 workload + gate-5 ratio on every change touching a
-          # protected path. CI-06: the protected set is storage/kernel/
+          # the 1M v2 workload + gate-5 ratio on every merge to main
+          # touching a protected path (not per PR since 2026-12-07). CI-06: the protected set is storage/kernel/
           # engines/benchmarks/competitor_bench/Cargo.lock — the paths
           # that can move the ratio (compiler/runtime left: they cannot).
           echo "Checking P5-M0 benchmark.yml guard wiring..."

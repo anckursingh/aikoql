@@ -299,6 +299,9 @@ struct Seeded {
     disk: u64,
     /// The machine reference for the sync-bound W6 cell (0 in memory).
     sync_ref_ns: u64,
+    /// The engine's commit syncs over the seed phases (0 in memory): the
+    /// perf smoke's sync-per-commit charter, counted instead of timed.
+    fsyncs: u64,
 }
 
 /// The machine's own sync cost on this disk: the median of 64 small appends
@@ -408,14 +411,21 @@ fn seed_phases(
 }
 
 fn seed(kind: BackendKind, path: &Path, sz: Size) -> Seeded {
-    let engine = kind.open(path);
+    // the typed handle reads the engine's commit-sync counter
+    let v2 = (!kind.is_memory()).then(|| Arc::new(AikoqlStorageEngineV2::open(path).unwrap()));
+    let engine: Arc<dyn StorageEngine> = match &v2 {
+        Some(e) => e.clone(),
+        None => kind.open(path),
+    };
     let counting = CountingEngine::new(engine);
     let clock = Arc::new(ManualClock::new(10_000));
     let k = Arc::new(Kernel::open(counting.clone(), clock.clone(), SEED).unwrap());
     let before = LogicalCounts::snapshot(&counting);
+    let syncs_before = v2.as_ref().map_or(0, |e| e.fsync_count());
     let t0 = Instant::now();
     let (ids, deep, hubs, commits) = seed_phases(&k, &clock, sz);
     let wall_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let fsyncs = v2.as_ref().map_or(0, |e| e.fsync_count()) - syncs_before;
     let seed_read = LogicalCounts::snapshot(&counting).delta(before).bytes;
     let disk = if kind.is_memory() {
         0
@@ -438,6 +448,7 @@ fn seed(kind: BackendKind, path: &Path, sz: Size) -> Seeded {
         seed_read,
         disk,
         sync_ref_ns,
+        fsyncs,
     }
 }
 
@@ -1218,9 +1229,13 @@ fn v2_m7_workloads() {
         .filter(|k| filter.as_deref().is_none_or(|f| f == k.name()))
         .collect();
     let mut paths = Vec::new();
+    let mut syncs = None; // (commit syncs, commits) of the on-disk backend
     for kind in kinds {
         let path = tmp(&format!("v2-m7-{}", kind.name()));
         let seeded = seed(kind, &path, sz);
+        if !kind.is_memory() {
+            syncs = Some((seeded.fsyncs, seeded.commits));
+        }
         let rss = if kind.is_memory() {
             None
         } else {
@@ -1272,6 +1287,18 @@ fn v2_m7_workloads() {
             &dir.join(format!("result{suffix}.json")),
             result_json(&results, sz, filter.as_deref()),
         );
+        // The smoke's sync charter, in its own file: the result rows are
+        // shared with the 100K and 1M gates and indexed by position.
+        if let (true, Some((fsyncs, commits))) = (perf_smoke, syncs) {
+            common::report_write(
+                &dir.join("write-syncs-smoke.json"),
+                format!(
+                    "{{\n \"environment\": {{\"git_sha\": {}}},\n \"cells\": {{\"fsyncs\": {fsyncs}, \"commits\": {commits}, \"fsyncs_per_commit\": {:.4}}}\n}}\n",
+                    json_str(&git_sha()),
+                    fsyncs as f64 / commits as f64
+                ),
+            );
+        }
     }
 }
 

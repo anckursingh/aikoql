@@ -40,16 +40,25 @@ BOUND = 3.0
 # charter (O(n^2)-class regressions, not machine noise); the structural
 # cells (p50 lookups, allocs) keep 3x.
 FSYNC_BOUND = 8.0
-# The W6 write cell is judged per machine sync (check_write): the machine
-# cancels out (measured 1.00-1.04 syncs per commit across runs whose
-# absolute wall moved 25%), so it takes a same-machine bound — gate 5's
-# 1.5x — which one extra sync per commit (2.0x) cannot pass.
+# The sync charter (one extra sync per commit must fail) is judged on the
+# engine's own commit-sync count over the seed (check_syncs; exactly 20002 per
+# 20003 commits on every run), at gate 5's same-machine bound, which 2.0
+# cannot pass. It used to be timed: write wall per machine sync, which swung
+# 0.77x-3.01x across CI runs of unchanged code (the commit mean takes every
+# disk hiccup; the sync reference is a median taken afterwards).
 SYNC_BOUND = 1.35
+# The timed W6 ratio stays for super-linear write work, at the fsync-heavy
+# wall cells' bound.
+# shortcut: a sync outside the commit counter (a directory or manifest sync per
+# commit) or a 2x-8x slowdown of the write path passes; tighten once the
+# write cell is timed in-window against its own reference.
+WRITE_WALL_BOUND = FSYNC_BOUND
 # one baseline per runner OS: the Windows file is the default, the Linux job sets PERF_SMOKE_BASELINE
 BASE = os.environ.get("PERF_SMOKE_BASELINE", "artifacts/storage-engine-v2/perf-smoke-baseline.json")
 SMOKE = "artifacts/storage-engine-v2/result-smoke.json"
 HOTHEAD = "artifacts/storage-engine-v2/hot-head.md"
 COMPACT = "artifacts/storage-engine-v2/compact-smoke.json"
+SYNCS = "artifacts/storage-engine-v2/write-syncs-smoke.json"
 BACKEND = "aikoql-v2"
 SYNC_REF = "machine sync (ref)"
 
@@ -97,11 +106,28 @@ def check_write(fresh, cells):
     ratio = per_sync / want
     print(
         f"write_per_sync: {write:.0f} ns / {sync:.0f} ns sync = {per_sync:.2f} "
-        f"vs baseline {want:.2f} = {ratio:.2f}x (bound {SYNC_BOUND}x)"
+        f"vs baseline {want:.2f} = {ratio:.2f}x (bound {WRITE_WALL_BOUND}x)"
     )
-    if ratio > SYNC_BOUND:
-        raise OverBudget(f"ingestion (W6) {ratio:.2f}x per machine sync vs baseline — over the {SYNC_BOUND}x budget")
+    if ratio > WRITE_WALL_BOUND:
+        raise OverBudget(
+            f"ingestion (W6) {ratio:.2f}x per machine sync vs baseline — over the {WRITE_WALL_BOUND}x budget"
+        )
     return ratio
+
+
+def check_syncs(syncs, cells):
+    """The engine's commit syncs per commit over the seed against the
+    baseline at SYNC_BOUND: counted, so no runner moves it. Returns the
+    count; raises PerfFail when missing or over the budget."""
+    got = syncs.get("fsyncs_per_commit")
+    if isinstance(got, bool) or not isinstance(got, (int, float)):
+        raise PerfFail("'fsyncs_per_commit' missing from fresh write-syncs smoke")
+    want = cells["fsyncs_per_commit"]
+    ratio = got / want
+    print(f"fsyncs_per_commit: {got:.4f} vs baseline {want:.4f} = {ratio:.2f}x (bound {SYNC_BOUND}x)")
+    if ratio > SYNC_BOUND:
+        raise OverBudget(f"fsyncs_per_commit {got:.4f} vs baseline {want:.4f} — over the {SYNC_BOUND}x budget")
+    return got
 
 
 def main():
@@ -137,6 +163,17 @@ def main():
               f"{write / cells['write_p50_ns']:.2f}x (reported; the gate is write_per_sync)")
     try:
         check_write(fresh, cells)
+    except OverBudget as e:
+        over.append(str(e))
+    except PerfFail as e:
+        die(str(e))
+    try:
+        syncs = load(SYNCS)
+        check_fresh(SYNCS, syncs)
+    except SchemaError as e:
+        die(f"write-syncs smoke: {e}")
+    try:
+        check_syncs(syncs.get("cells", {}), cells)
     except OverBudget as e:
         over.append(str(e))
     except PerfFail as e:

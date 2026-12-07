@@ -1,0 +1,9 @@
+{
+  "id": "guard-on-merge-only",
+  "pre_fix_commit": "6d8158a52fb41f4c2ea53e95d69f806066394218",
+  "command": "bash scripts/check-architecture-hygiene.sh",
+  "captured_at": "2026-12-07T07:47:52Z",
+  "captured_head": "6d8158a52fb41f4c2ea53e95d69f806066394218",
+  "exit_code": 1,
+  "note": "workflow change alone (benchmark.yml without its pull_request trigger, the guard now runs on merges to main only): workflow test 7 still demands each CI-06 path in two trigger blocks (count >= 2) and fails all six; fixed by pinning each path inside the push block"
+}

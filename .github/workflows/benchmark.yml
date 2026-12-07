@@ -5,14 +5,14 @@
 #             under the 3x budget, fast exit on non-matching paths)
 #   main    = 100K gate-5 self-regression on push to main
 #   nightly = 1M self-regression + the competitor matrix (weekly cron +
-#             dispatch); the guard job also fires on PRs touching the
-#             protected paths (the per-change 1M guard class)
+#             dispatch); the guard job also fires on every merge to main
+#             touching the protected paths (the per-change 1M guard class)
 #   release = weekly full certification (R5 --ignored, skipped-suite
 #             smoke, gated cells ungated, criterion baseline regression)
 #
 # Guard semantics (P5-M0 gd001): the 1M run re-asserts the gate-5
 # self-regression ratio against the committed v2 baseline whenever a
-# protected path changes. Ratio basis (S-03): the committed
+# merge to main changes a protected path. Ratio basis (S-03): the committed
 # `result-1m-aikoql-v2.json`; the run writes its fresh twin
 # (`-fresh` suffix, AIKOQL_REPORT_FRESH=1 strict opt-in) so the two
 # artifacts coexist; scripts/gate5-check.py computes the ratio. The v1
@@ -38,20 +38,11 @@ on:
   # gate-5 ratio — storage + kernel + engines + the benchmark harness +
   # the competitor harness + the lockfile (dependency bumps change
   # numbers), plus the wiring self-paths. crates/compiler + crates/runtime
-  # left at CI-06: they cannot move the 1M storage ratio, and every
-  # non-matching PR pays a 1M guard run otherwise.
-  pull_request:
-    paths:
-      - 'crates/storage/**'
-      - 'crates/kernel/**'
-      - 'crates/engines/**'
-      - 'benchmarks/**'
-      - 'scripts/competitor_bench/**'
-      - 'Cargo.lock'
-      - '.github/workflows/benchmark.yml'
-      - 'scripts/gate5-check.py'
-      - 'scripts/artifact_schema.py'
-      - 'scripts/test_artifact_schema.py'
+  # left at CI-06: they cannot move the 1M storage ratio.
+  # No pull_request trigger (2026-12-07): the ~5 h Windows guard ran on
+  # every push to a matching PR, nobody waited for it, and CI minutes are
+  # limited. It runs once per merge to main instead (this push block);
+  # for a risky storage PR, dispatch it on the PR's branch before merging.
   push:
     branches: [main]
     paths:
@@ -392,7 +383,7 @@ jobs:
           if-no-files-found: error
 
   # P5-M0 (gd001) — the 1M gate-5 ratio (fresh vs committed v2). Fires on
-  # every PR/push touching the protected paths AND on the weekly cron
+  # every merge to main touching the protected paths AND on the weekly cron
   # (the nightly-tier 1M self-regression).
   guard:
     name: 1M gate-5 ratio (fresh vs committed v2)
@@ -412,7 +403,7 @@ jobs:
       # CI-10: RSS is weekly evidence, not a gate row (gate5-check ratios
       # the workload p50 rows only), and its loader child re-seeds the
       # whole 1M dataset — about half the guard's wall time. Arm it on the
-      # weekly/dispatch runs only so per-PR guards stay ~3h under the
+      # weekly/dispatch runs only so per-merge guards stay ~3h under the
       # 360-min cap.
       - name: Arm RSS measurement (weekly evidence)
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'

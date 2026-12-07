@@ -78,12 +78,12 @@ mutate() {
       bash scripts/check-shuffle-wiring.sh
       ;;
     m7-remove-protected-path)
-      # ONE protected path drops from the pull_request trigger block only
-      # (the per-PR 1M guard class) — the push block keeps a whole-file
-      # grep green, so the gate must pin each path in BOTH trigger blocks
-      awk 'BEGIN { in_pr=0; done=0 }
-           /^  pull_request:/ { in_pr=1 }
-           in_pr && !done && index($0, "crates/kernel") { done=1; next }
+      # ONE protected path drops from the push trigger block, the guard's
+      # only change trigger (merges to main) — merges touching that path
+      # silently stop running the 1M guard
+      awk 'BEGIN { in_push=0; done=0 }
+           /^  push:/ { in_push=1 }
+           in_push && !done && index($0, "crates/kernel") { done=1; next }
            { print }' .github/workflows/benchmark.yml > .github/workflows/benchmark.yml.tmp \
         && mv .github/workflows/benchmark.yml.tmp .github/workflows/benchmark.yml
       bash scripts/check-architecture-hygiene.sh
