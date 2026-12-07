@@ -1,0 +1,20 @@
+
+running 1 test
+sources::proposals::tests::links_offered_from_one_table_never_share_a_name --- FAILED
+
+failures:
+
+---- sources::proposals::tests::links_offered_from_one_table_never_share_a_name stdout ----
+
+thread 'sources::proposals::tests::links_offered_from_one_table_never_share_a_name' (28341529) panicked at crates/services/api/mcp/src/sources/proposals.rs:2233:21:
+two links from one table share a name: [{"name":"for_wrestler","from":"shop.elimination.wrestler_id","to":"shop.wrestler.wrestler_id","confidence":0.699999988079071,"evidence":["wrestler_id is the key of Wrestler (shop.wrestler)"]},{"name":"for_wrestler","from":"shop.wrestler.wrestler_id","to":"shop.wrestlers.wrestler_id","confidence":0.699999988079071,"evidence":["wrestler_id is the key of Wrestler (shop.wrestlers)"]},{"name":"for_wrestler","from":"shop.wrestlers.wrestler_id","to":"shop.wrestler.wrestler_id","confidence":0.699999988079071,"evidence":["wrestler_id is the key of Wrestler (shop.wrestler)"]},{"name":"for_wrestler","from":"shop.elimination.wrestler_id","to":"shop.wrestlers.wrestler_id","confidence":0.949999988079071,"evidence":["wrestler_id (same_key) of elimination names the key of wrestlers (wrestler_id)"],"predicate":"wrestler","join":{"from":["shop.elimination.wrestler_id"],"to":["shop.wrestlers.wrestler_id"],"cardinality":"many_to_one"},"signals":[{"name":"same_key","score":0.9},{"name":"inclusion","score":1.0}],"score":0.95,"policy_version":"suggest_links/2","verification":{"status":"verified","reason":null,"method":"in_memory","checked":3,"found":3,"observed_at":10000}}]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    sources::proposals::tests::links_offered_from_one_table_never_share_a_name
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 668 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

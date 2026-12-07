@@ -2206,6 +2206,62 @@ mod tests {
     }
 
     #[test]
+    fn links_offered_from_one_table_never_share_a_name() {
+        use crate::sources::testkit::{make, tmp_db};
+        // the check verifies wrestler_id against wrestlers (text keys); the name rule also links it
+        // to wrestler (an integer key the check cannot compare): two links, one column
+        let db = tmp_db("two-parents");
+        make(
+            &db,
+            "CREATE TABLE wrestler (wrestler_id INT, name TEXT, PRIMARY KEY (wrestler_id));
+             CREATE TABLE wrestlers (wrestler_id TEXT, alias TEXT, PRIMARY KEY (wrestler_id));
+             CREATE TABLE elimination (elimination_id TEXT, wrestler_id TEXT, PRIMARY KEY (elimination_id));
+             INSERT INTO wrestler VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd');
+             INSERT INTO wrestlers VALUES ('1', 'a'), ('2', 'b'), ('3', 'c'), ('4', 'd');
+             INSERT INTO elimination VALUES ('e1', '1'), ('e2', '2'), ('e3', '4'), ('e4', '1');",
+        );
+        with_shop(
+            &db,
+            |_| {},
+            |k| {
+                discover(k, "profile", None);
+                let p = preview(k, None);
+                let mut seen = BTreeSet::new();
+                for l in p["links"].as_array().unwrap() {
+                    let from = l["from"].as_str().unwrap();
+                    let table = from.rsplit_once('.').unwrap().0.to_string();
+                    assert!(
+                        seen.insert((table, l["name"].as_str().unwrap().to_string())),
+                        "two links from one table share a name: {}",
+                        p["links"]
+                    );
+                }
+                let to: BTreeSet<&str> = p["links"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|l| l["from"] == "shop.elimination.wrestler_id")
+                    .filter_map(|l| l["to"].as_str())
+                    .collect();
+                assert_eq!(
+                    to,
+                    BTreeSet::from(["shop.wrestler.wrestler_id", "shop.wrestlers.wrestler_id"]),
+                    "{}",
+                    p["links"]
+                );
+                // both are recorded as their own proposals
+                record_shop(k);
+                let recorded: BTreeSet<(String, String)> = link_proposals_of(k)
+                    .iter()
+                    .map(|p| (cand(p, "from"), cand(p, "to")))
+                    .filter(|(f, _)| f == "shop.elimination.wrestler_id")
+                    .collect();
+                assert_eq!(recorded.len(), 2, "{recorded:?}");
+            },
+        );
+    }
+
+    #[test]
     fn a_composite_link_is_never_offered_as_a_one_column_link() {
         use crate::sources::testkit::{make, tmp_db};
         let db = tmp_db("composite-link");

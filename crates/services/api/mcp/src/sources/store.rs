@@ -342,7 +342,33 @@ pub(crate) fn choose_links(
             .links
             .into_iter()
             .partition(|l| l.detail.as_ref().is_some_and(|d| d.join_from.len() > 1));
-        out.links.extend(single);
+        // links are matched by name within their table on publish: a checked link never takes a
+        // name another link from its table already has
+        let table_of = |from: &str| container_of.get(from).cloned().unwrap_or_default();
+        let mut taken: std::collections::BTreeSet<(String, String)> = out
+            .links
+            .iter()
+            .map(|l| (table_of(&l.from), l.name.clone()))
+            .collect();
+        for mut l in single {
+            let table = table_of(&l.from);
+            if taken.contains(&(table.clone(), l.name.clone())) {
+                let col = l.from.get(table.len() + 1..).unwrap_or_default();
+                let base = format!("{}_{col}", l.name);
+                l.name = (1..)
+                    .map(|n| {
+                        if n == 1 {
+                            base.clone()
+                        } else {
+                            format!("{base}_{n}")
+                        }
+                    })
+                    .find(|name| !taken.contains(&(table.clone(), name.clone())))
+                    .expect("a free name");
+            }
+            taken.insert((table, l.name.clone()));
+            out.links.push(l);
+        }
         out.composite.extend(composite);
         out.rejected.extend(stored.rejected);
         out.junctions.extend(stored.junctions);
