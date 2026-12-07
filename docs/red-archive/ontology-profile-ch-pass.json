@@ -1,0 +1,9 @@
+{
+  "id": "ontology-profile-ch-pass",
+  "pre_fix_commit": "47160a18f250dc7f6ba9123645789cb9f21c472b",
+  "command": "env PATH=/Users/pukku/.cargo/bin:/Users/pukku/.rustup/toolchains/esp/xtensa-esp-elf/esp-16.1.0_20260609/xtensa-esp-elf/bin:/Users/pukku/.rustup/toolchains/esp/xtensa-esp-elf/esp-16.1.0_20260609/xtensa-esp-elf/bin:/Users/pukku/.cargo/bin:/Users/pukku/.local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/System/Cryptexes/App/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/local/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/appleinternal/bin:/pkg/env/global/bin:/Library/Apple/usr/bin:/opt/homebrew/bin:/Users/pukku/.rustup/toolchains/esp/xtensa-esp-elf/esp-16.1.0_20260609/xtensa-esp-elf/bin:/Users/pukku/.cargo/bin:/Users/pukku/.local/bin:/opt/homebrew/sbin:/Users/pukku/.docker/bin:/Users/pukku/.docker/bin AIKOQL_TEST_CLICKHOUSE_URL=http://default:aikoql-dev-only@127.0.0.1:8123 cargo test -q -p aikoql --bin aikoql sources::introspect::tests::live_clickhouse_profile",
+  "captured_at": "2026-12-06T06:39:28Z",
+  "captured_head": "47160a18f250dc7f6ba9123645789cb9f21c472b",
+  "exit_code": 101,
+  "note": "RED: profile mode refused ClickHouse ('not supported'). GREEN (live, ontobench ClickHouse): the shared profile loop with exact, case-sensitive names; primary-key columns give key_order. Golden after: schema and sample unchanged, ClickHouse 0 rows and Postgres 0 tuples read in both."
+}

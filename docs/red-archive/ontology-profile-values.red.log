@@ -1,0 +1,10 @@
+   Compiling aikoql-ingestion v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/ingestion)
+error[E0432]: unresolved import `aikoql_ingestion::profile_values`
+ --> crates/ingestion/tests/profile_values.rs:4:24
+  |
+4 | use aikoql_ingestion::{profile_values, Unknown, ValueCount};
+  |                        ^^^^^^^^^^^^^^ no `profile_values` in the root
+
+For more information about this error, try `rustc --explain E0432`.
+error: could not compile `aikoql-ingestion` (test "profile_values") due to 1 previous error
+EXIT=101

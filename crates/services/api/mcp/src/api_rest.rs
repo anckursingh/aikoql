@@ -174,6 +174,10 @@ fn route_inner(
             need_auth()?;
             crate::sources::service::tool_sources_discover(k, &args(), db_path)
         }
+        ("POST", "/api/v1/sources/profiles") => {
+            need_auth()?;
+            crate::sources::service::tool_sources_profiles(k, &args(), db_path)
+        }
         ("POST", "/api/v1/sources/import") => {
             need_auth()?;
             crate::sources::import::tool_sources_import(k, &args(), db_path)
@@ -877,6 +881,7 @@ fn is_admin_route(path: &str) -> bool {
             | "/api/v1/verify-backup"
             | "/api/v1/sources"
             | "/api/v1/sources/discover"
+            | "/api/v1/sources/profiles"
             | "/api/v1/sources/ontology"
             | "/api/v1/sources/resolve"
             | "/api/v1/sources/import"
@@ -2379,6 +2384,7 @@ mod tests {
         for p in [
             "/api/v1/sources",
             "/api/v1/sources/discover",
+            "/api/v1/sources/profiles",
             "/api/v1/sources/ontology",
             "/api/v1/sources/resolve",
             "/api/v1/sources/import",

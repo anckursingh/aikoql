@@ -1,0 +1,9 @@
+{
+  "id": "ontology-profile-pg-cancel",
+  "pre_fix_commit": "3bf5fa795b2ed5902ae7f6727bceccad1bbcc16d",
+  "command": "cargo test -q -p aikoql --bin aikoql live_postgres_a_cancelled",
+  "captured_at": "2026-12-06T07:27:11Z",
+  "captured_head": "3bf5fa795b2ed5902ae7f6727bceccad1bbcc16d",
+  "exit_code": 101,
+  "note": "RED on a mutation of the Postgres sampler: SET LOCAL statement_timeout = 0 (no server-side limit). With another session holding an exclusive lock on the only table, the profile's read waited on the lock; the caller's gate gave up at 200 ms as designed, but the abandoned read kept running at the source past its time share (pg_stat_activity still showed it active). GREEN: the per-share statement_timeout ends the read at the source within its share while the lock is still held, and the abandoned call comes home, so the gate's stuck count returns to 0. The test first checks the read really was waiting on the lock, so it cannot pass vacuously."
+}

@@ -1,0 +1,20 @@
+
+running 1 test
+tests::a_field_cap_keeps_the_smallest_names_with_exact_counts_in_any_document_order --- FAILED
+
+failures:
+
+---- tests::a_field_cap_keeps_the_smallest_names_with_exact_counts_in_any_document_order stdout ----
+
+thread 'tests::a_field_cap_keeps_the_smallest_names_with_exact_counts_in_any_document_order' (24761861) panicked at crates/providers/mongodb/src/lib.rs:803:9:
+assertion failed: cut
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    tests::a_field_cap_keeps_the_smallest_names_with_exact_counts_in_any_document_order
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 15 filtered out; finished in 0.02s
+
+error: test failed, to rerun pass `-p aikoql-mongodb --lib`
+EXIT=101

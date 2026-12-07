@@ -1,0 +1,9 @@
+{
+  "id": "ontology-profile-sqlite-columns-read",
+  "pre_fix_commit": "880a7aea1e8219c637f0ed1fa7a40df78bb3077e",
+  "command": "cargo test -q -p aikoql-sqlite --lib a_sample_reads_only",
+  "captured_at": "2026-12-06T07:11:56Z",
+  "captured_head": "880a7aea1e8219c637f0ed1fa7a40df78bb3077e",
+  "exit_code": 101,
+  "note": "RED on a mutation of the SQLite sampler: the statement also selects *, so SQLite's authorizer sees the unnamed column ssn read. GREEN is the sampler as committed: the authorizer, which records and never denies, sees only the named columns and the ORDER BY key."
+}

@@ -1,0 +1,9 @@
+{
+  "id": "ontology-profile-sqlite-pass",
+  "pre_fix_commit": "746dead761a195bec502d4011334754a92da3795",
+  "command": "env PATH=/Users/pukku/.cargo/bin:/Users/pukku/.rustup/toolchains/esp/xtensa-esp-elf/esp-16.1.0_20260609/xtensa-esp-elf/bin:/Users/pukku/.rustup/toolchains/esp/xtensa-esp-elf/esp-16.1.0_20260609/xtensa-esp-elf/bin:/Users/pukku/.cargo/bin:/Users/pukku/.local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/System/Cryptexes/App/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/local/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/appleinternal/bin:/pkg/env/global/bin:/Library/Apple/usr/bin:/opt/homebrew/bin:/Users/pukku/.rustup/toolchains/esp/xtensa-esp-elf/esp-16.1.0_20260609/xtensa-esp-elf/bin:/Users/pukku/.cargo/bin:/Users/pukku/.local/bin:/opt/homebrew/sbin:/Users/pukku/.docker/bin:/Users/pukku/.docker/bin cargo test -q -p aikoql --bin aikoql sources::",
+  "captured_at": "2026-12-06T06:16:32Z",
+  "captured_head": "746dead761a195bec502d4011334754a92da3795",
+  "exit_code": 101,
+  "note": "RED: profile_with/profile_within and the exclude, reveal and profile_max_bytes settings did not exist (23 compile errors). GREEN: profile mode returns the sample-mode schema unchanged plus a per-container profile; exclude and reveal match names case-insensitively; an excluded key falls back to first_rows; a run out of time keeps the schema and says budget. Mutation: case-sensitive name matching profiles the excluded SSN column and excluded_and_revealed_columns_follow_the_config fails. Golden after: schema and sample identical to the derived golden; Postgres 0 tuples and ClickHouse 0 rows read in both."
+}

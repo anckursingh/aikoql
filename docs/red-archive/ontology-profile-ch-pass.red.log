@@ -1,0 +1,20 @@
+
+running 1 test
+sources::introspect::tests::live_clickhouse_profile_mode_reads_within_budget_and_matches_names_exactly --- FAILED
+
+failures:
+
+---- sources::introspect::tests::live_clickhouse_profile_mode_reads_within_budget_and_matches_names_exactly stdout ----
+
+thread 'sources::introspect::tests::live_clickhouse_profile_mode_reads_within_budget_and_matches_names_exactly' (24517437) panicked at crates/services/api/mcp/src/sources/introspect.rs:1932:49:
+called `Result::unwrap()` on an `Err` value: "source ch: profile mode is not supported for clickhouse yet"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    sources::introspect::tests::live_clickhouse_profile_mode_reads_within_budget_and_matches_names_exactly
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 603 filtered out; finished in 0.06s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

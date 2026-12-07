@@ -1,0 +1,9 @@
+{
+  "id": "ontology-profile-unknown",
+  "pre_fix_commit": "2777d74792a296815ef3822c1ab521f0233dff5f",
+  "command": "cargo test -p aikoql --bin aikoql unsupported_statistic_is_unknown",
+  "captured_at": "2026-12-06T06:00:41Z",
+  "captured_head": "2777d74792a296815ef3822c1ab521f0233dff5f",
+  "exit_code": 101,
+  "note": "RED: a Neo4j field profile stored presence_ratio 1.0 or 0.0 and null_ratio 0.0 with samples 0: numbers the connector never measured (its schema procedure reports types and whether a property is on every node, not how many nodes it saw); a property on half the nodes read as present on none. GREEN: presence and null ratios are optional and written only when measured (a measured value serializes exactly as before, so stored profiles re-encode byte for byte); Neo4j reports both as unknown with the reason unsupported; Mongo still measures both over its sample. The discovery golden changes only in the Neo4j sample profile, and schema and sample mode still read no Postgres or ClickHouse rows."
+}

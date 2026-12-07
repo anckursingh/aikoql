@@ -420,6 +420,11 @@ fn tenants_see_only_their_own_sources_on_every_route() {
                 "/api/v1/sources/ontology",
                 with(json!({"sources": [s.name], "preview": true}), *t),
             );
+            let p = r.call(
+                "POST",
+                "/api/v1/sources/profiles",
+                with(json!({"source": s.name}), *t),
+            );
             let i = r.call(
                 "POST",
                 "/api/v1/sources/import",
@@ -432,8 +437,14 @@ fn tenants_see_only_their_own_sources_on_every_route() {
                 assert_eq!(d.status, 200, "{} as {t:?}: {}", s.name, d.body);
                 assert_eq!(o.status, 200, "{}", o.body);
                 assert_eq!(i.status, 200, "{}", i.body);
+                assert_eq!(p.status, 200, "{}", p.body);
             } else {
-                for (what, x) in [("discover", &d), ("ontology", &o), ("import", &i)] {
+                for (what, x) in [
+                    ("discover", &d),
+                    ("ontology", &o),
+                    ("import", &i),
+                    ("profiles", &p),
+                ] {
                     assert_eq!(
                         x.status, 404,
                         "{what} of {} as {t:?} must look like a missing source: {}",
@@ -510,6 +521,7 @@ fn a_viewer_cannot_discover_publish_or_import_but_can_list() {
     );
     for (path, body) in [
         ("/api/v1/sources/discover", json!({"source": "crm"})),
+        ("/api/v1/sources/profiles", json!({"source": "crm"})),
         (
             "/api/v1/sources/ontology",
             json!({"sources": ["crm"], "preview": true}),
@@ -754,8 +766,10 @@ fn route_fuzz_never_a_5xx_never_invalid_json_and_the_server_stays_healthy() {
                                 "preview",
                                 "fingerprints",
                                 "expected_version",
+                                "budget",
+                                "rows",
                                 "x",
-                            ][r.below(10)]
+                            ][r.below(12)]
                             .to_string(),
                             val(r, depth + 1),
                         )
@@ -766,6 +780,7 @@ fn route_fuzz_never_a_5xx_never_invalid_json_and_the_server_stays_healthy() {
     }
     let routes = [
         "/api/v1/sources/discover",
+        "/api/v1/sources/profiles",
         "/api/v1/sources/ontology",
         "/api/v1/sources/import",
         "/api/v1/sources/zzz",

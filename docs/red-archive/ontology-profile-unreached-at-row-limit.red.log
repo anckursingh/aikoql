@@ -1,0 +1,25 @@
+   Compiling aikoql v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/services/api/mcp)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 6.95s
+     Running unittests src/main.rs (target/debug/deps/aikoql-1306180f34f4407c)
+
+running 1 test
+test sources::introspect::tests::a_schemaless_read_cut_by_the_row_limit_names_the_fields_it_never_reached ... FAILED
+
+failures:
+
+---- sources::introspect::tests::a_schemaless_read_cut_by_the_row_limit_names_the_fields_it_never_reached stdout ----
+
+thread 'sources::introspect::tests::a_schemaless_read_cut_by_the_row_limit_names_the_fields_it_never_reached' (24965799) panicked at crates/services/api/mcp/src/sources/introspect.rs:1461:9:
+assertion `left == right` failed: a field the read never reached is unknown, not absent
+  left: None
+ right: Some(Budget)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    sources::introspect::tests::a_schemaless_read_cut_by_the_row_limit_names_the_fields_it_never_reached
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 633 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

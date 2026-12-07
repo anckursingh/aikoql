@@ -1,0 +1,217 @@
+   Compiling aikoql-ingestion v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/ingestion)
+error[E0432]: unresolved imports `aikoql_ingestion::ContainerProfile`, `aikoql_ingestion::ProfileBudget`, `aikoql_ingestion::Unknown`, `aikoql_ingestion::ValueCount`
+ --> crates/ingestion/tests/profile_codec.rs:6:47
+  |
+6 |     discover_connector_schema, ContainerInfo, ContainerProfile, FieldProfile, ProfileBudget,
+  |                                               ^^^^^^^^^^^^^^^^                ^^^^^^^^^^^^^ no `ProfileBudget` in the root
+  |                                               |
+  |                                               no `ContainerProfile` in the root
+7 |     Provenance, Unknown, ValueCount,
+  |                 ^^^^^^^  ^^^^^^^^^^ no `ValueCount` in the root
+  |                 |
+  |                 no `Unknown` in the root
+
+error[E0609]: no field `profile` on type `ContainerInfo`
+  --> crates/ingestion/tests/profile_codec.rs:27:15
+   |
+27 |             c.profile.is_none(),
+   |               ^^^^^^^ unknown field
+   |
+   = note: available fields are: `name`, `fields`, `row_count`, `schema`, `unique_groups` ... and 4 others
+
+error[E0609]: no field `method` on type `&FieldProfile`
+  --> crates/ingestion/tests/profile_codec.rs:33:59
+   |
+33 |             .all(|f| f.profile.as_ref().is_some_and(|p| p.method.is_none()
+   |                                                           ^^^^^^ unknown field
+   |
+   = note: available fields are: `types`, `presence_ratio`, `null_ratio`, `samples`
+
+error[E0609]: no field `distinct` on type `&FieldProfile`
+  --> crates/ingestion/tests/profile_codec.rs:34:22
+   |
+34 |                 && p.distinct.is_none()
+   |                      ^^^^^^^^ unknown field
+   |
+   = note: available fields are: `types`, `presence_ratio`, `null_ratio`, `samples`
+
+error[E0609]: no field `unknown` on type `&FieldProfile`
+  --> crates/ingestion/tests/profile_codec.rs:35:22
+   |
+35 |                 && p.unknown.is_empty())));
+   |                      ^^^^^^^ unknown field
+   |
+   = note: available fields are: `types`, `presence_ratio`, `null_ratio`, `samples`
+
+error[E0560]: struct `FieldProfile` has no field named `method`
+  --> crates/ingestion/tests/profile_codec.rs:43:9
+   |
+43 |         method: Some(format!("first_rows/{seed}")),
+   |         ^^^^^^ `FieldProfile` does not have this field
+   |
+   = note: available fields are: `types`, `presence_ratio`, `null_ratio`, `samples`
+
+error[E0560]: struct `FieldProfile` has no field named `distinct`
+  --> crates/ingestion/tests/profile_codec.rs:44:9
+   |
+44 |         distinct: Some(seed * 3 + 1),
+   |         ^^^^^^^^ `FieldProfile` does not have this field
+   |
+   = note: available fields are: `types`, `presence_ratio`, `null_ratio`, `samples`
+
+error[E0560]: struct `FieldProfile` has no field named `uniqueness`
+  --> crates/ingestion/tests/profile_codec.rs:45:9
+   |
+45 |         uniqueness: Some((seed % 100) as f64 / 100.0),
+   |         ^^^^^^^^^^ `FieldProfile` does not have this field
+   |
+   = note: available fields are: `types`, `presence_ratio`, `null_ratio`, `samples`
+
+error[E0560]: struct `FieldProfile` has no field named `min`
+  --> crates/ingestion/tests/profile_codec.rs:46:9
+   |
+46 |         min: Some(format!("min{seed}")),
+   |         ^^^ `FieldProfile` does not have this field
+   |
+   = note: available fields are: `types`, `presence_ratio`, `null_ratio`, `samples`
+
+error[E0560]: struct `FieldProfile` has no field named `max`
+  --> crates/ingestion/tests/profile_codec.rs:47:9
+   |
+47 |         max: Some(format!("max{seed}")),
+   |         ^^^ `FieldProfile` does not have this field
+   |
+   = note: available fields are: `types`, `presence_ratio`, `null_ratio`, `samples`
+
+error[E0560]: struct `FieldProfile` has no field named `quantiles`
+  --> crates/ingestion/tests/profile_codec.rs:48:9
+   |
+48 |         quantiles: Some(vec![format!("q{seed}"), format!("q{}", seed + 1)]),
+   |         ^^^^^^^^^ `FieldProfile` does not have this field
+   |
+   = note: available fields are: `types`, `presence_ratio`, `null_ratio`, `samples`
+
+error[E0560]: struct `FieldProfile` has no field named `top_k`
+  --> crates/ingestion/tests/profile_codec.rs:49:9
+   |
+49 |         top_k: Some(vec![ValueCount {
+   |         ^^^^^ `FieldProfile` does not have this field
+   |
+   = note: available fields are: `types`, `presence_ratio`, `null_ratio`, `samples`
+
+error[E0560]: struct `FieldProfile` has no field named `patterns`
+  --> crates/ingestion/tests/profile_codec.rs:53:9
+   |
+53 |         patterns: Some(vec![ValueCount {
+   |         ^^^^^^^^ `FieldProfile` does not have this field
+   |
+   = note: available fields are: `types`, `presence_ratio`, `null_ratio`, `samples`
+
+error[E0560]: struct `FieldProfile` has no field named `outliers`
+  --> crates/ingestion/tests/profile_codec.rs:57:9
+   |
+57 |         outliers: Some(seed % 5),
+   |         ^^^^^^^^ `FieldProfile` does not have this field
+   |
+   = note: available fields are: `types`, `presence_ratio`, `null_ratio`, `samples`
+
+error[E0560]: struct `FieldProfile` has no field named `unknown`
+  --> crates/ingestion/tests/profile_codec.rs:58:9
+   |
+58 |         unknown: BTreeMap::from([("quantiles".to_string(), Unknown::Privacy)]),
+   |         ^^^^^^^ `FieldProfile` does not have this field
+   |
+   = note: available fields are: `types`, `presence_ratio`, `null_ratio`, `samples`
+
+error[E0609]: no field `profile` on type `ContainerInfo`
+  --> crates/ingestion/tests/profile_codec.rs:93:25
+   |
+93 |         m.containers[0].profile = Some(ContainerProfile {
+   |                         ^^^^^^^ unknown field
+   |
+   = note: available fields are: `name`, `fields`, `row_count`, `schema`, `unique_groups` ... and 4 others
+
+error[E0560]: struct `FieldProfile` has no field named `method`
+   --> crates/ingestion/tests/profile_codec.rs:146:13
+    |
+146 |             method: r.maybe(|r| r.text()),
+    |             ^^^^^^ `FieldProfile` does not have this field
+    |
+    = note: all struct fields are already assigned
+
+error[E0560]: struct `FieldProfile` has no field named `distinct`
+   --> crates/ingestion/tests/profile_codec.rs:147:13
+    |
+147 |             distinct: r.maybe(|r| r.next() % 10_000),
+    |             ^^^^^^^^ `FieldProfile` does not have this field
+    |
+    = note: all struct fields are already assigned
+
+error[E0560]: struct `FieldProfile` has no field named `uniqueness`
+   --> crates/ingestion/tests/profile_codec.rs:148:13
+    |
+148 |             uniqueness: r.maybe(|r| (r.next() % 1001) as f64 / 1000.0),
+    |             ^^^^^^^^^^ `FieldProfile` does not have this field
+    |
+    = note: all struct fields are already assigned
+
+error[E0560]: struct `FieldProfile` has no field named `min`
+   --> crates/ingestion/tests/profile_codec.rs:149:13
+    |
+149 |             min: r.maybe(|r| r.text()),
+    |             ^^^ `FieldProfile` does not have this field
+    |
+    = note: all struct fields are already assigned
+
+error[E0560]: struct `FieldProfile` has no field named `max`
+   --> crates/ingestion/tests/profile_codec.rs:150:13
+    |
+150 |             max: r.maybe(|r| r.text()),
+    |             ^^^ `FieldProfile` does not have this field
+    |
+    = note: all struct fields are already assigned
+
+error[E0560]: struct `FieldProfile` has no field named `quantiles`
+   --> crates/ingestion/tests/profile_codec.rs:151:13
+    |
+151 |             quantiles: r.maybe(|r| (0..r.next() % 5).map(|_| r.text()).collect()),
+    |             ^^^^^^^^^ `FieldProfile` does not have this field
+    |
+    = note: all struct fields are already assigned
+
+error[E0560]: struct `FieldProfile` has no field named `top_k`
+   --> crates/ingestion/tests/profile_codec.rs:152:13
+    |
+152 |             top_k: r.maybe(|r| {
+    |             ^^^^^ `FieldProfile` does not have this field
+    |
+    = note: all struct fields are already assigned
+
+error[E0560]: struct `FieldProfile` has no field named `patterns`
+   --> crates/ingestion/tests/profile_codec.rs:160:13
+    |
+160 |             patterns: r.maybe(|r| {
+    |             ^^^^^^^^ `FieldProfile` does not have this field
+    |
+    = note: all struct fields are already assigned
+
+error[E0560]: struct `FieldProfile` has no field named `outliers`
+   --> crates/ingestion/tests/profile_codec.rs:168:13
+    |
+168 |             outliers: r.maybe(|r| r.next() % 50),
+    |             ^^^^^^^^ `FieldProfile` does not have this field
+    |
+    = note: all struct fields are already assigned
+
+error[E0560]: struct `FieldProfile` has no field named `unknown`
+   --> crates/ingestion/tests/profile_codec.rs:169:13
+    |
+169 |             unknown: (0..r.next() % 3)
+    |             ^^^^^^^ `FieldProfile` does not have this field
+    |
+    = note: all struct fields are already assigned
+
+Some errors have detailed explanations: E0432, E0560, E0609.
+For more information about an error, try `rustc --explain E0432`.
+error: could not compile `aikoql-ingestion` (test "profile_codec") due to 26 previous errors
+EXIT=101

@@ -1,0 +1,235 @@
+error[E0425]: cannot find function `profile_with` in this scope
+   --> crates/services/api/mcp/src/sources/introspect.rs:665:25
+    |
+647 |     fn profile_db(tag: &str) -> PathBuf {
+    |     ----------------------------------- similarly named function `profile_db` defined here
+...
+665 |         let (meta, _) = profile_with(&s, p.to_str().unwrap()).unwrap();
+    |                         ^^^^^^^^^^^^
+    |
+help: a function with a similar name exists
+    |
+665 -         let (meta, _) = profile_with(&s, p.to_str().unwrap()).unwrap();
+665 +         let (meta, _) = profile_db(&s, p.to_str().unwrap()).unwrap();
+    |
+
+error[E0425]: cannot find function `profile_with` in this scope
+   --> crates/services/api/mcp/src/sources/introspect.rs:679:23
+    |
+647 |     fn profile_db(tag: &str) -> PathBuf {
+    |     ----------------------------------- similarly named function `profile_db` defined here
+...
+679 |         let (_, pr) = profile_with(&src("crm", SourceKind::Sqlite), p.to_str().unwrap()).unwrap();
+    |                       ^^^^^^^^^^^^
+    |
+help: a function with a similar name exists
+    |
+679 -         let (_, pr) = profile_with(&src("crm", SourceKind::Sqlite), p.to_str().unwrap()).unwrap();
+679 +         let (_, pr) = profile_db(&src("crm", SourceKind::Sqlite), p.to_str().unwrap()).unwrap();
+    |
+
+error[E0425]: cannot find function `profile_with` in this scope
+   --> crates/services/api/mcp/src/sources/introspect.rs:713:17
+    |
+647 |     fn profile_db(tag: &str) -> PathBuf {
+    |     ----------------------------------- similarly named function `profile_db` defined here
+...
+713 |         let a = profile_with(&s, p.to_str().unwrap()).unwrap().1;
+    |                 ^^^^^^^^^^^^
+    |
+help: a function with a similar name exists
+    |
+713 -         let a = profile_with(&s, p.to_str().unwrap()).unwrap().1;
+713 +         let a = profile_db(&s, p.to_str().unwrap()).unwrap().1;
+    |
+
+error[E0425]: cannot find function `profile_with` in this scope
+   --> crates/services/api/mcp/src/sources/introspect.rs:714:17
+    |
+647 |     fn profile_db(tag: &str) -> PathBuf {
+    |     ----------------------------------- similarly named function `profile_db` defined here
+...
+714 |         let b = profile_with(&s, p.to_str().unwrap()).unwrap().1;
+    |                 ^^^^^^^^^^^^
+    |
+help: a function with a similar name exists
+    |
+714 -         let b = profile_with(&s, p.to_str().unwrap()).unwrap().1;
+714 +         let b = profile_db(&s, p.to_str().unwrap()).unwrap().1;
+    |
+
+error[E0609]: no field `exclude` on type `sources::SourceConfig`
+   --> crates/services/api/mcp/src/sources/introspect.rs:726:11
+    |
+726 |         s.exclude = BTreeMap::from([
+    |           ^^^^^^^ unknown field
+    |
+    = note: available fields are: `name`, `kind`, `url_env`, `database`, `tenant` ... and 4 others
+
+error[E0609]: no field `reveal` on type `sources::SourceConfig`
+   --> crates/services/api/mcp/src/sources/introspect.rs:730:11
+    |
+730 |         s.reveal = BTreeMap::from([("customers".into(), vec!["tier".into(), "SSN".into()])]);
+    |           ^^^^^^ unknown field
+    |
+    = note: available fields are: `name`, `kind`, `url_env`, `database`, `tenant` ... and 4 others
+
+error[E0425]: cannot find function `profile_with` in this scope
+   --> crates/services/api/mcp/src/sources/introspect.rs:731:26
+    |
+647 |     fn profile_db(tag: &str) -> PathBuf {
+    |     ----------------------------------- similarly named function `profile_db` defined here
+...
+731 |         let (meta, pr) = profile_with(&s, p.to_str().unwrap()).unwrap();
+    |                          ^^^^^^^^^^^^
+    |
+help: a function with a similar name exists
+    |
+731 -         let (meta, pr) = profile_with(&s, p.to_str().unwrap()).unwrap();
+731 +         let (meta, pr) = profile_db(&s, p.to_str().unwrap()).unwrap();
+    |
+
+error[E0609]: no field `exclude` on type `sources::SourceConfig`
+   --> crates/services/api/mcp/src/sources/introspect.rs:761:11
+    |
+761 |         s.exclude = BTreeMap::from([
+    |           ^^^^^^^ unknown field
+    |
+    = note: available fields are: `name`, `kind`, `url_env`, `database`, `tenant` ... and 4 others
+
+error[E0425]: cannot find function `profile_with` in this scope
+   --> crates/services/api/mcp/src/sources/introspect.rs:765:23
+    |
+647 |     fn profile_db(tag: &str) -> PathBuf {
+    |     ----------------------------------- similarly named function `profile_db` defined here
+...
+765 |         let (_, pr) = profile_with(&s, p.to_str().unwrap()).unwrap();
+    |                       ^^^^^^^^^^^^
+    |
+help: a function with a similar name exists
+    |
+765 -         let (_, pr) = profile_with(&s, p.to_str().unwrap()).unwrap();
+765 +         let (_, pr) = profile_db(&s, p.to_str().unwrap()).unwrap();
+    |
+
+error[E0425]: cannot find function `profile_within` in this scope
+   --> crates/services/api/mcp/src/sources/introspect.rs:783:13
+    |
+783 |             profile_within(&src("crm", SourceKind::Sqlite), p.to_str().unwrap(), 0).unwrap();
+    |             ^^^^^^^^^^^^^^ not found in this scope
+
+error[E0425]: cannot find function `profile_with` in this scope
+   --> crates/services/api/mcp/src/sources/introspect.rs:806:17
+    |
+647 |     fn profile_db(tag: &str) -> PathBuf {
+    |     ----------------------------------- similarly named function `profile_db` defined here
+...
+806 |         let e = profile_with(&src("pg", SourceKind::Postgres), "postgres://nowhere").unwrap_err();
+    |                 ^^^^^^^^^^^^
+    |
+help: a function with a similar name exists
+    |
+806 -         let e = profile_with(&src("pg", SourceKind::Postgres), "postgres://nowhere").unwrap_err();
+806 +         let e = profile_db(&src("pg", SourceKind::Postgres), "postgres://nowhere").unwrap_err();
+    |
+
+error[E0609]: no field `profile_max_bytes` on type `sources::SourceConfig`
+   --> crates/services/api/mcp/src/sources/mod.rs:403:24
+    |
+403 |         assert_eq!(cfg.profile_max_bytes, 4096);
+    |                        ^^^^^^^^^^^^^^^^^ unknown field
+    |
+    = note: available fields are: `name`, `kind`, `url_env`, `database`, `tenant` ... and 4 others
+
+error[E0609]: no field `exclude` on type `sources::SourceConfig`
+   --> crates/services/api/mcp/src/sources/mod.rs:404:24
+    |
+404 |         assert_eq!(cfg.exclude["customers"], ["ssn"]);
+    |                        ^^^^^^^ unknown field
+    |
+    = note: available fields are: `name`, `kind`, `url_env`, `database`, `tenant` ... and 4 others
+
+error[E0609]: no field `reveal` on type `sources::SourceConfig`
+   --> crates/services/api/mcp/src/sources/mod.rs:405:24
+    |
+405 |         assert_eq!(cfg.reveal["orders"], ["total", "status"]);
+    |                        ^^^^^^ unknown field
+    |
+    = note: available fields are: `name`, `kind`, `url_env`, `database`, `tenant` ... and 4 others
+
+error[E0609]: no field `profile_max_bytes` on type `sources::SourceConfig`
+   --> crates/services/api/mcp/src/sources/mod.rs:407:22
+    |
+407 |         assert_eq!(d.profile_max_bytes, 1 << 20);
+    |                      ^^^^^^^^^^^^^^^^^ unknown field
+    |
+    = note: available fields are: `name`, `kind`, `url_env`, `database`, `tenant` ... and 4 others
+
+error[E0609]: no field `exclude` on type `sources::SourceConfig`
+   --> crates/services/api/mcp/src/sources/mod.rs:408:19
+    |
+408 |         assert!(d.exclude.is_empty() && d.reveal.is_empty());
+    |                   ^^^^^^^ unknown field
+    |
+    = note: available fields are: `name`, `kind`, `url_env`, `database`, `tenant` ... and 4 others
+
+error[E0609]: no field `reveal` on type `sources::SourceConfig`
+   --> crates/services/api/mcp/src/sources/mod.rs:408:43
+    |
+408 |         assert!(d.exclude.is_empty() && d.reveal.is_empty());
+    |                                           ^^^^^^ unknown field
+    |
+    = note: available fields are: `name`, `kind`, `url_env`, `database`, `tenant` ... and 4 others
+
+error[E0560]: struct `sources::SourceConfig` has no field named `profile_max_bytes`
+   --> crates/services/api/mcp/src/sources/mod.rs:416:43
+    |
+416 |             ("bytes zero", SourceConfig { profile_max_bytes: 0, ..d.clone() }),
+    |                                           ^^^^^^^^^^^^^^^^^ `sources::SourceConfig` does not have this field
+    |
+    = note: available fields are: `name`, `kind`, `url_env`, `database`, `tenant` ... and 4 others
+
+error[E0560]: struct `sources::SourceConfig` has no field named `profile_max_bytes`
+   --> crates/services/api/mcp/src/sources/mod.rs:420:21
+    |
+420 |                     profile_max_bytes: (64 << 20) + 1,
+    |                     ^^^^^^^^^^^^^^^^^ `sources::SourceConfig` does not have this field
+    |
+    = note: available fields are: `name`, `kind`, `url_env`, `database`, `tenant` ... and 4 others
+
+error[E0560]: struct `sources::SourceConfig` has no field named `exclude`
+   --> crates/services/api/mcp/src/sources/mod.rs:424:44
+    |
+424 |             ("empty table", SourceConfig { exclude: named("", &["a"]), ..d.clone() }),
+    |                                            ^^^^^^^ `sources::SourceConfig` does not have this field
+    |
+    = note: available fields are: `name`, `kind`, `url_env`, `database`, `tenant` ... and 4 others
+
+error[E0560]: struct `sources::SourceConfig` has no field named `exclude`
+   --> crates/services/api/mcp/src/sources/mod.rs:425:45
+    |
+425 |             ("empty column", SourceConfig { exclude: named("t", &[""]), ..d.clone() }),
+    |                                             ^^^^^^^ `sources::SourceConfig` does not have this field
+    |
+    = note: available fields are: `name`, `kind`, `url_env`, `database`, `tenant` ... and 4 others
+
+error[E0560]: struct `sources::SourceConfig` has no field named `exclude`
+   --> crates/services/api/mcp/src/sources/mod.rs:426:40
+    |
+426 |             ("control", SourceConfig { exclude: named("t", &["a\n"]), ..d.clone() }),
+    |                                        ^^^^^^^ `sources::SourceConfig` does not have this field
+    |
+    = note: available fields are: `name`, `kind`, `url_env`, `database`, `tenant` ... and 4 others
+
+error[E0560]: struct `sources::SourceConfig` has no field named `reveal`
+   --> crates/services/api/mcp/src/sources/mod.rs:430:21
+    |
+430 |                     reveal: named("t", &[&"x".repeat(129)]),
+    |                     ^^^^^^ `sources::SourceConfig` does not have this field
+    |
+    = note: available fields are: `name`, `kind`, `url_env`, `database`, `tenant` ... and 4 others
+
+Some errors have detailed explanations: E0425, E0560, E0609.
+For more information about an error, try `rustc --explain E0425`.
+error: could not compile `aikoql` (bin "aikoql" test) due to 23 previous errors
+EXIT=101

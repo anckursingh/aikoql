@@ -1,0 +1,9 @@
+{
+  "id": "ontology-warning-one-container",
+  "pre_fix_commit": "506cd4dcf2e343772ddff9c7f5e39cead31c3aca",
+  "command": "cargo test -p aikoql --bin aikoql sources::service",
+  "captured_at": "2026-12-06T12:06:23Z",
+  "captured_head": "506cd4dcf2e343772ddff9c7f5e39cead31c3aca",
+  "exit_code": 101,
+  "note": "Discovery warnings said 'indexes of 1 containers' / 'fields of 1 containers'; Studio elsewhere already says '1 container'. Singular for one."
+}

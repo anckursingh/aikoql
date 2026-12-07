@@ -85,10 +85,28 @@ pub struct ForeignKeyInfo {
     pub parent_columns: Vec<String>,
 }
 
+/// A bounded sample of a few columns, every value as its Postgres text form (`None` is NULL).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Sample {
+    pub rows: Vec<Vec<Option<String>>>,
+    /// Bytes of the values kept.
+    pub bytes: u64,
+    /// The budget that ended the read early: `"bytes"` or `"time"`.
+    pub stopped: Option<&'static str>,
+    /// The rows came in key order (a key was named), not first rows.
+    pub ordered: bool,
+    /// Tuples the server read for the sample (`pg_stat_xact_user_tables`), when it could still be asked.
+    pub server_reads: Option<u64>,
+}
+
 /// The import connector.
 pub struct PostgresConnector {
     client: Client,
 }
+
+/// The whole error of a sample the server refused for lack of privilege (SQLSTATE 42501); compared by
+/// equality, so no table name or server text can pass for it.
+pub const NOT_PERMITTED: &str = "not permitted";
 
 impl PostgresConnector {
     /// Connect to a PostgreSQL database.
@@ -122,6 +140,152 @@ impl PostgresConnector {
     // ------------------------------------------------------------------
     // Schema discovery
     // ------------------------------------------------------------------
+
+    /// At most `limit` rows of `columns` from `schema.table` (the search path when `schema` is None),
+    /// ordered by `order_by` when it names a key, else first rows. Values are cut to `max_chars` in the
+    /// statement; a cursor fetches small batches, so once `max_bytes` are kept (each cell charged at least
+    /// a byte) the server stops too; `statement_timeout` and a deadline between batches bound the time.
+    /// Either budget gives a partial sample, not an error.
+    #[allow(clippy::too_many_arguments)]
+    pub fn sample_rows(
+        &mut self,
+        schema: Option<&str>,
+        table: &str,
+        columns: &[&str],
+        order_by: &[&str],
+        limit: u64,
+        max_chars: usize,
+        max_bytes: u64,
+        max_ms: u64,
+    ) -> Result<Sample, String> {
+        use postgres::error::SqlState;
+        const BATCH: i32 = 64;
+        if columns.is_empty() {
+            return Err(format!("sample {table}: no columns"));
+        }
+        let started = std::time::Instant::now();
+        let cut = max_chars.min(i32::MAX as usize);
+        let cols: Vec<String> = columns
+            .iter()
+            .map(|c| format!("left(({})::text, {cut})", quote_ident(c)))
+            .collect();
+        let relation = match schema {
+            Some(s) => format!("{}.{}", quote_ident(s), quote_ident(table)),
+            None => quote_ident(table),
+        };
+        let order = if order_by.is_empty() {
+            String::new()
+        } else {
+            let keys: Vec<String> = order_by.iter().map(|k| quote_ident(k)).collect();
+            format!(" ORDER BY {}", keys.join(", "))
+        };
+        let sql = format!(
+            "SELECT {} FROM {relation}{order} LIMIT {}",
+            cols.join(", "),
+            limit.min(i64::MAX as u64)
+        );
+        let fail = |e: postgres::Error| {
+            if e.code() == Some(&SqlState::INSUFFICIENT_PRIVILEGE) {
+                NOT_PERMITTED.to_string()
+            } else {
+                format!("sample {table}: {e}")
+            }
+        };
+        let mut tx = self.client.transaction().map_err(fail)?;
+        // 0 would mean no limit at all; text forms pinned so the same rows sample identically anywhere
+        tx.batch_execute(&format!(
+            "SET LOCAL statement_timeout = {}; SET LOCAL TimeZone = 'UTC';
+             SET LOCAL DateStyle = 'ISO, YMD'; SET LOCAL IntervalStyle = 'postgres'",
+            max_ms.clamp(1, i32::MAX as u64)
+        ))
+        .map_err(fail)?;
+        // the timeout can cancel any statement from here on, not only the read: each one is a time stop
+        let cancelled = |e: &postgres::Error| e.code() == Some(&SqlState::QUERY_CANCELED);
+        let timed_out = || Sample {
+            ordered: !order_by.is_empty(),
+            stopped: Some("time"),
+            ..Default::default()
+        };
+        // only stored rows: a view runs a query of its own and a foreign table calls another server
+        let kind: Option<String> = match tx.query_one(
+            "SELECT relkind::text FROM pg_catalog.pg_class WHERE oid = to_regclass($1)",
+            &[&relation],
+        ) {
+            Ok(r) => r.get(0),
+            Err(e) if cancelled(&e) => return Ok(timed_out()),
+            Err(e) => return Err(fail(e)),
+        };
+        match kind.as_deref() {
+            Some("r" | "p" | "m") => {}
+            Some(k) => return Err(format!("sample {table}: not a stored table (relkind {k})")),
+            None => return Err(format!("sample {table}: no such table")),
+        }
+        let mut s = Sample {
+            ordered: !order_by.is_empty(),
+            ..Default::default()
+        };
+        // the counter can hold earlier, not yet flushed transactions too (Postgres 15+): read the delta
+        let counted = |tx: &mut postgres::Transaction| -> Result<Option<i64>, postgres::Error> {
+            tx.query_one(
+                "SELECT (coalesce(seq_tup_read, 0) + coalesce(idx_tup_fetch, 0))::bigint
+                 FROM pg_stat_xact_user_tables WHERE relid = to_regclass($1)",
+                &[&relation],
+            )
+            .map(|r| r.get(0))
+        };
+        let before = match counted(&mut tx) {
+            Ok(n) => n.unwrap_or(0),
+            Err(e) if cancelled(&e) => return Ok(timed_out()),
+            Err(_) => 0,
+        };
+        // planning takes the table's lock: a session holding it makes the bind wait out the budget
+        let portal = match tx.bind(&sql, &[]) {
+            Ok(p) => p,
+            Err(e) if cancelled(&e) => return Ok(timed_out()),
+            Err(e) => return Err(fail(e)),
+        };
+        let mut charged = 0u64;
+        'read: loop {
+            let batch = match tx.query_portal(&portal, BATCH) {
+                Ok(b) => b,
+                Err(e) if cancelled(&e) => {
+                    s.stopped = Some("time");
+                    // the transaction is aborted: no counters to ask for
+                    return Ok(s);
+                }
+                Err(e) => return Err(fail(e)),
+            };
+            if batch.is_empty() {
+                break;
+            }
+            for row in &batch {
+                if charged >= max_bytes {
+                    s.stopped = Some("bytes");
+                    break 'read;
+                }
+                let mut vals = Vec::with_capacity(columns.len());
+                for i in 0..columns.len() {
+                    let v: Option<String> = row.try_get(i).map_err(fail)?;
+                    let len = v.as_ref().map_or(0, |v| v.len() as u64);
+                    s.bytes += len;
+                    charged += len.max(1);
+                    vals.push(v);
+                }
+                s.rows.push(vals);
+            }
+            if started.elapsed().as_millis() >= u128::from(max_ms) {
+                s.stopped = Some("time");
+                break;
+            }
+        }
+        drop(portal);
+        s.server_reads = counted(&mut tx)
+            .ok()
+            .flatten()
+            .and_then(|n| u64::try_from(n - before).ok());
+        tx.rollback().map_err(fail)?;
+        Ok(s)
+    }
 
     /// List all user tables (excludes pg_catalog and information_schema).
     pub fn list_tables(&mut self) -> Result<Vec<String>, String> {
@@ -184,16 +348,21 @@ impl PostgresConnector {
             )
             .map_err(|e| format!("introspect columns for {}: {}", table_name, e))?;
 
-        // Discover primary keys.
+        // The primary key in key order, from the catalog: information_schema.table_constraints hides a
+        // constraint from a role that may only SELECT, the usual discovery role.
+        let schema = self.table_schema_name(table_name)?;
         let pk_rows = self
             .client
             .query(
-                "SELECT kcu.column_name
-                 FROM information_schema.table_constraints tc
-                 JOIN information_schema.key_column_usage kcu
-                   ON tc.constraint_name = kcu.constraint_name
-                 WHERE tc.table_name = $1 AND tc.constraint_type = 'PRIMARY KEY'",
-                &[&table_name],
+                "SELECT a.attname::text
+                 FROM pg_constraint con
+                 JOIN pg_class cl ON cl.oid = con.conrelid
+                 JOIN pg_namespace n ON n.oid = cl.relnamespace
+                 CROSS JOIN LATERAL unnest(con.conkey) WITH ORDINALITY AS k(attnum, ord)
+                 JOIN pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = k.attnum
+                 WHERE con.contype = 'p' AND cl.relname = $1 AND n.nspname = $2
+                 ORDER BY k.ord",
+                &[&table_name, &schema],
             )
             .map_err(|e| format!("introspect PKs for {}: {}", table_name, e))?;
 
@@ -248,7 +417,7 @@ impl PostgresConnector {
             columns,
             primary_keys: pks,
             row_count_estimate: count,
-            schema: self.table_schema_name(table_name)?,
+            schema,
             unique_groups,
             indexes,
             checks: self.checks(table_name)?,

@@ -151,8 +151,11 @@ pub(crate) fn scrub(msg: &str, conn: &str) -> String {
     out
 }
 
-use aikoql_ingestion::{ContainerInfo, FieldInfo, FieldProfile, Provenance, ReferenceInfo};
-use std::collections::HashSet;
+use aikoql_ingestion::{
+    ContainerInfo, ContainerProfile, FieldInfo, FieldProfile, ProfileBudget, Provenance,
+    ReferenceInfo,
+};
+use std::collections::{BTreeMap, HashSet};
 
 fn non_null(types: &[String]) -> Vec<&String> {
     types.iter().filter(|t| t.as_str() != "Null").collect()
@@ -186,9 +189,10 @@ pub(super) fn map_mongo(
                     provenance: Provenance::Observed,
                     profile: (mode == Mode::Sample).then(|| FieldProfile {
                         types: f.types.clone(),
-                        presence_ratio: f.presence_ratio(),
-                        null_ratio: f.null_ratio(),
+                        presence_ratio: Some(f.presence_ratio()),
+                        null_ratio: Some(f.null_ratio()),
                         samples: f.samples,
+                        ..Default::default()
                     }),
                 }
             })
@@ -211,12 +215,16 @@ fn map_neo4j(label: &str, props: &[aikoql_neo4j::LabelProp], mode: Mode) -> Cont
                 },
                 nullable: !p.mandatory,
                 provenance: Provenance::Observed,
-                // the schema procedure reports types and "mandatory", not ratios: samples = 0
+                // the schema procedure reports types and "mandatory", never how many nodes it looked at:
+                // presence and nulls are unknown, not numbers from zero samples
                 profile: (mode == Mode::Sample).then(|| FieldProfile {
                     types: p.types.clone(),
-                    presence_ratio: if p.mandatory { 1.0 } else { 0.0 },
-                    null_ratio: 0.0,
                     samples: 0,
+                    unknown: ["presence_ratio", "null_ratio"]
+                        .into_iter()
+                        .map(|s| (s.to_string(), aikoql_ingestion::Unknown::Unsupported))
+                        .collect(),
+                    ..Default::default()
                 }),
                 ..Default::default()
             })
@@ -307,6 +315,9 @@ fn map_clickhouse(t: &aikoql_clickhouse::TableSchema) -> ContainerInfo {
                 predicate: None,
             })
             .collect(),
+        indexes_unknown: t
+            .skip_indexes_unknown
+            .then(|| aikoql_clickhouse::NOT_PERMITTED.to_string()),
         ..Default::default()
     }
 }
@@ -418,6 +429,96 @@ pub(crate) fn introspect_with(
     conn: &str,
     mode: Mode,
 ) -> Result<ConnectorMetadata, String> {
+    run(src, conn, mode, None).map(|(meta, _)| meta)
+}
+
+/// A container's profile: what was read, under which limits, and each profiled field's statistics.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Profiled {
+    pub profile: ContainerProfile,
+    pub fields: BTreeMap<String, FieldProfile>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
+pub(crate) struct Profiles {
+    pub containers: BTreeMap<String, Profiled>,
+    /// `exclude` entries that name no discovered column, as (container, column).
+    pub unmatched_exclude: Vec<(String, String)>,
+}
+
+struct ProfileArgs {
+    budget: ProfileBudget,
+    deadline: std::time::Instant,
+    exclude: BTreeMap<String, Vec<String>>,
+    reveal: BTreeMap<String, Vec<String>>,
+}
+
+/// The most a profile of `src` may read: its `sample_limit` rows, `profile_max_bytes` bytes and three
+/// quarters of its timeout. A caller's budget may lower these, never raise them.
+pub(crate) fn profile_ceiling(src: &SourceConfig) -> ProfileBudget {
+    ProfileBudget {
+        rows: u64::from(src.sample_limit),
+        bytes: src.profile_max_bytes,
+        ms: src.timeout_secs.saturating_mul(750),
+    }
+}
+
+/// Profile mode within `budget` (checked by the caller against `profile_ceiling`).
+pub(crate) fn profile_source(
+    src: &SourceConfig,
+    budget: ProfileBudget,
+) -> Result<(ConnectorMetadata, Profiles), String> {
+    profile_budgeted(src, &src.connection()?, budget)
+}
+
+#[cfg(test)]
+/// Profile mode: the sample-mode schema exactly as `sample` returns it, plus a bounded profile of each
+/// container's values, within the source's ceiling.
+pub(crate) fn profile_with(
+    src: &SourceConfig,
+    conn: &str,
+) -> Result<(ConnectorMetadata, Profiles), String> {
+    profile_budgeted(src, conn, profile_ceiling(src))
+}
+
+#[cfg(test)]
+/// Profile mode with `ms` for profiling (what tests use to run out of time).
+pub(crate) fn profile_within(
+    src: &SourceConfig,
+    conn: &str,
+    ms: u64,
+) -> Result<(ConnectorMetadata, Profiles), String> {
+    profile_budgeted(
+        src,
+        conn,
+        ProfileBudget {
+            ms,
+            ..profile_ceiling(src)
+        },
+    )
+}
+
+fn profile_budgeted(
+    src: &SourceConfig,
+    conn: &str,
+    budget: ProfileBudget,
+) -> Result<(ConnectorMetadata, Profiles), String> {
+    let ms = budget.ms;
+    let args = ProfileArgs {
+        budget,
+        deadline: std::time::Instant::now() + std::time::Duration::from_millis(ms),
+        exclude: src.exclude.clone(),
+        reveal: src.reveal.clone(),
+    };
+    run(src, conn, Mode::Sample, Some(args))
+}
+
+fn run(
+    src: &SourceConfig,
+    conn: &str,
+    mode: Mode,
+    profile: Option<ProfileArgs>,
+) -> Result<(ConnectorMetadata, Profiles), String> {
     let ms = src.timeout_secs.saturating_mul(1000);
     let max = src.max_containers as usize;
     let sample = match mode {
@@ -434,23 +535,37 @@ pub(crate) fn introspect_with(
     let result = GATE.run(
         std::time::Duration::from_millis(ms + 1_500),
         move || match kind {
-            SourceKind::Sqlite => sqlite_meta(&conn_owned, ms, max, own),
-            SourceKind::Postgres => postgres_meta(&conn_owned, ms, max),
-            SourceKind::Mongodb => mongo_meta(&conn_owned, &database, ms, max, sample, mode, own),
-            SourceKind::Neo4j => neo4j_meta(&conn_owned, ms, max, sample, mode),
-            SourceKind::Clickhouse => clickhouse_meta(&conn_owned, &database, ms, max),
+            SourceKind::Sqlite => sqlite_meta(&conn_owned, ms, max, own, profile.as_ref()),
+            SourceKind::Postgres => postgres_meta(&conn_owned, ms, max, profile.as_ref()),
+            SourceKind::Mongodb => mongo_meta(
+                &conn_owned,
+                &database,
+                ms,
+                max,
+                sample,
+                mode,
+                own,
+                profile.as_ref(),
+            ),
+            SourceKind::Neo4j => neo4j_meta(&conn_owned, ms, max, sample, mode, profile.as_ref()),
+            SourceKind::Clickhouse => {
+                clickhouse_meta(&conn_owned, &database, ms, max, profile.as_ref())
+            }
         },
     );
-    let (containers, references, truncated, version) =
+    let ((containers, references, truncated, version), profiles) =
         result.map_err(|e| format!("source {}: {}", src.name, scrub(&e, conn)))?;
-    Ok(ConnectorMetadata {
-        connector_type: src.kind.as_str().to_string(),
-        label: src.name.clone(),
-        containers,
-        references,
-        version,
-        truncated,
-    })
+    Ok((
+        ConnectorMetadata {
+            connector_type: src.kind.as_str().to_string(),
+            label: src.name.clone(),
+            containers,
+            references,
+            version,
+            truncated,
+        },
+        profiles,
+    ))
 }
 
 type Parts = (Vec<ContainerInfo>, Vec<ReferenceInfo>, bool, Option<String>);
@@ -463,15 +578,23 @@ fn cap(mut names: Vec<String>, max: usize) -> (Vec<String>, bool) {
     (names, truncated)
 }
 
-fn sqlite_meta(path: &str, ms: u64, max: usize, own: std::time::Duration) -> Result<Parts, String> {
+fn sqlite_meta(
+    path: &str,
+    ms: u64,
+    max: usize,
+    own: std::time::Duration,
+    profile: Option<&ProfileArgs>,
+) -> Result<(Parts, Profiles), String> {
     let started = std::time::Instant::now();
-    let c = aikoql_sqlite::SqliteConnector::open_read_only(path, ms)?
+    let mut c = aikoql_sqlite::SqliteConnector::open_read_only(path, ms)?
         .with_deadline(own.saturating_sub(started.elapsed()));
     let (names, truncated) = cap(c.list_tables()?, max);
     let included: HashSet<String> = names.iter().cloned().collect();
     let mut containers = Vec::with_capacity(names.len());
+    let mut keys = BTreeMap::new();
     for n in &names {
         let t = c.introspect_table_with(n, false)?;
+        keys.insert(t.name.clone(), t.primary_key.clone());
         containers.push(ContainerInfo {
             name: t.name.clone(),
             fields: t
@@ -507,10 +630,243 @@ fn sqlite_meta(path: &str, ms: u64, max: usize, own: std::time::Duration) -> Res
             name: Some(f.constraint_name),
         })
         .collect();
-    Ok((containers, references, truncated, None))
+    let profiles = profile
+        .map(|a| {
+            // SQLite matches names without regard to ASCII case
+            profile_containers(
+                &containers,
+                &keys,
+                a,
+                |x, y| x.eq_ignore_ascii_case(y),
+                |t, cols, order, ms| {
+                    c.sample_rows(
+                        &t.name,
+                        cols,
+                        order,
+                        a.budget.rows,
+                        PROFILE_CHARS,
+                        a.budget.bytes,
+                        ms,
+                    )
+                    .map(|s| Read {
+                        rows: s.rows,
+                        bytes: s.bytes,
+                        stopped: s.stopped,
+                        observed: BTreeMap::new(),
+                        columns: None,
+                    })
+                },
+            )
+        })
+        .unwrap_or_default();
+    Ok(((containers, references, truncated, None), profiles))
 }
 
-fn postgres_meta(conn: &str, ms: u64, max: usize) -> Result<Parts, String> {
+/// What SQL profiling measures; a statistic it could not measure carries its reason.
+const SQL_STATS: [&str; 10] = [
+    "presence_ratio",
+    "null_ratio",
+    "distinct",
+    "uniqueness",
+    "min",
+    "max",
+    "quantiles",
+    "top_k",
+    "patterns",
+    "outliers",
+];
+/// Values are cut to this many characters in the query. Numbers come back as text and stay whole;
+/// distinct and uniqueness are measured on the cut values.
+const PROFILE_CHARS: usize = 64;
+
+/// The rows one container's sample read.
+struct Read {
+    rows: Vec<Vec<Option<String>>>,
+    bytes: u64,
+    stopped: Option<&'static str>,
+    /// What a schemaless source saw of each field (types, presence, nulls, samples): it replaces the
+    /// counts from `rows`, where a missing field and a null both read as `None`.
+    observed: BTreeMap<String, FieldProfile>,
+    /// The columns of `rows` when the read decided them itself (a schemaless source profiles the fields
+    /// of the documents it read, not of a random schema sample); otherwise the columns asked for.
+    columns: Option<Vec<String>>,
+}
+
+/// Most fields per container, in the schema of a schemaless source and in any profile: past it a schema
+/// keeps the first fields by name and says it was cut, and a profile leaves the rest unprofiled for
+/// budget, so thousands of tiny fields cannot turn a bounded read into a record many times its size.
+const MAX_FIELDS: usize = 1_000;
+
+/// A sampler's whole error when the source refused the read for lack of privilege; each connector that can
+/// tell a refusal apart returns exactly this.
+const NOT_PERMITTED: &str = "not permitted";
+
+/// One bounded sample per container, through the connector's `sample(container, columns, order, ms)`,
+/// ordered by the container's key from `keys` when it has one; `same` is the dialect's rule for two names
+/// being the same. A container the sample could not read keeps
+/// its schema and says why.
+fn profile_containers(
+    containers: &[ContainerInfo],
+    keys: &BTreeMap<String, Vec<String>>,
+    a: &ProfileArgs,
+    same: fn(&str, &str) -> bool,
+    mut sample: impl FnMut(&ContainerInfo, &[&str], &[&str], u64) -> Result<Read, String>,
+) -> Profiles {
+    use aikoql_ingestion::Unknown;
+    let named = |map: &BTreeMap<String, Vec<String>>, t: &str, f: &str| {
+        map.iter()
+            .any(|(mt, cols)| same(mt, t) && cols.iter().any(|c| same(c, f)))
+    };
+    // an excluded path covers its children ("p" covers "p.city"): excluding more is the safe side
+    let covers = |e: &str, f: &str| {
+        same(e, f)
+            || f.get(..e.len()).is_some_and(|head| same(head, e))
+                && f.as_bytes().get(e.len()) == Some(&b'.')
+    };
+    let mut out = Profiles::default();
+    for (t, cols) in &a.exclude {
+        for col in cols {
+            let found = containers
+                .iter()
+                .any(|c| same(&c.name, t) && c.fields.iter().any(|f| same(&f.name, col)));
+            if !found {
+                out.unmatched_exclude.push((t.clone(), col.clone()));
+            }
+        }
+    }
+    for (at, c) in containers.iter().enumerate() {
+        let excluded = |f: &str| {
+            a.exclude
+                .iter()
+                .any(|(mt, cols)| same(mt, &c.name) && cols.iter().any(|e| covers(e, f)))
+        };
+        let mut profile = ContainerProfile {
+            method: "none".into(),
+            budget: a.budget.clone(),
+            capabilities: SQL_STATS.iter().map(|s| s.to_string()).collect(),
+            ..Default::default()
+        };
+        let mut fields = BTreeMap::new();
+        let mut read = Vec::new();
+        let mut wide = false;
+        for f in &c.fields {
+            if excluded(&f.name) {
+                profile.unprofiled.insert(f.name.clone(), Unknown::Excluded);
+            } else if read.len() == MAX_FIELDS {
+                profile.unprofiled.insert(f.name.clone(), Unknown::Budget);
+                wide = true;
+            } else {
+                read.push(f.name.as_str());
+            }
+        }
+        let left = a
+            .deadline
+            .saturating_duration_since(std::time::Instant::now());
+        let not_read = |profile: &mut ContainerProfile, why: Unknown| {
+            if why == Unknown::Budget {
+                profile.exhausted = Some("time".into());
+            }
+            for f in &read {
+                profile.unprofiled.insert(f.to_string(), why);
+            }
+        };
+        if read.is_empty() {
+            // nothing left to read: no query at all
+        } else if left.is_zero() {
+            not_read(&mut profile, Unknown::Budget);
+        } else {
+            // the connector's key in key order: column order would defeat the index
+            let keys: Vec<&str> = keys
+                .get(&c.name)
+                .map(|k| k.iter().map(String::as_str).collect())
+                .unwrap_or_default();
+            // ordering by an excluded key would name it in the query
+            let keyed = !keys.is_empty() && !keys.iter().any(|k| excluded(k));
+            let (order, method) = if keyed {
+                (&keys[..], "key_order")
+            } else {
+                (&[][..], "first_rows")
+            };
+            // an even share of what is left, so one slow table cannot spend the time of those after it;
+            // a floor keeps a late container's share usable
+            let share = (left / u32::try_from(containers.len() - at).unwrap_or(u32::MAX))
+                .max(left.min(std::time::Duration::from_millis(250)));
+            let ms = u64::try_from(share.as_millis()).unwrap_or(u64::MAX);
+            match sample(c, &read, order, ms) {
+                Ok(s) if s.stopped == Some("time") && s.rows.is_empty() => {
+                    not_read(&mut profile, Unknown::Budget)
+                }
+                Ok(s) => {
+                    profile.method = method.into();
+                    profile.rows_read = s.rows.len() as u64;
+                    profile.bytes_read = Some(s.bytes);
+                    profile.exhausted = s
+                        .stopped
+                        .map(String::from)
+                        .or_else(|| (profile.rows_read == a.budget.rows).then(|| "rows".into()));
+                    let names: Vec<String> = s
+                        .columns
+                        .clone()
+                        .unwrap_or_else(|| read.iter().map(|n| n.to_string()).collect());
+                    for (i, name) in names.iter().enumerate() {
+                        if excluded(name) {
+                            continue;
+                        }
+                        if fields.len() == MAX_FIELDS {
+                            profile.unprofiled.insert(name.clone(), Unknown::Budget);
+                            wide = true;
+                            continue;
+                        }
+                        let values: Vec<Option<String>> =
+                            s.rows.iter().map(|r| r[i].clone()).collect();
+                        let mut fp = aikoql_ingestion::profile_values(
+                            &values,
+                            named(&a.reveal, &c.name, name),
+                        );
+                        fp.method = Some(method.into());
+                        if let Some(o) = s.observed.get(name) {
+                            fp.types = o.types.clone();
+                            fp.presence_ratio = o.presence_ratio;
+                            fp.null_ratio = o.null_ratio;
+                            fp.samples = o.samples;
+                        }
+                        fields.insert(name.clone(), fp);
+                    }
+                    // a schemaless read cut short (rows, bytes or time) never saw some fields: unknown, not absent
+                    if profile.exhausted.is_some() {
+                        for f in &read {
+                            if !fields.contains_key(*f) {
+                                profile
+                                    .unprofiled
+                                    .entry(f.to_string())
+                                    .or_insert(Unknown::Budget);
+                            }
+                        }
+                    }
+                }
+                // before the time arm: a refusal that arrives late is still a refusal
+                Err(e) if e == NOT_PERMITTED => not_read(&mut profile, Unknown::NotPermitted),
+                Err(_) if std::time::Instant::now() >= a.deadline => {
+                    not_read(&mut profile, Unknown::Budget)
+                }
+                Err(_) => not_read(&mut profile, Unknown::Unsupported),
+            }
+        }
+        if wide && profile.exhausted.is_none() {
+            profile.exhausted = Some("fields".into());
+        }
+        out.containers
+            .insert(c.name.clone(), Profiled { profile, fields });
+    }
+    out
+}
+
+fn postgres_meta(
+    conn: &str,
+    ms: u64,
+    max: usize,
+    profile: Option<&ProfileArgs>,
+) -> Result<(Parts, Profiles), String> {
     let mut c = aikoql_postgres::PostgresConnector::connect_with_timeout(conn, Some(ms))?;
     c.read_only_session()?;
     if !c.is_read_only()? {
@@ -519,13 +875,47 @@ fn postgres_meta(conn: &str, ms: u64, max: usize) -> Result<Parts, String> {
     let (names, truncated) = cap(c.list_tables()?, max);
     let included: HashSet<String> = names.iter().cloned().collect();
     let mut containers = Vec::with_capacity(names.len());
+    let mut keys = BTreeMap::new();
     for n in &names {
-        containers.push(map_postgres(&c.introspect_table_with(n, false)?));
+        let t = c.introspect_table_with(n, false)?;
+        keys.insert(t.name.clone(), t.primary_keys.clone());
+        containers.push(map_postgres(&t));
     }
     let references = map_pg_fks(&c.introspect_foreign_keys()?, &included);
-    Ok((containers, references, truncated, None))
+    let profiles = profile
+        .map(|a| {
+            // quoted Postgres names keep their case
+            profile_containers(
+                &containers,
+                &keys,
+                a,
+                |x, y| x == y,
+                |t, cols, order, ms| {
+                    c.sample_rows(
+                        t.schema.as_deref(),
+                        &t.name,
+                        cols,
+                        order,
+                        a.budget.rows,
+                        PROFILE_CHARS,
+                        a.budget.bytes,
+                        ms,
+                    )
+                    .map(|s| Read {
+                        rows: s.rows,
+                        bytes: s.bytes,
+                        stopped: s.stopped,
+                        observed: BTreeMap::new(),
+                        columns: None,
+                    })
+                },
+            )
+        })
+        .unwrap_or_default();
+    Ok(((containers, references, truncated, None), profiles))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn mongo_meta(
     uri: &str,
     database: &str,
@@ -534,7 +924,8 @@ fn mongo_meta(
     sample: u32,
     mode: Mode,
     own: std::time::Duration,
-) -> Result<Parts, String> {
+    profile: Option<&ProfileArgs>,
+) -> Result<(Parts, Profiles), String> {
     let started = std::time::Instant::now();
     let c = aikoql_mongodb::MongoConnector::connect_with_timeout(uri, database, Some(ms))?
         .with_deadline(own.saturating_sub(started.elapsed()));
@@ -543,16 +934,81 @@ fn mongo_meta(
         .into_iter()
         .filter(|n| !n.starts_with("system."))
         .collect();
-    let (names, truncated) = cap(names, max);
+    let (names, mut truncated) = cap(names, max);
     let mut containers = Vec::with_capacity(names.len());
     for n in &names {
-        containers.push(map_mongo(
-            n,
-            &c.introspect_collection_sampled(n, sample)?,
-            mode,
-        ));
+        let (stats, cut) = c.introspect_collection_sampled(n, sample, MAX_FIELDS)?;
+        let mut container = map_mongo(n, &stats, mode);
+        container.fields_truncated = cut;
+        truncated |= cut;
+        containers.push(container);
     }
-    Ok((containers, Vec::new(), truncated, None))
+    let keys: BTreeMap<String, Vec<String>> = names
+        .iter()
+        .map(|n| (n.clone(), vec!["_id".to_string()]))
+        .collect();
+    let profiles = profile
+        .map(|a| {
+            // Mongo names are case-sensitive
+            profile_containers(
+                &containers,
+                &keys,
+                a,
+                |x, y| x == y,
+                |t, _cols, order, ms| {
+                    let hidden: Vec<&str> = a
+                        .exclude
+                        .iter()
+                        .filter(|(k, _)| **k == t.name)
+                        .flat_map(|(_, v)| v.iter().map(String::as_str))
+                        .collect();
+                    let s = c.sample_docs(
+                        &t.name,
+                        &hidden,
+                        !order.is_empty(),
+                        a.budget.rows,
+                        a.budget.bytes,
+                        ms,
+                    )?;
+                    // one past the budget, so the loop still sees the documents were wider than it
+                    let (stats, _) = aikoql_mongodb::profile_from_docs(&s.docs, MAX_FIELDS + 1);
+                    // the fields of these documents, so the same documents always give the same profile
+                    let names: Vec<String> = stats.iter().map(|f| f.name.clone()).collect();
+                    let observed = stats
+                        .into_iter()
+                        .map(|f| {
+                            let p = FieldProfile {
+                                types: f.types.clone(),
+                                presence_ratio: Some(f.presence_ratio()),
+                                null_ratio: Some(f.null_ratio()),
+                                samples: f.samples,
+                                ..Default::default()
+                            };
+                            (f.name, p)
+                        })
+                        .collect();
+                    let rows = s
+                        .docs
+                        .iter()
+                        .map(|d| {
+                            names
+                                .iter()
+                                .map(|p| aikoql_mongodb::value_text(d, p, PROFILE_CHARS))
+                                .collect()
+                        })
+                        .collect();
+                    Ok(Read {
+                        rows,
+                        bytes: s.bytes,
+                        stopped: s.stopped,
+                        observed,
+                        columns: Some(names),
+                    })
+                },
+            )
+        })
+        .unwrap_or_default();
+    Ok(((containers, Vec::new(), truncated, None), profiles))
 }
 
 /// A Neo4j connector from `http(s)://user:password@host[:port]`, every request
@@ -572,7 +1028,14 @@ pub(super) fn neo4j_connector(conn: &str, ms: u64) -> Result<aikoql_neo4j::Neo4j
     )
 }
 
-fn neo4j_meta(conn: &str, ms: u64, max: usize, sample: u32, mode: Mode) -> Result<Parts, String> {
+fn neo4j_meta(
+    conn: &str,
+    ms: u64,
+    max: usize,
+    sample: u32,
+    mode: Mode,
+    profile: Option<&ProfileArgs>,
+) -> Result<(Parts, Profiles), String> {
     let c = neo4j_connector(conn, ms)?;
     let (labels, truncated) = cap(c.list_labels()?, max);
     let included: HashSet<String> = labels.iter().cloned().collect();
@@ -599,26 +1062,127 @@ fn neo4j_meta(conn: &str, ms: u64, max: usize, sample: u32, mode: Mode) -> Resul
             name: Some(rel),
         })
         .collect();
-    Ok((containers, references, truncated, None))
+    let profiles = profile
+        .map(|a| {
+            // Neo4j names are case-sensitive; a label has no key, so samples are first nodes
+            let keys = BTreeMap::new();
+            profile_containers(
+                &containers,
+                &keys,
+                a,
+                |x, y| x == y,
+                |t, cols, _, ms| {
+                    let s = c.sample_nodes(
+                        &t.name,
+                        cols,
+                        a.budget.rows,
+                        PROFILE_CHARS,
+                        a.budget.bytes,
+                        ms,
+                    )?;
+                    // a missing property is the only "null" Neo4j has: presence is measured, nulls are none
+                    let n = s.rows.len() as u64;
+                    let observed = cols
+                        .iter()
+                        .enumerate()
+                        .map(|(i, name)| {
+                            let present = s.rows.iter().filter(|r| r[i].is_some()).count() as u64;
+                            let types = t
+                                .fields
+                                .iter()
+                                .find(|f| f.name == *name)
+                                .and_then(|f| f.profile.as_ref())
+                                .map(|p| p.types.clone())
+                                .unwrap_or_default();
+                            let p = FieldProfile {
+                                types,
+                                presence_ratio: (n > 0).then(|| present as f64 / n as f64),
+                                null_ratio: (n > 0).then_some(0.0),
+                                samples: n,
+                                ..Default::default()
+                            };
+                            (name.to_string(), p)
+                        })
+                        .collect();
+                    Ok(Read {
+                        rows: s.rows,
+                        bytes: s.bytes,
+                        stopped: s.stopped,
+                        observed,
+                        columns: None,
+                    })
+                },
+            )
+        })
+        .unwrap_or_default();
+    Ok(((containers, references, truncated, None), profiles))
 }
 
-fn clickhouse_meta(url: &str, database: &str, ms: u64, max: usize) -> Result<Parts, String> {
+fn clickhouse_meta(
+    url: &str,
+    database: &str,
+    ms: u64,
+    max: usize,
+    profile: Option<&ProfileArgs>,
+) -> Result<(Parts, Profiles), String> {
     let c = aikoql_clickhouse::ClickHouseConnector::connect_with_timeout(url, database, Some(ms))?;
     let mut tables = c.introspect_all(max)?;
     let truncated = tables.len() > max;
     tables.truncate(max);
     let version = Some(c.version().to_string()).filter(|v| !v.is_empty());
+    let containers: Vec<ContainerInfo> = tables.iter().map(map_clickhouse).collect();
+    // the primary key may hold expressions (toDate(ts)): its plain-column prefix still reads in order
+    let keys: BTreeMap<String, Vec<String>> = tables
+        .iter()
+        .map(|t| {
+            let cols: Vec<String> = t
+                .primary_key
+                .iter()
+                .take_while(|k| t.columns.iter().any(|c| &c.name == *k))
+                .cloned()
+                .collect();
+            (t.name.clone(), cols)
+        })
+        .collect();
+    let profiles = profile
+        .map(|a| {
+            // ClickHouse names are case-sensitive
+            profile_containers(
+                &containers,
+                &keys,
+                a,
+                |x, y| x == y,
+                |t, cols, order, ms| {
+                    c.sample_rows(
+                        &t.name,
+                        cols,
+                        order,
+                        a.budget.rows,
+                        PROFILE_CHARS,
+                        a.budget.bytes,
+                        ms,
+                    )
+                    .map(|s| Read {
+                        rows: s.rows,
+                        bytes: s.bytes,
+                        stopped: s.stopped,
+                        observed: BTreeMap::new(),
+                        columns: None,
+                    })
+                },
+            )
+        })
+        .unwrap_or_default();
     Ok((
-        tables.iter().map(map_clickhouse).collect(),
-        clickhouse_lineage(&tables),
-        truncated,
-        version,
+        (containers, clickhouse_lineage(&tables), truncated, version),
+        profiles,
     ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{Duration, Instant};
@@ -634,6 +1198,730 @@ mod tests {
             max_containers: 500,
             timeout_secs: 3,
             import_max_rows: 100_000,
+            profile_max_bytes: 1 << 20,
+            exclude: Default::default(),
+            reveal: Default::default(),
+        }
+    }
+
+    /// customers: 5000 rows (tier NULL unless id % 3 == 0, a column spelled `SSN`); notes: 2 rows, no key.
+    fn profile_db(tag: &str) -> PathBuf {
+        let p = tmp_db(tag);
+        make(
+            &p,
+            "CREATE TABLE customers (id INTEGER PRIMARY KEY, email TEXT, SSN TEXT, tier TEXT);
+             CREATE TABLE notes (body TEXT);
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5000)
+             INSERT INTO customers SELECT i, 'user' || i || '@x.test', 'ssn-' || i,
+                 CASE i % 3 WHEN 0 THEN 'gold' ELSE NULL END FROM n;
+             INSERT INTO notes VALUES ('a'), ('b');",
+        );
+        p
+    }
+
+    #[test]
+    fn profile_leaves_the_schema_and_its_fingerprint_alone() {
+        let p = profile_db("fp");
+        let s = src("crm", SourceKind::Sqlite);
+        let (meta, _) = profile_with(&s, p.to_str().unwrap()).unwrap();
+        for mode in [Mode::Schema, Mode::Sample] {
+            let m = introspect_with(&s, p.to_str().unwrap(), mode).unwrap();
+            assert_eq!(
+                serde_json::to_string(&meta).unwrap(),
+                serde_json::to_string(&m).unwrap()
+            );
+            assert_eq!(meta.fingerprint(), m.fingerprint());
+        }
+    }
+
+    #[test]
+    fn profile_stays_within_budget() {
+        let p = profile_db("budget");
+        let (_, pr) = profile_with(&src("crm", SourceKind::Sqlite), p.to_str().unwrap()).unwrap();
+        let c = &pr.containers["customers"];
+        assert_eq!(
+            (c.profile.method.as_str(), c.profile.rows_read),
+            ("key_order", 100)
+        );
+        assert_eq!(c.profile.exhausted.as_deref(), Some("rows"));
+        assert_eq!(
+            c.profile.budget,
+            aikoql_ingestion::ProfileBudget {
+                rows: 100,
+                bytes: 1 << 20,
+                ms: 2_250
+            }
+        );
+        assert!(c.profile.bytes_read.is_some_and(|b| b > 0));
+        let email = &c.fields["email"];
+        assert_eq!(
+            (email.samples, email.distinct, email.method.as_deref()),
+            (100, Some(100), Some("key_order"))
+        );
+        // ids 1..=100 in key order: 33 multiples of 3 are gold, the rest NULL
+        assert_eq!(c.fields["tier"].null_ratio, Some(67.0 / 100.0));
+        let notes = &pr.containers["notes"].profile;
+        assert_eq!(
+            (
+                notes.method.as_str(),
+                notes.rows_read,
+                notes.exhausted.as_deref()
+            ),
+            ("first_rows", 2, None)
+        );
+    }
+
+    #[test]
+    fn a_composite_key_is_read_in_key_order_not_column_order() {
+        let p = tmp_db("keyorder");
+        // the key is (a, b) though b is declared first; a rises as b falls, so the two orders differ
+        make(
+            &p,
+            "CREATE TABLE t (b INTEGER, a INTEGER, note TEXT, PRIMARY KEY (a, b));
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 20000)
+             INSERT INTO t SELECT 20001 - i, i, 'x' FROM n;",
+        );
+        let mut s = src("crm", SourceKind::Sqlite);
+        s.reveal = BTreeMap::from([("t".into(), vec!["a".into()])]);
+        let (_, pr) = profile_with(&s, p.to_str().unwrap()).unwrap();
+        let t = &pr.containers["t"];
+        assert_eq!(
+            (t.profile.method.as_str(), t.profile.rows_read),
+            ("key_order", 100)
+        );
+        // key order (a, b) reads a = 1..=100; column order (b, a) would read a = 19901..=20000
+        assert_eq!(t.fields["a"].max.as_deref(), Some("100"));
+    }
+
+    #[test]
+    fn each_container_gets_a_fair_share_of_the_time_left() {
+        let containers: Vec<ContainerInfo> = (0..4)
+            .map(|i| ContainerInfo {
+                name: format!("t{i}"),
+                fields: vec![FieldInfo {
+                    name: "v".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+            .collect();
+        let a = ProfileArgs {
+            budget: ProfileBudget {
+                rows: 10,
+                bytes: 1 << 20,
+                ms: 4_000,
+            },
+            deadline: Instant::now() + Duration::from_millis(4_000),
+            exclude: BTreeMap::new(),
+            reveal: BTreeMap::new(),
+        };
+        let mut given = Vec::new();
+        profile_containers(
+            &containers,
+            &BTreeMap::new(),
+            &a,
+            |x, y| x == y,
+            |_, _, _, ms| {
+                given.push(ms);
+                Ok(Read {
+                    rows: vec![],
+                    bytes: 0,
+                    stopped: None,
+                    observed: BTreeMap::new(),
+                    columns: None,
+                })
+            },
+        );
+        // one slow table must not spend the time of the tables after it
+        assert!(given[0] <= 1_000 && given[0] >= 900, "{given:?}");
+        assert!(given.iter().all(|ms| *ms <= 4_000), "{given:?}");
+        // a container late in a long list still gets a usable floor, never more than is left
+        let late = ProfileArgs {
+            deadline: Instant::now() + Duration::from_millis(100),
+            ..a
+        };
+        let mut floor = Vec::new();
+        profile_containers(
+            &containers,
+            &BTreeMap::new(),
+            &late,
+            |x, y| x == y,
+            |_, _, _, ms| {
+                floor.push(ms);
+                Ok(Read {
+                    rows: vec![],
+                    bytes: 0,
+                    stopped: None,
+                    observed: BTreeMap::new(),
+                    columns: None,
+                })
+            },
+        );
+        assert!(floor[0] > 25 && floor[0] <= 100, "{floor:?}");
+    }
+
+    #[test]
+    fn a_schemaless_read_cut_by_a_budget_names_the_fields_it_never_reached() {
+        // the first document alone passed the byte budget: no document, so no field was seen
+        let c = ContainerInfo {
+            name: "docs".into(),
+            fields: ["_id", "big", "name"]
+                .iter()
+                .map(|n| FieldInfo {
+                    name: n.to_string(),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let a = ProfileArgs {
+            budget: ProfileBudget {
+                rows: 10,
+                bytes: 100,
+                ms: 4_000,
+            },
+            deadline: Instant::now() + Duration::from_secs(4),
+            exclude: BTreeMap::new(),
+            reveal: BTreeMap::new(),
+        };
+        let pr = profile_containers(
+            &[c],
+            &BTreeMap::new(),
+            &a,
+            |x, y| x == y,
+            |_, _, _, _| {
+                Ok(Read {
+                    rows: Vec::new(),
+                    bytes: 0,
+                    stopped: Some("bytes"),
+                    observed: BTreeMap::new(),
+                    columns: Some(Vec::new()),
+                })
+            },
+        );
+        let d = &pr.containers["docs"];
+        assert_eq!(d.profile.exhausted.as_deref(), Some("bytes"));
+        assert!(d.fields.is_empty());
+        assert_eq!(
+            d.profile.unprofiled.keys().collect::<Vec<_>>(),
+            ["_id", "big", "name"],
+            "every field asked for is accounted for"
+        );
+        assert!(d
+            .profile
+            .unprofiled
+            .values()
+            .all(|w| *w == aikoql_ingestion::Unknown::Budget));
+    }
+
+    #[test]
+    fn a_schemaless_read_cut_by_the_row_limit_names_the_fields_it_never_reached() {
+        // `late` is in the schema but only past the tenth document: the read stopped at the row limit first
+        let c = ContainerInfo {
+            name: "docs".into(),
+            fields: ["_id", "late", "name"]
+                .iter()
+                .map(|n| FieldInfo {
+                    name: n.to_string(),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let a = ProfileArgs {
+            budget: ProfileBudget {
+                rows: 10,
+                bytes: 1_000_000,
+                ms: 4_000,
+            },
+            deadline: Instant::now() + Duration::from_secs(4),
+            exclude: BTreeMap::new(),
+            reveal: BTreeMap::new(),
+        };
+        let pr = profile_containers(
+            &[c],
+            &BTreeMap::new(),
+            &a,
+            |x, y| x == y,
+            |_, _, _, _| {
+                Ok(Read {
+                    rows: (0..10)
+                        .map(|i| vec![Some(i.to_string()), Some("n".into())])
+                        .collect(),
+                    bytes: 200,
+                    stopped: None,
+                    observed: BTreeMap::new(),
+                    columns: Some(vec!["_id".into(), "name".into()]),
+                })
+            },
+        );
+        let d = &pr.containers["docs"];
+        assert_eq!(d.profile.exhausted.as_deref(), Some("rows"));
+        assert_eq!(d.fields.keys().collect::<Vec<_>>(), ["_id", "name"]);
+        assert_eq!(
+            d.profile.unprofiled.get("late"),
+            Some(&aikoql_ingestion::Unknown::Budget),
+            "a field the read never reached is unknown, not absent"
+        );
+    }
+
+    #[test]
+    fn a_container_wider_than_the_field_budget_profiles_the_first_fields_and_says_so() {
+        let wide = |n: usize| ContainerInfo {
+            name: "w".into(),
+            fields: (0..n)
+                .map(|i| FieldInfo {
+                    name: format!("c{i:05}"),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let a = ProfileArgs {
+            budget: ProfileBudget {
+                rows: 10,
+                bytes: 1 << 20,
+                ms: 4_000,
+            },
+            deadline: Instant::now() + Duration::from_secs(4),
+            exclude: BTreeMap::new(),
+            reveal: BTreeMap::new(),
+        };
+        let one_row = |cols: &[&str], names: Option<Vec<String>>| {
+            let n = names.as_ref().map_or(cols.len(), Vec::len);
+            Ok(Read {
+                rows: vec![vec![Some("v".into()); n]],
+                bytes: n as u64,
+                stopped: None,
+                observed: BTreeMap::new(),
+                columns: names,
+            })
+        };
+        // a table: the columns past the budget are never asked for
+        let mut asked = 0;
+        let pr = profile_containers(
+            &[wide(1_500)],
+            &BTreeMap::new(),
+            &a,
+            |x, y| x == y,
+            |_, cols, _, _| {
+                asked = cols.len();
+                one_row(cols, None)
+            },
+        );
+        let w = &pr.containers["w"];
+        assert_eq!(asked, MAX_FIELDS);
+        assert_eq!(w.fields.len(), MAX_FIELDS);
+        assert_eq!(w.profile.exhausted.as_deref(), Some("fields"));
+        assert_eq!(
+            w.profile.unprofiled.get("c01499"),
+            Some(&aikoql_ingestion::Unknown::Budget)
+        );
+        // a schemaless reader names what it saw: only the budget's worth is kept
+        let names: Vec<String> = (0..3_000).map(|i| format!("f{i:05}")).collect();
+        let pr = profile_containers(
+            &[wide(1)],
+            &BTreeMap::new(),
+            &a,
+            |x, y| x == y,
+            |_, cols, _, _| one_row(cols, Some(names.clone())),
+        );
+        let w = &pr.containers["w"];
+        assert_eq!(w.fields.len(), MAX_FIELDS);
+        assert_eq!(w.profile.exhausted.as_deref(), Some("fields"));
+        assert_eq!(w.profile.unprofiled.len(), 3_000 - MAX_FIELDS);
+    }
+
+    #[test]
+    fn seeded_fuzz_of_the_profile_loop_keeps_exclusion_privacy_and_bounds() {
+        struct Rng(u64);
+        impl Rng {
+            fn next(&mut self) -> u64 {
+                self.0 ^= self.0 << 13;
+                self.0 ^= self.0 >> 7;
+                self.0 ^= self.0 << 17;
+                self.0
+            }
+            fn pick<'a>(&mut self, v: &'a [&'a str]) -> &'a str {
+                v[(self.next() % v.len() as u64) as usize]
+            }
+        }
+        let names = [
+            "id", "ID", "p", "p.city", "P.City", "pX", "a\"b", "x`;\n--", "é", "漢", "", ".",
+        ];
+        let values = [
+            "NaN",
+            "inf",
+            "-1e308",
+            "0",
+            "",
+            " ",
+            "\u{0}",
+            "\u{202e}x",
+            "🙂🙂🙂",
+            "secretWORD99",
+        ];
+        for seed in 1..=1_000u64 {
+            let mut r = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+            let fields: Vec<FieldInfo> = (0..1 + r.next() % 6)
+                .map(|_| FieldInfo {
+                    name: r.pick(&names).to_string(),
+                    ..Default::default()
+                })
+                .collect();
+            let c = ContainerInfo {
+                name: r.pick(&["t", "T", "a\"b"]).to_string(),
+                fields,
+                ..Default::default()
+            };
+            let pick_list = |r: &mut Rng| -> Vec<String> {
+                (0..r.next() % 3)
+                    .map(|_| r.pick(&names).to_string())
+                    .collect()
+            };
+            let a = ProfileArgs {
+                budget: ProfileBudget {
+                    rows: 5,
+                    bytes: 1 << 20,
+                    ms: 1_000,
+                },
+                deadline: Instant::now() + Duration::from_secs(1),
+                exclude: BTreeMap::from([(c.name.to_lowercase(), pick_list(&mut r))]),
+                reveal: BTreeMap::from([(c.name.to_lowercase(), pick_list(&mut r))]),
+            };
+            let same: fn(&str, &str) -> bool = if seed % 2 == 0 {
+                |x, y| x.eq_ignore_ascii_case(y)
+            } else {
+                |x, y| x == y
+            };
+            let rows: Vec<Vec<Option<String>>> = (0..r.next() % 6)
+                .map(|_| {
+                    (0..c.fields.len())
+                        .map(|_| {
+                            (!r.next().is_multiple_of(4))
+                                .then(|| format!("{}{}", r.pick(&values), r.next() % 3))
+                        })
+                        .collect()
+                })
+                .collect();
+            let keys = BTreeMap::from([(c.name.clone(), vec![c.fields[0].name.clone()])]);
+            let mut asked: Vec<String> = Vec::new();
+            let pr = profile_containers(
+                std::slice::from_ref(&c),
+                &keys,
+                &a,
+                same,
+                |_, cols, order, _| {
+                    asked.extend(cols.iter().chain(order).map(|s| s.to_string()));
+                    Ok(Read {
+                        rows: rows.iter().map(|row| row[..cols.len()].to_vec()).collect(),
+                        bytes: 0,
+                        stopped: None,
+                        observed: BTreeMap::new(),
+                        columns: None,
+                    })
+                },
+            );
+            let excluded = |f: &str| {
+                a.exclude.iter().any(|(t, cols)| {
+                    same(t, &c.name)
+                        && cols.iter().any(|e| {
+                            same(e, f)
+                                || f.get(..e.len()).is_some_and(|h| same(h, e))
+                                    && f.as_bytes().get(e.len()) == Some(&b'.')
+                        })
+                })
+            };
+            let revealed = |f: &str| {
+                a.reveal
+                    .iter()
+                    .any(|(t, cols)| same(t, &c.name) && cols.iter().any(|e| same(e, f)))
+            };
+            for f in &asked {
+                assert!(!excluded(f), "seed {seed}: asked for excluded {f:?}");
+            }
+            let p = &pr.containers[&c.name];
+            assert_bounded(&pr);
+            for (f, fp) in &p.fields {
+                assert!(!excluded(f), "seed {seed}: kept excluded {f:?}");
+                if !revealed(f) {
+                    let json = serde_json::to_string(fp).unwrap();
+                    assert!(
+                        !json.contains("secretWORD"),
+                        "seed {seed}: {f:?} leaked {json}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_connector_names_a_refusal_the_same_way() {
+        assert_eq!(aikoql_postgres::NOT_PERMITTED, NOT_PERMITTED);
+        assert_eq!(aikoql_clickhouse::NOT_PERMITTED, NOT_PERMITTED);
+    }
+
+    #[test]
+    fn an_excluded_column_is_never_asked_for_or_kept() {
+        let field = |n: &str| FieldInfo {
+            name: n.into(),
+            ..Default::default()
+        };
+        let containers = vec![
+            ContainerInfo {
+                name: "Users".into(),
+                fields: ["id", "email", "P", "p.city", "pX", "ssn"]
+                    .map(field)
+                    .to_vec(),
+                ..Default::default()
+            },
+            ContainerInfo {
+                name: "orders".into(),
+                fields: ["sid", "oid", "total"].map(field).to_vec(),
+                ..Default::default()
+            },
+        ];
+        let keys = BTreeMap::from([
+            ("Users".to_string(), vec!["id".to_string()]),
+            (
+                "orders".to_string(),
+                vec!["oid".to_string(), "sid".to_string()],
+            ),
+        ]);
+        let a = ProfileArgs {
+            budget: ProfileBudget {
+                rows: 10,
+                bytes: 1 << 20,
+                ms: 4_000,
+            },
+            deadline: Instant::now() + Duration::from_secs(4),
+            // names match without regard to case here; "p" covers "P" and "p.city" but not "pX"
+            exclude: BTreeMap::from([(
+                "users".into(),
+                vec!["ID".into(), "p".into(), "SSN".into()],
+            )]),
+            reveal: BTreeMap::from([("users".into(), vec!["ssn".into()])]),
+        };
+        let mut asked: Vec<(String, Vec<String>, Vec<String>)> = Vec::new();
+        let pr = profile_containers(
+            &containers,
+            &keys,
+            &a,
+            |x, y| x.eq_ignore_ascii_case(y),
+            |c, cols, order, _| {
+                asked.push((
+                    c.name.clone(),
+                    cols.iter().map(|s| s.to_string()).collect(),
+                    order.iter().map(|s| s.to_string()).collect(),
+                ));
+                // a schemaless reader may name what it saw: an excluded name in its reply is dropped
+                let mut names: Vec<String> = cols.iter().map(|s| s.to_string()).collect();
+                if c.name == "Users" {
+                    names.push("SSN".into());
+                }
+                Ok(Read {
+                    rows: vec![vec![Some("v".into()); names.len()]],
+                    bytes: 1,
+                    stopped: None,
+                    observed: BTreeMap::new(),
+                    columns: Some(names),
+                })
+            },
+        );
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            asked,
+            vec![
+                // the key is excluded, so the read is not ordered by it
+                ("Users".into(), s(&["email", "pX"]), vec![]),
+                (
+                    "orders".into(),
+                    s(&["sid", "oid", "total"]),
+                    s(&["oid", "sid"])
+                ),
+            ]
+        );
+        let u = &pr.containers["Users"];
+        assert_eq!(u.profile.method, "first_rows");
+        assert_eq!(
+            u.fields.keys().collect::<Vec<_>>(),
+            vec!["email", "pX"],
+            "nothing excluded is kept, even revealed or named back"
+        );
+        for f in ["id", "P", "p.city", "ssn"] {
+            assert_eq!(
+                u.profile.unprofiled.get(f),
+                Some(&aikoql_ingestion::Unknown::Excluded),
+                "{f}"
+            );
+        }
+    }
+
+    /// What hostile values must never do to a profile: nothing kept is longer than the cut, and patterns
+    /// are shapes only.
+    fn assert_bounded(pr: &Profiles) {
+        for (name, c) in &pr.containers {
+            for (f, p) in &c.fields {
+                let kept = p
+                    .min
+                    .iter()
+                    .chain(p.max.iter())
+                    .chain(p.quantiles.iter().flatten())
+                    .chain(p.top_k.iter().flatten().map(|v| &v.value));
+                for v in kept {
+                    assert!(v.chars().count() <= PROFILE_CHARS, "{name}.{f}: {v:?}");
+                }
+                for pat in p.patterns.iter().flatten() {
+                    assert!(
+                        pat.value.chars().count() <= 32,
+                        "{name}.{f}: {:?}",
+                        pat.value
+                    );
+                    assert!(
+                        pat.value
+                            .chars()
+                            .all(|ch| matches!(ch, 'A' | 'a' | '9' | '?' | ' ')
+                                || ch.is_ascii_punctuation()),
+                        "{name}.{f}: {:?}",
+                        pat.value
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn hostile_sqlite_values_are_cut_counted_and_never_numbers_when_not_finite() {
+        let p = tmp_db("hostile-values");
+        make(
+            &p,
+            "CREATE TABLE h (id INTEGER PRIMARY KEY, big TEXT, uni TEXT, bin BLOB, num REAL);
+             INSERT INTO h VALUES
+               (1, replace(hex(zeroblob(500000)), '0', 'x'), '🙂é漢' || char(0x202e) || 'e' || char(0x301),
+                x'fffe00' || randomblob(200), 9e999),
+               (2, '', char(0), x'', -9e999),
+               (3, NULL, NULL, NULL, 1.5);",
+        );
+        let mut s = src("crm", SourceKind::Sqlite);
+        s.reveal = BTreeMap::from([(
+            "h".into(),
+            vec!["big".into(), "uni".into(), "bin".into(), "num".into()],
+        )]);
+        let (_, pr) = profile_with(&s, p.to_str().unwrap()).unwrap();
+        assert_bounded(&pr);
+        let h = &pr.containers["h"];
+        assert_eq!(
+            (h.profile.method.as_str(), h.profile.rows_read),
+            ("key_order", 3)
+        );
+        // a million characters arrive cut in the query, not read whole
+        assert!(
+            h.profile.bytes_read.unwrap() < 4 * 64 * 5,
+            "{:?}",
+            h.profile.bytes_read
+        );
+        assert_eq!(h.fields["big"].max.as_deref().map(str::len), Some(64));
+        // infinities are not numbers to measure: no outliers, and text order for min and max
+        assert!(h.fields["num"].outliers.is_none());
+        assert_eq!(h.fields["uni"].samples, 3);
+    }
+
+    #[test]
+    fn same_seed_same_profile() {
+        let p = profile_db("det");
+        let s = src("crm", SourceKind::Sqlite);
+        let a = profile_with(&s, p.to_str().unwrap()).unwrap().1;
+        let b = profile_with(&s, p.to_str().unwrap()).unwrap().1;
+        assert_eq!(
+            serde_json::to_string(&a.containers).unwrap(),
+            serde_json::to_string(&b.containers).unwrap()
+        );
+    }
+
+    #[test]
+    fn excluded_and_revealed_columns_follow_the_config() {
+        let p = profile_db("excl");
+        let mut s = src("crm", SourceKind::Sqlite);
+        // SQLite names match without regard to ASCII case
+        s.exclude = BTreeMap::from([
+            ("CUSTOMERS".into(), vec!["ssn".into(), "nope".into()]),
+            ("ghost".into(), vec!["x".into()]),
+        ]);
+        s.reveal = BTreeMap::from([("customers".into(), vec!["tier".into(), "SSN".into()])]);
+        let (meta, pr) = profile_with(&s, p.to_str().unwrap()).unwrap();
+        assert!(
+            meta.containers[0].fields.iter().any(|f| f.name == "SSN"),
+            "the schema still names an excluded column"
+        );
+        let c = &pr.containers["customers"];
+        assert!(!c.fields.contains_key("SSN"), "exclude wins over reveal");
+        assert_eq!(
+            c.profile.unprofiled.get("SSN"),
+            Some(&aikoql_ingestion::Unknown::Excluded)
+        );
+        assert_eq!(c.fields["tier"].top_k.as_ref().unwrap()[0].value, "gold");
+        assert_eq!(
+            c.fields["email"].unknown.get("min"),
+            Some(&aikoql_ingestion::Unknown::Privacy)
+        );
+        // an exclude entry that names nothing is reported: a typo there would leak a column
+        assert_eq!(
+            pr.unmatched_exclude,
+            vec![
+                ("CUSTOMERS".to_string(), "nope".to_string()),
+                ("ghost".to_string(), "x".to_string())
+            ]
+        );
+    }
+
+    #[test]
+    fn an_excluded_key_reads_first_rows_and_a_table_with_nothing_left_runs_no_query() {
+        let p = profile_db("exkey");
+        let mut s = src("crm", SourceKind::Sqlite);
+        s.exclude = BTreeMap::from([
+            ("customers".into(), vec!["id".into()]),
+            ("notes".into(), vec!["body".into()]),
+        ]);
+        let (_, pr) = profile_with(&s, p.to_str().unwrap()).unwrap();
+        assert_eq!(pr.containers["customers"].profile.method, "first_rows");
+        let n = &pr.containers["notes"];
+        assert_eq!(
+            (
+                n.profile.method.as_str(),
+                n.profile.rows_read,
+                n.profile.bytes_read
+            ),
+            ("none", 0, None)
+        );
+        assert!(n.fields.is_empty());
+        assert_eq!(
+            n.profile.unprofiled.get("body"),
+            Some(&aikoql_ingestion::Unknown::Excluded)
+        );
+    }
+
+    #[test]
+    fn a_profile_out_of_time_keeps_the_schema_and_says_budget() {
+        let p = profile_db("time");
+        let (meta, pr) =
+            profile_within(&src("crm", SourceKind::Sqlite), p.to_str().unwrap(), 0).unwrap();
+        assert_eq!(meta.containers.len(), 2);
+        assert_eq!(pr.containers.len(), 2);
+        for c in pr.containers.values() {
+            assert_eq!(
+                (c.profile.rows_read, c.profile.exhausted.as_deref()),
+                (0, Some("time"))
+            );
+            assert!(c.fields.is_empty());
+            assert!(
+                !c.profile.unprofiled.is_empty()
+                    && c.profile
+                        .unprofiled
+                        .values()
+                        .all(|u| *u == aikoql_ingestion::Unknown::Budget),
+                "{:?}",
+                c.profile.unprofiled
+            );
         }
     }
 
@@ -951,7 +2239,7 @@ mod tests {
             .all(|f| f.provenance == aikoql_ingestion::Provenance::Observed));
         let p = f(&sample, "age").profile.unwrap();
         assert_eq!(p.types, ["Int32", "Null"]);
-        assert!((p.presence_ratio - 0.9).abs() < 1e-9 && p.samples == 10);
+        assert!((p.presence_ratio.unwrap() - 0.9).abs() < 1e-9 && p.samples == 10);
         assert_eq!(
             f(&sample, "age").data_type,
             "Int32",
@@ -991,6 +2279,60 @@ mod tests {
             .all(|f| f.profile.is_none()));
     }
 
+    /// A connector reports a statistic only when it measured it. Neo4j's schema procedure gives types and
+    /// whether a property is on every node, never how many nodes were looked at, so presence and nulls are
+    /// unknown with their reason, not 0.0 or 1.0 from zero samples. Mongo measures both over its sample.
+    #[test]
+    fn unsupported_statistic_is_unknown() {
+        let props = vec![
+            aikoql_neo4j::LabelProp {
+                name: "name".into(),
+                types: vec!["String".into()],
+                mandatory: true,
+            },
+            aikoql_neo4j::LabelProp {
+                name: "nick".into(),
+                types: vec!["String".into()],
+                mandatory: false,
+            },
+        ];
+        for f in map_neo4j("Person", &props, Mode::Sample).fields {
+            let p = serde_json::to_value(f.profile.as_ref().unwrap()).unwrap();
+            for stat in ["presence_ratio", "null_ratio"] {
+                assert!(
+                    p.get(stat).is_none(),
+                    "{}: {stat} was invented: {p}",
+                    f.name
+                );
+                assert_eq!(p["unknown"][stat], "unsupported", "{}: {p}", f.name);
+            }
+            assert_eq!(p["samples"], 0, "{p}");
+            assert_eq!(p["types"], serde_json::json!(["String"]));
+        }
+        let stat = |name: &str, present: u64| aikoql_mongodb::FieldStats {
+            name: name.into(),
+            types: vec!["String".into()],
+            present,
+            nulls: 0,
+            samples: 4,
+        };
+        let stats = vec![stat("_id", 4), stat("nick", 2)];
+        for f in map_mongo("people", &stats, Mode::Sample).fields {
+            let p = serde_json::to_value(f.profile.as_ref().unwrap()).unwrap();
+            assert!(p.get("unknown").is_none(), "{p}");
+            assert_eq!(p["samples"], 4);
+            let want = if f.name == "nick" { 0.5 } else { 1.0 };
+            assert_eq!(p["presence_ratio"], want, "{}: {p}", f.name);
+            assert_eq!(p["null_ratio"], 0.0);
+        }
+        for c in [
+            map_neo4j("Person", &props, Mode::Schema),
+            map_mongo("people", &stats, Mode::Schema),
+        ] {
+            assert!(c.fields.iter().all(|f| f.profile.is_none()));
+        }
+    }
+
     fn ch_table(name: &str, engine: &str, dependents: &[&str]) -> aikoql_clickhouse::TableSchema {
         aikoql_clickhouse::TableSchema {
             name: name.into(),
@@ -1007,6 +2349,7 @@ mod tests {
             },
             dependents: dependents.iter().map(|d| d.to_string()).collect(),
             skip_indexes: Vec::new(),
+            skip_indexes_unknown: false,
         }
     }
 
@@ -1074,6 +2417,7 @@ mod tests {
             as_select: String::new(),
             dependents: Vec::new(),
             skip_indexes: Vec::new(),
+            skip_indexes_unknown: false,
         };
         let c = map_clickhouse(&t);
         assert_eq!(
@@ -1287,6 +2631,362 @@ mod tests {
         std::env::var(var).ok().filter(|v| !v.trim().is_empty())
     }
 
+    /// A fresh database `db` set up by `setup` (run as its owner; `{role}` names the role), and a login
+    /// role `role` with only what `setup` grants it. The role's DSN, and a reset that drops both.
+    fn pg_role_db(admin: &str, db: &str, role: &str, setup: &str) -> (String, impl Fn() + use<>) {
+        let (admin_s, db_s, role_s) = (admin.to_string(), db.to_string(), role.to_string());
+        // one statement each: DROP DATABASE cannot run inside the transaction a batch opens
+        let reset = move || {
+            let mut c = postgres::Client::connect(&admin_s, postgres::NoTls).unwrap();
+            for q in [
+                // FORCE: an abandoned call may still hold a connection
+                format!("DROP DATABASE IF EXISTS {db_s} WITH (FORCE)"),
+                format!("DROP ROLE IF EXISTS {role_s}"),
+            ] {
+                c.batch_execute(&q).unwrap();
+            }
+        };
+        reset();
+        let mut c = postgres::Client::connect(admin, postgres::NoTls).unwrap();
+        c.batch_execute(&format!("CREATE DATABASE {db}")).unwrap();
+        c.batch_execute(&format!("CREATE ROLE {role} LOGIN PASSWORD 'role-only'"))
+            .unwrap();
+        let in_db = |user: &str| {
+            let mut kept: Vec<String> = admin
+                .split_whitespace()
+                .filter(|kv| {
+                    !["user=", "password=", "dbname="]
+                        .iter()
+                        .any(|k| kv.starts_with(k))
+                })
+                .map(String::from)
+                .collect();
+            kept.push(format!("user={user} password=role-only dbname={db}"));
+            kept.join(" ")
+        };
+        let owner = admin.replace("dbname=knowledge", &format!("dbname={db}"));
+        postgres::Client::connect(&owner, postgres::NoTls)
+            .unwrap()
+            .batch_execute(&setup.replace("{role}", role))
+            .unwrap();
+        (in_db(role), reset)
+    }
+
+    #[test]
+    fn live_postgres_an_excluded_column_the_role_cannot_read_is_never_asked_for() {
+        let Some(admin) = live("AIKOQL_TEST_PG_DSN") else {
+            return;
+        };
+        // the role may read id and name; "SSN" is only referenceable, so it is visible but unreadable
+        let (reader, reset) = pg_role_db(
+            &admin,
+            "src_excl_pg",
+            "src_excl_reader",
+            r#"CREATE SCHEMA hr;
+               CREATE TABLE hr.staff (id INT PRIMARY KEY, name TEXT, "SSN" TEXT);
+               INSERT INTO hr.staff SELECT i, 'n' || (i % 7), 'ssn-' || i FROM generate_series(1, 500) i;
+               GRANT USAGE ON SCHEMA hr TO {role};
+               GRANT SELECT (id, name) ON hr.staff TO {role};
+               GRANT REFERENCES ("SSN") ON hr.staff TO {role};"#,
+        );
+        let mut s = src("pg", SourceKind::Postgres);
+        s.exclude = BTreeMap::from([("staff".into(), vec!["SSN".into()])]);
+        let (meta, pr) = profile_with(&s, &reader).unwrap();
+        assert!(
+            meta.containers[0].fields.iter().any(|f| f.name == "SSN"),
+            "the schema still names the excluded column"
+        );
+        assert_eq!(
+            serde_json::to_string(&meta).unwrap(),
+            serde_json::to_string(&introspect_with(&s, &reader, Mode::Sample).unwrap()).unwrap()
+        );
+        // a denied read would surface only as an unprofiled table, so the read itself must have happened
+        let staff = &pr.containers["staff"];
+        assert_eq!(
+            (staff.profile.method.as_str(), staff.profile.rows_read),
+            ("key_order", 100)
+        );
+        assert_eq!(staff.fields["name"].samples, 100);
+        assert_eq!(
+            staff.profile.unprofiled.get("SSN"),
+            Some(&aikoql_ingestion::Unknown::Excluded)
+        );
+        // without the exclusion the same role is refused: the grant is what proves the column was not read
+        s.exclude.clear();
+        let (_, open) = profile_with(&s, &reader).unwrap();
+        let staff = &open.containers["staff"].profile;
+        assert_eq!((staff.method.as_str(), staff.rows_read), ("none", 0));
+        assert_eq!(
+            staff.unprofiled.get("name"),
+            Some(&aikoql_ingestion::Unknown::NotPermitted),
+            "a refused read says so"
+        );
+        reset();
+    }
+
+    #[test]
+    fn live_postgres_a_cancelled_profile_stops_its_source_query() {
+        let Some(admin) = live("AIKOQL_TEST_PG_DSN") else {
+            return;
+        };
+        let (dsn, reset) = pg_role_db(
+            &admin,
+            "src_cancel_pg",
+            "src_cancel_reader",
+            "CREATE TABLE t (id INT PRIMARY KEY, v TEXT);
+             INSERT INTO t SELECT i, 'v' || i FROM generate_series(1, 1000) i;
+             GRANT SELECT ON t TO {role};",
+        );
+        let owner = admin.replace("dbname=knowledge", "dbname=src_cancel_pg");
+        // another session holds the table, so the profile's read waits on the lock; dropping the
+        // client (a panic included) ends the session and frees it
+        let mut locker = postgres::Client::connect(&owner, postgres::NoTls).unwrap();
+        locker
+            .batch_execute("BEGIN; LOCK TABLE t IN ACCESS EXCLUSIVE MODE")
+            .unwrap();
+        let mut watch = postgres::Client::connect(&admin, postgres::NoTls).unwrap();
+        let waiting = |watch: &mut postgres::Client| -> i64 {
+            watch
+                .query_one(
+                    "SELECT count(*) FROM pg_stat_activity WHERE datname = 'src_cancel_pg' \
+                     AND state = 'active' AND query LIKE 'SELECT left(%'",
+                    &[],
+                )
+                .unwrap()
+                .get(0)
+        };
+        let s = src("pg", SourceKind::Postgres);
+        let gate = std::sync::Arc::new(Gate::new(2));
+        let started = Instant::now();
+        let g = gate.clone();
+        let caller = std::thread::spawn(move || {
+            g.run(Duration::from_millis(200), move || {
+                profile_within(&s, &dsn, 2_000).map(|_| ())
+            })
+        });
+        // the run is really blocked at the source before it is given up
+        let seen = Instant::now() + Duration::from_secs(2);
+        while waiting(&mut watch) == 0 && Instant::now() < seen {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(waiting(&mut watch), 1, "the sample is waiting on the lock");
+        let e = caller.join().unwrap().unwrap_err();
+        assert!(e.starts_with("timed out"), "{e}");
+        assert_eq!(gate.stuck(), 1);
+        // given up, the read still ends at the source within its own time share, lock still held
+        let bound = started + Duration::from_millis(2_000 + 1_000);
+        while (waiting(&mut watch) > 0 || gate.stuck() > 0) && Instant::now() < bound {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(waiting(&mut watch), 0, "the source query still runs");
+        assert_eq!(gate.stuck(), 0, "the abandoned call came home");
+        locker.batch_execute("ROLLBACK").unwrap();
+        drop(locker);
+        reset();
+    }
+
+    #[test]
+    fn live_postgres_a_select_only_role_still_sees_the_keys() {
+        let Some(admin) = live("AIKOQL_TEST_PG_DSN") else {
+            return;
+        };
+        // the usual discovery role: it may read, and owns nothing
+        let (dsn, reset) = pg_role_db(
+            &admin,
+            "src_keys_pg",
+            "src_keys_reader",
+            "CREATE SCHEMA hr;
+             CREATE TABLE hr.pairs (b INT, a INT, note TEXT, PRIMARY KEY (a, b));
+             INSERT INTO hr.pairs SELECT 20001 - i, i, 'x' FROM generate_series(1, 20000) i;
+             GRANT USAGE ON SCHEMA hr TO {role};
+             GRANT SELECT ON hr.pairs TO {role};",
+        );
+        let mut s = src("pg", SourceKind::Postgres);
+        s.reveal = BTreeMap::from([("pairs".into(), vec!["a".into()])]);
+        let (meta, pr) = profile_with(&s, &dsn).unwrap();
+        let keys: Vec<&str> = meta.containers[0]
+            .fields
+            .iter()
+            .filter(|f| f.is_primary_key)
+            .map(|f| f.name.as_str())
+            .collect();
+        assert_eq!(keys, ["b", "a"], "both key columns, in column order");
+        let pairs = &pr.containers["pairs"];
+        assert_eq!(pairs.profile.method, "key_order");
+        // key order (a, b): a = 1..=100
+        assert_eq!(pairs.fields["a"].max.as_deref(), Some("100"));
+        reset();
+    }
+
+    #[test]
+    fn live_postgres_hostile_values_are_cut_counted_and_never_numbers_when_not_finite() {
+        let Some(admin) = live("AIKOQL_TEST_PG_DSN") else {
+            return;
+        };
+        let (dsn, reset) = pg_role_db(
+            &admin,
+            "src_hostile_pg",
+            "src_hostile_reader",
+            r#"CREATE TABLE h (id INT PRIMARY KEY, f FLOAT8, n NUMERIC, ts TIMESTAMPTZ, big TEXT,
+                               bin BYTEA, doc JSONB, uni TEXT, arr INT[]);
+               INSERT INTO h VALUES
+                 (1, 'NaN', 'NaN', 'infinity', repeat('x', 1000000), '\xfffe00'::bytea,
+                  (SELECT (repeat('{"a":', 100) || '1' || repeat('}', 100))::jsonb),
+                  '🙂é漢' || chr(8238) || 'e' || chr(769), ARRAY[1, NULL, 3]),
+                 (2, 'Infinity', 'Infinity', '-infinity', '', '\x'::bytea, 'null'::jsonb, chr(1), '{}'),
+                 (3, '-Infinity', '-Infinity', NULL, NULL, NULL, NULL, NULL, NULL);
+               GRANT SELECT ON h TO {role};"#,
+        );
+        let mut s = src("pg", SourceKind::Postgres);
+        s.reveal = BTreeMap::from([(
+            "h".into(),
+            ["f", "n", "ts", "big", "bin", "doc", "uni", "arr"]
+                .map(String::from)
+                .to_vec(),
+        )]);
+        let (_, pr) = profile_with(&s, &dsn).unwrap();
+        assert_bounded(&pr);
+        let h = &pr.containers["h"];
+        assert_eq!(
+            (h.profile.method.as_str(), h.profile.rows_read),
+            ("key_order", 3)
+        );
+        assert!(
+            h.profile.bytes_read.unwrap() < 9 * 64 * 3 * 4,
+            "{:?}",
+            h.profile.bytes_read
+        );
+        for f in ["f", "n"] {
+            assert!(
+                h.fields[f].outliers.is_none(),
+                "{f}: not finite, not a number"
+            );
+        }
+        assert_eq!(h.fields["doc"].samples, 3);
+        reset();
+    }
+
+    #[test]
+    fn live_postgres_no_select_privilege_still_discovers_the_schema() {
+        let Some(admin) = live("AIKOQL_TEST_PG_DSN") else {
+            return;
+        };
+        // every column is visible (REFERENCES) and none is readable (no SELECT anywhere)
+        let (reader, reset) = pg_role_db(
+            &admin,
+            "src_nosel_pg",
+            "src_nosel_reader",
+            r#"CREATE TABLE staff (id INT PRIMARY KEY, name TEXT);
+               INSERT INTO staff SELECT i, 'n' || i FROM generate_series(1, 50) i;
+               GRANT REFERENCES (id, name) ON staff TO {role};"#,
+        );
+        let s = src("pg", SourceKind::Postgres);
+        let (meta, pr) = profile_with(&s, &reader).unwrap();
+        let names: Vec<&str> = meta.containers[0]
+            .fields
+            .iter()
+            .map(|f| f.name.as_str())
+            .collect();
+        assert_eq!(names, ["id", "name"]);
+        assert_eq!(
+            serde_json::to_string(&meta).unwrap(),
+            serde_json::to_string(&introspect_with(&s, &reader, Mode::Sample).unwrap()).unwrap()
+        );
+        let staff = &pr.containers["staff"];
+        assert_eq!(
+            (
+                staff.profile.method.as_str(),
+                staff.profile.rows_read,
+                staff.profile.exhausted.as_deref()
+            ),
+            ("none", 0, None)
+        );
+        assert!(staff.fields.is_empty());
+        for f in ["id", "name"] {
+            assert_eq!(
+                staff.profile.unprofiled.get(f),
+                Some(&aikoql_ingestion::Unknown::NotPermitted),
+                "{f}"
+            );
+        }
+        reset();
+    }
+
+    #[test]
+    fn live_postgres_profile_mode_reads_within_budget_and_matches_names_exactly() {
+        let Some(admin) = live("AIKOQL_TEST_PG_DSN") else {
+            return;
+        };
+        let mut c = postgres::Client::connect(&admin, postgres::NoTls).unwrap();
+        c.batch_execute("DROP DATABASE IF EXISTS src_profile_pg")
+            .unwrap();
+        c.batch_execute("CREATE DATABASE src_profile_pg").unwrap();
+        let private = admin.replace("dbname=knowledge", "dbname=src_profile_pg");
+        postgres::Client::connect(&private, postgres::NoTls)
+            .unwrap()
+            .batch_execute(
+                r#"CREATE SCHEMA hr;
+                   CREATE TABLE hr.staff (id INT PRIMARY KEY, name TEXT, "SSN" TEXT);
+                   INSERT INTO hr.staff SELECT i, 'n' || (i % 7), 'ssn-' || i FROM generate_series(1, 500) i;
+                   CREATE TABLE notes (body TEXT); INSERT INTO notes VALUES ('a'), ('b');
+                   CREATE VIEW staff_v AS SELECT name FROM hr.staff;
+                   CREATE TABLE pairs (b INT, a INT, PRIMARY KEY (a, b));
+                   INSERT INTO pairs SELECT 20001 - i, i FROM generate_series(1, 20000) i;"#,
+            )
+            .unwrap();
+        let mut s = src("pg", SourceKind::Postgres);
+        // quoted Postgres names keep their case: "ssn" is not the column "SSN"
+        s.exclude = BTreeMap::from([("staff".into(), vec!["SSN".into(), "ssn".into()])]);
+        s.reveal = BTreeMap::from([
+            ("staff".into(), vec!["name".into()]),
+            ("pairs".into(), vec!["a".into()]),
+        ]);
+        let (meta, pr) = profile_with(&s, &private).unwrap();
+        // a composite key reads in key order (a, b), not column order (b, a)
+        assert_eq!(
+            pr.containers["pairs"].fields["a"].max.as_deref(),
+            Some("100")
+        );
+        assert_eq!(
+            serde_json::to_string(&meta).unwrap(),
+            serde_json::to_string(&introspect_with(&s, &private, Mode::Sample).unwrap()).unwrap()
+        );
+        let staff = &pr.containers["staff"];
+        assert_eq!(
+            (
+                staff.profile.method.as_str(),
+                staff.profile.rows_read,
+                staff.profile.exhausted.as_deref()
+            ),
+            ("key_order", 100, Some("rows"))
+        );
+        assert_eq!(
+            staff.profile.unprofiled.get("SSN"),
+            Some(&aikoql_ingestion::Unknown::Excluded)
+        );
+        assert!(!staff.fields.contains_key("SSN"));
+        assert_eq!(staff.fields["name"].distinct, Some(7));
+        assert!(staff.fields["name"].top_k.is_some(), "revealed");
+        assert_eq!(
+            pr.unmatched_exclude,
+            vec![("staff".to_string(), "ssn".to_string())]
+        );
+        let notes = &pr.containers["notes"].profile;
+        assert_eq!((notes.method.as_str(), notes.rows_read), ("first_rows", 2));
+        // a view runs a query of its own: it keeps its schema and is not sampled
+        let view = &pr.containers["staff_v"].profile;
+        assert_eq!((view.method.as_str(), view.rows_read), ("none", 0));
+        assert_eq!(
+            view.unprofiled.get("name"),
+            Some(&aikoql_ingestion::Unknown::Unsupported)
+        );
+        let (_, late) = profile_within(&s, &private, 0).unwrap();
+        assert!(late
+            .containers
+            .values()
+            .all(|c| c.profile.rows_read == 0 && c.profile.exhausted.as_deref() == Some("time")));
+    }
+
     #[test]
     fn live_postgres_reports_composite_keys_uniques_schema_and_is_read_only() {
         let Some(dsn) = live("AIKOQL_TEST_PG_DSN") else {
@@ -1339,6 +3039,429 @@ mod tests {
     }
 
     #[test]
+    fn live_mongo_profiles_the_fields_of_the_documents_it_read() {
+        use mongodb::bson::{doc, Document};
+        let Some(uri) = live("AIKOQL_TEST_MONGO_URI") else {
+            return;
+        };
+        // "rare" is in 2 of 10000 documents, both among the first by _id: a random schema sample of 100
+        // almost never sees it, the profile's own documents always do
+        let docs: Vec<Document> = (0..10_000i64)
+            .map(|i| {
+                let mut d = doc! {"_id": i, "v": i % 3};
+                if i < 2 {
+                    d.insert("rare", "r");
+                }
+                d
+            })
+            .collect();
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let client = mongodb::Client::with_uri_str(&uri).await.unwrap();
+            let db = client.database("src_profile_mongo_sparse");
+            db.drop().await.unwrap();
+            for chunk in docs.chunks(5_000) {
+                db.collection::<Document>("c")
+                    .insert_many(chunk.to_vec())
+                    .await
+                    .unwrap();
+            }
+        });
+        let mut s = src("m", SourceKind::Mongodb);
+        s.database = Some("src_profile_mongo_sparse".into());
+        let runs: Vec<String> = (0..3)
+            .map(|_| serde_json::to_string(&profile_with(&s, &uri).unwrap().1).unwrap())
+            .collect();
+        assert!(
+            runs.iter().all(|r| *r == runs[0]),
+            "the profile changed between runs"
+        );
+        let (_, pr) = profile_with(&s, &uri).unwrap();
+        let rare = &pr.containers["c"].fields["rare"];
+        assert_eq!((rare.presence_ratio, rare.samples), (Some(0.02), 100));
+    }
+
+    #[test]
+    fn live_mongo_hostile_documents_are_cut_counted_and_never_numbers_when_not_finite() {
+        use mongodb::bson::{doc, spec::BinarySubtype, Binary, Bson, Document};
+        let Some(uri) = live("AIKOQL_TEST_MONGO_URI") else {
+            return;
+        };
+        let mut deep = doc! {"leaf": 1};
+        for _ in 0..90 {
+            deep = doc! {"a": deep};
+        }
+        let wide: Document = (0..3_000)
+            .map(|i| (format!("k{i}"), Bson::Int32(i)))
+            .collect();
+        let docs = vec![
+            doc! {"_id": 1, "f": f64::NAN, "big": "x".repeat(1_000_000),
+            "bin": Binary { subtype: BinarySubtype::Generic, bytes: vec![0xff, 0xfe, 0, 0xc3] },
+            "uni": "🙂é漢\u{202e}e\u{301}", "deep": deep, "a.b": "dotted"},
+            doc! {"_id": 2, "f": f64::INFINITY, "big": "", "uni": "\u{1}", "wide": wide},
+            doc! {"_id": 3, "f": f64::NEG_INFINITY, "big": Bson::Null},
+        ];
+        let name = format!("src_hostile_mongo_{}", std::process::id());
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let client = mongodb::Client::with_uri_str(&uri).await.unwrap();
+            let db = client.database(&name);
+            db.drop().await.unwrap();
+            db.collection::<Document>("h")
+                .insert_many(docs)
+                .await
+                .unwrap();
+        });
+        let mut s = src("m", SourceKind::Mongodb);
+        s.database = Some(name.clone());
+        s.reveal = BTreeMap::from([(
+            "h".into(),
+            ["f", "big", "bin", "uni", "deep", "a.b"]
+                .map(String::from)
+                .to_vec(),
+        )]);
+        let (meta, pr) = profile_with(&s, &uri).unwrap();
+        // the schema pass keeps the first fields by name, and says its list was cut
+        let hc = meta.containers.iter().find(|c| c.name == "h").unwrap();
+        assert_eq!(hc.fields.len(), MAX_FIELDS);
+        assert!(hc.fields_truncated && meta.truncated);
+        assert!(hc.fields.iter().any(|f| f.name == "_id"));
+        assert_bounded(&pr);
+        let h = &pr.containers["h"];
+        assert_eq!(
+            (h.profile.method.as_str(), h.profile.rows_read),
+            ("key_order", 3)
+        );
+        // 3000 tiny fields in one document: the field budget keeps the record smaller than what was read
+        assert_eq!(h.fields.len(), MAX_FIELDS);
+        assert_eq!(h.profile.exhausted.as_deref(), Some("fields"));
+        let size = serde_json::to_string(h).unwrap().len() as u64;
+        assert!(size < h.profile.bytes_read.unwrap(), "{size} bytes stored");
+        // nesting past the walker's depth is one opaque field, not a deeper path
+        assert!(
+            h.fields.keys().all(|k| k.split('.').count() <= 66),
+            "a path past the depth cap"
+        );
+        assert!(h.fields["f"].outliers.is_none(), "not finite, not a number");
+        rt.block_on(async {
+            let client = mongodb::Client::with_uri_str(&uri).await.unwrap();
+            client.database(&name).drop().await.unwrap();
+        });
+    }
+
+    #[test]
+    fn live_mongo_profile_mode_keeps_presence_and_never_reads_excluded_paths() {
+        use mongodb::bson::{doc, Document};
+        let Some(uri) = live("AIKOQL_TEST_MONGO_URI") else {
+            return;
+        };
+        let docs: Vec<Document> = (0..500i64)
+            .map(|i| {
+                let mut d = doc! {
+                    "_id": i,
+                    "name": format!("n{}", i % 7),
+                    "ssn": format!("CANARY-{i}"),
+                    "p": {"secret": format!("CANARY-p{i}"), "city": "Oslo"},
+                };
+                if i % 2 == 0 {
+                    d.insert("nick", format!("k{i}"));
+                }
+                d
+            })
+            .collect();
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let client = mongodb::Client::with_uri_str(&uri).await.unwrap();
+            let db = client.database("src_profile_mongo");
+            db.drop().await.unwrap();
+            db.collection::<Document>("people")
+                .insert_many(docs)
+                .await
+                .unwrap();
+        });
+        let mut s = src("m", SourceKind::Mongodb);
+        s.database = Some("src_profile_mongo".into());
+        s.sample_limit = 100;
+        // Mongo names are case-sensitive; a parent path covers its children
+        s.exclude = BTreeMap::from([(
+            "people".into(),
+            vec!["ssn".into(), "p.secret".into(), "SSN".into()],
+        )]);
+        // "p" is revealed: its raw value would show "p.secret" if the server had sent it
+        s.reveal = BTreeMap::from([("people".into(), vec!["name".into(), "p".into()])]);
+        let (_, pr) = profile_with(&s, &uri).unwrap();
+        let people = &pr.containers["people"];
+        assert_eq!(
+            people.fields["p"].top_k.as_ref().unwrap()[0].value,
+            r#"{"city":"Oslo"}"#
+        );
+        assert_eq!(
+            (
+                people.profile.method.as_str(),
+                people.profile.rows_read,
+                people.profile.exhausted.as_deref()
+            ),
+            ("key_order", 100, Some("rows"))
+        );
+        for hidden in ["ssn", "p.secret"] {
+            assert_eq!(
+                people.profile.unprofiled.get(hidden),
+                Some(&aikoql_ingestion::Unknown::Excluded),
+                "{hidden}"
+            );
+        }
+        let json = serde_json::to_string(&pr).unwrap();
+        assert!(
+            !json.contains("CANARY"),
+            "an excluded value reached the profile"
+        );
+        // missing is not null: half the documents have no nick, none has a null one
+        let nick = &people.fields["nick"];
+        assert_eq!(
+            (nick.presence_ratio, nick.null_ratio, nick.samples),
+            (Some(0.5), Some(0.0), 100)
+        );
+        assert_eq!(nick.distinct, Some(50));
+        assert_eq!(nick.types, ["String"]);
+        assert_eq!(people.fields["name"].distinct, Some(7));
+        assert!(people.fields["name"].top_k.is_some(), "revealed");
+        assert_eq!(people.fields["p.city"].distinct, Some(1));
+        assert_eq!(
+            pr.unmatched_exclude,
+            vec![("people".to_string(), "SSN".to_string())]
+        );
+        let again = profile_with(&s, &uri).unwrap().1;
+        assert_eq!(
+            serde_json::to_string(&again).unwrap(),
+            json,
+            "same seed, same profile"
+        );
+    }
+
+    #[test]
+    fn live_clickhouse_profile_mode_reads_within_budget_and_matches_names_exactly() {
+        let Some(url) = live("AIKOQL_TEST_CLICKHOUSE_URL") else {
+            return;
+        };
+        let (scheme, rest) = url.split_once("://").unwrap();
+        let (ui, host) = rest.rsplit_once('@').unwrap();
+        let (u, pw) = ui.split_once(':').unwrap();
+        for sql in [
+            "DROP DATABASE IF EXISTS src_profile_ch",
+            "CREATE DATABASE src_profile_ch",
+            "CREATE TABLE src_profile_ch.staff (id UInt64, name String, SSN String) ENGINE = MergeTree ORDER BY id",
+            "INSERT INTO src_profile_ch.staff SELECT number + 1, concat('n', toString(number % 7)), concat('ssn-', toString(number)) FROM numbers(500)",
+            "CREATE TABLE src_profile_ch.notes (body String) ENGINE = MergeTree ORDER BY tuple()",
+            "INSERT INTO src_profile_ch.notes VALUES ('a'), ('b')",
+        ] {
+            ureq::post(&format!("{scheme}://{host}/"))
+                .set("X-ClickHouse-User", u)
+                .set("X-ClickHouse-Key", pw)
+                .send_string(sql)
+                .unwrap();
+        }
+        let mut s = src("ch", SourceKind::Clickhouse);
+        s.database = Some("src_profile_ch".into());
+        // ClickHouse names are case-sensitive: "ssn" is not the column "SSN"
+        s.exclude = BTreeMap::from([("staff".into(), vec!["SSN".into(), "ssn".into()])]);
+        s.reveal = BTreeMap::from([("staff".into(), vec!["name".into()])]);
+        let (meta, pr) = profile_with(&s, &url).unwrap();
+        assert_eq!(
+            serde_json::to_string(&meta).unwrap(),
+            serde_json::to_string(&introspect_with(&s, &url, Mode::Sample).unwrap()).unwrap()
+        );
+        let staff = &pr.containers["staff"];
+        assert_eq!(
+            (
+                staff.profile.method.as_str(),
+                staff.profile.rows_read,
+                staff.profile.exhausted.as_deref()
+            ),
+            ("key_order", 100, Some("rows"))
+        );
+        assert_eq!(
+            staff.profile.unprofiled.get("SSN"),
+            Some(&aikoql_ingestion::Unknown::Excluded)
+        );
+        assert_eq!(staff.fields["name"].distinct, Some(7));
+        assert_eq!(staff.fields["id"].min.as_deref(), None, "not revealed");
+        assert_eq!(
+            pr.unmatched_exclude,
+            vec![("staff".to_string(), "ssn".to_string())]
+        );
+        let notes = &pr.containers["notes"].profile;
+        assert_eq!((notes.method.as_str(), notes.rows_read), ("first_rows", 2));
+    }
+
+    #[test]
+    fn live_clickhouse_the_query_log_shows_an_excluded_column_was_never_read() {
+        let Some(url) = live("AIKOQL_TEST_CLICKHOUSE_URL") else {
+            return;
+        };
+        let (scheme, rest) = url.split_once("://").unwrap();
+        let (ui, host) = rest.rsplit_once('@').unwrap();
+        let (u, pw) = ui.split_once(':').unwrap();
+        let ch = |sql: &str| {
+            ureq::post(&format!("{scheme}://{host}/"))
+                .set("X-ClickHouse-User", u)
+                .set("X-ClickHouse-Key", pw)
+                .send_string(sql)
+                .unwrap()
+                .into_string()
+                .unwrap()
+        };
+        // a database of this run only, so the log rows of earlier runs do not count
+        let db = format!("src_excl_ch_{}", std::process::id());
+        for sql in [
+            format!("DROP DATABASE IF EXISTS {db}"),
+            format!("CREATE DATABASE {db}"),
+            format!("CREATE TABLE {db}.staff (id UInt64, name String, SSN String) ENGINE = MergeTree ORDER BY id"),
+            format!("INSERT INTO {db}.staff SELECT number + 1, concat('n', toString(number % 7)), concat('ssn-', toString(number)) FROM numbers(500)"),
+        ] {
+            ch(&sql);
+        }
+        let mut s = src("ch", SourceKind::Clickhouse);
+        s.database = Some(db.clone());
+        s.exclude = BTreeMap::from([("staff".into(), vec!["SSN".into()])]);
+        let (_, pr) = profile_with(&s, &url).unwrap();
+        let staff = &pr.containers["staff"];
+        assert_eq!(
+            (staff.profile.method.as_str(), staff.profile.rows_read),
+            ("key_order", 100)
+        );
+        ch("SYSTEM FLUSH LOGS");
+        // the server's own record of the columns each finished read of this database touched
+        let read = ch(&format!(
+            "SELECT arrayStringConcat(columns, ',') FROM system.query_log \
+             WHERE type = 'QueryFinish' AND query_kind = 'Select' AND has(databases, '{db}') FORMAT TSV"
+        ));
+        let rows: Vec<&str> = read.lines().collect();
+        assert!(
+            rows.iter().any(|r| r.contains(&format!("{db}.staff.name"))),
+            "the profile read is in the log: {rows:?}"
+        );
+        assert!(
+            rows.iter().all(|r| !r.contains(&format!("{db}.staff.SSN"))),
+            "SSN was read: {rows:?}"
+        );
+        ch(&format!("DROP DATABASE IF EXISTS {db}"));
+    }
+
+    #[test]
+    fn live_clickhouse_a_show_only_user_still_discovers_with_indexes_unknown() {
+        let Some(url) = live("AIKOQL_TEST_CLICKHOUSE_URL") else {
+            return;
+        };
+        let (scheme, rest) = url.split_once("://").unwrap();
+        let (ui, host) = rest.rsplit_once('@').unwrap();
+        let (u, pw) = ui.split_once(':').unwrap();
+        let ch = |sql: &str| {
+            ureq::post(&format!("{scheme}://{host}/"))
+                .set("X-ClickHouse-User", u)
+                .set("X-ClickHouse-Key", pw)
+                .send_string(sql)
+                .map_err(|e| e.to_string())
+        };
+        let (db, user) = (
+            format!("src_show_ch_{}", std::process::id()),
+            format!("src_show_{}", std::process::id()),
+        );
+        if ch(&format!("DROP USER IF EXISTS {user}")).is_err() {
+            eprintln!("skipped: the test user cannot manage users (set CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1)");
+            return;
+        }
+        for sql in [
+            format!("DROP DATABASE IF EXISTS {db}"),
+            format!("CREATE DATABASE {db}"),
+            format!("CREATE TABLE {db}.staff (id UInt64, name String, INDEX idx_name name TYPE bloom_filter GRANULARITY 4) ENGINE = MergeTree ORDER BY id"),
+            format!("CREATE USER {user} IDENTIFIED BY 'show-only-pw'"),
+            format!("GRANT SHOW ON {db}.* TO {user}"),
+        ] {
+            ch(&sql).unwrap();
+        }
+        let mut s = src("ch", SourceKind::Clickhouse);
+        s.database = Some(db.clone());
+        let shown = format!("{scheme}://{user}:show-only-pw@{host}");
+        let meta = introspect_with(&s, &shown, Mode::Schema);
+        let full = introspect_with(&s, &url, Mode::Schema);
+        let _ = ch(&format!("DROP USER IF EXISTS {user}"));
+        let _ = ch(&format!("DROP DATABASE IF EXISTS {db}"));
+        let meta = meta.unwrap();
+        let staff = meta.containers.iter().find(|c| c.name == "staff").unwrap();
+        assert_eq!(staff.fields.len(), 2);
+        assert_eq!(
+            (staff.indexes.len(), staff.indexes_unknown.as_deref()),
+            (0, Some(aikoql_clickhouse::NOT_PERMITTED))
+        );
+        let full = full.unwrap();
+        let staff = full.containers.iter().find(|c| c.name == "staff").unwrap();
+        assert_eq!(
+            (staff.indexes.len(), staff.indexes_unknown.as_deref()),
+            (1, None)
+        );
+        assert_ne!(meta.fingerprint(), full.fingerprint());
+    }
+
+    #[test]
+    fn live_clickhouse_hostile_values_are_cut_counted_and_never_numbers_when_not_finite() {
+        let Some(url) = live("AIKOQL_TEST_CLICKHOUSE_URL") else {
+            return;
+        };
+        let (scheme, rest) = url.split_once("://").unwrap();
+        let (ui, host) = rest.rsplit_once('@').unwrap();
+        let (u, pw) = ui.split_once(':').unwrap();
+        let ch = |sql: &str| {
+            ureq::post(&format!("{scheme}://{host}/"))
+                .set("X-ClickHouse-User", u)
+                .set("X-ClickHouse-Key", pw)
+                .send_string(sql)
+                .unwrap();
+        };
+        let db = format!("src_hostile_ch_{}", std::process::id());
+        for sql in [
+            format!("DROP DATABASE IF EXISTS {db}"),
+            format!("CREATE DATABASE {db}"),
+            format!(
+                "CREATE TABLE {db}.h (id UInt64, f Float64, big String, bin String, uni String, \
+                 arr Array(Nullable(String)), m Map(String, String), d Date32) ENGINE = MergeTree ORDER BY id"
+            ),
+            format!(
+                "INSERT INTO {db}.h VALUES \
+                 (1, nan, repeat('x', 1000000), unhex('FFFE00C3'), concat('🙂é漢', char(226, 128, 174), 'é'), \
+                  ['a', NULL], map('k', 'v'), '2299-12-31'), \
+                 (2, inf, '', '', char(1), [], map(), '1900-01-01'), \
+                 (3, -inf, 'x', unhex('80'), '', [NULL], map('', ''), '1970-01-01')"
+            ),
+        ] {
+            ch(&sql);
+        }
+        let mut s = src("ch", SourceKind::Clickhouse);
+        s.database = Some(db.clone());
+        s.reveal = BTreeMap::from([(
+            "h".into(),
+            ["f", "big", "bin", "uni", "arr", "m", "d"]
+                .map(String::from)
+                .to_vec(),
+        )]);
+        let (_, pr) = profile_with(&s, &url).unwrap();
+        assert_bounded(&pr);
+        let h = &pr.containers["h"];
+        assert_eq!(
+            (h.profile.method.as_str(), h.profile.rows_read),
+            ("key_order", 3)
+        );
+        assert!(
+            h.profile.bytes_read.unwrap() < 8 * 64 * 3 * 4,
+            "{:?}",
+            h.profile.bytes_read
+        );
+        assert!(h.fields["f"].outliers.is_none(), "not finite, not a number");
+        assert_eq!(
+            h.fields["bin"].samples, 3,
+            "bytes that are not UTF-8 are still read"
+        );
+        ch(&format!("DROP DATABASE IF EXISTS {db}"));
+    }
+
+    #[test]
     fn live_clickhouse_reports_keys_and_wrapped_types() {
         let (Some(url), Some(db)) = (
             live("AIKOQL_TEST_CLICKHOUSE_URL"),
@@ -1376,6 +3499,132 @@ mod tests {
     }
 
     #[test]
+    fn live_neo4j_hostile_properties_are_cut_counted_and_never_numbers_when_not_finite() {
+        let (Some(uri), Some(user), Some(pass)) = (
+            live("AIKOQL_TEST_NEO4J_URI"),
+            live("AIKOQL_TEST_NEO4J_USER"),
+            live("AIKOQL_TEST_NEO4J_PASSWORD"),
+        ) else {
+            return;
+        };
+        let auth = format!(
+            "Basic {}",
+            aikoql_neo4j::base64_encode(&format!("{user}:{pass}"))
+        );
+        let lbl = format!("HostileProps_{}", std::process::id());
+        // the endpoint answers 200 with the errors in the body
+        let tx = |statement: String| {
+            let r: serde_json::Value =
+                ureq::post(&format!("{}/db/neo4j/tx/commit", uri.trim_end_matches('/')))
+                    .set("Authorization", &auth)
+                    .send_json(serde_json::json!({"statements": [{"statement": statement}]}))
+                    .unwrap()
+                    .into_json()
+                    .unwrap();
+            assert_eq!(r["errors"], serde_json::json!([]), "{statement}");
+        };
+        tx(format!("MATCH (n:`{lbl}`) DETACH DELETE n"));
+        tx(format!(
+            "CREATE (:`{lbl}` {{f: 0.0 / 0.0, big: reduce(s = '', i IN range(1, 20) | s + s + 'x'), \
+               uni: '🙂é漢\\u202eé', list: [1, 2, 3], when: datetime('2299-12-31T00:00:00Z')}}), \
+             (:`{lbl}` {{f: 1.0 / 0.0, big: '', uni: '\\u0001'}}), \
+             (:`{lbl}` {{f: -1.0 / 0.0}})"
+        ));
+        let conn = uri.replacen("://", &format!("://{user}:{pass}@"), 1);
+        let mut s = src("g", SourceKind::Neo4j);
+        s.reveal = BTreeMap::from([(
+            lbl.clone(),
+            ["f", "big", "uni", "list", "when"]
+                .map(String::from)
+                .to_vec(),
+        )]);
+        let result = profile_with(&s, &conn);
+        tx(format!("MATCH (n:`{lbl}`) DETACH DELETE n"));
+        let (_, pr) = result.unwrap();
+        let mine = Profiles {
+            containers: pr
+                .containers
+                .into_iter()
+                .filter(|(k, _)| *k == lbl)
+                .collect(),
+            unmatched_exclude: vec![],
+        };
+        assert_bounded(&mine);
+        let h = &mine.containers[&lbl];
+        assert_eq!(
+            (h.profile.method.as_str(), h.profile.rows_read),
+            ("first_rows", 3)
+        );
+        assert!(h.fields["f"].outliers.is_none(), "not finite, not a number");
+    }
+
+    #[test]
+    fn live_neo4j_profile_mode_measures_presence_and_never_names_excluded_properties() {
+        let (Some(uri), Some(user), Some(pass)) = (
+            live("AIKOQL_TEST_NEO4J_URI"),
+            live("AIKOQL_TEST_NEO4J_USER"),
+            live("AIKOQL_TEST_NEO4J_PASSWORD"),
+        ) else {
+            return;
+        };
+        let auth = format!(
+            "Basic {}",
+            aikoql_neo4j::base64_encode(&format!("{user}:{pass}"))
+        );
+        let body = serde_json::json!({"statements": [
+            {"statement": "MATCH (n:ProfPerson) DETACH DELETE n"},
+            {"statement": "UNWIND range(0, 299) AS i CREATE (p:ProfPerson {name: 'n' + (i % 7), ssn: 'CANARY-' + i}) \
+                           FOREACH (_ IN CASE WHEN i % 2 = 0 THEN [1] ELSE [] END | SET p.nick = 'k' + i)"},
+        ]});
+        ureq::post(&format!("{}/db/neo4j/tx/commit", uri.trim_end_matches('/')))
+            .set("Authorization", &auth)
+            .send_json(&body)
+            .unwrap();
+        let conn = uri.replacen("://", &format!("://{user}:{pass}@"), 1);
+        let mut s = src("g", SourceKind::Neo4j);
+        s.exclude = BTreeMap::from([("ProfPerson".into(), vec!["ssn".into()])]);
+        s.reveal = BTreeMap::from([("ProfPerson".into(), vec!["name".into()])]);
+        let (meta, pr) = profile_with(&s, &conn).unwrap();
+        // only this test's label: other live tests create labels in the same database meanwhile
+        let mine = |m: &ConnectorMetadata| {
+            let c = m
+                .containers
+                .iter()
+                .find(|c| c.name == "ProfPerson")
+                .unwrap();
+            serde_json::to_string(c).unwrap()
+        };
+        assert_eq!(
+            mine(&meta),
+            mine(&introspect_with(&s, &conn, Mode::Sample).unwrap())
+        );
+        let p = &pr.containers["ProfPerson"];
+        assert_eq!(
+            (p.profile.method.as_str(), p.profile.rows_read),
+            ("first_rows", 100)
+        );
+        assert_eq!(
+            p.profile.unprofiled.get("ssn"),
+            Some(&aikoql_ingestion::Unknown::Excluded)
+        );
+        assert!(!serde_json::to_string(&pr).unwrap().contains("CANARY"));
+        // a measured presence replaces sample mode's unknown; Neo4j stores no nulls
+        let nick = &p.fields["nick"];
+        assert_eq!((nick.null_ratio, nick.samples), (Some(0.0), 100));
+        assert!(nick.presence_ratio.is_some_and(|r| r > 0.0 && r < 1.0));
+        assert!(!nick.unknown.contains_key("presence_ratio"));
+        assert_eq!(nick.types, ["String"]);
+        assert_eq!(p.fields["name"].distinct, Some(7));
+        assert!(p.fields["name"].top_k.is_some(), "revealed");
+        ureq::post(&format!("{}/db/neo4j/tx/commit", uri.trim_end_matches('/')))
+            .set("Authorization", &auth)
+            .send_json(serde_json::json!({"statements": [
+                {"statement": "MATCH (n:ProfPerson) DETACH DELETE n"}
+            ]}))
+            .unwrap();
+    }
+
+    #[test]
     fn live_neo4j_reports_label_properties_and_relationship_patterns() {
         let (Some(uri), Some(user), Some(pass)) = (
             live("AIKOQL_TEST_NEO4J_URI"),
@@ -1397,7 +3646,15 @@ mod tests {
             .send_json(&body)
             .unwrap();
         let conn = uri.replacen("://", &format!("://{user}:{pass}@"), 1);
-        let m = introspect_with(&src("g", SourceKind::Neo4j), &conn, Mode::Sample).unwrap();
+        let m = introspect_with(&src("g", SourceKind::Neo4j), &conn, Mode::Sample);
+        // the nodes go before any assertion: left behind, they show up in every later discovery of this server
+        ureq::post(&format!("{}/db/neo4j/tx/commit", uri.trim_end_matches('/')))
+            .set("Authorization", &auth)
+            .send_json(serde_json::json!({"statements": [
+                {"statement": "MATCH (n:T7Person) DETACH DELETE n"}
+            ]}))
+            .unwrap();
+        let m = m.unwrap();
         let person = m.containers.iter().find(|c| c.name == "T7Person").unwrap();
         assert!(
             !person

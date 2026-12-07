@@ -12,6 +12,7 @@ pub(crate) mod store;
 pub(crate) mod testkit;
 
 use serde::Deserialize;
+use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -48,6 +49,9 @@ fn d_timeout() -> u64 {
 fn d_rows() -> u64 {
     10_000
 }
+fn d_profile_bytes() -> u64 {
+    1 << 20
+}
 
 /// One `[[sources]]` entry. The connection string is never in the file: `url_env`
 /// NAMES the environment variable that holds it (a path for SQLite).
@@ -67,6 +71,16 @@ pub(crate) struct SourceConfig {
     pub timeout_secs: u64,
     #[serde(default = "d_rows")]
     pub import_max_rows: u64,
+    /// Profile mode reads at most this many value bytes from one container.
+    #[serde(default = "d_profile_bytes")]
+    pub profile_max_bytes: u64,
+    /// Columns profile mode never reads, by container: `[sources.exclude] customers = ["ssn"]`.
+    /// A map, not `"container.column"`: container and field names may themselves hold dots.
+    #[serde(default)]
+    pub exclude: BTreeMap<String, Vec<String>>,
+    /// Columns whose raw values (min, max, quantiles, top values) a profile may keep.
+    #[serde(default)]
+    pub reveal: BTreeMap<String, Vec<String>>,
 }
 
 impl SourceConfig {
@@ -123,6 +137,17 @@ impl SourceConfig {
         }
         if !(1..=100_000_000).contains(&self.import_max_rows) {
             return bad("import_max_rows must be 1-100000000");
+        }
+        if !(1..=64 << 20).contains(&self.profile_max_bytes) {
+            return bad("profile_max_bytes must be 1-67108864");
+        }
+        for (what, map) in [("exclude", &self.exclude), ("reveal", &self.reveal)] {
+            if map
+                .iter()
+                .any(|(t, cols)| !plain(t) || cols.iter().any(|c| !plain(c)))
+            {
+                return bad(&format!("{what} names must be 1-128 printable characters"));
+            }
         }
         Ok(())
     }
@@ -366,6 +391,9 @@ mod config_tests {
             max_containers: d_containers(),
             timeout_secs: d_timeout(),
             import_max_rows: d_rows(),
+            profile_max_bytes: d_profile_bytes(),
+            exclude: BTreeMap::new(),
+            reveal: BTreeMap::new(),
         }
     }
 
@@ -382,6 +410,83 @@ mod config_tests {
             ),
             (100, 500, 15, 10_000)
         );
+    }
+
+    #[test]
+    fn profile_settings_parse_and_are_checked() {
+        let cfg: SourceConfig = toml::from_str(
+            r#"
+name = "crm"
+kind = "sqlite"
+url_env = "CRM"
+profile_max_bytes = 4096
+[exclude]
+customers = ["ssn"]
+[reveal]
+orders = ["total", "status"]
+"#,
+        )
+        .unwrap();
+        assert!(cfg.validate().is_ok());
+        assert_eq!(cfg.profile_max_bytes, 4096);
+        assert_eq!(cfg.exclude["customers"], ["ssn"]);
+        assert_eq!(cfg.reveal["orders"], ["total", "status"]);
+        let d = src("crm", SourceKind::Sqlite);
+        assert_eq!(d.profile_max_bytes, 1 << 20);
+        assert!(d.exclude.is_empty() && d.reveal.is_empty());
+        let named = |k: &str, cols: &[&str]| {
+            std::collections::BTreeMap::from([(
+                k.to_string(),
+                cols.iter().map(|c| c.to_string()).collect::<Vec<_>>(),
+            )])
+        };
+        let bad = [
+            (
+                "bytes zero",
+                SourceConfig {
+                    profile_max_bytes: 0,
+                    ..d.clone()
+                },
+            ),
+            (
+                "bytes too many",
+                SourceConfig {
+                    profile_max_bytes: (64 << 20) + 1,
+                    ..d.clone()
+                },
+            ),
+            (
+                "empty table",
+                SourceConfig {
+                    exclude: named("", &["a"]),
+                    ..d.clone()
+                },
+            ),
+            (
+                "empty column",
+                SourceConfig {
+                    exclude: named("t", &[""]),
+                    ..d.clone()
+                },
+            ),
+            (
+                "control",
+                SourceConfig {
+                    exclude: named("t", &["a\n"]),
+                    ..d.clone()
+                },
+            ),
+            (
+                "long",
+                SourceConfig {
+                    reveal: named("t", &[&"x".repeat(129)]),
+                    ..d.clone()
+                },
+            ),
+        ];
+        for (what, cfg) in bad {
+            assert!(cfg.validate().is_err(), "{what}");
+        }
     }
 
     #[test]

@@ -1,0 +1,93 @@
+error[E0599]: no method named `sample_rows` found for struct `PostgresConnector` in the current scope
+  --> crates/providers/postgres/tests/sample_rows.rs:56:10
+   |
+55 |       let s = c
+   |  _____________-
+56 | |         .sample_rows(None, "t", &["name", "note"], &["id"], 50, 64, 1 << 20, 60_000)
+   | |         -^^^^^^^^^^^ method not found in `PostgresConnector`
+   | |_________|
+   |
+
+error[E0599]: no method named `sample_rows` found for struct `PostgresConnector` in the current scope
+  --> crates/providers/postgres/tests/sample_rows.rs:65:10
+   |
+64 |       let first = c
+   |  _________________-
+65 | |         .sample_rows(None, "t", &["name"], &[], 50, 64, 1 << 20, 60_000)
+   | |         -^^^^^^^^^^^ method not found in `PostgresConnector`
+   | |_________|
+   |
+
+error[E0599]: no method named `sample_rows` found for struct `PostgresConnector` in the current scope
+  --> crates/providers/postgres/tests/sample_rows.rs:78:10
+   |
+77 |       let s = c
+   |  _____________-
+78 | |         .sample_rows(None, "t", &["note"], &[], 1_000, 10, 1 << 20, 60_000)
+   | |         -^^^^^^^^^^^ method not found in `PostgresConnector`
+   | |_________|
+   |
+
+error[E0599]: no method named `sample_rows` found for struct `PostgresConnector` in the current scope
+  --> crates/providers/postgres/tests/sample_rows.rs:87:10
+   |
+86 |       let s = c
+   |  _____________-
+87 | |         .sample_rows(None, "t", &["note"], &["id"], 5_000, 64, 2_000, 60_000)
+   | |         -^^^^^^^^^^^ method not found in `PostgresConnector`
+   | |_________|
+   |
+
+error[E0599]: no method named `sample_rows` found for struct `PostgresConnector` in the current scope
+   --> crates/providers/postgres/tests/sample_rows.rs:110:10
+    |
+109 |       let s = c
+    |  _____________-
+110 | |         .sample_rows(None, "v", &["a", "b", "c", "d", "e"], &[], 10, 64, 1 << 20, 60_000)
+    | |         -^^^^^^^^^^^ method not found in `PostgresConnector`
+    | |_________|
+    |
+
+error[E0599]: no method named `sample_rows` found for struct `PostgresConnector` in the current scope
+   --> crates/providers/postgres/tests/sample_rows.rs:139:10
+    |
+138 |       let s = c
+    |  _____________-
+139 | |         .sample_rows(
+    | |         -^^^^^^^^^^^ method not found in `PostgresConnector`
+    | |_________|
+    |
+
+error[E0599]: no method named `sample_rows` found for struct `PostgresConnector` in the current scope
+   --> crates/providers/postgres/tests/sample_rows.rs:155:10
+    |
+154 |       let staff = c
+    |  _________________-
+155 | |         .sample_rows(Some("hr"), "staff", &["name"], &["id"], 5, 64, 1 << 20, 60_000)
+    | |         -^^^^^^^^^^^ method not found in `PostgresConnector`
+    | |_________|
+    |
+
+error[E0599]: no method named `sample_rows` found for struct `PostgresConnector` in the current scope
+   --> crates/providers/postgres/tests/sample_rows.rs:159:10
+    |
+158 |       assert!(c
+    |  _____________-
+159 | |         .sample_rows(None, "no_such", &["a"], &[], 5, 64, 1 << 20, 60_000)
+    | |         -^^^^^^^^^^^ method not found in `PostgresConnector`
+    | |_________|
+    |
+
+error[E0599]: no method named `sample_rows` found for struct `PostgresConnector` in the current scope
+   --> crates/providers/postgres/tests/sample_rows.rs:173:10
+    |
+172 |       let s = c
+    |  _____________-
+173 | |         .sample_rows(None, "t", &["name"], &["note"], 10, 64, 1 << 20, 1)
+    | |         -^^^^^^^^^^^ method not found in `PostgresConnector`
+    | |_________|
+    |
+
+For more information about this error, try `rustc --explain E0599`.
+error: could not compile `aikoql-postgres` (test "sample_rows") due to 9 previous errors
+EXIT=101

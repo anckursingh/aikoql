@@ -2107,6 +2107,7 @@ pub(crate) fn prometheus_metrics(
         storage_metrics
     ) + &crate::observability::prometheus_tool_metrics()
         + &crate::observability::prometheus_recall_metrics()
+        + &crate::observability::prometheus_source_metrics()
 }
 
 // ---------------------------------------------------------------------------

@@ -1,0 +1,20 @@
+
+running 1 test
+sources::introspect::tests::live_neo4j_profile_mode_measures_presence_and_never_names_excluded_properties --- FAILED
+
+failures:
+
+---- sources::introspect::tests::live_neo4j_profile_mode_measures_presence_and_never_names_excluded_properties stdout ----
+
+thread 'sources::introspect::tests::live_neo4j_profile_mode_measures_presence_and_never_names_excluded_properties' (24543990) panicked at crates/services/api/mcp/src/sources/introspect.rs:2223:50:
+called `Result::unwrap()` on an `Err` value: "source g: profile mode is not supported for neo4j yet"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    sources::introspect::tests::live_neo4j_profile_mode_measures_presence_and_never_names_excluded_properties
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 604 filtered out; finished in 0.14s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

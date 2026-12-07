@@ -1,0 +1,20 @@
+
+running 1 test
+sources::service::tests::discovery_reports_rows_bytes_and_duration --- FAILED
+
+failures:
+
+---- sources::service::tests::discovery_reports_rows_bytes_and_duration stdout ----
+
+thread 'sources::service::tests::discovery_reports_rows_bytes_and_duration' (24656196) panicked at crates/services/api/mcp/src/sources/service.rs:277:36:
+aikoql_source_profile_rows_total missing
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    sources::service::tests::discovery_reports_rows_bytes_and_duration
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 624 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

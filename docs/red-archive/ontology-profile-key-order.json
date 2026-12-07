@@ -1,0 +1,9 @@
+{
+  "id": "ontology-profile-key-order",
+  "pre_fix_commit": "1c37bdea2c1fd0e5acd35d9b40e9f35b077500d9",
+  "command": "env PATH=/Users/pukku/.cargo/bin:/Users/pukku/.rustup/toolchains/esp/xtensa-esp-elf/esp-16.1.0_20260609/xtensa-esp-elf/bin:/Users/pukku/.rustup/toolchains/esp/xtensa-esp-elf/esp-16.1.0_20260609/xtensa-esp-elf/bin:/Users/pukku/.cargo/bin:/Users/pukku/.local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/System/Cryptexes/App/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/local/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/appleinternal/bin:/pkg/env/global/bin:/Library/Apple/usr/bin:/opt/homebrew/bin:/Users/pukku/.rustup/toolchains/esp/xtensa-esp-elf/esp-16.1.0_20260609/xtensa-esp-elf/bin:/Users/pukku/.cargo/bin:/Users/pukku/.local/bin:/opt/homebrew/sbin:/Users/pukku/.docker/bin:/Users/pukku/.docker/bin AIKOQL_TEST_PG_DSN=host=127.0.0.1 port=5433 user=aikoql password=aikoql-dev-only dbname=knowledge cargo test -q -p aikoql --bin aikoql sources::introspect::tests::",
+  "captured_at": "2026-12-06T06:57:46Z",
+  "captured_head": "1c37bdea2c1fd0e5acd35d9b40e9f35b077500d9",
+  "exit_code": 101,
+  "note": "RED: a composite key (a, b) declared as columns (b, a) was ordered in column order: the SQLite and live Postgres samples read a = 19901..20000 (max 20000) instead of a = 1..100. GREEN: each connector gives its key in key order (SQLite PRAGMA pk position, Postgres key_column_usage ordinal_position, ClickHouse the plain-column prefix of its primary key, Mongo _id) and the profile loop orders by it."
+}

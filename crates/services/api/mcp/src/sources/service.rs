@@ -1,6 +1,6 @@
 //! `GET /api/v1/sources` and `POST /api/v1/sources/discover`.
 
-use super::introspect::{introspect_source, Mode};
+use super::introspect::{introspect_source, profile_ceiling, profile_source, Mode};
 use super::{args_obj, audit, find_source, name_arg, store, tenant_arg, INVALID};
 use crate::{json, Kernel, J};
 
@@ -38,9 +38,14 @@ pub(crate) fn tool_sources_discover(k: &Kernel, args: &J, db_path: &str) -> Resu
             args,
             "discovered",
             &format!(
-                "source={} changed={} fp={}",
+                "source={} changed={}{} ms={} fp={}",
                 r["source"].as_str().unwrap_or(""),
                 r["changed"],
+                match (r.get("rows_read"), r.get("bytes_read")) {
+                    (Some(rows), Some(bytes)) => format!(" rows={rows} bytes={bytes}"),
+                    _ => String::new(),
+                },
+                r["duration_ms"],
                 r["fingerprint"]
                     .as_str()
                     .unwrap_or("")
@@ -67,16 +72,32 @@ fn discover(k: &Kernel, args: &J) -> Result<J, String> {
     let o = args_obj(args)?;
     let name = name_arg(o.get("source"), "source")?;
     let tenant = tenant_arg(o)?;
+    // None: profile mode
     let mode = match o.get("mode") {
-        None | Some(J::Null) => Mode::Schema,
-        Some(J::String(m)) if m == "schema" => Mode::Schema,
-        Some(J::String(m)) if m == "sample" => Mode::Sample,
-        _ => return Err(format!("{INVALID}mode must be \"schema\" or \"sample\"")),
+        None | Some(J::Null) => Some(Mode::Schema),
+        Some(J::String(m)) if m == "schema" => Some(Mode::Schema),
+        Some(J::String(m)) if m == "sample" => Some(Mode::Sample),
+        Some(J::String(m)) if m == "profile" => None,
+        _ => {
+            return Err(format!(
+                "{INVALID}mode must be \"schema\", \"sample\" or \"profile\""
+            ))
+        }
     };
+    if mode.is_some() && o.get("budget").is_some_and(|b| !b.is_null()) {
+        return Err(format!("{INVALID}budget applies to mode \"profile\" only"));
+    }
     let src = find_source(&name, tenant.as_deref())?;
-    let meta = introspect_source(&src, mode)?;
+    let started = std::time::Instant::now();
+    let (meta, profiles) = match mode {
+        Some(mode) => (introspect_source(&src, mode)?, None),
+        None => {
+            let (meta, profiles) = profile_source(&src, budget_arg(o.get("budget"), &src)?)?;
+            (meta, Some(profiles))
+        }
+    };
     let out = store::record_snapshot(k, &src, &meta)?;
-    Ok(json!({
+    let mut reply = json!({
         "source": src.name,
         "changed": out.changed,
         "fingerprint": out.fingerprint,
@@ -87,7 +108,141 @@ fn discover(k: &Kernel, args: &J) -> Result<J, String> {
         "references": meta.references.len(),
         "truncated": meta.truncated,
         "version": meta.version,
-    }))
+        "warnings": warnings(src.kind, &meta),
+    });
+    let (mut rows, mut bytes) = (0u64, 0u64);
+    if let Some(p) = &profiles {
+        let written = store::record_profiles(k, &src, p)?;
+        for c in p.containers.values() {
+            rows = rows.saturating_add(c.profile.rows_read);
+            bytes = bytes.saturating_add(c.profile.bytes_read.unwrap_or(0));
+        }
+        reply["profiled"] = json!(p.containers.len());
+        reply["profiles_written"] = json!(written);
+        reply["unmatched_exclude"] = json!(p.unmatched_exclude);
+        reply["rows_read"] = json!(rows);
+        reply["bytes_read"] = json!(bytes);
+    }
+    let elapsed = started.elapsed();
+    reply["duration_ms"] = json!(u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX));
+    let mode = match mode {
+        Some(Mode::Schema) => "schema",
+        Some(Mode::Sample) => "sample",
+        None => "profile",
+    };
+    crate::observability::record_source_discovery(mode, rows, bytes, elapsed);
+    Ok(reply)
+}
+
+/// A profile budget `{rows?, bytes?, ms?}`: each a whole number from 1 to the source's own limit, which
+/// fills in what the caller leaves out. A caller can only ask for less than the operator allows.
+fn budget_arg(
+    v: Option<&J>,
+    src: &super::SourceConfig,
+) -> Result<aikoql_ingestion::ProfileBudget, String> {
+    let mut b = profile_ceiling(src);
+    let Some(v) = v.filter(|v| !v.is_null()) else {
+        return Ok(b);
+    };
+    let o = v
+        .as_object()
+        .ok_or_else(|| format!("{INVALID}budget must be an object of rows, bytes and ms"))?;
+    for (key, value) in o {
+        let slot = match key.as_str() {
+            "rows" => &mut b.rows,
+            "bytes" => &mut b.bytes,
+            "ms" => &mut b.ms,
+            _ => return Err(format!("{INVALID}budget takes rows, bytes and ms only")),
+        };
+        let max = *slot;
+        *slot = value
+            .as_u64()
+            .filter(|n| (1..=max).contains(n))
+            .ok_or_else(|| format!("{INVALID}budget.{key} must be 1-{max} (the source's limit)"))?;
+    }
+    Ok(b)
+}
+
+/// `POST /api/v1/sources/profiles {source, tenant?}`: the profiles the last profile run stored.
+pub(crate) fn tool_sources_profiles(k: &Kernel, args: &J, db_path: &str) -> Result<J, String> {
+    let result = (|| -> Result<J, String> {
+        let o = args_obj(args)?;
+        let name = name_arg(o.get("source"), "source")?;
+        let src = find_source(&name, tenant_arg(o)?.as_deref())?;
+        let profiles = store::latest_profiles(k, &src)?;
+        Ok(json!({"source": src.name, "profiles": profiles}))
+    })();
+    let source = args.get("source").and_then(|s| s.as_str()).unwrap_or("?");
+    match &result {
+        Ok(r) => audit(
+            db_path,
+            args,
+            "read",
+            &format!(
+                "source={source} profiles={}",
+                r["profiles"].as_object().map_or(0, |m| m.len())
+            ),
+        ),
+        Err(e) => audit(
+            db_path,
+            args,
+            "error",
+            &format!(
+                "source={source} reason={}",
+                e.chars().take(60).collect::<String>()
+            ),
+        ),
+    }
+    result
+}
+
+/// What the caller should know about a discovery that still succeeded: indexes the source's user may not
+/// read (reported as unknown, not as none), and field lists cut at the field maximum.
+pub(super) fn warnings(
+    kind: super::SourceKind,
+    meta: &aikoql_ingestion::ConnectorMetadata,
+) -> Vec<String> {
+    let count = |n: usize| format!("{n} container{}", if n == 1 { "" } else { "s" });
+    let list = |names: &[&str]| {
+        let more = if names.len() > 10 { ", ..." } else { "" };
+        format!("{}{more}", names[..names.len().min(10)].join(", "))
+    };
+    let mut by_reason: std::collections::BTreeMap<&str, Vec<&str>> = Default::default();
+    for c in &meta.containers {
+        if let Some(why) = &c.indexes_unknown {
+            by_reason.entry(why).or_default().push(&c.name);
+        }
+    }
+    let hint = match kind {
+        super::SourceKind::Clickhouse => {
+            "; grant the source's user SELECT ON system.data_skipping_indices to see them"
+        }
+        _ => "",
+    };
+    let mut out: Vec<String> = by_reason
+        .into_iter()
+        .map(|(why, names)| {
+            format!(
+                "indexes of {} are unknown ({why}): {}{hint}",
+                count(names.len()),
+                list(&names)
+            )
+        })
+        .collect();
+    let cut: Vec<&str> = meta
+        .containers
+        .iter()
+        .filter(|c| c.fields_truncated)
+        .map(|c| c.name.as_str())
+        .collect();
+    if !cut.is_empty() {
+        out.push(format!(
+            "fields of {} were cut to the first fields by name; the rest are unknown: {}",
+            count(cut.len()),
+            list(&cut)
+        ));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -95,7 +250,10 @@ mod tests {
     use super::*;
     use crate::json;
     use crate::sources::testkit::*;
-    use crate::sources::{with_test_sources, INVALID};
+    use crate::sources::{with_test_sources, SourceConfig, INVALID};
+    use aikoql_kernel::StorageEngine;
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
 
     fn run<R>(name: &str, tenant: Option<&str>, db: &std::path::Path, f: impl FnOnce() -> R) -> R {
         with_test_sources(
@@ -136,6 +294,463 @@ mod tests {
             );
             assert_eq!(third["previous_fingerprint"], first["fingerprint"]);
         });
+    }
+
+    #[test]
+    fn profile_mode_keeps_profiles_apart_from_the_schema() {
+        let k = kernel();
+        let db = crm_db("prof");
+        run("crm", None, &db, || {
+            let src = find_source("crm", None).unwrap();
+            let first =
+                tool_sources_discover(&k, &json!({"source": "crm", "mode": "profile"}), "x")
+                    .unwrap();
+            assert_eq!(
+                first["changed"], true,
+                "the first run records the schema too"
+            );
+            assert_eq!(first["profiled"], 2);
+            assert_eq!(first["profiles_written"], 2);
+            assert_eq!(first["unmatched_exclude"], json!([]));
+            let stored = store::latest_profiles(&k, &src).unwrap();
+            assert_eq!(stored["customers"].profile.rows_read, 1);
+            assert_eq!(stored["orders"].profile.rows_read, 0);
+            // the profile never moves the fingerprint: a schema run after it is no change
+            let schema = tool_sources_discover(&k, &json!({"source": "crm"}), "x").unwrap();
+            assert_eq!(
+                (schema["changed"].clone(), schema["fingerprint"].clone()),
+                (json!(false), first["fingerprint"].clone())
+            );
+            let before = head(&k);
+            let again =
+                tool_sources_discover(&k, &json!({"source": "crm", "mode": "profile"}), "x")
+                    .unwrap();
+            assert_eq!(
+                (again["changed"].clone(), again["profiles_written"].clone()),
+                (json!(false), json!(0))
+            );
+            assert_eq!(head(&k), before, "an unchanged profile writes nothing");
+            make(&db, "INSERT INTO orders VALUES (1, 1, 9.5);");
+            let grown =
+                tool_sources_discover(&k, &json!({"source": "crm", "mode": "profile"}), "x")
+                    .unwrap();
+            assert_eq!(
+                (grown["changed"].clone(), grown["profiles_written"].clone()),
+                (json!(false), json!(1)),
+                "new rows refresh the profile, not the schema"
+            );
+            assert_eq!(
+                store::latest_profiles(&k, &src).unwrap()["orders"]
+                    .profile
+                    .rows_read,
+                1
+            );
+            // a container that leaves the source takes its profile with it, whichever mode notices
+            make(&db, "DROP TABLE orders;");
+            tool_sources_discover(&k, &json!({"source": "crm"}), "x").unwrap();
+            let left = store::latest_profiles(&k, &src).unwrap();
+            assert_eq!(left.keys().collect::<Vec<_>>(), ["customers"]);
+        });
+    }
+
+    #[test]
+    fn no_raw_value_of_a_hidden_column_is_stored_or_returned() {
+        let engine = Arc::new(aikoql_kernel::MemoryEngine::new());
+        let k = Arc::new(
+            Kernel::open(
+                engine.clone(),
+                Arc::new(aikoql_kernel::ManualClock::new(10_000)),
+                0xBEEF,
+            )
+            .unwrap(),
+        );
+        let db = tmp_db("raw");
+        make(
+            &db,
+            "CREATE TABLE people (id INTEGER PRIMARY KEY, email TEXT, secret TEXT, tier TEXT);
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 50)
+             INSERT INTO people SELECT i, 'canaryMail' || i || '@q.test', 'canarySecret' || i,
+                 'canaryTier' || (i % 2) FROM n;",
+        );
+        let mut src = sqlite_source("crm", None);
+        src.exclude = BTreeMap::from([("people".into(), vec!["secret".into()])]);
+        src.reveal = BTreeMap::from([("people".into(), vec!["tier".into(), "secret".into()])]);
+        with_test_sources(vec![src], vec![("crm".into(), conn(&db))], || {
+            let reply =
+                tool_sources_discover(&k, &json!({"source": "crm", "mode": "profile"}), "x")
+                    .unwrap();
+            assert_eq!(reply["profiles_written"], 1);
+            // every byte the store holds, keys and values, as the engine has them
+            let stored: Vec<u8> = engine
+                .scan(b"")
+                .unwrap()
+                .into_iter()
+                .flat_map(|(key, value)| key.into_iter().chain(value))
+                .collect();
+            let held = |text: &[u8], needle: &str| {
+                text.windows(needle.len()).any(|w| w == needle.as_bytes())
+            };
+            // a revealed column's values are stored as written: the scan can see a value when one is there
+            assert!(held(&stored, "canaryTier1"), "revealed values are kept");
+            let sent = reply.to_string();
+            for hidden in ["canaryMail", "canarySecret"] {
+                assert!(!held(&stored, hidden), "{hidden} was stored");
+                assert!(!sent.contains(hidden), "{hidden} was returned");
+            }
+        });
+    }
+
+    #[test]
+    fn indexes_that_could_not_be_read_come_back_as_a_warning() {
+        use aikoql_ingestion::{ConnectorMetadata, ContainerInfo};
+        let c = |name: &str, unknown: Option<&str>| ContainerInfo {
+            name: name.into(),
+            indexes_unknown: unknown.map(String::from),
+            ..Default::default()
+        };
+        let meta = ConnectorMetadata {
+            containers: vec![
+                c("a", Some("not permitted")),
+                c("b", None),
+                c("c", Some("not permitted")),
+            ],
+            ..Default::default()
+        };
+        let w = warnings(crate::sources::SourceKind::Clickhouse, &meta);
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(
+            w[0].contains("indexes of 2 containers are unknown (not permitted)")
+                && w[0].contains("a, c")
+                && w[0].contains("SELECT ON system.data_skipping_indices"),
+            "{}",
+            w[0]
+        );
+        let known = ConnectorMetadata {
+            containers: vec![c("b", None)],
+            ..Default::default()
+        };
+        assert!(warnings(crate::sources::SourceKind::Clickhouse, &known).is_empty());
+        let wide = ConnectorMetadata {
+            containers: vec![ContainerInfo {
+                name: "events".into(),
+                fields_truncated: true,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let w = warnings(crate::sources::SourceKind::Mongodb, &wide);
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(
+            w[0].contains("fields of 1 container were cut") && w[0].contains("events"),
+            "{}",
+            w[0]
+        );
+        // the reply always carries the list, empty when nothing is unknown
+        let db = crm_db("warn");
+        let k = kernel();
+        run("crm", None, &db, || {
+            let r = tool_sources_discover(&k, &json!({"source": "crm"}), "x").unwrap();
+            assert_eq!(r["warnings"], json!([]));
+        });
+    }
+
+    fn many_db(tag: &str) -> std::path::PathBuf {
+        let p = tmp_db(tag);
+        make(
+            &p,
+            "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT);
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 50)
+             INSERT INTO t SELECT i, 'n' || i FROM n;",
+        );
+        p
+    }
+
+    #[test]
+    fn a_profile_budget_only_lowers_the_source_limits() {
+        let k = kernel();
+        let db = many_db("budget");
+        run("crm", None, &db, || {
+            let call = |extra: J| {
+                let mut a = json!({"source": "crm", "mode": "profile"});
+                a.as_object_mut()
+                    .unwrap()
+                    .extend(extra.as_object().unwrap().clone());
+                tool_sources_discover(&k, &a, "x")
+            };
+            let whole = call(json!({})).unwrap();
+            assert_eq!(whole["rows_read"], 50);
+            let tight = call(json!({"budget": {"rows": 5, "bytes": 4096, "ms": 1000}})).unwrap();
+            assert_eq!(tight["rows_read"], 5);
+            // the budget bounds the profile, never the schema sample: same schema, same fingerprint
+            assert_eq!(tight["fingerprint"], whole["fingerprint"]);
+            assert_eq!(tight["changed"], false);
+            let p = tool_sources_profiles(&k, &json!({"source": "crm"}), "x").unwrap();
+            assert_eq!(
+                p["profiles"]["t"]["profile"]["budget"],
+                json!({"rows": 5, "bytes": 4096, "ms": 1000})
+            );
+            // a budget is checked against the source's own limits (100 rows, 1 MiB, 3 s × 0.75)
+            for bad in [
+                json!({"budget": {"rows": 101}}),
+                json!({"budget": {"rows": 0}}),
+                json!({"budget": {"bytes": (1u64 << 20) + 1}}),
+                json!({"budget": {"ms": 2_251}}),
+                json!({"budget": {"rows": "5"}}),
+                json!({"budget": {"rows": -1}}),
+                json!({"budget": {"reveal": {"t": ["name"]}}}),
+                json!({"budget": 5}),
+            ] {
+                let e = call(bad.clone()).unwrap_err();
+                assert!(e.starts_with(INVALID) && e.contains("budget"), "{bad}: {e}");
+            }
+            let e =
+                tool_sources_discover(&k, &json!({"source": "crm", "budget": {"rows": 5}}), "x")
+                    .unwrap_err();
+            assert!(e.starts_with(INVALID) && e.contains("profile"), "{e}");
+            // the ceilings themselves are allowed
+            call(json!({"budget": {"rows": 100, "bytes": 1u64 << 20, "ms": 2_250}})).unwrap();
+        });
+    }
+
+    #[test]
+    fn the_profile_route_reads_what_the_last_profile_stored() {
+        let k = kernel();
+        let db = crm_db("profiles-route");
+        run("crm", Some("acme"), &db, || {
+            let read = |a: J| tool_sources_profiles(&k, &a, "x");
+            let none = read(json!({"source": "crm", "tenant": "acme"})).unwrap();
+            assert_eq!(none, json!({"source": "crm", "profiles": {}}));
+            tool_sources_discover(
+                &k,
+                &json!({"source": "crm", "mode": "profile", "tenant": "acme"}),
+                "x",
+            )
+            .unwrap();
+            let r = read(json!({"source": "crm", "tenant": "acme"})).unwrap();
+            let customers = &r["profiles"]["customers"];
+            assert_eq!(customers["profile"]["method"], "key_order");
+            assert_eq!(customers["profile"]["rows_read"], 1);
+            assert!(customers["fields"]["email"].is_object(), "{r}");
+            // another tenant, or none, cannot find it; arguments are checked
+            for a in [
+                json!({"source": "crm", "tenant": "globex"}),
+                json!({"source": "crm"}),
+            ] {
+                assert!(read(a).unwrap_err().contains("source not found"));
+            }
+            assert!(read(json!({})).unwrap_err().starts_with(INVALID));
+        });
+    }
+
+    #[test]
+    fn the_sources_list_keeps_the_warnings_of_the_last_run() {
+        use aikoql_ingestion::{ConnectorMetadata, ContainerInfo};
+        let k = kernel();
+        let db = crm_db("list-warn");
+        run("crm", None, &db, || {
+            let meta = ConnectorMetadata {
+                connector_type: "sqlite".into(),
+                containers: vec![
+                    ContainerInfo {
+                        name: "a".into(),
+                        indexes_unknown: Some("not permitted".into()),
+                        ..Default::default()
+                    },
+                    ContainerInfo {
+                        name: "b".into(),
+                        fields_truncated: true,
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            };
+            store::record_snapshot(&k, &sqlite_source("crm", None), &meta).unwrap();
+            let list = tool_sources_list(&k, &J::Null).unwrap();
+            let w = &list[0]["last"]["warnings"];
+            assert_eq!(w.as_array().map(Vec::len), Some(2), "{list}");
+            assert!(w[0]
+                .as_str()
+                .unwrap()
+                .contains("indexes of 1 container are unknown"));
+            assert!(w[1]
+                .as_str()
+                .unwrap()
+                .contains("fields of 1 container were cut"));
+        });
+    }
+
+    /// MCP discovers and reads profiles too, as `discover_source` and `source_profiles`: admin only, and
+    /// in the session's own tenant whatever tenant the call names.
+    #[test]
+    fn mcp_discovers_and_reads_profiles_as_admin_in_the_sessions_tenant() {
+        use crate::session::{inject_for_session, McpSession, TrustMode};
+        let db = crm_db("mcp-discover");
+        run("crm", Some("acme"), &db, || {
+            let k = kernel();
+            let txns: crate::tools::TxnRegistry = crate::Mutex::new(crate::HashMap::new());
+            let call_as = |tool: &str, tenant: Option<&str>, roles: &[&str], args: J| {
+                let mut session = McpSession {
+                    agent_id: "probe".into(),
+                    tenant: tenant.map(String::from),
+                    roles: roles.iter().map(|r| r.to_string()).collect(),
+                    trust_mode: TrustMode::Tcp,
+                    ..Default::default()
+                };
+                let args = inject_for_session(&args, &session);
+                crate::tool_registry::call_tool(&k, tool, &args, "x", &mut session, None, &txns)
+            };
+            // the call names another tenant: the session's tenant must win
+            let discover = json!({"source": "crm", "mode": "profile", "tenant": "globex"});
+            let profiles = json!({"source": "crm", "tenant": "globex"});
+            for (tool, args) in [
+                ("discover_source", &discover),
+                ("source_profiles", &profiles),
+            ] {
+                for roles in [&["developer"][..], &["operator"], &["agent"], &["viewer"]] {
+                    let text = format!("{:?}", call_as(tool, Some("acme"), roles, args.clone()));
+                    assert!(
+                        text.contains("capability denied"),
+                        "{tool} {roles:?}: {text}"
+                    );
+                }
+                let untenanted = format!("{:?}", call_as(tool, None, &["admin"], args.clone()));
+                assert!(
+                    untenanted.contains("source not found"),
+                    "{tool}: {untenanted}"
+                );
+            }
+            assert!(
+                store::latest_profiles(&k, &sqlite_source("crm", Some("acme")))
+                    .unwrap()
+                    .is_empty()
+            );
+            let body = |out: J| -> J {
+                assert_eq!(out["isError"], false, "{out}");
+                serde_json::from_str(out["content"][0]["text"].as_str().unwrap()).unwrap()
+            };
+            let d = body(
+                call_as(
+                    "discover_source",
+                    Some("acme"),
+                    &["admin"],
+                    discover.clone(),
+                )
+                .unwrap(),
+            );
+            assert_eq!(d["profiled"], 2, "{d}");
+            let p = body(
+                call_as(
+                    "source_profiles",
+                    Some("acme"),
+                    &["admin"],
+                    profiles.clone(),
+                )
+                .unwrap(),
+            );
+            assert_eq!(p["profiles"]["customers"]["profile"]["rows_read"], 1, "{p}");
+        });
+    }
+
+    #[test]
+    fn discovery_reports_rows_bytes_and_duration() {
+        let k = kernel();
+        let db = crm_db("report");
+        let audit_db = tmp_db("report-audit");
+        let audit_db = audit_db.to_str().unwrap();
+        let counter = |name: &str| -> u64 {
+            crate::observability::prometheus_source_metrics()
+                .lines()
+                .find_map(|l| l.strip_prefix(name)?.trim().parse().ok())
+                .unwrap_or_else(|| panic!("{name} missing"))
+        };
+        let before = (
+            counter("aikoql_source_profile_rows_total"),
+            counter("aikoql_source_profile_bytes_total"),
+            counter("aikoql_source_discoveries_total{mode=\"profile\"}"),
+        );
+        run("crm", None, &db, || {
+            let r =
+                tool_sources_discover(&k, &json!({"source": "crm", "mode": "profile"}), audit_db)
+                    .unwrap();
+            // customers holds one row, orders none
+            assert_eq!(r["rows_read"], 1);
+            let bytes = r["bytes_read"].as_u64().unwrap();
+            assert!(bytes > 0);
+            assert!(r["duration_ms"].is_u64(), "{r}");
+            let log = std::fs::read_to_string(crate::audit::audit_log_path(audit_db)).unwrap();
+            let line: J = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+            let detail = line["detail"].as_str().unwrap();
+            assert!(
+                detail.contains(&format!("rows=1 bytes={bytes} ms=")),
+                "{detail}"
+            );
+            // other tests count too, so the scrape grew by at least this run
+            assert!(counter("aikoql_source_profile_rows_total") > before.0);
+            assert!(counter("aikoql_source_profile_bytes_total") >= before.1 + bytes);
+            assert!(counter("aikoql_source_discoveries_total{mode=\"profile\"}") > before.2);
+            let schema = tool_sources_discover(&k, &json!({"source": "crm"}), audit_db).unwrap();
+            assert!(schema["duration_ms"].is_u64() && schema.get("rows_read").is_none());
+        });
+    }
+
+    #[test]
+    fn tenant_isolation_of_profiles() {
+        // one store; the source "crm" belongs to acme, then is configured for globex over another database
+        let k = kernel();
+        let (a, b) = (tmp_db("tenant-a"), tmp_db("tenant-b"));
+        make(
+            &a,
+            "CREATE TABLE customers (id INTEGER PRIMARY KEY, v TEXT); INSERT INTO customers VALUES (1, 'acmeCanary');",
+        );
+        make(
+            &b,
+            "CREATE TABLE invoices (id INTEGER PRIMARY KEY, v TEXT); INSERT INTO invoices VALUES (1, 'globexCanary');",
+        );
+        let source = |tenant: &str, table: &str| {
+            let mut s = sqlite_source("crm", Some(tenant));
+            s.reveal = BTreeMap::from([(table.into(), vec!["v".into()])]);
+            s
+        };
+        let (acme, globex) = (source("acme", "customers"), source("globex", "invoices"));
+        let profile = |src: &SourceConfig, db: &std::path::Path, tenant: &str| {
+            with_test_sources(vec![src.clone()], vec![("crm".into(), conn(db))], || {
+                tool_sources_discover(
+                    &k,
+                    &json!({"source": "crm", "mode": "profile", "tenant": tenant}),
+                    "x",
+                )
+            })
+        };
+        assert_eq!(profile(&acme, &a, "acme").unwrap()["profiles_written"], 1);
+        // globex's first run finds nothing of acme's to reuse, replace or remove
+        assert_eq!(
+            profile(&globex, &b, "globex").unwrap()["profiles_written"],
+            1
+        );
+        let held = |src: &SourceConfig| {
+            let p = store::latest_profiles(&k, src).unwrap();
+            (
+                p.keys().cloned().collect::<Vec<_>>(),
+                serde_json::to_string(&p).unwrap(),
+            )
+        };
+        let (acme_keys, acme_json) = held(&acme);
+        let (globex_keys, globex_json) = held(&globex);
+        assert_eq!(
+            (acme_keys, globex_keys),
+            (vec!["customers".to_string()], vec!["invoices".to_string()])
+        );
+        assert!(acme_json.contains("acmeCanary") && !acme_json.contains("globex"));
+        assert!(globex_json.contains("globexCanary") && !globex_json.contains("acme"));
+        // the same name with no tenant holds nothing of either
+        assert!(store::latest_profiles(&k, &sqlite_source("crm", None))
+            .unwrap()
+            .is_empty());
+        // asking for the other tenant's source is the same answer as a source that does not exist
+        assert_eq!(
+            profile(&globex, &b, "acme").unwrap_err(),
+            crate::sources::NOT_FOUND
+        );
     }
 
     #[test]

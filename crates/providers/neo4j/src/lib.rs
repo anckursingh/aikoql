@@ -129,6 +129,17 @@ pub fn label_props_from_sample(rows: &[serde_json::Value]) -> Vec<LabelProp> {
 /// Imported nodes, their elementId -> KOID map, and whether the label had more.
 pub type NodeImport = (Vec<KnowledgeObject>, HashMap<String, KOID>, bool);
 
+/// A bounded sample of a label's properties, every value as text (`None` is a missing property: Neo4j
+/// stores no nulls).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Sample {
+    pub rows: Vec<Vec<Option<String>>>,
+    /// Bytes of the values kept.
+    pub bytes: u64,
+    /// The budget that ended the read early: `"bytes"` or `"time"`.
+    pub stopped: Option<&'static str>,
+}
+
 pub struct Neo4jConnector {
     base_url: String,
     auth: String, // "Basic <base64>"
@@ -219,6 +230,113 @@ impl Neo4jConnector {
             .into_iter()
             .flat_map(|r| r.data.into_iter().map(|d| d.row))
             .collect())
+    }
+
+    /// At most `limit` nodes of `label` (first nodes; a label has no key to order by), the `props` passed
+    /// as a parameter, strings cut to `max_chars` in the statement. `max-execution-time` makes the server
+    /// end a read that runs past `max_ms`; the byte budget stops keeping rows (each cell charged at least a
+    /// byte). Either budget gives a partial sample, not an error.
+    pub fn sample_nodes(
+        &self,
+        label: &str,
+        props: &[&str],
+        limit: u64,
+        max_chars: usize,
+        max_bytes: u64,
+        max_ms: u64,
+    ) -> Result<Sample, String> {
+        if props.is_empty() {
+            return Err(format!("sample {label}: no properties"));
+        }
+        let statement = format!(
+            "MATCH (n:`{}`) WITH n LIMIT $limit \
+             RETURN [p IN $props | CASE WHEN n[p] IS :: STRING THEN left(n[p], $cut) ELSE n[p] END]",
+            quote_label(label)
+        );
+        let body = serde_json::json!({"statements": [{"statement": statement, "parameters": {
+            "limit": limit.min(i64::MAX as u64),
+            "props": props,
+            "cut": max_chars,
+        }}]});
+        // the server ends the transaction only when its transaction monitor next runs (every 2 s by
+        // default), so the client also gives up a little after the budget and reports the time spent
+        let started = std::time::Instant::now();
+        let budget = std::time::Duration::from_millis(max_ms.max(1));
+        let out_of_time = || started.elapsed() >= budget;
+        let mut s = Sample::default();
+        let resp = match self
+            .agent
+            .post(&format!("{}/db/neo4j/tx/commit", self.base_url))
+            .timeout(budget + std::time::Duration::from_millis(200))
+            .set("Authorization", &self.auth)
+            .set("Content-Type", "application/json")
+            .set("max-execution-time", &max_ms.max(1).to_string())
+            .send_json(&body)
+        {
+            Ok(r) => r,
+            Err(ureq::Error::Transport(_)) if out_of_time() => {
+                s.stopped = Some("time");
+                return Ok(s);
+            }
+            Err(e) => return Err(format!("sample {label}: {e}")),
+        };
+        // lists are not cut in the statement: the reply is read only up to a cap tied to the budget
+        let cap = max_bytes.saturating_mul(2).saturating_add(1 << 20);
+        let mut body = Vec::new();
+        if let Err(e) = std::io::Read::read_to_end(
+            &mut std::io::Read::take(resp.into_reader(), cap.saturating_add(1)),
+            &mut body,
+        ) {
+            if out_of_time() {
+                s.stopped = Some("time");
+                return Ok(s);
+            }
+            return Err(format!("sample {label}: {e}"));
+        }
+        if body.len() as u64 > cap {
+            return Err(format!(
+                "sample {label}: reply too large for the byte budget"
+            ));
+        }
+        let neo: Neo4jResponse = serde_json::from_slice(&body)
+            .map_err(|e| format!("sample {label}: parse response: {e}"))?;
+        if let Some(e) = neo.errors.first() {
+            if e.code.contains("TransactionTimedOut") {
+                s.stopped = Some("time");
+                return Ok(s);
+            }
+            return Err(format!("sample {label}: {}: {}", e.code, e.message));
+        }
+        let mut charged = 0u64;
+        for row in neo.results.into_iter().flat_map(|r| r.data) {
+            if charged >= max_bytes {
+                s.stopped = Some("bytes");
+                break;
+            }
+            let cells = row.row.into_iter().next().and_then(|v| match v {
+                serde_json::Value::Array(a) => Some(a),
+                _ => None,
+            });
+            let vals: Vec<Option<String>> = cells
+                .unwrap_or_default()
+                .into_iter()
+                .map(|v| {
+                    let text = match v {
+                        serde_json::Value::Null => return None,
+                        serde_json::Value::String(t) => t,
+                        other => other.to_string(),
+                    };
+                    Some(text.chars().take(max_chars).collect())
+                })
+                .collect();
+            for v in &vals {
+                let len = v.as_ref().map_or(0, |v| v.len() as u64);
+                s.bytes += len;
+                charged += len.max(1);
+            }
+            s.rows.push(vals);
+        }
+        Ok(s)
     }
 
     // ------------------------------------------------------------------

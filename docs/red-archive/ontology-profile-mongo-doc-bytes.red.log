@@ -1,0 +1,31 @@
+
+running 6 tests
+. 1/6
+the_byte_budget_stops_the_cursor --- FAILED
+. 3/6
+a_document_larger_than_the_budget_is_never_kept --- FAILED
+..
+failures:
+
+---- the_byte_budget_stops_the_cursor stdout ----
+
+thread 'the_byte_budget_stops_the_cursor' (24958645) panicked at crates/providers/mongodb/tests/sample_docs.rs:111:5:
+2099 bytes
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- a_document_larger_than_the_budget_is_never_kept stdout ----
+
+thread 'a_document_larger_than_the_budget_is_never_kept' (24958640) panicked at crates/providers/mongodb/tests/sample_docs.rs:132:5:
+assertion `left == right` failed
+  left: (1, 5242904, Some("bytes"))
+ right: (0, 0, Some("bytes"))
+
+
+failures:
+    a_document_larger_than_the_budget_is_never_kept
+    the_byte_budget_stops_the_cursor
+
+test result: FAILED. 4 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.47s
+
+error: test failed, to rerun pass `-p aikoql-mongodb --test sample_docs`
+EXIT=101

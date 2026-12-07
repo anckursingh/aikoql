@@ -1,0 +1,9 @@
+{
+  "id": "ontology-profile-pg-keys-select-only",
+  "pre_fix_commit": "2689afeb8d44f3042084c1ddb46240c90ff5a3f9",
+  "command": "cargo test -q -p aikoql --bin aikoql live_postgres_a_select_only",
+  "captured_at": "2026-12-06T07:30:12Z",
+  "captured_head": "2689afeb8d44f3042084c1ddb46240c90ff5a3f9",
+  "exit_code": 101,
+  "note": "RED against the committed code: a role that may SELECT a table but owns nothing, the usual discovery role, saw no primary key at all, because information_schema.table_constraints hides a constraint unless the role holds a privilege other than SELECT (key_column_usage and pg_constraint both show it). The profile then fell back to first rows. GREEN: the key is read from pg_constraint, in key order, scoped to the table's own schema (the old join matched constraint names alone, across schemas). The discovery golden is unchanged, since it runs as the owner."
+}

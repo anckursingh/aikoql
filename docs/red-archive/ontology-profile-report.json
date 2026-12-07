@@ -1,0 +1,9 @@
+{
+  "id": "ontology-profile-report",
+  "pre_fix_commit": "d9d7c089d539da7bab32229d3bb8153256163e2a",
+  "command": "cargo test -q -p aikoql --bin aikoql discovery_reports_rows_bytes",
+  "captured_at": "2026-12-06T07:41:03Z",
+  "captured_head": "d9d7c089d539da7bab32229d3bb8153256163e2a",
+  "exit_code": 101,
+  "note": "RED against the committed code (with only an empty stub for the scrape section so the test compiles): a profile run reported no rows, bytes or duration in its reply, its audit line named only the source, the change and the fingerprint, and the metrics scrape had no source discovery counters. GREEN: every discover reply carries duration_ms and a profile run also rows_read and bytes_read (summed over its containers); the audit line carries the same numbers ahead of the fingerprint; the scrape counts runs by mode, the time spent, and the rows and bytes profiles read, with no source name as a label."
+}

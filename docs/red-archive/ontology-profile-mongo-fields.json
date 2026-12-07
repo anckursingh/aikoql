@@ -1,0 +1,9 @@
+{
+  "id": "ontology-profile-mongo-fields",
+  "pre_fix_commit": "700669b3922b0dc9e5ed5b89ed18e7009bc2bad5",
+  "command": "env PATH=/Users/pukku/.cargo/bin:/Users/pukku/.rustup/toolchains/esp/xtensa-esp-elf/esp-16.1.0_20260609/xtensa-esp-elf/bin:/Users/pukku/.rustup/toolchains/esp/xtensa-esp-elf/esp-16.1.0_20260609/xtensa-esp-elf/bin:/Users/pukku/.cargo/bin:/Users/pukku/.local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/System/Cryptexes/App/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/local/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/appleinternal/bin:/pkg/env/global/bin:/Library/Apple/usr/bin:/opt/homebrew/bin:/Users/pukku/.rustup/toolchains/esp/xtensa-esp-elf/esp-16.1.0_20260609/xtensa-esp-elf/bin:/Users/pukku/.cargo/bin:/Users/pukku/.local/bin:/opt/homebrew/sbin:/Users/pukku/.docker/bin:/Users/pukku/.docker/bin AIKOQL_TEST_MONGO_URI=mongodb://127.0.0.1:27017 cargo test -q -p aikoql --bin aikoql sources::introspect::tests::live_mongo_profiles_the_fields",
+  "captured_at": "2026-12-06T07:01:35Z",
+  "captured_head": "700669b3922b0dc9e5ed5b89ed18e7009bc2bad5",
+  "exit_code": 101,
+  "note": "RED: Mongo profiled the fields of the random $sample schema pass, so a field in 2 of 10,000 documents (both among the first 100 by _id) was missing from the profile and the field set could change between runs. GREEN: the read reports its own columns, the fields of the _id-ordered documents it read; three runs give byte-identical profiles and 'rare' has presence 0.02 over 100 samples. Excluded paths are filtered again in the loop as a backstop to the server-side projection."
+}

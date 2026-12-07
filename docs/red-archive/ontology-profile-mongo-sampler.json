@@ -1,0 +1,9 @@
+{
+  "id": "ontology-profile-mongo-sampler",
+  "pre_fix_commit": "c225cb679b88d03e6f09c7000202d797d31cf4cc",
+  "command": "env PATH=/Users/pukku/.cargo/bin:/Users/pukku/.rustup/toolchains/esp/xtensa-esp-elf/esp-16.1.0_20260609/xtensa-esp-elf/bin:/Users/pukku/.rustup/toolchains/esp/xtensa-esp-elf/esp-16.1.0_20260609/xtensa-esp-elf/bin:/Users/pukku/.cargo/bin:/Users/pukku/.local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/System/Cryptexes/App/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/local/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/appleinternal/bin:/pkg/env/global/bin:/Library/Apple/usr/bin:/opt/homebrew/bin:/Users/pukku/.rustup/toolchains/esp/xtensa-esp-elf/esp-16.1.0_20260609/xtensa-esp-elf/bin:/Users/pukku/.cargo/bin:/Users/pukku/.local/bin:/opt/homebrew/sbin:/Users/pukku/.docker/bin:/Users/pukku/.docker/bin AIKOQL_TEST_MONGO_URI=mongodb://127.0.0.1:27017 cargo test -q -p aikoql-mongodb --test sample_docs",
+  "captured_at": "2026-12-06T06:42:33Z",
+  "captured_head": "c225cb679b88d03e6f09c7000202d797d31cf4cc",
+  "exit_code": 101,
+  "note": "RED: MongoConnector::sample_docs did not exist (5 E0599). GREEN (live, ontobench Mongo via AIKOQL_TEST_MONGO_URI): $sort {_id:1}, $limit and an exclusion $project run on the server (a parent path covers its children, so no path collision); maxTimeMS; 64-document batches; the byte budget counts BSON bytes. Evidence: serverStatus queryExecutor.scannedObjects delta < 5000 for 50 of 50,000 documents. Mutations: dropping $limit fails profile_stays_within_budget; dropping maxTimeMS fails the time test."
+}

@@ -29,6 +29,12 @@ pub struct ContainerDiff {
     /// (property, old value, new value); an absent side is the empty string.
     #[serde(default)]
     pub property_changes: Vec<(String, String, String)>,
+    /// The indexes became unknown or known again: (old reason, new reason), an empty side known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub indexes_unknown: Option<(String, String)>,
+    /// The field list became cut or whole: (old, new).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fields_truncated: Option<(bool, bool)>,
 }
 
 impl ContainerDiff {
@@ -43,6 +49,8 @@ impl ContainerDiff {
             && self.removed_checks.is_empty()
             && self.redefined_checks.is_empty()
             && self.property_changes.is_empty()
+            && self.indexes_unknown.is_none()
+            && self.fields_truncated.is_none()
     }
 }
 
@@ -95,6 +103,12 @@ impl ConnectorMetadata {
                     i.method.as_deref().unwrap_or(""),
                     i.predicate.as_deref().unwrap_or("")
                 ));
+            }
+            if c.fields_truncated {
+                lines.push(format!("X|{}|fields", c.name));
+            }
+            if let Some(why) = &c.indexes_unknown {
+                lines.push(format!("U|{}|indexes|{why}", c.name));
             }
             for k in &c.checks {
                 lines.push(format!("K|{}|{}|{}", c.name, k.name, k.expression));
@@ -192,8 +206,27 @@ pub fn diff_metadata(old: &ConnectorMetadata, new: &ConnectorMetadata) -> Schema
                 .collect()
         };
         let (ot, nt) = (types(oc), types(nc));
-        let (added_indexes, removed_indexes, redefined_indexes) =
-            named_diff(&oc.indexes, &nc.indexes, |i| (&i.name, i));
+        // a cut list knows its fields only up to the last name it kept; past that, absent is unknown. The
+        // key is kept whatever its name, so it is not the boundary
+        let known = |c: &ContainerInfo, name: &str| {
+            !c.fields_truncated
+                || c.fields
+                    .iter()
+                    .any(|f| !f.is_primary_key && f.name.as_str() >= name)
+        };
+        // indexes nobody could read did not appear or vanish: only their being unknown changed
+        let unknown = oc.indexes_unknown.is_some() || nc.indexes_unknown.is_some();
+        let (added_indexes, removed_indexes, redefined_indexes) = if unknown {
+            Default::default()
+        } else {
+            named_diff(&oc.indexes, &nc.indexes, |i| (&i.name, i))
+        };
+        let indexes_unknown = (oc.indexes_unknown != nc.indexes_unknown).then(|| {
+            (
+                oc.indexes_unknown.clone().unwrap_or_default(),
+                nc.indexes_unknown.clone().unwrap_or_default(),
+            )
+        });
         let (added_checks, removed_checks, redefined_checks) =
             named_diff(&oc.checks, &nc.checks, |k| (&k.name, k));
         let property_changes = oc
@@ -221,15 +254,18 @@ pub fn diff_metadata(old: &ConnectorMetadata, new: &ConnectorMetadata) -> Schema
             removed_checks,
             redefined_checks,
             property_changes,
+            indexes_unknown,
+            fields_truncated: (oc.fields_truncated != nc.fields_truncated)
+                .then_some((oc.fields_truncated, nc.fields_truncated)),
             name: nc.name.clone(),
             added_fields: nt
                 .keys()
-                .filter(|k| !ot.contains_key(*k))
+                .filter(|k| !ot.contains_key(*k) && known(oc, k))
                 .cloned()
                 .collect(),
             removed_fields: ot
                 .keys()
-                .filter(|k| !nt.contains_key(*k))
+                .filter(|k| !nt.contains_key(*k) && known(nc, k))
                 .cloned()
                 .collect(),
             type_changes: nt
@@ -378,6 +414,96 @@ mod tests {
     }
 
     #[test]
+    fn indexes_the_source_would_not_show_are_unknown_not_none() {
+        let none = meta();
+        let unknown = with(|c| c.indexes_unknown = Some("not permitted".into()));
+        // "unknown" is its own identity; "none" keeps the fingerprint it always had
+        assert_ne!(unknown.fingerprint(), none.fingerprint());
+        assert_eq!(
+            none.fingerprint(),
+            "3e6cd8bb904df197be7502db49c1b476a73791e8923ac7c284ef853279129ed1"
+        );
+        // losing sight of known indexes is reported as that, never as the indexes being dropped
+        let known = with(|c| {
+            c.indexes
+                .push(idx("orders_customer_idx", &["customer_id"], false))
+        });
+        let d = diff_metadata(&known, &unknown);
+        assert_eq!(d.changed.len(), 1, "{d:?}");
+        let c = &d.changed[0];
+        assert!(
+            c.removed_indexes.is_empty() && c.added_indexes.is_empty(),
+            "{c:?}"
+        );
+        assert_eq!(
+            c.indexes_unknown,
+            Some((String::new(), "not permitted".into()))
+        );
+        let back = diff_metadata(&unknown, &known);
+        assert!(back.changed[0].added_indexes.is_empty());
+        assert_eq!(
+            back.changed[0].indexes_unknown,
+            Some(("not permitted".into(), String::new()))
+        );
+        assert!(diff_metadata(&unknown, &unknown).is_empty());
+        // and it survives a round trip through the stored JSON; absent when known
+        let j = serde_json::to_value(&unknown).unwrap();
+        assert_eq!(j["containers"][1]["indexes_unknown"], "not permitted");
+        assert!(serde_json::to_value(&none).unwrap()["containers"][1]
+            .get("indexes_unknown")
+            .is_none());
+        let back: ConnectorMetadata = serde_json::from_value(j).unwrap();
+        assert_eq!(back.fingerprint(), unknown.fingerprint());
+    }
+
+    #[test]
+    fn a_cut_field_list_is_its_own_identity_and_its_tail_is_not_reported_removed() {
+        // orders holds customer_id < id < note < total; the cut keeps the first two by name
+        let whole = with(|c| {
+            c.fields.push(field("note", "text"));
+            c.fields.push(field("total", "int"));
+        });
+        let cut = with(|c| c.fields_truncated = true);
+        assert_ne!(cut.fingerprint(), meta().fingerprint());
+        let d = diff_metadata(&whole, &cut);
+        assert_eq!(d.changed.len(), 1, "{d:?}");
+        let c = &d.changed[0];
+        assert!(c.removed_fields.is_empty(), "{c:?}");
+        assert_eq!(c.fields_truncated, Some((false, true)));
+        // and the other way: fields past the old cut were never known missing, so they did not appear
+        let back = diff_metadata(&cut, &whole);
+        assert!(back.changed[0].added_fields.is_empty(), "{back:?}");
+        // a field before the cut is still a real change
+        let early = with(|c| {
+            c.fields_truncated = true;
+            c.fields.retain(|f| f.name != "customer_id");
+            c.fields.push(field("amount", "int"));
+        });
+        let d = diff_metadata(&cut, &early);
+        assert_eq!(d.changed[0].removed_fields, ["customer_id"]);
+        assert_eq!(d.changed[0].added_fields, ["amount"]);
+        // the pinned key is not the boundary: "_id" sorts after capitals, which a cut tail may hold
+        let key = |name: &str| FieldInfo {
+            is_primary_key: true,
+            ..field(name, "ObjectId")
+        };
+        let pascal = |cut: bool, names: &[&str]| {
+            with(|c| {
+                c.fields = vec![key("_id")];
+                c.fields.extend(names.iter().map(|n| field(n, "String")));
+                c.fields_truncated = cut;
+            })
+        };
+        let d = diff_metadata(&pascal(false, &["Apple", "Zip"]), &pascal(true, &["Apple"]));
+        assert!(d.changed[0].removed_fields.is_empty(), "{d:?}");
+        let d = diff_metadata(&pascal(true, &["Apple"]), &pascal(false, &["Apple", "Zip"]));
+        assert!(d.changed[0].added_fields.is_empty(), "{d:?}");
+        assert!(serde_json::to_value(meta()).unwrap()["containers"][1]
+            .get("fields_truncated")
+            .is_none());
+    }
+
+    #[test]
     fn the_diff_names_added_and_removed_indexes_and_checks_and_changed_properties() {
         let old = with(|c| {
             c.indexes.push(idx("keep", &["a"], false));
@@ -467,9 +593,10 @@ mod tests {
     fn observed_ratios_do_not_change_the_fingerprint_but_observed_types_do() {
         let profile = |types: &[&str], presence: f64| FieldProfile {
             types: types.iter().map(|t| t.to_string()).collect(),
-            presence_ratio: presence,
-            null_ratio: 0.0,
+            presence_ratio: Some(presence),
+            null_ratio: Some(0.0),
             samples: 100,
+            ..Default::default()
         };
         let with = |p: FieldProfile| {
             let mut m = meta();

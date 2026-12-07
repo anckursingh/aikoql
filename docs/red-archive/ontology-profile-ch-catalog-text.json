@@ -1,0 +1,9 @@
+{
+  "id": "ontology-profile-ch-catalog-text",
+  "pre_fix_commit": "a8bfd2e08037a04834f562a5a18db82cf92b5472",
+  "command": "cargo test -q -p aikoql-clickhouse --lib a_refused_sample",
+  "captured_at": "2026-12-06T07:25:41Z",
+  "captured_head": "a8bfd2e08037a04834f562a5a18db82cf92b5472",
+  "exit_code": 101,
+  "note": "RED on the code as of the previous commit (the 497 mapping restored inside send): a catalog query refused with exception code 497 came back as the bare marker 'not permitted', losing the server's text that names the missing grant (for a SHOW-only user, SELECT on system.data_skipping_indices). GREEN: send keeps the exception code beside its message, and only sample_rows turns 497 into NOT_PERMITTED; every other caller keeps the scrubbed server text."
+}

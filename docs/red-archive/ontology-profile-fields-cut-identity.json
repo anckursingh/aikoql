@@ -1,0 +1,9 @@
+{
+  "id": "ontology-profile-fields-cut-identity",
+  "pre_fix_commit": "9a55371c44b148289294867e04ee0eed6fc0f3c2",
+  "command": "cargo test -q -p aikoql-ingestion --lib a_cut_field_list",
+  "captured_at": "2026-12-06T09:31:05Z",
+  "captured_head": "9a55371c44b148289294867e04ee0eed6fc0f3c2",
+  "exit_code": 101,
+  "note": "RED with only stub fields: a cut field list had no identity and its tail would read as removed fields"
+}

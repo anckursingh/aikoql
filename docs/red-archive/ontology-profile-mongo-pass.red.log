@@ -1,0 +1,20 @@
+
+running 1 test
+sources::introspect::tests::live_mongo_profile_mode_keeps_presence_and_never_reads_excluded_paths --- FAILED
+
+failures:
+
+---- sources::introspect::tests::live_mongo_profile_mode_keeps_presence_and_never_reads_excluded_paths stdout ----
+
+thread 'sources::introspect::tests::live_mongo_profile_mode_keeps_presence_and_never_reads_excluded_paths' (24531296) panicked at crates/services/api/mcp/src/sources/introspect.rs:1979:46:
+called `Result::unwrap()` on an `Err` value: "source m: profile mode is not supported for mongodb yet"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    sources::introspect::tests::live_mongo_profile_mode_keeps_presence_and_never_reads_excluded_paths
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 604 filtered out; finished in 0.03s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

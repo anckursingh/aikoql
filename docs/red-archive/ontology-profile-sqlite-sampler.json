@@ -1,0 +1,9 @@
+{
+  "id": "ontology-profile-sqlite-sampler",
+  "pre_fix_commit": "e00b9cb78286820430992fff8c3f09687162c754",
+  "command": "cargo test -p aikoql-sqlite --test sample_rows",
+  "captured_at": "2026-12-06T06:08:15Z",
+  "captured_head": "e00b9cb78286820430992fff8c3f09687162c754",
+  "exit_code": 101,
+  "note": "RED: sample_rows did not exist (E0599). GREEN: LIMIT, ORDER BY and substr cut in the statement, byte and time budgets give partial samples. Mutation: dropping the LIMIT fails profile_stays_within_budget (200000 rows, not 50). Tests bind the connector mut: the time budget uses SQLite's progress handler, which needs &mut Connection."
+}

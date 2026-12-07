@@ -50,8 +50,10 @@ impl FieldStats {
     }
 }
 
-/// Field statistics over a slice of documents (pure; no server needed).
-pub fn profile_from_docs(docs: &[Document]) -> Vec<FieldStats> {
+/// Field statistics over a slice of documents (pure; no server needed), for at most `max_fields` fields:
+/// `_id` and then the smallest names, so the same documents give the same fields in any order, each counted exactly;
+/// `true` when fields were left out. Memory stays at `max_fields` names however many the documents hold.
+pub fn profile_from_docs(docs: &[Document], max_fields: usize) -> (Vec<FieldStats>, bool) {
     use std::collections::{BTreeSet, HashSet};
     /// Deeper nesting is reported as a plain `Document`, not descended into.
     const MAX_DEPTH: usize = 64;
@@ -65,8 +67,10 @@ pub fn profile_from_docs(docs: &[Document]) -> Vec<FieldStats> {
         prefix: &str,
         doc: &Document,
         depth: usize,
-        acc: &mut BTreeMap<String, Acc>,
+        acc: &mut BTreeMap<(bool, String), Acc>,
         once: &mut HashSet<String>,
+        max: usize,
+        cut: &mut bool,
     ) {
         for (k, v) in doc.iter() {
             let path = if prefix.is_empty() {
@@ -74,7 +78,20 @@ pub fn profile_from_docs(docs: &[Document]) -> Vec<FieldStats> {
             } else {
                 format!("{prefix}.{k}")
             };
-            let a = acc.entry(path.clone()).or_default();
+            // full: a smaller name replaces the largest. The largest kept name only falls, so a name left
+            // out (and its children, which sort after it) can never come back: kept counts are exact
+            // the key sorts first, so no number of fields can push it out
+            let key = (path != "_id", path.clone());
+            if !acc.contains_key(&key) && acc.len() >= max {
+                *cut = true;
+                match acc.last_key_value() {
+                    Some((last, _)) if *last > key => {
+                        acc.pop_last();
+                    }
+                    _ => continue,
+                }
+            }
+            let a = acc.entry(key).or_default();
             a.types.insert(bson_type_name(v));
             if once.insert(path.clone()) {
                 a.present += 1;
@@ -84,24 +101,60 @@ pub fn profile_from_docs(docs: &[Document]) -> Vec<FieldStats> {
             }
             if let Bson::Document(sub) = v {
                 if depth < MAX_DEPTH {
-                    walk(&path, sub, depth + 1, acc, once);
+                    walk(&path, sub, depth + 1, acc, once, max, cut);
                 }
             }
         }
     }
-    let mut acc: BTreeMap<String, Acc> = BTreeMap::new();
+    let mut acc: BTreeMap<(bool, String), Acc> = BTreeMap::new();
+    let mut cut = false;
     for d in docs {
-        walk("", d, 0, &mut acc, &mut HashSet::new());
+        walk(
+            "",
+            d,
+            0,
+            &mut acc,
+            &mut HashSet::new(),
+            max_fields,
+            &mut cut,
+        );
     }
-    acc.into_iter()
-        .map(|(name, a)| FieldStats {
+    let stats = acc
+        .into_iter()
+        .map(|((_, name), a)| FieldStats {
             name,
             types: a.types.into_iter().collect(),
             present: a.present,
             nulls: a.nulls,
             samples: docs.len() as u64,
         })
-        .collect()
+        .collect();
+    (stats, cut)
+}
+
+/// The value at a dotted `path` as text cut to `max_chars` characters; `None` when it is missing or null
+/// (field statistics tell the two apart).
+pub fn value_text(doc: &Document, path: &str, max_chars: usize) -> Option<String> {
+    let mut parts = path.split('.');
+    let mut v = doc.get(parts.next()?)?;
+    for part in parts {
+        v = match v {
+            Bson::Document(d) => d.get(part)?,
+            _ => return None,
+        };
+    }
+    let text = match v {
+        Bson::Null => return None,
+        Bson::String(s) => s.clone(),
+        Bson::Int32(n) => n.to_string(),
+        Bson::Int64(n) => n.to_string(),
+        Bson::Double(x) => x.to_string(),
+        Bson::Boolean(b) => b.to_string(),
+        Bson::ObjectId(o) => o.to_hex(),
+        Bson::DateTime(t) => t.try_to_rfc3339_string().unwrap_or_else(|_| t.to_string()),
+        other => other.clone().into_relaxed_extjson().to_string(),
+    };
+    Some(text.chars().take(max_chars).collect())
 }
 
 fn bson_type_name(b: &Bson) -> String {
@@ -110,6 +163,36 @@ fn bson_type_name(b: &Bson) -> String {
         Bson::Null => "Null".into(),
         other => format!("{:?}", other.element_type()),
     }
+}
+
+/// A bounded sample of a collection's documents.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DocSample {
+    pub docs: Vec<Document>,
+    /// BSON bytes of the documents kept.
+    pub bytes: u64,
+    /// The budget that ended the read early: `"bytes"` or `"time"`.
+    pub stopped: Option<&'static str>,
+    /// The documents came in `_id` order, not first documents.
+    pub ordered: bool,
+}
+
+/// The shortest set of paths that covers `paths`: a parent covers its children (the server refuses a
+/// projection naming both).
+fn covering(paths: &[&str]) -> Vec<String> {
+    let mut v: Vec<&str> = paths.to_vec();
+    v.sort_unstable();
+    v.dedup();
+    let mut out: Vec<String> = Vec::new();
+    for p in v {
+        if !out.iter().any(|q| {
+            p.strip_prefix(q.as_str())
+                .is_some_and(|r| r.starts_with('.'))
+        }) {
+            out.push(p.to_string());
+        }
+    }
+    out
 }
 
 pub struct MongoConnector {
@@ -221,7 +304,8 @@ impl MongoConnector {
         &self,
         name: &str,
         sample_limit: u32,
-    ) -> Result<Vec<FieldStats>, String> {
+        max_fields: usize,
+    ) -> Result<(Vec<FieldStats>, bool), String> {
         let docs: Vec<Document> = self.block(async {
             use futures_util::StreamExt;
             let coll = self.db.collection::<Document>(name);
@@ -237,7 +321,97 @@ impl MongoConnector {
             }
             Ok::<_, String>(out)
         })?;
-        Ok(profile_from_docs(&docs))
+        Ok(profile_from_docs(&docs, max_fields))
+    }
+
+    /// At most `limit` documents of `name` (in `_id` order when `by_id`, else first documents), with the
+    /// `exclude` paths projected away on the server so they never reach this process. `maxTimeMS` bounds
+    /// the server's time; the cursor fetches small batches and never keeps more than `max_bytes` of BSON (a document that would
+    /// pass it ends the read).
+    /// Either budget gives a partial sample, not an error.
+    pub fn sample_docs(
+        &self,
+        name: &str,
+        exclude: &[&str],
+        by_id: bool,
+        limit: u64,
+        max_bytes: u64,
+        max_ms: u64,
+    ) -> Result<DocSample, String> {
+        use futures_util::StreamExt;
+        const MAX_TIME_MS_EXPIRED: i32 = 50;
+        let mut pipeline = Vec::new();
+        if by_id {
+            pipeline.push(doc! { "$sort": { "_id": 1 } });
+        }
+        pipeline.push(doc! { "$limit": i64::try_from(limit).unwrap_or(i64::MAX).max(1) });
+        let hidden = covering(exclude);
+        if !hidden.is_empty() {
+            let mut p = Document::new();
+            for h in hidden {
+                p.insert(h, 0);
+            }
+            pipeline.push(doc! { "$project": p });
+        }
+        let opts = mongodb::options::AggregateOptions::builder()
+            .max_time(std::time::Duration::from_millis(max_ms.max(1)))
+            .batch_size(64)
+            .build();
+        let timed_out = |e: &mongodb::error::Error| matches!(&*e.kind, mongodb::error::ErrorKind::Command(c) if c.code == MAX_TIME_MS_EXPIRED);
+        self.block(async {
+            use mongodb::results::CollectionType;
+            // only stored documents: a view runs a pipeline of its own
+            let mut specs = self
+                .db
+                .list_collections()
+                .filter(doc! { "name": name })
+                .await
+                .map_err(|e| format!("sample {name}: {e}"))?;
+            match specs.next().await {
+                Some(Ok(spec))
+                    if matches!(
+                        spec.collection_type,
+                        CollectionType::Collection | CollectionType::Timeseries
+                    ) => {}
+                Some(Ok(_)) => return Err(format!("sample {name}: not a stored collection")),
+                Some(Err(e)) => return Err(format!("sample {name}: {e}")),
+                None => return Err(format!("sample {name}: no such collection")),
+            }
+            let coll = self.db.collection::<Document>(name);
+            let mut s = DocSample {
+                ordered: by_id,
+                ..Default::default()
+            };
+            let mut cursor = match coll.aggregate(pipeline).with_options(opts).await {
+                Ok(c) => c,
+                Err(e) if timed_out(&e) => {
+                    s.stopped = Some("time");
+                    return Ok(s);
+                }
+                Err(e) => return Err(format!("sample {name}: {e}")),
+            };
+            while let Some(d) = cursor.next().await {
+                let d = match d {
+                    Ok(d) => d,
+                    Err(e) if timed_out(&e) => {
+                        s.stopped = Some("time");
+                        break;
+                    }
+                    Err(e) => return Err(format!("sample {name}: {e}")),
+                };
+                // a document is kept whole or not at all: one that would pass the budget ends the read
+                let size = mongodb::bson::to_vec(&d)
+                    .map_err(|e| format!("sample {name}: {e}"))?
+                    .len() as u64;
+                if s.bytes.saturating_add(size) > max_bytes {
+                    s.stopped = Some("bytes");
+                    break;
+                }
+                s.bytes += size;
+                s.docs.push(d);
+            }
+            Ok(s)
+        })
     }
 
     pub fn introspect_all(&self) -> Result<Vec<CollectionSchema>, String> {
@@ -447,6 +621,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn value_text_reads_dotted_paths_and_tells_nothing_from_null() {
+        let d = doc! {"a": {"b": 1.5, "n": Bson::Null}, "s": "é漢字", "x": [1, 2], "i": 7i64};
+        assert_eq!(value_text(&d, "a.b", 64).as_deref(), Some("1.5"));
+        assert_eq!(value_text(&d, "a.n", 64), None);
+        assert_eq!(value_text(&d, "a.missing", 64), None);
+        assert_eq!(value_text(&d, "s.deeper", 64), None);
+        assert_eq!(
+            value_text(&d, "s", 2).as_deref(),
+            Some("é漢"),
+            "cut by characters"
+        );
+        assert_eq!(value_text(&d, "x", 64).as_deref(), Some("[1,2]"));
+        assert_eq!(
+            value_text(&d, "a", 64).as_deref(),
+            Some(r#"{"b":1.5,"n":null}"#)
+        );
+        assert_eq!(value_text(&d, "i", 64).as_deref(), Some("7"));
+    }
+
+    #[test]
     fn an_operation_that_never_returns_fails_at_the_deadline() {
         let c = MongoConnector::connect_with_timeout("mongodb://127.0.0.1:1", "d", Some(500))
             .unwrap()
@@ -613,6 +807,92 @@ mod tests {
     }
 
     #[test]
+    fn a_field_cap_keeps_the_smallest_names_with_exact_counts_in_any_document_order() {
+        // 3000 fields spread over documents, some nested; names are zero-padded so text order is number order
+        let mut docs: Vec<Document> = (0..30)
+            .map(|d| {
+                let mut doc = Document::new();
+                for i in (d * 100)..(d * 100 + 100) {
+                    doc.insert(format!("k{i:05}"), i as i64);
+                }
+                doc.insert("k00000", Bson::Null); // in every document
+                doc.insert("a", doc! { "z": 1, "b": d as i64 });
+                doc
+            })
+            .collect();
+        let (all, cut) = profile_from_docs(&docs, usize::MAX);
+        assert!(!cut);
+        assert_eq!(all.len(), 3_003);
+        let (kept, cut) = profile_from_docs(&docs, 1_000);
+        assert!(cut);
+        let names: Vec<&str> = kept.iter().map(|f| f.name.as_str()).collect();
+        let want: Vec<&str> = all.iter().take(1_000).map(|f| f.name.as_str()).collect();
+        assert_eq!(names, want, "the 1000 smallest names");
+        assert_eq!(&kept[..], &all[..1_000], "counts of what is kept are exact");
+        let k0 = kept.iter().find(|f| f.name == "k00000").unwrap();
+        assert_eq!((k0.present, k0.nulls, k0.samples), (30, 30, 30));
+        docs.reverse();
+        assert_eq!(
+            profile_from_docs(&docs, 1_000),
+            (kept, true),
+            "order does not matter"
+        );
+        // the key is kept whatever sorts before it
+        let caps: Vec<Document> = vec![{
+            let mut d = doc! { "_id": 1 };
+            for i in 0..50 {
+                d.insert(format!("A{i:02}"), 1);
+            }
+            d
+        }];
+        let (k, _) = profile_from_docs(&caps, 10);
+        assert_eq!(k[0].name, "_id");
+        assert_eq!(k.len(), 10);
+        // exactly at the cap is not a cut; a cap of none keeps nothing
+        assert!(!profile_from_docs(&docs, 3_003).1);
+        assert_eq!(profile_from_docs(&docs, 0), (Vec::new(), true));
+    }
+
+    #[test]
+    fn seeded_fuzz_of_the_field_cap_matches_a_whole_walk_cut_afterwards() {
+        // xorshift: no dependency, the same cases every run
+        let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut next = |n: u64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x % n
+        };
+        for _ in 0..1_000 {
+            let docs: Vec<Document> = (0..next(6))
+                .map(|_| {
+                    let mut d = Document::new();
+                    for _ in 0..next(12) {
+                        let k = ["_id", "A", "b", "c", "_x", "1", "é"][next(7) as usize]
+                            .to_string()
+                            + &next(4).to_string();
+                        let v = match next(3) {
+                            0 => Bson::Null,
+                            1 => Bson::Int64(1),
+                            _ => Bson::Document(doc! { "z": next(2) as i64, "a": Bson::Null }),
+                        };
+                        d.insert(if next(5) == 0 { "_id".to_string() } else { k }, v);
+                    }
+                    d
+                })
+                .collect();
+            let (all, _) = profile_from_docs(&docs, usize::MAX);
+            let max = next(all.len() as u64 + 2) as usize;
+            let (kept, cut) = profile_from_docs(&docs, max);
+            assert_eq!(cut, all.len() > max);
+            assert_eq!(&kept[..], &all[..max.min(all.len())]);
+            if max > 0 && all.iter().any(|f| f.name == "_id") {
+                assert_eq!(kept[0].name, "_id");
+            }
+        }
+    }
+
+    #[test]
     fn profile_reports_types_presence_and_nulls() {
         let docs = vec![
             doc! { "_id": 1, "age": 30, "name": "a", "addr": { "city": "X" } },
@@ -620,7 +900,7 @@ mod tests {
             doc! { "_id": 3, "age": "unknown", "addr": { "city": "Y" } },
             doc! { "_id": 4 },
         ];
-        let stats = profile_from_docs(&docs);
+        let (stats, _) = profile_from_docs(&docs, usize::MAX);
         let get = |n: &str| {
             stats
                 .iter()
@@ -636,7 +916,7 @@ mod tests {
         assert_eq!(get("addr.city").present, 2);
         assert_eq!(get("addr").types, ["Document"]);
         assert_eq!(get("_id").presence_ratio(), 1.0);
-        assert!(profile_from_docs(&[]).is_empty());
+        assert!(profile_from_docs(&[], usize::MAX).0.is_empty());
     }
 
     struct Rng(u64);
@@ -691,7 +971,7 @@ mod tests {
         for seed in 1..=fuzz_iters() {
             let mut r = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
             let docs: Vec<Document> = (0..r.next() % 8).map(|_| random_doc(&mut r, 0)).collect();
-            let stats = profile_from_docs(&docs); // must not panic
+            let (stats, _) = profile_from_docs(&docs, usize::MAX); // must not panic
             for s in &stats {
                 assert_eq!(s.samples, docs.len() as u64, "seed {seed}");
                 assert!(
@@ -721,7 +1001,7 @@ mod tests {
         for _ in 0..200 {
             inner = doc! { "n": inner };
         }
-        let stats = profile_from_docs(&[inner]);
+        let (stats, _) = profile_from_docs(&[inner], usize::MAX);
         assert!(!stats.is_empty());
         assert!(
             stats.len() <= 66,

@@ -1,0 +1,9 @@
+{
+  "id": "ontology-profile-surface",
+  "pre_fix_commit": "a3094aa78f6a849f7ed393cb936d8b35465a9fdb",
+  "command": "cargo test -q -p aikoql --bin aikoql -- a_profile_budget_only the_profile_route_reads the_sources_list_keeps mcp_discovers_and_reads an_unreadable_stored_profile",
+  "captured_at": "2026-12-06T09:43:05Z",
+  "captured_head": "a3094aa78f6a849f7ed393cb936d8b35465a9fdb",
+  "exit_code": 101,
+  "note": "RED with an erroring stub for the read route: budget ignored, no read route, list without warnings, no MCP tools (unknown tool, not denied), an unreadable stored profile silently dropped"
+}

@@ -35,6 +35,8 @@ pub struct TableSchema {
     pub dependents: Vec<String>,
     /// Data-skipping indexes.
     pub skip_indexes: Vec<SkipIndex>,
+    /// The user may not read `system.data_skipping_indices`: `skip_indexes` is unknown, not empty.
+    pub skip_indexes_unknown: bool,
 }
 
 /// A data-skipping index: `INDEX name expr TYPE kind GRANULARITY n`.
@@ -44,6 +46,20 @@ pub struct SkipIndex {
     pub expr: String,
     pub kind: String,
     pub granularity: u64,
+}
+
+/// A bounded sample of a few columns, every value as ClickHouse's text form (`None` is NULL).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Sample {
+    pub rows: Vec<Vec<Option<String>>>,
+    /// Bytes of the values kept.
+    pub bytes: u64,
+    /// What ended the read early: `"bytes"`, `"time"` or `"scan"` (the server's cap on rows read).
+    pub stopped: Option<&'static str>,
+    /// The rows came in key order (a key was named), not first rows.
+    pub ordered: bool,
+    /// Rows the server read for the sample (`X-ClickHouse-Summary`).
+    pub server_reads: Option<u64>,
 }
 
 pub struct ClickHouseConnector {
@@ -205,6 +221,31 @@ fn unwrap_type(declared: &str) -> (String, bool, bool) {
     }
 }
 
+/// A request that failed: the message, and the server's exception code when it sent one.
+struct Failed {
+    exception: Option<String>,
+    msg: String,
+}
+
+impl From<String> for Failed {
+    fn from(msg: String) -> Failed {
+        Failed {
+            exception: None,
+            msg,
+        }
+    }
+}
+
+impl From<Failed> for String {
+    fn from(f: Failed) -> String {
+        f.msg
+    }
+}
+
+/// The whole error of a statement the server refused for lack of privilege (exception code 497,
+/// ACCESS_DENIED); compared by equality, so no table name or server text can pass for it.
+pub const NOT_PERMITTED: &str = "not permitted";
+
 impl ClickHouseConnector {
     /// Connect (one `SELECT version()`); `url` may carry `user:password@`.
     pub fn connect_with_timeout(
@@ -251,17 +292,20 @@ impl ClickHouseConnector {
         sql: &str,
         params: &[(&str, &str)],
         extra: &[(&str, &str)],
-    ) -> Result<ureq::Response, String> {
+    ) -> Result<ureq::Response, Failed> {
         let started = std::time::Instant::now();
         let mut req = self
             .agent
             .post(&format!("{}/", self.base))
             .query("readonly", "1")
-            .query("default_format", "JSONEachRow")
-            .query(
+            .query("default_format", "JSONEachRow");
+        // a caller's own time limit replaces the connection's, never sits beside it
+        if !extra.iter().any(|(k, _)| *k == "max_execution_time") {
+            req = req.query(
                 "max_execution_time",
                 &(self.limit.as_secs().max(1)).to_string(),
             );
+        }
         for (k, v) in extra {
             req = req.query(k, v);
         }
@@ -277,30 +321,31 @@ impl ClickHouseConnector {
         let resp = match req.send_string(sql) {
             Ok(r) => r,
             Err(ureq::Error::Status(code, r)) => {
+                let exception = r.header("X-ClickHouse-Exception-Code").map(String::from);
                 let body = r.into_string().unwrap_or_default();
-                return Err(format!(
-                    "clickhouse returned HTTP {code}: {}",
-                    self.scrub(&body)
-                ));
+                return Err(Failed {
+                    exception,
+                    msg: format!("clickhouse returned HTTP {code}: {}", self.scrub(&body)),
+                });
             }
             Err(ureq::Error::Transport(t)) => {
                 // a connect that never completed (refused, or no answer within the limit) is an unreachable host; "timed out" is a server that stalled
-                return Err(
+                return Err(Failed::from(
                     if t.kind() != ureq::ErrorKind::ConnectionFailed
                         && is_timeout(&t, started.elapsed(), self.limit)
                     {
-                        "clickhouse timed out".into()
+                        "clickhouse timed out".to_string()
                     } else {
-                        "clickhouse unreachable".into()
+                        "clickhouse unreachable".to_string()
                     },
-                );
+                ));
             }
         };
         if resp.status() >= 300 {
-            return Err(format!(
+            return Err(Failed::from(format!(
                 "clickhouse sent an unexpected redirect (HTTP {})",
                 resp.status()
-            ));
+            )));
         }
         Ok(resp)
     }
@@ -308,6 +353,15 @@ impl ClickHouseConnector {
     /// Run one read-only statement; `params` become `param_<name>` query
     /// parameters bound to `{name:Type}` placeholders in `sql`.
     fn query(&self, sql: &str, params: &[(&str, &str)]) -> Result<Vec<serde_json::Value>, String> {
+        self.query_failed(sql, params).map_err(String::from)
+    }
+
+    /// `query`, keeping the server's exception code of a refused statement.
+    fn query_failed(
+        &self,
+        sql: &str,
+        params: &[(&str, &str)],
+    ) -> Result<Vec<serde_json::Value>, Failed> {
         let started = std::time::Instant::now();
         let resp = self.send(sql, params, &[])?;
         use std::io::Read;
@@ -323,7 +377,7 @@ impl ClickHouseConnector {
                 }
             })?;
         if body.len() > MAX_BODY {
-            return Err("clickhouse reply too large".into());
+            return Err(Failed::from("clickhouse reply too large".to_string()));
         }
         let text =
             String::from_utf8(body).map_err(|_| "clickhouse reply was not UTF-8".to_string())?;
@@ -332,7 +386,8 @@ impl ClickHouseConnector {
             .map(|l| {
                 serde_json::from_str(l).map_err(|_| "clickhouse reply was not JSON".to_string())
             })
-            .collect()
+            .collect::<Result<_, String>>()
+            .map_err(Failed::from)
     }
 
     /// Up to `max_rows` rows of a table as objects, in sorting-key order; the
@@ -453,6 +508,154 @@ impl ClickHouseConnector {
         Ok((objects, truncated))
     }
 
+    /// At most `limit` rows of `columns`, ordered by `order_by` when it names a key, else first rows (one
+    /// thread, so the same parts give the same rows). Values are cut to `max_chars` characters in the
+    /// statement. The server bounds its own work: time, rows scanned and result bytes `break` into a
+    /// partial result. The client stops once `max_bytes` are kept (each cell charged at least a byte).
+    /// The server's `read_rows` comes back as `server_reads`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn sample_rows(
+        &self,
+        table: &str,
+        columns: &[&str],
+        order_by: &[&str],
+        limit: u64,
+        max_chars: usize,
+        max_bytes: u64,
+        max_ms: u64,
+    ) -> Result<Sample, String> {
+        use std::io::{BufRead, Read};
+        if columns.is_empty() {
+            return Err(format!("sample {table}: no columns"));
+        }
+        let started = std::time::Instant::now();
+        let cols: Vec<String> = columns
+            .iter()
+            .map(|c| {
+                format!(
+                    "substringUTF8(toString({}), 1, {max_chars})",
+                    quote_ident(c)
+                )
+            })
+            .collect();
+        let order = if order_by.is_empty() {
+            String::new()
+        } else {
+            let keys: Vec<String> = order_by.iter().map(|k| quote_ident(k)).collect();
+            format!(" ORDER BY {}", keys.join(", "))
+        };
+        let sql = format!(
+            "SELECT {} FROM {{db:Identifier}}.{{t:Identifier}}{order} LIMIT {limit} FORMAT JSONCompactEachRow",
+            cols.join(", ")
+        );
+        // a part's granules hold 8192 rows: an in-order read of a few rows still touches whole granules
+        let scan = limit.saturating_mul(16).max(1 << 20);
+        let (scan_s, secs, result) = (
+            scan.to_string(),
+            format!("{:.3}", (max_ms.max(1) as f64) / 1000.0),
+            max_bytes
+                .saturating_mul(2)
+                .saturating_add(1 << 16)
+                .to_string(),
+        );
+        let settings = [
+            ("max_execution_time", secs.as_str()),
+            ("timeout_overflow_mode", "break"),
+            ("max_rows_to_read", scan_s.as_str()),
+            ("read_overflow_mode", "break"),
+            ("max_result_bytes", result.as_str()),
+            ("result_overflow_mode", "break"),
+            ("max_threads", "1"),
+            ("output_format_json_quote_denormals", "1"),
+            // a String may hold any bytes; unchecked, they reach the JSON as is and the reply cannot be read
+            ("output_format_json_validate_utf8", "1"),
+            // the summary header then carries the final read_rows
+            ("wait_end_of_query", "1"),
+        ];
+        let params = [("db", self.database.as_str()), ("t", table)];
+        // only stored rows: an integration engine calls out to another system, a queue consumes messages,
+        // a view or dictionary runs work of its own
+        let engine = self
+            .query(
+                "SELECT engine FROM system.tables WHERE database = {db:String} AND name = {t:String}",
+                &params,
+            )?
+            .first()
+            .and_then(|r| r.get("engine")?.as_str().map(String::from))
+            .ok_or_else(|| format!("sample {table}: no such table"))?;
+        let stored = engine.ends_with("MergeTree")
+            || matches!(engine.as_str(), "Memory" | "Log" | "TinyLog" | "StripeLog");
+        if !stored {
+            return Err(format!(
+                "sample {table}: not a stored table (engine {engine})"
+            ));
+        }
+        // ACCESS_DENIED becomes the whole marker here only: other callers keep the server's text, which
+        // names the missing grant
+        let resp = self.send(&sql, &params, &settings).map_err(|e| {
+            if e.exception.as_deref() == Some("497") {
+                NOT_PERMITTED.to_string()
+            } else {
+                e.msg
+            }
+        })?;
+        let server_reads = resp
+            .header("X-ClickHouse-Summary")
+            .and_then(|h| serde_json::from_str::<serde_json::Value>(h).ok())
+            .and_then(|v| v.get("read_rows")?.as_str()?.parse::<u64>().ok());
+        let mut s = Sample {
+            ordered: !order_by.is_empty(),
+            server_reads,
+            ..Default::default()
+        };
+        let mut reader = std::io::BufReader::new(resp.into_reader().take(MAX_IMPORT_BYTES + 1));
+        let (mut charged, mut line) = (0u64, Vec::new());
+        loop {
+            line.clear();
+            let n = (&mut reader)
+                .take(MAX_BODY as u64 + 1)
+                .read_until(b'\n', &mut line)
+                .map_err(|e| {
+                    if is_timeout(&e, started.elapsed(), self.limit) {
+                        "clickhouse timed out".to_string()
+                    } else {
+                        "clickhouse unreachable".to_string()
+                    }
+                })?;
+            if n == 0 {
+                break;
+            }
+            if n > MAX_BODY && !line.ends_with(b"\n") {
+                return Err("clickhouse sample row too large".into());
+            }
+            if line.iter().all(u8::is_ascii_whitespace) {
+                continue;
+            }
+            if charged >= max_bytes {
+                s.stopped = Some("bytes");
+                break;
+            }
+            let row: Vec<Option<String>> = serde_json::from_slice(&line)
+                .map_err(|_| "clickhouse reply was not JSON".to_string())?;
+            for v in row.iter().flatten() {
+                s.bytes += v.len() as u64;
+            }
+            charged += row
+                .iter()
+                .map(|v| v.as_ref().map_or(1, |v| (v.len() as u64).max(1)))
+                .sum::<u64>();
+            s.rows.push(row);
+        }
+        if s.stopped.is_none() {
+            if started.elapsed().as_millis() >= u128::from(max_ms) {
+                s.stopped = Some("time");
+            } else if s.server_reads.is_some_and(|r| r >= scan) {
+                s.stopped = Some("scan");
+            }
+        }
+        Ok(s)
+    }
+
     /// A server message made safe to show: control characters out, the
     /// password (if any) redacted, length bounded.
     fn scrub(&self, msg: &str) -> String {
@@ -511,11 +714,16 @@ impl ClickHouseConnector {
             ),
             &params,
         )?;
-        let skips = self.query(
+        // a user may see the tables but not this catalog: the indexes are then unknown, never none
+        let (skips, skips_unknown) = match self.query_failed(
             "SELECT table, name, type, expr, granularity FROM system.data_skipping_indices \
              WHERE database = {db:String} ORDER BY table, name LIMIT 100000",
             &params,
-        )?;
+        ) {
+            Ok(rows) => (rows, false),
+            Err(e) if e.exception.as_deref() == Some("497") => (Vec::new(), true),
+            Err(e) => return Err(e.msg),
+        };
         let mut out: Vec<TableSchema> = tables
             .iter()
             .take(max_tables + 1)
@@ -530,6 +738,7 @@ impl ClickHouseConnector {
                 as_select: str_field(t, "as_select"),
                 dependents: str_array(t, "dependencies_table"),
                 skip_indexes: Vec::new(),
+                skip_indexes_unknown: skips_unknown,
             })
             .collect();
         for s in &skips {
@@ -753,6 +962,8 @@ mod tests {
         /// (bytes per chunk, pause) to drip the body slowly.
         drip: Option<(usize, Duration)>,
         location: Option<String>,
+        /// Sent as `X-ClickHouse-Exception-Code`, as the server does with an error.
+        code: Option<u16>,
     }
 
     impl Reply {
@@ -763,6 +974,7 @@ mod tests {
                 before: Duration::ZERO,
                 drip: None,
                 location: None,
+                code: None,
             }
         }
         fn raw(status: u16, body: Vec<u8>) -> Self {
@@ -772,6 +984,7 @@ mod tests {
                 before: Duration::ZERO,
                 drip: None,
                 location: None,
+                code: None,
             }
         }
     }
@@ -831,6 +1044,9 @@ mod tests {
                 if let Some(l) = &r.location {
                     head.push_str(&format!("Location: {l}\r\n"));
                 }
+                if let Some(c) = r.code {
+                    head.push_str(&format!("X-ClickHouse-Exception-Code: {c}\r\n"));
+                }
                 head.push_str("\r\n");
                 let _ = s.write_all(head.as_bytes());
                 match r.drip {
@@ -887,6 +1103,92 @@ mod tests {
 
     fn connect(url: &str) -> Result<ClickHouseConnector, String> {
         ClickHouseConnector::connect_with_timeout(url, "analytics", Some(3_000))
+    }
+
+    /// A server that refuses the sample statement itself, as `refuse` says; every catalog query is answered.
+    fn refusing(refuse: fn() -> Reply) -> Router {
+        let catalog = happy();
+        Box::new(move |sql| {
+            if sql.contains("system.") || sql.contains("version()") {
+                catalog(sql)
+            } else {
+                refuse()
+            }
+        })
+    }
+
+    #[test]
+    fn a_refused_sample_is_not_permitted_and_only_the_code_says_so() {
+        // the reply of a 24.8 server to a user holding SHOW but not SELECT on the table
+        let (url, _) = serve(refusing(|| {
+            Reply {
+            code: Some(497),
+            ..Reply::raw(500, b"Code: 497. DB::Exception: peek: Not enough privileges. To execute this query, it's necessary to have the grant SELECT(name) ON d.t. (ACCESS_DENIED) (version 24.8.14.39 (official build))".to_vec())
+        }
+        }));
+        let c = connect(&url).unwrap();
+        let e = c
+            .sample_rows("events", &["note"], &[], 10, 64, 1 << 20, 1_000)
+            .unwrap_err();
+        assert_eq!(e, NOT_PERMITTED);
+        // text that reads like a refusal, under another code, is an ordinary failure
+        let (url, _) = serve(refusing(|| Reply {
+            code: Some(60),
+            ..Reply::raw(500, b"not permitted".to_vec())
+        }));
+        let e = connect(&url)
+            .unwrap()
+            .sample_rows("events", &["note"], &[], 10, 64, 1 << 20, 1_000)
+            .unwrap_err();
+        assert_ne!(e, NOT_PERMITTED);
+        assert!(e.starts_with("clickhouse returned HTTP 500"), "{e}");
+        // a refused catalog query keeps the server's text (cut to 160 characters), not the marker
+        let (url, _) = serve(Box::new(|sql| {
+            if sql.contains("system.columns") {
+                Reply {
+                    code: Some(497),
+                    ..Reply::raw(500, b"Code: 497. DB::Exception: peek: Not enough privileges. To execute this query, it's necessary to have the grant SELECT(name) ON system.columns.".to_vec())
+                }
+            } else {
+                happy()(sql)
+            }
+        }));
+        let e = connect(&url).unwrap().introspect_all(100).unwrap_err();
+        assert!(e.contains("Not enough privileges"), "{e}");
+    }
+
+    #[test]
+    fn refused_skip_indexes_are_unknown_and_the_rest_is_still_discovered() {
+        // a user with SHOW on the tables but no SELECT on system.data_skipping_indices
+        let deny = |code: u16| -> Router {
+            Box::new(move |sql| {
+                if sql.contains("system.data_skipping_indices") {
+                    Reply {
+                        code: Some(code),
+                        ..Reply::raw(500, b"Code: 497. DB::Exception: peek: Not enough privileges. (ACCESS_DENIED)".to_vec())
+                    }
+                } else {
+                    happy()(sql)
+                }
+            })
+        };
+        let (url, _) = serve(deny(497));
+        let t = connect(&url).unwrap().introspect_all(100).unwrap();
+        assert_eq!(t.len(), 3);
+        assert!(t
+            .iter()
+            .all(|t| t.skip_indexes_unknown && t.skip_indexes.is_empty()));
+        assert_eq!(
+            t.iter().find(|t| t.name == "events").unwrap().columns.len(),
+            5
+        );
+        // any other failure of that query still fails the discovery
+        let (url, _) = serve(deny(60));
+        assert!(connect(&url).unwrap().introspect_all(100).is_err());
+        // and a user who may read them sees them as known
+        let (url, _) = serve(happy());
+        let t = connect(&url).unwrap().introspect_all(100).unwrap();
+        assert!(t.iter().all(|t| !t.skip_indexes_unknown));
     }
 
     #[test]
@@ -1126,6 +1428,7 @@ mod tests {
                     before: Duration::ZERO,
                     drip: Some((1, Duration::from_millis(100))),
                     location: None,
+                    code: None,
                 }
             }
         }));
@@ -1331,6 +1634,7 @@ mod tests {
             as_select: String::new(),
             dependents: Vec::new(),
             skip_indexes: Vec::new(),
+            skip_indexes_unknown: false,
         }
     }
 
@@ -1460,6 +1764,7 @@ mod tests {
             before: Duration::ZERO,
             drip: Some((1, Duration::from_millis(100))),
             location: None,
+            code: None,
         }));
         let c = ClickHouseConnector::connect_with_timeout(&url, "d", Some(1_000)).unwrap();
         let started = Instant::now();

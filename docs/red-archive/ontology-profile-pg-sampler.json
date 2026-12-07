@@ -1,0 +1,9 @@
+{
+  "id": "ontology-profile-pg-sampler",
+  "pre_fix_commit": "c2bf29619a3512a7b736be7d6d7f2ea22877bb7e",
+  "command": "env PATH=/Users/pukku/.cargo/bin:/Users/pukku/.rustup/toolchains/esp/xtensa-esp-elf/esp-16.1.0_20260609/xtensa-esp-elf/bin:/Users/pukku/.rustup/toolchains/esp/xtensa-esp-elf/esp-16.1.0_20260609/xtensa-esp-elf/bin:/Users/pukku/.cargo/bin:/Users/pukku/.local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/System/Cryptexes/App/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/local/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/appleinternal/bin:/pkg/env/global/bin:/Library/Apple/usr/bin:/opt/homebrew/bin:/Users/pukku/.rustup/toolchains/esp/xtensa-esp-elf/esp-16.1.0_20260609/xtensa-esp-elf/bin:/Users/pukku/.cargo/bin:/Users/pukku/.local/bin:/opt/homebrew/sbin:/Users/pukku/.docker/bin:/Users/pukku/.docker/bin AIKOQL_TEST_PG_DSN=host=127.0.0.1 port=5433 user=aikoql password=aikoql-dev-only dbname=knowledge cargo test -q -p aikoql-postgres --test sample_rows",
+  "captured_at": "2026-12-06T06:32:38Z",
+  "captured_head": "c2bf29619a3512a7b736be7d6d7f2ea22877bb7e",
+  "exit_code": 101,
+  "note": "RED: PostgresConnector::sample_rows did not exist (9 E0599). GREEN (live, ontobench Postgres via AIKOQL_TEST_PG_DSN): LIMIT and left() cut in the statement, a portal fetches 64-row batches, statement_timeout plus a deadline between batches; server_reads is the pg_stat_xact_user_tables delta (the absolute value includes unflushed earlier transactions on Postgres 15+). Mutations: no LIMIT fails profile_stays_within_budget; fetching all rows at once (batch 0) reads 5000 tuples and fails the byte-budget test."
+}

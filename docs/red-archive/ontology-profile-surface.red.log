@@ -1,0 +1,52 @@
+
+running 5 tests
+sources::store::tests::an_unreadable_stored_profile_is_an_error_not_a_gap --- FAILED
+sources::service::tests::a_profile_budget_only_lowers_the_source_limits --- FAILED
+sources::service::tests::the_profile_route_reads_what_the_last_profile_stored --- FAILED
+sources::service::tests::mcp_discovers_and_reads_profiles_as_admin_in_the_sessions_tenant --- FAILED
+sources::service::tests::the_sources_list_keeps_the_warnings_of_the_last_run --- FAILED
+
+failures:
+
+---- sources::store::tests::an_unreadable_stored_profile_is_an_error_not_a_gap stdout ----
+
+thread 'sources::store::tests::an_unreadable_stored_profile_is_an_error_not_a_gap' (24813007) panicked at crates/services/api/mcp/src/sources/store.rs:444:41:
+called `Result::unwrap_err()` on an `Ok` value: {}
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- sources::service::tests::a_profile_budget_only_lowers_the_source_limits stdout ----
+
+thread 'sources::service::tests::a_profile_budget_only_lowers_the_source_limits' (24813003) panicked at crates/services/api/mcp/src/sources/service.rs:419:13:
+assertion `left == right` failed
+  left: Number(50)
+ right: 5
+
+---- sources::service::tests::the_profile_route_reads_what_the_last_profile_stored stdout ----
+
+thread 'sources::service::tests::the_profile_route_reads_what_the_last_profile_stored' (24813005) panicked at crates/services/api/mcp/src/sources/service.rs:460:73:
+called `Result::unwrap()` on an `Err` value: "not yet"
+
+---- sources::service::tests::mcp_discovers_and_reads_profiles_as_admin_in_the_sessions_tenant stdout ----
+
+thread 'sources::service::tests::mcp_discovers_and_reads_profiles_as_admin_in_the_sessions_tenant' (24813004) panicked at crates/services/api/mcp/src/sources/service.rs:544:21:
+discover_source ["developer"]: Ok(Object {"content": Array [Object {"type": String("text"), "text": String("{\"ok\":false,\"error\":{\"code\":\"INTERNAL\",\"message\":\"unknown tool: discover_source\",\"retryable\":false,\"suggestion\":\"An unexpected error occurred. Report this if it persists\",\"hint\":\"The server hit an unexpected condition\",\"next\":\"An unexpected error occurred. Report this if it persists\"}}")}], "isError": Bool(true)})
+
+---- sources::service::tests::the_sources_list_keeps_the_warnings_of_the_last_run stdout ----
+
+thread 'sources::service::tests::the_sources_list_keeps_the_warnings_of_the_last_run' (24813006) panicked at crates/services/api/mcp/src/sources/service.rs:512:13:
+assertion `left == right` failed: [{"name":"crm","kind":"sqlite","tenant":null,"database":null,"last":{"fingerprint":"eb43f2d8112eaa00442dbe16a83373526e643089edc093166d62814111e17175","containers":2,"truncated":false,"container_names":["a","b"]}}]
+  left: None
+ right: Some(2)
+
+
+failures:
+    sources::service::tests::a_profile_budget_only_lowers_the_source_limits
+    sources::service::tests::mcp_discovers_and_reads_profiles_as_admin_in_the_sessions_tenant
+    sources::service::tests::the_profile_route_reads_what_the_last_profile_stored
+    sources::service::tests::the_sources_list_keeps_the_warnings_of_the_last_run
+    sources::store::tests::an_unreadable_stored_profile_is_an_error_not_a_gap
+
+test result: FAILED. 0 passed; 5 failed; 0 ignored; 0 measured; 627 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

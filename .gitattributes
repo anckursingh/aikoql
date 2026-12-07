@@ -3,3 +3,4 @@
 
 # Golden files compared byte for byte: never convert line endings on checkout.
 crates/kernel/tests/fixtures/ontology-legacy/*.json text eol=lf
+crates/ingestion/tests/fixtures/profile-v1/*.json text eol=lf
