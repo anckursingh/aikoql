@@ -1,0 +1,9 @@
+{
+  "id": "composite-link-apart",
+  "pre_fix_commit": "9bb84f130bf251047baf93cb8a6eb71121cddc7b",
+  "command": "cargo test -q -p aikoql --bin aikoql a_composite_link_is_never",
+  "captured_at": "2026-12-07T19:56:42Z",
+  "captured_head": "9bb84f130bf251047baf93cb8a6eb71121cddc7b",
+  "exit_code": 101,
+  "note": "A composite link (room(floor, code) -> block(floor, code)) was offered in the preview's links as room.floor -> block.floor; Studio's Accept publishes {name, from, to}, so accepting it would publish a join on part of the key. It must be shown apart and recorded with its whole join."
+}

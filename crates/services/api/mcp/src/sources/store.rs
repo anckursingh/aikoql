@@ -288,7 +288,11 @@ pub(crate) fn latest_links(
 /// whose link check applies, the checked links replace the name rule's from the columns it
 /// considered; from any other column, and across sources, the name rule's stand.
 pub(crate) struct ChosenLinks {
+    /// Single-column links: whole in their `from` and `to`.
     pub links: Vec<aikoql_ingestion::LinkSuggestion>,
+    /// Links over a composite key: whole only in their `join`, so never offered where `{name, from,
+    /// to}` is all that is taken.
+    pub composite: Vec<aikoql_ingestion::LinkSuggestion>,
     pub rejected: Vec<aikoql_ingestion::LinkSuggestion>,
     pub junctions: Vec<String>,
     /// (source, digest) of each link check used.
@@ -302,6 +306,7 @@ pub(crate) fn choose_links(
 ) -> Result<ChosenLinks, String> {
     let mut out = ChosenLinks {
         links: name_rule,
+        composite: Vec::new(),
         rejected: Vec::new(),
         junctions: Vec::new(),
         checks: Vec::new(),
@@ -323,7 +328,12 @@ pub(crate) fn choose_links(
         let considered: std::collections::BTreeSet<&String> = stored.considered.iter().collect();
         out.links
             .retain(|l| !(considered.contains(&l.from) && paths.contains(&l.to)));
-        out.links.extend(stored.links);
+        let (composite, single): (Vec<_>, Vec<_>) = stored
+            .links
+            .into_iter()
+            .partition(|l| l.detail.as_ref().is_some_and(|d| d.join_from.len() > 1));
+        out.links.extend(single);
+        out.composite.extend(composite);
         out.rejected.extend(stored.rejected);
         out.junctions.extend(stored.junctions);
         out.checks.push((src.name.clone(), stored.digest));

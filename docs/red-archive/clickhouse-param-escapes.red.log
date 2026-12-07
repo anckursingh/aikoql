@@ -1,0 +1,20 @@
+
+running 1 test
+backslashes_and_control_characters_reach_the_server_as_they_are --- FAILED
+
+failures:
+
+---- backslashes_and_control_characters_reach_the_server_as_they_are stdout ----
+
+thread 'backslashes_and_control_characters_reach_the_server_as_they_are' (28211514) panicked at crates/providers/clickhouse/tests/key_probe.rs:140:59:
+called `Result::unwrap()` on an `Err` value: "probe p: clickhouse returned HTTP 500: {\"exception\": \"Code: 457. DB::Exception: Value x\\ty cannot be parsed as String for query parameter 'p1_0' because it isn't parsed completely: only 1 of 3 bytes "
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    backslashes_and_control_characters_reach_the_server_as_they_are
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.02s
+
+error: test failed, to rerun pass `-p aikoql-clickhouse --test key_probe`
+EXIT=101

@@ -576,6 +576,7 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
         "published": published,
         "links": link_suggestions,
         "rejected_links": rejected_links,
+        "composite_links": chosen.composite.iter().map(aikoql_ingestion::link_json).collect::<Vec<J>>(),
         "junctions": chosen.junctions,
         "identities": identity_suggestions,
         "classes": classes, "adds": merged.adds, "refreshed": merged.refreshed,

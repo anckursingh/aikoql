@@ -114,7 +114,8 @@ def predict_case(srv, case, containers, keys=False, mode="schema"):
         preview = srv.call("/api/v1/sources/ontology", {"sources": [case], "preview": True})
         if keys:
             return {"case": case, "keys": to_keys(preview.get("identities", []), case, containers)}
-        links = preview.get("links", [])
+        # composite links are shown apart (they cannot be accepted as one column): still predictions
+        links = preview.get("links", []) + preview.get("composite_links", [])
         out = {"case": case, "edges": [to_edge(l, case, containers, False) for l in links]}
         if mode != "schema":
             out["junctions"] = [to_container(j, case, containers) for j in preview.get("junctions", [])]
@@ -322,7 +323,7 @@ def run_sources(binary, sources, containers, truth, work, publish=False, then=No
             (work / "isolation.json").write_text(json.dumps(_prove_isolation(srv, sources, names), sort_keys=True,
                                                             indent=1), encoding="utf-8")
         links = preview.get("links", [])
-        edges = [to_edge(l, case, containers, True) for l in links]
+        edges = [to_edge(l, case, containers, True) for l in links + preview.get("composite_links", [])]
         merges = to_merges(preview.get("suggestions", []), containers)
         if publish:
             rels = [{"name": l["name"], "from": l["from"], "to": l["to"]} for l in links]

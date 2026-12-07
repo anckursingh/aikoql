@@ -127,6 +127,21 @@ fn values_and_names_cannot_escape_into_the_statement() {
 }
 
 #[test]
+fn backslashes_and_control_characters_reach_the_server_as_they_are() {
+    let Some((url, name)) = db(
+        "escapes",
+        "CREATE TABLE DB.p (k String) ENGINE = MergeTree ORDER BY k;;
+         INSERT INTO DB.p VALUES ('a\\\\b'), ('x\\ty'), ('ends\\\\'), ('two\\nlines'), ('cr\\rx')",
+    ) else {
+        return;
+    };
+    let c = connect(&url, &name);
+    let asked = tuples(&["a\\b", "x\ty", "ends\\", "two\nlines", "cr\rx", "a\\\\b"]);
+    let got = c.count_present("p", &["k"], &asked, 5_000).unwrap();
+    assert_eq!(got.found, Some(5), "{asked:?}");
+}
+
+#[test]
 fn probe_stays_within_budget() {
     // an unordered table: each probe scans every row
     let Some((url, name)) = db(

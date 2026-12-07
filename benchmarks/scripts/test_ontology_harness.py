@@ -97,6 +97,17 @@ class Parse(unittest.TestCase):
         self.assertEqual(f.calls[0], ("/api/v1/sources/discover", {"source": "db"}))
         self.assertNotIn("junctions", got)
 
+    def test_a_composite_link_shown_apart_is_still_predicted(self):
+        comp = {"from": "db.ship.order_id", "to": "db.lines.order_id", "confidence": 0.9,
+                "join": {"from": ["db.ship.order_id", "db.ship.line_no"], "to": ["db.lines.order_id", "db.lines.line_no"],
+                         "cardinality": "many_to_one"}}
+
+        class Fake:
+            def call(self, path, body):
+                return {} if path.endswith("/discover") else {"links": [], "composite_links": [comp]}
+        got = H.predict_case(Fake(), "db", {"ship", "lines"}, mode="profile")
+        self.assertEqual([e["child_cols"] for e in got["edges"]], [["order_id", "line_no"]])
+
     def test_the_policy_label_names_the_mode(self):
         self.assertEqual(H.policy_label("schema"), "name rule (suggest_links)")
         self.assertIn("profile", H.policy_label("profile"))

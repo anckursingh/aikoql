@@ -253,8 +253,9 @@ source and schema (`aikoql:source-links`); the same verdict on the same data wri
 The preview and a recorded run then choose links the same way: within a source whose check applies to its
 current schema, the checked links replace the name rule's from the columns the check considered; the
 name rule's links from any other column, and across sources, stand. Rejected links are shown apart in
-`rejected_links` (what was measured, no score) and never proposed; `junctions` names the tables whose key
-is made of their links. A checked link carries `predicate`, `join {from, to, cardinality}`, its
+`rejected_links` (what was measured, no score) and never proposed; a link over a composite key is shown
+in `composite_links` (whole only in its `join`, so it is not offered for Accept) and recorded with its
+whole join; `junctions` names the tables whose key is made of their links. A checked link carries `predicate`, `join {from, to, cardinality}`, its
 `signals`, `score`, `policy_version` (`suggest_links/2`) and `verification {status, reason, method,
 checked, found, observed_at}`. A recorded run that used a check names its digest and the
 `verify_links/1` policy, so a new verdict on an unchanged schema is a new run.

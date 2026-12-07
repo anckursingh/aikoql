@@ -1,0 +1,9 @@
+{
+  "id": "clickhouse-param-escapes",
+  "pre_fix_commit": "9bb84f130bf251047baf93cb8a6eb71121cddc7b",
+  "command": "cargo test -q -p aikoql-clickhouse --test key_probe backslashes",
+  "captured_at": "2026-12-07T19:57:40Z",
+  "captured_head": "9bb84f130bf251047baf93cb8a6eb71121cddc7b",
+  "exit_code": 101,
+  "note": "ClickHouse reads query parameter values in its escaped text format: a key holding a tab failed the probe, and one holding a backslash sequence (a\\\\b) would reach the server changed and miss, so a text key full of them could be called dangling."
+}

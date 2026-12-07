@@ -505,6 +505,7 @@ fn record_sources(k: &Kernel, args: &crate::J) -> Result<crate::J, String> {
     let err = |e: aikoql_kernel::KError| e.to_string();
     let mut proposals = identity_proposals(&keys, &ctx).map_err(err)?;
     proposals.extend(link_proposals(&chosen.links, &ctx).map_err(err)?);
+    proposals.extend(link_proposals(&chosen.composite, &ctx).map_err(err)?);
     let (merges, merges_cut) = suggest_merges_counted(&inputs);
     proposals.extend(class_merge_proposals(&merges, &ctx).map_err(err)?);
     proposals.extend(draft_proposals(&definition_from_sources(&inputs, &[]), &ctx).map_err(err)?);
@@ -2152,6 +2153,48 @@ mod tests {
                 record_shop(&k2);
                 let after = froms(&k2);
                 assert!(named.is_subset(&after), "{named:?} vs {after:?}");
+            },
+        );
+    }
+
+    #[test]
+    fn a_composite_link_is_never_offered_as_a_one_column_link() {
+        use crate::sources::testkit::{make, tmp_db};
+        let db = tmp_db("composite-link");
+        make(
+            &db,
+            "CREATE TABLE block (floor INTEGER, code INTEGER, PRIMARY KEY (floor, code));
+             CREATE TABLE room (room_id INTEGER PRIMARY KEY, floor INTEGER, code INTEGER);
+             INSERT INTO block VALUES (1, 1), (1, 2), (2, 1);
+             INSERT INTO room VALUES (1, 1, 1), (2, 1, 2), (3, 2, 1), (4, 1, 1);",
+        );
+        with_shop(
+            &db,
+            |_| {},
+            |k| {
+                discover(k, "profile", None);
+                let p = preview(k, None);
+                // Accept publishes {name, from, to}: a link must be whole in those three
+                for l in p["links"].as_array().unwrap() {
+                    let cols = l["join"]["from"].as_array().map_or(1, Vec::len);
+                    assert_eq!(cols, 1, "a composite link offered as one column: {l}");
+                }
+                let c = p["composite_links"]
+                    .as_array()
+                    .and_then(|a| a.iter().find(|l| l["join"]["to"][0] == "shop.block.floor"))
+                    .unwrap_or_else(|| panic!("{p}"));
+                assert_eq!(c["join"]["from"].as_array().unwrap().len(), 2, "{c}");
+                // still recorded, with the whole join
+                record_shop(k);
+                let recorded = link_proposals_of(k);
+                assert!(
+                    recorded.iter().any(|p| match &p.candidate {
+                        Value::Map(m) =>
+                            matches!(m.get("join_from"), Some(Value::List(l)) if l.len() == 2),
+                        _ => false,
+                    }),
+                    "{recorded:?}"
+                );
             },
         );
     }

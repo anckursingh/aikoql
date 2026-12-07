@@ -949,8 +949,10 @@ fn verify_source(
         .iter()
         .filter(|(n, p)| p.profile.rows_read > 0 && !kept.contains_key(*n))
         .count();
+    // a column that is only part of a composite key is not the name rule's whole link: it stands
     let considered: std::collections::BTreeSet<String> = candidates
         .iter()
+        .filter(|c| c.child_cols.len() == 1)
         .flat_map(|c| {
             c.child_cols
                 .iter()

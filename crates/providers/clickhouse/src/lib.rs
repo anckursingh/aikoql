@@ -319,7 +319,7 @@ impl ClickHouseConnector {
             req = req.query(k, v);
         }
         for (k, v) in params {
-            req = req.query(&format!("param_{k}"), v);
+            req = req.query(&format!("param_{k}"), &param_text(v));
         }
         if let Some(u) = &self.user {
             req = req.set("X-ClickHouse-User", u);
@@ -1093,6 +1093,23 @@ fn row_koid(table: &str, identity: &str) -> KOID {
 }
 
 /// A column name as a quoted ClickHouse identifier.
+/// A value as a query parameter carries it: the server reads parameters in its escaped text format,
+/// so a backslash or a control character must be escaped to arrive as itself.
+fn param_text(v: &str) -> String {
+    let mut out = String::with_capacity(v.len());
+    for ch in v.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\0' => out.push_str("\\0"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 fn quote_ident(name: &str) -> String {
     format!("`{}`", name.replace('\\', "\\\\").replace('`', "``"))
 }
@@ -1123,6 +1140,12 @@ fn import_sql(t: &TableSchema, limit: u64) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_parameter_arrives_as_itself() {
+        assert_eq!(param_text("plain 'x'"), "plain 'x'");
+        assert_eq!(param_text("a\\b\tc\nd\re\0"), "a\\\\b\\tc\\nd\\re\\0");
+    }
+
     use super::*;
     use std::io::{Read, Write};
     use std::net::TcpListener;
