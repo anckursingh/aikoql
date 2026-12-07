@@ -1,0 +1,9 @@
+{
+  "id": "perf-smoke-counted-syncs",
+  "pre_fix_commit": "36af94f19ae6a0dc14a18529a3745b0eef3a4ac2",
+  "command": "python3 scripts/test_perf_smoke_check.py",
+  "captured_at": "2026-12-07T12:07:03Z",
+  "captured_head": "36af94f19ae6a0dc14a18529a3745b0eef3a4ac2",
+  "exit_code": 1,
+  "note": "new checker tests against the unchanged perf-smoke-check.py: no check_syncs (counted commit syncs), no WRITE_WALL_BOUND, and run 47804121906's 3.01x on unchanged code fails the timed cell's 1.35x bound; 10 errors"
+}

@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
-"""The perf smoke's write cell is judged against the machine it ran on.
+"""The perf smoke's write cells: syncs per commit, counted, and the write wall per machine sync, timed.
+
+Since 2026-12-07 the sync charter (one extra sync per commit must fail) is
+judged on the engine's own commit-sync count, which no runner can move: the
+timed ratio swung 0.77x-3.01x across CI runs of unchanged code against its
+1.35x bound (the commit mean takes every disk hiccup, the sync reference is a
+median taken afterwards). The timed ratio stays, at the fsync-heavy wall
+cells' 8x bound, for super-linear work. The history of the timed cell:
 
 The ingestion (W6) cell is the mean commit wall per put — sync-bound, so on
 a shared runner it tracks that machine's disk, not the code: identical code
@@ -23,7 +30,7 @@ psc = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(psc)
 
 BACKEND = "aikoql-v2"
-CELLS = {"write_per_sync": 1.0}  # baseline: a commit costs one sync (measured 1.00-1.04)
+CELLS = {"write_per_sync": 1.0, "fsyncs_per_commit": 1.0}  # baseline: a commit costs one sync
 
 
 def rows(write_ns, sync_ns):
@@ -38,22 +45,39 @@ class WriteCellTest(unittest.TestCase):
         # 37e2099's runner: write 7.2 ms (9.66x the laptop) — its syncs
         # were as slow, so the commit still costs about one sync
         ratio = psc.check_write(rows(7_218_326, 7_000_000), CELLS)
-        self.assertLess(ratio, psc.SYNC_BOUND)
+        self.assertLess(ratio, psc.WRITE_WALL_BOUND)
 
-    def test_run_to_run_noise_passes(self):
-        # the spread measured on one machine: 1.00-1.04 syncs per commit
-        psc.check_write(rows(3_150_651, 3_026_125), CELLS)
+    def test_the_worst_measured_runner_noise_passes(self):
+        # run 47804121906, unchanged code: 964 us per commit over a 160 us sync, 3.01x the baseline
+        psc.check_write(rows(964_666, 160_286), {"write_per_sync": 2.0})
 
-    def test_one_extra_sync_per_commit_fails(self):
-        # the same machine, the write path now syncs twice per commit
+    def test_super_linear_write_work_fails(self):
         with self.assertRaises(psc.PerfFail) as e:
-            psc.check_write(rows(6_000_000, 3_000_000), CELLS)
+            psc.check_write(rows(9_000_000, 1_000_000), CELLS)
         self.assertIn("ingestion (W6)", str(e.exception))
 
     def test_a_missing_machine_reference_fails_by_name(self):
         with self.assertRaises(psc.PerfFail) as e:
             psc.check_write(rows(7_200_000, None), CELLS)
         self.assertIn("machine sync (ref)", str(e.exception))
+
+
+class SyncCountTest(unittest.TestCase):
+    """The commit-sync count is the engine's own counter, so the runner cannot move it."""
+
+    def test_one_sync_per_commit_passes(self):
+        self.assertEqual(psc.check_syncs({"fsyncs_per_commit": 1.0}, CELLS), 1.0)
+
+    def test_one_extra_sync_per_commit_fails(self):
+        with self.assertRaises(psc.PerfFail) as e:
+            psc.check_syncs({"fsyncs_per_commit": 2.0}, CELLS)
+        self.assertIn("fsyncs_per_commit", str(e.exception))
+
+    def test_a_missing_count_fails_by_name(self):
+        for cells in ({}, {"fsyncs_per_commit": "1"}, {"fsyncs_per_commit": None}):
+            with self.assertRaises(psc.PerfFail) as e:
+                psc.check_syncs(cells, CELLS)
+            self.assertIn("fsyncs_per_commit", str(e.exception))
 
 
 # The write_per_sync measured where the gate runs — Windows CI runners,
@@ -73,16 +97,16 @@ class CommittedBaselineTest(unittest.TestCase):
         # the noise must sit well inside the budget, not at its edge
         for per_sync in WINDOWS_SAMPLES:
             ratio = psc.check_write(rows(per_sync * 1e6, 1e6), self.cells)
-            self.assertLess(ratio, 0.8 * psc.SYNC_BOUND, f"sample {per_sync}")
+            self.assertLess(ratio, 0.8 * psc.WRITE_WALL_BOUND, f"sample {per_sync}")
 
-    def test_one_extra_sync_over_the_windows_median_fails(self):
-        median = sorted(WINDOWS_SAMPLES)[len(WINDOWS_SAMPLES) // 2]
+    def test_one_extra_sync_over_the_windows_baseline_fails(self):
         with self.assertRaises(psc.PerfFail):
-            psc.check_write(rows((median + 1.0) * 1e6, 1e6), self.cells)
+            psc.check_syncs({"fsyncs_per_commit": self.cells["fsyncs_per_commit"] + 1.0}, self.cells)
 
 
-# Linux CI runners (ubuntu-latest), runs 47057488844 / 47069617047 / 47076282144 (2026-12-03)
-LINUX_SAMPLES = (2.13, 1.88, 1.95)
+# Linux CI runners (ubuntu-latest), runs 47057488844 / 47069617047 / 47076282144 (2026-12-03), then the
+# spread of unchanged code on 2026-12-05..07 (runs 47804121906 and the eleven before it: 1.54-6.02)
+LINUX_SAMPLES = (2.13, 1.88, 1.95, 1.54, 1.75, 2.94, 3.06, 3.44, 6.02)
 
 
 class LinuxBaselineTest(unittest.TestCase):
@@ -95,12 +119,11 @@ class LinuxBaselineTest(unittest.TestCase):
     def test_the_measured_linux_spread_keeps_its_headroom(self):
         for per_sync in LINUX_SAMPLES:
             ratio = psc.check_write(rows(per_sync * 1e6, 1e6), self.cells)
-            self.assertLess(ratio, 0.8 * psc.SYNC_BOUND, f"sample {per_sync}")
+            self.assertLess(ratio, 0.8 * psc.WRITE_WALL_BOUND, f"sample {per_sync}")
 
-    def test_one_extra_sync_over_the_linux_median_fails(self):
-        median = sorted(LINUX_SAMPLES)[len(LINUX_SAMPLES) // 2]
+    def test_one_extra_sync_over_the_linux_baseline_fails(self):
         with self.assertRaises(psc.PerfFail):
-            psc.check_write(rows((median + 1.0) * 1e6, 1e6), self.cells)
+            psc.check_syncs({"fsyncs_per_commit": self.cells["fsyncs_per_commit"] + 1.0}, self.cells)
 
 
 class EveryCellReportedTest(unittest.TestCase):
@@ -113,15 +136,17 @@ class EveryCellReportedTest(unittest.TestCase):
         import tempfile
 
         cells = {"w1_ko_get_p50_ns": 1, "w2_head_get_p50_ns": 1, "scan_p50_ns": 1, "write_p50_ns": 1,
-                 "write_per_sync": 1.0, "hot_head_p50_ns": 1000, "compact_wall_ms": 50, "compact_allocs": 100}
+                 "write_per_sync": 1.0, "fsyncs_per_commit": 1.0, "hot_head_p50_ns": 1000, "compact_wall_ms": 50,
+                 "compact_allocs": 100}
         fresh = {(BACKEND, "KO get (W1)"): 1.0, (BACKEND, "head get (W2)"): 1.0, (BACKEND, "type scan (W5)"): 1.0,
-                 **rows(3e6, 1e6)}  # 3 syncs per commit: over budget
+                 **rows(3e6, 1e6)}
         with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as f:
             f.write("- P50: 900 ns\n")
         saved = {k: getattr(psc, k) for k in ("validate_smoke_cells", "validate_1m", "load", "check_fresh", "HOTHEAD")}
         psc.validate_smoke_cells = lambda _p: cells
         psc.validate_1m = lambda _p, **_k: fresh
-        psc.load = lambda _p: {"cells": {"compact_wall_samples": [40, 41, 42], "compact_allocs": 90}}
+        psc.load = lambda p: ({"cells": {"fsyncs_per_commit": 3.0}} if p == psc.SYNCS  # 3 syncs per commit: over
+                              else {"cells": {"compact_wall_samples": [40, 41, 42], "compact_allocs": 90}})
         psc.check_fresh = lambda _p, _d: None
         psc.HOTHEAD = f.name
         out, err = io.StringIO(), io.StringIO()
@@ -135,7 +160,7 @@ class EveryCellReportedTest(unittest.TestCase):
         self.assertEqual(e.exception.code, 1)
         for line in ("hot_head_p50_ns", "compact_wall_ms", "compact_allocs"):
             self.assertIn(line, out.getvalue())
-        self.assertIn("ingestion (W6)", err.getvalue())
+        self.assertIn("fsyncs_per_commit", err.getvalue())
 
 
 class CompactWallTest(unittest.TestCase):
