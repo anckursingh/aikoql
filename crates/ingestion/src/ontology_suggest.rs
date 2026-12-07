@@ -42,7 +42,7 @@ const SYNONYMS: [(&str, &str); 4] = [
 ];
 
 /// Tokens that say a field is a key or reference, not what it identifies.
-const GENERIC: [&str; 8] = ["id", "key", "no", "num", "number", "ref", "fk", "pk"];
+pub(crate) const GENERIC: [&str; 8] = ["id", "key", "no", "num", "number", "ref", "fk", "pk"];
 
 /// A field name shared by this many containers is too common to be evidence.
 const TOO_COMMON: usize = 200;
@@ -56,7 +56,7 @@ struct Item<'a> {
     class_tokens: Vec<String>,
 }
 
-fn tokens(canonical: &str) -> Vec<String> {
+pub(crate) fn tokens(canonical: &str) -> Vec<String> {
     canonical
         .split(['_', '.'])
         .filter(|t| !t.is_empty())
@@ -65,7 +65,7 @@ fn tokens(canonical: &str) -> Vec<String> {
 }
 
 /// Class tokens with synonyms folded onto their first spelling.
-fn class_tokens(container: &str) -> Vec<String> {
+pub(crate) fn class_tokens(container: &str) -> Vec<String> {
     tokens(&canonical_property(&class_name_for_container(container)))
         .into_iter()
         .map(|t| {

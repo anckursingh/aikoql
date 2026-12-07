@@ -301,6 +301,10 @@ pub use ontology_draft::{
     definition_from_sources_keyed, definition_from_sources_with, AssertSpec, ClassMerge,
     ClassStatus, DefinitionDraft, DraftClass, LinkSpec, SourceInput,
 };
+mod link_candidates;
+pub use link_candidates::{
+    junction_tables, link_candidates, LinkCandidate, MAX_CANDIDATES, MIN_DISTINCT,
+};
 mod ontology_suggest;
 mod profile;
 pub use profile::profile_values;
