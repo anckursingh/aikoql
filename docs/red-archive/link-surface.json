@@ -1,0 +1,9 @@
+{
+  "id": "link-surface",
+  "pre_fix_commit": "7634907cb9412a6e46063766c394d97d70601eb7",
+  "command": "cargo test -q -p aikoql --bin aikoql -- a_link_check_is_counted checked_links_show_their_verdict",
+  "captured_at": "2026-12-07T20:02:58Z",
+  "captured_head": "7634907cb9412a6e46063766c394d97d70601eb7",
+  "exit_code": 101,
+  "note": "Before the surface: the Studio preview showed neither rejected nor composite links and offered no check verdict; discovery counted no link statuses in the metrics and the audit line named none. Implementation reverted for this capture, then restored."
+}

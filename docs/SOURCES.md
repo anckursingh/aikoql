@@ -369,7 +369,7 @@ the **physical** container name, tagged `src:<source>`.
 | route | role | |
 |---|---|---|
 | `GET /api/v1/sources[?tenant=]` | admin | configured sources + last run |
-| `POST /api/v1/sources/discover` `{source, mode?, budget?, tenant?}` | admin | read and record the schema (and, with `mode: "profile"`, the profiles) |
+| `POST /api/v1/sources/discover` `{source, mode?, budget?, tenant?}` | admin | read and record the schema (and, with `mode: "profile"`, the profiles and the link check) |
 | `POST /api/v1/sources/profiles` `{source, tenant?}` | admin | the profiles the last profile run stored |
 | `POST /api/v1/sources/ontology` | admin | preview / publish |
 | `POST /api/v1/sources/proposals` `{sources, type_model?, type_model_budget_ms?, tenant?}` | admin | record what discovery proposes |
@@ -377,6 +377,10 @@ the **physical** container name, tagged `src:<source>`.
 
 MCP twins, admin only and in the session's own tenant: `discover_source` (discover) and `source_profiles`
 (profiles), beside `record_discovery_run` (proposals).
+
+Metrics: `aikoql_source_links_total{status}` counts the links each check found verified, unverified and
+rejected, and `aikoql_source_link_probes_total` the engine probes it asked; the audit line of a profile
+run ends with `links=<verified>/<unverified>/<rejected>`. Only counts: no column name, link name or value.
 
 Statuses: `400` invalid request / nothing to publish / not yet discovered, `404` source not found,
 `409` stale preview or version conflict, `502` the source failed (`source <name>: …`).

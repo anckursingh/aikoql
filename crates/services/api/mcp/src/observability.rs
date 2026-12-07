@@ -139,6 +139,18 @@ pub(crate) fn record_source_discovery(mode: &str, rows: u64, bytes: u64, elapsed
     SOURCE_BYTES.fetch_add(bytes, Ordering::Relaxed);
 }
 
+static SOURCE_LINKS: [AtomicU64; 3] = [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)];
+static SOURCE_LINK_PROBES: AtomicU64 = AtomicU64::new(0);
+const LINK_STATUSES: [&str; 3] = ["verified", "unverified", "rejected"];
+
+/// One link check: how many links it found verified, unverified and rejected, and the probes it asked.
+pub(crate) fn record_source_links(counts: [u64; 3], probes: u64) {
+    for (slot, n) in SOURCE_LINKS.iter().zip(counts) {
+        slot.fetch_add(n, Ordering::Relaxed);
+    }
+    SOURCE_LINK_PROBES.fetch_add(probes, Ordering::Relaxed);
+}
+
 /// Source discovery totals: runs by mode, time spent, and the rows and bytes profiles read. Every line
 /// renders from the start; no source name is a label.
 pub(crate) fn prometheus_source_metrics() -> String {
@@ -152,6 +164,22 @@ pub(crate) fn prometheus_source_metrics() -> String {
             n.load(Ordering::Relaxed)
         ));
     }
+    out.push_str(
+        "# HELP aikoql_source_links_total Links source link checks found, by verdict.\n\
+         # TYPE aikoql_source_links_total counter\n",
+    );
+    for (s, n) in LINK_STATUSES.iter().zip(&SOURCE_LINKS) {
+        out.push_str(&format!(
+            "aikoql_source_links_total{{status=\"{s}\"}} {}\n",
+            n.load(Ordering::Relaxed)
+        ));
+    }
+    out.push_str(&format!(
+        "# HELP aikoql_source_link_probes_total Engine probes source link checks asked.\n\
+         # TYPE aikoql_source_link_probes_total counter\n\
+         aikoql_source_link_probes_total {}\n",
+        SOURCE_LINK_PROBES.load(Ordering::Relaxed)
+    ));
     out + &format!(
         "# HELP aikoql_source_discovery_seconds_total Time spent in source discovery runs.\n\
          # TYPE aikoql_source_discovery_seconds_total counter\n\
