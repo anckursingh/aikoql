@@ -1,0 +1,37 @@
+
+running 62 tests
+............ 12/62
+sources::introspect::tests::an_excluded_key_is_never_probed_and_schema_mode_verifies_nothing --- FAILED
+. 14/62
+sources::introspect::tests::a_profile_run_verifies_its_sources_links_by_the_engine --- FAILED
+................................i...... 54/62
+sources::introspect::tests::verification_never_changes_profiles --- FAILED
+.......
+failures:
+
+---- sources::introspect::tests::an_excluded_key_is_never_probed_and_schema_mode_verifies_nothing stdout ----
+
+thread 'sources::introspect::tests::an_excluded_key_is_never_probed_and_schema_mode_verifies_nothing' (27926267) panicked at crates/services/api/mcp/src/sources/introspect.rs:1316:35:
+a profile run verifies its links
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- sources::introspect::tests::a_profile_run_verifies_its_sources_links_by_the_engine stdout ----
+
+thread 'sources::introspect::tests::a_profile_run_verifies_its_sources_links_by_the_engine' (27926264) panicked at crates/services/api/mcp/src/sources/introspect.rs:1316:35:
+a profile run verifies its links
+
+---- sources::introspect::tests::verification_never_changes_profiles stdout ----
+
+thread 'sources::introspect::tests::verification_never_changes_profiles' (27926372) panicked at crates/services/api/mcp/src/sources/introspect.rs:1316:35:
+a profile run verifies its links
+
+
+failures:
+    sources::introspect::tests::a_profile_run_verifies_its_sources_links_by_the_engine
+    sources::introspect::tests::an_excluded_key_is_never_probed_and_schema_mode_verifies_nothing
+    sources::introspect::tests::verification_never_changes_profiles
+
+test result: FAILED. 58 passed; 3 failed; 1 ignored; 0 measured; 593 filtered out; finished in 1.12s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

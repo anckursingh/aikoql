@@ -565,7 +565,12 @@ fn seeded_values_never_reject_without_a_measured_count() {
                 }
                 LinkStatus::Verified => assert!(d.found.is_some(), "seed {seed}"),
                 LinkStatus::Unverified => {
-                    assert!(d.found.is_none() && d.reason.is_some(), "seed {seed}")
+                    assert!(d.found.is_none() && d.reason.is_some(), "seed {seed}");
+                    // a link nothing checked is worth no more than a name alone
+                    assert!(
+                        d.score <= aikoql_ingestion::UNVERIFIED_MAX,
+                        "seed {seed}: {d:?}"
+                    );
                 }
             }
             assert!(

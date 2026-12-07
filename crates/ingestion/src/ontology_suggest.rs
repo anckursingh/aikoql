@@ -437,6 +437,67 @@ pub fn link_json(l: &LinkSuggestion) -> serde_json::Value {
     j
 }
 
+/// A link read back from what [`link_json`] wrote; `None` for anything it would not have written.
+pub fn link_from_json(j: &serde_json::Value) -> Option<LinkSuggestion> {
+    let text = |v: &serde_json::Value| v.as_str().map(str::to_string);
+    let texts =
+        |v: &serde_json::Value| -> Option<Vec<String>> { v.as_array()?.iter().map(text).collect() };
+    let detail = match j.get("verification") {
+        None => None,
+        Some(v) => {
+            let status = match v["status"].as_str()? {
+                "verified" => LinkStatus::Verified,
+                "rejected" => LinkStatus::Rejected,
+                "unverified" => LinkStatus::Unverified,
+                _ => return None,
+            };
+            let cardinality = match &j["join"]["cardinality"] {
+                serde_json::Value::Null => None,
+                c => Some(match c.as_str()? {
+                    "one_to_one" => Cardinality::OneToOne,
+                    "many_to_one" => Cardinality::ManyToOne,
+                    _ => return None,
+                }),
+            };
+            let signals = j["signals"]
+                .as_array()?
+                .iter()
+                .map(|s| Some((text(&s["name"])?, s["score"].as_f64()?)))
+                .collect::<Option<Vec<_>>>()?;
+            let found = match &v["found"] {
+                serde_json::Value::Null => None,
+                f => Some(f.as_u64()?),
+            };
+            let reason = match &v["reason"] {
+                serde_json::Value::Null => None,
+                r => Some(text(r)?),
+            };
+            Some(LinkDetail {
+                predicate: text(&j["predicate"])?,
+                join_from: texts(&j["join"]["from"])?,
+                join_to: texts(&j["join"]["to"])?,
+                cardinality,
+                signals,
+                score: j["score"].as_f64()?,
+                status,
+                reason,
+                method: text(&v["method"])?,
+                checked: v["checked"].as_u64()?,
+                found,
+                observed_at: v["observed_at"].as_u64()?,
+            })
+        }
+    };
+    Some(LinkSuggestion {
+        name: text(&j["name"])?,
+        from: text(&j["from"])?,
+        to: text(&j["to"])?,
+        confidence: j["confidence"].as_f64()? as f32,
+        evidence: texts(&j["evidence"])?,
+        detail,
+    })
+}
+
 /// Columns that look like references to another container's key, from the keys
 /// the sources declare plus any the owner declares (`"source.container"` ->
 /// columns). A column matches when it has the key's own name, or is named

@@ -174,3 +174,24 @@ fn the_preview_shape_of_a_name_rule_link_is_unchanged() {
     assert_eq!(j["verification"]["found"], 9);
     assert_eq!(j["signals"][1]["name"], "inclusion");
 }
+
+#[test]
+fn a_stored_link_reads_back_as_it_was_shown() {
+    use aikoql_ingestion::link_from_json;
+    for l in [name_rule(), checked(10, 9)] {
+        assert_eq!(link_from_json(&link_json(&l)).unwrap(), l);
+    }
+    let mut unknown = checked(3, 1);
+    if let Some(d) = unknown.detail.as_mut() {
+        d.status = LinkStatus::Unverified;
+        d.reason = Some("budget".into());
+        d.cardinality = None;
+        d.found = None;
+    }
+    assert_eq!(link_from_json(&link_json(&unknown)).unwrap(), unknown);
+    // a record a newer server wrote, or a damaged one, is refused rather than guessed at
+    let mut bad = link_json(&checked(1, 1));
+    bad["verification"]["status"] = "maybe".into();
+    assert!(link_from_json(&bad).is_none());
+    assert!(link_from_json(&serde_json::json!({"name": "x"})).is_none());
+}

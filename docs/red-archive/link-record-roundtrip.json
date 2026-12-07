@@ -1,0 +1,9 @@
+{
+  "id": "link-record-roundtrip",
+  "pre_fix_commit": "f7d90894c2bc90a72ac10b3316b09a5265d962ee",
+  "command": "cargo test -q -p aikoql-ingestion --test ontology_link_detail a_stored_link_reads_back",
+  "captured_at": "2026-12-07T18:10:06Z",
+  "captured_head": "f7d90894c2bc90a72ac10b3316b09a5265d962ee",
+  "exit_code": 101,
+  "note": "A stored link reads back exactly as link_json wrote it, and an unknown status or a damaged record is refused: test written against a stub link_from_json that returned None."
+}

@@ -17,6 +17,10 @@ use std::time::Instant;
 /// a few orphans, a wrong link has many.
 pub const MAX_DANGLING: f64 = 0.1;
 
+/// The most an unverified link scores: the name rule's own confidence, since nothing but its name
+/// stands behind it. Only values a link was checked against can score it higher.
+pub const UNVERIFIED_MAX: f64 = 0.7;
+
 /// What a key probe found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Probed {
@@ -257,7 +261,10 @@ pub fn verify_links(
         if let Some(hit) = found {
             signals.push(("inclusion".into(), hit as f64 / checked as f64));
         }
-        let score = signals.iter().map(|(_, s)| s).sum::<f64>() / signals.len() as f64;
+        let mut score = signals.iter().map(|(_, s)| s).sum::<f64>() / signals.len() as f64;
+        if status == LinkStatus::Unverified {
+            score = score.min(UNVERIFIED_MAX);
+        }
         let at = |t: &str, col: &str| format!("{}.{t}.{col}", input.source);
         let used = names.entry(c.child.as_str()).or_default();
         let mut name = format!("for_{}", c.predicate);

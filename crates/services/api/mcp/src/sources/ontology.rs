@@ -532,10 +532,17 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
         })
         .collect();
     // links: proposed from the keys; one already declared is not offered again
-    let link_suggestions: Vec<J> = suggest_links(&inputs, &identities)
-        .into_iter()
+    let chosen = store::choose_links(k, &snapshots, suggest_links(&inputs, &identities))?;
+    let link_suggestions: Vec<J> = chosen
+        .links
+        .iter()
         .filter(|s| !links.iter().any(|l| l.from == s.from && l.name == s.name))
-        .map(|s| aikoql_ingestion::link_json(&s))
+        .map(aikoql_ingestion::link_json)
+        .collect();
+    let rejected_links: Vec<J> = chosen
+        .rejected
+        .iter()
+        .map(aikoql_ingestion::link_json)
         .collect();
     let published = published_view(existing_json.as_ref(), &inputs);
     // a key the ontology already holds is marked, a link it already holds is not proposed again
@@ -560,6 +567,8 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
     let summary = json!({
         "published": published,
         "links": link_suggestions,
+        "rejected_links": rejected_links,
+        "junctions": chosen.junctions,
         "identities": identity_suggestions,
         "classes": classes, "adds": merged.adds, "refreshed": merged.refreshed,
         "untouched": merged.untouched, "mappings": merged.mappings, "warnings": warnings,

@@ -457,13 +457,34 @@ pub(crate) fn attach_profiles(
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
 pub(crate) struct Profiles {
     pub containers: BTreeMap<String, Profiled>,
+    /// The rows each container's read returned, kept only until its links are checked.
+    #[serde(skip)]
+    pub kept: BTreeMap<String, aikoql_ingestion::KeptRows>,
+    /// What checking the source's links found (profile mode only).
+    #[serde(skip)]
+    pub links: Option<LinkRecord>,
     /// `exclude` entries that name no discovered column, as (container, column).
     pub unmatched_exclude: Vec<(String, String)>,
 }
 
+/// What one profile run's link check found.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct LinkRecord {
+    pub verified: aikoql_ingestion::Verified,
+    pub candidates_cut: usize,
+    /// Containers whose rows were not kept, past the memory cap.
+    pub kept_cut: usize,
+}
+
 struct ProfileArgs {
+    /// The source's name: links are named `source.container.field`.
+    source: String,
     budget: ProfileBudget,
     deadline: std::time::Instant,
+    /// When link verification must stop, inside the gate's limit.
+    verify_by: std::time::Instant,
+    /// The kernel's clock when the run began: when its links were observed.
+    observed_at: u64,
     exclude: BTreeMap<String, Vec<String>>,
     reveal: BTreeMap<String, Vec<String>>,
 }
@@ -482,8 +503,9 @@ pub(crate) fn profile_ceiling(src: &SourceConfig) -> ProfileBudget {
 pub(crate) fn profile_source(
     src: &SourceConfig,
     budget: ProfileBudget,
+    observed_at: u64,
 ) -> Result<(ConnectorMetadata, Profiles), String> {
-    profile_budgeted(src, &src.connection()?, budget)
+    profile_run(src, &src.connection()?, budget, None, observed_at)
 }
 
 #[cfg(test)]
@@ -494,6 +516,16 @@ pub(crate) fn profile_with(
     conn: &str,
 ) -> Result<(ConnectorMetadata, Profiles), String> {
     profile_budgeted(src, conn, profile_ceiling(src))
+}
+
+#[cfg(test)]
+/// Profile mode with link verification due by `by` (what tests use to run verification out of time).
+pub(crate) fn profile_verify_by(
+    src: &SourceConfig,
+    conn: &str,
+    by: std::time::Instant,
+) -> Result<(ConnectorMetadata, Profiles), String> {
+    profile_run(src, conn, profile_ceiling(src), Some(by), 0)
 }
 
 #[cfg(test)]
@@ -513,15 +545,33 @@ pub(crate) fn profile_within(
     )
 }
 
+#[cfg(test)]
 fn profile_budgeted(
     src: &SourceConfig,
     conn: &str,
     budget: ProfileBudget,
 ) -> Result<(ConnectorMetadata, Profiles), String> {
+    profile_run(src, conn, budget, None, 0)
+}
+
+fn profile_run(
+    src: &SourceConfig,
+    conn: &str,
+    budget: ProfileBudget,
+    verify_by: Option<std::time::Instant>,
+    observed_at: u64,
+) -> Result<(ConnectorMetadata, Profiles), String> {
     let ms = budget.ms;
+    let now = std::time::Instant::now();
     let args = ProfileArgs {
+        source: src.name.clone(),
         budget,
-        deadline: std::time::Instant::now() + std::time::Duration::from_millis(ms),
+        deadline: now + std::time::Duration::from_millis(ms),
+        // the gate allows the whole timeout and a little more; verification ends well inside it
+        verify_by: verify_by.unwrap_or(
+            now + std::time::Duration::from_millis(src.timeout_secs.saturating_mul(950)),
+        ),
+        observed_at,
         exclude: src.exclude.clone(),
         reveal: src.reveal.clone(),
     };
@@ -664,36 +714,143 @@ fn sqlite_meta(
             name: Some(f.constraint_name),
         })
         .collect();
-    let profiles = profile
+    // SQLite matches names without regard to ASCII case
+    let same = |x: &str, y: &str| x.eq_ignore_ascii_case(y);
+    let mut profiles = profile
         .map(|a| {
-            // SQLite matches names without regard to ASCII case
-            profile_containers(
-                &containers,
-                &keys,
-                a,
-                |x, y| x.eq_ignore_ascii_case(y),
-                |t, cols, order, ms| {
-                    c.sample_rows(
-                        &t.name,
-                        cols,
-                        order,
-                        a.budget.rows,
-                        PROFILE_CHARS,
-                        a.budget.bytes,
-                        ms,
-                    )
-                    .map(|s| Read {
-                        rows: s.rows,
-                        bytes: s.bytes,
-                        stopped: s.stopped,
-                        observed: BTreeMap::new(),
-                        columns: None,
-                    })
-                },
-            )
+            profile_containers(&containers, &keys, a, same, |t, cols, order, ms| {
+                c.sample_rows(
+                    &t.name,
+                    cols,
+                    order,
+                    a.budget.rows,
+                    PROFILE_CHARS,
+                    a.budget.bytes,
+                    ms,
+                )
+                .map(|s| Read {
+                    rows: s.rows,
+                    bytes: s.bytes,
+                    stopped: s.stopped,
+                    observed: BTreeMap::new(),
+                    columns: None,
+                })
+            })
         })
         .unwrap_or_default();
+    if let Some(a) = profile {
+        verify_source(
+            &containers,
+            &keys,
+            &mut profiles,
+            a,
+            same,
+            &mut SqliteProbe(&mut c),
+        );
+    }
     Ok(((containers, references, truncated, None), profiles))
+}
+
+/// Asks SQLite itself whether a parent's key holds the child's values.
+struct SqliteProbe<'a>(&'a mut aikoql_sqlite::SqliteConnector);
+
+impl aikoql_ingestion::KeyProbe for SqliteProbe<'_> {
+    fn probe(
+        &mut self,
+        parent: &str,
+        key: &[String],
+        tuples: &[Vec<String>],
+        ms: u64,
+    ) -> aikoql_ingestion::Probed {
+        use aikoql_ingestion::Probed;
+        let key: Vec<&str> = key.iter().map(String::as_str).collect();
+        match self.0.count_present(parent, &key, tuples, ms) {
+            Ok(aikoql_sqlite::Probe { found: Some(n), .. }) => Probed::Found(n),
+            Ok(_) => Probed::Budget,
+            Err(_) => Probed::Unsupported,
+        }
+    }
+}
+
+/// The most engine probes one source's verification asks.
+const MAX_PROBES: usize = 200;
+/// The most one probe may take.
+const PROBE_MS: u64 = 2_000;
+/// The most read rows held for verification, over all containers; past it a container's rows are
+/// dropped and its links are left unverified.
+const MAX_KEPT_BYTES: u64 = 64 << 20;
+
+/// Whether `exclude` covers field `f` of container `t`: an excluded path covers its children ("p"
+/// covers "p.city"), since excluding more is the safe side.
+fn is_excluded(
+    exclude: &BTreeMap<String, Vec<String>>,
+    same: fn(&str, &str) -> bool,
+    t: &str,
+    f: &str,
+) -> bool {
+    let covers = |e: &str| {
+        same(e, f)
+            || f.get(..e.len()).is_some_and(|head| same(head, e))
+                && f.as_bytes().get(e.len()) == Some(&b'.')
+    };
+    exclude
+        .iter()
+        .any(|(mt, cols)| same(mt, t) && cols.iter().any(|e| covers(e)))
+}
+
+/// Checks the source's own link candidates against the rows the profile kept and, past them, the
+/// engine; then drops the rows. `keys` are the declared keys; a container without one is keyed by
+/// its first unique group, if any.
+fn verify_source(
+    containers: &[ContainerInfo],
+    keys: &BTreeMap<String, Vec<String>>,
+    profiles: &mut Profiles,
+    a: &ProfileArgs,
+    same: fn(&str, &str) -> bool,
+    probe: &mut dyn aikoql_ingestion::KeyProbe,
+) {
+    let kept = std::mem::take(&mut profiles.kept);
+    let mut meta = ConnectorMetadata {
+        containers: containers.to_vec(),
+        ..Default::default()
+    };
+    attach_profiles(&mut meta, profiles.containers.clone());
+    let keys: BTreeMap<String, Vec<String>> = containers
+        .iter()
+        .filter_map(|c| {
+            let k = keys
+                .get(&c.name)
+                .filter(|k| !k.is_empty())
+                .or_else(|| c.unique_groups.first())?;
+            Some((c.name.clone(), k.clone()))
+        })
+        .collect();
+    let (candidates, candidates_cut) =
+        aikoql_ingestion::link_candidates(&meta, &keys, aikoql_ingestion::MAX_CANDIDATES);
+    let excluded = |t: &str, f: &str| is_excluded(&a.exclude, same, t, f);
+    let input = aikoql_ingestion::VerifyInput {
+        source: &a.source,
+        meta: &meta,
+        keys: &keys,
+        kept: &kept,
+        max_chars: PROFILE_CHARS,
+        excluded: &excluded,
+        observed_at: a.observed_at,
+        deadline: a.verify_by,
+        max_probes: MAX_PROBES,
+        ms: PROBE_MS,
+    };
+    let verified = aikoql_ingestion::verify_links(&input, &candidates, probe);
+    let kept_cut = profiles
+        .containers
+        .iter()
+        .filter(|(n, p)| p.profile.rows_read > 0 && !kept.contains_key(*n))
+        .count();
+    profiles.links = Some(LinkRecord {
+        verified,
+        candidates_cut,
+        kept_cut,
+    });
 }
 
 /// What SQL profiling measures; a statistic it could not measure carries its reason.
@@ -751,13 +908,8 @@ fn profile_containers(
         map.iter()
             .any(|(mt, cols)| same(mt, t) && cols.iter().any(|c| same(c, f)))
     };
-    // an excluded path covers its children ("p" covers "p.city"): excluding more is the safe side
-    let covers = |e: &str, f: &str| {
-        same(e, f)
-            || f.get(..e.len()).is_some_and(|head| same(head, e))
-                && f.as_bytes().get(e.len()) == Some(&b'.')
-    };
     let mut out = Profiles::default();
+    let mut kept_bytes = 0u64;
     for (t, cols) in &a.exclude {
         for col in cols {
             let found = containers
@@ -769,11 +921,7 @@ fn profile_containers(
         }
     }
     for (at, c) in containers.iter().enumerate() {
-        let excluded = |f: &str| {
-            a.exclude
-                .iter()
-                .any(|(mt, cols)| same(mt, &c.name) && cols.iter().any(|e| covers(e, f)))
-        };
+        let excluded = |f: &str| is_excluded(&a.exclude, same, &c.name, f);
         let mut profile = ContainerProfile {
             method: "none".into(),
             budget: a.budget.clone(),
@@ -889,6 +1037,26 @@ fn profile_containers(
                                     .or_insert(Unknown::Budget);
                             }
                         }
+                    }
+                    // the rows stay in memory, without an excluded column, until links are checked
+                    if kept_bytes.saturating_add(s.bytes) <= MAX_KEPT_BYTES {
+                        kept_bytes += s.bytes;
+                        let at: Vec<usize> =
+                            (0..names.len()).filter(|&i| !excluded(&names[i])).collect();
+                        let rows = s
+                            .rows
+                            .into_iter()
+                            .map(|r| at.iter().map(|&i| r.get(i).cloned().flatten()).collect())
+                            .collect();
+                        let complete = s.stopped.is_none() && profile.rows_read < a.budget.rows;
+                        out.kept.insert(
+                            c.name.clone(),
+                            aikoql_ingestion::KeptRows {
+                                columns: at.iter().map(|&i| names[i].clone()).collect(),
+                                rows,
+                                complete,
+                            },
+                        );
                     }
                 }
                 // before the time arm: a refusal that arrives late is still a refusal
@@ -1266,6 +1434,126 @@ mod tests {
         p
     }
 
+    /// customers: 1,000 keys; orders: 300 rows pointing at keys 400-699 (past the 100 keys a
+    /// profile reads); returns: 5 rows pointing at keys that do not exist; notes: no key.
+    fn links_db(tag: &str) -> PathBuf {
+        let p = tmp_db(tag);
+        make(
+            &p,
+            "CREATE TABLE customers (customer_id INTEGER PRIMARY KEY, name TEXT);
+             CREATE TABLE orders (order_id INTEGER PRIMARY KEY, customer_id INTEGER, note TEXT);
+             CREATE TABLE returns (return_id INTEGER PRIMARY KEY, order_id INTEGER);
+             CREATE TABLE notes (body TEXT);
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1000)
+             INSERT INTO customers SELECT i, 'c' || i FROM n;
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 300)
+             INSERT INTO orders SELECT i, 399 + i, 'zz_canary_' || i FROM n;
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5)
+             INSERT INTO returns SELECT i, 900000 + i FROM n;
+             INSERT INTO notes VALUES ('a');",
+        );
+        p
+    }
+
+    fn statuses(pr: &Profiles) -> Vec<(String, String, &'static str, Option<String>)> {
+        let r = pr.links.as_ref().expect("a profile run verifies its links");
+        r.verified
+            .links
+            .iter()
+            .chain(&r.verified.rejected)
+            .map(|l| {
+                let d = l.detail.as_ref().unwrap();
+                (
+                    l.from.clone(),
+                    l.to.clone(),
+                    d.status.as_str(),
+                    d.reason.clone(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_profile_run_verifies_its_sources_links_by_the_engine() {
+        let p = links_db("verify");
+        let (_, pr) = profile_with(&src("shop", SourceKind::Sqlite), p.to_str().unwrap()).unwrap();
+        let got = statuses(&pr);
+        // the customer keys the orders point at lie past the 100 the profile read: the engine finds them
+        assert!(
+            got.contains(&(
+                "shop.orders.customer_id".into(),
+                "shop.customers.customer_id".into(),
+                "verified",
+                None
+            )),
+            "{got:?}"
+        );
+        // returns point at no order at all: the engine says so, and only the engine may
+        assert!(
+            got.contains(&(
+                "shop.returns.order_id".into(),
+                "shop.orders.order_id".into(),
+                "rejected",
+                Some("dangling".into())
+            )),
+            "{got:?}"
+        );
+        assert!(pr.kept.is_empty(), "the read rows are dropped once checked");
+        let text = format!("{:?}", pr.links);
+        assert!(!text.contains("zz_canary"), "{text}");
+    }
+
+    #[test]
+    fn verification_never_changes_profiles() {
+        let p = links_db("unchanged");
+        let s = src("shop", SourceKind::Sqlite);
+        let (meta, on) = profile_with(&s, p.to_str().unwrap()).unwrap();
+        // verification out of time before it starts: every probe-needing link is unknown
+        let (meta_late, late) =
+            profile_verify_by(&s, p.to_str().unwrap(), std::time::Instant::now()).unwrap();
+        assert_eq!(
+            serde_json::to_string(&meta).unwrap(),
+            serde_json::to_string(&meta_late).unwrap()
+        );
+        assert_eq!(on.containers, late.containers);
+        assert_eq!(on.unmatched_exclude, late.unmatched_exclude);
+        let got = statuses(&late);
+        assert!(
+            got.contains(&(
+                "shop.orders.customer_id".into(),
+                "shop.customers.customer_id".into(),
+                "unverified",
+                Some("budget".into())
+            )),
+            "{got:?}"
+        );
+    }
+
+    #[test]
+    fn an_excluded_key_is_never_probed_and_schema_mode_verifies_nothing() {
+        let p = links_db("excluded");
+        let mut s = src("shop", SourceKind::Sqlite);
+        s.exclude
+            .insert("customers".into(), vec!["customer_id".into()]);
+        let (_, pr) = profile_with(&s, p.to_str().unwrap()).unwrap();
+        let got = statuses(&pr);
+        assert!(
+            got.contains(&(
+                "shop.orders.customer_id".into(),
+                "shop.customers.customer_id".into(),
+                "unverified",
+                Some("excluded".into())
+            )),
+            "{got:?}"
+        );
+        assert!(!pr.kept.values().any(|k| k
+            .columns
+            .iter()
+            .any(|c| c == "customer_id" && k.rows.is_empty())));
+        let (_, none) = run(&s, p.to_str().unwrap(), Mode::Schema, None).unwrap();
+        assert!(none.links.is_none());
+    }
+
     #[test]
     fn profile_leaves_the_schema_and_its_fingerprint_alone() {
         let p = profile_db("fp");
@@ -1353,6 +1641,9 @@ mod tests {
             })
             .collect();
         let a = ProfileArgs {
+            source: "test".into(),
+            verify_by: std::time::Instant::now() + std::time::Duration::from_secs(60),
+            observed_at: 0,
             budget: ProfileBudget {
                 rows: 10,
                 bytes: 1 << 20,
@@ -1384,6 +1675,9 @@ mod tests {
         assert!(given.iter().all(|ms| *ms <= 4_000), "{given:?}");
         // a container late in a long list still gets a usable floor, never more than is left
         let late = ProfileArgs {
+            source: "test".into(),
+            verify_by: std::time::Instant::now() + std::time::Duration::from_secs(60),
+            observed_at: 0,
             deadline: Instant::now() + Duration::from_millis(100),
             ..a
         };
@@ -1427,6 +1721,9 @@ mod tests {
             ..Default::default()
         };
         let a = ProfileArgs {
+            source: "test".into(),
+            verify_by: std::time::Instant::now() + std::time::Duration::from_secs(60),
+            observed_at: 0,
             budget: ProfileBudget {
                 rows: 100,
                 bytes: 1 << 20,
@@ -1533,6 +1830,9 @@ mod tests {
                 run(&cfg, file.to_str().unwrap(), Mode::Sample, {
                     let b = profile_ceiling(&cfg);
                     Some(ProfileArgs {
+                        source: "test".into(),
+                        verify_by: std::time::Instant::now() + std::time::Duration::from_secs(60),
+                        observed_at: 0,
                         deadline: Instant::now() + Duration::from_millis(b.ms),
                         budget: b,
                         exclude: BTreeMap::new(),
@@ -1639,6 +1939,9 @@ mod tests {
                 ..Default::default()
             };
             let a = ProfileArgs {
+                source: "test".into(),
+                verify_by: std::time::Instant::now() + std::time::Duration::from_secs(60),
+                observed_at: 0,
                 budget: ProfileBudget {
                     rows: 100,
                     bytes: 1 << 20,
@@ -1794,6 +2097,9 @@ mod tests {
             ..Default::default()
         };
         let a = ProfileArgs {
+            source: "test".into(),
+            verify_by: std::time::Instant::now() + std::time::Duration::from_secs(60),
+            observed_at: 0,
             budget: ProfileBudget {
                 rows: 10,
                 bytes: 100,
@@ -1848,6 +2154,9 @@ mod tests {
             ..Default::default()
         };
         let a = ProfileArgs {
+            source: "test".into(),
+            verify_by: std::time::Instant::now() + std::time::Duration::from_secs(60),
+            observed_at: 0,
             budget: ProfileBudget {
                 rows: 10,
                 bytes: 1_000_000,
@@ -1897,6 +2206,9 @@ mod tests {
             ..Default::default()
         };
         let a = ProfileArgs {
+            source: "test".into(),
+            verify_by: std::time::Instant::now() + std::time::Duration::from_secs(60),
+            observed_at: 0,
             budget: ProfileBudget {
                 rows: 10,
                 bytes: 1 << 20,
@@ -1999,6 +2311,9 @@ mod tests {
                     .collect()
             };
             let a = ProfileArgs {
+                source: "test".into(),
+                verify_by: std::time::Instant::now() + std::time::Duration::from_secs(60),
+                observed_at: 0,
                 budget: ProfileBudget {
                     rows: 5,
                     bytes: 1 << 20,
@@ -2108,6 +2423,9 @@ mod tests {
             ),
         ]);
         let a = ProfileArgs {
+            source: "test".into(),
+            verify_by: std::time::Instant::now() + std::time::Duration::from_secs(60),
+            observed_at: 0,
             budget: ProfileBudget {
                 rows: 10,
                 bytes: 1 << 20,
@@ -3969,7 +4287,7 @@ mod tests {
                 .into_iter()
                 .filter(|(k, _)| *k == lbl)
                 .collect(),
-            unmatched_exclude: vec![],
+            ..Default::default()
         };
         assert_bounded(&mine);
         let h = &mine.containers[&lbl];

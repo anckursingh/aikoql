@@ -25,6 +25,8 @@ pub(crate) const T_SOURCE: &str = "aikoql:source";
 pub(crate) const T_TABLE: &str = "aikoql:source-table";
 pub(crate) const T_RUN: &str = "aikoql:schema-run";
 pub(crate) const T_PROFILE: &str = "aikoql:source-profile";
+/// One per source: what its last profile run's link check found, for the schema it ran on.
+pub(crate) const T_LINKS: &str = "aikoql:source-links";
 
 /// One snapshot writer at a time: a check-then-write over KOs must not race
 /// with itself (single-node; discovery is a rare admin action).
@@ -180,6 +182,148 @@ pub(crate) fn record_profiles(
         tombstone(k, src, gone, "container no longer profiled")?;
     }
     Ok(written)
+}
+
+/// The record of a link check, as stored. Its digest leaves out when it was observed, so the same
+/// verdict on the same data is the same record.
+fn links_body(r: &super::introspect::LinkRecord) -> (J, String) {
+    let all = |ls: &[aikoql_ingestion::LinkSuggestion]| -> Vec<J> {
+        ls.iter().map(aikoql_ingestion::link_json).collect()
+    };
+    let v = &r.verified;
+    let body = json!({
+        "links": all(&v.links),
+        "rejected": all(&v.rejected),
+        "junctions": v.junctions,
+        "candidates_cut": r.candidates_cut,
+        "kept_cut": r.kept_cut,
+        "probes": v.probes,
+        "probes_cut": v.probes_cut,
+    });
+    let mut stable = body.clone();
+    for key in ["links", "rejected"] {
+        for l in stable[key].as_array_mut().into_iter().flatten() {
+            if let Some(v) = l.get_mut("verification").and_then(J::as_object_mut) {
+                v.remove("observed_at");
+            }
+        }
+    }
+    (body, sha_hex(&stable.to_string()))
+}
+
+/// Store the source's link check for the schema `fingerprint`; the same verdict on the same schema
+/// writes nothing. Returns whether it wrote.
+pub(crate) fn record_links(
+    k: &Kernel,
+    src: &SourceConfig,
+    fingerprint: &str,
+    r: &super::introspect::LinkRecord,
+) -> Result<bool, String> {
+    let _writer = WRITER.lock().unwrap_or_else(|e| e.into_inner());
+    let old = owned(k, src, T_LINKS)?.into_iter().next();
+    let (body, digest) = links_body(r);
+    if old.as_ref().is_some_and(|ko| {
+        text(ko, "digest") == Some(digest.as_str()) && text(ko, "fingerprint") == Some(fingerprint)
+    }) {
+        return Ok(false);
+    }
+    write(
+        k,
+        src,
+        T_LINKS,
+        old.as_ref(),
+        props_of(
+            &json!({"source": src.name, "name": "links", "fingerprint": fingerprint,
+                         "digest": digest, "record": body}),
+        ),
+        "source links checked",
+    )?;
+    Ok(true)
+}
+
+/// A stored link check that still applies.
+pub(crate) struct StoredLinks {
+    pub links: Vec<aikoql_ingestion::LinkSuggestion>,
+    pub rejected: Vec<aikoql_ingestion::LinkSuggestion>,
+    pub junctions: Vec<String>,
+    pub digest: String,
+}
+
+/// The source's stored link check, if it was made on the schema `fingerprint`; one made on another
+/// schema no longer applies.
+pub(crate) fn latest_links(
+    k: &Kernel,
+    src: &SourceConfig,
+    fingerprint: &str,
+) -> Result<Option<StoredLinks>, String> {
+    let Some(ko) = owned(k, src, T_LINKS)?
+        .into_iter()
+        .find(|ko| text(ko, "fingerprint") == Some(fingerprint))
+    else {
+        return Ok(None);
+    };
+    let record = json_of(&ko, "record");
+    let unreadable = || format!("source {}: the stored link check is unreadable", src.name);
+    let read = |key: &str| -> Result<Vec<aikoql_ingestion::LinkSuggestion>, String> {
+        record[key]
+            .as_array()
+            .ok_or_else(unreadable)?
+            .iter()
+            .map(|j| aikoql_ingestion::link_from_json(j).ok_or_else(unreadable))
+            .collect()
+    };
+    Ok(Some(StoredLinks {
+        links: read("links")?,
+        rejected: read("rejected")?,
+        junctions: serde_json::from_value(record["junctions"].clone()).map_err(|_| unreadable())?,
+        digest: text(&ko, "digest").unwrap_or_default().to_string(),
+    }))
+}
+
+/// The links one set of sources offers, the same for preview and a recorded run: within a source
+/// whose link check applies, the checked links replace the name rule's; across sources, the name
+/// rule's stand.
+pub(crate) struct ChosenLinks {
+    pub links: Vec<aikoql_ingestion::LinkSuggestion>,
+    pub rejected: Vec<aikoql_ingestion::LinkSuggestion>,
+    pub junctions: Vec<String>,
+    /// (source, digest) of each link check used.
+    pub checks: Vec<(String, String)>,
+}
+
+pub(crate) fn choose_links(
+    k: &Kernel,
+    snapshots: &[(SourceConfig, ConnectorMetadata)],
+    name_rule: Vec<aikoql_ingestion::LinkSuggestion>,
+) -> Result<ChosenLinks, String> {
+    let mut out = ChosenLinks {
+        links: name_rule,
+        rejected: Vec::new(),
+        junctions: Vec::new(),
+        checks: Vec::new(),
+    };
+    for (src, meta) in snapshots {
+        let Some(stored) = latest_links(k, src, &meta.fingerprint())? else {
+            continue;
+        };
+        // by whole field path: a source name may itself hold a dot
+        let paths: std::collections::BTreeSet<String> = meta
+            .containers
+            .iter()
+            .flat_map(|c| {
+                c.fields
+                    .iter()
+                    .map(move |f| format!("{}.{}.{}", src.name, c.name, f.name))
+            })
+            .collect();
+        out.links
+            .retain(|l| !(paths.contains(&l.from) && paths.contains(&l.to)));
+        out.links.extend(stored.links);
+        out.rejected.extend(stored.rejected);
+        out.junctions.extend(stored.junctions);
+        out.checks.push((src.name.clone(), stored.digest));
+    }
+    Ok(out)
 }
 
 /// The stored profiles of the source, by container.

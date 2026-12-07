@@ -92,7 +92,8 @@ fn discover(k: &Kernel, args: &J) -> Result<J, String> {
     let (meta, profiles) = match mode {
         Some(mode) => (introspect_source(&src, mode)?, None),
         None => {
-            let (meta, profiles) = profile_source(&src, budget_arg(o.get("budget"), &src)?)?;
+            let (meta, profiles) =
+                profile_source(&src, budget_arg(o.get("budget"), &src)?, k.clock_now())?;
             (meta, Some(profiles))
         }
     };
@@ -122,6 +123,30 @@ fn discover(k: &Kernel, args: &J) -> Result<J, String> {
         reply["unmatched_exclude"] = json!(p.unmatched_exclude);
         reply["rows_read"] = json!(rows);
         reply["bytes_read"] = json!(bytes);
+        if let Some(r) = &p.links {
+            let written = store::record_links(k, &src, &out.fingerprint, r)?;
+            let v = &r.verified;
+            let unverified = v
+                .links
+                .iter()
+                .filter(|l| {
+                    l.detail
+                        .as_ref()
+                        .is_some_and(|d| d.status == aikoql_ingestion::LinkStatus::Unverified)
+                })
+                .count();
+            reply["links"] = json!({
+                "verified": v.links.len() - unverified,
+                "unverified": unverified,
+                "rejected": v.rejected.len(),
+                "junctions": v.junctions.len(),
+                "candidates_cut": r.candidates_cut,
+                "kept_cut": r.kept_cut,
+                "probes": v.probes,
+                "probes_cut": v.probes_cut,
+                "written": written,
+            });
+        }
     }
     let elapsed = started.elapsed();
     reply["duration_ms"] = json!(u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX));

@@ -230,6 +230,9 @@ const POLICIES: [&str; 4] = [
     "definition_from_sources/1",
 ];
 
+/// The policy that checks a source's links against its values; named in a run that used a check.
+const VERIFY_POLICY: &str = "verify_links/1";
+
 /// The published ontology a run compares against is one of its inputs: a publish in between
 /// makes the next run a new one.
 const PUBLISHED: &str = "aikoql:published-ontology";
@@ -471,6 +474,25 @@ fn record_sources(k: &Kernel, args: &crate::J) -> Result<crate::J, String> {
             ));
         }
     }
+    let keys = suggest_identities(&inputs);
+    let declared = keys
+        .iter()
+        .map(|s| (s.container.clone(), s.columns.clone()))
+        .collect();
+    let chosen = store::choose_links(k, &snapshots, suggest_links(&inputs, &declared))?;
+    // a link check is one of the run's inputs: a new verdict on the same schema is a new run
+    if !chosen.checks.is_empty() {
+        policies.extend([
+            aikoql_ingestion::LINKS_POLICY.to_string(),
+            VERIFY_POLICY.to_string(),
+        ]);
+        sources.extend(chosen.checks.iter().map(|(s, digest)| SourceRef {
+            source: s.clone(),
+            container: Some(store::T_LINKS.into()),
+            snapshot: Some(digest.clone()),
+            ..Default::default()
+        }));
+    }
     let created_at = k.clock_now();
     let ctx = ProposalContext {
         tenant: tenant.as_deref(),
@@ -480,14 +502,9 @@ fn record_sources(k: &Kernel, args: &crate::J) -> Result<crate::J, String> {
         sources: &inputs,
         snapshots: &fingerprints,
     };
-    let keys = suggest_identities(&inputs);
-    let declared = keys
-        .iter()
-        .map(|s| (s.container.clone(), s.columns.clone()))
-        .collect();
     let err = |e: aikoql_kernel::KError| e.to_string();
     let mut proposals = identity_proposals(&keys, &ctx).map_err(err)?;
-    proposals.extend(link_proposals(&suggest_links(&inputs, &declared), &ctx).map_err(err)?);
+    proposals.extend(link_proposals(&chosen.links, &ctx).map_err(err)?);
     let (merges, merges_cut) = suggest_merges_counted(&inputs);
     proposals.extend(class_merge_proposals(&merges, &ctx).map_err(err)?);
     proposals.extend(draft_proposals(&definition_from_sources(&inputs, &[]), &ctx).map_err(err)?);
@@ -1844,5 +1861,255 @@ mod tests {
         assert_eq!(off.0, on.0, "preview");
         assert_eq!(off.1, on.1, "publish");
         assert_eq!(off.2, on.2, "the published ontology");
+    }
+
+    /// customers: 1,000 keys; orders: 300 rows pointing at keys 400-699, past the 100 a profile
+    /// reads; returns: 5 rows pointing at no order. Every note carries a canary value.
+    fn links_shop(tag: &str) -> std::path::PathBuf {
+        use crate::sources::testkit::{make, tmp_db};
+        let p = tmp_db(tag);
+        make(
+            &p,
+            "CREATE TABLE customers (customer_id INTEGER PRIMARY KEY, name TEXT);
+             CREATE TABLE orders (order_id INTEGER PRIMARY KEY, customer_id INTEGER, note TEXT);
+             CREATE TABLE returns (return_id INTEGER PRIMARY KEY, order_id INTEGER);
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1000)
+             INSERT INTO customers SELECT i, 'zz_canary_c' || i FROM n;
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 300)
+             INSERT INTO orders SELECT i, 399 + i, 'zz_canary_' || i FROM n;
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5)
+             INSERT INTO returns SELECT i, 900000 + i FROM n;",
+        );
+        p
+    }
+
+    /// Run `f` with source `shop` (and, when given, the same database as `shop` in tenant `t2`).
+    fn with_shop<R>(
+        db: &std::path::Path,
+        configure: impl Fn(&mut crate::sources::SourceConfig),
+        f: impl FnOnce(&Kernel) -> R,
+    ) -> R {
+        use crate::sources::testkit::{conn, sqlite_source};
+        let _serial = crate::http::ontology_serial();
+        let mut s = sqlite_source("shop", None);
+        configure(&mut s);
+        let mut t2 = sqlite_source("shop", Some("t2"));
+        configure(&mut t2);
+        crate::sources::with_test_sources(vec![s, t2], vec![("shop".into(), conn(db))], || {
+            f(&kernel())
+        })
+    }
+
+    fn discover(k: &Kernel, mode: &str, tenant: Option<&str>) -> serde_json::Value {
+        let mut a = serde_json::json!({"source": "shop", "mode": mode});
+        if let Some(t) = tenant {
+            a["tenant"] = t.into();
+        }
+        crate::sources::service::tool_sources_discover(k, &a, "x").unwrap()
+    }
+
+    fn preview(k: &Kernel, tenant: Option<&str>) -> serde_json::Value {
+        let mut a = serde_json::json!({"sources": ["shop"], "preview": true});
+        if let Some(t) = tenant {
+            a["tenant"] = t.into();
+        }
+        crate::sources::ontology::tool_sources_ontology(k, &a, "x").unwrap()
+    }
+
+    fn record_shop(k: &Kernel) -> serde_json::Value {
+        tool_sources_proposals(
+            k,
+            &serde_json::json!({"sources": ["shop"], "subject": "admin", "roles": ["admin"]}),
+            "x",
+        )
+        .unwrap()
+    }
+
+    fn link_in<'a>(links: &'a serde_json::Value, from: &str) -> Option<&'a serde_json::Value> {
+        links.as_array()?.iter().find(|l| l["from"] == from)
+    }
+
+    fn link_proposals_of(k: &Kernel) -> Vec<ProposalDef> {
+        stored(k, None, PROPOSAL_TYPE)
+            .iter()
+            .map(|ko| ProposalDef::from_property_map(&ko.properties).unwrap())
+            .filter(|p| p.method == "suggest_links")
+            .collect()
+    }
+
+    fn cand(p: &ProposalDef, key: &str) -> String {
+        match &p.candidate {
+            Value::Map(m) => match m.get(key) {
+                Some(Value::Text(t)) => t.clone(),
+                _ => String::new(),
+            },
+            _ => String::new(),
+        }
+    }
+
+    #[test]
+    fn a_profile_runs_verified_links_replace_the_name_rule_in_preview_and_record() {
+        let db = links_shop("verified-links");
+        with_shop(
+            &db,
+            |_| {},
+            |k| {
+                // schema mode alone: the name rule's links, unchanged
+                discover(k, "schema", None);
+                let before = preview(k, None);
+                let named = link_in(&before["links"], "shop.orders.customer_id").unwrap();
+                assert!(named.get("verification").is_none(), "{named}");
+
+                let reply = discover(k, "profile", None);
+                assert_eq!(reply["links"]["verified"], 1, "{reply}");
+                assert_eq!(reply["links"]["rejected"], 1, "{reply}");
+                let p = preview(k, None);
+                let l = link_in(&p["links"], "shop.orders.customer_id").unwrap();
+                assert_eq!(l["to"], "shop.customers.customer_id");
+                assert_eq!(l["verification"]["status"], "verified", "{l}");
+                assert_eq!(l["verification"]["method"], "probe", "{l}");
+                assert_eq!(l["policy_version"], "suggest_links/2");
+                // the dangling link is shown apart, with its reason, and never offered
+                assert!(
+                    link_in(&p["links"], "shop.returns.order_id").is_none(),
+                    "{p}"
+                );
+                let r = link_in(&p["rejected_links"], "shop.returns.order_id").unwrap();
+                assert_eq!(r["verification"]["reason"], "dangling");
+
+                record_shop(k);
+                let recorded = link_proposals_of(k);
+                let froms: BTreeSet<String> = recorded.iter().map(|p| cand(p, "from")).collect();
+                let shown: BTreeSet<String> = p["links"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|l| l["from"].as_str().unwrap().to_string())
+                    .collect();
+                assert_eq!(froms, shown, "preview and record choose the same links");
+                let v = recorded
+                    .iter()
+                    .find(|p| cand(p, "from") == "shop.orders.customer_id")
+                    .unwrap();
+                assert_eq!(v.policy_version, "suggest_links/2");
+                assert_eq!(
+                    v.status,
+                    aikoql_kernel::knowledge::proposal::ProposalStatus::Proposed
+                );
+
+                // no row value anywhere a record or a reply holds
+                let text = format!(
+                    "{reply}{p}{:?}",
+                    all_records(k, None)
+                        .iter()
+                        .map(|ko| format!("{:?}", ko.properties))
+                        .collect::<String>()
+                );
+                assert!(!text.contains("zz_canary"), "a row value leaked");
+            },
+        );
+    }
+
+    #[test]
+    fn unverified_score_is_never_promoted() {
+        let db = links_shop("unverified");
+        // the parent key is excluded: the link can never be checked
+        let exclude = |s: &mut crate::sources::SourceConfig| {
+            s.exclude
+                .insert("customers".into(), vec!["customer_id".into()]);
+        };
+        with_shop(&db, exclude, |k| {
+            discover(k, "schema", None);
+            let named = link_in(&preview(k, None)["links"], "shop.orders.customer_id")
+                .unwrap()
+                .clone();
+            discover(k, "profile", None);
+            let p = preview(k, None);
+            let l = link_in(&p["links"], "shop.orders.customer_id").unwrap();
+            assert_eq!(l["verification"]["status"], "unverified", "{l}");
+            assert_eq!(l["verification"]["reason"], "excluded", "{l}");
+            assert!(l["verification"]["found"].is_null(), "{l}");
+            let signals: Vec<&str> = l["signals"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|s| s["name"].as_str().unwrap())
+                .collect();
+            assert!(!signals.contains(&"inclusion"), "{signals:?}");
+            assert!(
+                l["confidence"].as_f64() <= named["confidence"].as_f64(),
+                "an unchecked link scores no higher than its name: {l} vs {named}"
+            );
+            record_shop(k);
+            let recorded = link_proposals_of(k);
+            let v = recorded
+                .iter()
+                .find(|p| cand(p, "from") == "shop.orders.customer_id")
+                .unwrap();
+            assert_eq!(
+                v.status,
+                aikoql_kernel::knowledge::proposal::ProposalStatus::Proposed
+            );
+            assert!(
+                v.score.unwrap_or(0.0) <= named["confidence"].as_f64().unwrap() + 1e-6,
+                "{v:?} {l}"
+            );
+            assert!(
+                !v.signals.iter().any(|s| s.name == "inclusion"),
+                "{:?}",
+                v.signals
+            );
+        });
+    }
+
+    #[test]
+    fn changed_data_gives_a_new_run_and_the_same_data_the_same_run() {
+        let db = links_shop("changed-data");
+        with_shop(
+            &db,
+            |_| {},
+            |k| {
+                discover(k, "profile", None);
+                let first = record_shop(k)["run"].clone();
+                // the same data again: a new observation time, the same run
+                discover(k, "profile", None);
+                let again = record_shop(k);
+                assert_eq!(again["run"], first);
+                assert_eq!(again["already_recorded"], true);
+                // new orders point at no customer: the schema is the same, the verdict is not
+                let c = rusqlite::Connection::open(&db).unwrap();
+                c.execute_batch(
+                    "UPDATE orders SET customer_id = customer_id + 100000 WHERE order_id <= 100;",
+                )
+                .unwrap();
+                drop(c);
+                let reply = discover(k, "profile", None);
+                assert_eq!(reply["changed"], false, "the schema did not change");
+                let changed = record_shop(k);
+                assert_ne!(changed["run"], first, "a new verdict is a new run");
+            },
+        );
+    }
+
+    #[test]
+    fn a_tenants_verification_is_its_own() {
+        let db = links_shop("tenant-links");
+        with_shop(
+            &db,
+            |_| {},
+            |k| {
+                discover(k, "profile", None);
+                discover(k, "schema", Some("t2"));
+                let theirs = preview(k, Some("t2"));
+                let l = link_in(&theirs["links"], "shop.orders.customer_id").unwrap();
+                assert!(l.get("verification").is_none(), "{l}");
+                assert!(
+                    theirs
+                        .get("rejected_links")
+                        .is_none_or(|r| r.as_array().is_some_and(|a| a.is_empty())),
+                    "{theirs}"
+                );
+            },
+        );
     }
 }

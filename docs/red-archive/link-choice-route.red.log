@@ -1,0 +1,43 @@
+
+running 29 tests
+........... 11/29
+sources::proposals::tests::a_profile_runs_verified_links_replace_the_name_rule_in_preview_and_record --- FAILED
+..... 17/29
+sources::proposals::tests::changed_data_gives_a_new_run_and_the_same_data_the_same_run --- FAILED
+......... 27/29
+sources::proposals::tests::unverified_score_is_never_promoted --- FAILED
+.
+failures:
+
+---- sources::proposals::tests::a_profile_runs_verified_links_replace_the_name_rule_in_preview_and_record stdout ----
+
+thread 'sources::proposals::tests::a_profile_runs_verified_links_replace_the_name_rule_in_preview_and_record' (27931989) panicked at crates/services/api/mcp/src/sources/proposals.rs:1947:17:
+assertion `left == right` failed: {"source":"shop","changed":false,"fingerprint":"55c4ef9dd7dff0ed7b4529b58c3e0dcf36b6532d8058727ce25302a3a1b60e28","previous_fingerprint":"55c4ef9dd7dff0ed7b4529b58c3e0dcf36b6532d8058727ce25302a3a1b60e28","run_koid":null,"diff":{"added_containers":[],"removed_containers":[],"changed":[]},"containers":3,"references":0,"truncated":false,"version":null,"warnings":[],"profiled":3,"profiles_written":3,"unmatched_exclude":[],"rows_read":205,"bytes_read":3203,"duration_ms":3}
+  left: Null
+ right: 1
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- sources::proposals::tests::changed_data_gives_a_new_run_and_the_same_data_the_same_run stdout ----
+
+thread 'sources::proposals::tests::changed_data_gives_a_new_run_and_the_same_data_the_same_run' (27932001) panicked at crates/services/api/mcp/src/sources/proposals.rs:2069:17:
+assertion `left != right` failed: a new verdict is a new run
+  left: String("a49a8a3cf4dd029b63962397207bae4c")
+ right: String("a49a8a3cf4dd029b63962397207bae4c")
+
+---- sources::proposals::tests::unverified_score_is_never_promoted stdout ----
+
+thread 'sources::proposals::tests::unverified_score_is_never_promoted' (27932046) panicked at crates/services/api/mcp/src/sources/proposals.rs:2012:13:
+assertion `left == right` failed: {"name":"for_customer","from":"shop.orders.customer_id","to":"shop.customers.customer_id","confidence":0.699999988079071,"evidence":["customer_id is the key of Customer (shop.customers)"]}
+  left: Null
+ right: "unverified"
+
+
+failures:
+    sources::proposals::tests::a_profile_runs_verified_links_replace_the_name_rule_in_preview_and_record
+    sources::proposals::tests::changed_data_gives_a_new_run_and_the_same_data_the_same_run
+    sources::proposals::tests::unverified_score_is_never_promoted
+
+test result: FAILED. 26 passed; 3 failed; 0 ignored; 0 measured; 630 filtered out; finished in 0.37s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

@@ -306,13 +306,15 @@ pub use link_candidates::{
     junction_tables, link_candidates, LinkCandidate, MAX_CANDIDATES, MIN_DISTINCT,
 };
 mod link_verify;
-pub use link_verify::{verify_links, KeptRows, KeyProbe, Probed, Verified, VerifyInput};
+pub use link_verify::{
+    verify_links, KeptRows, KeyProbe, Probed, Verified, VerifyInput, UNVERIFIED_MAX,
+};
 mod ontology_suggest;
 mod profile;
 pub use profile::profile_values;
 pub mod proposal_adapters;
 pub use ontology_suggest::{
-    link_json, published_view, suggest_identities, suggest_links, suggest_merges,
+    link_from_json, link_json, published_view, suggest_identities, suggest_links, suggest_merges,
     suggest_merges_counted, Cardinality, IdentitySuggestion, LinkDetail, LinkStatus,
     LinkSuggestion, MergeSuggestion, PropertyMatch, LINKS_POLICY,
 };
