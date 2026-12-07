@@ -2639,6 +2639,13 @@ re-extraction) and lists `failed_batches`. Compile while `processing` is a
 (409 at compile; a re-upload processes them again). A merged batch run
 equals the single-pass extraction (`tests/batch_processing.rs`).
 
+The ontology a compile returns (classes, properties and relationships read
+from the document's IR) comes from a rule-based extractor that has not been
+evaluated against any ground truth. The reply marks it: `ontology.experimental`
+is `true` and `ontology.warnings` holds `ONT-GOV-001`; Studio shows the same
+label on the Ontology Proposals block. Treat these as unreviewed suggestions,
+not as a source schema.
+
 Not split, still refused as `limit_exceeded`: single-page documents — a
 single image, CSV/TSV, HTML, text, a one-page PDF — over a limit (there is
 nothing to split). Splitting re-runs extraction (and OCR) for the halves of

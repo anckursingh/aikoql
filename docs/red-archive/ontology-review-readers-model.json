@@ -1,0 +1,9 @@
+{
+  "id": "ontology-review-readers-model",
+  "pre_fix_commit": "734e638c5df406af6507ef6c080f6518668a843c",
+  "command": "cargo test -p aikoql-ingestion --no-fail-fast --test schema_files --test type_model",
+  "captured_at": "2026-12-06T19:20:36Z",
+  "captured_head": "734e638c5df406af6507ef6c080f6518668a843c",
+  "exit_code": 101,
+  "note": "Review findings: a Rust struct with a where clause holding brackets or a semicolon was read as tuple or unit and dropped; r#type kept its escape; an OpenAPI entity cut by the reference budget said its field list was complete; $ref JSON Pointer escapes (~1, ~0) were not decoded; GraphQL 'implements A, B' failed; and the type model accepted two types for one column though it is told at most one. Five tests fail until each is fixed."
+}

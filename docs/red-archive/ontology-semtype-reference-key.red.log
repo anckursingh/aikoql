@@ -1,0 +1,37 @@
+   Compiling aikoql-ingestion v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/ingestion)
+error[E0425]: cannot find function `mark_key` in crate `aikoql_ingestion`
+   --> crates/ingestion/tests/semantic_types_detect.rs:469:23
+    |
+469 |     aikoql_ingestion::mark_key(&mut c);
+    |                       ^^^^^^^^ not found in `aikoql_ingestion`
+
+error[E0425]: cannot find function `mark_key` in crate `aikoql_ingestion`
+   --> crates/ingestion/tests/semantic_types_detect.rs:470:23
+    |
+470 |     aikoql_ingestion::mark_key(&mut c);
+    |                       ^^^^^^^^ not found in `aikoql_ingestion`
+
+error[E0425]: cannot find function `mark_key` in crate `aikoql_ingestion`
+   --> crates/ingestion/tests/semantic_types_detect.rs:475:23
+    |
+475 |     aikoql_ingestion::mark_key(&mut c);
+    |                       ^^^^^^^^ not found in `aikoql_ingestion`
+
+For more information about this error, try `rustc --explain E0425`.
+error: could not compile `aikoql-ingestion` (test "semantic_types_detect") due to 3 previous errors
+   Compiling aikoql v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/services/api/mcp)
+error[E0425]: cannot find function `mark_reference_keys` in this scope
+    --> crates/services/api/mcp/src/sources/introspect.rs:1477:9
+     |
+1477 |         mark_reference_keys(&refs, &mut pr);
+     |         ^^^^^^^^^^^^^^^^^^^ not found in this scope
+
+error[E0425]: cannot find function `mark_reference_keys` in this scope
+    --> crates/services/api/mcp/src/sources/introspect.rs:1493:9
+     |
+1493 |         mark_reference_keys(&stray, &mut pr);
+     |         ^^^^^^^^^^^^^^^^^^^ not found in this scope
+
+For more information about this error, try `rustc --explain E0425`.
+error: could not compile `aikoql` (bin "aikoql" test) due to 2 previous errors
+EXIT=1

@@ -1,0 +1,9 @@
+{
+  "id": "ontology-terms-bench",
+  "pre_fix_commit": "7855fd91b609566ca7a9b630de088925db372094",
+  "command": "python3 benchmarks/scripts/test_ontology_terms.py",
+  "captured_at": "2026-12-06T17:14:43Z",
+  "captured_head": "7855fd91b609566ca7a9b630de088925db372094",
+  "exit_code": 1,
+  "note": "There was no term-resolution truth or scorer: BIRD's column descriptions must be read in place as truth for the named databases only, and scoring must count exact terms and how often an expansion was right."
+}

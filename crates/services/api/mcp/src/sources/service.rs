@@ -354,7 +354,7 @@ mod tests {
     }
 
     #[test]
-    fn no_raw_value_of_a_hidden_column_is_stored_or_returned() {
+    fn no_raw_value_is_persisted() {
         let engine = Arc::new(aikoql_kernel::MemoryEngine::new());
         let k = Arc::new(
             Kernel::open(
@@ -694,17 +694,18 @@ mod tests {
     }
 
     #[test]
-    fn tenant_isolation_of_profiles() {
+    fn tenant_isolation_of_profiles_terms_embeddings() {
+        // embeddings of profiles and terms do not exist yet; profiles and terms are covered here
         // one store; the source "crm" belongs to acme, then is configured for globex over another database
         let k = kernel();
         let (a, b) = (tmp_db("tenant-a"), tmp_db("tenant-b"));
         make(
             &a,
-            "CREATE TABLE customers (id INTEGER PRIMARY KEY, v TEXT); INSERT INTO customers VALUES (1, 'acmeCanary');",
+            "CREATE TABLE customers (id INTEGER PRIMARY KEY, v TEXT, cust_qty INTEGER); INSERT INTO customers VALUES (1, 'acmeCanary', 2);",
         );
         make(
             &b,
-            "CREATE TABLE invoices (id INTEGER PRIMARY KEY, v TEXT); INSERT INTO invoices VALUES (1, 'globexCanary');",
+            "CREATE TABLE invoices (id INTEGER PRIMARY KEY, v TEXT, item_qty INTEGER); INSERT INTO invoices VALUES (1, 'globexCanary', 3);",
         );
         let source = |tenant: &str, table: &str| {
             let mut s = sqlite_source("crm", Some(tenant));
@@ -751,6 +752,36 @@ mod tests {
             profile(&globex, &b, "acme").unwrap_err(),
             crate::sources::NOT_FOUND
         );
+        // each tenant's terms are its own: a run records them in the tenant, and no other tenant sees them
+        let terms = |src: &SourceConfig, db: &std::path::Path, tenant: &str| {
+            with_test_sources(vec![src.clone()], vec![("crm".into(), conn(db))], || {
+                let args = json!({"sources": ["crm"], "tenant": tenant, "subject": "admin", "roles": ["admin"]});
+                crate::sources::proposals::tool_sources_proposals(&k, &args, "x").unwrap();
+            });
+            let who = aikoql_kernel::Subject::with_roles("test", &["admin"]).in_tenant(tenant);
+            let mut seen: Vec<String> = k
+                .scan_by_type(&who, aikoql_kernel::knowledge::proposal::PROPOSAL_TYPE)
+                .unwrap()
+                .iter()
+                .filter_map(|ko| {
+                    let p = aikoql_kernel::knowledge::proposal::ProposalDef::from_property_map(
+                        &ko.properties,
+                    )
+                    .unwrap();
+                    match (&p.kind, &p.candidate) {
+                        (
+                            aikoql_kernel::knowledge::proposal::ProposalKind::Term,
+                            aikoql_kernel::Value::Map(m),
+                        ) => Some(format!("{:?}", m["term"])),
+                        _ => None,
+                    }
+                })
+                .collect();
+            seen.sort();
+            seen
+        };
+        assert_eq!(terms(&acme, &a, "acme"), ["Text(\"customer quantity\")"]);
+        assert_eq!(terms(&globex, &b, "globex"), ["Text(\"item quantity\")"]);
     }
 
     #[test]

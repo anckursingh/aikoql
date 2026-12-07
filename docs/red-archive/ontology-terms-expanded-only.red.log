@@ -1,0 +1,23 @@
+
+running 6 tests
+.. 2/6
+names_that_differ_only_in_formatting_propose_nothing_unless_expanded --- FAILED
+...
+failures:
+
+---- names_that_differ_only_in_formatting_propose_nothing_unless_expanded stdout ----
+
+thread 'names_that_differ_only_in_formatting_propose_nothing_unless_expanded' (25873234) panicked at crates/ingestion/tests/terms.rs:270:5:
+assertion `left == right` failed
+  left: [Text("order date"), Text("quantity")]
+ right: [Text("quantity")]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    names_that_differ_only_in_formatting_propose_nothing_unless_expanded
+
+test result: FAILED. 5 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p aikoql-ingestion --test terms`
+EXIT=101

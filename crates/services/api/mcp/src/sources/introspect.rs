@@ -439,6 +439,21 @@ pub(crate) struct Profiled {
     pub fields: BTreeMap<String, FieldProfile>,
 }
 
+/// Attach stored profiles to the containers and fields of `meta` they were taken from.
+pub(crate) fn attach_profiles(
+    meta: &mut ConnectorMetadata,
+    mut profiles: BTreeMap<String, Profiled>,
+) {
+    for c in &mut meta.containers {
+        if let Some(p) = profiles.remove(&c.name) {
+            for f in &mut c.fields {
+                f.profile = p.fields.get(&f.name).cloned();
+            }
+            c.profile = Some(p.profile);
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
 pub(crate) struct Profiles {
     pub containers: BTreeMap<String, Profiled>,
@@ -553,8 +568,9 @@ fn run(
             }
         },
     );
-    let ((containers, references, truncated, version), profiles) =
+    let ((containers, references, truncated, version), mut profiles) =
         result.map_err(|e| format!("source {}: {}", src.name, scrub(&e, conn)))?;
+    mark_reference_keys(&references, &mut profiles);
     Ok((
         ConnectorMetadata {
             connector_type: src.kind.as_str().to_string(),
@@ -566,6 +582,24 @@ fn run(
         },
         profiles,
     ))
+}
+
+/// A column that references another container is a key as well: the detectors saw only its own container's key.
+fn mark_reference_keys(references: &[ReferenceInfo], profiles: &mut Profiles) {
+    for r in references {
+        let Some(p) = profiles.containers.get_mut(&r.from_container) else {
+            continue;
+        };
+        for f in &r.from_fields {
+            if let Some(c) = p
+                .fields
+                .get_mut(f)
+                .and_then(|fp| fp.semantic_types.as_mut())
+            {
+                aikoql_ingestion::mark_key(c);
+            }
+        }
+    }
 }
 
 type Parts = (Vec<ContainerInfo>, Vec<ReferenceInfo>, bool, Option<String>);
@@ -752,6 +786,11 @@ fn profile_containers(
         for f in &c.fields {
             if excluded(&f.name) {
                 profile.unprofiled.insert(f.name.clone(), Unknown::Excluded);
+                // never read: its name alone may still say what personal data it holds
+                let by_name = aikoql_ingestion::detect_pii(&f.name, None);
+                if !by_name.is_empty() {
+                    profile.pii.insert(f.name.clone(), by_name);
+                }
             } else if read.len() == MAX_FIELDS {
                 profile.unprofiled.insert(f.name.clone(), Unknown::Budget);
                 wide = true;
@@ -824,6 +863,14 @@ fn profile_containers(
                             named(&a.reveal, &c.name, name),
                         );
                         fp.method = Some(method.into());
+                        let info = c.fields.iter().find(|f| same(&f.name, name));
+                        fp.semantic_types = Some(aikoql_ingestion::semantic_types_of(
+                            name,
+                            info.map(|f| f.data_type.as_str()).filter(|d| !d.is_empty()),
+                            info.is_some_and(|f| f.is_primary_key),
+                            &values,
+                        ));
+                        fp.pii = Some(aikoql_ingestion::pii_of(name, &values));
                         if let Some(o) = s.observed.get(name) {
                             fp.types = o.types.clone();
                             fp.presence_ratio = o.presence_ratio;
@@ -1361,6 +1408,378 @@ mod tests {
     }
 
     #[test]
+    fn a_profile_names_each_read_fields_semantic_type_without_holding_a_value() {
+        let field = |n: &str, ty: &str, pk: bool| FieldInfo {
+            name: n.into(),
+            data_type: ty.into(),
+            is_primary_key: pk,
+            ..Default::default()
+        };
+        let c = ContainerInfo {
+            name: "people".into(),
+            fields: vec![
+                field("pk", "INTEGER", true),
+                field("contact", "TEXT", false),
+                field("standing", "TEXT", false),
+                field("ssn", "TEXT", false),
+                field("seen", "TIMESTAMP", false),
+            ],
+            ..Default::default()
+        };
+        let a = ProfileArgs {
+            budget: ProfileBudget {
+                rows: 100,
+                bytes: 1 << 20,
+                ms: 4_000,
+            },
+            deadline: Instant::now() + Duration::from_secs(4),
+            exclude: [("people".to_string(), vec!["ssn".to_string()])].into(),
+            reveal: BTreeMap::new(),
+        };
+        let rows: Vec<Vec<Option<String>>> = (1..=30)
+            .map(|i| {
+                vec![
+                    Some(i.to_string()),
+                    Some(format!("person{i}@mail.example")),
+                    Some(["active", "lapsed", "banned"][i % 3].to_string()),
+                    None,
+                ]
+            })
+            .collect();
+        let pr = profile_containers(
+            &[c],
+            &BTreeMap::new(),
+            &a,
+            |x, y| x == y,
+            |_, cols, _, _| {
+                assert!(!cols.contains(&"ssn"), "an excluded column is never read");
+                Ok(Read {
+                    rows: rows.clone(),
+                    bytes: 1_000,
+                    stopped: None,
+                    observed: BTreeMap::new(),
+                    columns: None,
+                })
+            },
+        );
+        let f = &pr.containers["people"].fields;
+        let first = |n: &str| {
+            f[n].semantic_types.as_ref().expect("measured")[0]
+                .semantic_type
+                .clone()
+        };
+        use aikoql_ingestion::SemanticType as T;
+        assert_eq!(first("contact"), T::Email);
+        assert_eq!(first("standing"), T::Enumeration);
+        assert!(f["pk"]
+            .semantic_types
+            .as_ref()
+            .unwrap()
+            .iter()
+            .any(|t| t.semantic_type == T::Identifier && t.detector == "key"));
+        // no values at all: measured, and the declared type still speaks
+        assert_eq!(first("seen"), T::Timestamp);
+        // an excluded column is not profiled, so it has no candidates either
+        assert!(!f.contains_key("ssn"));
+        // a candidate is a type and counts: no value of the column, revealed or not, is in it
+        let json = serde_json::to_string(f).unwrap();
+        for leak in ["person1@mail.example", "lapsed", "banned"] {
+            assert!(!json.contains(leak), "{leak} in {json}");
+        }
+    }
+
+    /// Benchmark, not a check: profiles each database of a semantic-type sample's split with the product's
+    /// defaults and writes the first candidate of every sampled column as label lines the benchmark scores.
+    ///   AIKOQL_SEMTYPES_SAMPLE=SAMPLE.json AIKOQL_SEMTYPES_SPLIT=dev AIKOQL_SEMTYPES_OUT=PRED.jsonl
+    ///   AIKOQL_SEMTYPES_DBS=spider=DIR,bird_dev=DIR cargo test -p aikoql --bin aikoql semtypes_through_profile -- --ignored
+    /// With AIKOQL_SEMTYPES_CHAT_URL, _CHAT_MODEL and optionally _CHAT_KEY_ENV (the name of the variable
+    /// holding the key) it also asks that model about the sampled columns left without a type, through
+    /// the type model's own request, and writes those labels to AIKOQL_SEMTYPES_OUT_MODEL. Dev only.
+    #[test]
+    #[ignore]
+    fn semtypes_through_profile() {
+        let env = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("{k} is not set"));
+        let sample: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(env("AIKOQL_SEMTYPES_SAMPLE")).unwrap())
+                .unwrap();
+        let dirs: BTreeMap<String, String> = env("AIKOQL_SEMTYPES_DBS")
+            .split(',')
+            .filter_map(|d| {
+                d.split_once('=')
+                    .map(|(a, b)| (a.to_string(), b.to_string()))
+            })
+            .collect();
+        let cols = sample[env("AIKOQL_SEMTYPES_SPLIT").as_str()]
+            .as_array()
+            .unwrap();
+        let s = |c: &serde_json::Value, k: &str| c[k].as_str().unwrap().to_string();
+        let chat = std::env::var("AIKOQL_SEMTYPES_CHAT_URL").ok();
+        if chat.is_some() {
+            assert_eq!(
+                env("AIKOQL_SEMTYPES_SPLIT"),
+                "dev",
+                "a model is only ever asked about dev columns"
+            );
+        }
+        let mut dbs: BTreeMap<(String, String), (ConnectorMetadata, Profiles)> = BTreeMap::new();
+        let mut labels: Vec<(serde_json::Value, String)> = Vec::new();
+        for c in cols {
+            let (ds, db) = (s(c, "dataset"), s(c, "db"));
+            let (_, pr) = dbs.entry((ds.clone(), db.clone())).or_insert_with(|| {
+                let file = Path::new(&dirs[&ds]).join(format!("{db}.sqlite"));
+                let mut cfg = src(&db, SourceKind::Sqlite);
+                cfg.sample_limit = 100;
+                cfg.timeout_secs = 15;
+                run(&cfg, file.to_str().unwrap(), Mode::Sample, {
+                    let b = profile_ceiling(&cfg);
+                    Some(ProfileArgs {
+                        deadline: Instant::now() + Duration::from_millis(b.ms),
+                        budget: b,
+                        exclude: BTreeMap::new(),
+                        reveal: BTreeMap::new(),
+                    })
+                })
+                .unwrap_or_default()
+            });
+            let label = pr
+                .containers
+                .get(&s(c, "table"))
+                .and_then(|t| t.fields.get(&s(c, "column")))
+                .and_then(|f| f.semantic_types.as_ref())
+                .and_then(|t| t.first())
+                .map_or("none".to_string(), |t| t.semantic_type.as_str().to_string());
+            let line = serde_json::json!({"dataset": ds, "db": db, "table": s(c, "table"), "column": s(c, "column")});
+            labels.push((line, label));
+        }
+        let write = |path: String, labels: &[(serde_json::Value, String)]| {
+            let mut out = String::new();
+            for (line, label) in labels {
+                let mut line = line.clone();
+                line["label"] = label.as_str().into();
+                out.push_str(&format!("{line}\n"));
+            }
+            std::fs::write(path, out).unwrap();
+        };
+        write(env("AIKOQL_SEMTYPES_OUT"), &labels);
+        let Some(url) = chat else { return };
+        let cfg = crate::chat::client::ChatConfig {
+            url,
+            model: env("AIKOQL_SEMTYPES_CHAT_MODEL"),
+            api_key_env: std::env::var("AIKOQL_SEMTYPES_CHAT_KEY_ENV").ok(),
+            timeout_secs: 60,
+        };
+        let model: std::sync::Arc<dyn aikoql_ingestion::TypeModel> =
+            std::sync::Arc::new(crate::chat::types::ChatTypeModel::new(
+                crate::chat::client::HttpModel::new(cfg.clone()),
+                &cfg.model,
+            ));
+        let (mut calls, mut asked, mut named) = (0, 0, 0);
+        for ((ds, db), (meta, pr)) in &dbs {
+            let mut m = meta.clone();
+            attach_profiles(&mut m, pr.containers.clone());
+            let input = [aikoql_ingestion::SourceInput {
+                name: db,
+                kind: "sqlite",
+                meta: &m,
+            }];
+            let here =
+                |l: &serde_json::Value| l["dataset"] == ds.as_str() && l["db"] == db.as_str();
+            let sampled: Vec<(String, String)> = labels
+                .iter()
+                .filter(|(l, _)| here(l))
+                .map(|(l, _)| (s(l, "table"), s(l, "column")))
+                .collect();
+            let mut gaps: Vec<aikoql_ingestion::GapColumn> =
+                aikoql_ingestion::model_columns(&input)
+                    .into_iter()
+                    .filter(|g| sampled.contains(&(g.container.clone(), g.field.clone())))
+                    .collect();
+            for (i, g) in gaps.iter_mut().enumerate() {
+                g.sent.id = i;
+            }
+            let r = aikoql_ingestion::run_type_model(
+                std::sync::Arc::clone(&model),
+                &gaps,
+                Duration::from_secs(300),
+            );
+            assert!(r.completed(), "{db}: {:?}", r.warnings);
+            calls += r.calls;
+            asked += gaps.len();
+            for (i, t) in &r.accepted {
+                let g = &gaps[*i];
+                for (l, label) in labels.iter_mut() {
+                    if here(l)
+                        && l["table"] == g.container.as_str()
+                        && l["column"] == g.field.as_str()
+                        && label == "none"
+                    {
+                        *label = t.as_str().to_string();
+                        named += 1;
+                    }
+                }
+            }
+        }
+        eprintln!("type model: {calls} requests, {asked} columns asked, {named} named");
+        write(env("AIKOQL_SEMTYPES_OUT_MODEL"), &labels);
+    }
+
+    #[test]
+    fn personal_data_names_change_no_query_and_an_excluded_column_is_marked_by_its_name_only() {
+        let run_with = |names: [&str; 3], exclude: &[&str]| {
+            let c = ContainerInfo {
+                name: "t".into(),
+                fields: names
+                    .iter()
+                    .map(|n| FieldInfo {
+                        name: n.to_string(),
+                        data_type: "TEXT".into(),
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            };
+            let a = ProfileArgs {
+                budget: ProfileBudget {
+                    rows: 100,
+                    bytes: 1 << 20,
+                    ms: 4_000,
+                },
+                deadline: Instant::now() + Duration::from_secs(4),
+                exclude: [(
+                    "t".to_string(),
+                    exclude.iter().map(|s| s.to_string()).collect(),
+                )]
+                .into(),
+                reveal: BTreeMap::new(),
+            };
+            let mut calls = Vec::new();
+            let pr = profile_containers(
+                &[c],
+                &BTreeMap::new(),
+                &a,
+                |x, y| x == y,
+                |t, cols, order, _| {
+                    calls.push((
+                        t.name.clone(),
+                        cols.iter().map(|c| c.to_string()).collect::<Vec<_>>(),
+                        order.len(),
+                    ));
+                    Ok(Read {
+                        rows: (0..20)
+                            .map(|i| {
+                                cols.iter()
+                                    .map(|_| Some(format!("4111 1111 1111 {:04}", 1111 + i)))
+                                    .collect()
+                            })
+                            .collect(),
+                        bytes: 100,
+                        stopped: None,
+                        observed: BTreeMap::new(),
+                        columns: None,
+                    })
+                },
+            );
+            (calls, pr)
+        };
+        let (named, pr) = run_with(["ssn", "email", "card_number"], &[]);
+        let (plain, _) = run_with(["a", "b", "c"], &[]);
+        // the same reads, column for column: a personal-data name never adds, drops or reorders one
+        let renamed = |c: &[(String, Vec<String>, usize)]| {
+            c.iter()
+                .map(|(t, cols, o)| {
+                    let cols: Vec<String> = cols
+                        .iter()
+                        .map(|c| match c.as_str() {
+                            "ssn" => "a".to_string(),
+                            "email" => "b".to_string(),
+                            "card_number" => "c".to_string(),
+                            other => other.to_string(),
+                        })
+                        .collect();
+                    (t.clone(), cols, *o)
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(renamed(&named), plain);
+        assert_eq!(named.len(), 1);
+        let f = &pr.containers["t"].fields;
+        use aikoql_ingestion::{PiiBasis, PiiClass};
+        assert!(f["ssn"]
+            .pii
+            .as_ref()
+            .unwrap()
+            .iter()
+            .any(|c| c.class == PiiClass::GovernmentId && c.basis == PiiBasis::Name));
+        assert_eq!(pr.containers["t"].profile.pii.len(), 0);
+        // excluded: never read, and marked by its name alone beside the reason it was not read
+        let (calls, pr) = run_with(["ssn", "email", "card_number"], &["ssn"]);
+        assert!(calls
+            .iter()
+            .all(|(_, cols, _)| !cols.contains(&"ssn".to_string())));
+        let t = &pr.containers["t"];
+        assert!(!t.fields.contains_key("ssn"));
+        assert_eq!(
+            t.profile.pii["ssn"]
+                .iter()
+                .map(|c| (c.class.clone(), c.basis.clone()))
+                .collect::<Vec<_>>(),
+            [(PiiClass::GovernmentId, PiiBasis::Name)]
+        );
+        // an excluded column whose name says nothing personal gets no entry
+        let (_, pr) = run_with(["ssn", "email", "notes"], &["notes"]);
+        assert!(!pr.containers["t"].profile.pii.contains_key("notes"));
+    }
+
+    #[test]
+    fn a_column_that_references_another_table_is_a_key_candidate() {
+        let fp = |t: &str| aikoql_ingestion::FieldProfile {
+            semantic_types: Some(aikoql_ingestion::semantic_types_of(
+                t,
+                None,
+                false,
+                &[Some("17".into()), Some("4".into())],
+            )),
+            ..Default::default()
+        };
+        let mut pr = Profiles::default();
+        pr.containers.insert(
+            "match".into(),
+            Profiled {
+                profile: Default::default(),
+                fields: [
+                    ("home".to_string(), fp("home")),
+                    ("away".to_string(), fp("away")),
+                ]
+                .into(),
+            },
+        );
+        let refs = [ReferenceInfo {
+            from_container: "match".into(),
+            from_fields: vec!["home".into()],
+            to_container: "player".into(),
+            to_fields: vec!["id".into()],
+            name: None,
+        }];
+        mark_reference_keys(&refs, &mut pr);
+        let f = &pr.containers["match"].fields;
+        let key = |n: &str| {
+            f[n].semantic_types
+                .as_ref()
+                .unwrap()
+                .iter()
+                .any(|t| t.detector == "key")
+        };
+        assert!(key("home") && !key("away"));
+        // a reference to a container or field that was not profiled is skipped, not an error
+        let stray = [ReferenceInfo {
+            from_container: "gone".into(),
+            from_fields: vec!["x".into()],
+            ..refs[0].clone()
+        }];
+        mark_reference_keys(&stray, &mut pr);
+    }
+
+    #[test]
     fn a_schemaless_read_cut_by_a_budget_names_the_fields_it_never_reached() {
         // the first document alone passed the byte budget: no document, so no field was seen
         let c = ContainerInfo {
@@ -1662,7 +2081,7 @@ mod tests {
     }
 
     #[test]
-    fn an_excluded_column_is_never_asked_for_or_kept() {
+    fn excluded_column_is_never_read() {
         let field = |n: &str| FieldInfo {
             name: n.into(),
             ..Default::default()
@@ -2667,7 +3086,9 @@ mod tests {
         let owner = admin.replace("dbname=knowledge", &format!("dbname={db}"));
         postgres::Client::connect(&owner, postgres::NoTls)
             .unwrap()
-            .batch_execute(&setup.replace("{role}", role))
+            // ANALYZE now: autovacuum would otherwise move reltuples (the row-count estimate) between two
+            // reads that a test compares
+            .batch_execute(&format!("{}; ANALYZE;", setup.replace("{role}", role)))
             .unwrap();
         (in_db(role), reset)
     }
@@ -2931,7 +3352,8 @@ mod tests {
                    CREATE TABLE notes (body TEXT); INSERT INTO notes VALUES ('a'), ('b');
                    CREATE VIEW staff_v AS SELECT name FROM hr.staff;
                    CREATE TABLE pairs (b INT, a INT, PRIMARY KEY (a, b));
-                   INSERT INTO pairs SELECT 20001 - i, i FROM generate_series(1, 20000) i;"#,
+                   INSERT INTO pairs SELECT 20001 - i, i FROM generate_series(1, 20000) i;
+                   ANALYZE;"#,
             )
             .unwrap();
         let mut s = src("pg", SourceKind::Postgres);

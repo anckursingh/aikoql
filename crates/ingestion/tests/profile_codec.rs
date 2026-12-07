@@ -3,8 +3,9 @@
 //! survives a round trip.
 
 use aikoql_ingestion::{
-    discover_connector_schema, ContainerInfo, ContainerProfile, FieldProfile, ProfileBudget,
-    Provenance, Unknown, ValueCount,
+    discover_connector_schema, ContainerInfo, ContainerProfile, FieldProfile, PiiBasis,
+    PiiCandidate, PiiClass, ProfileBudget, Provenance, SemanticType, TypeCandidate, Unknown,
+    ValueCount,
 };
 use std::collections::BTreeMap;
 
@@ -56,6 +57,20 @@ fn full(p: &FieldProfile, seed: u64) -> FieldProfile {
         }]),
         outliers: Some(seed % 5),
         unknown: BTreeMap::from([("quantiles".to_string(), Unknown::Privacy)]),
+        semantic_types: Some(vec![TypeCandidate {
+            semantic_type: SemanticType::ALL[(seed % SemanticType::ALL.len() as u64) as usize]
+                .clone(),
+            matched: seed,
+            of: seed + 1,
+            detector: "values".into(),
+            version: "1".into(),
+        }]),
+        pii: Some(vec![PiiCandidate {
+            class: PiiClass::Email,
+            basis: PiiBasis::Name,
+            detector: "names".into(),
+            version: "1".into(),
+        }]),
         ..p.clone()
     }
 }
@@ -102,6 +117,15 @@ fn new_statistics_do_not_change_the_fingerprint() {
             exhausted: seed.is_multiple_of(2).then(|| "rows".to_string()),
             capabilities: vec!["distinct".into(), "patterns".into()],
             unprofiled: BTreeMap::from([("secret".to_string(), Unknown::Excluded)]),
+            pii: BTreeMap::from([(
+                "secret".to_string(),
+                vec![PiiCandidate {
+                    class: PiiClass::GovernmentId,
+                    basis: PiiBasis::Name,
+                    detector: "name".into(),
+                    version: "1".into(),
+                }],
+            )]),
         });
         assert_eq!(m.fingerprint(), before, "seed {seed}");
     }
@@ -169,6 +193,37 @@ fn every_statistic_survives_a_round_trip() {
             unknown: (0..r.next() % 3)
                 .map(|_| (r.text(), reasons[(r.next() % 5) as usize]))
                 .collect(),
+            // a known name, or any text (a newer server's name), each read back as written
+            semantic_types: r.maybe(|r| {
+                (0..r.next() % 4)
+                    .map(|_| TypeCandidate {
+                        semantic_type: if r.next() % 3 == 0 {
+                            SemanticType::parse(&r.text())
+                        } else {
+                            SemanticType::ALL[(r.next() % SemanticType::ALL.len() as u64) as usize]
+                                .clone()
+                        },
+                        matched: r.next() % 99,
+                        of: r.next() % 99,
+                        detector: r.text(),
+                        version: r.text(),
+                    })
+                    .collect()
+            }),
+            pii: r.maybe(|r| {
+                (0..r.next() % 3)
+                    .map(|_| PiiCandidate {
+                        class: if r.next() % 3 == 0 {
+                            PiiClass::parse(&r.text())
+                        } else {
+                            PiiClass::ALL[(r.next() % PiiClass::ALL.len() as u64) as usize].clone()
+                        },
+                        basis: PiiBasis::ALL[(r.next() % 2) as usize].clone(),
+                        detector: r.text(),
+                        version: r.text(),
+                    })
+                    .collect()
+            }),
         };
         let back: FieldProfile = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
         assert_eq!(back, p, "seed {seed}");
@@ -196,5 +251,33 @@ fn reasons_are_stable_lower_snake_case_words() {
             "\"not_permitted\"",
             "\"privacy\""
         ]
+    );
+}
+
+#[test]
+fn a_container_profile_without_excluded_personal_data_is_stored_as_before() {
+    let plain = ContainerProfile {
+        method: "first_rows".into(),
+        unprofiled: BTreeMap::from([("secret".to_string(), Unknown::Excluded)]),
+        ..Default::default()
+    };
+    let json = serde_json::to_string(&plain).unwrap();
+    assert!(!json.contains("pii"), "{json}");
+    let marked = ContainerProfile {
+        pii: BTreeMap::from([(
+            "secret".to_string(),
+            vec![PiiCandidate {
+                class: PiiClass::GovernmentId,
+                basis: PiiBasis::Name,
+                detector: "name".into(),
+                version: "1".into(),
+            }],
+        )]),
+        ..plain
+    };
+    let json = serde_json::to_string(&marked).unwrap();
+    assert_eq!(
+        serde_json::from_str::<ContainerProfile>(&json).unwrap(),
+        marked
     );
 }

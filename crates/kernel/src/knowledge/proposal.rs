@@ -74,6 +74,7 @@ text_enum!(
         Mapping => "mapping",
         Identity => "identity",
         Constraint => "constraint",
+        SemanticType => "semantic_type",
     }
 );
 

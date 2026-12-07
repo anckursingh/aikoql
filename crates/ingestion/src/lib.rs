@@ -273,7 +273,26 @@ mod connector_bridge;
 pub use connector_bridge::{
     class_name_for_container, connector_metadata_to_ir, discover_connector_schema, CheckInfo,
     ConnectorMetadata, ContainerInfo, ContainerProfile, FieldInfo, FieldProfile, IndexInfo,
-    ProfileBudget, Provenance, ReferenceInfo, Unknown, ValueCount,
+    PiiBasis, PiiCandidate, PiiClass, ProfileBudget, Provenance, ReferenceInfo, SemanticType,
+    TypeCandidate, Unknown, ValueCount,
+};
+
+mod schema_files;
+pub use schema_files::{
+    graphql_metadata, openapi_metadata, rust_metadata, SCHEMA_FILE_MAX_BYTES,
+    SCHEMA_FILE_MAX_DEPTH, SCHEMA_FILE_MAX_FIELDS,
+};
+mod semantic_types;
+mod terms;
+pub use semantic_types::{
+    detect_pii, detect_semantic_types, mark_key, name_semantic_type, pii_of, semantic_types_of,
+    Column, SEMANTIC_DETECTOR_VERSION,
+};
+pub use terms::{normalize_term, NormalizedTerm, TERMS_VERSION};
+mod type_model;
+pub use type_model::{
+    model_columns, run_type_model, GapColumn, ModelColumn, ModelIdentity, ModelSuggestion,
+    TypeModel, TypeModelRun, MODEL_BATCH, MODEL_MAX_COLUMNS, TYPE_PROMPT_VERSION,
 };
 
 mod ontology_draft;

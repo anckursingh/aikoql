@@ -1,0 +1,84 @@
+{
+ "commit": "f29ff254",
+ "baseline_commit": "e01a93ce",
+ "date": "2026-12-06",
+ "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+ "build": "debug (both binaries)",
+ "what": "Profile mode (discover mode=profile, product defaults) over every prepared Spider (166) and BIRD dev (11) SQLite database, one server per round, rounds alternating between the two binaries. The newer binary also detects semantic-type and personal-data candidates for every read field.",
+ "databases": 177,
+ "rounds": 3,
+ "median": {
+  "old": {
+   "duration_ms": 17020,
+   "wall_s": 17.212
+  },
+  "new": {
+   "duration_ms": 19685,
+   "wall_s": 19.883
+  }
+ },
+ "ratio_duration": 1.157,
+ "ratio_wall": 1.155,
+ "same_rows_and_bytes": true,
+ "per_round": {
+  "old": [
+   {
+    "duration_ms": 16988,
+    "wall_s": 17.18,
+    "rows_read": 24547,
+    "bytes_read": 1107065,
+    "fields": 5295,
+    "fields_typed": 0,
+    "fields_pii": 0
+   },
+   {
+    "duration_ms": 17086,
+    "wall_s": 17.277,
+    "rows_read": 24547,
+    "bytes_read": 1107065,
+    "fields": 5295,
+    "fields_typed": 0,
+    "fields_pii": 0
+   },
+   {
+    "duration_ms": 17020,
+    "wall_s": 17.212,
+    "rows_read": 24547,
+    "bytes_read": 1107065,
+    "fields": 5295,
+    "fields_typed": 0,
+    "fields_pii": 0
+   }
+  ],
+  "new": [
+   {
+    "duration_ms": 19485,
+    "wall_s": 19.686,
+    "rows_read": 24547,
+    "bytes_read": 1107065,
+    "fields": 5295,
+    "fields_typed": 2872,
+    "fields_pii": 291
+   },
+   {
+    "duration_ms": 19685,
+    "wall_s": 19.883,
+    "rows_read": 24547,
+    "bytes_read": 1107065,
+    "fields": 5295,
+    "fields_typed": 2872,
+    "fields_pii": 291
+   },
+   {
+    "duration_ms": 19905,
+    "wall_s": 20.102,
+    "rows_read": 24547,
+    "bytes_read": 1107065,
+    "fields": 5295,
+    "fields_typed": 2872,
+    "fields_pii": 291
+   }
+  ]
+ },
+ "notes": "Both are debug builds; a release build was not measured. Reads are identical (rows and bytes), so the difference is detection work."
+}

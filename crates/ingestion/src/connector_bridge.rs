@@ -164,6 +164,120 @@ pub struct FieldProfile {
     /// Statistics left out, by name, with the reason.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub unknown: std::collections::BTreeMap<String, Unknown>,
+    /// What kinds of value the field may hold, as candidates for review. Absent: not measured (`unknown`
+    /// says why); empty: measured, and nothing matched.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub semantic_types: Option<Vec<TypeCandidate>>,
+    /// Personal-data classes the field may hold: classification only, never a reason to read or reveal it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pii: Option<Vec<PiiCandidate>>,
+}
+
+/// A closed vocabulary that still reads a name a newer server wrote: kept as `Other`, written back as is.
+macro_rules! open_vocabulary {
+    ($(#[$m:meta])* $name:ident { $($v:ident => $s:literal),+ $(,)? }) => {
+        $(#[$m])*
+        #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub enum $name {
+            $($v,)+
+            /// A name this server does not know.
+            Other(String),
+        }
+
+        impl $name {
+            /// Every name this server knows.
+            pub const ALL: &'static [$name] = &[$($name::$v),+];
+
+            pub fn as_str(&self) -> &str {
+                match self {
+                    $($name::$v => $s,)+
+                    $name::Other(s) => s,
+                }
+            }
+
+            pub fn parse(s: &str) -> Self {
+                match s {
+                    $($s => $name::$v,)+
+                    other => $name::Other(other.to_string()),
+                }
+            }
+        }
+
+        impl serde::Serialize for $name {
+            fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+                s.serialize_str(self.as_str())
+            }
+        }
+
+        impl<'de> serde::Deserialize<'de> for $name {
+            fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                Ok($name::parse(&String::deserialize(d)?))
+            }
+        }
+    };
+}
+
+open_vocabulary!(
+    /// What kind of value a field holds.
+    SemanticType {
+        Email => "email",
+        Phone => "phone",
+        Url => "url",
+        Country => "country",
+        Region => "region",
+        Currency => "currency",
+        Unit => "unit",
+        Date => "date",
+        Timestamp => "timestamp",
+        Identifier => "identifier",
+        Uuid => "uuid",
+        Enumeration => "enumeration",
+        Boolean => "boolean",
+        PostalCode => "postal_code",
+        Address => "address",
+    }
+);
+
+open_vocabulary!(
+    /// A class of personal data.
+    PiiClass {
+        Email => "email",
+        Phone => "phone",
+        PersonName => "person_name",
+        Address => "address",
+        DateOfBirth => "date_of_birth",
+        GovernmentId => "government_id",
+        PaymentCard => "payment_card",
+        IpAddress => "ip_address",
+    }
+);
+
+open_vocabulary!(
+    /// What a PII candidate rests on: the field's name alone, or the values sampled from it.
+    PiiBasis {
+        Name => "name",
+        Values => "values",
+    }
+);
+
+/// One semantic type a field may hold: `matched` of the `of` values a detector tried fit it.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct TypeCandidate {
+    #[serde(rename = "type")]
+    pub semantic_type: SemanticType,
+    pub matched: u64,
+    pub of: u64,
+    pub detector: String,
+    pub version: String,
+}
+
+/// One personal-data class a field may hold, and what the guess rests on.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PiiCandidate {
+    pub class: PiiClass,
+    pub basis: PiiBasis,
+    pub detector: String,
+    pub version: String,
 }
 
 /// The limits a profile ran under.
@@ -192,6 +306,9 @@ pub struct ContainerProfile {
     /// Fields with no profile, and why.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub unprofiled: std::collections::BTreeMap<String, Unknown>,
+    /// Personal-data classes of excluded fields, read from their names alone: those fields are never read.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub pii: std::collections::BTreeMap<String, Vec<PiiCandidate>>,
 }
 
 /// A column, field, or property within a container.

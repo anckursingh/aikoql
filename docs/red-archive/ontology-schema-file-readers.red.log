@@ -1,0 +1,93 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.14s
+     Running tests/schema_files.rs (target/debug/deps/schema_files-94acc99f68e05bdb)
+
+running 12 tests
+test graphql_default_root_names_without_a_schema_block ... FAILED
+test graphql_entities_are_types_and_interfaces_with_fields ... FAILED
+test openapi_entities_are_object_schemas_with_their_properties ... FAILED
+test openapi_ref_cycles_and_chains_end ... FAILED
+test rust_entities_are_pub_structs_with_named_fields ... FAILED
+test openapi_without_named_schemas_has_no_entities ... FAILED
+test openapi_caps_fields_per_entity ... FAILED
+test rust_caps_fields_per_entity ... FAILED
+test rust_refuses_broken_or_too_deep_input ... FAILED
+test openapi_refuses_what_it_cannot_read ... FAILED
+test graphql_refuses_broken_input ... FAILED
+test readers_survive_mutated_input ... ok
+
+failures:
+
+---- graphql_default_root_names_without_a_schema_block stdout ----
+
+thread 'graphql_default_root_names_without_a_schema_block' (26051843) panicked at crates/ingestion/tests/schema_files.rs:198:50:
+called `Result::unwrap()` on an `Err` value: "not implemented"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- graphql_entities_are_types_and_interfaces_with_fields stdout ----
+
+thread 'graphql_entities_are_types_and_interfaces_with_fields' (26051844) panicked at crates/ingestion/tests/schema_files.rs:176:48:
+called `Result::unwrap()` on an `Err` value: "not implemented"
+
+---- openapi_entities_are_object_schemas_with_their_properties stdout ----
+
+thread 'openapi_entities_are_object_schemas_with_their_properties' (26051847) panicked at crates/ingestion/tests/schema_files.rs:48:47:
+called `Result::unwrap()` on an `Err` value: "not implemented"
+
+---- openapi_ref_cycles_and_chains_end stdout ----
+
+thread 'openapi_ref_cycles_and_chains_end' (26051848) panicked at crates/ingestion/tests/schema_files.rs:91:40:
+called `Result::unwrap()` on an `Err` value: "not implemented"
+
+---- rust_entities_are_pub_structs_with_named_fields stdout ----
+
+thread 'rust_entities_are_pub_structs_with_named_fields' (26051853) panicked at crates/ingestion/tests/schema_files.rs:259:40:
+called `Result::unwrap()` on an `Err` value: "not implemented"
+
+---- openapi_without_named_schemas_has_no_entities stdout ----
+
+thread 'openapi_without_named_schemas_has_no_entities' (26051850) panicked at crates/ingestion/tests/schema_files.rs:79:40:
+called `Result::unwrap()` on an `Err` value: "not implemented"
+
+---- openapi_caps_fields_per_entity stdout ----
+
+thread 'openapi_caps_fields_per_entity' (26051846) panicked at crates/ingestion/tests/schema_files.rs:139:41:
+called `Result::unwrap()` on an `Err` value: "not implemented"
+
+---- rust_caps_fields_per_entity stdout ----
+
+thread 'rust_caps_fields_per_entity' (26051852) panicked at crates/ingestion/tests/schema_files.rs:326:86:
+called `Result::unwrap()` on an `Err` value: "not implemented"
+
+---- rust_refuses_broken_or_too_deep_input stdout ----
+
+thread 'rust_refuses_broken_or_too_deep_input' (26051854) panicked at crates/ingestion/tests/schema_files.rs:298:9:
+not implemented
+
+---- openapi_refuses_what_it_cannot_read stdout ----
+
+thread 'openapi_refuses_what_it_cannot_read' (26051849) panicked at crates/ingestion/tests/schema_files.rs:127:5:
+not implemented
+
+---- graphql_refuses_broken_input stdout ----
+
+thread 'graphql_refuses_broken_input' (26051845) panicked at crates/ingestion/tests/schema_files.rs:235:5:
+assertion failed: graphql_metadata("x", &big).unwrap_err().contains("bytes")
+
+
+failures:
+    graphql_default_root_names_without_a_schema_block
+    graphql_entities_are_types_and_interfaces_with_fields
+    graphql_refuses_broken_input
+    openapi_caps_fields_per_entity
+    openapi_entities_are_object_schemas_with_their_properties
+    openapi_ref_cycles_and_chains_end
+    openapi_refuses_what_it_cannot_read
+    openapi_without_named_schemas_has_no_entities
+    rust_caps_fields_per_entity
+    rust_entities_are_pub_structs_with_named_fields
+    rust_refuses_broken_or_too_deep_input
+
+test result: FAILED. 1 passed; 11 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s
+
+error: test failed, to rerun pass `-p aikoql-ingestion --test schema_files`
+EXIT=101

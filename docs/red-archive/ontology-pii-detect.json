@@ -1,0 +1,8 @@
+{
+  "id": "ontology-pii-detect",
+  "pre_fix_commit": "79b7134d14b3deb52dbe1b305d0ce13d6bde8bbb",
+  "command": "cargo test -p aikoql-ingestion --test pii_detect",
+  "captured_at": "2026-12-06T17:03:19Z",
+  "captured_head": "79b7134d14b3deb52dbe1b305d0ce13d6bde8bbb",
+  "exit_code": 101
+}
