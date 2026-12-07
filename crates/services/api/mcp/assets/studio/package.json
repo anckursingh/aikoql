@@ -10,6 +10,6 @@
     "vis-network": "9.1.2"
   },
   "devDependencies": {
-    "esbuild": "0.24.0"
+    "esbuild": "0.28.1"
   }
 }
