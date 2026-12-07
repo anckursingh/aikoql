@@ -9,9 +9,9 @@ use aikoql_ingestion::proposal_adapters::{
 };
 use aikoql_ingestion::{
     definition_from_sources, discover_connector_schema, suggest_identities, suggest_links,
-    suggest_merges, ClassProposal, ConnectorMetadata, Evidence, MatchScore, MergeSuggestion,
-    OntologyProposal, PropertyMatch, PropertyProposal, RelationshipProposal, ResolutionCandidate,
-    SourceInput,
+    suggest_merges, ClassProposal, ConnectorMetadata, Evidence, LinkDetail, LinkStatus,
+    LinkSuggestion, MatchScore, MergeSuggestion, OntologyProposal, PropertyMatch, PropertyProposal,
+    RelationshipProposal, ResolutionCandidate, SourceInput,
 };
 use aikoql_kernel::knowledge::proposal::{Basis, ProposalKind};
 use aikoql_kernel::{Value, KOID};
@@ -383,7 +383,31 @@ fn score_without_calibration_is_labelled_score() {
         .collect();
     let c = ctx(&snaps, &inputs);
     let mut all = identity_proposals(&keys, &c).unwrap();
-    all.extend(link_proposals(&suggest_links(&inputs, &declared), &c).unwrap());
+    let links = suggest_links(&inputs, &declared);
+    // the same links as if checked against their source's values
+    let checked: Vec<LinkSuggestion> = links
+        .iter()
+        .map(|l| LinkSuggestion {
+            detail: Some(LinkDetail {
+                predicate: "thing".into(),
+                join_from: vec![l.from.clone()],
+                join_to: vec![l.to.clone()],
+                cardinality: None,
+                signals: vec![("name".into(), 0.7), ("inclusion".into(), 1.0)],
+                score: 0.85,
+                status: LinkStatus::Unverified,
+                reason: Some("partial_parent".into()),
+                method: "none".into(),
+                checked: 0,
+                found: None,
+                observed_at: 1,
+            }),
+            ..l.clone()
+        })
+        .collect();
+    assert!(!checked.is_empty());
+    all.extend(link_proposals(&links, &c).unwrap());
+    all.extend(link_proposals(&checked, &c).unwrap());
     all.extend(class_merge_proposals(&suggest_merges(&inputs), &c).unwrap());
     all.extend(draft_proposals(&definition_from_sources(&inputs, &[]), &c).unwrap());
     assert!(all.len() > 3);

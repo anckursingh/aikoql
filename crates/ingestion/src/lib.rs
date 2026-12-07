@@ -306,8 +306,9 @@ mod profile;
 pub use profile::profile_values;
 pub mod proposal_adapters;
 pub use ontology_suggest::{
-    published_view, suggest_identities, suggest_links, suggest_merges, suggest_merges_counted,
-    IdentitySuggestion, LinkSuggestion, MergeSuggestion, PropertyMatch,
+    link_json, published_view, suggest_identities, suggest_links, suggest_merges,
+    suggest_merges_counted, Cardinality, IdentitySuggestion, LinkDetail, LinkStatus,
+    LinkSuggestion, MergeSuggestion, PropertyMatch, LINKS_POLICY,
 };
 mod source_schema;
 pub use source_schema::{diff_metadata, ContainerDiff, SchemaDiff};
