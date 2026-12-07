@@ -917,8 +917,8 @@ jobs:
           # P5-M0 (gd001): the baseline-certification guard
           # (.github/workflows/benchmark.yml's guard job, CI-02) must stay
           # wired — it runs
-          # the 1M v2 workload + gate-5 ratio on every change touching a
-          # protected path. CI-06: the protected set is storage/kernel/
+          # the 1M v2 workload + gate-5 ratio on every merge to main
+          # touching a protected path (not per PR since 2026-12-07). CI-06: the protected set is storage/kernel/
           # engines/benchmarks/competitor_bench/Cargo.lock — the paths
           # that can move the ratio (compiler/runtime left: they cannot).
           echo "Checking P5-M0 benchmark.yml guard wiring..."

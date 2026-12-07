@@ -294,18 +294,20 @@ done
 # competitor_bench/Cargo.lock (the paths that can move the gate-5 ratio)
 # + the wiring self-paths — crates/compiler + crates/runtime are gone
 # (they cannot move the 1M storage ratio, and a non-matching PR must not
-# pay a 1M guard run).
+# pay a 1M guard run). The guard triggers on merges to main (the push
+# block), not per PR.
 if grep -qE '^  paths:|^    paths:' "$CIWF"; then
   echo "ARCH: ci.yml carries a workflow-level path filter — a required check can pend (§16)" >&2
   fail=1
 fi
+# The guard runs on merges to main only (no pull_request trigger since
+# 2026-12-07), so the push block is its one change trigger: each path must
+# sit inside that block, not merely somewhere in the file (a path dropped
+# from the trigger but left in a comment must still fail).
+push_block="$(awk '/^  push:/ { on=1; next } on && /^  [a-z_]+:|^[^ #]/ { on=0 } on' "$BENCH")"
 for path in crates/storage crates/kernel crates/engines benchmarks scripts/competitor_bench Cargo.lock; do
-  # BOTH trigger blocks (pull_request AND push) must carry each path: a
-  # path dropped from one block keeps a whole-file grep green while the
-  # per-PR guard silently dies for it — the L-20 mutation harness caught
-  # exactly that (m7-remove-protected-path).
-  if [ "$(grep -c "'$path" "$BENCH")" -lt 2 ]; then
-    echo "ARCH: $BENCH trigger paths lack the CI-06 protected path: $path" >&2
+  if ! printf '%s\n' "$push_block" | grep -q "^ *- '$path"; then
+    echo "ARCH: $BENCH push trigger lacks the CI-06 protected path: $path" >&2
     fail=1
   fi
 done
