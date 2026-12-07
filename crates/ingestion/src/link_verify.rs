@@ -1,0 +1,307 @@
+//! Verification of link candidates against the values a profile already read.
+//!
+//! A child value is dangling only when a parent read in full lacks it, or when the engine itself,
+//! asked through a bounded [`KeyProbe`], says its key lacks it. A parent read in part, a spent
+//! budget or an engine that cannot be asked leave a link unverified, never rejected. Values are
+//! compared in memory only when both columns are declared the same kind; otherwise the engine
+//! compares them. Nothing returned holds a value: only names, counts and ratios.
+
+use crate::link_candidates::{affinity, junction_tables, Affinity};
+use crate::{
+    Cardinality, ConnectorMetadata, LinkCandidate, LinkDetail, LinkStatus, LinkSuggestion,
+};
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::Instant;
+
+/// The share of checked child values a parent may lack before a link is rejected: real data has
+/// a few orphans, a wrong link has many.
+pub const MAX_DANGLING: f64 = 0.1;
+
+/// What a key probe found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Probed {
+    /// How many of the tuples asked about the parent's key holds.
+    Found(u64),
+    /// The time budget ran out first.
+    Budget,
+    /// This engine cannot be asked, or the probe failed.
+    Unsupported,
+}
+
+/// Asks a parent's key how many of a child's sampled tuples it holds, as the engine compares them.
+pub trait KeyProbe {
+    fn probe(&mut self, parent: &str, key: &[String], tuples: &[Vec<String>], ms: u64) -> Probed;
+}
+
+/// The rows a profile read of one container, kept in memory for verification only.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct KeptRows {
+    pub columns: Vec<String>,
+    pub rows: Vec<Vec<Option<String>>>,
+    /// Every row of the container was read.
+    pub complete: bool,
+}
+
+pub struct VerifyInput<'a> {
+    pub source: &'a str,
+    pub meta: &'a ConnectorMetadata,
+    pub keys: &'a BTreeMap<String, Vec<String>>,
+    pub kept: &'a BTreeMap<String, KeptRows>,
+    /// Values were cut to this many characters when read: one that long may be cut, so it is
+    /// never compared.
+    pub max_chars: usize,
+    pub excluded: &'a dyn Fn(&str, &str) -> bool,
+    pub observed_at: u64,
+    pub deadline: Instant,
+    pub max_probes: usize,
+    /// The most one probe may take.
+    pub ms: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Verified {
+    /// Verified and unverified links, best first.
+    pub links: Vec<LinkSuggestion>,
+    /// Links the values contradict, with the reason.
+    pub rejected: Vec<LinkSuggestion>,
+    /// `source.container` of each junction table.
+    pub junctions: Vec<String>,
+    pub probes: usize,
+    pub probes_cut: usize,
+}
+
+/// The child's distinct comparable tuples and whether any tuple repeats.
+struct ChildValues {
+    distinct: BTreeSet<Vec<String>>,
+    repeats: bool,
+    complete: bool,
+}
+
+fn columns_of(kept: &KeptRows, cols: &[String]) -> Option<Vec<usize>> {
+    cols.iter()
+        .map(|c| kept.columns.iter().position(|k| k == c))
+        .collect()
+}
+
+fn child_values(kept: &KeptRows, cols: &[String], max_chars: usize) -> Option<ChildValues> {
+    let at = columns_of(kept, cols)?;
+    let mut seen: BTreeSet<Vec<&str>> = BTreeSet::new();
+    let mut repeats = false;
+    let mut distinct = BTreeSet::new();
+    for row in &kept.rows {
+        let Some(t) = at
+            .iter()
+            .map(|&i| row.get(i).and_then(|v| v.as_deref()))
+            .collect::<Option<Vec<&str>>>()
+        else {
+            continue; // a null is no reference
+        };
+        repeats |= !seen.insert(t.clone());
+        if t.iter().all(|v| v.chars().count() < max_chars) {
+            distinct.insert(t.iter().map(|v| v.to_string()).collect());
+        }
+    }
+    Some(ChildValues {
+        distinct,
+        repeats,
+        complete: kept.complete,
+    })
+}
+
+fn same_kind(input: &VerifyInput, c: &LinkCandidate) -> bool {
+    let declared = |container: &str, col: &str| {
+        input
+            .meta
+            .containers
+            .iter()
+            .find(|x| x.name == container)
+            .and_then(|x| x.fields.iter().find(|f| f.name == col))
+            .map_or(Affinity::Unknown, |f| affinity(&f.data_type))
+    };
+    c.child_cols.iter().zip(&c.parent_cols).all(|(a, b)| {
+        let (x, y) = (declared(&c.child, a), declared(&c.parent, b));
+        x == y && x != Affinity::Unknown
+    })
+}
+
+/// Exact reverse pairs (A.x -> B.y and B.y -> A.x): the better-named one stands, the other goes;
+/// an even pair is kept, unverified, since nothing says which way the reference runs.
+fn orient(candidates: &[LinkCandidate]) -> (BTreeSet<usize>, BTreeSet<usize>) {
+    let end = |t: &str, cols: &[String]| {
+        let mut c = cols.to_vec();
+        c.sort();
+        (t.to_string(), c)
+    };
+    let mut at: BTreeMap<((String, Vec<String>), (String, Vec<String>)), usize> = BTreeMap::new();
+    for (i, c) in candidates.iter().enumerate() {
+        at.insert(
+            (end(&c.child, &c.child_cols), end(&c.parent, &c.parent_cols)),
+            i,
+        );
+    }
+    let (mut dropped, mut even) = (BTreeSet::new(), BTreeSet::new());
+    for (i, c) in candidates.iter().enumerate() {
+        let back = (end(&c.parent, &c.parent_cols), end(&c.child, &c.child_cols));
+        let Some(&j) = at.get(&back) else { continue };
+        if j == i {
+            continue;
+        }
+        match c.score.total_cmp(&candidates[j].score) {
+            std::cmp::Ordering::Less => {
+                dropped.insert(i);
+            }
+            std::cmp::Ordering::Equal => {
+                even.insert(i);
+            }
+            std::cmp::Ordering::Greater => {}
+        }
+    }
+    (dropped, even)
+}
+
+/// Checks every candidate, in order, within the deadline and the probe cap.
+pub fn verify_links(
+    input: &VerifyInput,
+    candidates: &[LinkCandidate],
+    probe: &mut dyn KeyProbe,
+) -> Verified {
+    let (dropped, even) = orient(candidates);
+    let mut out = Verified::default();
+    let mut names: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+    let mut kept_candidates = Vec::new();
+    for (i, c) in candidates.iter().enumerate() {
+        if dropped.contains(&i) {
+            continue;
+        }
+        kept_candidates.push(c.clone());
+        let child = input.kept.get(&c.child);
+        let values = child.and_then(|k| child_values(k, &c.child_cols, input.max_chars));
+        let cardinality = values.as_ref().and_then(|v| {
+            if v.repeats {
+                Some(Cardinality::ManyToOne)
+            } else {
+                v.complete.then_some(Cardinality::OneToOne)
+            }
+        });
+        let checked = values.as_ref().map_or(0, |v| v.distinct.len() as u64);
+        // (status, reason, method, found)
+        let unverified = |why: &str| (LinkStatus::Unverified, Some(why.to_string()), "none", None);
+        let (status, reason, method, found) = if even.contains(&i) {
+            unverified("direction")
+        } else if values.is_none() {
+            unverified("not_read")
+        } else if checked == 0 {
+            unverified("no_values")
+        } else if c.parent_cols.iter().any(|k| (input.excluded)(&c.parent, k)) {
+            unverified("excluded")
+        } else {
+            let d = &values.as_ref().expect("checked above").distinct;
+            let parent = input
+                .kept
+                .get(&c.parent)
+                .filter(|p| p.complete && same_kind(input, c))
+                .and_then(|p| columns_of(p, &c.parent_cols).map(|at| (p, at)));
+            let measured = if let Some((p, at)) = parent {
+                let keys: BTreeSet<Vec<&str>> = p
+                    .rows
+                    .iter()
+                    .filter_map(|r| {
+                        at.iter()
+                            .map(|&i| r.get(i).and_then(|v| v.as_deref()))
+                            .collect()
+                    })
+                    .collect();
+                let hit = d
+                    .iter()
+                    .filter(|t| keys.contains(&t.iter().map(String::as_str).collect::<Vec<_>>()))
+                    .count();
+                Ok(("in_memory", hit as u64))
+            } else {
+                let left = input.deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    Err("budget")
+                } else if out.probes >= input.max_probes {
+                    out.probes_cut += 1;
+                    Err("probe_cap")
+                } else {
+                    out.probes += 1;
+                    let ms = u64::try_from(left.as_millis())
+                        .unwrap_or(u64::MAX)
+                        .min(input.ms);
+                    let tuples: Vec<Vec<String>> = d.iter().cloned().collect();
+                    match probe.probe(&c.parent, &c.parent_cols, &tuples, ms) {
+                        Probed::Found(n) => Ok(("probe", n.min(checked))),
+                        Probed::Budget => Err("budget"),
+                        Probed::Unsupported => Err("unsupported"),
+                    }
+                }
+            };
+            match measured {
+                Err(why) => unverified(why),
+                Ok((method, hit)) => {
+                    let dangling = (checked - hit) as f64 / checked as f64;
+                    if dangling > MAX_DANGLING {
+                        (
+                            LinkStatus::Rejected,
+                            Some("dangling".into()),
+                            method,
+                            Some(hit),
+                        )
+                    } else {
+                        (LinkStatus::Verified, None, method, Some(hit))
+                    }
+                }
+            }
+        };
+        let mut signals = vec![(c.rule.to_string(), c.score)];
+        if let Some(hit) = found {
+            signals.push(("inclusion".into(), hit as f64 / checked as f64));
+        }
+        let score = signals.iter().map(|(_, s)| s).sum::<f64>() / signals.len() as f64;
+        let at = |t: &str, col: &str| format!("{}.{t}.{col}", input.source);
+        let used = names.entry(c.child.as_str()).or_default();
+        let mut name = format!("for_{}", c.predicate);
+        if !used.insert(name.clone()) {
+            name = format!("for_{}_{}", c.predicate, c.child_cols.join("_"));
+            used.insert(name.clone());
+        }
+        let link = LinkSuggestion {
+            name,
+            from: at(&c.child, &c.child_cols[0]),
+            to: at(&c.parent, &c.parent_cols[0]),
+            confidence: score as f32,
+            evidence: vec![format!(
+                "{} ({}) of {} names the key of {} ({})",
+                c.child_cols.join(", "),
+                c.rule,
+                c.child,
+                c.parent,
+                c.parent_cols.join(", ")
+            )],
+            detail: Some(LinkDetail {
+                predicate: c.predicate.clone(),
+                join_from: c.child_cols.iter().map(|col| at(&c.child, col)).collect(),
+                join_to: c.parent_cols.iter().map(|col| at(&c.parent, col)).collect(),
+                cardinality,
+                signals,
+                score,
+                status,
+                reason,
+                method: method.into(),
+                checked,
+                found,
+                observed_at: input.observed_at,
+            }),
+        };
+        if status == LinkStatus::Rejected {
+            out.rejected.push(link);
+        } else {
+            out.links.push(link);
+        }
+    }
+    out.junctions = junction_tables(input.keys, &kept_candidates)
+        .into_iter()
+        .map(|t| format!("{}.{t}", input.source))
+        .collect();
+    out
+}

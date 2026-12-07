@@ -35,7 +35,7 @@ pub const MIN_DISTINCT: u64 = 3;
 pub const MAX_CANDIDATES: usize = 2000;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Affinity {
+pub(crate) enum Affinity {
     Int,
     Num,
     Text,
@@ -43,7 +43,7 @@ enum Affinity {
     Unknown,
 }
 
-fn affinity(declared: &str) -> Affinity {
+pub(crate) fn affinity(declared: &str) -> Affinity {
     let t = declared.to_ascii_lowercase();
     let has = |keys: &[&str]| keys.iter().any(|k| t.contains(k));
     if t.is_empty() {

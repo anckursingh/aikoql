@@ -305,6 +305,8 @@ mod link_candidates;
 pub use link_candidates::{
     junction_tables, link_candidates, LinkCandidate, MAX_CANDIDATES, MIN_DISTINCT,
 };
+mod link_verify;
+pub use link_verify::{verify_links, KeptRows, KeyProbe, Probed, Verified, VerifyInput};
 mod ontology_suggest;
 mod profile;
 pub use profile::profile_values;
