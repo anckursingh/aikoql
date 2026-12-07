@@ -144,3 +144,23 @@ fn nothing_to_ask_reads_nothing() {
         .count_present("p", &["k"], &[vec!["1".into(), "2".into()]], 5_000)
         .is_err());
 }
+
+#[test]
+fn more_values_than_one_statement_may_bind_are_all_counted() {
+    // four key columns x 10 000 tuples = 40 000 values, past SQLite's limit for one statement
+    let path = db(
+        "many",
+        "CREATE TABLE p (a INTEGER, b INTEGER, c INTEGER, d INTEGER, PRIMARY KEY (a, b, c, d));
+         WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 9999)
+         INSERT INTO p SELECT i, i + 1, i + 2, i + 3 FROM n;",
+    );
+    let mut c = SqliteConnector::open_read_only(&path, 1_000).unwrap();
+    let mut t: Vec<Vec<String>> = (0..10_000u64)
+        .map(|i| (0..4).map(|k| (i + k).to_string()).collect())
+        .collect();
+    t.push(vec!["-1".into(), "0".into(), "1".into(), "2".into()]);
+    let got = c
+        .count_present("p", &["a", "b", "c", "d"], &t, 60_000)
+        .unwrap();
+    assert_eq!(got.found, Some(10_000));
+}

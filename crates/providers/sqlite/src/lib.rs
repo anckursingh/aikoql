@@ -467,6 +467,8 @@ impl SqliteConnector {
                 vm_steps: 0,
             });
         }
+        // SQLite's oldest default limit of bound values in one statement
+        const MAX_PARAMS: usize = 999;
         let q = |n: &str| format!("\"{}\"", n.replace('"', "\"\""));
         let row = format!("({})", vec!["?"; key.len()].join(", "));
         let matched: Vec<String> = key
@@ -474,12 +476,14 @@ impl SqliteConnector {
             .enumerate()
             .map(|(i, k)| format!("t.{} = v.column{}", q(k), i + 1))
             .collect();
-        let sql = format!(
-            "SELECT COUNT(*) FROM (VALUES {}) AS v WHERE EXISTS (SELECT 1 FROM {} AS t WHERE {})",
-            vec![row; tuples.len()].join(", "),
-            q(table),
-            matched.join(" AND ")
-        );
+        let sql = |n: usize| {
+            format!(
+                "SELECT COUNT(*) FROM (VALUES {}) AS v WHERE EXISTS (SELECT 1 FROM {} AS t WHERE {})",
+                vec![row.as_str(); n].join(", "),
+                q(table),
+                matched.join(" AND ")
+            )
+        };
         let timed_out = std::sync::Arc::new(AtomicBool::new(false));
         let (flag, start) = (timed_out.clone(), std::time::Instant::now());
         let budget = std::time::Duration::from_millis(max_ms);
@@ -495,20 +499,30 @@ impl SqliteConnector {
                 }),
             )
             .map_err(|e| format!("probe {table}: {e}"))?;
+        // the tuples are distinct, so the chunks' counts add up; one budget covers them all
         let run = || -> rusqlite::Result<Probe> {
-            let mut stmt = self.conn.prepare(&sql)?;
-            let params = tuples.iter().flatten().map(|v| v as &dyn rusqlite::ToSql);
-            let found =
-                match stmt.query_row(rusqlite::params_from_iter(params), |r| r.get::<_, i64>(0)) {
-                    Ok(n) => Some(u64::try_from(n).unwrap_or(0)),
+            let mut out = Probe {
+                found: Some(0),
+                vm_steps: 0,
+            };
+            for chunk in tuples.chunks((MAX_PARAMS / key.len()).max(1)) {
+                let mut stmt = self.conn.prepare(&sql(chunk.len()))?;
+                let params = chunk.iter().flatten().map(|v| v as &dyn rusqlite::ToSql);
+                let n = match stmt
+                    .query_row(rusqlite::params_from_iter(params), |r| r.get::<_, i64>(0))
+                {
+                    Ok(n) => u64::try_from(n).unwrap_or(0),
                     // our own time budget interrupted the statement: unknown
-                    Err(_) if timed_out.load(Ordering::Relaxed) => None,
+                    Err(_) if timed_out.load(Ordering::Relaxed) => {
+                        out.found = None;
+                        break;
+                    }
                     Err(e) => return Err(e),
                 };
-            Ok(Probe {
-                found,
-                vm_steps: stmt.get_status(rusqlite::StatementStatus::VmStep) as u64,
-            })
+                out.found = out.found.map(|f| f + n);
+                out.vm_steps += stmt.get_status(rusqlite::StatementStatus::VmStep) as u64;
+            }
+            Ok(out)
         };
         let out = run();
         let cleared = self.conn.progress_handler(0, None::<fn() -> bool>);
