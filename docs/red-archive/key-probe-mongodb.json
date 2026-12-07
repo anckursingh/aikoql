@@ -1,0 +1,9 @@
+{
+  "id": "key-probe-mongodb",
+  "pre_fix_commit": "bd976bd92326e4afb337954dfca6c6e59247c27e",
+  "command": "cargo test -q -p aikoql-mongodb --test key_probe",
+  "captured_at": "2026-12-07T19:26:01Z",
+  "captured_head": "bd976bd92326e4afb337954dfca6c6e59247c27e",
+  "exit_code": 101,
+  "note": "Mongo key probe: a sampled text becomes the BSON type the parent field holds (ObjectId, string, number) or nothing (mixed or other types); numbers match by value; two values Mongo compares equal fail the probe; operator-looking values stay data and operator-looking field names are refused; maxTimeMS makes a spent budget unknown. Captured against stubs (None / 'not yet'); the duplicate guard passes on the stub too and stays as a guard."
+}

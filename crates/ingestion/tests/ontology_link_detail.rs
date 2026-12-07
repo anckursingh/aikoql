@@ -163,7 +163,9 @@ fn a_checked_links_evidence_holds_counts_never_values() {
 #[test]
 fn the_preview_shape_of_a_name_rule_link_is_unchanged() {
     let j = link_json(&name_rule());
-    let keys: Vec<&str> = j.as_object().unwrap().keys().map(String::as_str).collect();
+    // as a set: a workspace build orders JSON keys as written (serde_json preserve_order)
+    let mut keys: Vec<&str> = j.as_object().unwrap().keys().map(String::as_str).collect();
+    keys.sort_unstable();
     assert_eq!(keys, ["confidence", "evidence", "from", "name", "to"]);
     let j = link_json(&checked(10, 9));
     assert_eq!(j["join"]["from"][0], "shop.orders.customer_id");

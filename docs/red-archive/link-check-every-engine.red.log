@@ -1,0 +1,41 @@
+
+running 4 tests
+sources::introspect::tests::live_mongo_a_profile_run_checks_its_links_by_the_engine --- FAILED
+sources::introspect::tests::live_clickhouse_a_profile_run_checks_its_links_by_the_engine --- FAILED
+sources::introspect::tests::live_neo4j_a_profile_run_keeps_no_row_and_asks_the_engine_nothing --- FAILED
+sources::introspect::tests::live_postgres_a_profile_run_checks_its_links_by_the_engine --- FAILED
+
+failures:
+
+---- sources::introspect::tests::live_mongo_a_profile_run_checks_its_links_by_the_engine stdout ----
+
+thread 'sources::introspect::tests::live_mongo_a_profile_run_checks_its_links_by_the_engine' (28083530) panicked at crates/services/api/mcp/src/sources/introspect.rs:3436:35:
+a profile run checks its links
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- sources::introspect::tests::live_clickhouse_a_profile_run_checks_its_links_by_the_engine stdout ----
+
+thread 'sources::introspect::tests::live_clickhouse_a_profile_run_checks_its_links_by_the_engine' (28083529) panicked at crates/services/api/mcp/src/sources/introspect.rs:3436:35:
+a profile run checks its links
+
+---- sources::introspect::tests::live_neo4j_a_profile_run_keeps_no_row_and_asks_the_engine_nothing stdout ----
+
+thread 'sources::introspect::tests::live_neo4j_a_profile_run_keeps_no_row_and_asks_the_engine_nothing' (28083531) panicked at crates/services/api/mcp/src/sources/introspect.rs:3580:35:
+a profile run checks its links
+
+---- sources::introspect::tests::live_postgres_a_profile_run_checks_its_links_by_the_engine stdout ----
+
+thread 'sources::introspect::tests::live_postgres_a_profile_run_checks_its_links_by_the_engine' (28083532) panicked at crates/services/api/mcp/src/sources/introspect.rs:3436:35:
+a profile run checks its links
+
+
+failures:
+    sources::introspect::tests::live_clickhouse_a_profile_run_checks_its_links_by_the_engine
+    sources::introspect::tests::live_mongo_a_profile_run_checks_its_links_by_the_engine
+    sources::introspect::tests::live_neo4j_a_profile_run_keeps_no_row_and_asks_the_engine_nothing
+    sources::introspect::tests::live_postgres_a_profile_run_checks_its_links_by_the_engine
+
+test result: FAILED. 0 passed; 4 failed; 0 ignored; 0 measured; 660 filtered out; finished in 0.55s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

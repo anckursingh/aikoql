@@ -10,6 +10,8 @@
 //! - Schemaless: properties auto-discovered from documents
 
 use aikoql_kernel::knowledge::kom::*;
+/// The BSON values a probe takes, so callers need no `mongodb` dependency of their own.
+pub use mongodb::bson::Bson as ProbeValue;
 use mongodb::bson::{doc, Bson, Document};
 use mongodb::Client;
 use std::collections::BTreeMap;
@@ -155,6 +157,41 @@ pub fn value_text(doc: &Document, path: &str, max_chars: usize) -> Option<String
         other => other.clone().into_relaxed_extjson().to_string(),
     };
     Some(text.chars().take(max_chars).collect())
+}
+
+/// A text a sample read back (see [`value_text`]) as the value a field holding `types` stores:
+/// an ObjectId from its hex, a string as itself, a number as a number (Mongo compares numbers by
+/// value, whatever their width). `None` when the field holds more than one kind, a kind a text
+/// cannot stand for, or a text that kind cannot read: the probe must not guess.
+pub fn bson_from_text(text: &str, types: &[String]) -> Option<Bson> {
+    let kinds: Vec<&str> = types
+        .iter()
+        .map(String::as_str)
+        .filter(|t| *t != "Null")
+        .collect();
+    let numeric = |t: &str| matches!(t, "Int32" | "Int64" | "Double");
+    match kinds.as_slice() {
+        ["ObjectId"] => mongodb::bson::oid::ObjectId::parse_str(text)
+            .ok()
+            .map(Bson::ObjectId),
+        ["String"] => Some(Bson::String(text.to_string())),
+        ks if !ks.is_empty() && ks.iter().all(|t| numeric(t)) => match text.parse::<i64>() {
+            Ok(n) => Some(Bson::Int64(n)),
+            Err(_) => text
+                .parse::<f64>()
+                .ok()
+                .filter(|x| x.is_finite())
+                .map(Bson::Double),
+        },
+        _ => None,
+    }
+}
+
+/// What a key probe found.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Probe {
+    /// How many of the values asked about the field holds; `None` when the time ran out first.
+    pub found: Option<u64>,
 }
 
 fn bson_type_name(b: &Bson) -> String {
@@ -329,6 +366,84 @@ impl MongoConnector {
     /// the server's time; the cursor fetches small batches and never keeps more than `max_bytes` of BSON (a document that would
     /// pass it ends the read).
     /// Either budget gives a partial sample, not an error.
+    /// How many of `values` the field `field` of collection `name` holds, as Mongo compares them:
+    /// the distinct field values `$in` finds. Two values Mongo compares equal would be found once,
+    /// so they fail the probe; so does a field name that is not a plain path. `maxTimeMS` bounds the
+    /// time; a spent budget is `found: None`, never a count.
+    pub fn count_present(
+        &self,
+        name: &str,
+        field: &str,
+        values: &[Bson],
+        max_ms: u64,
+    ) -> Result<Probe, String> {
+        use futures_util::StreamExt;
+        const MAX_TIME_MS_EXPIRED: i32 = 50;
+        if field.is_empty() || field.starts_with('$') || field.split('.').any(str::is_empty) {
+            return Err(format!("probe {name}: not a field path"));
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for v in values {
+            let same = match v {
+                Bson::Int32(n) => format!("n:{}", f64::from(*n)),
+                Bson::Int64(n) => format!("n:{}", *n as f64),
+                Bson::Double(x) => format!("n:{x}"),
+                other => format!("v:{}", other.clone().into_canonical_extjson()),
+            };
+            if !seen.insert(same) {
+                return Err(format!("probe {name}: two values Mongo compares equal"));
+            }
+        }
+        let opts = mongodb::options::AggregateOptions::builder()
+            .max_time(std::time::Duration::from_millis(max_ms.max(1)))
+            .build();
+        let timed_out = |e: &mongodb::error::Error| matches!(&*e.kind, mongodb::error::ErrorKind::Command(c) if c.code == MAX_TIME_MS_EXPIRED);
+        let pipeline = vec![
+            doc! { "$match": { field: { "$in": values.to_vec() } } },
+            doc! { "$group": { "_id": format!("${field}") } },
+            doc! { "$count": "n" },
+        ];
+        self.block(async {
+            use mongodb::results::CollectionType;
+            let mut specs = self
+                .db
+                .list_collections()
+                .filter(doc! { "name": name })
+                .await
+                .map_err(|e| format!("probe {name}: {e}"))?;
+            match specs.next().await {
+                Some(Ok(spec))
+                    if matches!(
+                        spec.collection_type,
+                        CollectionType::Collection | CollectionType::Timeseries
+                    ) => {}
+                Some(Ok(_)) => return Err(format!("probe {name}: not a stored collection")),
+                Some(Err(e)) => return Err(format!("probe {name}: {e}")),
+                None => return Err(format!("probe {name}: no such collection")),
+            }
+            if values.is_empty() {
+                return Ok(Probe { found: Some(0) });
+            }
+            let coll = self.db.collection::<Document>(name);
+            let mut cursor = match coll.aggregate(pipeline).with_options(opts).await {
+                Ok(c) => c,
+                Err(e) if timed_out(&e) => return Ok(Probe { found: None }),
+                Err(e) => return Err(format!("probe {name}: {e}")),
+            };
+            let n = match cursor.next().await {
+                None => 0,
+                Some(Ok(d)) => match d.get("n") {
+                    Some(Bson::Int32(n)) => u64::try_from(*n).unwrap_or(0),
+                    Some(Bson::Int64(n)) => u64::try_from(*n).unwrap_or(0),
+                    _ => return Err(format!("probe {name}: unexpected reply")),
+                },
+                Some(Err(e)) if timed_out(&e) => return Ok(Probe { found: None }),
+                Some(Err(e)) => return Err(format!("probe {name}: {e}")),
+            };
+            Ok(Probe { found: Some(n) })
+        })
+    }
+
     pub fn sample_docs(
         &self,
         name: &str,

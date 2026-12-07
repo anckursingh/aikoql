@@ -219,6 +219,46 @@ recorded in the published mapping.
   `no_value` per link, and no edge is ever guessed. Import the target container first (or re-import the
   referring one afterwards: only rows that gained an edge change). `TRAVERSE for_account` walks them.
 
+### Checking links against the data (profile mode)
+
+A `mode: "profile"` discovery also checks the source's own links against its values, before it drops
+the rows it read. A candidate is a child column whose name ties it to a parent's declared identity
+(`<thing>_<key>`, the key's own name, a role before it such as `manager_employee_id`, or the parent's
+name), or, for text identifiers only, whose profile says both columns are identifiers of one kind. The
+child's sampled values are then compared with the parent's key:
+
+- **in memory**, when the profile read the parent in full and both columns are declared the same kind;
+- otherwise **by the engine**: one bounded statement per link asks how many of the child's values the
+  parent's key holds, each value cast to the key column's own type, so the key's index answers.
+
+More than 10% of the child's values missing from the parent rejects the link (`reason: "dangling"`).
+A parent read only in part, a spent budget, an excluded key or an engine that cannot be asked leaves the
+link **unverified**, never rejected, and an unverified link scores no higher than the name rule's 0.7.
+The check has its own deadline inside the source's timeout, at most 200 engine probes of at most 2 s each,
+and holds at most 64 MiB of read rows; nothing it stores holds a value, only names, counts and ratios.
+
+| Source | Parent read in full | Asked of the engine | A value is sent as |
+| --- | --- | --- | --- |
+| SQLite | compared in memory | yes | a bound parameter, compared as SQLite compares the columns |
+| Postgres | compared in memory | yes, under `statement_timeout` | a bound parameter cast to the key column's type |
+| ClickHouse | compared in memory | yes, a time limit that throws | a query parameter cast to the key column's type |
+| MongoDB | compared in memory | yes, single-field keys, under `maxTimeMS` | the BSON type the key field holds (ObjectId, string or number) |
+| Neo4j | compared in memory | no: `unsupported` | — |
+
+A value the key's type cannot hold, or two values the engine compares equal, makes the probe
+`unsupported` rather than counting a miss. The discovery reply reports `links: {verified, unverified,
+rejected, junctions, candidates_cut, kept_cut, probes, probes_cut, written}`. The verdict is stored per
+source and schema (`aikoql:source-links`); the same verdict on the same data writes nothing.
+
+The preview and a recorded run then choose links the same way: within a source whose check applies to its
+current schema, the checked links replace the name rule's from the columns the check considered; the
+name rule's links from any other column, and across sources, stand. Rejected links are shown apart in
+`rejected_links` (what was measured, no score) and never proposed; `junctions` names the tables whose key
+is made of their links. A checked link carries `predicate`, `join {from, to, cardinality}`, its
+`signals`, `score`, `policy_version` (`suggest_links/2`) and `verification {status, reason, method,
+checked, found, observed_at}`. A recorded run that used a check names its digest and the
+`verify_links/1` policy, so a new verdict on an unchanged schema is a new run.
+
 ## Recording what discovery proposes
 
 The preview shows suggestions and writes nothing. To keep them, with their evidence, record a run:
@@ -382,5 +422,12 @@ mid-import then resume; a silent source; and route fuzz.
 - MongoDB and Neo4j cannot tell a refused read from other failures, so their profiles say `unsupported`
   where Postgres and ClickHouse say `not_permitted`.
 - There is no request to cancel a running discovery; a profile ends at its time budget.
+- A link check takes as parents only containers with a declared identity (see Identity keys): a key the
+  preview only guesses, and a plain ClickHouse MergeTree sort key, are never parents, so links to them stay
+  the name rule's, unchecked.
+- Composite links and junction tables are shown and recorded, but publishing takes single-column links
+  only (a published relationship joins one column to one key).
+- A MongoDB key field seen holding more than one kind of value (strings and numbers) cannot be asked, and
+  its links stay unverified.
 - Recorded proposals are kept, not acted on: nothing yet publishes from them, and Studio shows the preview,
   not recorded runs.

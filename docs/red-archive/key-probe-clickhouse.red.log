@@ -1,0 +1,62 @@
+
+running 7 tests
+nothing_to_ask_reads_nothing --- FAILED
+values_and_names_cannot_escape_into_the_statement --- FAILED
+a_value_the_key_cannot_hold_is_unsupported_never_missing --- FAILED
+each_value_is_counted_once_as_the_engine_compares_it --- FAILED
+a_composite_key_is_matched_column_for_column --- FAILED
+an_indexed_key_reads_about_as_many_granules_as_it_is_asked_about --- FAILED
+probe_stays_within_budget --- FAILED
+
+failures:
+
+---- nothing_to_ask_reads_nothing stdout ----
+
+thread 'nothing_to_ask_reads_nothing' (28076428) panicked at crates/providers/clickhouse/tests/key_probe.rs:180:56:
+called `Result::unwrap()` on an `Err` value: "not yet"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- values_and_names_cannot_escape_into_the_statement stdout ----
+
+thread 'values_and_names_cannot_escape_into_the_statement' (28076430) panicked at crates/providers/clickhouse/tests/key_probe.rs:125:10:
+called `Result::unwrap()` on an `Err` value: "not yet"
+
+---- a_value_the_key_cannot_hold_is_unsupported_never_missing stdout ----
+
+thread 'a_value_the_key_cannot_hold_is_unsupported_never_missing' (28076425) panicked at crates/providers/clickhouse/tests/key_probe.rs:80:14:
+called `Result::unwrap()` on an `Err` value: "not yet"
+
+---- each_value_is_counted_once_as_the_engine_compares_it stdout ----
+
+thread 'each_value_is_counted_once_as_the_engine_compares_it' (28076427) panicked at crates/providers/clickhouse/tests/key_probe.rs:53:10:
+called `Result::unwrap()` on an `Err` value: "not yet"
+
+---- a_composite_key_is_matched_column_for_column stdout ----
+
+thread 'a_composite_key_is_matched_column_for_column' (28076424) panicked at crates/providers/clickhouse/tests/key_probe.rs:103:10:
+called `Result::unwrap()` on an `Err` value: "not yet"
+
+---- an_indexed_key_reads_about_as_many_granules_as_it_is_asked_about stdout ----
+
+thread 'an_indexed_key_reads_about_as_many_granules_as_it_is_asked_about' (28076426) panicked at crates/providers/clickhouse/tests/key_probe.rs:165:68:
+called `Result::unwrap()` on an `Err` value: "not yet"
+
+---- probe_stays_within_budget stdout ----
+
+thread 'probe_stays_within_budget' (28076429) panicked at crates/providers/clickhouse/tests/key_probe.rs:143:63:
+called `Result::unwrap()` on an `Err` value: "not yet"
+
+
+failures:
+    a_composite_key_is_matched_column_for_column
+    a_value_the_key_cannot_hold_is_unsupported_never_missing
+    an_indexed_key_reads_about_as_many_granules_as_it_is_asked_about
+    each_value_is_counted_once_as_the_engine_compares_it
+    nothing_to_ask_reads_nothing
+    probe_stays_within_budget
+    values_and_names_cannot_escape_into_the_statement
+
+test result: FAILED. 0 passed; 7 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.26s
+
+error: test failed, to rerun pass `-p aikoql-clickhouse --test key_probe`
+EXIT=101

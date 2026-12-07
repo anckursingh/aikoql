@@ -1,0 +1,9 @@
+{
+  "id": "key-probe-postgres",
+  "pre_fix_commit": "bd976bd92326e4afb337954dfca6c6e59247c27e",
+  "command": "cargo test -q -p aikoql-postgres --test key_probe",
+  "captured_at": "2026-12-07T19:23:01Z",
+  "captured_head": "bd976bd92326e4afb337954dfca6c6e59247c27e",
+  "exit_code": 101,
+  "note": "Postgres key probe: values bound and cast to the key's type (index used, '01' is 1), an uncastable value is an error never a miss, composite keys column for column, hostile names and values inert, a spent statement_timeout is unknown, nothing asked reads nothing. Captured against a stub that always errs ('not yet'), with AIKOQL_TEST_PG_DSN set to a local server."
+}

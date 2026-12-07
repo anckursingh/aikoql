@@ -1,0 +1,9 @@
+{
+  "id": "key-probe-clickhouse",
+  "pre_fix_commit": "bd976bd92326e4afb337954dfca6c6e59247c27e",
+  "command": "cargo test -q -p aikoql-clickhouse --test key_probe",
+  "captured_at": "2026-12-07T19:24:02Z",
+  "captured_head": "bd976bd92326e4afb337954dfca6c6e59247c27e",
+  "exit_code": 101,
+  "note": "ClickHouse key probe: each value a query parameter cast to the key's type (primary index answers), an uncastable value or two texts of one value fail the probe, composite keys column for column, hostile names/values/placeholders inert, the time limit throws so a spent budget is unknown, nothing asked reads nothing. Captured against a stub that always errs ('not yet'), AIKOQL_TEST_CLICKHOUSE_URL set to a local server."
+}

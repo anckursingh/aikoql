@@ -99,6 +99,15 @@ pub struct Sample {
     pub server_reads: Option<u64>,
 }
 
+/// What a key probe found.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Probe {
+    /// How many of the tuples asked about the key holds; `None` when the time ran out first.
+    pub found: Option<u64>,
+    /// Tuples the server read for the probe (`pg_stat_xact_user_tables`), when it could be asked.
+    pub server_reads: Option<u64>,
+}
+
 /// The import connector.
 pub struct PostgresConnector {
     client: Client,
@@ -285,6 +294,142 @@ impl PostgresConnector {
             .and_then(|n| u64::try_from(n - before).ok());
         tx.rollback().map_err(fail)?;
         Ok(s)
+    }
+
+    /// How many of `tuples` (each a value per column of `key`, as a sample read it back) the key of
+    /// `schema.table` holds, as Postgres compares them: each value is a bound parameter cast to its
+    /// key column's own type, so the key's index answers. A value the type cannot hold fails the
+    /// probe, since "not found" would be a guess. `statement_timeout` bounds the time; a spent budget
+    /// is `found: None`, never a count.
+    pub fn count_present(
+        &mut self,
+        schema: Option<&str>,
+        table: &str,
+        key: &[&str],
+        tuples: &[Vec<String>],
+        max_ms: u64,
+    ) -> Result<Probe, String> {
+        use postgres::error::SqlState;
+        use postgres::types::ToSql;
+        // Postgres binds at most 65,535 parameters to one statement
+        const MAX_PARAMS: usize = 60_000;
+        if key.is_empty() {
+            return Err(format!("probe {table}: no key"));
+        }
+        if tuples.iter().any(|t| t.len() != key.len()) {
+            return Err(format!("probe {table}: a tuple does not match the key"));
+        }
+        if tuples.is_empty() {
+            return Ok(Probe {
+                found: Some(0),
+                server_reads: Some(0),
+            });
+        }
+        let started = std::time::Instant::now();
+        let relation = match schema {
+            Some(s) => format!("{}.{}", quote_ident(s), quote_ident(table)),
+            None => quote_ident(table),
+        };
+        let fail = |e: postgres::Error| {
+            if e.code() == Some(&SqlState::INSUFFICIENT_PRIVILEGE) {
+                NOT_PERMITTED.to_string()
+            } else {
+                format!("probe {table}: {e}")
+            }
+        };
+        let cancelled = |e: &postgres::Error| e.code() == Some(&SqlState::QUERY_CANCELED);
+        let mut tx = self.client.transaction().map_err(fail)?;
+        // the same text forms the sample was read in, so its text casts back to the same values
+        tx.batch_execute(&format!(
+            "SET LOCAL statement_timeout = {}; SET LOCAL TimeZone = 'UTC';
+             SET LOCAL DateStyle = 'ISO, YMD'; SET LOCAL IntervalStyle = 'postgres'",
+            max_ms.clamp(1, i32::MAX as u64)
+        ))
+        .map_err(fail)?;
+        let unknown = Probe {
+            found: None,
+            server_reads: None,
+        };
+        // each key column's own type, as Postgres itself spells it
+        let mut types = Vec::with_capacity(key.len());
+        for k in key {
+            let row = match tx.query_opt(
+                "SELECT format_type(a.atttypid, a.atttypmod) FROM pg_catalog.pg_attribute a
+                 WHERE a.attrelid = to_regclass($1) AND a.attname = $2 AND a.attnum > 0
+                   AND NOT a.attisdropped",
+                &[&relation, k],
+            ) {
+                Ok(r) => r,
+                Err(e) if cancelled(&e) => return Ok(unknown),
+                Err(e) => return Err(fail(e)),
+            };
+            let ty: String = row
+                .ok_or_else(|| format!("probe {table}: no such key column"))?
+                .get(0);
+            types.push(ty);
+        }
+        let counted = |tx: &mut postgres::Transaction| -> Option<i64> {
+            tx.query_one(
+                "SELECT (coalesce(seq_tup_read, 0) + coalesce(idx_tup_fetch, 0))::bigint
+                 FROM pg_stat_xact_user_tables WHERE relid = to_regclass($1)",
+                &[&relation],
+            )
+            .ok()
+            .and_then(|r| r.get(0))
+        };
+        let before = counted(&mut tx);
+        let per = (MAX_PARAMS / key.len()).max(1);
+        let mut found = 0u64;
+        for chunk in tuples.chunks(per) {
+            let mut n = 0;
+            let rows: Vec<String> = chunk
+                .iter()
+                .map(|_| {
+                    let cells: Vec<String> = (0..key.len())
+                        .map(|_| {
+                            n += 1;
+                            format!("${n}::text")
+                        })
+                        .collect();
+                    format!("({})", cells.join(", "))
+                })
+                .collect();
+            let names: Vec<String> = (0..key.len()).map(|i| format!("c{i}")).collect();
+            let matches: Vec<String> = key
+                .iter()
+                .zip(&types)
+                .enumerate()
+                .map(|(i, (k, ty))| format!("t.{} = CAST(v.c{i} AS {ty})", quote_ident(k)))
+                .collect();
+            let sql = format!(
+                "SELECT count(*) FROM (VALUES {}) AS v({}) WHERE EXISTS (SELECT 1 FROM {relation} AS t WHERE {})",
+                rows.join(", "),
+                names.join(", "),
+                matches.join(" AND ")
+            );
+            let params: Vec<&(dyn ToSql + Sync)> = chunk
+                .iter()
+                .flatten()
+                .map(|v| v as &(dyn ToSql + Sync))
+                .collect();
+            match tx.query_one(&sql, &params) {
+                Ok(r) => found += u64::try_from(r.get::<_, i64>(0)).unwrap_or(0),
+                // the transaction is aborted: no counters to ask for
+                Err(e) if cancelled(&e) => return Ok(unknown),
+                Err(e) => return Err(fail(e)),
+            }
+            if started.elapsed().as_millis() >= u128::from(max_ms) {
+                return Ok(unknown);
+            }
+        }
+        let server_reads = before
+            .zip(counted(&mut tx))
+            .and_then(|(b, a)| u64::try_from(a - b).ok());
+        tx.rollback().map_err(fail)?;
+        Ok(Probe {
+            found: Some(found),
+            server_reads,
+        })
     }
 
     /// List all user tables (excludes pg_catalog and information_schema).
