@@ -40,10 +40,42 @@ class EndToEnd(unittest.TestCase):
     def tearDown(self):
         self.d.cleanup()
 
-    def run_bench(self, hardneg, keys=False):
+    def run_bench(self, hardneg, keys=False, **kw):
         with mock.patch.dict(F.DATASETS, {"t": self.entry}, clear=True), \
              mock.patch.dict(os.environ, {"AIKOQL_BENCH_CACHE": str(self.root / "cache")}):
-            return B.run("t", BIN, hardneg=hardneg, label="test", keys=keys)
+            return B.run("t", BIN, hardneg=hardneg, label="test", keys=keys, **kw)
+
+    def test_a_run_reports_the_link_metrics_with_the_truth_facts(self):
+        s = self.run_bench(False)
+        self.assertEqual(s["scorer_version"], 2)
+        self.assertEqual(s["config"]["mode"], "schema")
+        self.assertEqual(s["links"]["all"]["cardinality"]["right"] + s["links"]["all"]["cardinality"]["missing"]
+                         + s["links"]["all"]["cardinality"]["wrong"], s["micro"]["tp"])
+        self.assertTrue((self.root / "cache" / "prepared" / "t-v1.1" / "facts.json").is_file())
+
+    def test_the_hardneg_run_reports_the_decoy_rate(self):
+        s = self.run_bench(True)
+        self.assertGreater(s["links"]["all"]["decoys"]["total"], 0)
+
+    def test_a_fresh_hardneg_seed_builds_its_own_set_and_never_reuses_the_tuning_set(self):
+        a, b = self.run_bench(True), self.run_bench(True, hardneg_seed="v2")
+        self.assertNotEqual(a["dataset_sha256"], b["dataset_sha256"])
+        names = [p.name for p in (self.root / "cache" / "prepared" / "t-v1.1").iterdir()]
+        self.assertIn("hardneg-v1-v1", names)
+        self.assertIn("hardneg-v1-v2", names)
+
+    def test_a_dev_only_run_never_reads_or_scores_held_out_cases(self):
+        full = self.run_bench(False)
+        self.assertIn("heldout", full["splits"])  # the test data has both splits
+        s = self.run_bench(False, split="dev")
+        self.assertEqual(list(s["splits"]), ["dev"])
+        self.assertEqual(set(s["links"]), {"all", "dev"})
+        self.assertEqual(s["splits"]["dev"], full["splits"]["dev"])
+        self.assertEqual(s["config"]["split"], "dev")
+
+    def test_profile_mode_is_named_in_the_config(self):
+        s = self.run_bench(False, mode="profile")
+        self.assertEqual(s["config"]["mode"], "profile")
 
     def test_the_key_run_scores_the_keys_it_stripped_in_its_own_folder(self):
         s = self.run_bench(False, keys=True)

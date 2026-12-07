@@ -1,0 +1,9 @@
+{
+  "id": "link-metrics-scorer-v2",
+  "pre_fix_commit": "6fee74dbd414a6cd524ae680436ff9cbb96d7cff",
+  "command": "python3 benchmarks/scripts/test_ontology_score_links.py",
+  "captured_at": "2026-12-07T17:40:09Z",
+  "captured_head": "6fee74dbd414a6cd524ae680436ff9cbb96d7cff",
+  "exit_code": 1,
+  "note": "Scorer v2 link metrics (direction, composite, cardinality, junctions, decoy rate) and the truth-facts builder: the tests were written first; the scorer had no facts/decoys arguments and the builder was a stub raising NotImplementedError."
+}

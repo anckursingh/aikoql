@@ -64,6 +64,45 @@ class Parse(unittest.TestCase):
         self.assertIn("rate", str(cm.exception))
         self.assertEqual(H.predict_case(Fake(500), "db", {"t"}), {"case": "db", "edges": [], "error": "HTTP 500"})
 
+    def test_a_composite_join_becomes_one_edge_with_its_cardinality(self):
+        link = {"from": "db.ship.order_id", "to": "db.lines.order_id", "confidence": 0.9,
+                "join": {"from": ["db.ship.order_id", "db.ship.line_no"], "to": ["db.lines.order_id", "db.lines.line_no"],
+                         "cardinality": "many_to_one", "direction": "child_to_parent"}}
+        e = H.to_edge(link, "db", {"ship", "lines"}, qualified=False)
+        self.assertEqual((e["child_cols"], e["parent_cols"], e["cardinality"]),
+                         (["order_id", "line_no"], ["order_id", "line_no"], "many_to_one"))
+
+    def test_a_join_whose_ends_leave_their_container_is_an_error(self):
+        link = {"from": "db.ship.order_id", "to": "db.lines.order_id", "confidence": 0.9,
+                "join": {"from": ["db.ship.order_id", "db.other.x"], "to": ["db.lines.order_id", "db.lines.y"]}}
+        with self.assertRaises(H.HarnessError):
+            H.to_edge(link, "db", {"ship", "lines", "other"}, qualified=False)
+
+    def test_profile_mode_asks_for_a_profile_and_schema_mode_sends_the_baseline_request(self):
+        class Fake:
+            def __init__(self):
+                self.calls = []
+
+            def call(self, path, body):
+                self.calls.append((path, body))
+                if path.endswith("/discover"):
+                    return {}
+                return {"links": [], "junctions": ["db.post_tags"]}
+        f = Fake()
+        got = H.predict_case(f, "db", {"post_tags"}, mode="profile")
+        self.assertEqual(f.calls[0], ("/api/v1/sources/discover", {"source": "db", "mode": "profile"}))
+        self.assertEqual(got["junctions"], ["post_tags"])
+        f = Fake()
+        got = H.predict_case(f, "db", {"post_tags"})
+        self.assertEqual(f.calls[0], ("/api/v1/sources/discover", {"source": "db"}))
+        self.assertNotIn("junctions", got)
+
+    def test_the_policy_label_names_the_mode(self):
+        self.assertEqual(H.policy_label("schema"), "name rule (suggest_links)")
+        self.assertIn("profile", H.policy_label("profile"))
+        with self.assertRaises(H.HarnessError):
+            H.policy_label("sample")
+
     def test_an_import_row_limit_is_written_only_where_set(self):
         text = H.config_toml([("big", "clickhouse", "OB_0", "db", None, 1000000), ("small", "sqlite", "OB_1")])
         self.assertEqual(text.count("import_max_rows"), 1)

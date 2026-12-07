@@ -1,0 +1,191 @@
+EEEEEEEEEEFEEEEEEEEE
+======================================================================
+ERROR: test_a_junction_is_a_table_whose_key_is_made_of_two_or_more_reference_groups (__main__.Builder.test_a_junction_is_a_table_whose_key_is_made_of_two_or_more_reference_groups)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score_links.py", line 226, in test_a_junction_is_a_table_whose_key_is_made_of_two_or_more_reference_groups
+    f = link_facts(self.truth, self.dir.name)
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_link_facts.py", line 10, in link_facts
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_a_missing_database_is_an_error_not_an_empty_case (__main__.Builder.test_a_missing_database_is_an_error_not_an_empty_case)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score_links.py", line 243, in test_a_missing_database_is_an_error_not_an_empty_case
+    link_facts(t, self.dir.name)
+    ~~~~~~~~~~^^^^^^^^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_link_facts.py", line 10, in link_facts
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_cardinality_comes_from_the_child_rows_and_nulls_do_not_repeat (__main__.Builder.test_cardinality_comes_from_the_child_rows_and_nulls_do_not_repeat)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score_links.py", line 219, in test_cardinality_comes_from_the_child_rows_and_nulls_do_not_repeat
+    f = link_facts(self.truth, self.dir.name)
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_link_facts.py", line 10, in link_facts
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_facts_name_the_truth_they_were_built_from_and_hold_no_values (__main__.Builder.test_facts_name_the_truth_they_were_built_from_and_hold_no_values)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score_links.py", line 231, in test_facts_name_the_truth_they_were_built_from_and_hold_no_values
+    f = link_facts(self.truth, self.dir.name)
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/ontology_link_facts.py", line 10, in link_facts
+    raise NotImplementedError
+NotImplementedError
+
+======================================================================
+ERROR: test_a_found_edge_without_a_cardinality_is_missing_not_right (__main__.Cardinality.test_a_found_edge_without_a_cardinality_is_missing_not_right)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score_links.py", line 86, in test_a_found_edge_without_a_cardinality_is_missing_not_right
+    c = score(truth(("db", "dev", [ORDERS])), p, facts=self.F)["links"]["all"]["cardinality"]
+        ~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: score() got an unexpected keyword argument 'facts'
+
+======================================================================
+ERROR: test_an_unknown_cardinality_value_is_refused (__main__.Cardinality.test_an_unknown_cardinality_value_is_refused)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score_links.py", line 97, in test_an_unknown_cardinality_value_is_refused
+    score(truth(("db", "dev", [ORDERS])), p, facts=self.F)
+    ~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: score() got an unexpected keyword argument 'facts'
+
+======================================================================
+ERROR: test_cardinality_is_scored_on_found_edges_only (__main__.Cardinality.test_cardinality_is_scored_on_found_edges_only)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score_links.py", line 80, in test_cardinality_is_scored_on_found_edges_only
+    c = score(truth(("db", "dev", [ORDERS, PROFILE])), p, facts=self.F)["links"]["all"]["cardinality"]
+        ~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: score() got an unexpected keyword argument 'facts'
+
+======================================================================
+ERROR: test_without_facts_there_is_no_cardinality_block (__main__.Cardinality.test_without_facts_there_is_no_cardinality_block)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score_links.py", line 92, in test_without_facts_there_is_no_cardinality_block
+    self.assertNotIn("cardinality", r["links"]["all"])
+                                    ~^^^^^^^^^
+KeyError: 'links'
+
+======================================================================
+ERROR: test_link_metrics_follow_the_threshold (__main__.Compatibility.test_link_metrics_follow_the_threshold)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score_links.py", line 157, in test_link_metrics_follow_the_threshold
+    self.assertEqual(r["links"]["all"]["direction"]["reversed"], 0)
+                     ~^^^^^^^^^
+KeyError: 'links'
+
+======================================================================
+ERROR: test_seeded_metamorphic_laws (__main__.Compatibility.test_seeded_metamorphic_laws)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score_links.py", line 171, in test_seeded_metamorphic_laws
+    links = r["links"]["all"]
+            ~^^^^^^^^^
+KeyError: 'links'
+
+======================================================================
+ERROR: test_a_predicted_composite_that_is_not_true_is_a_composite_false_positive (__main__.Composite.test_a_predicted_composite_that_is_not_true_is_a_composite_false_positive)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score_links.py", line 72, in test_a_predicted_composite_that_is_not_true_is_a_composite_false_positive
+    self.assertEqual(r["links"]["all"]["composite"]["fp"], 1)
+                     ~^^^^^^^^^
+KeyError: 'links'
+
+======================================================================
+ERROR: test_composite_edges_are_scored_on_their_own (__main__.Composite.test_composite_edges_are_scored_on_their_own)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score_links.py", line 64, in test_composite_edges_are_scored_on_their_own
+    c = r["links"]["all"]["composite"]
+        ~^^^^^^^^^
+KeyError: 'links'
+
+======================================================================
+ERROR: test_a_decoy_named_as_a_child_column_is_a_decoy_false_positive (__main__.Decoys.test_a_decoy_named_as_a_child_column_is_a_decoy_false_positive)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score_links.py", line 132, in test_a_decoy_named_as_a_child_column_is_a_decoy_false_positive
+    d = score(truth(("db", "hardneg", [ORDERS])), preds(("db", [ORDERS, bad])), decoys=self.D)["links"]["all"]["decoys"]
+        ~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: score() got an unexpected keyword argument 'decoys'
+
+======================================================================
+ERROR: test_decoys_for_a_case_not_in_the_truth_are_refused (__main__.Decoys.test_decoys_for_a_case_not_in_the_truth_are_refused)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score_links.py", line 140, in test_decoys_for_a_case_not_in_the_truth_are_refused
+    score(truth(("db", "hardneg", [ORDERS])), preds(("db", [ORDERS])), decoys={"nope": []})
+    ~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: score() got an unexpected keyword argument 'decoys'
+
+======================================================================
+ERROR: test_direction_counts_the_right_way_against_the_reversed_way (__main__.Direction.test_direction_counts_the_right_way_against_the_reversed_way)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score_links.py", line 52, in test_direction_counts_the_right_way_against_the_reversed_way
+    d = r["links"]["all"]["direction"]
+        ~^^^^^^^^^
+KeyError: 'links'
+
+======================================================================
+ERROR: test_no_pair_found_either_way_is_unknown_never_perfect (__main__.Direction.test_no_pair_found_either_way_is_unknown_never_perfect)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score_links.py", line 58, in test_no_pair_found_either_way_is_unknown_never_perfect
+    self.assertIsNone(r["links"]["all"]["direction"]["accuracy"])
+                      ~^^^^^^^^^
+KeyError: 'links'
+
+======================================================================
+ERROR: test_facts_for_another_dataset_are_refused (__main__.Facts.test_facts_for_another_dataset_are_refused)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score_links.py", line 118, in test_facts_for_another_dataset_are_refused
+    score(truth(("db", "dev", [ORDERS])), preds(("db", [ORDERS])), facts=f)
+    ~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: score() got an unexpected keyword argument 'facts'
+
+======================================================================
+ERROR: test_facts_that_disagree_with_the_truth_edges_are_refused (__main__.Facts.test_facts_that_disagree_with_the_truth_edges_are_refused)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score_links.py", line 123, in test_facts_that_disagree_with_the_truth_edges_are_refused
+    score(truth(("db", "dev", [ORDERS])), preds(("db", [ORDERS])), facts=f)
+    ~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: score() got an unexpected keyword argument 'facts'
+
+======================================================================
+ERROR: test_junction_tables_are_scored_as_a_set (__main__.Junctions.test_junction_tables_are_scored_as_a_set)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score_links.py", line 105, in test_junction_tables_are_scored_as_a_set
+    j = score(t, preds(("db", [TAG_A, TAG_B], ["post_tags"])), facts=self.F)["links"]["all"]["junctions"]
+        ~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: score() got an unexpected keyword argument 'facts'
+
+======================================================================
+FAIL: test_v2_keeps_every_v1_number (__main__.Compatibility.test_v2_keeps_every_v1_number)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_score_links.py", line 148, in test_v2_keeps_every_v1_number
+    self.assertEqual(r["scorer_version"], 2)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 1 != 2
+
+----------------------------------------------------------------------
+Ran 20 tests in 0.014s
+
+FAILED (failures=1, errors=19)
+EXIT=1

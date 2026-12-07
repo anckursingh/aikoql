@@ -43,6 +43,7 @@ def summarize(results, label):
         "micro": results.get("micro"),
         "macro": results.get("macro"),
         "splits": results.get("splits"),
+        "links": results.get("links"),
         "cases_total": len(cases),
         "harness_failures": sum(bool(c.get("harness_failed")) for c in cases),
         "duplicates": sum(c.get("duplicates", 0) for c in cases),
