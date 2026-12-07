@@ -1,0 +1,20 @@
+   Compiling aikoql-ingestion v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/ingestion)
+error[E0432]: unresolved imports `aikoql_ingestion::detect_semantic_types`, `aikoql_ingestion::name_semantic_type`, `aikoql_ingestion::Column`
+ --> crates/ingestion/tests/semantic_types_detect.rs:4:24
+  |
+4 | use aikoql_ingestion::{detect_semantic_types, name_semantic_type, Column, SemanticType as T};
+  |                        ^^^^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^  ^^^^^^ no `Column` in the root
+  |                        |                      |
+  |                        |                      no `name_semantic_type` in the root
+  |                        no `detect_semantic_types` in the root
+
+error[E0425]: cannot find value `SEMANTIC_DETECTOR_VERSION` in crate `aikoql_ingestion`
+   --> crates/ingestion/tests/semantic_types_detect.rs:154:49
+    |
+154 |     assert_eq!(email.version, aikoql_ingestion::SEMANTIC_DETECTOR_VERSION);
+    |                                                 ^^^^^^^^^^^^^^^^^^^^^^^^^ not found in `aikoql_ingestion`
+
+Some errors have detailed explanations: E0425, E0432.
+For more information about an error, try `rustc --explain E0425`.
+error: could not compile `aikoql-ingestion` (test "semantic_types_detect") due to 2 previous errors
+EXIT=101

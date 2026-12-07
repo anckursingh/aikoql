@@ -1,0 +1,24 @@
+   Compiling aikoql-ingestion v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/ingestion)
+   Compiling aikoql v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/services/api/mcp)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 12.84s
+     Running unittests src/main.rs (target/debug/deps/aikoql-1306180f34f4407c)
+
+running 1 test
+test sources::proposals::tests::the_route_records_a_term_spelled_two_ways ... FAILED
+
+failures:
+
+---- sources::proposals::tests::the_route_records_a_term_spelled_two_ways stdout ----
+
+thread 'sources::proposals::tests::the_route_records_a_term_spelled_two_ways' (25745857) panicked at crates/services/api/mcp/src/sources/proposals.rs:1281:17:
+[]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    sources::proposals::tests::the_route_records_a_term_spelled_two_ways
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 638 filtered out; finished in 0.03s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

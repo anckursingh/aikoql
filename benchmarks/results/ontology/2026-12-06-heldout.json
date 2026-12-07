@@ -1,0 +1,116 @@
+{
+ "commit": "f29ff254",
+ "date": "2026-12-06",
+ "what": "Held-out sets scored once, after the code was frozen and the expected misses were written down: Dataset D (schema files) and semantic types through the real profile path (no model).",
+ "dataset_d": {
+  "split": "heldout",
+  "inputs": [
+   "openapi-uspto.json",
+   "rust-aws-kms-types.rs",
+   "rust-hf-hub-api.rs"
+  ],
+  "manifest_sha256": "4794de1b3bc796756eea7654a4bf85feaa88648fcf4cf49f06a1743137483f42",
+  "truth_sha256": "ff0851d6b0625735e41e6b42a8350eb0836bff9b7246aab9afa7055863b8ad55",
+  "entity": {
+   "truth": 18,
+   "pred": 18,
+   "matched": 18,
+   "precision": 1.0,
+   "recall": 1.0,
+   "f1": 1.0
+  },
+  "property": {
+   "truth": 93,
+   "pred": 93,
+   "matched": 93,
+   "precision": 1.0,
+   "recall": 1.0,
+   "f1": 1.0
+  },
+  "term": {
+   "truth": 99,
+   "exact": 93,
+   "accuracy": 0.9394,
+   "missing": 0,
+   "wrong": [
+    "rust-aws-kms-types.rs:alias_arn",
+    "rust-aws-kms-types.rs:arn",
+    "rust-aws-kms-types.rs:key_arn",
+    "rust-aws-kms-types.rs:kms_request_id",
+    "rust-aws-kms-types.rs:mac_algorithms",
+    "rust-aws-kms-types.rs:source_arn"
+   ]
+  },
+  "synonym": {
+   "found": [],
+   "missed": [],
+   "extra": []
+  },
+  "notes": "The six term misses are the ones expected in advance: the term dictionary (version 1) does not spell out ARN, MAC or KMS."
+ },
+ "semantic_types": {
+  "split": "heldout",
+  "path": "profile mode on the sample's SQLite databases, product defaults",
+  "total": 200,
+  "correct": 180,
+  "accuracy": 0.9,
+  "without_exposed": {
+   "total": 197,
+   "correct": 177,
+   "accuracy": 0.8985
+  },
+  "exposed_note": "three held-out columns were seen while adjudicating labels; scored with and without them",
+  "dev_same_path": {
+   "total": 200,
+   "correct": 175
+  },
+  "confusion": {
+   "address": {
+    "none": 5,
+    "address": 1
+   },
+   "boolean": {
+    "none": 1,
+    "boolean": 1
+   },
+   "country": {
+    "enumeration": 1,
+    "country": 4
+   },
+   "currency": {
+    "currency": 1
+   },
+   "date": {
+    "date": 6
+   },
+   "enumeration": {
+    "enumeration": 9
+   },
+   "identifier": {
+    "identifier": 58,
+    "none": 4
+   },
+   "none": {
+    "none": 90,
+    "timestamp": 3,
+    "identifier": 2,
+    "enumeration": 3
+   },
+   "phone": {
+    "phone": 1
+   },
+   "postal_code": {
+    "postal_code": 1
+   },
+   "region": {
+    "none": 1
+   },
+   "timestamp": {
+    "timestamp": 5
+   },
+   "url": {
+    "url": 3
+   }
+  }
+ }
+}

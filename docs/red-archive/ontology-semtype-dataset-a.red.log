@@ -1,0 +1,15 @@
+.....E.................
+======================================================================
+ERROR: test_every_column_and_document_path_has_one_semantic_type_from_the_vocabulary (__main__.Generator.test_every_column_and_document_path_has_one_semantic_type_from_the_vocabulary)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_dataset_a.py", line 178, in test_every_column_and_document_path_has_one_semantic_type_from_the_vocabulary
+    sem = g["truth"]["cases"][0]["semtypes"]
+          ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^
+KeyError: 'semtypes'
+
+----------------------------------------------------------------------
+Ran 23 tests in 0.071s
+
+FAILED (errors=1)
+EXIT=1

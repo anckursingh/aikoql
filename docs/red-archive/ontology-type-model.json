@@ -1,0 +1,9 @@
+{
+  "id": "ontology-type-model",
+  "pre_fix_commit": "1314c2e13e4cbb68a26f9df1402db062821e5e27",
+  "command": "cargo test -q -p aikoql-ingestion --test type_model",
+  "captured_at": "2026-12-06T18:07:44Z",
+  "captured_head": "1314c2e13e4cbb68a26f9df1402db062821e5e27",
+  "exit_code": 101,
+  "note": "There was no optional type model: no request built from the stored profile (gap columns only; names, declared types and masked shapes; excluded columns name only; no value of 4+ characters), no batching or bound, no reply check (unknown column, type outside the vocabulary, none, duplicates, too many), no fallback on timeout or failure, and no model-assisted semantic-type proposal with model-output evidence."
+}

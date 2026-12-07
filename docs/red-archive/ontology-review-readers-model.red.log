@@ -1,0 +1,89 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.11s
+     Running tests/schema_files.rs (target/debug/deps/schema_files-94acc99f68e05bdb)
+
+running 15 tests
+test graphql_default_root_names_without_a_schema_block ... ok
+test graphql_legacy_implements_lists ... FAILED
+test graphql_entities_are_types_and_interfaces_with_fields ... ok
+test openapi_without_named_schemas_has_no_entities ... ok
+test openapi_entities_are_object_schemas_with_their_properties ... ok
+test rust_entities_are_pub_structs_with_named_fields ... ok
+test rust_where_clauses_and_raw_identifiers ... FAILED
+test openapi_refuses_what_it_cannot_read ... ok
+test rust_caps_fields_per_entity ... ok
+test openapi_ref_budget_marks_the_entity_and_pointer_escapes_resolve ... FAILED
+test openapi_caps_fields_per_entity ... ok
+test graphql_refuses_broken_input ... ok
+test rust_refuses_broken_or_too_deep_input ... ok
+test readers_survive_mutated_input ... ok
+test openapi_ref_cycles_and_chains_end ... ok
+
+failures:
+
+---- graphql_legacy_implements_lists stdout ----
+
+thread 'graphql_legacy_implements_lists' (26070464) panicked at crates/ingestion/tests/schema_files.rs:444:63:
+type Film implements Node, Named { id: ID! } type Person { name: String }: unexpected the name "Named" at the top level
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- rust_where_clauses_and_raw_identifiers stdout ----
+
+thread 'rust_where_clauses_and_raw_identifiers' (26070476) panicked at crates/ingestion/tests/schema_files.rs:391:37:
+called `Result::unwrap()` on an `Err` value: "unexpected ']'"
+
+---- openapi_ref_budget_marks_the_entity_and_pointer_escapes_resolve stdout ----
+
+thread 'openapi_ref_budget_marks_the_entity_and_pointer_escapes_resolve' (26070468) panicked at crates/ingestion/tests/schema_files.rs:416:5:
+properties past the reference budget are unknown, not absent
+
+
+failures:
+    graphql_legacy_implements_lists
+    openapi_ref_budget_marks_the_entity_and_pointer_escapes_resolve
+    rust_where_clauses_and_raw_identifiers
+
+test result: FAILED. 12 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.34s
+
+error: test failed, to rerun pass `-p aikoql-ingestion --test schema_files`
+     Running tests/type_model.rs (target/debug/deps/type_model-43bb1390b1911c62)
+
+running 13 tests
+test nothing_to_ask_calls_nothing ... ok
+test a_value_that_is_punctuation_alone_is_not_sent_as_its_shape ... ok
+test excluded_columns_send_their_name_only ... ok
+test only_columns_without_a_deterministic_type_are_sent ... ok
+test a_failed_batch_drops_every_batch ... ok
+test provider_failure_falls_back ... ok
+test hostile_names_are_bounded_and_sent_as_data ... ok
+test model_suggestions_become_model_assisted_proposals ... ok
+test replies_outside_the_request_are_rejected ... FAILED
+test requests_are_batched_and_bounded ... ok
+test seeded_fuzz_over_replies_never_accepts_what_was_not_asked ... FAILED
+test model_context_holds_no_source_value ... ok
+test provider_timeout_falls_back ... ok
+
+failures:
+
+---- replies_outside_the_request_are_rejected stdout ----
+
+thread 'replies_outside_the_request_are_rejected' (26070546) panicked at crates/ingestion/tests/type_model.rs:256:9:
+[ModelSuggestion { id: 0, semantic_type: "email" }, ModelSuggestion { id: 0, semantic_type: "url" }]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- seeded_fuzz_over_replies_never_accepts_what_was_not_asked stdout ----
+
+thread 'seeded_fuzz_over_replies_never_accepts_what_was_not_asked' (26070550) panicked at crates/ingestion/tests/type_model.rs:289:13:
+seed 580: two types for one column
+
+
+failures:
+    replies_outside_the_request_are_rejected
+    seeded_fuzz_over_replies_never_accepts_what_was_not_asked
+
+test result: FAILED. 11 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+
+error: test failed, to rerun pass `-p aikoql-ingestion --test type_model`
+error: 2 targets failed:
+    `-p aikoql-ingestion --test schema_files`
+    `-p aikoql-ingestion --test type_model`
+EXIT=101

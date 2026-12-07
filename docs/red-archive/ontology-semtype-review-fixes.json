@@ -1,0 +1,9 @@
+{
+  "id": "ontology-semtype-review-fixes",
+  "pre_fix_commit": "735103d58de6088830b20ec344611d64bc82977d",
+  "command": "bash -c cargo test --no-fail-fast -p aikoql-ingestion --test semantic_types_detect --test pii_detect",
+  "captured_at": "2026-12-06T17:23:21Z",
+  "captured_head": "735103d58de6088830b20ec344611d64bc82977d",
+  "exit_code": 101,
+  "note": "Review findings: a word inside a compound name set its type (MailCity read as email, cell_count as phone, mac_address as address; national_team_id as a government id), and values were counted before their 64-character cut, so values that differ only past the cut counted as distinct and a full-length value was held while counting."
+}

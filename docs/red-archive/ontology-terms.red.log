@@ -1,0 +1,24 @@
+   Compiling aikoql-ingestion v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/ingestion)
+error[E0432]: unresolved import `aikoql_ingestion::proposal_adapters::term_proposals`
+ --> crates/ingestion/tests/terms.rs:5:43
+  |
+5 | use aikoql_ingestion::proposal_adapters::{term_proposals, ProposalContext};
+  |                                           ^^^^^^^^^^^^^^ no `term_proposals` in `proposal_adapters`
+  |
+help: a similar name exists in the module
+  |
+5 - use aikoql_ingestion::proposal_adapters::{term_proposals, ProposalContext};
+5 + use aikoql_ingestion::proposal_adapters::{ir_proposals, ProposalContext};
+  |
+
+error[E0432]: unresolved imports `aikoql_ingestion::normalize_term`, `aikoql_ingestion::TERMS_VERSION`
+ --> crates/ingestion/tests/terms.rs:6:51
+  |
+6 | use aikoql_ingestion::{discover_connector_schema, normalize_term, SourceInput, TERMS_VERSION};
+  |                                                   ^^^^^^^^^^^^^^               ^^^^^^^^^^^^^ no `TERMS_VERSION` in the root
+  |                                                   |
+  |                                                   no `normalize_term` in the root
+
+For more information about this error, try `rustc --explain E0432`.
+error: could not compile `aikoql-ingestion` (test "terms") due to 2 previous errors
+EXIT=101

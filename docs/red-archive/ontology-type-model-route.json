@@ -1,0 +1,9 @@
+{
+  "id": "ontology-type-model-route",
+  "pre_fix_commit": "376d5a75a2af611147900c187eee40db358d1233",
+  "command": "cargo test -q -p aikoql --bin aikoql -- sources::proposals chat::types",
+  "captured_at": "2026-12-06T18:15:50Z",
+  "captured_head": "376d5a75a2af611147900c187eee40db358d1233",
+  "exit_code": 101,
+  "note": "The record route could not ask a model: no type_model opt-in or budget argument, no chat adapter that sends the columns as JSON data with the vocabulary and reads only a JSON list back, no model policy in the run id (so a model run would read as the deterministic run already recorded), and no refusal when no model is configured."
+}

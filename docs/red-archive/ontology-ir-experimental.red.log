@@ -1,0 +1,22 @@
+
+running 1 test
+api_rest::tests::a_compiled_document_labels_its_ontology_experimental --- FAILED
+
+failures:
+
+---- api_rest::tests::a_compiled_document_labels_its_ontology_experimental stdout ----
+
+thread 'api_rest::tests::a_compiled_document_labels_its_ontology_experimental' (25998649) panicked at crates/services/api/mcp/src/api_rest.rs:1487:9:
+assertion `left == right` failed: {"classes":[{"name":"Organization","parent":"Organization","description":"Discovered from entity 'Acme Corp'","signal_count":1,"confidence":0.8500000238418579,"evidence":[{"document_id":null,"page":1,"source":{"TextSpan":{"start_offset":0,"end_offset":9}},"extractor":"rules","model":"rules-v1","confidence":0.8500000238418579}]},{"name":"Person","parent":"Person","description":"Discovered from entity 'Jane Doe'","signal_count":1,"confidence":0.8500000238418579,"evidence":[{"document_id":null,"page":1,"source":{"TextSpan":{"start_offset":16,"end_offset":24}},"extractor":"rules","model":"rules-v1","confidence":0.8500000238418579}]},{"name":"Location","parent":null,"description":"Discovered from entity 'Berlin'","signal_count":1,"confidence":0.8500000238418579,"evidence":[{"document_id":null,"page":1,"source":{"TextSpan":{"start_offset":72,"end_offset":78}},"extractor":"rules","model":"rules-v1","confidence":0.8500000238418579}]}],"properties":[{"name":"date","class_name":"Organization","value_type":"DateTime","required":false,"confidence":0.8500000238418579,"evidence":[{"document_id":null,"page":1,"source":null,"extractor":"mock","model":"mock-v1","confidence":0.8500000238418579}]}],"relationships":[{"name":"related_to","domain":"Organization","range":"Person","cardinality":null,"confidence":0.5950000286102295,"evidence":[{"document_id":null,"page":1,"source":null,"extractor":"mock","model":"mock-v1","confidence":0.5950000286102295}]},{"name":"related_to","domain":"Organization","range":"Location","cardinality":null,"confidence":0.5950000286102295,"evidence":[{"document_id":null,"page":1,"source":null,"extractor":"mock","model":"mock-v1","confidence":0.5950000286102295}]},{"name":"related_to","domain":"Person","range":"Location","cardinality":null,"confidence":0.5950000286102295,"evidence":[{"document_id":null,"page":1,"source":null,"extractor":"mock","model":"mock-v1","confidence":0.5950000286102295}]}],"document_id":"2aa9e7a0dc820ee564ac033ab0e5b8c0f89baded92215d5f8f5a8e5c21af53e7","method":"ir-discovery-mock"}
+  left: Null
+ right: true
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    api_rest::tests::a_compiled_document_labels_its_ontology_experimental
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 650 filtered out; finished in 0.16s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

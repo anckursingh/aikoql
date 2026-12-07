@@ -273,6 +273,17 @@ async function main() {
     const prof = await page.innerText('#sources-result').catch(() => '');
     ok('a profile shows the method and the rows it read', /method key_order/.test(prof) && /1 rows read/.test(prof) && /tables profiled/.test(prof), prof.slice(0, 400));
     ok('a statistic that was not measured reads unknown, with its reason', /unknown \(private\)/.test(prof), prof.slice(0, 400));
+    ok('a profile shows each column\'s type and personal-data candidates', /type \(candidate\)/.test(prof) && /personal data \(candidate\)/.test(prof) && /email 1\/1/.test(prof) && /email \(values\)/.test(prof), prof.slice(0, 600));
+    // candidates from a newer server, with hostile names: shown as text (the profiles reply is stubbed)
+    const hostileCand = { source: 'crm', profiles: { [HOSTILE]: { profile: { method: 'key_order', rows_read: 1, pii: { [HOSTILE]: [{ class: HOSTILE.replace('__pwned', '__pwned3'), basis: 'name' }] }, unprofiled: { [HOSTILE]: 'excluded' } },
+      fields: { c: { samples: 1, unknown: {}, semantic_types: [{ type: HOSTILE.replace('__pwned', '__pwned3'), matched: 1, of: 1, detector: 'x', version: '1' }], pii: [{ class: HOSTILE.replace('__pwned', '__pwned3'), basis: 'values' }] } } } } };
+    await page.route('**/api/v1/sources/profiles', r => r.fulfill({ contentType: 'application/json', body: JSON.stringify({ data: hostileCand }) }));
+    await page.locator('[data-click="discoverSource"][data-name="crm"][data-mode="profile"]').first().click({ timeout: 2000 }).catch(() => {});
+    await page.waitForTimeout(1500);
+    await page.unroute('**/api/v1/sources/profiles');
+    const candText = await page.textContent('#sources-result').catch(() => '');
+    ok('hostile type and personal-data names render as text', (candText.match(/<img src=x onerror=window.__pwned3/g) || []).length >= 3
+      && await page.evaluate(() => document.querySelectorAll('#sources-result img, #sources-result [onerror]').length === 0 && !window.__pwned3), candText.slice(0, 400));
     await page.locator('[data-click="discoverSource"][data-name="weird"][data-mode="profile"]').first().click({ timeout: 2000 }).catch(() => {});
     await page.waitForTimeout(1500);
     const hostileProf = await page.textContent('#sources-result').catch(() => '');
@@ -451,6 +462,7 @@ async function main() {
     ok('an ingested document says it is not saved and offers Save', /not saved/.test(await storyRow().innerText()) && await storyRow().locator('[data-click="saveDocument"]').count() === 1, await storyRow().innerText());
     await page.click('[data-click="compileDocument"]'); await page.waitForTimeout(2500);
     ok('Compile says it is a preview and that nothing is stored', /Preview — nothing is stored/.test(await page.textContent('#doc-compile-result')));
+    ok('the ontology a document compiles to is labelled experimental, with its code', /Ontology Proposals[\s\S]*experimental, not evaluated[\s\S]*ONT-GOV-001/.test(await page.textContent('#doc-compile-result')), await page.textContent('#doc-compile-result'));
     await storyRow().locator('[data-click="saveDocument"]').click();
     for (let i = 0; i < 80 && !/complete|incomplete/.test(await storyRow().innerText()); i++) await sleep(500);
     const savedText = await storyRow().innerText();

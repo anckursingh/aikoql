@@ -1,0 +1,9 @@
+{
+  "id": "ontology-ir-experimental-studio",
+  "pre_fix_commit": "e5f882b77096d312bde8884e80bb41cfe47bc16a",
+  "command": "node tests/e2e/studio/run.js",
+  "captured_at": "2026-12-06T18:31:13Z",
+  "captured_head": "e5f882b77096d312bde8884e80bb41cfe47bc16a",
+  "exit_code": 1,
+  "note": "Studio showed a compiled document's Ontology Proposals with no sign they come from an unevaluated extractor; the e2e check fails (196/197) until the block says experimental, not evaluated, with ONT-GOV-001."
+}

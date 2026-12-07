@@ -64,6 +64,10 @@ fn one_of_each() -> Vec<(ProposalKind, Value)> {
         (ProposalKind::Metric, map(&[("name", t("revenue"))])),
         (ProposalKind::Dimension, map(&[("name", t("region"))])),
         (ProposalKind::Constraint, map(&[("name", t("positive"))])),
+        (
+            ProposalKind::SemanticType,
+            map(&[("field", t("code")), ("type", t("enumeration"))]),
+        ),
     ]
 }
 
@@ -112,6 +116,8 @@ const GOLDEN: &[&str] = &[
     "613d8655237113acc6fd95ade53dc031",
     "dc835916821e35356f464545e444e121",
     "37c817bb3c008797597dbda62db29362",
+    // semantic_type, appended later: the ids above did not move
+    "04941ed40d13a65d5a7623a7e417c41c",
 ];
 
 #[test]

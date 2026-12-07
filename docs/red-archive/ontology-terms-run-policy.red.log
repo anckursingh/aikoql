@@ -1,0 +1,20 @@
+
+running 1 test
+sources::proposals::tests::the_route_records_a_term_read_through_an_abbreviation --- FAILED
+
+failures:
+
+---- sources::proposals::tests::the_route_records_a_term_read_through_an_abbreviation stdout ----
+
+thread 'sources::proposals::tests::the_route_records_a_term_read_through_an_abbreviation' (25927789) panicked at crates/services/api/mcp/src/sources/proposals.rs:1302:17:
+["suggest_identities/1", "suggest_links/1", "suggest_merges/1", "definition_from_sources/1"]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    sources::proposals::tests::the_route_records_a_term_read_through_an_abbreviation
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 638 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

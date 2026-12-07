@@ -1,0 +1,39 @@
+error[E0432]: unresolved import `aikoql_ingestion::proposal_adapters::type_model_proposals`
+ --> crates/ingestion/tests/type_model.rs:5:43
+  |
+5 | use aikoql_ingestion::proposal_adapters::{type_model_proposals, ProposalContext, Proposed};
+  |                                           ^^^^^^^^^^^^^^^^^^^^ no `type_model_proposals` in `proposal_adapters`
+
+error[E0432]: unresolved imports `aikoql_ingestion::model_columns`, `aikoql_ingestion::run_type_model`, `aikoql_ingestion::ModelColumn`, `aikoql_ingestion::ModelIdentity`, `aikoql_ingestion::ModelSuggestion`, `aikoql_ingestion::TypeModel`, `aikoql_ingestion::MODEL_BATCH`, `aikoql_ingestion::MODEL_MAX_COLUMNS`, `aikoql_ingestion::TYPE_PROMPT_VERSION`
+ --> crates/ingestion/tests/type_model.rs:7:32
+  |
+7 |     discover_connector_schema, model_columns, profile_values, run_type_model, ConnectorMetadata,
+  |                                ^^^^^^^^^^^^^                  ^^^^^^^^^^^^^^ no `run_type_model` in the root
+  |                                |
+  |                                no `model_columns` in the root
+8 |     ContainerProfile, ModelColumn, ModelIdentity, ModelSuggestion, SemanticType, SourceInput,
+  |                       ^^^^^^^^^^^  ^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^ no `ModelSuggestion` in the root
+  |                       |            |
+  |                       |            no `ModelIdentity` in the root
+  |                       no `ModelColumn` in the root
+9 |     TypeModel, Unknown, MODEL_BATCH, MODEL_MAX_COLUMNS, TYPE_PROMPT_VERSION,
+  |     ^^^^^^^^^           ^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^^ no `TYPE_PROMPT_VERSION` in the root
+  |     |                   |            |
+  |     |                   |            no `MODEL_MAX_COLUMNS` in the root
+  |     |                   no `MODEL_BATCH` in the root
+  |     no `TypeModel` in the root
+  |
+help: a similar name exists in the module
+  |
+8 -     ContainerProfile, ModelColumn, ModelIdentity, ModelSuggestion, SemanticType, SourceInput,
+8 +     ContainerProfile, ModelColumn, ModelIdentity, MergeSuggestion, SemanticType, SourceInput,
+  |
+help: a similar name exists in the module
+  |
+9 -     TypeModel, Unknown, MODEL_BATCH, MODEL_MAX_COLUMNS, TYPE_PROMPT_VERSION,
+9 +     PageModel, Unknown, MODEL_BATCH, MODEL_MAX_COLUMNS, TYPE_PROMPT_VERSION,
+  |
+
+For more information about this error, try `rustc --explain E0432`.
+error: could not compile `aikoql-ingestion` (test "type_model") due to 2 previous errors
+EXIT=101

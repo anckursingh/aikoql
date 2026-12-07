@@ -1,0 +1,9 @@
+{
+  "id": "ontology-semtype-detectors",
+  "pre_fix_commit": "41b8c99a8fee7388997f3d6687de153c499776fd",
+  "command": "cargo test -p aikoql-ingestion --test semantic_types_detect",
+  "captured_at": "2026-12-06T15:38:04Z",
+  "captured_head": "41b8c99a8fee7388997f3d6687de153c499776fd",
+  "exit_code": 101,
+  "note": "There were no semantic-type detectors. Each family must accept its own values and refuse look-alikes (digits that could be ids, amounts, phones or ZIPs; free text holding an email; impossible dates), follow the name where values fit two types, apply the labelling rules' readings, give the same answer in any value order, and stay bounded on hostile input."
+}

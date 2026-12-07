@@ -14,7 +14,7 @@ use aikoql_kernel::knowledge::proposal::{
     Basis, EvidenceDef, EvidenceKind, ProposalDef, ProposalKind, Signal, SourceRef,
 };
 use aikoql_kernel::{KError, KResult, Value, KOID};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The warning on everything the document path proposes: its extractors are not evaluated.
 pub const EXPERIMENTAL: &str = "ONT-GOV-001";
@@ -487,6 +487,91 @@ pub fn resolution_proposals(
         .collect()
 }
 
+/// Most places one term's evidence names; the candidate still counts them all.
+const TERM_EVIDENCE: usize = 50;
+
+/// One Term proposal per term that some source or field name reaches through an abbreviation (cust_id ->
+/// customer id), with every spelling of it across the sources; names that are only formatted differently
+/// (Name, name, OrderDate, order_date) propose nothing. Each place the term was seen is a naming-match evidence,
+/// at most `TERM_EVIDENCE` of them.
+pub fn term_proposals(ctx: &ProposalContext) -> KResult<Vec<Proposed>> {
+    type Place = (String, String, Option<String>);
+    let m = Method {
+        name: "terms",
+        basis: Basis::DeterministicInference,
+        warnings: &[],
+    };
+    let mut terms: BTreeMap<String, (BTreeSet<String>, bool, BTreeSet<Place>)> = BTreeMap::new();
+    for s in ctx.sources {
+        for c in &s.meta.containers {
+            let names = std::iter::once((c.name.as_str(), None)).chain(
+                c.fields
+                    .iter()
+                    .map(|f| (f.name.as_str(), Some(f.name.clone()))),
+            );
+            for (name, field) in names {
+                let t = crate::normalize_term(name);
+                if t.text.is_empty() {
+                    continue;
+                }
+                let e = terms.entry(t.text).or_default();
+                e.0.insert(name.to_string());
+                e.1 |= t.expanded;
+                e.2.insert((s.name.to_string(), c.name.clone(), field));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for (term, (spellings, expanded, places)) in terms {
+        // spellings grouped here differ only in formatting; only an expanded abbreviation is worth a review
+        if !expanded {
+            continue;
+        }
+        let spellings: Vec<String> = spellings.into_iter().collect();
+        let refs: Vec<SourceRef> = places
+            .iter()
+            .take(TERM_EVIDENCE)
+            .map(|(source, container, field)| SourceRef {
+                source: source.clone(),
+                container: Some(container.clone()),
+                field: field.clone(),
+                snapshot: ctx.snapshot(source),
+                ..Default::default()
+            })
+            .collect();
+        let evidence = refs
+            .iter()
+            .map(|at| {
+                let name = at
+                    .field
+                    .as_deref()
+                    .or(at.container.as_deref())
+                    .unwrap_or("");
+                ctx.evidence(
+                    &m,
+                    &term,
+                    EvidenceKind::NamingMatch,
+                    Some(at.clone()),
+                    text_map([("name", name), ("term", term.as_str())]),
+                    Vec::new(),
+                )
+            })
+            .collect();
+        let candidate = Value::Map(BTreeMap::from([
+            ("term".to_string(), text(&term)),
+            ("spellings".to_string(), texts(&spellings)),
+            ("expanded".to_string(), Value::Bool(expanded)),
+            (
+                "occurrences".to_string(),
+                Value::Int(i64::try_from(places.len()).unwrap_or(i64::MAX)),
+            ),
+            ("dictionary_version".to_string(), text(crate::TERMS_VERSION)),
+        ]));
+        out.push(ctx.propose(&m, ProposalKind::Term, candidate, refs, None, evidence)?);
+    }
+    Ok(out)
+}
+
 fn score(confidence: f32) -> Option<f64> {
     Some(f64::from(confidence))
 }
@@ -543,4 +628,71 @@ fn from_json(j: &serde_json::Value) -> Value {
         J::Array(a) => Value::List(a.iter().map(from_json).collect()),
         J::Object(o) => Value::Map(o.iter().map(|(k, v)| (k.clone(), from_json(v))).collect()),
     }
+}
+
+/// One semantic-type proposal per type a completed model run named for a column, resting on the model
+/// (`model_assisted`) with one model-output evidence that records who answered and under which prompt
+/// version. Nothing when the run did not complete: its suggestions were dropped. No score: a model's
+/// own number is not calibrated.
+pub fn type_model_proposals(
+    ctx: &ProposalContext,
+    columns: &[crate::GapColumn],
+    run: &crate::TypeModelRun,
+    who: &crate::ModelIdentity,
+) -> KResult<Vec<Proposed>> {
+    let m = Method {
+        name: "type_model",
+        basis: Basis::ModelAssisted,
+        warnings: &[],
+    };
+    let mut out = Vec::new();
+    if !run.completed() {
+        return Ok(out);
+    }
+    for (i, t) in &run.accepted {
+        let c = columns.get(*i).ok_or_else(|| {
+            KError::InvalidObject(
+                "a model suggestion names a column that was not asked about".into(),
+            )
+        })?;
+        let at = SourceRef {
+            source: c.source.clone(),
+            container: Some(c.container.clone()),
+            field: Some(c.field.clone()),
+            snapshot: ctx.snapshot(&c.source),
+            ..Default::default()
+        };
+        let ty = t.as_str();
+        let about = [
+            ("type", ty),
+            ("provider", who.provider.as_str()),
+            ("model", who.model.as_str()),
+            ("prompt_version", crate::TYPE_PROMPT_VERSION),
+        ];
+        let evidence = ctx.evidence(
+            &m,
+            &format!("{}.{}.{}", c.source, c.container, c.field),
+            EvidenceKind::ModelOutput,
+            Some(at.clone()),
+            text_map(about),
+            Vec::new(),
+        );
+        let mut candidate = text_map(about);
+        for (k, v) in [
+            ("source", &c.source),
+            ("container", &c.container),
+            ("field", &c.field),
+        ] {
+            candidate.insert(k.to_string(), text(v));
+        }
+        out.push(ctx.propose(
+            &m,
+            ProposalKind::SemanticType,
+            Value::Map(candidate),
+            vec![at],
+            None,
+            vec![evidence],
+        )?);
+    }
+    Ok(out)
 }

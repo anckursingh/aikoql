@@ -1,0 +1,5 @@
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_semtypes.py", line 10, in <module>
+    from ontology_semtypes import VOCABULARY, LabelError, load_labels, sample_columns, score_labels
+ModuleNotFoundError: No module named 'ontology_semtypes'. Did you mean: 'test_ontology_semtypes'?
+EXIT=1

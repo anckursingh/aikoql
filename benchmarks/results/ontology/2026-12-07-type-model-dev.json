@@ -1,0 +1,295 @@
+{
+ "commit": "f29ff254",
+ "date": "2026-12-07",
+ "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+ "build": "debug",
+ "what": "The optional type model (prompt version 1) with a real model, DeepSeek deepseek-flash, on the dev split only: semantic types for the 200 sampled dev columns through the real profile path, deterministic alone and with the model asked about the columns no detector typed; and one recorded discovery run with type_model on one dev database (bird_dev european_football_2, 204 columns, 4 requests of at most 50 columns) at the default 30 s budget and the 120 s maximum. Per-request time and tokens from a local logging forwarder.",
+ "dev_semantic_types": {
+  "deterministic": {
+   "correct": 175,
+   "total": 200,
+   "per_label": {
+    "boolean": {
+     "tp": 5,
+     "fp": 0,
+     "fn": 0
+    },
+    "country": {
+     "tp": 2,
+     "fp": 0,
+     "fn": 0
+    },
+    "date": {
+     "tp": 4,
+     "fp": 0,
+     "fn": 0
+    },
+    "email": {
+     "tp": 1,
+     "fp": 0,
+     "fn": 0
+    },
+    "enumeration": {
+     "tp": 15,
+     "fp": 5,
+     "fn": 8
+    },
+    "identifier": {
+     "tp": 50,
+     "fp": 5,
+     "fn": 10
+    },
+    "none": {
+     "tp": 88,
+     "fp": 15,
+     "fn": 6
+    },
+    "phone": {
+     "tp": 1,
+     "fp": 0,
+     "fn": 0
+    },
+    "postal_code": {
+     "tp": 2,
+     "fp": 0,
+     "fn": 0
+    },
+    "region": {
+     "tp": 0,
+     "fp": 0,
+     "fn": 1
+    },
+    "timestamp": {
+     "tp": 4,
+     "fp": 0,
+     "fn": 0
+    },
+    "uuid": {
+     "tp": 3,
+     "fp": 0,
+     "fn": 0
+    }
+   }
+  },
+  "with_model": {
+   "correct": 135,
+   "total": 200,
+   "per_label": {
+    "address": {
+     "tp": 0,
+     "fp": 6,
+     "fn": 0
+    },
+    "boolean": {
+     "tp": 5,
+     "fp": 0,
+     "fn": 0
+    },
+    "country": {
+     "tp": 2,
+     "fp": 0,
+     "fn": 0
+    },
+    "currency": {
+     "tp": 0,
+     "fp": 1,
+     "fn": 0
+    },
+    "date": {
+     "tp": 4,
+     "fp": 2,
+     "fn": 0
+    },
+    "email": {
+     "tp": 1,
+     "fp": 0,
+     "fn": 0
+    },
+    "enumeration": {
+     "tp": 19,
+     "fp": 13,
+     "fn": 4
+    },
+    "identifier": {
+     "tp": 53,
+     "fp": 24,
+     "fn": 7
+    },
+    "none": {
+     "tp": 41,
+     "fp": 6,
+     "fn": 53
+    },
+    "phone": {
+     "tp": 1,
+     "fp": 0,
+     "fn": 0
+    },
+    "postal_code": {
+     "tp": 2,
+     "fp": 0,
+     "fn": 0
+    },
+    "region": {
+     "tp": 0,
+     "fp": 1,
+     "fn": 1
+    },
+    "timestamp": {
+     "tp": 4,
+     "fp": 0,
+     "fn": 0
+    },
+    "unit": {
+     "tp": 0,
+     "fp": 10,
+     "fn": 0
+    },
+    "url": {
+     "tp": 0,
+     "fp": 2,
+     "fn": 0
+    },
+    "uuid": {
+     "tp": 3,
+     "fp": 0,
+     "fn": 0
+    }
+   }
+  },
+  "model_columns_asked": 103,
+  "model_columns_named": 56,
+  "model_requests": 42,
+  "model": "deepseek-chat (deepseek-flash, thinking off)",
+  "deepseek_changed": {
+   "columns_changed": 56,
+   "changed_right": 7
+  }
+ },
+ "thinking": {
+  "note": "deepseek-flash thinks by default; the product's request does not turn it off. With thinking every route run at the default budget was dropped, and the dev scoring run's first long request timed out, so the thinking-on dev score was not measured. The legacy model name deepseek-chat answers as deepseek-flash with thinking off (2026-12-07).",
+  "thinking_on": {
+   "calls": 4,
+   "prompt_tokens": 5124,
+   "completion_tokens": 18945,
+   "reasoning_tokens": 18241,
+   "s_per_call_min": 8.62,
+   "s_per_call_max": 58.44
+  },
+  "thinking_off": {
+   "calls": 4,
+   "prompt_tokens": 5020,
+   "completion_tokens": 626,
+   "reasoning_tokens": 0,
+   "s_per_call_min": 1.27,
+   "s_per_call_max": 2.27
+  },
+  "route_schema_120s": {
+   "thinking_on_wall_s": 103.45,
+   "thinking_off_wall_s": 6.93
+  }
+ },
+ "route_load_thinking_off": [
+  {
+   "mode": "profile",
+   "budget_ms": 30000,
+   "wall_s": 6.05,
+   "model": "deepseek-chat",
+   "completed": true,
+   "calls": 4,
+   "accepted": 35
+  },
+  {
+   "mode": "profile",
+   "budget_ms": 120000,
+   "wall_s": 5.62,
+   "model": "deepseek-chat",
+   "completed": true,
+   "calls": 4,
+   "accepted": 29
+  },
+  {
+   "mode": "schema",
+   "budget_ms": 30000,
+   "wall_s": 7.34,
+   "model": "deepseek-chat",
+   "completed": true,
+   "calls": 4,
+   "accepted": 60
+  },
+  {
+   "mode": "schema",
+   "budget_ms": 120000,
+   "wall_s": 5.97,
+   "model": "deepseek-chat",
+   "completed": true,
+   "calls": 4,
+   "accepted": 60
+  }
+ ],
+ "route_load_thinking_on_direct": [
+  {
+   "mode": "profile",
+   "budget_ms": 30000,
+   "wall_s": 30.14,
+   "model": "deepseek-flash",
+   "completed": false,
+   "calls": 1,
+   "accepted": 0
+  },
+  {
+   "mode": "profile",
+   "budget_ms": 120000,
+   "wall_s": 60.14,
+   "model": "deepseek-flash",
+   "completed": false,
+   "calls": 1,
+   "accepted": 0
+  },
+  {
+   "mode": "schema",
+   "budget_ms": 30000,
+   "wall_s": 30.13,
+   "model": "deepseek-flash",
+   "completed": false,
+   "calls": 1,
+   "accepted": 0
+  },
+  {
+   "mode": "schema",
+   "budget_ms": 120000,
+   "wall_s": 120.12,
+   "model": "deepseek-flash",
+   "completed": false,
+   "calls": 4,
+   "accepted": 0
+  }
+ ],
+ "load_extrapolation": "1.4-2.6 s per request with thinking off; the 1000-column cap is 20 sequential requests, about 28-51 s: the default 30 s budget is marginal, the 120 s maximum covers it. Not measured.",
+ "spend_usd": "under about 0.25 in total at peak prices; 0.034 of it logged exactly (the first, direct run was not logged)",
+ "claude_models": {
+  "what": "The same dev scoring with a Claude model in place of DeepSeek: a local OpenAI-style endpoint answering each request with a fresh `claude -p` (Claude Code CLI 2.1.330) in an empty directory, plain system prompt, no tools, no MCP servers, no saved session; the product's prompt sent unchanged. Wall time includes CLI start-up, so only the API time is kept. In 5 of the Sonnet requests the CLI also used Haiku internally; the answers are Sonnet's.",
+  "runs": [
+   {
+    "model": "claude-haiku-5-5",
+    "correct": 171,
+    "total": 200,
+    "columns_changed": 28,
+    "changed_right": 12,
+    "requests": 42,
+    "api_ms_min": 1639,
+    "api_ms_max": 6849
+   },
+   {
+    "model": "claude-sonnet-5-5",
+    "correct": 178,
+    "total": 200,
+    "columns_changed": 14,
+    "changed_right": 8,
+    "requests": 42,
+    "api_ms_min": 689,
+    "api_ms_max": 4508
+   }
+  ]
+ }
+}

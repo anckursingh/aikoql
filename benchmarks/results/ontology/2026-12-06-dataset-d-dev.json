@@ -1,0 +1,61 @@
+{
+ "commit": "a5c9f028 with the schema-file readers of the commit that adds this file",
+ "what": "Dataset D, dev split: entities, properties, terms and synonyms read from schema files by the schema-file readers, normalize_term and suggest_merges, scored with benchmarks/scripts/ontology_dataset_d.py",
+ "date": "2026-12-06",
+ "split": "dev",
+ "inputs": [
+  "graphql-swapi.graphql",
+  "openapi-api-with-examples.json",
+  "openapi-callback-example.json",
+  "openapi-link-example.json",
+  "openapi-petstore-expanded.json",
+  "openapi-petstore.json",
+  "rust-aws-sso-types.rs",
+  "rust-aws-sts-types.rs"
+ ],
+ "manifest_sha256": "4794de1b3bc796756eea7654a4bf85feaa88648fcf4cf49f06a1743137483f42",
+ "truth_sha256": "ff0851d6b0625735e41e6b42a8350eb0836bff9b7246aab9afa7055863b8ad55",
+ "truth": "two independent labellers on written rules, disagreements adjudicated from the rules and the input text; kept outside the repository",
+ "entity": {
+  "truth": 24,
+  "pred": 24,
+  "matched": 24,
+  "precision": 1.0,
+  "recall": 1.0,
+  "f1": 1.0
+ },
+ "property": {
+  "truth": 136,
+  "pred": 136,
+  "matched": 136,
+  "precision": 1.0,
+  "recall": 1.0,
+  "f1": 1.0
+ },
+ "term": {
+  "truth": 117,
+  "exact": 115,
+  "accuracy": 0.9829,
+  "missing": 0,
+  "wrong": [
+   "rust-aws-sts-types.rs:arn",
+   "rust-aws-sts-types.rs:provider_arn"
+  ]
+ },
+ "synonym": {
+  "found": [
+   [
+    "rust-aws-sso-types.rs:RoleCredentials",
+    "rust-aws-sts-types.rs:Credentials"
+   ]
+  ],
+  "missed": [],
+  "extra": [
+   [
+    "openapi-petstore-expanded.json:NewPet",
+    "openapi-petstore.json:Pet"
+   ]
+  ]
+ },
+ "notes": "First run, nothing tuned on these files. The term misses are ARN names: the term dictionary (version 1) does not spell out arn. The extra synonym is the merge suggester's NewPet/Pet pair across two petstore files."
+}

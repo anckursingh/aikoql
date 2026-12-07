@@ -1,0 +1,9 @@
+{
+  "id": "ontology-ir-experimental",
+  "pre_fix_commit": "e5f882b77096d312bde8884e80bb41cfe47bc16a",
+  "command": "cargo test -q -p aikoql --bin aikoql a_compiled_document_labels_its_ontology_experimental",
+  "captured_at": "2026-12-06T18:26:26Z",
+  "captured_head": "e5f882b77096d312bde8884e80bb41cfe47bc16a",
+  "exit_code": 101,
+  "note": "A compiled document's ontology (classes, properties and relationships from the mock IR extractor) came back with nothing saying it is experimental and unevaluated; the test fails until the reply marks it experimental with the ONT-GOV-001 warning."
+}

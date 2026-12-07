@@ -56,6 +56,40 @@ def _edges(n):
     ]
 
 
+def _semtypes(n, sources):
+    """The semantic type of every column and document path, from what the generator put there. The dates come in
+    three forms, a third of them with a time of day: labelled by their majority form, date."""
+    ident, outer = "identifier", n["customer"][0]
+    known = {
+        "crm.accounts": {"account_id": ident, "name": "none", "email": "email", "phone": "phone",
+                         "created_at": "date", "notes": "none"},
+        "crm.contacts": {"contact_id": ident, "account_id": ident, "full_name": "none", "email": "email"},
+        "crm.subscriptions": {"sub_id": ident, n["client"]: ident, "plan": "enumeration", "amount": "none"},
+        "crm.tickets": {"ticket_id": ident, n["holder"]: ident, "subject": "none"},
+        "shop.orders": {"id": ident, n["buyer"]: ident, "placed_at": "date", "total": "none"},
+        "shop.products": {"sku": ident, "title": "none", "price": "none"},
+        "shop.order_lines": {n["order"]: ident, "line_no": ident, n["sku"]: ident, "qty": "none"},
+        "shop.shipments": {"shipment_id": ident, n["order"]: ident, "line_no": ident, "carrier": "enumeration"},
+        "shop.order_products": {"order_id": ident, n["sku"]: ident},
+        "shop.invoices": {"invoice_id": ident, n["payer"]: ident, "amount": "none"},
+        "shop.legacy_customers": {"id": ident, "name": "none"},
+        "shop.customers": {n["cust_no"]: ident, n["cust_name"]: "none", "email": "email", n["cust_phone"]: "phone"},
+        "events.activity": {"_id": ident, "kind": "enumeration", "at": "date", outer: "none",
+                            ".".join(n["customer"]): ident, "note": "none"},
+        "events.profiles": {"_id": ident, n["prof_mail"]: "email", n["prof_name"]: "none"},
+    }
+    out = {}
+    for src, s in sources.items():
+        for t, tab in s["tables"].items():
+            labels = known[f"{src}.{t}"]
+            cols = [c for c, _ in tab["columns"]] if "columns" in tab else sorted(
+                {k for doc in tab["rows"] for k in doc} | {f"{k}.{i}" for doc in tab["rows"] for k, v in doc.items()
+                                                         if isinstance(v, dict) for i in v})
+            for c in cols:
+                out[f"{src}.{t}.{c}"] = labels[c]  # a KeyError here is a column the generator added unlabelled
+    return dict(sorted(out.items()))
+
+
 def _table(columns, pk, rows, description):
     return {"columns": columns, "pk": pk, "rows": rows, "description": description}
 
@@ -162,7 +196,7 @@ def generate(seed, accounts=200, split="dev"):
     truth = {"dataset": "dataset_a", "sha256": sha, "cases": [{"case": "dataset_a", "split": split, "edges": [
         {"child": c, "child_cols": cc, "parent": p, "parent_cols": pc} for c, cc, p, pc in _edges(n)],
         "merges": [["crm.accounts", "events.profiles"], ["crm.accounts", "shop.customers"],
-                   ["events.profiles", "shop.customers"]]}]}
+                   ["events.profiles", "shop.customers"]], "semtypes": _semtypes(n, sources)}]}
     return {"seed": seed, "canary": canary, "sources": sources, "truth": truth}
 
 
