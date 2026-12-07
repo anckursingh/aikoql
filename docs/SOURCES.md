@@ -440,5 +440,15 @@ mid-import then resume; a silent source; and route fuzz.
   only (a published relationship joins one column to one key).
 - A MongoDB key field seen holding more than one kind of value (strings and numbers) cannot be asked, and
   its links stay unverified.
+- The check never compares a text column with an integer key (`'1'` against `1`): such a link is only
+  ever the name rule's, unchecked.
+- Real data with more than 10% of a column's distinct values missing from its parent (a placeholder `0`
+  or `''`, rows deleted from the parent) is rejected as dangling, though the link is real.
+- The name rule's links between generic keys (`a.id → b.id`) are kept in profile mode when the check
+  does not look at them; most such links are wrong.
+- Measured (Spider and BIRD, foreign keys stripped; release build): on the held-out split, profile mode
+  scores F1 0.838 on Spider against 0.829 for the name rule alone (recall 0.878 against 0.802,
+  precision 0.801 against 0.859), and 0.917 against 0.936 on BIRD's three held-out databases (one more
+  wrong link; both find every true one). Record: `benchmarks/results/ontology/2026-12-07-links-heldout.json`.
 - Recorded proposals are kept, not acted on: nothing yet publishes from them, and Studio shows the preview,
   not recorded runs.
