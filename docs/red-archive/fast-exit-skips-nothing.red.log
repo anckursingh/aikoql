@@ -1,0 +1,7 @@
+perf-smoke: no fast-exit step with id: gate
+ARCH: .github/workflows/ci.yml perf-smoke fast exit does not skip its work
+perf-smoke-linux: no fast-exit step with id: gate
+ARCH: .github/workflows/ci.yml perf-smoke-linux fast exit does not skip its work
+coverage-floor: no fast-exit step with id: gate
+ARCH: .github/workflows/ci.yml coverage-floor fast exit does not skip its work
+EXIT=1

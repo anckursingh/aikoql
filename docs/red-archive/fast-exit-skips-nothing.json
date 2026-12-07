@@ -1,0 +1,9 @@
+{
+  "id": "fast-exit-skips-nothing",
+  "pre_fix_commit": "83861100b10ba90038fc85d2213fc5351976f355",
+  "command": "bash scripts/check-architecture-hygiene.sh",
+  "captured_at": "2026-12-07T11:50:38Z",
+  "captured_head": "83861100b10ba90038fc85d2213fc5351976f355",
+  "exit_code": 1,
+  "note": "new hygiene check (fast-exit jobs must gate their later steps on a run output) against the unfixed ci.yml: perf-smoke, perf-smoke-linux and coverage-floor each print 'fast exit' but `exit 0` ends only that step, so every PR ran the full smoke and floor (CI run 47804121906 ran the Linux smoke after 'no perf-smoke path changed \u2014 fast exit' and 'no merge base')"
+}

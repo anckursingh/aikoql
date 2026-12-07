@@ -1157,5 +1157,49 @@ for _wf in .github/workflows/*.yml; do
   done
 done
 
+# Fast exits (2026-12-07): a step's `exit 0` ends only that step, so the
+# perf-smoke and coverage-floor jobs ran their full work on every PR while
+# printing "fast exit"; and `base...HEAD` needs a merge base the shallow
+# checkout lacks. Each fast-exit job's check step (id: gate) must write a
+# `run` output, every later step must be conditioned on it, and the
+# diff must be the two-commit form.
+for job in perf-smoke perf-smoke-linux coverage-floor; do
+  if ! python3 - "$CIWF" "$job" <<'EOF'
+import re, sys
+wf, job = sys.argv[1], sys.argv[2]
+lines = open(wf).read().split("\n")
+try:
+    start = lines.index(f"  {job}:")
+except ValueError:
+    sys.exit(f"job {job} missing")
+end = next((i for i in range(start + 1, len(lines)) if re.match(r"^  [a-z0-9_-]+:$", lines[i])), len(lines))
+steps, cur = [], None
+for line in lines[start:end]:
+    if line.startswith("      - "):
+        cur = [line]
+        steps.append(cur)
+    elif cur is not None:
+        cur.append(line)
+gate = [i for i, st in enumerate(steps) if any(l.strip() == "id: gate" for l in st)]
+if not gate:
+    sys.exit(f"{job}: no fast-exit step with id: gate")
+text = "\n".join(steps[gate[0]])
+problems = []
+if 'GITHUB_OUTPUT' not in text:
+    problems.append("the gate step writes no run output")
+if '...HEAD' in text:
+    problems.append("the gate step diffs base...HEAD (no merge base in a shallow checkout)")
+for st in steps[gate[0] + 1:]:
+    if not any(l.strip() == "if: steps.gate.outputs.run == 'true'" for l in st):
+        problems.append("a later step is not conditioned on the gate: " + st[0].strip())
+if problems:
+    sys.exit(f"{job}: " + "; ".join(problems))
+EOF
+  then
+    echo "ARCH: $CIWF $job fast exit does not skip its work" >&2
+    fail=1
+  fi
+done
+
 if [ $fail -ne 0 ]; then exit 1; fi
 echo "architecture hygiene (storage + workflow legs) — OK"
