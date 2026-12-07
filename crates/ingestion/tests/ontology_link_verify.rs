@@ -658,3 +658,79 @@ fn a_parent_with_no_rows_is_no_evidence_against_a_link() {
     );
     assert!(probe.asked.is_empty(), "an empty parent is never probed");
 }
+
+#[test]
+fn past_the_deadline_nothing_is_compared_in_memory_either() {
+    // a complete parent would be compared in memory: past the deadline it is not
+    let case = Case::new(orders())
+        .keep("customers", rows(&["customer_id"], ints(1..101), true))
+        .keep(
+            "orders",
+            rows(
+                &["order_id", "customer_id"],
+                vec![vec![Some("1".into()), Some("900".into())]],
+                true,
+            ),
+        );
+    let v = case.run(
+        &mut Fake::new(Probed::Found(0)),
+        100,
+        Instant::now() - Duration::from_millis(1),
+    );
+    assert!(v.rejected.is_empty(), "{:?}", v.rejected);
+    let d = v.links[0].detail.as_ref().unwrap();
+    assert_eq!(
+        (d.status, d.reason.as_deref(), d.found),
+        (LinkStatus::Unverified, Some("budget"), None)
+    );
+}
+
+#[test]
+fn many_text_keys_are_checked_within_the_deadline() {
+    // 60 tables keyed by text identifiers of one shape: every pair is a candidate both ways,
+    // and each parent holds 2 000 rows; the check must finish near its deadline, not after
+    let n = 60;
+    let tables: Vec<ContainerInfo> = (0..n)
+        .map(|i| {
+            let mut t = table(
+                &format!("t{i}"),
+                &[(&format!("k{i}"), "text", true), ("ref", "text", false)],
+            );
+            for f in &mut t.fields {
+                f.profile = Some(aikoql_ingestion::FieldProfile {
+                    distinct: Some(2_000),
+                    semantic_types: Some(vec![aikoql_ingestion::TypeCandidate {
+                        semantic_type: aikoql_ingestion::SemanticType::Identifier,
+                        matched: 2_000,
+                        of: 2_000,
+                        detector: "test".into(),
+                        version: "1".into(),
+                    }]),
+                    ..Default::default()
+                });
+            }
+            t
+        })
+        .collect();
+    let mut case = Case::new(meta(tables));
+    for i in 0..n {
+        let vals = (0..2_000)
+            .map(|j| {
+                vec![
+                    Some(format!("id{i}-{j}")),
+                    Some(format!("id{}-{j}", (i + 1) % n)),
+                ]
+            })
+            .collect();
+        case = case.keep(
+            &format!("t{i}"),
+            rows(&[&format!("k{i}"), "ref"], vals, true),
+        );
+    }
+    let budget = Duration::from_millis(300);
+    let started = Instant::now();
+    let v = case.run(&mut Fake::new(Probed::Found(0)), 100, started + budget);
+    let took = started.elapsed();
+    assert!(v.links.len() + v.rejected.len() > n, "{}", v.links.len());
+    assert!(took < budget * 4, "{took:?}");
+}

@@ -173,6 +173,10 @@ pub fn verify_links(
     let (dropped, even) = orient(candidates);
     let mut out = Verified::default();
     let mut names: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+    // each parent key's values, built once however many candidates point at it
+    let mut key_sets: BTreeMap<(String, Vec<String>), BTreeSet<Vec<&str>>> = BTreeMap::new();
+    // and each child column's values, read once however many parents it may point at
+    let mut child_sets: BTreeMap<(String, Vec<String>), Option<ChildValues>> = BTreeMap::new();
     let mut kept_candidates = Vec::new();
     // (candidate index, status, reason, method, found, checked, cardinality)
     let mut checks = Vec::new();
@@ -181,8 +185,15 @@ pub fn verify_links(
             continue;
         }
         kept_candidates.push(c.clone());
-        let child = input.kept.get(&c.child);
-        let values = child.and_then(|k| child_values(k, &c.child_cols, input.max_chars));
+        let values = child_sets
+            .entry((c.child.clone(), c.child_cols.clone()))
+            .or_insert_with(|| {
+                input
+                    .kept
+                    .get(&c.child)
+                    .and_then(|k| child_values(k, &c.child_cols, input.max_chars))
+            })
+            .as_ref();
         let cardinality = values.as_ref().and_then(|v| {
             if v.repeats {
                 Some(Cardinality::ManyToOne)
@@ -209,16 +220,19 @@ pub fn verify_links(
                 .is_some_and(|p| p.complete && p.rows.is_empty());
             let measured = if empty {
                 Err("empty_parent")
-            } else if let Some((p, at)) = parent {
-                let keys: BTreeSet<Vec<&str>> = p
-                    .rows
-                    .iter()
-                    .filter_map(|r| {
-                        at.iter()
-                            .map(|&i| r.get(i).and_then(|v| v.as_deref()))
+            } else if let Some((p, at)) = parent.filter(|_| Instant::now() < input.deadline) {
+                let keys = key_sets
+                    .entry((c.parent.clone(), c.parent_cols.clone()))
+                    .or_insert_with(|| {
+                        p.rows
+                            .iter()
+                            .filter_map(|r| {
+                                at.iter()
+                                    .map(|&i| r.get(i).and_then(|v| v.as_deref()))
+                                    .collect()
+                            })
                             .collect()
-                    })
-                    .collect();
+                    });
                 let hit = d
                     .iter()
                     .filter(|t| keys.contains(&t.iter().map(String::as_str).collect::<Vec<_>>()))

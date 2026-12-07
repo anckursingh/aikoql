@@ -265,7 +265,12 @@ pub(crate) fn latest_links(
         return Ok(None);
     };
     let record = json_of(&ko, "record");
-    let unreadable = || format!("source {}: the stored link check is unreadable", src.name);
+    let unreadable = || {
+        format!(
+            "source {}: the stored link check is unreadable; profile the source again",
+            src.name
+        )
+    };
     let read = |key: &str| -> Result<Vec<aikoql_ingestion::LinkSuggestion>, String> {
         record[key]
             .as_array()
