@@ -232,7 +232,8 @@ child's sampled values are then compared with the parent's key:
   parent's key holds, each value cast to the key column's own type, so the key's index answers.
 
 More than 10% of the child's values missing from the parent rejects the link (`reason: "dangling"`).
-A parent read only in part, a spent budget, an excluded key or an engine that cannot be asked leaves the
+A parent read only in part, a parent read in full that holds no row (`empty_parent`), a spent budget, an
+excluded key or an engine that cannot be asked leaves the
 link **unverified**, never rejected, and an unverified link scores no higher than the name rule's 0.7.
 Two keys that could reference each other equally well (`a.x → b.x` and `b.x → a.x`) are both checked:
 a way the values contradict is rejected, and if both ways hold, both stay unverified with

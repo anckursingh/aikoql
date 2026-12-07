@@ -628,3 +628,33 @@ fn a_pair_that_could_run_either_way_is_still_checked_against_the_values() {
     );
     assert!(v.links[0].detail.as_ref().unwrap().reason.is_none());
 }
+
+#[test]
+fn a_parent_with_no_rows_is_no_evidence_against_a_link() {
+    let m = orders();
+    let case = Case::new(m)
+        .keep("customers", rows(&["customer_id"], vec![], true))
+        .keep(
+            "orders",
+            rows(
+                &["order_id", "customer_id"],
+                vec![vec![Some("1".into()), Some("7".into())]],
+                true,
+            ),
+        );
+    // the engine would say none of them are there: still not a contradiction
+    let mut probe = Fake::new(Probed::Found(0));
+    let v = case.verify(&mut probe);
+    assert!(v.rejected.is_empty(), "{:?}", v.rejected);
+    let l = v
+        .links
+        .iter()
+        .find(|l| l.from == "db.orders.customer_id")
+        .expect("the link stays");
+    let d = l.detail.as_ref().unwrap();
+    assert_eq!(
+        (d.status, d.reason.as_deref(), d.found),
+        (LinkStatus::Unverified, Some("empty_parent"), None)
+    );
+    assert!(probe.asked.is_empty(), "an empty parent is never probed");
+}

@@ -1,0 +1,20 @@
+
+running 1 test
+a_parent_with_no_rows_is_no_evidence_against_a_link --- FAILED
+
+failures:
+
+---- a_parent_with_no_rows_is_no_evidence_against_a_link stdout ----
+
+thread 'a_parent_with_no_rows_is_no_evidence_against_a_link' (28306586) panicked at crates/ingestion/tests/ontology_link_verify.rs:644:5:
+[LinkSuggestion { name: "for_customer", from: "db.orders.customer_id", to: "db.customers.customer_id", confidence: 0.45, evidence: ["customer_id (same_key) of orders names the key of customers (customer_id)"], detail: Some(LinkDetail { predicate: "customer", join_from: ["db.orders.customer_id"], join_to: ["db.customers.customer_id"], cardinality: Some(OneToOne), signals: [("same_key", 0.9), ("inclusion", 0.0)], score: 0.45, status: Rejected, reason: Some("dangling"), method: "in_memory", checked: 1, found: Some(0), observed_at: 42 }) }]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    a_parent_with_no_rows_is_no_evidence_against_a_link
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 14 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql-ingestion --test ontology_link_verify`
+EXIT=101

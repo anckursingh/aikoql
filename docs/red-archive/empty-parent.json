@@ -1,0 +1,9 @@
+{
+  "id": "empty-parent",
+  "pre_fix_commit": "a378f19075a6db068ae0be429cee9c6ac276329c",
+  "command": "cargo test -q -p aikoql-ingestion --test ontology_link_verify -- no_rows",
+  "captured_at": "2026-12-07T20:42:59Z",
+  "captured_head": "a378f19075a6db068ae0be429cee9c6ac276329c",
+  "exit_code": 101,
+  "note": "A parent read in full with no rows rejected every link to it as dangling. Found in the dev breakdown (Spider sakila_1: store, staff, language hold no rows)."
+}

@@ -202,7 +202,14 @@ pub fn verify_links(
                 .get(&c.parent)
                 .filter(|p| p.complete && same_kind(input, c))
                 .and_then(|p| columns_of(p, &c.parent_cols).map(|at| (p, at)));
-            let measured = if let Some((p, at)) = parent {
+            // a parent read in full that holds no row says nothing about what references it
+            let empty = input
+                .kept
+                .get(&c.parent)
+                .is_some_and(|p| p.complete && p.rows.is_empty());
+            let measured = if empty {
+                Err("empty_parent")
+            } else if let Some((p, at)) = parent {
                 let keys: BTreeSet<Vec<&str>> = p
                     .rows
                     .iter()
