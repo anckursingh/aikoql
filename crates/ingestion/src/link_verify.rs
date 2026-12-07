@@ -128,9 +128,10 @@ fn same_kind(input: &VerifyInput, c: &LinkCandidate) -> bool {
     })
 }
 
-/// Exact reverse pairs (A.x -> B.y and B.y -> A.x): the better-named one stands, the other goes;
-/// an even pair is kept, unverified, since nothing says which way the reference runs.
-fn orient(candidates: &[LinkCandidate]) -> (BTreeSet<usize>, BTreeSet<usize>) {
+/// Exact reverse pairs (A.x -> B.y and B.y -> A.x): the better-named one stands, the other goes.
+/// An even pair is kept and both ways are checked: the values may settle which way it runs.
+/// Returns the dropped indexes and, for each half of an even pair, its other half.
+fn orient(candidates: &[LinkCandidate]) -> (BTreeSet<usize>, BTreeMap<usize, usize>) {
     let end = |t: &str, cols: &[String]| {
         let mut c = cols.to_vec();
         c.sort();
@@ -143,7 +144,7 @@ fn orient(candidates: &[LinkCandidate]) -> (BTreeSet<usize>, BTreeSet<usize>) {
             i,
         );
     }
-    let (mut dropped, mut even) = (BTreeSet::new(), BTreeSet::new());
+    let (mut dropped, mut even) = (BTreeSet::new(), BTreeMap::new());
     for (i, c) in candidates.iter().enumerate() {
         let back = (end(&c.parent, &c.parent_cols), end(&c.child, &c.child_cols));
         let Some(&j) = at.get(&back) else { continue };
@@ -155,7 +156,7 @@ fn orient(candidates: &[LinkCandidate]) -> (BTreeSet<usize>, BTreeSet<usize>) {
                 dropped.insert(i);
             }
             std::cmp::Ordering::Equal => {
-                even.insert(i);
+                even.insert(i, j);
             }
             std::cmp::Ordering::Greater => {}
         }
@@ -173,6 +174,8 @@ pub fn verify_links(
     let mut out = Verified::default();
     let mut names: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
     let mut kept_candidates = Vec::new();
+    // (candidate index, status, reason, method, found, checked, cardinality)
+    let mut checks = Vec::new();
     for (i, c) in candidates.iter().enumerate() {
         if dropped.contains(&i) {
             continue;
@@ -190,16 +193,10 @@ pub fn verify_links(
         let checked = values.as_ref().map_or(0, |v| v.distinct.len() as u64);
         // (status, reason, method, found)
         let unverified = |why: &str| (LinkStatus::Unverified, Some(why.to_string()), "none", None);
-        let (status, reason, method, found) = if even.contains(&i) {
-            unverified("direction")
-        } else if values.is_none() {
-            unverified("not_read")
-        } else if checked == 0 {
-            unverified("no_values")
-        } else if c.parent_cols.iter().any(|k| (input.excluded)(&c.parent, k)) {
-            unverified("excluded")
-        } else {
-            let d = &values.as_ref().expect("checked above").distinct;
+        let (status, reason, method, found) = if let Some(v) = values.as_ref().filter(|_| {
+            checked > 0 && !c.parent_cols.iter().any(|k| (input.excluded)(&c.parent, k))
+        }) {
+            let d = &v.distinct;
             let parent = input
                 .kept
                 .get(&c.parent)
@@ -256,7 +253,27 @@ pub fn verify_links(
                     }
                 }
             }
+        } else if values.is_none() {
+            unverified("not_read")
+        } else if checked == 0 {
+            unverified("no_values")
+        } else {
+            unverified("excluded")
         };
+        checks.push((i, status, reason, method, found, checked, cardinality));
+    }
+    let rejected: BTreeSet<usize> = checks
+        .iter()
+        .filter(|x| x.1 == LinkStatus::Rejected)
+        .map(|x| x.0)
+        .collect();
+    for (i, mut status, mut reason, method, found, checked, cardinality) in checks {
+        let c = &candidates[i];
+        // both ways hold: nothing says which way the reference runs
+        if status == LinkStatus::Verified && even.get(&i).is_some_and(|j| !rejected.contains(j)) {
+            status = LinkStatus::Unverified;
+            reason = Some("direction".into());
+        }
         let mut signals = vec![(c.rule.to_string(), c.score)];
         if let Some(hit) = found {
             signals.push(("inclusion".into(), hit as f64 / checked as f64));

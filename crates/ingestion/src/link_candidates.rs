@@ -169,8 +169,8 @@ fn field<'a>(c: &'a ContainerInfo, name: &str) -> Option<&'a FieldInfo> {
 }
 
 /// Every candidate of one source, best first, at most `max`; and how many more were cut.
-/// `keys` maps each container to its unique key columns (declared, or the guess the server
-/// shows); a container without one is never a parent.
+/// `keys` maps each container to the unique key the source declares (see `declared_identity`);
+/// a container without one is never a parent.
 pub fn link_candidates(
     meta: &ConnectorMetadata,
     keys: &BTreeMap<String, Vec<String>>,

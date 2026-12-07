@@ -1,0 +1,9 @@
+{
+  "id": "even-pair-checked",
+  "pre_fix_commit": "a7caa3f4dd4338842b91df94f524cb523b8a3157",
+  "command": "cargo test -q -p aikoql-ingestion --test ontology_link_verify -- either_way",
+  "captured_at": "2026-12-07T20:30:21Z",
+  "captured_head": "a7caa3f4dd4338842b91df94f524cb523b8a3157",
+  "exit_code": 101,
+  "note": "A pair that could run either way (equal scores both ways) was left unverified without looking at the values, so two disjoint key sets stood as two links. Found by the dev error breakdown: most profile-mode false positives were such pairs."
+}

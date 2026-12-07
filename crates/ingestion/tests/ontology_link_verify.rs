@@ -580,3 +580,51 @@ fn seeded_values_never_reject_without_a_measured_count() {
         }
     }
 }
+
+#[test]
+fn a_pair_that_could_run_either_way_is_still_checked_against_the_values() {
+    let pair = |left: std::ops::Range<u64>, right: std::ops::Range<u64>| {
+        let m = meta(vec![
+            table("left_side", &[("member_id", "integer", true)]),
+            table("right_side", &[("member_id", "integer", true)]),
+        ]);
+        Case::new(m)
+            .keep("left_side", rows(&["member_id"], ints(left), true))
+            .keep("right_side", rows(&["member_id"], ints(right), true))
+            .verify(&mut Fake::new(Probed::Found(0)))
+    };
+    let ends = |ls: &[aikoql_ingestion::LinkSuggestion]| -> Vec<(String, String, LinkStatus)> {
+        ls.iter()
+            .map(|l| {
+                (
+                    l.from.clone(),
+                    l.to.clone(),
+                    l.detail.as_ref().unwrap().status,
+                )
+            })
+            .collect()
+    };
+    // two keys with no value in common: neither references the other
+    let v = pair(1..6, 100..106);
+    assert!(v.links.is_empty(), "{:?}", ends(&v.links));
+    assert_eq!(v.rejected.len(), 2, "{:?}", ends(&v.rejected));
+    // every left key is a right key, not the other way: the data says which way it runs
+    let v = pair(1..6, 1..11);
+    assert_eq!(
+        ends(&v.links),
+        [(
+            "db.left_side.member_id".to_string(),
+            "db.right_side.member_id".to_string(),
+            LinkStatus::Verified
+        )]
+    );
+    assert_eq!(
+        ends(&v.rejected),
+        [(
+            "db.right_side.member_id".to_string(),
+            "db.left_side.member_id".to_string(),
+            LinkStatus::Rejected
+        )]
+    );
+    assert!(v.links[0].detail.as_ref().unwrap().reason.is_none());
+}

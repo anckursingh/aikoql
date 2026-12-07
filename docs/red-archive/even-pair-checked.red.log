@@ -1,0 +1,20 @@
+
+running 1 test
+a_pair_that_could_run_either_way_is_still_checked_against_the_values --- FAILED
+
+failures:
+
+---- a_pair_that_could_run_either_way_is_still_checked_against_the_values stdout ----
+
+thread 'a_pair_that_could_run_either_way_is_still_checked_against_the_values' (28245860) panicked at crates/ingestion/tests/ontology_link_verify.rs:603:5:
+[("db.left_side.member_id", "db.right_side.member_id", Unverified), ("db.right_side.member_id", "db.left_side.member_id", Unverified)]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    a_pair_that_could_run_either_way_is_still_checked_against_the_values
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 13 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql-ingestion --test ontology_link_verify`
+EXIT=101

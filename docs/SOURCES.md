@@ -234,6 +234,9 @@ child's sampled values are then compared with the parent's key:
 More than 10% of the child's values missing from the parent rejects the link (`reason: "dangling"`).
 A parent read only in part, a spent budget, an excluded key or an engine that cannot be asked leaves the
 link **unverified**, never rejected, and an unverified link scores no higher than the name rule's 0.7.
+Two keys that could reference each other equally well (`a.x → b.x` and `b.x → a.x`) are both checked:
+a way the values contradict is rejected, and if both ways hold, both stay unverified with
+`reason: "direction"`, since nothing says which way the reference runs.
 The check has its own deadline inside the source's timeout, at most 200 engine probes of at most 2 s each,
 and holds at most 64 MiB of read rows; nothing it stores holds a value, only names, counts and ratios.
 
