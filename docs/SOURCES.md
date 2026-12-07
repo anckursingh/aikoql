@@ -270,6 +270,11 @@ its own tenant, and a token with no tenant records only untenanted sources.
   warning and the run records the deterministic result alone. Kept answers are semantic-type proposals
   with basis `model_assisted`, the model's provider and name as evidence, and no score; the run's
   policies record `type_model/<prompt version>:<model>`. The reply's `type_model` says what happened.
+  Whether it helps depends on the model. On 200 sampled benchmark columns the detectors alone get 175
+  right; with Claude Sonnet 5.5 the run got 178, with Claude Haiku 5.5 171, and with DeepSeek flash 135
+  (2026-12-07, `benchmarks/results/ontology/2026-12-07-type-model-dev.json`). Use a model that answers
+  without extended thinking: with thinking on, one request took up to a minute and runs at the default
+  budget were dropped (for DeepSeek, the model name `deepseek-chat` answers with thinking off).
 - **Merge suggestions** stop at the best 200 by score, in the preview and in a run alike; past that, both
   say how many were left out (`ONT-GOV-003`).
 
