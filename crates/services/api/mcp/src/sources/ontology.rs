@@ -539,10 +539,18 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
         .filter(|s| !links.iter().any(|l| l.from == s.from && l.name == s.name))
         .map(aikoql_ingestion::link_json)
         .collect();
+    // what was measured, never a score to sort or accept a rejected link by
     let rejected_links: Vec<J> = chosen
         .rejected
         .iter()
-        .map(aikoql_ingestion::link_json)
+        .map(|l| {
+            let mut j = aikoql_ingestion::link_json(l);
+            if let Some(o) = j.as_object_mut() {
+                o.remove("score");
+                o.remove("confidence");
+            }
+            j
+        })
         .collect();
     let published = published_view(existing_json.as_ref(), &inputs);
     // a key the ontology already holds is marked, a link it already holds is not proposed again

@@ -19,7 +19,7 @@ pub const MAX_DANGLING: f64 = 0.1;
 
 /// The most an unverified link scores: the name rule's own confidence, since nothing but its name
 /// stands behind it. Only values a link was checked against can score it higher.
-pub const UNVERIFIED_MAX: f64 = 0.7;
+pub const UNVERIFIED_MAX: f64 = crate::ontology_suggest::NAME_RULE_CONFIDENCE as f64;
 
 /// What a key probe found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -197,6 +197,7 @@ fn links_body(r: &super::introspect::LinkRecord) -> (J, String) {
         "junctions": v.junctions,
         "candidates_cut": r.candidates_cut,
         "kept_cut": r.kept_cut,
+        "considered": r.considered,
         "probes": v.probes,
         "probes_cut": v.probes_cut,
     });
@@ -246,6 +247,7 @@ pub(crate) struct StoredLinks {
     pub links: Vec<aikoql_ingestion::LinkSuggestion>,
     pub rejected: Vec<aikoql_ingestion::LinkSuggestion>,
     pub junctions: Vec<String>,
+    pub considered: Vec<String>,
     pub digest: String,
 }
 
@@ -276,13 +278,15 @@ pub(crate) fn latest_links(
         links: read("links")?,
         rejected: read("rejected")?,
         junctions: serde_json::from_value(record["junctions"].clone()).map_err(|_| unreadable())?,
+        considered: serde_json::from_value(record["considered"].clone())
+            .map_err(|_| unreadable())?,
         digest: text(&ko, "digest").unwrap_or_default().to_string(),
     }))
 }
 
 /// The links one set of sources offers, the same for preview and a recorded run: within a source
-/// whose link check applies, the checked links replace the name rule's; across sources, the name
-/// rule's stand.
+/// whose link check applies, the checked links replace the name rule's from the columns it
+/// considered; from any other column, and across sources, the name rule's stand.
 pub(crate) struct ChosenLinks {
     pub links: Vec<aikoql_ingestion::LinkSuggestion>,
     pub rejected: Vec<aikoql_ingestion::LinkSuggestion>,
@@ -316,8 +320,9 @@ pub(crate) fn choose_links(
                     .map(move |f| format!("{}.{}.{}", src.name, c.name, f.name))
             })
             .collect();
+        let considered: std::collections::BTreeSet<&String> = stored.considered.iter().collect();
         out.links
-            .retain(|l| !(paths.contains(&l.from) && paths.contains(&l.to)));
+            .retain(|l| !(considered.contains(&l.from) && paths.contains(&l.to)));
         out.links.extend(stored.links);
         out.rejected.extend(stored.rejected);
         out.junctions.extend(stored.junctions);

@@ -474,6 +474,9 @@ pub(crate) struct LinkRecord {
     pub candidates_cut: usize,
     /// Containers whose rows were not kept, past the memory cap.
     pub kept_cut: usize,
+    /// `source.container.field` of every child column the check considered: the name rule's
+    /// links from any other column stand.
+    pub considered: Vec<String>,
 }
 
 struct ProfileArgs {
@@ -776,8 +779,9 @@ impl aikoql_ingestion::KeyProbe for SqliteProbe<'_> {
 const MAX_PROBES: usize = 200;
 /// The most one probe may take.
 const PROBE_MS: u64 = 2_000;
-/// The most read rows held for verification, over all containers; past it a container's rows are
-/// dropped and its links are left unverified.
+/// The most memory read rows held for verification take, over all containers, counting each
+/// cell's own size as well as its text; past it a container's rows are dropped and its links are
+/// left unverified.
 const MAX_KEPT_BYTES: u64 = 64 << 20;
 
 /// Whether `exclude` covers field `f` of container `t`: an excluded path covers its children ("p"
@@ -846,10 +850,19 @@ fn verify_source(
         .iter()
         .filter(|(n, p)| p.profile.rows_read > 0 && !kept.contains_key(*n))
         .count();
+    let considered: std::collections::BTreeSet<String> = candidates
+        .iter()
+        .flat_map(|c| {
+            c.child_cols
+                .iter()
+                .map(|col| format!("{}.{}.{col}", a.source, c.child))
+        })
+        .collect();
     profiles.links = Some(LinkRecord {
         verified,
         candidates_cut,
         kept_cut,
+        considered: considered.into_iter().collect(),
     });
 }
 
@@ -1039,8 +1052,15 @@ fn profile_containers(
                         }
                     }
                     // the rows stay in memory, without an excluded column, until links are checked
-                    if kept_bytes.saturating_add(s.bytes) <= MAX_KEPT_BYTES {
-                        kept_bytes += s.bytes;
+                    // a one-character value still costs a cell, and each row a vector
+                    let cells = s.rows.iter().map(Vec::len).sum::<usize>();
+                    let cost = s.bytes.saturating_add(
+                        (cells * std::mem::size_of::<Option<String>>()
+                            + s.rows.len() * std::mem::size_of::<Vec<Option<String>>>())
+                            as u64,
+                    );
+                    if kept_bytes.saturating_add(cost) <= MAX_KEPT_BYTES {
+                        kept_bytes += cost;
                         let at: Vec<usize> =
                             (0..names.len()).filter(|&i| !excluded(&names[i])).collect();
                         let rows = s

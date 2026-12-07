@@ -1976,6 +1976,12 @@ mod tests {
                 );
                 let r = link_in(&p["rejected_links"], "shop.returns.order_id").unwrap();
                 assert_eq!(r["verification"]["reason"], "dangling");
+                // a rejected link carries what was measured, never a score to sort or accept it by
+                assert!(
+                    r.get("score").is_none() && r.get("confidence").is_none(),
+                    "{r}"
+                );
+                assert!(r["verification"]["found"].is_u64(), "{r}");
 
                 record_shop(k);
                 let recorded = link_proposals_of(k);
@@ -2109,6 +2115,43 @@ mod tests {
                         .is_none_or(|r| r.as_array().is_some_and(|a| a.is_empty())),
                     "{theirs}"
                 );
+            },
+        );
+    }
+
+    #[test]
+    fn a_profile_run_never_hides_a_name_rule_link_its_check_did_not_consider() {
+        use crate::sources::testkit::{make, tmp_db};
+        // no declared key: the name rule links to a guessed key the check does not take as a parent
+        let db = tmp_db("unconsidered");
+        make(
+            &db,
+            "CREATE TABLE customer (customer_id INTEGER, email TEXT);
+             CREATE TABLE invoice (invoice_id INTEGER, customer_id INTEGER, total REAL);
+             INSERT INTO customer VALUES (1, 'a'), (2, 'b');
+             INSERT INTO invoice VALUES (1, 1, 2.5), (2, 2, 3.5);",
+        );
+        let froms = |k: &Kernel| -> BTreeSet<String> {
+            link_proposals_of(k)
+                .iter()
+                .map(|p| cand(p, "from"))
+                .collect()
+        };
+        with_shop(
+            &db,
+            |_| {},
+            |k| {
+                // a recorded run proposes links to guessed keys too (preview shows declared ones only);
+                // a fresh kernel per mode
+                discover(k, "schema", None);
+                record_shop(k);
+                let named = froms(k);
+                assert!(named.contains("shop.invoice.customer_id"), "{named:?}");
+                let k2 = kernel();
+                discover(&k2, "profile", None);
+                record_shop(&k2);
+                let after = froms(&k2);
+                assert!(named.is_subset(&after), "{named:?} vs {after:?}");
             },
         );
     }

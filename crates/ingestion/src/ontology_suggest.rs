@@ -353,6 +353,9 @@ pub struct LinkSuggestion {
 /// The policy of a link checked against its source's values.
 pub const LINKS_POLICY: &str = "suggest_links/2";
 
+/// What the name rule scores every link it suggests.
+pub const NAME_RULE_CONFIDENCE: f32 = 0.7;
+
 /// How many rows of the child one row of the parent can have.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cardinality {
@@ -560,7 +563,7 @@ pub fn suggest_links(
                     name,
                     from: format!("{from_key}.{}", f.name),
                     to: format!("{to_key}.{to_col}"),
-                    confidence: 0.7,
+                    confidence: NAME_RULE_CONFIDENCE,
                     evidence: vec![why],
                     detail: None,
                 });
