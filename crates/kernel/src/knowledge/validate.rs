@@ -30,6 +30,9 @@ impl Findings {
 pub(crate) fn diagnostics(def: &OntologyDef) -> Vec<Diagnostic> {
     let mut f = Findings(BTreeSet::new());
     structure(def, &mut f);
+    for (i, code) in crate::knowledge::metric_check::check(def).codes {
+        f.add(code, "metrics", i);
+    }
     f.0.into_iter()
         .map(|(s, i, code)| {
             Diagnostic::new(code, None, ORDER[s])

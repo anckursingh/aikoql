@@ -1,0 +1,106 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.08s
+     Running tests/ontology_metric_types.rs (target/debug/deps/ontology_metric_types-737cf104e10a18c5)
+
+running 12 tests
+test compare_type_mismatch_rejected ... FAILED
+test currency_conversion_needs_a_declared_rate_table ... FAILED
+test aggregates_do_not_nest_and_rows_do_not_escape ... FAILED
+test decimal_precision_and_scale_bounded ... FAILED
+test mixing_currencies_without_conversion_rejected ... FAILED
+test null_arithmetic_is_nullable ... FAILED
+test float_only_from_explicit_cast ... FAILED
+test the_shop_metrics_have_types ... FAILED
+test mixing_units_rejected ... FAILED
+test static_division_by_zero_warns ... FAILED
+test unknown_function_rejected ... FAILED
+test time_bucket_needs_timestamp_tz ... FAILED
+
+failures:
+
+---- compare_type_mismatch_rejected stdout ----
+
+thread 'compare_type_mismatch_rejected' (30346730) panicked at crates/kernel/tests/ontology_metric_types.rs:374:5:
+assertion failed: filtered(cmp(CmpOp::Eq, prop("Order", "status"),
+            lit(Literal::Int(7)))).contains(&at("ONT-TYPE-001"))
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- currency_conversion_needs_a_declared_rate_table stdout ----
+
+thread 'currency_conversion_needs_a_declared_rate_table' (30346731) panicked at crates/kernel/tests/ontology_metric_types.rs:279:5:
+assertion failed: codes(convert("FxRate", "USD",
+            sum("amount"))).contains(&"ONT-TYPE-007".into())
+
+---- aggregates_do_not_nest_and_rows_do_not_escape stdout ----
+
+thread 'aggregates_do_not_nest_and_rows_do_not_escape' (30346729) panicked at crates/kernel/tests/ontology_metric_types.rs:417:5:
+assertion failed: codes(agg(AggFunc::Sum, sum("amount"))).contains(&"ONT-TYPE-010".into())
+
+---- decimal_precision_and_scale_bounded stdout ----
+
+thread 'decimal_precision_and_scale_bounded' (30346732) panicked at crates/kernel/tests/ontology_metric_types.rs:201:5:
+assertion failed: codes(wide).contains(&"ONT-TYPE-005".into())
+
+---- mixing_currencies_without_conversion_rejected stdout ----
+
+thread 'mixing_currencies_without_conversion_rejected' (30346734) panicked at crates/kernel/tests/ontology_metric_types.rs:142:5:
+assertion failed: codes(bin(ArithOp::Add, sum("amount"),
+            sum("price_usd"))).contains(&"ONT-TYPE-003".into())
+
+---- null_arithmetic_is_nullable stdout ----
+
+thread 'null_arithmetic_is_nullable' (30346736) panicked at crates/kernel/tests/ontology_metric_types.rs:106:40:
+typed
+
+---- float_only_from_explicit_cast stdout ----
+
+thread 'float_only_from_explicit_cast' (30346733) panicked at crates/kernel/tests/ontology_metric_types.rs:185:5:
+assertion failed: codes(bin(ArithOp::Add, sum("score"),
+            lit(Literal::Int(1)))).contains(&"ONT-TYPE-004".into())
+
+---- the_shop_metrics_have_types stdout ----
+
+thread 'the_shop_metrics_have_types' (30346738) panicked at crates/kernel/tests/ontology_metric_types.rs:117:10:
+no entry found for key
+
+---- mixing_units_rejected stdout ----
+
+thread 'mixing_units_rejected' (30346735) panicked at crates/kernel/tests/ontology_metric_types.rs:157:5:
+assertion failed: codes(bin(ArithOp::Add, sum("quantity"),
+            sum("weight"))).contains(&"ONT-TYPE-002".into())
+
+---- static_division_by_zero_warns stdout ----
+
+thread 'static_division_by_zero_warns' (30346737) panicked at crates/kernel/tests/ontology_metric_types.rs:247:9:
+assertion `left == right` failed
+  left: []
+ right: ["ONT-METRIC-002"]
+
+---- unknown_function_rejected stdout ----
+
+thread 'unknown_function_rejected' (30346740) panicked at crates/kernel/tests/ontology_metric_types.rs:270:9:
+Call { function: "exec", args: [Agg { func: Sum, arg: Property { class: "Order", property: "amount" }, filter: None }] }
+
+---- time_bucket_needs_timestamp_tz stdout ----
+
+thread 'time_bucket_needs_timestamp_tz' (30346739) panicked at crates/kernel/tests/ontology_metric_types.rs:343:9:
+
+
+
+failures:
+    aggregates_do_not_nest_and_rows_do_not_escape
+    compare_type_mismatch_rejected
+    currency_conversion_needs_a_declared_rate_table
+    decimal_precision_and_scale_bounded
+    float_only_from_explicit_cast
+    mixing_currencies_without_conversion_rejected
+    mixing_units_rejected
+    null_arithmetic_is_nullable
+    static_division_by_zero_warns
+    the_shop_metrics_have_types
+    time_bucket_needs_timestamp_tz
+    unknown_function_rejected
+
+test result: FAILED. 0 passed; 12 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test ontology_metric_types`
+EXIT=101

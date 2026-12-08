@@ -1,0 +1,9 @@
+{
+  "id": "ontology-metric-types",
+  "pre_fix_commit": "df8c0941aea2fa592a4851548ff152ad39812a45",
+  "command": "cargo test -p aikoql-kernel --test ontology_metric_types",
+  "captured_at": "2026-12-08T16:26:59Z",
+  "captured_head": "df8c0941aea2fa592a4851548ff152ad39812a45",
+  "exit_code": 101,
+  "note": "No type checker: metrics mixing currencies or units, floats with exact numbers, decimals past 38 places, unknown functions, conversions without a rate table, time buckets without a zone, non-boolean filters and nested aggregates were accepted, and metric_types() gave nothing."
+}

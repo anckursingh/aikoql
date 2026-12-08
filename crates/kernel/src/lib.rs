@@ -37,6 +37,7 @@ pub mod knowledge {
     pub mod evidence;
     pub mod kom;
     pub mod metric;
+    pub(crate) mod metric_check;
     pub mod notify;
     pub mod ontology;
     pub mod proposal;

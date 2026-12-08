@@ -77,8 +77,8 @@ fn shop2() -> OntologyDef {
     def.property_defs.insert("price_usd".into(), price);
     def.property_defs.get_mut("weight").unwrap().unit = Some("g".into());
     def.property_defs.get_mut("quantity").unwrap().unit = Some("pcs".into());
-    def.property_defs.get_mut("wide_a").unwrap().decimal = Some((30, 2));
-    def.property_defs.get_mut("wide_b").unwrap().decimal = Some((20, 2));
+    def.property_defs.get_mut("wide_a").unwrap().decimal = Some((30, 20));
+    def.property_defs.get_mut("wide_b").unwrap().decimal = Some((20, 20));
     def
 }
 
@@ -197,8 +197,18 @@ fn float_only_from_explicit_cast() {
 
 #[test]
 fn decimal_precision_and_scale_bounded() {
+    // precision is capped at 38 (a larger value fails when it is computed), but a product's
+    // scale is exact: 20 + 20 places cannot be held
     let wide = bin(ArithOp::Mul, sum("wide_a"), sum("wide_b"));
     assert!(codes(wide).contains(&"ONT-TYPE-005".into()));
+    let t = ty(bin(ArithOp::Mul, sum("amount"), lit(Literal::Int(2))));
+    assert_eq!(
+        t.kind,
+        Kind::Decimal {
+            precision: 38,
+            scale: 2
+        }
+    );
     let forty = format!("{}.1", "9".repeat(38));
     assert!(codes(bin(
         ArithOp::Add,
@@ -215,7 +225,7 @@ fn decimal_precision_and_scale_bounded() {
     let t = ty(bin(
         ArithOp::Add,
         sum("amount"),
-        lit(Literal::Decimal("0.125".into())),
+        tagged(Literal::Decimal("0.125".into()), None, Some("EUR")),
     ));
     assert_eq!(
         t.kind,

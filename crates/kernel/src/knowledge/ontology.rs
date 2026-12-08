@@ -1030,7 +1030,7 @@ impl OntologyDef {
 
     /// The result type of every metric that type-checks, by id.
     pub fn metric_types(&self) -> BTreeMap<String, crate::knowledge::metric::SemType> {
-        BTreeMap::new()
+        crate::knowledge::metric_check::check(self).types
     }
 
     /// Validate the ontology definition for internal consistency.

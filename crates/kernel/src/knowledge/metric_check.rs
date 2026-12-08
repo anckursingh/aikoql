@@ -1,0 +1,688 @@
+//! The metric type checker.
+//!
+//! Every metric expression gets a [`SemType`]. The rules:
+//! - units and currencies never mix: `+`, `-` and comparisons need equal tags; `*` takes at most
+//!   one tag; `/` cancels equal tags and refuses a tag in the denominator alone;
+//! - a float comes only from a float property or an explicit `cast`; it never meets another
+//!   numeric kind without one;
+//! - decimals keep an exact scale; precision is capped at 38 digits, as SQL engines do, and a
+//!   value past it fails when computed. A declared precision or scale out of range, or a product
+//!   needing more than 38 places, is refused here;
+//! - aggregates skip nulls; any operand that may be null makes the result nullable; division may
+//!   give null (by zero), and a literal zero divisor is reported;
+//! - only `cast`, `time_bucket` and `convert_currency` may be called.
+//!
+//! Metrics are checked in dependency order, without recursion from one metric into another, so
+//! a long chain of metrics never deepens the stack. Metrics in a cycle are left untyped.
+
+use crate::knowledge::definitions::{MetricDef, SemanticRef};
+use crate::knowledge::metric::{
+    is_decimal, AggFunc, ArithOp, CmpOp, Kind, Literal, MetricExpr, SemType,
+};
+use crate::knowledge::ontology::OntologyDef;
+use crate::knowledge::validate::{has_property, nodes};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+const MAX_PRECISION: u32 = 38;
+const DIV_MIN_SCALE: u32 = 6;
+const TIME_GRAINS: [&str; 6] = ["hour", "day", "week", "month", "quarter", "year"];
+
+/// What the checker found: codes per metric index, and the type of each metric that checked.
+pub(crate) struct Checked {
+    pub codes: Vec<(usize, &'static str)>,
+    pub types: BTreeMap<String, SemType>,
+}
+
+/// The metrics' indices in dependency order (a metric after every metric it refers to), and the
+/// indices left over because they sit on or behind a cycle.
+pub(crate) fn dependency_order(metrics: &[MetricDef]) -> (Vec<usize>, BTreeSet<usize>) {
+    let mut by_id: BTreeMap<&str, usize> = BTreeMap::new();
+    for (i, m) in metrics.iter().enumerate() {
+        by_id.entry(m.id.as_str()).or_insert(i);
+    }
+    let deps: Vec<BTreeSet<usize>> = metrics
+        .iter()
+        .map(|m| {
+            std::iter::once(&m.expression)
+                .chain(m.filters.iter())
+                .flat_map(nodes)
+                .filter_map(|n| match n {
+                    MetricExpr::Metric(id) => by_id.get(id.as_str()).copied(),
+                    _ => None,
+                })
+                .collect()
+        })
+        .collect();
+    let mut users: Vec<Vec<usize>> = vec![Vec::new(); metrics.len()];
+    let mut waiting: Vec<usize> = deps.iter().map(BTreeSet::len).collect();
+    for (i, ds) in deps.iter().enumerate() {
+        for &d in ds {
+            users[d].push(i);
+        }
+    }
+    let mut ready: VecDeque<usize> = (0..metrics.len()).filter(|&i| waiting[i] == 0).collect();
+    let mut order = Vec::with_capacity(metrics.len());
+    while let Some(i) = ready.pop_front() {
+        order.push(i);
+        for &u in &users[i] {
+            waiting[u] -= 1;
+            if waiting[u] == 0 {
+                ready.push_back(u);
+            }
+        }
+    }
+    let left = (0..metrics.len()).filter(|&i| waiting[i] > 0).collect();
+    (order, left)
+}
+
+pub(crate) fn check(def: &OntologyDef) -> Checked {
+    // metrics on a cycle are left untyped; the graph stage reports them
+    let (order, _cyclic) = dependency_order(&def.metrics);
+    let mut out = Checked {
+        codes: Vec::new(),
+        types: BTreeMap::new(),
+    };
+    for i in order {
+        let m = &def.metrics[i];
+        let mut cx = Cx {
+            def,
+            metric: m,
+            types: &out.types,
+            codes: BTreeSet::new(),
+        };
+        let t = cx.metric();
+        out.codes.extend(cx.codes.into_iter().map(|c| (i, c)));
+        if let Some(t) = t {
+            out.types.entry(m.id.clone()).or_insert(t);
+        }
+    }
+    out
+}
+
+/// Where an expression sits.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    /// The metric's own expression, outside any aggregate: a value per grain.
+    Metric,
+    /// Inside an aggregate: a value per row.
+    Row,
+    /// A metric filter: a condition per row, with no aggregate in it.
+    Filter,
+}
+
+struct Cx<'a> {
+    def: &'a OntologyDef,
+    metric: &'a MetricDef,
+    types: &'a BTreeMap<String, SemType>,
+    codes: BTreeSet<&'static str>,
+}
+
+fn numeric(k: &Kind) -> bool {
+    matches!(k, Kind::Int | Kind::Decimal { .. } | Kind::Float)
+}
+
+/// `(precision, scale)` of an exact numeric kind; an integer is 19 digits.
+fn shape(k: &Kind) -> (u32, u32) {
+    match k {
+        Kind::Decimal { precision, scale } => (*precision, *scale),
+        _ => (19, 0),
+    }
+}
+
+fn dec(precision: u32, scale: u32) -> Kind {
+    Kind::Decimal {
+        precision: precision.min(MAX_PRECISION),
+        scale,
+    }
+}
+
+fn plain(kind: Kind, nullable: bool) -> SemType {
+    SemType {
+        kind,
+        unit: None,
+        currency: None,
+        nullable,
+    }
+}
+
+/// `(precision, scale)` of a decimal literal's text.
+fn literal_shape(s: &str) -> (u32, u32) {
+    let body = s.trim_start_matches('-');
+    let (int, frac) = body.split_once('.').unwrap_or((body, ""));
+    let int_digits = int.trim_start_matches('0').len() as u32;
+    let scale = frac.len() as u32;
+    ((int_digits + scale).max(1), scale)
+}
+
+fn is_currency_code(s: &str) -> bool {
+    s.len() == 3 && s.bytes().all(|b| b.is_ascii_uppercase())
+}
+
+/// `UTC`, a `±HH:MM` offset up to 14 hours, or an `Area/Location` name.
+pub(crate) fn is_timezone(tz: &str) -> bool {
+    if tz == "UTC" {
+        return true;
+    }
+    let b = tz.as_bytes();
+    if b.len() == 6 && (b[0] == b'+' || b[0] == b'-') && b[3] == b':' {
+        let h = tz[1..3].parse::<u32>().ok();
+        let m = tz[4..6].parse::<u32>().ok();
+        return tz[1..3].bytes().all(|c| c.is_ascii_digit())
+            && tz[4..6].bytes().all(|c| c.is_ascii_digit())
+            && h.is_some_and(|h| h <= 14)
+            && m.is_some_and(|m| m < 60);
+    }
+    let parts: Vec<&str> = tz.split('/').collect();
+    tz.len() <= 64
+        && parts.len() >= 2
+        && parts.iter().all(|p| {
+            p.bytes().next().is_some_and(|c| c.is_ascii_alphabetic())
+                && p.bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'+'))
+        })
+}
+
+fn is_zero(e: &MetricExpr) -> bool {
+    match e {
+        MetricExpr::Literal {
+            value: Literal::Int(0),
+            ..
+        } => true,
+        MetricExpr::Literal {
+            value: Literal::Decimal(s),
+            ..
+        } => s.bytes().all(|b| matches!(b, b'0' | b'.' | b'-')),
+        _ => false,
+    }
+}
+
+fn literal_text(e: &MetricExpr) -> Option<&str> {
+    match e {
+        MetricExpr::Literal {
+            value: Literal::Text(s),
+            unit: None,
+            currency: None,
+        } => Some(s),
+        _ => None,
+    }
+}
+
+impl Cx<'_> {
+    fn no(&mut self, code: &'static str) -> Option<SemType> {
+        self.codes.insert(code);
+        None
+    }
+
+    fn metric(&mut self) -> Option<SemType> {
+        let m = self.metric;
+        if let Some(t) = &m.time {
+            let timestamp = match &t.time {
+                SemanticRef::Property { class, property } => {
+                    has_property(self.def, class, property)
+                        && self.property_kind(property) == Some(Kind::Timestamp)
+                }
+                _ => false,
+            };
+            if !timestamp || !is_timezone(&t.timezone) {
+                self.codes.insert("ONT-TYPE-008");
+            }
+        }
+        for f in &m.filters {
+            if let Some(t) = self.ty(f, Mode::Filter) {
+                if !matches!(t.kind, Kind::Bool | Kind::Null) {
+                    self.codes.insert("ONT-TYPE-009");
+                }
+            }
+        }
+        let t = self.ty(&m.expression, Mode::Metric)?;
+        if let (Some(declared), Some(got)) = (&m.unit, &t.unit) {
+            if declared != got {
+                return self.no("ONT-TYPE-002");
+            }
+        }
+        // a metric with any type error has no type
+        self.codes
+            .iter()
+            .all(|c| *c == "ONT-METRIC-002")
+            .then_some(t)
+    }
+
+    fn property_kind(&self, property: &str) -> Option<Kind> {
+        let pd = self.def.property_defs.get(property)?;
+        Some(match (pd.value_type.as_str(), pd.decimal) {
+            ("Int" | "Float", Some((p, s))) => Kind::Decimal {
+                precision: p,
+                scale: s,
+            },
+            ("Int", None) => Kind::Int,
+            ("Float", None) => Kind::Float,
+            ("Text", _) => Kind::Text,
+            ("Bool", _) => Kind::Bool,
+            ("DateTime", _) => Kind::Timestamp,
+            _ => return None,
+        })
+    }
+
+    fn ty(&mut self, e: &MetricExpr, mode: Mode) -> Option<SemType> {
+        match e {
+            MetricExpr::Property { class, property } => {
+                if mode == Mode::Metric {
+                    return self.no("ONT-TYPE-010");
+                }
+                if !has_property(self.def, class, property) {
+                    return None; // reported by the structure stage
+                }
+                let pd = self.def.property_defs.get(property)?;
+                let Some(kind) = self.property_kind(property) else {
+                    return self.no("ONT-TYPE-001");
+                };
+                let tags = numeric(&kind);
+                Some(SemType {
+                    kind,
+                    unit: pd.unit.clone().filter(|_| tags),
+                    currency: pd.currency.clone().filter(|_| tags),
+                    nullable: pd.nullable || !pd.required,
+                })
+            }
+            MetricExpr::Literal {
+                value,
+                unit,
+                currency,
+            } => {
+                let kind = match value {
+                    Literal::Null => Kind::Null,
+                    Literal::Bool(_) => Kind::Bool,
+                    Literal::Int(_) => Kind::Int,
+                    Literal::Decimal(s) => {
+                        let (p, sc) = literal_shape(s);
+                        if p > MAX_PRECISION || !is_decimal(s) {
+                            return self.no("ONT-TYPE-005");
+                        }
+                        Kind::Decimal {
+                            precision: p,
+                            scale: sc,
+                        }
+                    }
+                    Literal::Text(_) => Kind::Text,
+                    Literal::Date(_) => Kind::Date,
+                    Literal::Timestamp(_) => Kind::Timestamp,
+                };
+                let tagged = unit.is_some() || currency.is_some();
+                if tagged && !numeric(&kind) {
+                    return self.no("ONT-TYPE-001");
+                }
+                if currency.as_deref().is_some_and(|c| !is_currency_code(c)) {
+                    return self.no("ONT-TYPE-001");
+                }
+                Some(SemType {
+                    nullable: kind == Kind::Null,
+                    kind,
+                    unit: unit.clone(),
+                    currency: currency.clone(),
+                })
+            }
+            MetricExpr::Arith { op, left, right } => {
+                let l = self.ty(left, mode);
+                let r = self.ty(right, mode);
+                let (l, r) = (l?, r?);
+                if *op == ArithOp::Div && is_zero(right) {
+                    self.codes.insert("ONT-METRIC-002");
+                }
+                self.arith(*op, l, r)
+            }
+            MetricExpr::Compare { op, left, right } => {
+                let l = self.ty(left, mode);
+                let r = self.ty(right, mode);
+                let (l, r) = (l?, r?);
+                self.compare(*op, &l, &r)
+            }
+            MetricExpr::And(args) | MetricExpr::Or(args) => {
+                let mut nullable = false;
+                let mut ok = true;
+                for a in args {
+                    match self.ty(a, mode) {
+                        Some(t) if matches!(t.kind, Kind::Bool | Kind::Null) => {
+                            nullable |= t.nullable
+                        }
+                        Some(_) => {
+                            self.codes.insert("ONT-TYPE-009");
+                            ok = false;
+                        }
+                        None => ok = false,
+                    }
+                }
+                ok.then(|| plain(Kind::Bool, nullable))
+            }
+            MetricExpr::Not(a) => {
+                let t = self.ty(a, mode)?;
+                if !matches!(t.kind, Kind::Bool | Kind::Null) {
+                    return self.no("ONT-TYPE-009");
+                }
+                Some(plain(Kind::Bool, t.nullable))
+            }
+            MetricExpr::If {
+                cond,
+                then,
+                otherwise,
+            } => {
+                let c = self.ty(cond, mode);
+                let a = self.ty(then, mode);
+                let b = self.ty(otherwise, mode);
+                let c = c?;
+                if !matches!(c.kind, Kind::Bool | Kind::Null) {
+                    return self.no("ONT-TYPE-009");
+                }
+                self.unify(a?, b?)
+            }
+            MetricExpr::Agg { func, arg, filter } => {
+                if mode != Mode::Metric {
+                    return self.no("ONT-TYPE-010");
+                }
+                if let Some(f) = filter {
+                    if let Some(t) = self.ty(f, Mode::Row) {
+                        if !matches!(t.kind, Kind::Bool | Kind::Null) {
+                            self.codes.insert("ONT-TYPE-009");
+                        }
+                    }
+                }
+                let a = self.ty(arg, Mode::Row)?;
+                self.aggregate(*func, a)
+            }
+            MetricExpr::Call { function, args } => self.call(function, args, mode),
+            MetricExpr::Metric(id) => {
+                if mode == Mode::Filter {
+                    return self.no("ONT-TYPE-010");
+                }
+                // untyped: missing (structure stage), on a cycle (graph stage) or itself in error
+                self.types.get(id).cloned()
+            }
+        }
+    }
+
+    /// The tags of a sum or comparison: equal on both sides, or one side the null literal.
+    fn same_tags(&mut self, l: &SemType, r: &SemType) -> Option<(Option<String>, Option<String>)> {
+        if l.kind == Kind::Null {
+            return Some((r.unit.clone(), r.currency.clone()));
+        }
+        if r.kind == Kind::Null {
+            return Some((l.unit.clone(), l.currency.clone()));
+        }
+        if l.unit != r.unit {
+            return self.no("ONT-TYPE-002").map(|_| (None, None));
+        }
+        if l.currency != r.currency {
+            return self.no("ONT-TYPE-003").map(|_| (None, None));
+        }
+        Some((l.unit.clone(), l.currency.clone()))
+    }
+
+    fn arith(&mut self, op: ArithOp, l: SemType, r: SemType) -> Option<SemType> {
+        let nullable = l.nullable || r.nullable || op == ArithOp::Div;
+        if l.kind == Kind::Null && r.kind == Kind::Null {
+            return Some(plain(Kind::Null, true));
+        }
+        if l.kind == Kind::Null || r.kind == Kind::Null {
+            let mut t = if l.kind == Kind::Null { r } else { l };
+            if !numeric(&t.kind) {
+                return self.no("ONT-TYPE-001");
+            }
+            t.nullable = true;
+            if op == ArithOp::Div {
+                t.kind = self.div_kind(&t.kind, &t.kind)?;
+            }
+            return Some(t);
+        }
+        if !numeric(&l.kind) || !numeric(&r.kind) {
+            return self.no("ONT-TYPE-001");
+        }
+        if (l.kind == Kind::Float) != (r.kind == Kind::Float) {
+            return self.no("ONT-TYPE-004");
+        }
+        let (unit, currency) = match op {
+            ArithOp::Add | ArithOp::Sub => self.same_tags(&l, &r)?,
+            ArithOp::Mul => {
+                if l.unit.is_some() && r.unit.is_some() {
+                    return self.no("ONT-TYPE-002");
+                }
+                if l.currency.is_some() && r.currency.is_some() {
+                    return self.no("ONT-TYPE-003");
+                }
+                (l.unit.or(r.unit), l.currency.or(r.currency))
+            }
+            ArithOp::Div => {
+                let unit = match (l.unit, r.unit) {
+                    (a, None) => a,
+                    (Some(a), Some(b)) if a == b => None,
+                    _ => return self.no("ONT-TYPE-002"),
+                };
+                let currency = match (l.currency, r.currency) {
+                    (a, None) => a,
+                    (Some(a), Some(b)) if a == b => None,
+                    _ => return self.no("ONT-TYPE-003"),
+                };
+                (unit, currency)
+            }
+        };
+        let kind = match op {
+            _ if l.kind == Kind::Float => Kind::Float,
+            ArithOp::Add | ArithOp::Sub | ArithOp::Mul
+                if l.kind == Kind::Int && r.kind == Kind::Int =>
+            {
+                Kind::Int
+            }
+            ArithOp::Add | ArithOp::Sub => {
+                let ((p1, s1), (p2, s2)) = (shape(&l.kind), shape(&r.kind));
+                let s = s1.max(s2);
+                dec((p1 - s1).max(p2 - s2) + s + 1, s)
+            }
+            ArithOp::Mul => {
+                let ((p1, s1), (p2, s2)) = (shape(&l.kind), shape(&r.kind));
+                if s1 + s2 > MAX_PRECISION {
+                    return self.no("ONT-TYPE-005");
+                }
+                dec(p1 + p2, s1 + s2)
+            }
+            ArithOp::Div => self.div_kind(&l.kind, &r.kind)?,
+        };
+        Some(SemType {
+            kind,
+            unit,
+            currency,
+            nullable,
+        })
+    }
+
+    fn div_kind(&mut self, l: &Kind, r: &Kind) -> Option<Kind> {
+        if *l == Kind::Float {
+            return Some(Kind::Float);
+        }
+        let s = shape(l).1.max(shape(r).1).max(DIV_MIN_SCALE);
+        Some(dec(MAX_PRECISION, s))
+    }
+
+    fn compare(&mut self, op: CmpOp, l: &SemType, r: &SemType) -> Option<SemType> {
+        let nullable = l.nullable || r.nullable;
+        let ok = if l.kind == Kind::Null || r.kind == Kind::Null {
+            true
+        } else if numeric(&l.kind) && numeric(&r.kind) {
+            if (l.kind == Kind::Float) != (r.kind == Kind::Float) {
+                return self.no("ONT-TYPE-004");
+            }
+            self.same_tags(l, r)?;
+            true
+        } else {
+            match (&l.kind, &r.kind) {
+                (Kind::Bool, Kind::Bool) => matches!(op, CmpOp::Eq | CmpOp::Ne),
+                (a, b) => a == b && matches!(a, Kind::Text | Kind::Date | Kind::Timestamp),
+            }
+        };
+        if !ok {
+            return self.no("ONT-TYPE-001");
+        }
+        Some(plain(Kind::Bool, nullable))
+    }
+
+    fn unify(&mut self, a: SemType, b: SemType) -> Option<SemType> {
+        let nullable = a.nullable || b.nullable;
+        if a.kind == Kind::Null {
+            return Some(SemType {
+                nullable: true,
+                ..b
+            });
+        }
+        if b.kind == Kind::Null {
+            return Some(SemType {
+                nullable: true,
+                ..a
+            });
+        }
+        if numeric(&a.kind) && numeric(&b.kind) {
+            if (a.kind == Kind::Float) != (b.kind == Kind::Float) {
+                return self.no("ONT-TYPE-004");
+            }
+            let (unit, currency) = self.same_tags(&a, &b)?;
+            let kind = if a.kind == b.kind {
+                a.kind
+            } else {
+                let ((p1, s1), (p2, s2)) = (shape(&a.kind), shape(&b.kind));
+                let s = s1.max(s2);
+                dec((p1 - s1).max(p2 - s2) + s, s)
+            };
+            return Some(SemType {
+                kind,
+                unit,
+                currency,
+                nullable,
+            });
+        }
+        if a.kind != b.kind {
+            return self.no("ONT-TYPE-001");
+        }
+        Some(SemType { nullable, ..a })
+    }
+
+    fn aggregate(&mut self, func: AggFunc, a: SemType) -> Option<SemType> {
+        let kind = match func {
+            AggFunc::Count | AggFunc::CountDistinct => return Some(plain(Kind::Int, false)),
+            _ if a.kind == Kind::Null => Kind::Null,
+            AggFunc::Sum | AggFunc::Avg if !numeric(&a.kind) => return self.no("ONT-TYPE-001"),
+            AggFunc::Sum => match a.kind {
+                Kind::Decimal { scale, .. } => dec(MAX_PRECISION, scale),
+                k => k,
+            },
+            AggFunc::Avg => match a.kind {
+                Kind::Float => Kind::Float,
+                k => dec(MAX_PRECISION, shape(&k).1.max(DIV_MIN_SCALE)),
+            },
+            AggFunc::Min | AggFunc::Max => match a.kind {
+                Kind::Bool => return self.no("ONT-TYPE-001"),
+                k => k,
+            },
+        };
+        Some(SemType {
+            kind,
+            unit: a.unit,
+            currency: a.currency,
+            nullable: true,
+        })
+    }
+
+    fn call(&mut self, function: &str, args: &[MetricExpr], mode: Mode) -> Option<SemType> {
+        match (function, args) {
+            ("cast", [x, spec]) => {
+                let Some(spec) = literal_text(spec) else {
+                    return self.no("ONT-TYPE-006");
+                };
+                let to = match spec {
+                    "int" => Kind::Int,
+                    "float" => Kind::Float,
+                    "text" => Kind::Text,
+                    s => {
+                        let Some(inner) =
+                            s.strip_prefix("decimal(").and_then(|s| s.strip_suffix(')'))
+                        else {
+                            return self.no("ONT-TYPE-006");
+                        };
+                        let parsed = inner.split_once(',').and_then(|(p, s)| {
+                            Some((p.trim().parse::<u32>().ok()?, s.trim().parse::<u32>().ok()?))
+                        });
+                        match parsed {
+                            Some((p, s)) if (1..=MAX_PRECISION).contains(&p) && s <= p => {
+                                Kind::Decimal {
+                                    precision: p,
+                                    scale: s,
+                                }
+                            }
+                            Some(_) => return self.no("ONT-TYPE-005"),
+                            None => return self.no("ONT-TYPE-006"),
+                        }
+                    }
+                };
+                let t = self.ty(x, mode)?;
+                let from_ok = match (&t.kind, &to) {
+                    (_, Kind::Text) => true,
+                    (Kind::Null, _) => true,
+                    (f, t) => (numeric(f) || *f == Kind::Text) && numeric(t),
+                };
+                if !from_ok {
+                    return self.no("ONT-TYPE-001");
+                }
+                let keep = numeric(&t.kind) && numeric(&to);
+                Some(SemType {
+                    nullable: t.nullable || t.kind == Kind::Text,
+                    unit: t.unit.filter(|_| keep),
+                    currency: t.currency.filter(|_| keep),
+                    kind: to,
+                })
+            }
+            ("time_bucket", [grain, x]) => {
+                let Some(grain) = literal_text(grain) else {
+                    return self.no("ONT-TYPE-006");
+                };
+                let t = self.ty(x, mode)?;
+                let zoned = self
+                    .metric
+                    .time
+                    .as_ref()
+                    .is_some_and(|t| is_timezone(&t.timezone));
+                if !TIME_GRAINS.contains(&grain) || t.kind != Kind::Timestamp || !zoned {
+                    return self.no("ONT-TYPE-008");
+                }
+                let kind = if grain == "hour" {
+                    Kind::Timestamp
+                } else {
+                    Kind::Date
+                };
+                Some(plain(kind, t.nullable))
+            }
+            ("convert_currency", [amount, code, table]) => {
+                let (Some(code), Some(table)) = (literal_text(code), literal_text(table)) else {
+                    return self.no("ONT-TYPE-006");
+                };
+                let t = self.ty(amount, mode)?;
+                let rate_table = ["from_currency", "to_currency"].iter().all(|p| {
+                    has_property(self.def, table, p) && self.property_kind(p) == Some(Kind::Text)
+                }) && has_property(self.def, table, "rate")
+                    && self.property_kind("rate").is_some_and(|k| numeric(&k));
+                if !numeric(&t.kind)
+                    || t.currency.is_none()
+                    || !is_currency_code(code)
+                    || !rate_table
+                {
+                    return self.no("ONT-TYPE-007");
+                }
+                let kind = match t.kind {
+                    Kind::Float => Kind::Float,
+                    k => dec(MAX_PRECISION, shape(&k).1.max(DIV_MIN_SCALE)),
+                };
+                Some(SemType {
+                    kind,
+                    unit: None,
+                    currency: Some(code.to_string()),
+                    nullable: true,
+                })
+            }
+            _ => self.no("ONT-TYPE-006"),
+        }
+    }
+}
