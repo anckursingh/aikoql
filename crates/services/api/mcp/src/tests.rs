@@ -1450,6 +1450,27 @@ fn m2_unscoped_admin_discovery_still_sees_every_tenant() {
 }
 
 #[test]
+fn m2_a_non_admin_without_a_tenant_discovers_only_untenanted_types() {
+    // an editor may discover, but naming no tenant is the global scope, not every tenant's
+    let k = m2_kernel("m2nonadmin");
+    m2_put(&k, "alpha_doc", Some("tenant-a"));
+    m2_put(&k, "shared_doc", None);
+    let editor = serde_json::json!({"subject": "bob", "roles": ["editor"], "preview": true});
+    let got = m2_types(&crate::tools::tool_discover_ontology(&k, &editor).expect("discover"));
+    assert_eq!(got, vec!["shared_doc".to_string()], "ontology: {got:?}");
+    let schema = crate::tools::tool_discover_schema(&k, &editor).expect("schema");
+    assert_eq!(
+        schema["types"],
+        serde_json::json!(["shared_doc"]),
+        "schema: {schema}"
+    );
+    // the local operator (no roles, over stdio) keeps the platform view
+    let operator = serde_json::json!({"preview": true});
+    let got = m2_types(&crate::tools::tool_discover_ontology(&k, &operator).expect("discover"));
+    assert!(got.contains(&"alpha_doc".to_string()), "{got:?}");
+}
+
+#[test]
 fn m2_preview_returns_a_proposal_and_persists_nothing() {
     let k = m2_kernel("m2c");
     m2_put(&k, "shared_doc", None);

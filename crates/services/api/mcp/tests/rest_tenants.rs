@@ -143,23 +143,41 @@ fn every_route() -> Vec<(String, String)> {
     out
 }
 
-/// One call naming `tenant` (or none) the way its method carries arguments.
-fn call(port: u16, token: &str, method: &str, path: &str, tenant: Option<&J>) -> Resp {
+/// One call naming `tenant` (or none) the way its method carries arguments. A read gets real
+/// arguments: the query, text and object it names reach the canaries, and carry no mark.
+fn call(port: u16, token: &str, method: &str, path: &str, tenant: Option<&J>, koid: &str) -> Resp {
+    let path = match path.strip_suffix("/x") {
+        Some(p) => format!("{p}/{koid}"),
+        None => path.replace("/x/", &format!("/{koid}/")),
+    };
+    let path = path.as_str();
+    let mut body = json!({"query": "MATCH Canary RETURN *", "text": "note", "koid": koid,
+                          "k": 50, "limit": 50});
     match (method, tenant) {
         ("GET", Some(t)) => {
             let t = t.as_str().expect("a GET names a text tenant");
             http(port, method, &format!("{path}?tenant={t}"), token, "")
         }
         ("GET", None) => http(port, method, path, token, ""),
-        (_, Some(t)) => http(
-            port,
-            method,
-            path,
-            token,
-            &json!({ "tenant": t }).to_string(),
-        ),
-        (_, None) => http(port, method, path, token, "{}"),
+        (_, t) => {
+            if let Some(t) = t {
+                body["tenant"] = t.clone();
+            }
+            http(port, method, path, token, &body.to_string())
+        }
     }
+}
+
+fn aikoql(port: u16, token: &str, tenant: Option<&str>) -> Resp {
+    let mut body = json!({"query": "MATCH Canary RETURN *"});
+    if let Some(t) = tenant {
+        body["tenant"] = json!(t);
+    }
+    http(port, "POST", "/api/v1/aikoql", token, &body.to_string())
+}
+
+fn shows_hidden(r: &Resp) -> bool {
+    MARKS.iter().any(|m| r.body.contains(m))
 }
 
 #[test]
@@ -168,6 +186,7 @@ fn a_user_reaches_only_the_tenants_they_were_given() {
     let port = srv.port;
     let admin = login(port, "admin", "pw");
     let token = admin.clone();
+    let mut hidden_koid = String::new();
     // what the hidden tenant holds, and what the user's own tenant holds
     for (tenant, class, mark) in [
         (HIDDEN, "ZqHiddenClass", "zqhidden-note"),
@@ -189,12 +208,28 @@ fn a_user_reaches_only_the_tenants_they_were_given() {
             "POST",
             "/api/v1/remember",
             &token,
-            &json!({"tenant": tenant, "type_name": "Note",
+            // shared: anyone may read it, so only the tenant check stands between vera and it
+            &json!({"tenant": tenant, "type_name": "Canary", "visibility": "shared",
                     "properties": {format!("{}_key", mark.replace('-', "_")): mark, "body": mark}})
             .to_string(),
         );
         assert_eq!(r.status, 200, "{}", r.body);
+        if tenant == HIDDEN {
+            let j: J = serde_json::from_str(&r.body).unwrap();
+            hidden_koid = j["data"]["koid"].as_str().expect("koid").to_string();
+        }
     }
+    // a type only the hidden tenant has: its name is a mark too
+    let r = http(
+        port,
+        "POST",
+        "/api/v1/remember",
+        &token,
+        &json!({"tenant": HIDDEN, "type_name": "ZqHiddenNote", "visibility": "shared",
+                "properties": {"body": "x"}})
+        .to_string(),
+    );
+    assert_eq!(r.status, 200, "{}", r.body);
     // an admin may name any tenant
     let r = http(
         port,
@@ -284,22 +319,52 @@ fn a_user_reaches_only_the_tenants_they_were_given() {
     assert_eq!(r.status, 200, "{}", r.body);
     let j: J = serde_json::from_str(&r.body).unwrap();
     assert_eq!(j["data"]["tenants"], json!(["acme"]), "{}", r.body);
+    // she reads her own tenant's canary, and only under it: the sweep below is not vacuous
+    let r = aikoql(port, &token, Some("acme"));
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(r.body.contains("acme-note"), "{}", r.body);
+    assert!(!shows_hidden(&r), "{}", r.body);
+    let r = aikoql(port, &token, None);
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(
+        !r.body.contains("acme-note") && !shows_hidden(&r),
+        "{}",
+        r.body
+    );
+    let r = http(
+        port,
+        "GET",
+        "/api/aikoql?query=MATCH%20Canary%20RETURN%20*&tenant=acme",
+        &token,
+        "",
+    );
+    assert!(r.body.contains("acme-note"), "{}", r.body);
+    // a plan's cost comes from statistics over every tenant: only an admin is shown it
+    let explain = "/api/explain?query=MATCH%20Canary%20RETURN%20*";
+    let j: J = serde_json::from_str(&http(port, "GET", explain, &token, "").body).unwrap();
+    assert!(
+        j.get("operators").is_some() && j.get("cost").is_none(),
+        "{j}"
+    );
+    let j: J = serde_json::from_str(&http(port, "GET", explain, &admin, "").body).unwrap();
+    assert!(j.get("cost").is_some(), "{j}");
     // the console's older read routes check the tenant the same way
     for path in [
-        format!("/api/aikoql?query=MATCH%20Note%20RETURN%20*&tenant={HIDDEN}"),
+        format!("/api/aikoql?query=MATCH%20Canary%20RETURN%20*&tenant={HIDDEN}"),
         format!("/api/graph?tenant={HIDDEN}"),
         format!("/api/schema?tenant={HIDDEN}"),
-        format!("/api/explain?query=MATCH%20Note%20RETURN%20*&tenant={HIDDEN}"),
+        format!("/api/explain?query=MATCH%20Canary%20RETURN%20*&tenant={HIDDEN}"),
     ] {
         let r = http(port, "GET", &path, &token, "");
         assert_eq!(r.status, 403, "{path}: {}", r.body);
     }
     for path in [
-        "/api/aikoql?query=MATCH%20Note%20RETURN%20*&tenant=acme",
-        "/api/aikoql?query=MATCH%20Note%20RETURN%20*",
+        "/api/aikoql?query=MATCH%20Canary%20RETURN%20*&tenant=acme",
+        "/api/aikoql?query=MATCH%20Canary%20RETURN%20*",
         "/api/graph?tenant=acme",
         "/api/graph",
         "/api/schema",
+        "/api/schema?tenant=acme",
     ] {
         let r = http(port, "GET", path, &token, "");
         assert_eq!(r.status, 200, "{path}: {}", r.body);
@@ -312,16 +377,27 @@ fn a_user_reaches_only_the_tenants_they_were_given() {
 
     let mut open = Vec::new();
     let mut leaks = Vec::new();
+    let mut reached_own = Vec::new();
     for (method, path) in every_route() {
         // every route refuses the hidden tenant, and says nothing else
-        let r = call(port, &token, &method, &path, Some(&json!(HIDDEN)));
+        let r = call(
+            port,
+            &token,
+            &method,
+            &path,
+            Some(&json!(HIDDEN)),
+            &hidden_koid,
+        );
         if r.status != 403 {
             open.push(format!("{method} {path} -> {} {}", r.status, r.body));
         }
         // and no route shows what it holds, under the user's tenant or none
         for t in [Some(json!("acme")), None] {
-            let r = call(port, &token, &method, &path, t.as_ref());
+            let r = call(port, &token, &method, &path, t.as_ref(), &hidden_koid);
             assert_ne!(r.status, 429, "a throttled reply would hide a leak");
+            if r.body.contains("acme-note") {
+                reached_own.push(format!("{method} {path}"));
+            }
             if let Some(m) = MARKS.iter().find(|m| r.body.contains(*m)) {
                 leaks.push(format!(
                     "{method} {path} tenant={t:?} shows {m}: {}",
@@ -339,6 +415,10 @@ fn a_user_reaches_only_the_tenants_they_were_given() {
         leaks.is_empty(),
         "showed the hidden tenant:\n{}",
         leaks.join("\n")
+    );
+    assert!(
+        reached_own.iter().any(|r| r == "POST /api/v1/aikoql"),
+        "the sweep's reads never reached the user's own canary: {reached_own:?}"
     );
 
     // tenants are read on every call: taken away, the same token loses the tenant at once
@@ -369,4 +449,23 @@ fn a_user_reaches_only_the_tenants_they_were_given() {
         "",
     );
     assert_eq!(r.status, 200, "{}", r.body);
+    // roles are read on every call too: an admin's token, demoted, reads as a viewer at once
+    let promoted = login(port, "vera", "vera-pw");
+    let r = aikoql(port, &promoted, None);
+    assert!(shows_hidden(&r), "an admin reads every tenant: {}", r.body);
+    let r = http(
+        port,
+        "PUT",
+        &format!("/api/users/vera/roles?token={admin}"),
+        "",
+        r#"{"roles":["viewer"]}"#,
+    );
+    assert_eq!(r.status, 200, "{}", r.body);
+    let r = aikoql(port, &promoted, None);
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(
+        !shows_hidden(&r),
+        "a demoted admin still read as one: {}",
+        r.body
+    );
 }
