@@ -125,6 +125,13 @@ pub(crate) struct Masker {
 
 impl Masker {
     pub(crate) fn mask_of(&mut self, tenant: Option<&str>, type_name: &str) -> &PropertyMask {
+        static NONE: PropertyMask = PropertyMask {
+            hidden: BTreeSet::new(),
+            only: None,
+        };
+        if self.rules.is_empty() {
+            return &NONE;
+        }
         let key = (tenant.map(String::from), type_name.to_string());
         let (rules, principals) = (&self.rules, &self.principals);
         self.memo.entry(key).or_insert_with(|| {

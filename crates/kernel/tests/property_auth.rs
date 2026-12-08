@@ -191,9 +191,9 @@ fn property_deny_beats_allow_and_inherits_through_roles() {
 #[test]
 fn a_property_rule_is_not_an_object_deny() {
     let k = mk();
-    deny(&k, "bob", "person", "properties", &["ssn"]);
     let bob = Subject::new("bob");
     let id = person(&k, &bob, None, &[("name", text("b")), ("ssn", text("1"))]);
+    deny(&k, "bob", "person", "properties", &["ssn"]);
     // the owner still reads the object; only the property is hidden
     assert!(k.get(&bob, &id).is_ok());
     // and a property rule on write is no write deny either
@@ -583,4 +583,179 @@ fn a_job_result_is_never_shared_across_subjects() {
     wait_done(&k, b.job_id);
     let merged = k.predict_job_result(b.job_id).unwrap();
     assert!(!format!("{merged:?}").contains(CANARY), "{merged:?}");
+}
+
+// ---------------------------------------------------------------------------
+// Writes: what a reader cannot see, they cannot write, and cannot lose
+// ---------------------------------------------------------------------------
+
+/// bob may read and write the object, but not see its `ssn`.
+fn writable_by_bob(k: &Kernel) -> KOID {
+    let mut req = RememberRequest::create(admin(), meta("person", None));
+    req.properties.insert("name".into(), text("Alice"));
+    req.properties.insert("ssn".into(), text(CANARY));
+    req.semantic = Some(SemanticBlock {
+        embedding_model: Some("test".into()),
+        embedding: Some(vec![1.0, 0.0, 0.0]),
+        confidence: None,
+        source: None,
+        summary: Some("a summary".into()),
+    });
+    req.security = Some(SecurityDescriptor {
+        owner: "root".into(),
+        acl: [Action::Read, Action::Write]
+            .into_iter()
+            .map(|action| AclEntry {
+                principal: "bob".into(),
+                action,
+                effect: Effect::Allow,
+            })
+            .collect(),
+        classification: None,
+    });
+    let id = k.remember(req).unwrap().koid;
+    deny(k, "bob", "person", "properties", &["ssn"]);
+    id
+}
+
+#[test]
+fn masked_write_preserves_hidden_properties() {
+    let k = mk();
+    let id = writable_by_bob(&k);
+    // bob reads what he may see, changes it and writes it back
+    let seen = k.get(bob(), &id).unwrap();
+    let mut up = RememberRequest::update(bob(), id, seen.metadata.clone());
+    up.properties = seen.properties.clone();
+    up.properties.insert("name".into(), text("Alicia"));
+    k.remember(up).unwrap();
+    let now = k.get(admin(), &id).unwrap();
+    assert_eq!(now.properties.get("name"), Some(&text("Alicia")));
+    assert_eq!(now.properties.get("ssn"), Some(&text(CANARY)), "not lost");
+    assert!(
+        now.semantic.is_some(),
+        "the derived block is not lost either"
+    );
+    // a property bob may see, he may also remove
+    let mut up = RememberRequest::update(bob(), id, seen.metadata.clone());
+    up.properties = PropertyMap::new();
+    k.remember(up).unwrap();
+    let now = k.get(admin(), &id).unwrap();
+    assert_eq!(now.properties.get("name"), None);
+    assert_eq!(now.properties.get("ssn"), Some(&text(CANARY)));
+}
+
+fn is_property_denied(r: KResult<impl std::fmt::Debug>, what: &str) {
+    match r {
+        Err(KError::PropertyDenied { ref properties, .. }) => {
+            assert_eq!(properties, &vec!["ssn".to_string()], "{what}")
+        }
+        other => panic!("{what}: {other:?}"),
+    }
+}
+
+fn with_ssn() -> PropertyMap {
+    [
+        ("name".to_string(), text("Bobby")),
+        ("ssn".to_string(), text("guess")),
+    ]
+    .into_iter()
+    .collect()
+}
+
+fn ev() -> Vec<Evidence> {
+    vec![Evidence::new("seen", EvidenceMethod::AgentAnalysis)]
+}
+
+#[test]
+fn read_denied_subject_cannot_write_the_property() {
+    let k = mk();
+    let id = writable_by_bob(&k);
+    let before = k.get(admin(), &id).unwrap();
+
+    let mut r = RememberRequest::create(bob(), meta("person", None));
+    r.properties = with_ssn();
+    is_property_denied(k.remember(r), "remember create");
+
+    let mut r = RememberRequest::update(bob(), id, meta("person", None));
+    r.properties = with_ssn();
+    is_property_denied(k.remember(r), "remember update");
+
+    let mut r = RememberRequest::create(bob(), meta("person", None));
+    r.properties = with_ssn();
+    is_property_denied(k.transact(vec![TransactionOp::new(bob(), r)]), "transact");
+
+    let mut t = k.begin_transaction(bob(), "t1").unwrap();
+    let mut r = RememberRequest::create(bob(), meta("person", None));
+    r.properties = with_ssn();
+    t.stage(r).unwrap();
+    is_property_denied(t.commit(), "transaction commit");
+
+    let mut r = DeriveRequest::new(bob(), "person");
+    r.properties = with_ssn();
+    r.sources = vec![id];
+    is_property_denied(k.derive(r), "derive");
+
+    let mut r = ObservationRequest::new(bob(), "person");
+    r.properties = with_ssn();
+    r.evidence = ev();
+    is_property_denied(k.observe(r), "observe");
+
+    let mut r = IngestRequest::new(bob(), "person");
+    r.properties = with_ssn();
+    r.evidence = ev();
+    is_property_denied(k.ingest_observation(r), "ingest_observation");
+
+    let mut r = AssertionRequest::new(bob(), "person");
+    r.properties = with_ssn();
+    r.authority = Some("owner".into());
+    r.evidence = ev();
+    is_property_denied(k.assert_knowledge(r), "assert_knowledge");
+
+    let mut r = ContradictionRequest::new(bob(), id);
+    r.counter_type = "person".into();
+    r.counter_props = with_ssn();
+    r.evidence = ev();
+    is_property_denied(k.contradict(r), "contradict");
+
+    let other = writable_by_bob(&k);
+    let mut r = MergeRequest::new(bob(), "person", vec![id, other]);
+    r.properties = Some(with_ssn());
+    r.evidence = ev();
+    is_property_denied(k.merge(r), "merge");
+
+    let mut r = SplitRequest::new(bob(), id);
+    r.b_properties = [("ssn".to_string(), text("guess"))].into_iter().collect();
+    r.reason = "two people".into();
+    is_property_denied(k.split(r).map(|_| ()), "split");
+
+    // nothing was written along the way
+    assert_eq!(k.get(admin(), &id).unwrap().version, before.version);
+
+    let mut r = SupersedeRequest::new(bob(), id, "person");
+    r.properties = with_ssn();
+    r.evidence = ev();
+    is_property_denied(k.supersede(r), "supersede");
+}
+
+#[test]
+fn unique_conflict_on_a_hidden_property_reveals_nothing() {
+    // the same write, against a store that holds the value and one that does
+    // not: the answer cannot differ, or it would say whether the value exists
+    let answer = |holds: bool| {
+        let k = mk();
+        k.register_schema(Schema::new("person", 1).unique(&["ssn"], UniquenessScope::Type))
+            .unwrap();
+        if holds {
+            let mut r = RememberRequest::create(admin(), meta("person", None));
+            r.properties.insert("ssn".into(), text("123-45-6789"));
+            k.remember(r).unwrap();
+        }
+        deny(&k, "bob", "person", "properties", &["ssn"]);
+        let mut r = RememberRequest::create(bob(), meta("person", None));
+        r.properties.insert("ssn".into(), text("123-45-6789"));
+        format!("{:?}", k.remember(r))
+    };
+    let (a, b) = (answer(true), answer(false));
+    assert_eq!(a, b);
+    assert!(a.contains("PropertyDenied"), "{a}");
 }

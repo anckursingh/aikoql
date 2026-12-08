@@ -593,6 +593,12 @@ impl Kernel {
     /// epistemic Observed (regardless of the calling subject) and anchored at
     /// the observation instant.
     pub fn observe(&self, req: ObservationRequest) -> KResult<Remembered> {
+        self.refuse_hidden_writes(
+            &req.context.subject,
+            req.context.tenant.as_deref(),
+            &req.type_name,
+            &req.properties,
+        )?;
         require_evidence(&req.evidence)?;
         let at = self.clock_now();
         let mut extensions = ExtensionMap::new();
@@ -637,6 +643,12 @@ impl Kernel {
     /// `remember()` — only this op and the other semantic ops may write
     /// epistemic state, and this op derives it, it never accepts it.
     pub fn ingest_observation(&self, req: IngestRequest) -> KResult<Remembered> {
+        self.refuse_hidden_writes(
+            &req.context.subject,
+            req.context.tenant.as_deref(),
+            &req.type_name,
+            &req.properties,
+        )?;
         require_evidence(&req.evidence)?;
         let at = self.clock_now();
         // require_evidence guarantees non-empty.
@@ -701,6 +713,12 @@ impl Kernel {
     /// Assert knowledge on explicit authority. Evidence AND a valid authority
     /// level are mandatory — an assertion without them is a bare claim.
     pub fn assert_knowledge(&self, req: AssertionRequest) -> KResult<Remembered> {
+        self.refuse_hidden_writes(
+            &req.context.subject,
+            req.context.tenant.as_deref(),
+            &req.type_name,
+            &req.properties,
+        )?;
         require_evidence(&req.evidence)?;
         let authority = req
             .authority
@@ -869,6 +887,12 @@ impl Kernel {
     /// timestamp/scope snapshots. The original claim's status is untouched —
     /// the conflict is symmetric until a decision.
     pub fn contradict(&self, req: ContradictionRequest) -> KResult<ContradictionResult> {
+        self.refuse_hidden_writes(
+            &req.context.subject,
+            req.context.tenant.as_deref(),
+            &req.counter_type,
+            &req.counter_props,
+        )?;
         require_evidence(&req.evidence)?;
         let ctx = req.context.clone();
         let mut pipe = self.pipe.lock().unwrap();
@@ -1003,6 +1027,12 @@ impl Kernel {
     /// new-claim (or validation of the named successor) + supersession
     /// transition + dependent sweep under one lock.
     pub fn supersede(&self, req: SupersedeRequest) -> KResult<SupersedeResult> {
+        self.refuse_hidden_writes(
+            &req.context.subject,
+            req.context.tenant.as_deref(),
+            &req.type_name,
+            &req.properties,
+        )?;
         require_evidence(&req.evidence)?;
         // B3-3: retraction is its own shape — it can neither name a successor
         // nor carry the properties a fresh successor would need (dropping
@@ -1262,6 +1292,14 @@ impl Kernel {
     /// Merge ≥2 sources into one KO, folded per strategy, wired as a
     /// first-class derivation (operation "merge").
     pub fn merge(&self, req: MergeRequest) -> KResult<Remembered> {
+        if let Some(props) = &req.properties {
+            self.refuse_hidden_writes(
+                &req.context.subject,
+                req.context.tenant.as_deref(),
+                &req.type_name,
+                props,
+            )?;
+        }
         if req.sources.len() < 2 {
             return Err(KError::InvalidObject(
                 "merge requires at least two sources".into(),
@@ -1358,6 +1396,12 @@ impl Kernel {
             .read()
             .unwrap()
             .authorize(&ctx.subject, &head, Action::Write)?;
+        self.refuse_hidden_writes(
+            &ctx.subject,
+            head.metadata.tenant.as_deref(),
+            &head.metadata.type_name,
+            &req.b_properties,
+        )?;
         if head.invalidation().is_some() {
             return Err(KError::InvalidObject(
                 "cannot split an invalidated entity".into(),

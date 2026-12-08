@@ -1,0 +1,9 @@
+{
+  "id": "masked-writes",
+  "pre_fix_commit": "4ce7eef36b3d0a8eee01d2aee92bfa79c57aab71",
+  "command": "cargo test -p aikoql-kernel --test property_auth",
+  "captured_at": "2026-12-08T07:14:16Z",
+  "captured_head": "4ce7eef36b3d0a8eee01d2aee92bfa79c57aab71",
+  "exit_code": 101,
+  "note": "A masked read written back deleted the hidden property and the derived block; a subject could write a property hidden from them through every write op; and a write on a hidden unique property answered 'already exists' or Ok depending on the stored data."
+}

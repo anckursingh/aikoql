@@ -2216,7 +2216,40 @@ impl Kernel {
     /// Verified claim, a forged authority, or a fabricated evidence trail.
     pub fn remember(&self, req: RememberRequest) -> KResult<Remembered> {
         Self::refuse_managed_extensions(&req)?;
+        self.refuse_hidden_request(&req)?;
         self.remember_trusted(req)
+    }
+
+    /// A caller may not write a property a rule hides from them. Decided on the
+    /// names alone, before any data is consulted, so the refusal says nothing
+    /// about what the store holds (a uniqueness or constraint error would).
+    pub(crate) fn refuse_hidden_writes(
+        &self,
+        subject: &Subject,
+        tenant: Option<&str>,
+        type_name: &str,
+        props: &PropertyMap,
+    ) -> KResult<()> {
+        let mut masker = self.masker(subject);
+        let mask = masker.mask_of(tenant, type_name);
+        let hidden: Vec<String> = props.keys().filter(|k| mask.hides(k)).cloned().collect();
+        if hidden.is_empty() {
+            return Ok(());
+        }
+        Err(KError::PropertyDenied {
+            subject: subject.name.clone(),
+            type_name: type_name.into(),
+            properties: hidden,
+        })
+    }
+
+    fn refuse_hidden_request(&self, req: &RememberRequest) -> KResult<()> {
+        self.refuse_hidden_writes(
+            &req.context.subject,
+            req.metadata.tenant.as_deref(),
+            &req.metadata.type_name,
+            &req.properties,
+        )
     }
 
     /// A caller may not supply a kernel-managed extension key, on any public write path.
@@ -2480,21 +2513,40 @@ impl Kernel {
             });
         }
         let creating = head.is_none();
+        // What a rule hides from the writer, they never saw: an update that
+        // leaves it out keeps it (and the derived block built from it), so a
+        // masked read written back loses nothing.
+        let mut properties = req.properties.clone();
+        let mut semantic = req.semantic.clone();
+        if let Some(h) = &head {
+            let mut masker = self.masker(&req.context.subject);
+            if masker.masks(h) {
+                let mask = masker.mask_of(h.metadata.tenant.as_deref(), &h.metadata.type_name);
+                for (k, v) in &h.properties {
+                    if mask.hides(k) && !properties.contains_key(k) {
+                        properties.insert(k.clone(), v.clone());
+                    }
+                }
+                if semantic.is_none() {
+                    semantic = h.semantic.clone();
+                }
+            }
+        }
         let mut extensions = Self::prepare_extensions(req, head.as_ref())?;
         // MRFC-0060 Phase C6: compute write-set for incremental constraint evaluation.
         let write_set: Option<HashSet<String>> = if creating {
             // A create writes exactly the request's properties — that IS the write-set.
-            Some(req.properties.keys().cloned().collect())
+            Some(properties.keys().cloned().collect())
         } else {
             let head_props = &head.as_ref().unwrap().properties;
             let mut changed = HashSet::new();
-            for k in req.properties.keys() {
-                if head_props.get(k) != req.properties.get(k) {
+            for k in properties.keys() {
+                if head_props.get(k) != properties.get(k) {
                     changed.insert(k.clone());
                 }
             }
             for k in head_props.keys() {
-                if !req.properties.contains_key(k) {
+                if !properties.contains_key(k) {
                     changed.insert(k.clone());
                 }
             }
@@ -2550,8 +2602,8 @@ impl Kernel {
             version: cur_v + 1,
             commit_ts: 0,
             metadata: req.metadata.clone(),
-            properties: req.properties.clone(),
-            semantic: req.semantic.clone(),
+            properties,
+            semantic,
             relationships: if creating {
                 req.relationships.clone()
             } else {
@@ -2833,6 +2885,7 @@ impl Kernel {
     pub fn transact(&self, ops: Vec<TransactionOp>) -> KResult<Vec<Remembered>> {
         for op in &ops {
             Self::refuse_managed_extensions(&op.request)?;
+            self.refuse_hidden_request(&op.request)?;
         }
         Ok(self.transact_inner(ops, None, None, false)?.0)
     }
@@ -2867,6 +2920,7 @@ impl Kernel {
     ) -> KResult<(Vec<Remembered>, bool)> {
         for op in &ops {
             Self::refuse_managed_extensions(&op.request)?;
+            self.refuse_hidden_request(&op.request)?;
         }
         self.transact_inner(ops, None, Some(txn_id), false)
     }
@@ -4174,6 +4228,12 @@ impl Kernel {
     /// baseline-derived from the sources — never silently full). Origin is
     /// Reason, so the epistemic baseline is Inferred.
     pub fn derive(&self, req: DeriveRequest) -> KResult<Remembered> {
+        self.refuse_hidden_writes(
+            &req.context.subject,
+            req.context.tenant.as_deref(),
+            &req.type_name,
+            &req.properties,
+        )?;
         let mut rels = Vec::with_capacity(req.sources.len());
         let mut src_conf: Vec<f32> = Vec::new();
         // Review P1-8 (Model B): a derivation with no explicit evidence
@@ -5462,6 +5522,12 @@ impl Kernel {
         subject: &Subject,
     ) -> KResult<Remembered> {
         let ko = self.get(KnowledgeContext::from(subject.clone()), koid)?;
+        self.refuse_hidden_writes(
+            subject,
+            ko.metadata.tenant.as_deref(),
+            &ko.metadata.type_name,
+            &updates,
+        )?;
         let mut props = ko.properties.clone();
         props.extend(updates);
         let mut extensions = ExtensionMap::new();
