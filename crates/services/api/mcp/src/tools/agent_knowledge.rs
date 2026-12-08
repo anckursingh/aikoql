@@ -870,10 +870,93 @@ pub(crate) fn tool_discover_ontology(k: &Kernel, args: &J) -> Result<J, String> 
     Ok(summary(true, Some(r.koid.to_hex()), Some(r.version), true))
 }
 
-/// POST /api/v1/ontology/validate — check an ontology without saving it.
-#[allow(dead_code)] // routed with the implementation
-pub(crate) fn tool_validate_ontology(_k: &Kernel, _args: &J) -> Result<J, String> {
-    Err("not implemented".into())
+/// POST /api/v1/ontology/validate — check the scope's active ontology, or a draft `definition`,
+/// without saving anything: its diagnostics (as the caller's property rules see it), every
+/// metric's type, and the lineage of one `metric` when asked.
+pub(crate) fn tool_validate_ontology(k: &Kernel, args: &J) -> Result<J, String> {
+    use aikoql_kernel::knowledge::diagnostics::Severity;
+    use aikoql_kernel::knowledge::metric::Kind;
+    let tenant = discovery_tenant(args)?;
+    let mut subject = subject_of(args);
+    subject.tenant = tenant.clone();
+    let props = match args.get("definition") {
+        Some(d) if d.is_object() => crate::helpers::parse_properties(&json!({ "properties": d }))?,
+        Some(_) => return Err("bad argument: definition must be an ontology object".into()),
+        None => match crate::http::active_ontology_for(k, tenant.as_deref()) {
+            Some((ko, _)) => ko.properties,
+            None => return Ok(json!({"active": null})),
+        },
+    };
+    let def =
+        aikoql_kernel::OntologyDef::decode(&props).map_err(|e| format!("invalid ontology: {e}"))?;
+    let mut diags = def.diagnostics();
+    // the structural checks that predate diagnostic codes refuse outright
+    if !diags.iter().any(|d| d.severity() == Severity::Error) {
+        def.validate()
+            .map_err(|e| format!("invalid ontology: {e}"))?;
+    }
+    diags.extend(crate::sources::checks::check(
+        k,
+        &subject,
+        tenant.as_deref(),
+        &def,
+    )?);
+    let diagnostics: Vec<J> = diags
+        .iter()
+        .map(|d| {
+            json!({
+                "code": d.code(),
+                "severity": d.severity().as_str(),
+                "section": d.section(),
+                "item": d.element(),
+                "message": d.to_string(),
+                "remediation": d.remediation(),
+            })
+        })
+        .collect();
+    let metric_types: serde_json::Map<String, J> = def
+        .metric_types()
+        .into_iter()
+        .map(|(id, t)| {
+            let (kind, shape) = match t.kind {
+                Kind::Int => ("int", None),
+                Kind::Decimal { precision, scale } => ("decimal", Some((precision, scale))),
+                Kind::Float => ("float", None),
+                Kind::Text => ("text", None),
+                Kind::Bool => ("bool", None),
+                Kind::Date => ("date", None),
+                Kind::Timestamp => ("timestamp", None),
+                Kind::Null => ("null", None),
+            };
+            let mut j = json!({
+                "kind": kind,
+                "unit": t.unit,
+                "currency": t.currency,
+                "nullable": t.nullable,
+            });
+            if let Some((p, s)) = shape {
+                j["precision"] = json!(p);
+                j["scale"] = json!(s);
+            }
+            (id, j)
+        })
+        .collect();
+    let mut out = json!({
+        "valid": !diags.iter().any(|d| d.severity() == Severity::Error),
+        "diagnostics": diagnostics,
+        "metric_types": metric_types,
+    });
+    if let Some(id) = args.get("metric").and_then(|m| m.as_str()) {
+        let l = def
+            .lineage(id)
+            .ok_or_else(|| format!("metric not found: {id}"))?;
+        out["lineage"] = json!({
+            "metric": id,
+            "properties": l.properties.iter().map(|(c, p)| json!([c, p])).collect::<Vec<_>>(),
+            "metrics": l.metrics,
+        });
+    }
+    Ok(out)
 }
 
 /// GET /api/v1/ontology — the active ontology, exactly as the compiler sees

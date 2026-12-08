@@ -213,6 +213,10 @@ fn route_inner(
             need_auth()?;
             tool_discover_ontology(k, &args())
         }
+        ("POST", "/api/v1/ontology/validate") => {
+            need_auth()?;
+            crate::tools::tool_validate_ontology(k, &args())
+        }
 
         ("GET", p) if p.starts_with("/api/v1/schema") => {
             need_auth()?;

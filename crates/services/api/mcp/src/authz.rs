@@ -54,6 +54,7 @@ const READ_TOOLS: &[&str] = &[
     "trace",
     "trace_requirement",
     "traverse",
+    "validate_ontology",
 ];
 
 /// AG-34 — a read-scoped token reaches read tools only; through `aikoql`,

@@ -800,7 +800,8 @@ mod tests {
             assert_eq!(codes(&out), vec![]);
             let t = &out["metric_types"]["revenue"];
             assert_eq!(t["kind"], "int", "{out}");
-            assert_eq!(t["nullable"], false, "{out}");
+            // amount is nullable in the fixture, and a sum of it is too
+            assert_eq!(t["nullable"], true, "{out}");
             assert_eq!(
                 out["lineage"],
                 json!({"metric": "revenue", "properties": [["Order", "amount"]], "metrics": []})
