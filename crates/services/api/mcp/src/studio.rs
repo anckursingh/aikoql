@@ -528,6 +528,9 @@ td a:hover { text-decoration: underline; }
           <div id="ontology-classes"></div>
           <div id="ontology-relationships"></div>
           <div id="ontology-mappings"></div>
+          <div id="ontology-definitions"></div>
+          <button class="btn btn-sm" data-click="checkOntology">Check</button>
+          <div id="ontology-check" role="status" aria-live="polite"></div>
         </div>
         <div class="card" id="ontology-reconcile">
           <h3>Reconcile sources</h3>

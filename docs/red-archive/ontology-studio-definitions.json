@@ -1,0 +1,9 @@
+{
+  "id": "ontology-studio-definitions",
+  "pre_fix_commit": "3d494ca13d312fb610933edd63603103e486915d",
+  "command": "cargo test -p aikoql --bin aikoql studio::tests::ontology_panel_lists",
+  "captured_at": "2026-12-08T17:14:44Z",
+  "captured_head": "3d494ca13d312fb610933edd63603103e486915d",
+  "exit_code": 101,
+  "note": "The page has no definitions list, Check button, handler, renderDefinitions or checkOntology yet; the test fails on the first of these."
+}
