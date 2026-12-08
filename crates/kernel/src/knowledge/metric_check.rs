@@ -16,6 +16,7 @@
 //! a long chain of metrics never deepens the stack. Metrics in a cycle are left untyped.
 
 use crate::knowledge::definitions::{MetricDef, SemanticRef};
+use crate::knowledge::metric::refused_shape;
 use crate::knowledge::metric::{
     is_decimal, AggFunc, ArithOp, CmpOp, Kind, Lineage, Literal, MetricExpr, SemType,
 };
@@ -88,6 +89,16 @@ pub(crate) fn check(def: &OntologyDef) -> Checked {
     let unlisted = lists_no_properties(def);
     for i in order {
         let m = &def.metrics[i];
+        // what a save would refuse; an over-deep expression is never walked by recursion
+        let refused: BTreeSet<&'static str> = std::iter::once(&m.expression)
+            .chain(&m.filters)
+            .flat_map(refused_shape)
+            .collect();
+        let too_deep = refused.contains("ONT-STRUCT-004");
+        out.codes.extend(refused.into_iter().map(|c| (i, c)));
+        if too_deep {
+            continue;
+        }
         let mut cx = Cx {
             def,
             metric: m,

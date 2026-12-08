@@ -1,0 +1,9 @@
+{
+  "id": "ontology-metric-fuzz",
+  "pre_fix_commit": "021ef4c95706b949b21ce023f69e5ea79cc90166",
+  "command": "cargo test -p aikoql-kernel --test ontology_metric_fuzz",
+  "captured_at": "2026-12-08T17:09:42Z",
+  "captured_head": "021ef4c95706b949b21ce023f69e5ea79cc90166",
+  "exit_code": 101,
+  "note": "The fuzz found that an And, Or or call with no operands encodes but does not decode, while diagnostics reported nothing about it (seed 1); and a metric built in memory a hundred thousand levels deep overflows a 256 KiB stack in the recursive type checker, aborting the test binary. The proptest regression file kept with this commit records an earlier codec round-trip case; it passes."
+}

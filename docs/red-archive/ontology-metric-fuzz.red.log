@@ -1,0 +1,13 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.16s
+     Running tests/ontology_metric_fuzz.rs (target/debug/deps/ontology_metric_fuzz-2b93bc42a9411f94)
+
+running 3 tests
+test fuzzed_expressions_check_deterministically_and_survive_a_save ... FAILED
+
+thread '<unknown>' (30471534) has overflowed its stack
+fatal runtime error: stack overflow, aborting
+error: test failed, to rerun pass `-p aikoql-kernel --test ontology_metric_fuzz`
+
+Caused by:
+  process didn't exit successfully: `/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/target/debug/deps/ontology_metric_fuzz-2b93bc42a9411f94` (signal: 6, SIGABRT: process abort signal)
+EXIT=101

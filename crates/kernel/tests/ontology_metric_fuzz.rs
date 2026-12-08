@@ -256,7 +256,8 @@ fn an_expression_built_past_the_depth_cap_is_refused_without_recursing() {
         std::mem::forget(def);
         (codes, typed, lineage)
     });
-    assert_eq!(out.0, vec!["ONT-STRUCT-004".to_string()]);
+    // (a sum plus constants is also not additive: that finding is made without recursion too)
+    assert!(out.0.contains(&"ONT-STRUCT-004".to_string()), "{:?}", out.0);
     assert!(!out.1, "an over-deep metric is not typed");
     assert_eq!(out.2, Some(1), "lineage still walks it, iteratively");
     // one past the cap is refused too; at the cap it is not

@@ -278,6 +278,56 @@ fn only(m: &BTreeMap<String, Value>, known: &[&str]) -> Result<(), ExprError> {
     }
 }
 
+/// The codes the decoder would refuse an expression built in memory with, found without
+/// recursing: `ONT-STRUCT-004` past the depth or node cap (the walk stops there), and
+/// `ONT-STRUCT-003` for an `and` or `or` with no operands.
+pub(crate) fn refused_shape(e: &MetricExpr) -> Vec<&'static str> {
+    let mut codes = Vec::new();
+    let mut stack = vec![(e, 1usize)];
+    let mut count = 0usize;
+    let mut empty = false;
+    while let Some((n, depth)) = stack.pop() {
+        count += 1;
+        if depth > MAX_EXPR_DEPTH || count > MAX_EXPR_NODES {
+            codes.push("ONT-STRUCT-004");
+            break;
+        }
+        let d = depth + 1;
+        match n {
+            MetricExpr::Property { .. } | MetricExpr::Literal { .. } | MetricExpr::Metric(_) => {}
+            MetricExpr::Arith { left, right, .. } | MetricExpr::Compare { left, right, .. } => {
+                stack.push((left, d));
+                stack.push((right, d));
+            }
+            MetricExpr::And(xs) | MetricExpr::Or(xs) => {
+                empty |= xs.is_empty();
+                stack.extend(xs.iter().map(|x| (x, d)));
+            }
+            MetricExpr::Not(x) => stack.push((x, d)),
+            MetricExpr::If {
+                cond,
+                then,
+                otherwise,
+            } => {
+                stack.push((cond, d));
+                stack.push((then, d));
+                stack.push((otherwise, d));
+            }
+            MetricExpr::Agg { arg, filter, .. } => {
+                stack.push((arg, d));
+                if let Some(f) = filter {
+                    stack.push((f, d));
+                }
+            }
+            MetricExpr::Call { args, .. } => stack.extend(args.iter().map(|x| (x, d))),
+        }
+    }
+    if empty {
+        codes.push("ONT-STRUCT-003");
+    }
+    codes
+}
+
 /// Decode one stored expression, refusing it before recursing past the depth or node cap.
 pub(crate) fn decode_expr(v: &Value) -> Result<MetricExpr, ExprError> {
     let mut nodes = 0usize;
