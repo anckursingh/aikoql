@@ -1,0 +1,27 @@
+
+running 2 tests
+studio::tests::checked_links_show_their_verdict_and_only_whole_links_can_be_accepted --- FAILED
+sources::service::tests::a_link_check_is_counted_and_audited_by_number_only --- FAILED
+
+failures:
+
+---- studio::tests::checked_links_show_their_verdict_and_only_whole_links_can_be_accepted stdout ----
+
+thread 'studio::tests::checked_links_show_their_verdict_and_only_whole_links_can_be_accepted' (28223089) panicked at crates/services/api/mcp/src/studio.rs:1548:13:
+the preview must show p.rejected_links
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- sources::service::tests::a_link_check_is_counted_and_audited_by_number_only stdout ----
+
+thread 'sources::service::tests::a_link_check_is_counted_and_audited_by_number_only' (28223088) panicked at crates/services/api/mcp/src/sources/service.rs:689:36:
+aikoql_source_links_total{status="verified"} missing
+
+
+failures:
+    sources::service::tests::a_link_check_is_counted_and_audited_by_number_only
+    studio::tests::checked_links_show_their_verdict_and_only_whole_links_can_be_accepted
+
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 665 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

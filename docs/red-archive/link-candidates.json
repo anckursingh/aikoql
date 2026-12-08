@@ -1,0 +1,9 @@
+{
+  "id": "link-candidates",
+  "pre_fix_commit": "9e11a98621005e2a6561b7f28f98da53aa4453ac",
+  "command": "cargo test -q -p aikoql-ingestion --test ontology_link_candidates",
+  "captured_at": "2026-12-07T18:01:13Z",
+  "captured_head": "9e11a98621005e2a6561b7f28f98da53aa4453ac",
+  "exit_code": 101,
+  "note": "Link candidates (shared key names, generic keys, roles, class-named columns, composite keys, junctions, integer pairs needing a name tie, text value candidates with enough distinct values, unique targets, comparable types, the cap, seeded order independence): tests written against a stub that returned no candidates."
+}

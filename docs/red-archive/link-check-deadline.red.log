@@ -1,0 +1,27 @@
+
+running 2 tests
+past_the_deadline_nothing_is_compared_in_memory_either --- FAILED
+many_text_keys_are_checked_within_the_deadline --- FAILED
+
+failures:
+
+---- past_the_deadline_nothing_is_compared_in_memory_either stdout ----
+
+thread 'past_the_deadline_nothing_is_compared_in_memory_either' (28354157) panicked at crates/ingestion/tests/ontology_link_verify.rs:680:5:
+[LinkSuggestion { name: "for_customer", from: "db.orders.customer_id", to: "db.customers.customer_id", confidence: 0.45, evidence: ["customer_id (same_key) of orders names the key of customers (customer_id)"], detail: Some(LinkDetail { predicate: "customer", join_from: ["db.orders.customer_id"], join_to: ["db.customers.customer_id"], cardinality: Some(OneToOne), signals: [("same_key", 0.9), ("inclusion", 0.0)], score: 0.45, status: Rejected, reason: Some("dangling"), method: "in_memory", checked: 1, found: Some(0), observed_at: 42 }) }]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- many_text_keys_are_checked_within_the_deadline stdout ----
+
+thread 'many_text_keys_are_checked_within_the_deadline' (28354156) panicked at crates/ingestion/tests/ontology_link_verify.rs:735:5:
+4.825378917s
+
+
+failures:
+    many_text_keys_are_checked_within_the_deadline
+    past_the_deadline_nothing_is_compared_in_memory_either
+
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 15 filtered out; finished in 4.84s
+
+error: test failed, to rerun pass `-p aikoql-ingestion --test ontology_link_verify`
+EXIT=101

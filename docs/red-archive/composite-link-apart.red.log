@@ -1,0 +1,22 @@
+
+running 1 test
+sources::proposals::tests::a_composite_link_is_never_offered_as_a_one_column_link --- FAILED
+
+failures:
+
+---- sources::proposals::tests::a_composite_link_is_never_offered_as_a_one_column_link stdout ----
+
+thread 'sources::proposals::tests::a_composite_link_is_never_offered_as_a_one_column_link' (28208741) panicked at crates/services/api/mcp/src/sources/proposals.rs:2179:21:
+assertion `left == right` failed: a composite link offered as one column: {"name":"for_block","from":"shop.room.floor","to":"shop.block.floor","confidence":0.949999988079071,"evidence":["floor, code (composite_names) of room names the key of block (floor, code)"],"predicate":"block","join":{"from":["shop.room.floor","shop.room.code"],"to":["shop.block.floor","shop.block.code"],"cardinality":"many_to_one"},"signals":[{"name":"composite_names","score":0.9},{"name":"inclusion","score":1.0}],"score":0.95,"policy_version":"suggest_links/2","verification":{"status":"verified","reason":null,"method":"in_memory","checked":3,"found":3,"observed_at":10000}}
+  left: 2
+ right: 1
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    sources::proposals::tests::a_composite_link_is_never_offered_as_a_one_column_link
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 664 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

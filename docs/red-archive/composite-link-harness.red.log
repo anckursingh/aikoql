@@ -1,0 +1,22 @@
+.F.............ssssssssssssss
+======================================================================
+FAIL: test_a_composite_link_shown_apart_is_still_predicted (__main__.Parse.test_a_composite_link_shown_apart_is_still_predicted)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_harness.py", line 109, in test_a_composite_link_shown_apart_is_still_predicted
+    self.assertEqual([e["child_cols"] for e in got["edges"]], [["order_id", "line_no"]])
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: Lists differ: [] != [['order_id', 'line_no']]
+
+Second list contains 1 additional elements.
+First extra element 0:
+['order_id', 'line_no']
+
+- []
++ [['order_id', 'line_no']]
+
+----------------------------------------------------------------------
+Ran 29 tests in 0.001s
+
+FAILED (failures=1, skipped=14)
+EXIT=1

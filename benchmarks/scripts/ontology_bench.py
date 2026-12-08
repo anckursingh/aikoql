@@ -14,6 +14,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))  # siblings, ev
 import ontology_dataset as od  # noqa: E402
 import ontology_fetch as F
 import ontology_hardneg as hn
+import ontology_link_facts as lf
 import ontology_dataset_a as da
 import ontology_dataset_c as dc
 import ontology_questions as Q
@@ -42,8 +43,27 @@ def _load_or_build(truth_path, want_sha, build):
     return truth
 
 
-def run(name, binary, hardneg=False, label="", keys=False):
-    """With keys, the databases are stripped of every declared key too and the guessed identity keys are scored."""
+def _facts(folder, truth, dbs):
+    """The truth facts for the scorer, built once next to the truth; the scorer refuses facts of other truth."""
+    path = folder / "facts.json"
+    if path.exists():
+        facts = json.loads(path.read_text(encoding="utf-8"))
+        if facts.get("dataset_sha256") == truth["sha256"]:
+            return facts
+    facts = lf.link_facts(truth, str(dbs))
+    path.write_text(json.dumps(facts, sort_keys=True, indent=1) + "\n", encoding="utf-8")
+    return facts
+
+
+def _only(doc, split, cases):
+    """The cases of one split; the server never sees the rest, so a tuning run cannot show held-out numbers."""
+    return dict(doc, cases=[c for c in doc["cases"] if c["case"] in cases]) if split else doc
+
+
+def run(name, binary, hardneg=False, label="", keys=False, mode="schema", hardneg_seed=HARDNEG_SEED, split=None):
+    """With keys, the databases are stripped of every declared key too and the guessed identity keys are scored.
+    mode "schema" is the name rule as the baseline ran it; "profile" discovers with a profile first. A hard-negative
+    seed other than the default builds a set of its own (the default set is the one tuned against)."""
     if keys and hardneg:
         raise BenchError("hard negatives are foreign-key decoys: run them without --keys")
     d = F.DATASETS[name]
@@ -61,20 +81,30 @@ def run(name, binary, hardneg=False, label="", keys=False):
         return truth
     want = od.keys_sha(d["sha256"]) if keys else od.dataset_sha(d["sha256"])
     truth = _load_or_build(prepared / "truth.json", want, build_base)
-    dbs = prepared / "dbs"
+    dbs, folder, decoys = prepared / "dbs", prepared, None
     if hardneg:
-        hdir = prepared / f"hardneg-v{hn.HARDNEG_VERSION}-{HARDNEG_SEED}"
+        hdir = prepared / f"hardneg-v{hn.HARDNEG_VERSION}-{hardneg_seed}"
         hdir.mkdir(exist_ok=True)
 
         def build_hn():
-            t, decoys = hn.build_hardneg(truth, dbs, hdir / "dbs", HARDNEG_SEED)
+            t, decoys = hn.build_hardneg(truth, dbs, hdir / "dbs", hardneg_seed)
             (hdir / "decoys.json").write_text(json.dumps(decoys, sort_keys=True, indent=1) + "\n", encoding="utf-8")
             return t
-        truth = _load_or_build(hdir / "truth.json", hn.hardneg_sha(truth["sha256"], HARDNEG_SEED), build_hn)
-        dbs = hdir / "dbs"
+        truth = _load_or_build(hdir / "truth.json", hn.hardneg_sha(truth["sha256"], hardneg_seed), build_hn)
+        dbs, folder = hdir / "dbs", hdir
+        decoys = json.loads((hdir / "decoys.json").read_text(encoding="utf-8"))
     work = cache / "runs" / f"{truth['dataset']}-{time.strftime('%Y%m%dT%H%M%S')}-{time.time_ns() % 10**6}"
-    preds = run_sqlite(binary, dbs, truth, work / "server", keys=keys)
-    results = score_keys(truth, preds) if keys else score(truth, preds)
+    facts = None if keys else _facts(folder, truth, dbs)
+    if split:
+        if split not in ("dev", "heldout", "hardneg"):
+            raise BenchError("split must be dev, heldout or hardneg")
+        keep = {c["case"] for c in truth["cases"] if c["split"] == split}
+        truth, facts = _only(truth, split, keep), facts and _only(facts, split, keep)
+        decoys = decoys and {k: v for k, v in decoys.items() if k in keep}
+    preds = run_sqlite(binary, dbs, truth, work / "server", keys=keys, mode=mode)
+    if split:
+        preds["config"]["split"] = split
+    results = score_keys(truth, preds) if keys else score(truth, preds, facts=facts, decoys=decoys)
     for fname, doc in (("predictions.json", preds), ("results.json", results)):
         (work / fname).write_text(json.dumps(doc, sort_keys=True, indent=1) + "\n", encoding="utf-8")
     return summarize(results, label)
@@ -247,6 +277,9 @@ def main(argv=None):
     r.add_argument("--bin", required=True)
     r.add_argument("--hardneg", action="store_true")
     r.add_argument("--keys", action="store_true", help="strip identity keys too and score the guessed keys")
+    r.add_argument("--mode", choices=("schema", "profile"), default="schema")
+    r.add_argument("--hardneg-seed", default=HARDNEG_SEED, help="another seed builds a separate hard-negative set")
+    r.add_argument("--split", choices=("dev", "heldout", "hardneg"), help="run and score only this split's cases")
     r.add_argument("--label", required=True)
     r.add_argument("--out", required=True)
     c = sub.add_parser("run-c", help="the device-intelligence case on live ClickHouse and Postgres")
@@ -273,8 +306,8 @@ def main(argv=None):
         elif a.cmd == "run-c":
             summary = run_device_intel(a.bin, a.label, a.fixture)
         else:
-            summary = run(a.dataset, a.bin, a.hardneg, a.label, a.keys)
-    except (BenchError, HarnessError, PublishError, F.FetchError, Q.QuestionError) as e:
+            summary = run(a.dataset, a.bin, a.hardneg, a.label, a.keys, a.mode, a.hardneg_seed, a.split)
+    except (BenchError, HarnessError, PublishError, F.FetchError, Q.QuestionError, lf.FactsError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
     pathlib.Path(a.out).write_text(json.dumps(summary, sort_keys=True, indent=1) + "\n", encoding="utf-8")

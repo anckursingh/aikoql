@@ -51,6 +51,14 @@ pub struct ForeignKeyInfo {
     pub parent_columns: Vec<String>,
 }
 
+/// What a key probe found: `None` when the time budget ran out first.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Probe {
+    pub found: Option<u64>,
+    /// SQLite's own count of the statement's virtual-machine steps.
+    pub vm_steps: u64,
+}
+
 /// A bounded sample of a few columns, every value as text (`None` is NULL, a blob is hex).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Sample {
@@ -434,6 +442,98 @@ impl SqliteConnector {
             .map_err(|e| format!("sample {table}: {e}"))?;
         s.ordered = !order_by.is_empty();
         Ok(s)
+    }
+
+    /// How many of `tuples` (each one value per `key` column) the columns `key` of `table` hold, each
+    /// tuple counted once. The values are bound parameters, and `=` compares them as SQLite compares
+    /// the key column (its numeric affinity reads "1" and "1.0" as 1). Past `max_ms` the statement
+    /// is interrupted and `found` is `None`: unknown, never a partial count.
+    pub fn count_present(
+        &mut self,
+        table: &str,
+        key: &[&str],
+        tuples: &[Vec<String>],
+        max_ms: u64,
+    ) -> Result<Probe, String> {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        if key.is_empty() || tuples.iter().any(|t| t.len() != key.len()) {
+            return Err(format!(
+                "probe {table}: each value must name every key column"
+            ));
+        }
+        if tuples.is_empty() {
+            return Ok(Probe {
+                found: Some(0),
+                vm_steps: 0,
+            });
+        }
+        // SQLite's oldest default limit of bound values in one statement
+        const MAX_PARAMS: usize = 999;
+        let q = |n: &str| format!("\"{}\"", n.replace('"', "\"\""));
+        let row = format!("({})", vec!["?"; key.len()].join(", "));
+        let matched: Vec<String> = key
+            .iter()
+            .enumerate()
+            .map(|(i, k)| format!("t.{} = v.column{}", q(k), i + 1))
+            .collect();
+        let sql = |n: usize| {
+            format!(
+                "SELECT COUNT(*) FROM (VALUES {}) AS v WHERE EXISTS (SELECT 1 FROM {} AS t WHERE {})",
+                vec![row.as_str(); n].join(", "),
+                q(table),
+                matched.join(" AND ")
+            )
+        };
+        let timed_out = std::sync::Arc::new(AtomicBool::new(false));
+        let (flag, start) = (timed_out.clone(), std::time::Instant::now());
+        let budget = std::time::Duration::from_millis(max_ms);
+        self.conn
+            .progress_handler(
+                1_000,
+                Some(move || {
+                    let over = start.elapsed() >= budget;
+                    if over {
+                        flag.store(true, Ordering::Relaxed);
+                    }
+                    over
+                }),
+            )
+            .map_err(|e| format!("probe {table}: {e}"))?;
+        // the tuples are distinct, so the chunks' counts add up; one budget covers them all
+        let run = || -> rusqlite::Result<Probe> {
+            let mut out = Probe {
+                found: Some(0),
+                vm_steps: 0,
+            };
+            for chunk in tuples.chunks((MAX_PARAMS / key.len()).max(1)) {
+                let mut stmt = self.conn.prepare(&sql(chunk.len()))?;
+                let params = chunk.iter().flatten().map(|v| v as &dyn rusqlite::ToSql);
+                let n = match stmt
+                    .query_row(rusqlite::params_from_iter(params), |r| r.get::<_, i64>(0))
+                {
+                    Ok(n) => u64::try_from(n).unwrap_or(0),
+                    // our own time budget interrupted the statement: unknown
+                    Err(_) if timed_out.load(Ordering::Relaxed) => {
+                        out.found = None;
+                        break;
+                    }
+                    Err(e) => return Err(e),
+                };
+                out.found = out.found.map(|f| f + n);
+                out.vm_steps += stmt.get_status(rusqlite::StatementStatus::VmStep) as u64;
+            }
+            Ok(out)
+        };
+        let out = run();
+        let cleared = self.conn.progress_handler(0, None::<fn() -> bool>);
+        // an engine error names no bound value, but keep only its kind to be sure
+        out.and_then(|p| cleared.map(|()| p)).map_err(|e| {
+            format!(
+                "probe {table}: {}",
+                e.sqlite_error_code()
+                    .map_or("error".to_string(), |c| format!("{c:?}"))
+            )
+        })
     }
 
     fn read_sample(

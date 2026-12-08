@@ -2383,9 +2383,29 @@ function renderDeclared(p) {
     h += '<div style="font-size:12px;margin-top:4px;"><span class="badge badge-orange">pending</span> <b>'+esc(l.name)+'</b> <span class="mono" style="font-size:10px;">'+esc(l.from)+' → '+esc(l.to)+'</span> <button class="btn btn-sec btn-sm" data-click="removeLink" data-index="'+esc(i)+'">Remove</button></div>';
   });
   (p.links || []).forEach((l, i) => {
-    h += '<div style="font-size:12px;margin-top:4px;"><b>'+esc(l.name)+'</b> <span class="mono" style="font-size:10px;">'+esc(l.from)+' → '+esc(l.to)+'</span> <span class="badge badge-cyan">'+esc(score(l.confidence))+'</span> <span style="font-size:10px;color:var(--muted);">'+esc((l.evidence || []).join('; '))+'</span> <button class="btn btn-sec btn-sm" data-click="acceptLink" data-index="'+esc(i)+'">Accept</button></div>';
+    h += '<div style="font-size:12px;margin-top:4px;"><b>'+esc(l.name)+'</b> <span class="mono" style="font-size:10px;">'+esc(l.from)+' → '+esc(l.to)+'</span> <span class="badge badge-cyan">'+esc(score(l.confidence))+'</span>';
+    h += linkCheck(l);
+    h += ' <span style="font-size:10px;color:var(--muted);">'+esc((l.evidence || []).join('; '))+'</span> <button class="btn btn-sec btn-sm" data-click="acceptLink" data-index="'+esc(i)+'">Accept</button></div>';
   });
   if (!st.links.length && !pub.links.length && !(p.links || []).length) h += '<div style="font-size:11px;margin-top:6px;">No link could be proposed.</div>';
+  // a composite link is whole only in its join: shown, recorded, but not offered for Accept
+  if ((p.composite_links || []).length) {
+    h += '<div style="font-size:11px;color:var(--muted);margin-top:8px;">Over a composite key (recorded as proposals; a published relationship joins one column):</div>';
+    p.composite_links.forEach(l => {
+      const j = l.join || {};
+      h += '<div style="font-size:12px;margin-top:4px;"><b>'+esc(l.name)+'</b> <span class="mono" style="font-size:10px;">('+esc((j.from || []).join(', '))+') → ('+esc((j.to || []).join(', '))+')</span>';
+      h += linkCheck(l);
+      h += '</div>';
+    });
+  }
+  if ((p.rejected_links || []).length) {
+    h += '<div style="font-size:11px;color:var(--muted);margin-top:8px;">Contradicted by the data (never offered):</div>';
+    p.rejected_links.forEach(l => {
+      h += '<div style="font-size:12px;margin-top:4px;"><s class="mono" style="font-size:10px;">'+esc(l.from)+' → '+esc(l.to)+'</s>';
+      h += linkCheck(l);
+      h += '</div>';
+    });
+  }
   h += '<h4 style="margin-top:14px;">Authority — who is believed when sources disagree</h4>'
     + '<div style="font-size:11px;color:var(--muted);">Rows of a container become claims about one thing (for example an Account) named by its key column. The <b>lowest rank wins</b>; equal ranks leave the disagreement open.</div>';
   pub.assertions.forEach(a => {
@@ -2408,6 +2428,18 @@ function toggleIdentity(el) {
   if (JSON.stringify(sourcesState.identities[c] || []) === JSON.stringify(cols)) delete sourcesState.identities[c];
   else sourcesState.identities[c] = cols;
   return previewSources();
+}
+// what checking a link against the data found, or nothing for a link only its names suggest
+function linkCheck(l) {
+  const v = l.verification, d = l.join || {};
+  if (!v) return '';
+  const kind = v.status === 'verified' ? 'badge-green' : v.status === 'rejected' ? 'badge-red' : 'badge-orange';
+  let h = ' <span class="badge '+esc(kind)+'">'+esc(v.status);
+  if (v.found != null) h += ' '+esc(v.found)+'/'+esc(v.checked);
+  if (v.reason) h += ' ('+esc(v.reason)+')';
+  h += '</span>';
+  if (d.cardinality) h += ' <span class="badge badge-purple">'+esc(d.cardinality)+'</span>';
+  return h;
 }
 function acceptLink(index) {
   const l = (sourcesState.lastPreview.links || [])[index];

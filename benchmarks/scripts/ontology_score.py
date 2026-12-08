@@ -7,6 +7,16 @@ Truth:       {"dataset", "sha256", "cases": [{"case", "split": dev|heldout|hardn
 Predictions: {"dataset_sha256", "config"?, "cases": [{"case", "edges": [EDGE + "score"?], "error"?}],
               "annotations"?: [{"case", "edge": EDGE, "category"}]}
 EDGE:        {"child", "child_cols": [..], "parent", "parent_cols": [..]}; child -> parent, direction matters.
+             A predicted edge may carry "cardinality" (one_to_one | many_to_one); a prediction case may carry
+             "junctions": [table].
+Facts (--facts, from ontology_link_facts.py): {"dataset_sha256", "cases": [{"case", "edges": [EDGE + "cardinality"],
+             "junctions": [table]}]}, the same edges as the truth. Decoys (--decoys): the hard-negative builder's
+             {case: [{"kind", "table", "column", "mimics"}]}.
+
+Scorer v2 adds "links", per split and over all: direction (found pairs the right way round vs reversed),
+composite edges as their own precision/recall, and with facts cardinality accuracy over found edges and junction
+tables as a set; with decoys, the share of decoy columns predicted as a child column (the hard-negative
+false-positive rate). Every v1 number is unchanged.
 
 Identifiers match after lowercasing and stripping one or more layers of "", ``, [], ''. A dotted name is one
 identifier. A composite key is the set of its (child col, parent col) pairs. Duplicates count once. A metric whose
@@ -133,7 +143,7 @@ def _summary(truth, predictions, sha, per_case, threshold=None):
         vals = [r[m] for r in per_case if r[m] is not None]
         macro[m], macro[f"{m}_cases"] = (sum(vals) / len(vals) if vals else None), len(vals)
     return {
-        "scorer_version": 1,
+        "scorer_version": 2,
         "dataset": truth.get("dataset") if isinstance(truth.get("dataset"), str) else None,
         "dataset_sha256": sha,
         "config": redact(predictions.get("config") or {}),
@@ -231,7 +241,106 @@ def score_merges(truth, predictions):
     return _summary(truth, predictions, sha, per_case)
 
 
-def score(truth, predictions, threshold=None):
+CARDINALITIES = ("one_to_one", "many_to_one")
+
+
+def _tables_list(x, where):
+    if not isinstance(x, list):
+        raise ScoreError(f"{where} must be a list of tables")
+    return {_norm(t, where) for t in x}
+
+
+def _facts(facts, sha, tcases, tkeys_of):
+    """{case: ({edge key: cardinality}, {junction table})}, checked against the truth."""
+    if _field(facts, "dataset_sha256", str, "facts") != sha:
+        raise ScoreError("facts: dataset_sha256 does not match the truth's sha256")
+    fcases = _cases(facts, "facts")
+    if set(fcases) != set(tcases):
+        raise ScoreError("facts: the cases are not the truth's cases")
+    out = {}
+    for name, fc in fcases.items():
+        card = {}
+        for j, e in enumerate(fc["edges"]):
+            where = f"facts.cases[{name}].edges[{j}]"
+            c = _field(e, "cardinality", str, where)
+            if c not in CARDINALITIES:
+                raise ScoreError(f"{where}: cardinality must be one of {', '.join(CARDINALITIES)}")
+            card[_key(e, where)] = c
+        if set(card) != tkeys_of[name]:
+            raise ScoreError(f"facts.cases[{name}]: the edges are not the truth's edges")
+        out[name] = (card, _tables_list(fc.get("junctions", []), f"facts.cases[{name}].junctions"))
+    return out
+
+
+def _decoys(decoys, tcases):
+    if not isinstance(decoys, dict):
+        raise ScoreError("decoys must map each case to its decoys")
+    out = {}
+    for name, ds in decoys.items():
+        if name not in tcases:
+            raise ScoreError(f"decoys: case {name} is not in the truth")
+        if not isinstance(ds, list):
+            raise ScoreError(f"decoys[{name}] must be a list")
+        out[name] = [(_field(d, "kind", str, f"decoys[{name}][{i}]"),
+                      _norm(_field(d, "table", str, f"decoys[{name}][{i}]"), f"decoys[{name}][{i}].table"),
+                      _norm(_field(d, "column", str, f"decoys[{name}][{i}]"), f"decoys[{name}][{i}].column"))
+                     for i, d in enumerate(ds)]
+    return out
+
+
+def _link_row(tkeys, pkeys, pcard, pjunctions, fact, decoys):
+    reversed_ = sum(1 for k in pkeys - tkeys if _reverse(k) in tkeys)
+    tc, pc = {k for k in tkeys if len(k[2]) > 1}, {k for k in pkeys if len(k[2]) > 1}
+    row = {"direction": {"right": len(pkeys & tkeys), "reversed": reversed_},
+           "composite": {"tp": len(pc & tc), "fp": len(pc - tc), "fn": len(tc - pc)}}
+    if fact is not None:
+        card, junctions = fact
+        found = pkeys & tkeys
+        row["cardinality"] = {"right": sum(1 for k in found if pcard.get(k) == card[k]),
+                              "wrong": sum(1 for k in found if pcard.get(k) not in (None, card[k])),
+                              "missing": sum(1 for k in found if k not in pcard)}
+        row["junctions"] = {"tp": len(pjunctions & junctions), "fp": len(pjunctions - junctions),
+                            "fn": len(junctions - pjunctions)}
+    if decoys is not None:
+        by_kind = {}
+        for kind, table, col in decoys:
+            hit = any(k[0] == table and col in (c for c, _ in k[2]) for k in pkeys)
+            b = by_kind.setdefault(kind, {"total": 0, "predicted": 0})
+            b["total"] += 1
+            b["predicted"] += hit
+        row["decoys"] = by_kind
+    return row
+
+
+def _links(rows):
+    """Sum per-case link rows into the reported block."""
+    if not rows:
+        return {}
+    out = {}
+    right = sum(r["direction"]["right"] for r in rows)
+    rev = sum(r["direction"]["reversed"] for r in rows)
+    out["direction"] = {"right": right, "reversed": rev, "accuracy": _ratio(right, right + rev)}
+    out["composite"] = _prf(*(sum(r["composite"][x] for r in rows) for x in ("tp", "fp", "fn")))
+    if any("cardinality" in r for r in rows):
+        c = {x: sum(r["cardinality"][x] for r in rows if "cardinality" in r) for x in ("right", "wrong", "missing")}
+        c["accuracy"] = _ratio(c["right"], c["right"] + c["wrong"] + c["missing"])
+        out["cardinality"] = c
+        out["junctions"] = _prf(*(sum(r["junctions"][x] for r in rows if "junctions" in r) for x in ("tp", "fp", "fn")))
+    if any("decoys" in r for r in rows):
+        by_kind = {}
+        for r in rows:
+            for kind, b in r.get("decoys", {}).items():
+                t = by_kind.setdefault(kind, {"total": 0, "predicted": 0})
+                t["total"] += b["total"]
+                t["predicted"] += b["predicted"]
+        total = sum(b["total"] for b in by_kind.values())
+        hit = sum(b["predicted"] for b in by_kind.values())
+        out["decoys"] = {"total": total, "predicted": hit, "fp_rate": _ratio(hit, total),
+                         "by_kind": dict(sorted(by_kind.items()))}
+    return out
+
+
+def score(truth, predictions, threshold=None, facts=None, decoys=None):
     if threshold is not None and not (isinstance(threshold, (int, float)) and 0 <= threshold <= 1):
         raise ScoreError("threshold must be a number from 0 to 1")
     sha, tcases, pcases = _matched(truth, predictions, "edges", list)
@@ -243,12 +352,17 @@ def score(truth, predictions, threshold=None):
             raise ScoreError(f"{where}: unknown category {cat!r}")
         notes[(_field(a, "case", str, where), _key(_field(a, "edge", dict, where), f"{where}.edge"))] = cat
 
-    per_case, used = [], set()
+    tkeys_of = {name: {_key(e, f"truth.cases[{name}].edges[{j}]") for j, e in enumerate(tc["edges"])}
+                for name, tc in tcases.items()}
+    fact_of = _facts(facts, sha, tcases, tkeys_of) if facts is not None else None
+    decoys_of = _decoys(decoys, tcases) if decoys is not None else None
+    per_case, used, link_rows = [], set(), []
     for name in sorted(tcases):
         tc, pc = tcases[name], pcases[name]
         split = _split(tc, name)
-        tkeys = {_key(e, f"truth.cases[{name}].edges[{j}]") for j, e in enumerate(tc["edges"])}
-        pkeys, seen = set(), 0
+        tkeys = tkeys_of[name]
+        pkeys, seen, pcard = set(), 0, {}
+        pjunctions = _tables_list(pc.get("junctions", []), f"predictions.cases[{name}].junctions")
         for j, e in enumerate(pc["edges"]):
             where = f"predictions.cases[{name}].edges[{j}]"
             k = _key(e, where)
@@ -259,6 +373,10 @@ def score(truth, predictions, threshold=None):
                 continue
             seen += 1
             pkeys.add(k)
+            if "cardinality" in e:
+                if e["cardinality"] not in CARDINALITIES:
+                    raise ScoreError(f"{where}: cardinality must be one of {', '.join(CARDINALITIES)}")
+                pcard[k] = e["cardinality"]
         errors = []
         for kind, mine, other in (("fp", pkeys - tkeys, tkeys), ("fn", tkeys - pkeys, pkeys)):
             tables = {(k[0], k[1]) for k in other}
@@ -273,12 +391,19 @@ def score(truth, predictions, threshold=None):
         row.update(case=name, split=split, duplicates=seen - len(pkeys), errors=errors,
                    harness_failed="error" in pc)
         per_case.append(row)
+        link = _link_row(tkeys, pkeys, pcard, pjunctions, fact_of[name] if fact_of else None,
+                         decoys_of.get(name, []) if decoys_of is not None else None)
+        link_rows.append((split, link))
 
     stray = sorted(set(notes) - used, key=repr)
     if stray:
         raise ScoreError(f"predictions.annotations: annotation for case {stray[0][0]} names an edge that is no error")
 
-    return _summary(truth, predictions, sha, per_case, threshold)
+    out = _summary(truth, predictions, sha, per_case, threshold)
+    out["links"] = {"all": _links([r for _, r in link_rows]),
+                    **{s: _links([r for sp, r in link_rows if sp == s]) for s in SPLITS
+                       if any(sp == s for sp, _ in link_rows)}}
+    return out
 
 
 def main(argv=None):
@@ -286,6 +411,8 @@ def main(argv=None):
     ap.add_argument("--truth", required=True)
     ap.add_argument("--predictions", required=True)
     ap.add_argument("--threshold", type=float)
+    ap.add_argument("--facts")
+    ap.add_argument("--decoys")
     ap.add_argument("--out")
     a = ap.parse_args(argv)
     try:
@@ -293,7 +420,12 @@ def main(argv=None):
             truth = json.load(f)
         with open(a.predictions, encoding="utf-8") as f:
             preds = json.load(f)
-        result = score(truth, preds, a.threshold)
+        extra = {}
+        for name in ("facts", "decoys"):
+            if getattr(a, name):
+                with open(getattr(a, name), encoding="utf-8") as f:
+                    extra[name] = json.load(f)
+        result = score(truth, preds, a.threshold, **extra)
     except (ScoreError, ValueError, OSError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2

@@ -1535,6 +1535,48 @@ mod tests {
         );
     }
 
+    #[test]
+    fn checked_links_show_their_verdict_and_only_whole_links_can_be_accepted() {
+        let page = page_for_tests();
+        // the links a preview offers are drawn by renderDeclared (ends: "\n}", so CRLF checkouts match)
+        let block = page
+            .find("function renderDeclared")
+            .map(|i| &page[i..])
+            .expect("renderDeclared");
+        let render = &block[..block.find("\n}").expect("end of renderDeclared")];
+        for list in ["p.rejected_links", "p.composite_links"] {
+            assert!(render.contains(list), "the preview must show {list}");
+        }
+        // Accept publishes {name, from, to}: only a one-column link offers it
+        assert_eq!(
+            render.matches("data-click=\"acceptLink\"").count(),
+            1,
+            "only the links list offers Accept"
+        );
+        let check = page
+            .find("function linkCheck")
+            .map(|i| &page[i..])
+            .expect("linkCheck");
+        let check = &check[..check.find("\n}").expect("end of linkCheck")];
+        // each value is shown escaped and never joined into markup raw
+        for field in [
+            "v.status",
+            "v.reason",
+            "v.found",
+            "v.checked",
+            "d.cardinality",
+        ] {
+            assert!(
+                check.contains(&format!("esc({field})")),
+                "{field} is not shown escaped"
+            );
+            assert!(
+                !check.contains(&format!("'+{field}")) && !check.contains(&format!("{field}+'")),
+                "{field} is concatenated unescaped"
+            );
+        }
+    }
+
     // ---- E1: accessible, labelled, routable navigation (docs/STUDIO-ENHANCEMENTS.md) ----
 
     fn css_color(name: &str) -> (f64, f64, f64) {

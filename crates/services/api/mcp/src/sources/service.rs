@@ -38,7 +38,7 @@ pub(crate) fn tool_sources_discover(k: &Kernel, args: &J, db_path: &str) -> Resu
             args,
             "discovered",
             &format!(
-                "source={} changed={}{} ms={} fp={}",
+                "source={} changed={}{} ms={} fp={}{}",
                 r["source"].as_str().unwrap_or(""),
                 r["changed"],
                 match (r.get("rows_read"), r.get("bytes_read")) {
@@ -51,7 +51,14 @@ pub(crate) fn tool_sources_discover(k: &Kernel, args: &J, db_path: &str) -> Resu
                     .unwrap_or("")
                     .chars()
                     .take(12)
-                    .collect::<String>()
+                    .collect::<String>(),
+                match r.get("links") {
+                    Some(l) => format!(
+                        " links={}/{}/{}",
+                        l["verified"], l["unverified"], l["rejected"]
+                    ),
+                    None => String::new(),
+                }
             ),
         ),
         Err(e) => audit(
@@ -92,7 +99,8 @@ fn discover(k: &Kernel, args: &J) -> Result<J, String> {
     let (meta, profiles) = match mode {
         Some(mode) => (introspect_source(&src, mode)?, None),
         None => {
-            let (meta, profiles) = profile_source(&src, budget_arg(o.get("budget"), &src)?)?;
+            let (meta, profiles) =
+                profile_source(&src, budget_arg(o.get("budget"), &src)?, k.clock_now())?;
             (meta, Some(profiles))
         }
     };
@@ -122,6 +130,38 @@ fn discover(k: &Kernel, args: &J) -> Result<J, String> {
         reply["unmatched_exclude"] = json!(p.unmatched_exclude);
         reply["rows_read"] = json!(rows);
         reply["bytes_read"] = json!(bytes);
+        if let Some(r) = &p.links {
+            let written = store::record_links(k, &src, &out.fingerprint, r)?;
+            let v = &r.verified;
+            let unverified = v
+                .links
+                .iter()
+                .filter(|l| {
+                    l.detail
+                        .as_ref()
+                        .is_some_and(|d| d.status == aikoql_ingestion::LinkStatus::Unverified)
+                })
+                .count();
+            reply["links"] = json!({
+                "verified": v.links.len() - unverified,
+                "unverified": unverified,
+                "rejected": v.rejected.len(),
+                "junctions": v.junctions.len(),
+                "candidates_cut": r.candidates_cut,
+                "kept_cut": r.kept_cut,
+                "probes": v.probes,
+                "probes_cut": v.probes_cut,
+                "written": written,
+            });
+            crate::observability::record_source_links(
+                [
+                    (v.links.len() - unverified) as u64,
+                    unverified as u64,
+                    v.rejected.len() as u64,
+                ],
+                v.probes as u64,
+            );
+        }
     }
     let elapsed = started.elapsed();
     reply["duration_ms"] = json!(u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX));
@@ -648,6 +688,53 @@ mod tests {
                 .unwrap(),
             );
             assert_eq!(p["profiles"]["customers"]["profile"]["rows_read"], 1, "{p}");
+        });
+    }
+
+    #[test]
+    fn a_link_check_is_counted_and_audited_by_number_only() {
+        let k = kernel();
+        let db = crm_db("link-metrics");
+        let audit_db = tmp_db("link-metrics-audit");
+        let audit_db = audit_db.to_str().unwrap();
+        let counter = |name: &str| -> u64 {
+            crate::observability::prometheus_source_metrics()
+                .lines()
+                .find_map(|l| l.strip_prefix(name)?.trim().parse().ok())
+                .unwrap_or_else(|| panic!("{name} missing"))
+        };
+        let names = [
+            "aikoql_source_links_total{status=\"verified\"}",
+            "aikoql_source_links_total{status=\"unverified\"}",
+            "aikoql_source_links_total{status=\"rejected\"}",
+            "aikoql_source_link_probes_total",
+        ];
+        let before: Vec<u64> = names.iter().map(|n| counter(n)).collect();
+        run("crm", None, &db, || {
+            let r =
+                tool_sources_discover(&k, &json!({"source": "crm", "mode": "profile"}), audit_db)
+                    .unwrap();
+            let l = &r["links"];
+            let n = |key: &str| l[key].as_u64().unwrap_or_else(|| panic!("{key}: {r}"));
+            let log = std::fs::read_to_string(crate::audit::audit_log_path(audit_db)).unwrap();
+            let line: J = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+            let detail = line["detail"].as_str().unwrap();
+            let want = format!(
+                "links={}/{}/{}",
+                n("verified"),
+                n("unverified"),
+                n("rejected")
+            );
+            assert!(detail.contains(&want), "{detail} vs {want}");
+            // other tests count too: the scrape grew by at least this run
+            let after: Vec<u64> = names.iter().map(|n| counter(n)).collect();
+            for (i, key) in ["verified", "unverified", "rejected", "probes"]
+                .iter()
+                .enumerate()
+            {
+                assert!(after[i] >= before[i] + n(key), "{key}");
+            }
+            assert!(n("verified") + n("unverified") + n("rejected") > 0, "{r}");
         });
     }
 

@@ -1,0 +1,9 @@
+{
+  "id": "link-detail-model",
+  "pre_fix_commit": "16773aa73f0a70bf108a00420b16a3af8e1f072f",
+  "command": "cargo test -q -p aikoql-ingestion --test ontology_link_detail",
+  "captured_at": "2026-12-07T17:52:40Z",
+  "captured_head": "16773aa73f0a70bf108a00420b16a3af8e1f072f",
+  "exit_code": 101,
+  "note": "A checked link's candidate, policy suggest_links/2, value-overlap evidence (counts only) and preview shape: tests written with the LinkDetail type and a link_json that still printed the name rule's shape; link_proposals ignored the detail."
+}

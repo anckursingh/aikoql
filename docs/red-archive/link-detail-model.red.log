@@ -1,0 +1,50 @@
+
+running 5 tests
+. 1/5
+a_checked_links_evidence_holds_counts_never_values --- FAILED
+a_checked_link_names_its_join_under_its_own_policy --- FAILED
+the_preview_shape_of_a_name_rule_link_is_unchanged --- FAILED
+the_same_join_with_other_counts_is_one_proposal_with_other_evidence --- FAILED
+
+failures:
+
+---- a_checked_links_evidence_holds_counts_never_values stdout ----
+
+thread 'a_checked_links_evidence_holds_counts_never_values' (27849238) panicked at crates/ingestion/tests/ontology_link_detail.rs:154:5:
+assertion `left == right` failed: [EvidenceDef { schema_version: None, subject: "shop.orders.customer_id", kind: NamingMatch, source_ref: Some(SourceRef { source: "shop", container: Some("orders"), field: Some("customer_id"), snapshot: Some("fp-shop"), extra: Extra({}) }), method: "suggest_links", method_version: "1", observed_at: 1000, summary: {"reason": Text("customer_id names the key of Customer (shop.customers.id)")}, signals: [], verification: None, extra: Extra({}) }]
+  left: 0
+ right: 1
+
+---- a_checked_link_names_its_join_under_its_own_policy stdout ----
+
+thread 'a_checked_link_names_its_join_under_its_own_policy' (27849237) panicked at crates/ingestion/tests/ontology_link_detail.rs:112:5:
+assertion `left == right` failed
+  left: "suggest_links/1"
+ right: "suggest_links/2"
+
+---- the_preview_shape_of_a_name_rule_link_is_unchanged stdout ----
+
+thread 'the_preview_shape_of_a_name_rule_link_is_unchanged' (27849240) panicked at crates/ingestion/tests/ontology_link_detail.rs:169:5:
+assertion `left == right` failed
+  left: Null
+ right: "shop.orders.customer_id"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- the_same_join_with_other_counts_is_one_proposal_with_other_evidence stdout ----
+
+thread 'the_same_join_with_other_counts_is_one_proposal_with_other_evidence' (27849241) panicked at crates/ingestion/tests/ontology_link_detail.rs:143:5:
+assertion `left != right` failed
+  left: [KOID(f20beea3010962cbfecf73b27c8b452f)]
+ right: [KOID(f20beea3010962cbfecf73b27c8b452f)]
+
+
+failures:
+    a_checked_link_names_its_join_under_its_own_policy
+    a_checked_links_evidence_holds_counts_never_values
+    the_preview_shape_of_a_name_rule_link_is_unchanged
+    the_same_join_with_other_counts_is_one_proposal_with_other_evidence
+
+test result: FAILED. 1 passed; 4 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql-ingestion --test ontology_link_detail`
+EXIT=101

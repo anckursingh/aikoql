@@ -532,10 +532,25 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
         })
         .collect();
     // links: proposed from the keys; one already declared is not offered again
-    let link_suggestions: Vec<J> = suggest_links(&inputs, &identities)
-        .into_iter()
+    let chosen = store::choose_links(k, &snapshots, suggest_links(&inputs, &identities))?;
+    let link_suggestions: Vec<J> = chosen
+        .links
+        .iter()
         .filter(|s| !links.iter().any(|l| l.from == s.from && l.name == s.name))
-        .map(|s| json!({"name": s.name, "from": s.from, "to": s.to, "confidence": s.confidence, "evidence": s.evidence}))
+        .map(aikoql_ingestion::link_json)
+        .collect();
+    // what was measured, never a score to sort or accept a rejected link by
+    let rejected_links: Vec<J> = chosen
+        .rejected
+        .iter()
+        .map(|l| {
+            let mut j = aikoql_ingestion::link_json(l);
+            if let Some(o) = j.as_object_mut() {
+                o.remove("score");
+                o.remove("confidence");
+            }
+            j
+        })
         .collect();
     let published = published_view(existing_json.as_ref(), &inputs);
     // a key the ontology already holds is marked, a link it already holds is not proposed again
@@ -560,6 +575,9 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
     let summary = json!({
         "published": published,
         "links": link_suggestions,
+        "rejected_links": rejected_links,
+        "composite_links": chosen.composite.iter().map(aikoql_ingestion::link_json).collect::<Vec<J>>(),
+        "junctions": chosen.junctions,
         "identities": identity_suggestions,
         "classes": classes, "adds": merged.adds, "refreshed": merged.refreshed,
         "untouched": merged.untouched, "mappings": merged.mappings, "warnings": warnings,
@@ -632,6 +650,38 @@ mod tests {
     use crate::sources::testkit::*;
     use crate::sources::{with_test_sources, STALE};
 
+    /// The name rule's links on the crm + shop fixtures at the branch base (`id` to `id` included):
+    /// what schema and sample mode must keep showing.
+    fn golden_links() -> J {
+        let link = |name: &str, from: &str, to: &str, why: &str| json!({"name": name, "from": from, "to": to, "confidence": 0.7_f32, "evidence": [why]});
+        json!([
+            link(
+                "for_order",
+                "crm.customers.id",
+                "crm.orders.id",
+                "id is the key of Order (crm.orders)"
+            ),
+            link(
+                "for_customer_customer_id",
+                "crm.orders.customer_id",
+                "crm.customers.id",
+                "customer_id names the key of Customer (crm.customers.id)"
+            ),
+            link(
+                "for_customer",
+                "crm.orders.id",
+                "crm.customers.id",
+                "id is the key of Customer (crm.customers)"
+            ),
+            link(
+                "for_customer",
+                "shop.clients.id",
+                "crm.customers.id",
+                "id is the key of Customer (crm.customers)"
+            ),
+        ])
+    }
+
     fn two_sources<R>(crm: &std::path::Path, shop: &std::path::Path, f: impl FnOnce() -> R) -> R {
         // every publish republishes the process-wide ontology slot; the tests in http/api_rest/tests.rs that assert on it take this lock too
         let _serial = crate::http::ontology_serial();
@@ -664,6 +714,27 @@ mod tests {
             a[k] = v.clone();
         }
         a
+    }
+
+    #[test]
+    fn schema_mode_links_match_name_rule_golden() {
+        // schema and sample mode keep the name rule's links exactly, field for field
+        let (crm, shop) = (crm_db("golden-crm"), shop_db("golden-shop"));
+        for mode in ["schema", "sample"] {
+            two_sources(&crm, &shop, || {
+                let k = kernel();
+                for s in ["crm", "shop"] {
+                    tool_sources_discover(&k, &json!({"source": s, "mode": mode}), "x").unwrap();
+                }
+                let preview = tool_sources_ontology(
+                    &k,
+                    &json!({"sources": ["crm", "shop"], "preview": true}),
+                    "x",
+                )
+                .unwrap();
+                assert_eq!(preview["links"], golden_links(), "{mode}");
+            });
+        }
     }
 
     #[test]

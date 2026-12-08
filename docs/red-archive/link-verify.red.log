@@ -1,0 +1,107 @@
+
+running 12 tests
+a_child_never_read_is_unknown --- FAILED
+a_complete_parent_is_checked_in_memory_and_dangling_values_reject --- FAILED
+partial_parent_sample_is_never_dangling --- FAILED
+a_junction_is_reported_and_nothing_out_holds_a_value --- FAILED
+cardinality_comes_from_repeats_and_a_partial_child_without_repeats_is_unknown --- FAILED
+exhausted_budget_is_unknown_not_zero --- FAILED
+a_key_to_key_pair_points_at_the_table_the_key_belongs_to_or_stays_unverified --- FAILED
+a_verified_link_names_its_ends_like_the_name_rule --- FAILED
+excluded_column_is_never_probed --- FAILED
+cut_values_are_never_probed --- FAILED
+past_the_probe_cap_links_are_unverified_and_counted --- FAILED
+types_that_differ_are_compared_by_the_engine_not_as_text --- FAILED
+
+failures:
+
+---- a_child_never_read_is_unknown stdout ----
+
+thread 'a_child_never_read_is_unknown' (27919758) panicked at crates/ingestion/tests/ontology_link_verify.rs:330:20:
+index out of bounds: the len is 0 but the index is 0
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- a_complete_parent_is_checked_in_memory_and_dangling_values_reject stdout ----
+
+thread 'a_complete_parent_is_checked_in_memory_and_dangling_values_reject' (27919759) panicked at crates/ingestion/tests/ontology_link_verify.rs:240:23:
+index out of bounds: the len is 0 but the index is 0
+
+---- partial_parent_sample_is_never_dangling stdout ----
+
+thread 'partial_parent_sample_is_never_dangling' (27919767) panicked at crates/ingestion/tests/ontology_link_verify.rs:178:5:
+assertion `left == right` failed
+  left: 0
+ right: 1
+
+---- a_junction_is_reported_and_nothing_out_holds_a_value stdout ----
+
+thread 'a_junction_is_reported_and_nothing_out_holds_a_value' (27919760) panicked at crates/ingestion/tests/ontology_link_verify.rs:465:5:
+assertion `left == right` failed
+  left: []
+ right: ["db.post_tags"]
+
+---- cardinality_comes_from_repeats_and_a_partial_child_without_repeats_is_unknown stdout ----
+
+thread 'cardinality_comes_from_repeats_and_a_partial_child_without_repeats_is_unknown' (27919763) panicked at crates/ingestion/tests/ontology_link_verify.rs:354:19:
+index out of bounds: the len is 0 but the index is 0
+
+---- exhausted_budget_is_unknown_not_zero stdout ----
+
+thread 'exhausted_budget_is_unknown_not_zero' (27919766) panicked at crates/ingestion/tests/ontology_link_verify.rs:207:20:
+index out of bounds: the len is 0 but the index is 0
+
+---- a_key_to_key_pair_points_at_the_table_the_key_belongs_to_or_stays_unverified stdout ----
+
+thread 'a_key_to_key_pair_points_at_the_table_the_key_belongs_to_or_stays_unverified' (27919761) panicked at crates/ingestion/tests/ontology_link_verify.rs:383:5:
+assertion `left == right` failed
+  left: []
+ right: [("db.profiles.customer_id", "db.customers.customer_id")]
+
+---- a_verified_link_names_its_ends_like_the_name_rule stdout ----
+
+thread 'a_verified_link_names_its_ends_like_the_name_rule' (27919762) panicked at crates/ingestion/tests/ontology_link_verify.rs:487:21:
+index out of bounds: the len is 0 but the index is 0
+
+---- excluded_column_is_never_probed stdout ----
+
+thread 'excluded_column_is_never_probed' (27919765) panicked at crates/ingestion/tests/ontology_link_verify.rs:319:20:
+index out of bounds: the len is 0 but the index is 0
+
+---- cut_values_are_never_probed stdout ----
+
+thread 'cut_values_are_never_probed' (27919764) panicked at crates/ingestion/tests/ontology_link_verify.rs:298:27:
+index out of bounds: the len is 0 but the index is 0
+
+---- past_the_probe_cap_links_are_unverified_and_counted stdout ----
+
+thread 'past_the_probe_cap_links_are_unverified_and_counted' (27919768) panicked at crates/ingestion/tests/ontology_link_verify.rs:426:5:
+assertion `left == right` failed
+  left: 0
+ right: 2
+
+---- types_that_differ_are_compared_by_the_engine_not_as_text stdout ----
+
+thread 'types_that_differ_are_compared_by_the_engine_not_as_text' (27919769) panicked at crates/ingestion/tests/ontology_link_verify.rs:273:5:
+assertion `left == right` failed
+  left: 0
+ right: 1
+
+
+failures:
+    a_child_never_read_is_unknown
+    a_complete_parent_is_checked_in_memory_and_dangling_values_reject
+    a_junction_is_reported_and_nothing_out_holds_a_value
+    a_key_to_key_pair_points_at_the_table_the_key_belongs_to_or_stays_unverified
+    a_verified_link_names_its_ends_like_the_name_rule
+    cardinality_comes_from_repeats_and_a_partial_child_without_repeats_is_unknown
+    cut_values_are_never_probed
+    excluded_column_is_never_probed
+    exhausted_budget_is_unknown_not_zero
+    partial_parent_sample_is_never_dangling
+    past_the_probe_cap_links_are_unverified_and_counted
+    types_that_differ_are_compared_by_the_engine_not_as_text
+
+test result: FAILED. 0 passed; 12 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql-ingestion --test ontology_link_verify`
+EXIT=101

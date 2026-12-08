@@ -47,6 +47,8 @@ struct Method<'m> {
 }
 
 const VERSION: &str = "1";
+/// The version of a link checked against its source's values (`LINKS_POLICY`).
+const LINKS_VERSION: &str = "2";
 
 impl ProposalContext<'_> {
     fn snapshot(&self, source: &str) -> Option<String> {
@@ -189,6 +191,10 @@ fn signal(name: &str, version: &str, score: f64) -> Signal {
     }
 }
 
+fn count(n: u64) -> Value {
+    Value::Int(i64::try_from(n).unwrap_or(i64::MAX))
+}
+
 fn text(s: &str) -> Value {
     Value::Text(s.to_string())
 }
@@ -252,21 +258,76 @@ pub fn link_proposals(links: &[LinkSuggestion], ctx: &ProposalContext) -> KResul
         .map(|l| {
             let from = ctx.resolve(&l.from, true)?;
             let to = ctx.resolve(&l.to, true)?;
-            let candidate = Value::Map(BTreeMap::from([
+            let mut candidate = BTreeMap::from([
                 ("from".to_string(), text(&l.from)),
                 ("to".to_string(), text(&l.to)),
                 ("name".to_string(), text(&l.name)),
-            ]));
-            let evidence = ctx.reasons(&m, &l.from, EvidenceKind::NamingMatch, &from, &l.evidence);
-            let score = Some(f64::from(l.confidence));
-            ctx.propose(
+            ]);
+            let mut evidence =
+                ctx.reasons(&m, &l.from, EvidenceKind::NamingMatch, &from, &l.evidence);
+            let Some(d) = &l.detail else {
+                let score = Some(f64::from(l.confidence));
+                return ctx.propose(
+                    &m,
+                    ProposalKind::Relationship,
+                    Value::Map(candidate),
+                    vec![from, to],
+                    score,
+                    evidence,
+                );
+            };
+            // what names the join goes in the candidate; what was measured goes in the evidence,
+            // so the same join read again with other counts is the same proposal
+            let list = |refs: &[String]| Value::List(refs.iter().map(|r| text(r)).collect());
+            candidate.insert("predicate".into(), text(&d.predicate));
+            candidate.insert("join_from".into(), list(&d.join_from));
+            candidate.insert("join_to".into(), list(&d.join_to));
+            if let Some(c) = d.cardinality {
+                candidate.insert("cardinality".into(), text(c.as_str()));
+            }
+            let mut summary = BTreeMap::from([
+                ("status".to_string(), text(d.status.as_str())),
+                ("method".to_string(), text(&d.method)),
+                ("checked".to_string(), count(d.checked)),
+            ]);
+            if let Some(f) = d.found {
+                summary.insert("found".into(), count(f));
+            }
+            if let Some(r) = &d.reason {
+                summary.insert("reason".into(), text(r));
+            }
+            let mut overlap = ctx.evidence(
+                &m,
+                &l.from,
+                EvidenceKind::ValueOverlap,
+                Some(from.clone()),
+                summary,
+                Vec::new(),
+            );
+            overlap.verification = Some(d.status.as_str().into());
+            overlap.observed_at = d.observed_at;
+            evidence.push(overlap);
+            let version = LINKS_VERSION;
+            for e in &mut evidence {
+                e.method_version = version.into();
+            }
+            let mut p = ctx.propose(
                 &m,
                 ProposalKind::Relationship,
-                candidate,
+                Value::Map(candidate),
                 vec![from, to],
-                score,
+                Some(d.score),
                 evidence,
-            )
+            )?;
+            p.proposal.method_version = version.into();
+            p.proposal.policy_version = crate::LINKS_POLICY.into();
+            p.proposal.signals = d
+                .signals
+                .iter()
+                .map(|(name, score)| signal(name, version, *score))
+                .collect();
+            p.proposal.id(ctx.tenant)?;
+            Ok(p)
         })
         .collect()
 }

@@ -1,0 +1,9 @@
+{
+  "id": "link-verify",
+  "pre_fix_commit": "ddc2bd98595f3d3a5e588e34d267e54df6dc6f93",
+  "command": "cargo test -q -p aikoql-ingestion --test ontology_link_verify",
+  "captured_at": "2026-12-07T18:07:29Z",
+  "captured_head": "ddc2bd98595f3d3a5e588e34d267e54df6dc6f93",
+  "exit_code": 101,
+  "note": "Verification (a partial parent sample is never dangling, a spent budget is unknown, complete parents in memory, differing types by the engine, cut and excluded values never probed, cardinality from repeats, key-to-key direction, the probe cap, junctions, no value in the output): 12 tests written against a stub verify_links that returned nothing."
+}

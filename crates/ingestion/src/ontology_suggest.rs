@@ -42,7 +42,7 @@ const SYNONYMS: [(&str, &str); 4] = [
 ];
 
 /// Tokens that say a field is a key or reference, not what it identifies.
-const GENERIC: [&str; 8] = ["id", "key", "no", "num", "number", "ref", "fk", "pk"];
+pub(crate) const GENERIC: [&str; 8] = ["id", "key", "no", "num", "number", "ref", "fk", "pk"];
 
 /// A field name shared by this many containers is too common to be evidence.
 const TOO_COMMON: usize = 200;
@@ -56,7 +56,7 @@ struct Item<'a> {
     class_tokens: Vec<String>,
 }
 
-fn tokens(canonical: &str) -> Vec<String> {
+pub(crate) fn tokens(canonical: &str) -> Vec<String> {
     canonical
         .split(['_', '.'])
         .filter(|t| !t.is_empty())
@@ -65,7 +65,7 @@ fn tokens(canonical: &str) -> Vec<String> {
 }
 
 /// Class tokens with synonyms folded onto their first spelling.
-fn class_tokens(container: &str) -> Vec<String> {
+pub(crate) fn class_tokens(container: &str) -> Vec<String> {
     tokens(&canonical_property(&class_name_for_container(container)))
         .into_iter()
         .map(|t| {
@@ -345,6 +345,160 @@ pub struct LinkSuggestion {
     pub to: String,
     pub confidence: f32,
     pub evidence: Vec<String>,
+    /// What a check against the source's values found. Absent for a link read from names alone
+    /// (schema and sample mode), whose output stays exactly the name rule's.
+    pub detail: Option<LinkDetail>,
+}
+
+/// The policy of a link checked against its source's values.
+pub const LINKS_POLICY: &str = "suggest_links/2";
+
+/// What the name rule scores every link it suggests.
+pub const NAME_RULE_CONFIDENCE: f32 = 0.7;
+
+/// How many rows of the child one row of the parent can have.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cardinality {
+    OneToOne,
+    ManyToOne,
+}
+
+impl Cardinality {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Cardinality::OneToOne => "one_to_one",
+            Cardinality::ManyToOne => "many_to_one",
+        }
+    }
+}
+
+/// Whether the values bore a link out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkStatus {
+    /// Every checked child value was found in a complete parent.
+    Verified,
+    /// The values contradict it (a dangling share above the policy's limit, or a non-unique target).
+    Rejected,
+    /// Not measured, or measured against too little to say; `reason` says which.
+    Unverified,
+}
+
+impl LinkStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LinkStatus::Verified => "verified",
+            LinkStatus::Rejected => "rejected",
+            LinkStatus::Unverified => "unverified",
+        }
+    }
+}
+
+/// A link's join and what checking it found: names, counts and ratios, never a value.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LinkDetail {
+    /// What the reference means, read from the child's column name (`buyer_id` -> `buyer`).
+    pub predicate: String,
+    /// The child's columns (`source.container.column`), in the order of `to`.
+    pub join_from: Vec<String>,
+    /// The parent's key columns.
+    pub join_to: Vec<String>,
+    /// Absent when the child's rows were not all read.
+    pub cardinality: Option<Cardinality>,
+    /// Each signal's own score, by name.
+    pub signals: Vec<(String, f64)>,
+    /// The policy's combination of the signals: a score, not a calibrated confidence.
+    pub score: f64,
+    pub status: LinkStatus,
+    /// Why a link is rejected or unverified (`budget`, `partial_parent`, `types_differ`, ...).
+    pub reason: Option<String>,
+    /// `in_memory`, `probe` or `none`.
+    pub method: String,
+    /// Distinct child values checked, and how many of them the parent holds.
+    pub checked: u64,
+    pub found: Option<u64>,
+    /// When the values were read (the discover's time), since data changes without the schema.
+    pub observed_at: u64,
+}
+
+/// A link as the preview shows it.
+pub fn link_json(l: &LinkSuggestion) -> serde_json::Value {
+    let mut j = serde_json::json!({"name": l.name, "from": l.from, "to": l.to, "confidence": l.confidence, "evidence": l.evidence});
+    if let Some(d) = &l.detail {
+        j["predicate"] = d.predicate.clone().into();
+        j["join"] = serde_json::json!({"from": d.join_from, "to": d.join_to,
+                                       "cardinality": d.cardinality.map(Cardinality::as_str)});
+        j["signals"] = d
+            .signals
+            .iter()
+            .map(|(name, score)| serde_json::json!({"name": name, "score": score}))
+            .collect();
+        j["score"] = d.score.into();
+        j["policy_version"] = LINKS_POLICY.into();
+        j["verification"] = serde_json::json!({"status": d.status.as_str(), "reason": d.reason,
+            "method": d.method, "checked": d.checked, "found": d.found, "observed_at": d.observed_at});
+    }
+    j
+}
+
+/// A link read back from what [`link_json`] wrote; `None` for anything it would not have written.
+pub fn link_from_json(j: &serde_json::Value) -> Option<LinkSuggestion> {
+    let text = |v: &serde_json::Value| v.as_str().map(str::to_string);
+    let texts =
+        |v: &serde_json::Value| -> Option<Vec<String>> { v.as_array()?.iter().map(text).collect() };
+    let detail = match j.get("verification") {
+        None => None,
+        Some(v) => {
+            let status = match v["status"].as_str()? {
+                "verified" => LinkStatus::Verified,
+                "rejected" => LinkStatus::Rejected,
+                "unverified" => LinkStatus::Unverified,
+                _ => return None,
+            };
+            let cardinality = match &j["join"]["cardinality"] {
+                serde_json::Value::Null => None,
+                c => Some(match c.as_str()? {
+                    "one_to_one" => Cardinality::OneToOne,
+                    "many_to_one" => Cardinality::ManyToOne,
+                    _ => return None,
+                }),
+            };
+            let signals = j["signals"]
+                .as_array()?
+                .iter()
+                .map(|s| Some((text(&s["name"])?, s["score"].as_f64()?)))
+                .collect::<Option<Vec<_>>>()?;
+            let found = match &v["found"] {
+                serde_json::Value::Null => None,
+                f => Some(f.as_u64()?),
+            };
+            let reason = match &v["reason"] {
+                serde_json::Value::Null => None,
+                r => Some(text(r)?),
+            };
+            Some(LinkDetail {
+                predicate: text(&j["predicate"])?,
+                join_from: texts(&j["join"]["from"])?,
+                join_to: texts(&j["join"]["to"])?,
+                cardinality,
+                signals,
+                score: j["score"].as_f64()?,
+                status,
+                reason,
+                method: text(&v["method"])?,
+                checked: v["checked"].as_u64()?,
+                found,
+                observed_at: v["observed_at"].as_u64()?,
+            })
+        }
+    };
+    Some(LinkSuggestion {
+        name: text(&j["name"])?,
+        from: text(&j["from"])?,
+        to: text(&j["to"])?,
+        confidence: j["confidence"].as_f64()? as f32,
+        evidence: texts(&j["evidence"])?,
+        detail,
+    })
 }
 
 /// Columns that look like references to another container's key, from the keys
@@ -409,8 +563,9 @@ pub fn suggest_links(
                     name,
                     from: format!("{from_key}.{}", f.name),
                     to: format!("{to_key}.{to_col}"),
-                    confidence: 0.7,
+                    confidence: NAME_RULE_CONFIDENCE,
                     evidence: vec![why],
+                    detail: None,
                 });
             }
         }

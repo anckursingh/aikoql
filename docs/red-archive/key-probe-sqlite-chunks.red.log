@@ -1,0 +1,20 @@
+
+running 1 test
+more_values_than_one_statement_may_bind_are_all_counted --- FAILED
+
+failures:
+
+---- more_values_than_one_statement_may_bind_are_all_counted stdout ----
+
+thread 'more_values_than_one_statement_may_bind_are_all_counted' (28339624) panicked at crates/providers/sqlite/tests/key_probe.rs:164:10:
+called `Result::unwrap()` on an `Err` value: "probe p: error"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    more_values_than_one_statement_may_bind_are_all_counted
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 6 filtered out; finished in 0.02s
+
+error: test failed, to rerun pass `-p aikoql-sqlite --test key_probe`
+EXIT=101

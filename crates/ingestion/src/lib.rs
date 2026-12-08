@@ -301,13 +301,22 @@ pub use ontology_draft::{
     definition_from_sources_keyed, definition_from_sources_with, AssertSpec, ClassMerge,
     ClassStatus, DefinitionDraft, DraftClass, LinkSpec, SourceInput,
 };
+mod link_candidates;
+pub use link_candidates::{
+    junction_tables, link_candidates, LinkCandidate, MAX_CANDIDATES, MIN_DISTINCT,
+};
+mod link_verify;
+pub use link_verify::{
+    verify_links, KeptRows, KeyProbe, Probed, Verified, VerifyInput, UNVERIFIED_MAX,
+};
 mod ontology_suggest;
 mod profile;
 pub use profile::profile_values;
 pub mod proposal_adapters;
 pub use ontology_suggest::{
-    published_view, suggest_identities, suggest_links, suggest_merges, suggest_merges_counted,
-    IdentitySuggestion, LinkSuggestion, MergeSuggestion, PropertyMatch,
+    link_from_json, link_json, published_view, suggest_identities, suggest_links, suggest_merges,
+    suggest_merges_counted, Cardinality, IdentitySuggestion, LinkDetail, LinkStatus,
+    LinkSuggestion, MergeSuggestion, PropertyMatch, LINKS_POLICY,
 };
 mod source_schema;
 pub use source_schema::{diff_metadata, ContainerDiff, SchemaDiff};

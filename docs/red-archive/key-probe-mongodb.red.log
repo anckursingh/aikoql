@@ -1,0 +1,51 @@
+
+running 6 tests
+text_becomes_the_type_the_parent_holds_or_nothing --- FAILED
+each_value_is_counted_once_as_the_engine_compares_it --- FAILED
+nothing_to_ask_reads_nothing --- FAILED
+operators_in_values_and_names_stay_data --- FAILED
+. 5/6
+probe_stays_within_budget --- FAILED
+
+failures:
+
+---- text_becomes_the_type_the_parent_holds_or_nothing stdout ----
+
+thread 'text_becomes_the_type_the_parent_holds_or_nothing' (28081314) panicked at crates/providers/mongodb/tests/key_probe.rs:44:5:
+assertion `left == right` failed
+  left: None
+ right: Some(ObjectId("6b17084a53f264c3ec918d3e"))
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- each_value_is_counted_once_as_the_engine_compares_it stdout ----
+
+thread 'each_value_is_counted_once_as_the_engine_compares_it' (28081310) panicked at crates/providers/mongodb/tests/key_probe.rs:82:52:
+called `Result::unwrap()` on an `Err` value: "not yet"
+
+---- nothing_to_ask_reads_nothing stdout ----
+
+thread 'nothing_to_ask_reads_nothing' (28081311) panicked at crates/providers/mongodb/tests/key_probe.rs:148:54:
+called `Result::unwrap()` on an `Err` value: "not yet"
+
+---- operators_in_values_and_names_stay_data stdout ----
+
+thread 'operators_in_values_and_names_stay_data' (28081312) panicked at crates/providers/mongodb/tests/key_probe.rs:116:57:
+called `Result::unwrap()` on an `Err` value: "not yet"
+
+---- probe_stays_within_budget stdout ----
+
+thread 'probe_stays_within_budget' (28081313) panicked at crates/providers/mongodb/tests/key_probe.rs:133:52:
+called `Result::unwrap()` on an `Err` value: "not yet"
+
+
+failures:
+    each_value_is_counted_once_as_the_engine_compares_it
+    nothing_to_ask_reads_nothing
+    operators_in_values_and_names_stay_data
+    probe_stays_within_budget
+    text_becomes_the_type_the_parent_holds_or_nothing
+
+test result: FAILED. 1 passed; 5 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.36s
+
+error: test failed, to rerun pass `-p aikoql-mongodb --test key_probe`
+EXIT=101

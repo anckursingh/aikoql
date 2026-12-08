@@ -8,7 +8,7 @@ REST routes Studio uses, so a link can never cross two unrelated databases. Each
 edge scored at its confidence. A database that still declares a foreign key is refused: run on stripped copies.
 The server is always stopped; its log stays in the work folder.
 """
-import argparse, json, os, pathlib, platform, re, secrets, shutil, socket, sqlite3, subprocess, sys, time, urllib.error, urllib.request
+import argparse, collections, json, os, pathlib, platform, re, secrets, shutil, socket, sqlite3, subprocess, sys, time, urllib.error, urllib.request
 
 PLAIN = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 SCRUB = ("AIKOQL_LICENSE", "AIKOQL_LICENSE_PUBLIC_KEY", "AIKOQL_OIDC_MOCK", "AIKOQL_OIDC_ISSUER", "AIKOQL_ADMIN_PASSWORD")
@@ -29,9 +29,25 @@ def to_edge(link, source, containers, qualified):
             if ref.startswith(c + ".") and len(ref) > len(c) + 1:
                 return (c if qualified else c[len(source) + 1:]), ref[len(c) + 1:]
         raise HarnessError(f"link end {ref!r} names no known container of {source}")
-    (child, ccol), (parent, pcol) = side(link["from"]), side(link["to"])
-    return {"child": child, "child_cols": [ccol], "parent": parent, "parent_cols": [pcol],
+    join = link.get("join") or {}
+    froms, tos = join.get("from") or [link["from"]], join.get("to") or [link["to"]]
+    if len(froms) != len(tos):
+        raise HarnessError("a join must name as many columns on each side")
+    fs, ts = [side(r) for r in froms], [side(r) for r in tos]
+    if len({c for c, _ in fs}) != 1 or len({c for c, _ in ts}) != 1:
+        raise HarnessError("a join's columns must each stay in one container")
+    edge = {"child": fs[0][0], "child_cols": [c for _, c in fs], "parent": ts[0][0], "parent_cols": [c for _, c in ts],
             "score": round(link["confidence"], 6)}  # the engine's f32: 0.7 arrives as 0.699999988
+    if join.get("cardinality"):
+        edge["cardinality"] = join["cardinality"]
+    return edge
+
+
+def to_container(ref, source, containers):
+    for c in containers:
+        if ref == f"{source}.{c}":
+            return c
+    raise HarnessError(f"junction {ref!r} names no known container of {source}")
 
 
 def config_toml(sources):
@@ -78,18 +94,38 @@ def to_keys(identities, source, containers):
     return out
 
 
-def predict_case(srv, case, containers, keys=False):
+MODES = {"schema": "name rule (suggest_links)", "profile": "suggest_links/2 + verify_links/1 (profile mode)"}
+
+
+def policy_label(mode):
+    if mode not in MODES:
+        raise HarnessError(f"mode must be one of {', '.join(MODES)}")
+    return MODES[mode]
+
+
+def predict_case(srv, case, containers, keys=False, mode="schema"):
     """Discover then preview one source. Throttling stops the run (it is the harness's fault, not a miss); any other
     HTTP error is that case's failure, kept in the predictions and flagged by the scorer."""
     try:
-        found = srv.call("/api/v1/sources/discover", {"source": case})
+        # schema mode sends the request the baseline sent, so its predictions stay comparable
+        found = srv.call("/api/v1/sources/discover", {"source": case} if mode == "schema" else {"source": case, "mode": mode})
         if found.get("references"):
             raise HarnessError(f"{case} declares {found['references']} foreign keys: run on a stripped copy")
         preview = srv.call("/api/v1/sources/ontology", {"sources": [case], "preview": True})
         if keys:
             return {"case": case, "keys": to_keys(preview.get("identities", []), case, containers)}
-        links = preview.get("links", [])
-        return {"case": case, "edges": [to_edge(l, case, containers, False) for l in links]}
+        # composite links are shown apart (they cannot be accepted as one column): still predictions
+        links = preview.get("links", []) + preview.get("composite_links", [])
+        out = {"case": case, "edges": [to_edge(l, case, containers, False) for l in links]}
+        if mode != "schema":
+            out["junctions"] = [to_container(j, case, containers) for j in preview.get("junctions", [])]
+            # counts only: what the check did, and why links stayed unverified or were rejected
+            reasons = collections.Counter(
+                (l.get("verification") or {}).get("reason")
+                for l in preview.get("links", []) + preview.get("composite_links", []) + preview.get("rejected_links", []))
+            reasons.pop(None, None)
+            out["link_check"] = {**(found.get("links") or {}), "reasons": dict(sorted(reasons.items()))}
+        return out
     except urllib.error.HTTPError as e:
         e.close()  # an error response holds an open body
         if e.code == 429:
@@ -183,7 +219,7 @@ def _commit():
     return r.stdout.strip() or None
 
 
-def run_sqlite(binary, db_dir, truth, work, keys=False):
+def run_sqlite(binary, db_dir, truth, work, keys=False, mode="schema"):
     db_dir, work = pathlib.Path(db_dir), pathlib.Path(work)
     # the server runs in its own folder, so a relative binary path must be pinned first
     binary = str(pathlib.Path(binary).resolve()) if os.sep in binary else (shutil.which(binary) or binary)
@@ -201,12 +237,12 @@ def run_sqlite(binary, db_dir, truth, work, keys=False):
         sources.append((case, "sqlite", f"OB_{i}"))
     (work / "aikoql.toml").write_text(config_toml(sources))
     config = {"binary": _version(binary), "commit": _commit(), "platform": platform.platform(),
-              "python": platform.python_version(), "policy": f"name rule ({'suggest_identities' if keys else 'suggest_links'})",
+              "python": platform.python_version(), "policy": "name rule (suggest_identities)" if keys else policy_label(mode), "mode": mode,
               "routes": "REST /api/v1/sources"}
     out = []
     srv = Server(binary, work / "aikoql.toml", envs, work)
     try:
-        out = [predict_case(srv, case, containers[case], keys) for case in cases]
+        out = [predict_case(srv, case, containers[case], keys, mode) for case in cases]
     finally:
         srv.stop()
     return {"dataset_sha256": truth["sha256"], "config": config, "cases": out}
@@ -293,7 +329,7 @@ def run_sources(binary, sources, containers, truth, work, publish=False, then=No
             (work / "isolation.json").write_text(json.dumps(_prove_isolation(srv, sources, names), sort_keys=True,
                                                             indent=1), encoding="utf-8")
         links = preview.get("links", [])
-        edges = [to_edge(l, case, containers, True) for l in links]
+        edges = [to_edge(l, case, containers, True) for l in links + preview.get("composite_links", [])]
         merges = to_merges(preview.get("suggestions", []), containers)
         if publish:
             rels = [{"name": l["name"], "from": l["from"], "to": l["to"]} for l in links]

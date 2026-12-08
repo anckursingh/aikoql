@@ -1,0 +1,67 @@
+
+running 6 tests
+nothing_to_ask_reads_nothing --- FAILED
+each_value_is_counted_once_as_the_engine_compares_it --- FAILED
+values_and_names_cannot_escape_into_the_statement --- FAILED
+a_composite_key_is_matched_column_for_column --- FAILED
+probe_stays_within_budget --- FAILED
+an_indexed_key_reads_about_as_many_rows_as_it_is_asked_about --- FAILED
+
+failures:
+
+---- nothing_to_ask_reads_nothing stdout ----
+
+thread 'nothing_to_ask_reads_nothing' (27915666) panicked at crates/providers/sqlite/tests/key_probe.rs:140:5:
+assertion `left == right` failed
+  left: (None, 0)
+ right: (Some(0), 0)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- each_value_is_counted_once_as_the_engine_compares_it stdout ----
+
+thread 'each_value_is_counted_once_as_the_engine_compares_it' (27915665) panicked at crates/providers/sqlite/tests/key_probe.rs:31:5:
+assertion `left == right` failed
+  left: None
+ right: Some(3)
+
+---- values_and_names_cannot_escape_into_the_statement stdout ----
+
+thread 'values_and_names_cannot_escape_into_the_statement' (27915668) panicked at crates/providers/sqlite/tests/key_probe.rs:74:5:
+assertion `left == right` failed
+  left: None
+ right: Some(1)
+
+---- a_composite_key_is_matched_column_for_column stdout ----
+
+thread 'a_composite_key_is_matched_column_for_column' (27915663) panicked at crates/providers/sqlite/tests/key_probe.rs:54:5:
+assertion `left == right` failed
+  left: None
+ right: Some(2)
+
+---- probe_stays_within_budget stdout ----
+
+thread 'probe_stays_within_budget' (27915667) panicked at crates/providers/sqlite/tests/key_probe.rs:105:5:
+assertion `left == right` failed
+  left: None
+ right: Some(1)
+
+---- an_indexed_key_reads_about_as_many_rows_as_it_is_asked_about stdout ----
+
+thread 'an_indexed_key_reads_about_as_many_rows_as_it_is_asked_about' (27915664) panicked at crates/providers/sqlite/tests/key_probe.rs:127:5:
+assertion `left == right` failed
+  left: None
+ right: Some(100)
+
+
+failures:
+    a_composite_key_is_matched_column_for_column
+    an_indexed_key_reads_about_as_many_rows_as_it_is_asked_about
+    each_value_is_counted_once_as_the_engine_compares_it
+    nothing_to_ask_reads_nothing
+    probe_stays_within_budget
+    values_and_names_cannot_escape_into_the_statement
+
+test result: FAILED. 0 passed; 6 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.17s
+
+error: test failed, to rerun pass `-p aikoql-sqlite --test key_probe`
+EXIT=101

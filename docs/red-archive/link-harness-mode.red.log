@@ -1,0 +1,55 @@
+E.F......E..E.ssssssssssssss
+======================================================================
+ERROR: test_a_composite_join_becomes_one_edge_with_its_cardinality (__main__.Parse.test_a_composite_join_becomes_one_edge_with_its_cardinality)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_harness.py", line 72, in test_a_composite_join_becomes_one_edge_with_its_cardinality
+    self.assertEqual((e["child_cols"], e["parent_cols"], e["cardinality"]),
+                                                         ~^^^^^^^^^^^^^^^
+KeyError: 'cardinality'
+
+======================================================================
+ERROR: test_profile_mode_asks_for_a_profile_and_schema_mode_sends_the_baseline_request (__main__.Parse.test_profile_mode_asks_for_a_profile_and_schema_mode_sends_the_baseline_request)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_harness.py", line 92, in test_profile_mode_asks_for_a_profile_and_schema_mode_sends_the_baseline_request
+    got = H.predict_case(f, "db", {"post_tags"}, mode="profile")
+TypeError: predict_case() got an unexpected keyword argument 'mode'
+
+======================================================================
+ERROR: test_the_policy_label_names_the_mode (__main__.Parse.test_the_policy_label_names_the_mode)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_harness.py", line 101, in test_the_policy_label_names_the_mode
+    self.assertEqual(H.policy_label("schema"), "name rule (suggest_links)")
+                     ^^^^^^^^^^^^^^
+AttributeError: module 'ontology_harness' has no attribute 'policy_label'
+
+======================================================================
+FAIL: test_a_join_whose_ends_leave_their_container_is_an_error (__main__.Parse.test_a_join_whose_ends_leave_their_container_is_an_error)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_harness.py", line 78, in test_a_join_whose_ends_leave_their_container_is_an_error
+    with self.assertRaises(H.HarnessError):
+         ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^
+AssertionError: HarnessError not raised
+
+----------------------------------------------------------------------
+Ran 28 tests in 0.001s
+
+FAILED (failures=1, errors=3, skipped=14)
+...E..
+======================================================================
+ERROR: test_a_summary_keeps_the_link_metrics (__main__.Summary.test_a_summary_keeps_the_link_metrics)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_publish.py", line 34, in test_a_summary_keeps_the_link_metrics
+    self.assertEqual(summarize(r, label="x")["links"], r["links"])
+                     ~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^
+KeyError: 'links'
+
+----------------------------------------------------------------------
+Ran 6 tests in 0.006s
+
+FAILED (errors=1)
+EXIT=1

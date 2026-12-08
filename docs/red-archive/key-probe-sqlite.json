@@ -1,0 +1,9 @@
+{
+  "id": "key-probe-sqlite",
+  "pre_fix_commit": "5288e274506e97205f6a718b572abb1a6f21c10a",
+  "command": "cargo test -q -p aikoql-sqlite --test key_probe",
+  "captured_at": "2026-12-07T18:04:39Z",
+  "captured_head": "5288e274506e97205f6a718b572abb1a6f21c10a",
+  "exit_code": 101,
+  "note": "SQLite key probe (engine comparison, composite keys, bound values and quoted names, the time budget as unknown, an indexed key's step count, empty and malformed input): tests written against a stub count_present that returned nothing."
+}

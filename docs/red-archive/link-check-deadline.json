@@ -1,0 +1,9 @@
+{
+  "id": "link-check-deadline",
+  "pre_fix_commit": "8eef0ab69df44f618f640e2b38c2e0c6e737ed8c",
+  "command": "cargo test -q -p aikoql-ingestion --test ontology_link_verify -- past_the_deadline_nothing many_text_keys",
+  "captured_at": "2026-12-07T20:53:36Z",
+  "captured_head": "8eef0ab69df44f618f640e2b38c2e0c6e737ed8c",
+  "exit_code": 101,
+  "note": "The in-memory comparison ignored the check's deadline and rebuilt the parent's key set for every candidate: 60 text-keyed tables of 2 000 rows took 4.9 s (debug) against a 300 ms deadline, and a past deadline still compared. Raised by the advisor's review."
+}

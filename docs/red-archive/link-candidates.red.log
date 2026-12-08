@@ -1,0 +1,91 @@
+
+running 14 tests
+a_shared_key_name_links_to_the_table_the_name_belongs_to --- FAILED
+a_column_named_for_the_class_links_to_its_generic_key --- FAILED
+a_composite_key_named_in_full_is_one_candidate --- FAILED
+. 4/14
+a_column_never_links_to_its_own_key --- FAILED
+a_role_before_the_key_is_the_predicate --- FAILED
+a_generic_key_name_is_never_a_name_match --- FAILED
+.. 9/14
+a_table_keyed_by_two_references_is_a_junction --- FAILED
+a_text_identifier_pair_is_a_value_candidate_only_with_enough_distinct_values --- FAILED
+. 12/14
+past_the_cap_candidates_are_cut_and_counted --- FAILED
+.
+failures:
+
+---- a_shared_key_name_links_to_the_table_the_name_belongs_to stdout ----
+
+thread 'a_shared_key_name_links_to_the_table_the_name_belongs_to' (27907100) panicked at crates/ingestion/tests/ontology_link_candidates.rs:102:5:
+[]
+
+---- a_column_named_for_the_class_links_to_its_generic_key stdout ----
+
+thread 'a_column_named_for_the_class_links_to_its_generic_key' (27907095) panicked at crates/ingestion/tests/ontology_link_candidates.rs:148:5:
+[]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- a_composite_key_named_in_full_is_one_candidate stdout ----
+
+thread 'a_composite_key_named_in_full_is_one_candidate' (27907097) panicked at crates/ingestion/tests/ontology_link_candidates.rs:170:5:
+assertion `left == right` failed: []
+  left: 0
+ right: 1
+
+---- a_column_never_links_to_its_own_key stdout ----
+
+thread 'a_column_never_links_to_its_own_key' (27907096) panicked at crates/ingestion/tests/ontology_link_candidates.rs:270:5:
+assertion `left == right` failed
+  left: []
+ right: [("employee", "manager_employee_id", "employee", "employee_id")]
+
+---- a_role_before_the_key_is_the_predicate stdout ----
+
+thread 'a_role_before_the_key_is_the_predicate' (27907099) panicked at crates/ingestion/tests/ontology_link_candidates.rs:129:56:
+called `Option::unwrap()` on a `None` value
+
+---- a_generic_key_name_is_never_a_name_match stdout ----
+
+thread 'a_generic_key_name_is_never_a_name_match' (27907098) panicked at crates/ingestion/tests/ontology_link_candidates.rs:112:5:
+assertion `left == right` failed
+  left: []
+ right: [("albums", "artist_id", "artists", "id")]
+
+---- a_table_keyed_by_two_references_is_a_junction stdout ----
+
+thread 'a_table_keyed_by_two_references_is_a_junction' (27907101) panicked at crates/ingestion/tests/ontology_link_candidates.rs:196:5:
+assertion `left == right` failed
+  left: []
+ right: ["post_tags"]
+
+---- a_text_identifier_pair_is_a_value_candidate_only_with_enough_distinct_values stdout ----
+
+thread 'a_text_identifier_pair_is_a_value_candidate_only_with_enough_distinct_values' (27907102) panicked at crates/ingestion/tests/ontology_link_candidates.rs:227:5:
+assertion `left == right` failed
+  left: []
+ right: [("readings", "unit_ref", "devices", "serial")]
+
+---- past_the_cap_candidates_are_cut_and_counted stdout ----
+
+thread 'past_the_cap_candidates_are_cut_and_counted' (27907106) panicked at crates/ingestion/tests/ontology_link_candidates.rs:284:5:
+assertion `left == right` failed
+  left: (0, 0)
+ right: (4, 6)
+
+
+failures:
+    a_column_named_for_the_class_links_to_its_generic_key
+    a_column_never_links_to_its_own_key
+    a_composite_key_named_in_full_is_one_candidate
+    a_generic_key_name_is_never_a_name_match
+    a_role_before_the_key_is_the_predicate
+    a_shared_key_name_links_to_the_table_the_name_belongs_to
+    a_table_keyed_by_two_references_is_a_junction
+    a_text_identifier_pair_is_a_value_candidate_only_with_enough_distinct_values
+    past_the_cap_candidates_are_cut_and_counted
+
+test result: FAILED. 5 passed; 9 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql-ingestion --test ontology_link_candidates`
+EXIT=101

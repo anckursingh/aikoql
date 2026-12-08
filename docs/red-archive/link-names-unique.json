@@ -1,0 +1,9 @@
+{
+  "id": "link-names-unique",
+  "pre_fix_commit": "947fb4daa7d73d528af88a5d6ab395c81d69a246",
+  "command": "cargo test -q -p aikoql --bin aikoql -- links_offered_from_one_table",
+  "captured_at": "2026-12-07T20:51:39Z",
+  "captured_head": "947fb4daa7d73d528af88a5d6ab395c81d69a246",
+  "exit_code": 101,
+  "note": "A checked link and a name-rule link from one table could carry the same name (for_wrestler to wrestler and to wrestlers); links are matched by name on publish, so accepting both would keep one. Raised by the advisor's review of the (column, parent) replacement."
+}

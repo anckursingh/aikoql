@@ -1,0 +1,9 @@
+{
+  "id": "link-harness-mode",
+  "pre_fix_commit": "6fee74dbd414a6cd524ae680436ff9cbb96d7cff",
+  "command": "sh -c python3 benchmarks/scripts/test_ontology_harness.py; a=$?; python3 benchmarks/scripts/test_ontology_publish.py; b=$?; [ $a -eq 0 ] && [ $b -eq 0 ]",
+  "captured_at": "2026-12-07T17:42:12Z",
+  "captured_head": "6fee74dbd414a6cd524ae680436ff9cbb96d7cff",
+  "exit_code": 1,
+  "note": "Harness profile mode, composite joins with cardinality, junctions and the mode's policy label, and the summary's link block: tests written before the harness change."
+}

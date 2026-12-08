@@ -1,0 +1,9 @@
+{
+  "id": "composite-link-harness",
+  "pre_fix_commit": "9bb84f130bf251047baf93cb8a6eb71121cddc7b",
+  "command": "python3 benchmarks/scripts/test_ontology_harness.py",
+  "captured_at": "2026-12-07T19:57:11Z",
+  "captured_head": "9bb84f130bf251047baf93cb8a6eb71121cddc7b",
+  "exit_code": 1,
+  "note": "The preview now shows composite links apart (composite_links); the harness read only links, so composite recall would drop to 0 for a reason that is not quality."
+}

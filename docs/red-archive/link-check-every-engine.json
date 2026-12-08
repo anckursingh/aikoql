@@ -1,0 +1,9 @@
+{
+  "id": "link-check-every-engine",
+  "pre_fix_commit": "bd976bd92326e4afb337954dfca6c6e59247c27e",
+  "command": "cargo test -q -p aikoql --bin aikoql _a_profile_run_",
+  "captured_at": "2026-12-07T19:27:28Z",
+  "captured_head": "bd976bd92326e4afb337954dfca6c6e59247c27e",
+  "exit_code": 101,
+  "note": "Every engine's profile run checks its source's links and keeps no row: Postgres, ClickHouse and Mongo verify orders->customers by the engine past the 100 keys read and reject the dangling returns; Neo4j is never asked; no canary value in the record. Before: only SQLite checked links, and the other engines' read rows crossed back from the gate thread in Profiles.kept."
+}

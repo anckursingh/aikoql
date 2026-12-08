@@ -1,0 +1,58 @@
+ssssEE..E..EE...
+======================================================================
+ERROR: test_a_dev_only_run_never_reads_or_scores_held_out_cases (__main__.EndToEnd.test_a_dev_only_run_never_reads_or_scores_held_out_cases)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_bench.py", line 70, in test_a_dev_only_run_never_reads_or_scores_held_out_cases
+    s = self.run_bench(False, split="dev")
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_bench.py", line 46, in run_bench
+    return B.run("t", BIN, hardneg=hardneg, label="test", keys=keys, **kw)
+           ~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: run() got an unexpected keyword argument 'split'
+
+======================================================================
+ERROR: test_a_fresh_hardneg_seed_builds_its_own_set_and_never_reuses_the_tuning_set (__main__.EndToEnd.test_a_fresh_hardneg_seed_builds_its_own_set_and_never_reuses_the_tuning_set)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_bench.py", line 61, in test_a_fresh_hardneg_seed_builds_its_own_set_and_never_reuses_the_tuning_set
+    a, b = self.run_bench(True), self.run_bench(True, hardneg_seed="v2")
+                                 ~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_bench.py", line 46, in run_bench
+    return B.run("t", BIN, hardneg=hardneg, label="test", keys=keys, **kw)
+           ~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: run() got an unexpected keyword argument 'hardneg_seed'
+
+======================================================================
+ERROR: test_a_run_reports_the_link_metrics_with_the_truth_facts (__main__.EndToEnd.test_a_run_reports_the_link_metrics_with_the_truth_facts)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_bench.py", line 52, in test_a_run_reports_the_link_metrics_with_the_truth_facts
+    self.assertEqual(s["links"]["all"]["cardinality"]["right"] + s["links"]["all"]["cardinality"]["missing"]
+                     ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^
+KeyError: 'cardinality'
+
+======================================================================
+ERROR: test_profile_mode_is_named_in_the_config (__main__.EndToEnd.test_profile_mode_is_named_in_the_config)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_bench.py", line 77, in test_profile_mode_is_named_in_the_config
+    s = self.run_bench(False, mode="profile")
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_bench.py", line 46, in run_bench
+    return B.run("t", BIN, hardneg=hardneg, label="test", keys=keys, **kw)
+           ~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: run() got an unexpected keyword argument 'mode'
+
+======================================================================
+ERROR: test_the_hardneg_run_reports_the_decoy_rate (__main__.EndToEnd.test_the_hardneg_run_reports_the_decoy_rate)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/benchmarks/scripts/test_ontology_bench.py", line 58, in test_the_hardneg_run_reports_the_decoy_rate
+    self.assertGreater(s["links"]["all"]["decoys"]["total"], 0)
+                       ~~~~~~~~~~~~~~~~~^^^^^^^^^^
+KeyError: 'decoys'
+
+----------------------------------------------------------------------
+Ran 16 tests in 48.997s
+
+FAILED (errors=5, skipped=4)
+EXIT=1

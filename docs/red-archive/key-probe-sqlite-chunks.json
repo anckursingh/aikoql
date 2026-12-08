@@ -1,0 +1,9 @@
+{
+  "id": "key-probe-sqlite-chunks",
+  "pre_fix_commit": "e5fd84fbe74b5c7ac22672f7e01f08cc46cc8283",
+  "command": "cargo test -q -p aikoql-sqlite --test key_probe -- more_values",
+  "captured_at": "2026-12-07T20:50:21Z",
+  "captured_head": "e5fd84fbe74b5c7ac22672f7e01f08cc46cc8283",
+  "exit_code": 101,
+  "note": "The SQLite probe bound every value in one statement: a four-column key asked about 10 000 tuples (40 000 values) passed SQLite's variable limit and failed, leaving the link unverified. Found by the Codex review."
+}

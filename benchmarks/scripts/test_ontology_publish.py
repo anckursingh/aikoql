@@ -28,6 +28,11 @@ class Summary(unittest.TestCase):
         self.assertNotIn("shop", json.dumps(s))
         self.assertNotIn("customer_id", json.dumps(s))
 
+    def test_a_summary_keeps_the_link_metrics(self):
+        r = results()
+        r["links"] = {"all": {"direction": {"right": 1, "reversed": 0, "accuracy": 1.0}}}
+        self.assertEqual(summarize(r, label="x")["links"], r["links"])
+
     def test_the_failure_mix_is_kept_as_counts_only(self):
         s = summarize(results(), label="x")
         self.assertEqual(s["error_shapes"], {})

@@ -1,0 +1,9 @@
+{
+  "id": "link-bench-mode-split",
+  "pre_fix_commit": "6fee74dbd414a6cd524ae680436ff9cbb96d7cff",
+  "command": "python3 benchmarks/scripts/test_ontology_bench.py",
+  "captured_at": "2026-12-07T17:44:01Z",
+  "captured_head": "6fee74dbd414a6cd524ae680436ff9cbb96d7cff",
+  "exit_code": 1,
+  "note": "Bench link metrics with truth facts, decoy rate, a fresh hard-negative seed, profile mode in the config and the dev-only split guard: captured with ontology_bench.py at its pre-change content (scorer v2 and harness changes already in the tree)."
+}

@@ -1,0 +1,9 @@
+{
+  "id": "link-choice-other-parent",
+  "pre_fix_commit": "2eb407e68dc13313ce4d56dc9e53f0940a2b19f3",
+  "command": "cargo test -q -p aikoql --bin aikoql -- a_check_of_one_parent",
+  "captured_at": "2026-12-07T20:40:00Z",
+  "captured_head": "2eb407e68dc13313ce4d56dc9e53f0940a2b19f3",
+  "exit_code": 101,
+  "note": "The check replaced every name-rule link from a column it looked at, even one to a parent it never checked: a text column the check could only try against a values-picked parent (rejected) lost the name rule's link to the integer key it names. Found in the dev breakdown (Spider wrestler, culture_company)."
+}

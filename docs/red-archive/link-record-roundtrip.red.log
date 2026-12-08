@@ -1,0 +1,20 @@
+
+running 1 test
+a_stored_link_reads_back_as_it_was_shown --- FAILED
+
+failures:
+
+---- a_stored_link_reads_back_as_it_was_shown stdout ----
+
+thread 'a_stored_link_reads_back_as_it_was_shown' (27923730) panicked at crates/ingestion/tests/ontology_link_detail.rs:182:51:
+called `Option::unwrap()` on a `None` value
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    a_stored_link_reads_back_as_it_was_shown
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql-ingestion --test ontology_link_detail`
+EXIT=101

@@ -1,0 +1,9 @@
+{
+  "id": "link-choice-considered",
+  "pre_fix_commit": "5dcc95520633cd122ae5e74c3d8dcaa2a274be3f",
+  "command": "cargo test -q -p aikoql --bin aikoql sources::proposals::tests",
+  "captured_at": "2026-12-07T18:39:40Z",
+  "captured_head": "5dcc95520633cd122ae5e74c3d8dcaa2a274be3f",
+  "exit_code": 101,
+  "note": "A profile run hid a name-rule link to a guessed key that its check never considered (the recorded run went from {shop.invoice.customer_id} to {}), and a rejected link still carried a score and confidence a UI could sort or accept by."
+}

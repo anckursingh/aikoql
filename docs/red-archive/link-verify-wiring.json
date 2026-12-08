@@ -1,0 +1,9 @@
+{
+  "id": "link-verify-wiring",
+  "pre_fix_commit": "f7d90894c2bc90a72ac10b3316b09a5265d962ee",
+  "command": "cargo test -q -p aikoql --bin aikoql sources::introspect::tests",
+  "captured_at": "2026-12-07T18:11:48Z",
+  "captured_head": "f7d90894c2bc90a72ac10b3316b09a5265d962ee",
+  "exit_code": 101,
+  "note": "A profile run verifies its source's links by the engine (past the parent rows it read), rejects dangling ones, keeps no value, never changes the profiles, never probes an excluded key, and schema mode verifies nothing: tests written with Profiles.kept/links fields that nothing filled."
+}

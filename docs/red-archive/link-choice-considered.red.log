@@ -1,0 +1,28 @@
+
+running 30 tests
+........... 11/30
+sources::proposals::tests::a_profile_run_never_hides_a_name_rule_link_its_check_did_not_consider --- FAILED
+sources::proposals::tests::a_profile_runs_verified_links_replace_the_name_rule_in_preview_and_record --- FAILED
+.................
+failures:
+
+---- sources::proposals::tests::a_profile_run_never_hides_a_name_rule_link_its_check_did_not_consider stdout ----
+
+thread 'sources::proposals::tests::a_profile_run_never_hides_a_name_rule_link_its_check_did_not_consider' (28020442) panicked at crates/services/api/mcp/src/sources/proposals.rs:2154:17:
+{"shop.invoice.customer_id"} vs {}
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- sources::proposals::tests::a_profile_runs_verified_links_replace_the_name_rule_in_preview_and_record stdout ----
+
+thread 'sources::proposals::tests::a_profile_runs_verified_links_replace_the_name_rule_in_preview_and_record' (28020443) panicked at crates/services/api/mcp/src/sources/proposals.rs:1980:17:
+{"name":"for_order","from":"shop.returns.order_id","to":"shop.orders.order_id","confidence":0.44999998807907104,"evidence":["order_id (same_key) of returns names the key of orders (order_id)"],"predicate":"order","join":{"from":["shop.returns.order_id"],"to":["shop.orders.order_id"],"cardinality":"one_to_one"},"signals":[{"name":"same_key","score":0.9},{"name":"inclusion","score":0.0}],"score":0.45,"policy_version":"suggest_links/2","verification":{"status":"rejected","reason":"dangling","method":"probe","checked":5,"found":0,"observed_at":10000}}
+
+
+failures:
+    sources::proposals::tests::a_profile_run_never_hides_a_name_rule_link_its_check_did_not_consider
+    sources::proposals::tests::a_profile_runs_verified_links_replace_the_name_rule_in_preview_and_record
+
+test result: FAILED. 28 passed; 2 failed; 0 ignored; 0 measured; 630 filtered out; finished in 0.38s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

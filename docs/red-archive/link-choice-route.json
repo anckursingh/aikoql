@@ -1,0 +1,9 @@
+{
+  "id": "link-choice-route",
+  "pre_fix_commit": "f7d90894c2bc90a72ac10b3316b09a5265d962ee",
+  "command": "cargo test -q -p aikoql --bin aikoql sources::proposals::tests",
+  "captured_at": "2026-12-07T18:17:16Z",
+  "captured_head": "f7d90894c2bc90a72ac10b3316b09a5265d962ee",
+  "exit_code": 101,
+  "note": "Preview and the recorded run choose the same links: a profile run's verified links replace the name rule's for that source, a dangling one is shown apart and never proposed, an unverified link scores no higher than the name rule's 0.7 (it scored 0.9 unchecked), changed data under the same schema is a new run, the same data the same run, and a tenant's verification is its own."
+}

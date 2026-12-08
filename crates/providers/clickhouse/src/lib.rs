@@ -62,6 +62,15 @@ pub struct Sample {
     pub server_reads: Option<u64>,
 }
 
+/// What a key probe found.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Probe {
+    /// How many of the tuples asked about the key holds; `None` when the time ran out first.
+    pub found: Option<u64>,
+    /// Rows the server read for the probe (`X-ClickHouse-Summary`).
+    pub server_reads: Option<u64>,
+}
+
 pub struct ClickHouseConnector {
     base: String,
     database: String,
@@ -310,7 +319,7 @@ impl ClickHouseConnector {
             req = req.query(k, v);
         }
         for (k, v) in params {
-            req = req.query(&format!("param_{k}"), v);
+            req = req.query(&format!("param_{k}"), &param_text(v));
         }
         if let Some(u) = &self.user {
             req = req.set("X-ClickHouse-User", u);
@@ -506,6 +515,171 @@ impl ClickHouseConnector {
         let truncated = objects.len() as u64 > max_rows;
         objects.truncate(usize::try_from(max_rows).unwrap_or(usize::MAX));
         Ok((objects, truncated))
+    }
+
+    /// How many of `tuples` (each a value per column of `key`, as a sample read it back) the key of
+    /// `table` holds, as ClickHouse compares them. Each value is a query parameter cast to its key
+    /// column's own type, so the primary index answers. A value the type cannot hold, or two that cast
+    /// to one value, fail the probe, since the count would be a guess. The time limit throws rather
+    /// than breaking, so a spent budget is `found: None`, never a partial count.
+    pub fn count_present(
+        &self,
+        table: &str,
+        key: &[&str],
+        tuples: &[Vec<String>],
+        max_ms: u64,
+    ) -> Result<Probe, String> {
+        use std::io::Read;
+        // values travel as URL parameters: a few hundred per request keeps the URL small
+        const PER_REQUEST: usize = 200;
+        const TIMEOUT_EXCEEDED: &str = "159";
+        if key.is_empty() {
+            return Err(format!("probe {table}: no key"));
+        }
+        if tuples.iter().any(|t| t.len() != key.len()) {
+            return Err(format!("probe {table}: a tuple does not match the key"));
+        }
+        if tuples.is_empty() {
+            return Ok(Probe {
+                found: Some(0),
+                server_reads: Some(0),
+            });
+        }
+        let started = std::time::Instant::now();
+        let params = [("db", self.database.as_str()), ("t", table)];
+        let engine = self
+            .query(
+                "SELECT engine FROM system.tables WHERE database = {db:String} AND name = {t:String}",
+                &params,
+            )?
+            .first()
+            .and_then(|r| r.get("engine")?.as_str().map(String::from))
+            .ok_or_else(|| format!("probe {table}: no such table"))?;
+        let stored = engine.ends_with("MergeTree")
+            || matches!(engine.as_str(), "Memory" | "Log" | "TinyLog" | "StripeLog");
+        if !stored {
+            return Err(format!(
+                "probe {table}: not a stored table (engine {engine})"
+            ));
+        }
+        let columns = self.query(
+            "SELECT name, type FROM system.columns WHERE database = {db:String} AND table = {t:String}",
+            &params,
+        )?;
+        let types: Vec<String> = key
+            .iter()
+            .map(|k| {
+                columns
+                    .iter()
+                    .find(|c| c.get("name").and_then(|n| n.as_str()) == Some(*k))
+                    .and_then(|c| c.get("type")?.as_str().map(String::from))
+                    .ok_or_else(|| format!("probe {table}: no such key column"))
+            })
+            .collect::<Result<_, _>>()?;
+        let keys: Vec<String> = key.iter().map(|k| quote_ident(k)).collect();
+        let final_ = if reads_final(&engine) { " FINAL" } else { "" };
+        let unknown = Probe {
+            found: None,
+            server_reads: None,
+        };
+        let (mut found, mut reads) = (0u64, Some(0u64));
+        for chunk in tuples.chunks(PER_REQUEST) {
+            let left = u128::from(max_ms).saturating_sub(started.elapsed().as_millis());
+            if left == 0 {
+                return Ok(unknown);
+            }
+            let mut owned: Vec<(String, String)> = types
+                .iter()
+                .enumerate()
+                .map(|(j, ty)| (format!("ty{j}"), ty.clone()))
+                .collect();
+            let rows: Vec<String> = chunk
+                .iter()
+                .enumerate()
+                .map(|(i, t)| {
+                    let cells: Vec<String> = t
+                        .iter()
+                        .enumerate()
+                        .map(|(j, v)| {
+                            owned.push((format!("p{i}_{j}"), v.clone()));
+                            format!("CAST({{p{i}_{j}:String}}, {{ty{j}:String}})")
+                        })
+                        .collect();
+                    if cells.len() == 1 {
+                        cells[0].clone()
+                    } else {
+                        format!("tuple({})", cells.join(", "))
+                    }
+                })
+                .collect();
+            let values = format!("[{}]", rows.join(", "));
+            let (wanted, asked) = if key.len() == 1 {
+                (keys[0].clone(), format!("SELECT arrayJoin({values})"))
+            } else {
+                let parts: Vec<String> = (1..=key.len()).map(|j| format!("v.{j}")).collect();
+                (
+                    format!("({})", keys.join(", ")),
+                    format!(
+                        "SELECT {} FROM (SELECT arrayJoin({values}) AS v)",
+                        parts.join(", ")
+                    ),
+                )
+            };
+            let sql = format!(
+                "SELECT (SELECT uniqExact(v) FROM (SELECT arrayJoin({values}) AS v)) AS asked,
+                        (SELECT count() FROM (SELECT DISTINCT {} FROM {{db:Identifier}}.{{t:Identifier}}{final_}
+                                              WHERE {wanted} IN ({asked}))) AS found
+                 FORMAT JSONEachRow",
+                keys.join(", ")
+            );
+            owned.extend(params.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+            let refs: Vec<(&str, &str)> = owned
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.as_str()))
+                .collect();
+            let secs = format!("{:.3}", (left.max(1) as f64) / 1000.0);
+            let settings = [
+                ("max_execution_time", secs.as_str()),
+                ("timeout_overflow_mode", "throw"),
+                ("output_format_json_quote_64bit_integers", "0"),
+                ("wait_end_of_query", "1"),
+            ];
+            let resp = match self.send(&sql, &refs, &settings) {
+                Ok(r) => r,
+                Err(e) if e.exception.as_deref() == Some(TIMEOUT_EXCEEDED) => return Ok(unknown),
+                Err(e) if e.msg == "clickhouse timed out" => return Ok(unknown),
+                Err(e) if e.exception.as_deref() == Some("497") => {
+                    return Err(NOT_PERMITTED.to_string())
+                }
+                Err(e) => return Err(format!("probe {table}: {}", e.msg)),
+            };
+            let read = resp
+                .header("X-ClickHouse-Summary")
+                .and_then(|h| serde_json::from_str::<serde_json::Value>(h).ok())
+                .and_then(|v| v.get("read_rows")?.as_str()?.parse::<u64>().ok());
+            reads = reads.zip(read).map(|(a, b)| a + b);
+            let mut body = String::new();
+            resp.into_reader()
+                .take(MAX_BODY as u64)
+                .read_to_string(&mut body)
+                .map_err(|_| "clickhouse unreachable".to_string())?;
+            let row: serde_json::Value = serde_json::from_str(body.trim())
+                .map_err(|_| "clickhouse reply was not JSON".to_string())?;
+            let n = |k: &str| row.get(k).and_then(serde_json::Value::as_u64);
+            let (Some(a), Some(f)) = (n("asked"), n("found")) else {
+                return Err("clickhouse reply was not JSON".to_string());
+            };
+            if a != chunk.len() as u64 {
+                return Err(format!(
+                    "probe {table}: two values are one value of the key's type"
+                ));
+            }
+            found += f;
+        }
+        Ok(Probe {
+            found: Some(found),
+            server_reads: reads,
+        })
     }
 
     /// At most `limit` rows of `columns`, ordered by `order_by` when it names a key, else first rows (one
@@ -919,6 +1093,23 @@ fn row_koid(table: &str, identity: &str) -> KOID {
 }
 
 /// A column name as a quoted ClickHouse identifier.
+/// A value as a query parameter carries it: the server reads parameters in its escaped text format,
+/// so a backslash or a control character must be escaped to arrive as itself.
+fn param_text(v: &str) -> String {
+    let mut out = String::with_capacity(v.len());
+    for ch in v.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\0' => out.push_str("\\0"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 fn quote_ident(name: &str) -> String {
     format!("`{}`", name.replace('\\', "\\\\").replace('`', "``"))
 }
@@ -949,6 +1140,12 @@ fn import_sql(t: &TableSchema, limit: u64) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_parameter_arrives_as_itself() {
+        assert_eq!(param_text("plain 'x'"), "plain 'x'");
+        assert_eq!(param_text("a\\b\tc\nd\re\0"), "a\\\\b\\tc\\nd\\re\\0");
+    }
+
     use super::*;
     use std::io::{Read, Write};
     use std::net::TcpListener;

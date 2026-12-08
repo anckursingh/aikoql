@@ -457,13 +457,38 @@ pub(crate) fn attach_profiles(
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
 pub(crate) struct Profiles {
     pub containers: BTreeMap<String, Profiled>,
+    /// The rows each container's read returned, kept only until its links are checked.
+    #[serde(skip)]
+    pub kept: BTreeMap<String, aikoql_ingestion::KeptRows>,
+    /// What checking the source's links found (profile mode only).
+    #[serde(skip)]
+    pub links: Option<LinkRecord>,
     /// `exclude` entries that name no discovered column, as (container, column).
     pub unmatched_exclude: Vec<(String, String)>,
 }
 
+/// What one profile run's link check found.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct LinkRecord {
+    pub verified: aikoql_ingestion::Verified,
+    pub candidates_cut: usize,
+    /// Containers whose rows were not kept, past the memory cap.
+    pub kept_cut: usize,
+    /// (`source.container.field`, `source.container`) of every child column and parent the check
+    /// looked at: the name rule's link from that column to that parent is replaced; any other
+    /// name-rule link stands.
+    pub considered: Vec<(String, String)>,
+}
+
 struct ProfileArgs {
+    /// The source's name: links are named `source.container.field`.
+    source: String,
     budget: ProfileBudget,
     deadline: std::time::Instant,
+    /// When link verification must stop, inside the gate's limit.
+    verify_by: std::time::Instant,
+    /// The kernel's clock when the run began: when its links were observed.
+    observed_at: u64,
     exclude: BTreeMap<String, Vec<String>>,
     reveal: BTreeMap<String, Vec<String>>,
 }
@@ -482,8 +507,9 @@ pub(crate) fn profile_ceiling(src: &SourceConfig) -> ProfileBudget {
 pub(crate) fn profile_source(
     src: &SourceConfig,
     budget: ProfileBudget,
+    observed_at: u64,
 ) -> Result<(ConnectorMetadata, Profiles), String> {
-    profile_budgeted(src, &src.connection()?, budget)
+    profile_run(src, &src.connection()?, budget, None, observed_at)
 }
 
 #[cfg(test)]
@@ -494,6 +520,16 @@ pub(crate) fn profile_with(
     conn: &str,
 ) -> Result<(ConnectorMetadata, Profiles), String> {
     profile_budgeted(src, conn, profile_ceiling(src))
+}
+
+#[cfg(test)]
+/// Profile mode with link verification due by `by` (what tests use to run verification out of time).
+pub(crate) fn profile_verify_by(
+    src: &SourceConfig,
+    conn: &str,
+    by: std::time::Instant,
+) -> Result<(ConnectorMetadata, Profiles), String> {
+    profile_run(src, conn, profile_ceiling(src), Some(by), 0)
 }
 
 #[cfg(test)]
@@ -513,15 +549,33 @@ pub(crate) fn profile_within(
     )
 }
 
+#[cfg(test)]
 fn profile_budgeted(
     src: &SourceConfig,
     conn: &str,
     budget: ProfileBudget,
 ) -> Result<(ConnectorMetadata, Profiles), String> {
+    profile_run(src, conn, budget, None, 0)
+}
+
+fn profile_run(
+    src: &SourceConfig,
+    conn: &str,
+    budget: ProfileBudget,
+    verify_by: Option<std::time::Instant>,
+    observed_at: u64,
+) -> Result<(ConnectorMetadata, Profiles), String> {
     let ms = budget.ms;
+    let now = std::time::Instant::now();
     let args = ProfileArgs {
+        source: src.name.clone(),
         budget,
-        deadline: std::time::Instant::now() + std::time::Duration::from_millis(ms),
+        deadline: now + std::time::Duration::from_millis(ms),
+        // the gate allows the whole timeout and a little more; verification ends well inside it
+        verify_by: verify_by.unwrap_or(
+            now + std::time::Duration::from_millis(src.timeout_secs.saturating_mul(950)),
+        ),
+        observed_at,
         exclude: src.exclude.clone(),
         reveal: src.reveal.clone(),
     };
@@ -664,36 +718,255 @@ fn sqlite_meta(
             name: Some(f.constraint_name),
         })
         .collect();
-    let profiles = profile
+    // SQLite matches names without regard to ASCII case
+    let same = |x: &str, y: &str| x.eq_ignore_ascii_case(y);
+    let mut profiles = profile
         .map(|a| {
-            // SQLite matches names without regard to ASCII case
-            profile_containers(
-                &containers,
-                &keys,
-                a,
-                |x, y| x.eq_ignore_ascii_case(y),
-                |t, cols, order, ms| {
-                    c.sample_rows(
-                        &t.name,
-                        cols,
-                        order,
-                        a.budget.rows,
-                        PROFILE_CHARS,
-                        a.budget.bytes,
-                        ms,
-                    )
-                    .map(|s| Read {
-                        rows: s.rows,
-                        bytes: s.bytes,
-                        stopped: s.stopped,
-                        observed: BTreeMap::new(),
-                        columns: None,
-                    })
-                },
-            )
+            profile_containers(&containers, &keys, a, same, |t, cols, order, ms| {
+                c.sample_rows(
+                    &t.name,
+                    cols,
+                    order,
+                    a.budget.rows,
+                    PROFILE_CHARS,
+                    a.budget.bytes,
+                    ms,
+                )
+                .map(|s| Read {
+                    rows: s.rows,
+                    bytes: s.bytes,
+                    stopped: s.stopped,
+                    observed: BTreeMap::new(),
+                    columns: None,
+                })
+            })
         })
         .unwrap_or_default();
+    if let Some(a) = profile {
+        verify_source(
+            &containers,
+            &mut profiles,
+            a,
+            same,
+            &mut SqliteProbe(&mut c),
+        );
+    }
     Ok(((containers, references, truncated, None), profiles))
+}
+
+/// What a probe's answer means for verification: a count, a spent budget, or no answer.
+fn probed(r: Result<Option<u64>, String>) -> aikoql_ingestion::Probed {
+    use aikoql_ingestion::Probed;
+    match r {
+        Ok(Some(n)) => Probed::Found(n),
+        Ok(None) => Probed::Budget,
+        // a connector that ran past its own deadline gave no answer in time
+        Err(e) if e == "timed out" => Probed::Budget,
+        Err(_) => Probed::Unsupported,
+    }
+}
+
+/// Asks Postgres itself whether a parent's key holds the child's values.
+struct PostgresProbe<'a> {
+    c: &'a mut aikoql_postgres::PostgresConnector,
+    schemas: BTreeMap<String, Option<String>>,
+}
+
+impl aikoql_ingestion::KeyProbe for PostgresProbe<'_> {
+    fn probe(
+        &mut self,
+        parent: &str,
+        key: &[String],
+        tuples: &[Vec<String>],
+        ms: u64,
+    ) -> aikoql_ingestion::Probed {
+        let key: Vec<&str> = key.iter().map(String::as_str).collect();
+        let schema = self.schemas.get(parent).cloned().flatten();
+        probed(
+            self.c
+                .count_present(schema.as_deref(), parent, &key, tuples, ms)
+                .map(|p| p.found),
+        )
+    }
+}
+
+/// Asks ClickHouse itself whether a parent's key holds the child's values.
+struct ClickHouseProbe<'a>(&'a aikoql_clickhouse::ClickHouseConnector);
+
+impl aikoql_ingestion::KeyProbe for ClickHouseProbe<'_> {
+    fn probe(
+        &mut self,
+        parent: &str,
+        key: &[String],
+        tuples: &[Vec<String>],
+        ms: u64,
+    ) -> aikoql_ingestion::Probed {
+        let key: Vec<&str> = key.iter().map(String::as_str).collect();
+        probed(
+            self.0
+                .count_present(parent, &key, tuples, ms)
+                .map(|p| p.found),
+        )
+    }
+}
+
+/// Asks Mongo itself whether a parent's key field holds the child's values, each sent as the BSON
+/// type the parent field was seen to hold; a field of mixed or unknown type is not asked.
+struct MongoProbe<'a> {
+    c: &'a aikoql_mongodb::MongoConnector,
+    /// The types each container's fields were seen to hold.
+    types: BTreeMap<String, BTreeMap<String, Vec<String>>>,
+}
+
+impl aikoql_ingestion::KeyProbe for MongoProbe<'_> {
+    fn probe(
+        &mut self,
+        parent: &str,
+        key: &[String],
+        tuples: &[Vec<String>],
+        ms: u64,
+    ) -> aikoql_ingestion::Probed {
+        use aikoql_ingestion::Probed;
+        let [field] = key else {
+            return Probed::Unsupported;
+        };
+        let Some(types) = self.types.get(parent).and_then(|f| f.get(field)) else {
+            return Probed::Unsupported;
+        };
+        let values: Option<Vec<aikoql_mongodb::ProbeValue>> = tuples
+            .iter()
+            .map(|t| aikoql_mongodb::bson_from_text(t.first()?, types))
+            .collect();
+        match values {
+            Some(v) => probed(self.c.count_present(parent, field, &v, ms).map(|p| p.found)),
+            None => Probed::Unsupported,
+        }
+    }
+}
+
+/// An engine that cannot be asked: only a parent read in full can verify a link.
+struct NoProbe;
+
+impl aikoql_ingestion::KeyProbe for NoProbe {
+    fn probe(
+        &mut self,
+        _: &str,
+        _: &[String],
+        _: &[Vec<String>],
+        _: u64,
+    ) -> aikoql_ingestion::Probed {
+        aikoql_ingestion::Probed::Unsupported
+    }
+}
+
+/// Asks SQLite itself whether a parent's key holds the child's values.
+struct SqliteProbe<'a>(&'a mut aikoql_sqlite::SqliteConnector);
+
+impl aikoql_ingestion::KeyProbe for SqliteProbe<'_> {
+    fn probe(
+        &mut self,
+        parent: &str,
+        key: &[String],
+        tuples: &[Vec<String>],
+        ms: u64,
+    ) -> aikoql_ingestion::Probed {
+        use aikoql_ingestion::Probed;
+        let key: Vec<&str> = key.iter().map(String::as_str).collect();
+        match self.0.count_present(parent, &key, tuples, ms) {
+            Ok(aikoql_sqlite::Probe { found: Some(n), .. }) => Probed::Found(n),
+            Ok(_) => Probed::Budget,
+            Err(_) => Probed::Unsupported,
+        }
+    }
+}
+
+/// The most engine probes one source's verification asks.
+const MAX_PROBES: usize = 200;
+/// The most one probe may take.
+const PROBE_MS: u64 = 2_000;
+/// The most memory read rows held for verification take, over all containers, counting each
+/// cell's own size as well as its text; past it a container's rows are dropped and its links are
+/// left unverified.
+const MAX_KEPT_BYTES: u64 = 64 << 20;
+
+/// Whether `exclude` covers field `f` of container `t`: an excluded path covers its children ("p"
+/// covers "p.city"), since excluding more is the safe side.
+fn is_excluded(
+    exclude: &BTreeMap<String, Vec<String>>,
+    same: fn(&str, &str) -> bool,
+    t: &str,
+    f: &str,
+) -> bool {
+    let covers = |e: &str| {
+        same(e, f)
+            || f.get(..e.len()).is_some_and(|head| same(head, e))
+                && f.as_bytes().get(e.len()) == Some(&b'.')
+    };
+    exclude
+        .iter()
+        .any(|(mt, cols)| same(mt, t) && cols.iter().any(|e| covers(e)))
+}
+
+/// Checks the source's own link candidates against the rows the profile kept and, past them, the
+/// engine; then drops the rows. A parent is a container with a declared identity, the one the name
+/// rule takes as declared (an enforced primary key, a unique group, a replacing ClickHouse engine's
+/// sorting key); a plain ClickHouse sort key enforces nothing and is no parent.
+fn verify_source(
+    containers: &[ContainerInfo],
+    profiles: &mut Profiles,
+    a: &ProfileArgs,
+    same: fn(&str, &str) -> bool,
+    probe: &mut dyn aikoql_ingestion::KeyProbe,
+) {
+    let kept = std::mem::take(&mut profiles.kept);
+    let mut meta = ConnectorMetadata {
+        containers: containers.to_vec(),
+        ..Default::default()
+    };
+    attach_profiles(&mut meta, profiles.containers.clone());
+    let keys: BTreeMap<String, Vec<String>> = containers
+        .iter()
+        .map(|c| (c.name.clone(), aikoql_ingestion::declared_identity(c)))
+        .filter(|(_, k)| !k.is_empty())
+        .collect();
+    let (candidates, candidates_cut) =
+        aikoql_ingestion::link_candidates(&meta, &keys, aikoql_ingestion::MAX_CANDIDATES);
+    let excluded = |t: &str, f: &str| is_excluded(&a.exclude, same, t, f);
+    let input = aikoql_ingestion::VerifyInput {
+        source: &a.source,
+        meta: &meta,
+        keys: &keys,
+        kept: &kept,
+        max_chars: PROFILE_CHARS,
+        excluded: &excluded,
+        observed_at: a.observed_at,
+        deadline: a.verify_by,
+        max_probes: MAX_PROBES,
+        ms: PROBE_MS,
+    };
+    let verified = aikoql_ingestion::verify_links(&input, &candidates, probe);
+    let kept_cut = profiles
+        .containers
+        .iter()
+        .filter(|(n, p)| p.profile.rows_read > 0 && !kept.contains_key(*n))
+        .count();
+    // a column that is only part of a composite key is not the name rule's whole link: it stands
+    let considered: std::collections::BTreeSet<(String, String)> = candidates
+        .iter()
+        .filter(|c| c.child_cols.len() == 1)
+        .map(|c| {
+            (
+                format!("{}.{}.{}", a.source, c.child, c.child_cols[0]),
+                format!("{}.{}", a.source, c.parent),
+            )
+        })
+        .collect();
+    profiles.links = Some(LinkRecord {
+        verified,
+        candidates_cut,
+        kept_cut,
+        considered: considered.into_iter().collect(),
+    });
 }
 
 /// What SQL profiling measures; a statistic it could not measure carries its reason.
@@ -751,13 +1024,8 @@ fn profile_containers(
         map.iter()
             .any(|(mt, cols)| same(mt, t) && cols.iter().any(|c| same(c, f)))
     };
-    // an excluded path covers its children ("p" covers "p.city"): excluding more is the safe side
-    let covers = |e: &str, f: &str| {
-        same(e, f)
-            || f.get(..e.len()).is_some_and(|head| same(head, e))
-                && f.as_bytes().get(e.len()) == Some(&b'.')
-    };
     let mut out = Profiles::default();
+    let mut kept_bytes = 0u64;
     for (t, cols) in &a.exclude {
         for col in cols {
             let found = containers
@@ -769,11 +1037,7 @@ fn profile_containers(
         }
     }
     for (at, c) in containers.iter().enumerate() {
-        let excluded = |f: &str| {
-            a.exclude
-                .iter()
-                .any(|(mt, cols)| same(mt, &c.name) && cols.iter().any(|e| covers(e, f)))
-        };
+        let excluded = |f: &str| is_excluded(&a.exclude, same, &c.name, f);
         let mut profile = ContainerProfile {
             method: "none".into(),
             budget: a.budget.clone(),
@@ -890,6 +1154,33 @@ fn profile_containers(
                             }
                         }
                     }
+                    // the rows stay in memory, without an excluded column, until links are checked
+                    // a one-character value still costs a cell, and each row a vector
+                    let cells = s.rows.iter().map(Vec::len).sum::<usize>();
+                    let cost = s.bytes.saturating_add(
+                        (cells * std::mem::size_of::<Option<String>>()
+                            + s.rows.len() * std::mem::size_of::<Vec<Option<String>>>())
+                            as u64,
+                    );
+                    if kept_bytes.saturating_add(cost) <= MAX_KEPT_BYTES {
+                        kept_bytes += cost;
+                        let at: Vec<usize> =
+                            (0..names.len()).filter(|&i| !excluded(&names[i])).collect();
+                        let rows = s
+                            .rows
+                            .into_iter()
+                            .map(|r| at.iter().map(|&i| r.get(i).cloned().flatten()).collect())
+                            .collect();
+                        let complete = s.stopped.is_none() && profile.rows_read < a.budget.rows;
+                        out.kept.insert(
+                            c.name.clone(),
+                            aikoql_ingestion::KeptRows {
+                                columns: at.iter().map(|&i| names[i].clone()).collect(),
+                                rows,
+                                complete,
+                            },
+                        );
+                    }
                 }
                 // before the time arm: a refusal that arrives late is still a refusal
                 Err(e) if e == NOT_PERMITTED => not_read(&mut profile, Unknown::NotPermitted),
@@ -929,7 +1220,7 @@ fn postgres_meta(
         containers.push(map_postgres(&t));
     }
     let references = map_pg_fks(&c.introspect_foreign_keys()?, &included);
-    let profiles = profile
+    let mut profiles = profile
         .map(|a| {
             // quoted Postgres names keep their case
             profile_containers(
@@ -959,6 +1250,14 @@ fn postgres_meta(
             )
         })
         .unwrap_or_default();
+    if let Some(a) = profile {
+        let schemas = containers
+            .iter()
+            .map(|t| (t.name.clone(), t.schema.clone()))
+            .collect();
+        let mut probe = PostgresProbe { c: &mut c, schemas };
+        verify_source(&containers, &mut profiles, a, |x, y| x == y, &mut probe);
+    }
     Ok(((containers, references, truncated, None), profiles))
 }
 
@@ -994,7 +1293,7 @@ fn mongo_meta(
         .iter()
         .map(|n| (n.clone(), vec!["_id".to_string()]))
         .collect();
-    let profiles = profile
+    let mut profiles = profile
         .map(|a| {
             // Mongo names are case-sensitive
             profile_containers(
@@ -1055,6 +1354,22 @@ fn mongo_meta(
             )
         })
         .unwrap_or_default();
+    if let Some(a) = profile {
+        let types = profiles
+            .containers
+            .iter()
+            .map(|(n, p)| {
+                let fields = p
+                    .fields
+                    .iter()
+                    .map(|(f, fp)| (f.clone(), fp.types.clone()))
+                    .collect();
+                (n.clone(), fields)
+            })
+            .collect();
+        let mut probe = MongoProbe { c: &c, types };
+        verify_source(&containers, &mut profiles, a, |x, y| x == y, &mut probe);
+    }
     Ok(((containers, Vec::new(), truncated, None), profiles))
 }
 
@@ -1109,7 +1424,7 @@ fn neo4j_meta(
             name: Some(rel),
         })
         .collect();
-    let profiles = profile
+    let mut profiles = profile
         .map(|a| {
             // Neo4j names are case-sensitive; a label has no key, so samples are first nodes
             let keys = BTreeMap::new();
@@ -1162,6 +1477,10 @@ fn neo4j_meta(
             )
         })
         .unwrap_or_default();
+    if let Some(a) = profile {
+        // Neo4j cannot be asked: only a label read in full verifies a link
+        verify_source(&containers, &mut profiles, a, |x, y| x == y, &mut NoProbe);
+    }
     Ok(((containers, references, truncated, None), profiles))
 }
 
@@ -1191,7 +1510,7 @@ fn clickhouse_meta(
             (t.name.clone(), cols)
         })
         .collect();
-    let profiles = profile
+    let mut profiles = profile
         .map(|a| {
             // ClickHouse names are case-sensitive
             profile_containers(
@@ -1220,6 +1539,15 @@ fn clickhouse_meta(
             )
         })
         .unwrap_or_default();
+    if let Some(a) = profile {
+        verify_source(
+            &containers,
+            &mut profiles,
+            a,
+            |x, y| x == y,
+            &mut ClickHouseProbe(&c),
+        );
+    }
     Ok((
         (containers, clickhouse_lineage(&tables), truncated, version),
         profiles,
@@ -1264,6 +1592,126 @@ mod tests {
              INSERT INTO notes VALUES ('a'), ('b');",
         );
         p
+    }
+
+    /// customers: 1,000 keys; orders: 300 rows pointing at keys 400-699 (past the 100 keys a
+    /// profile reads); returns: 5 rows pointing at keys that do not exist; notes: no key.
+    fn links_db(tag: &str) -> PathBuf {
+        let p = tmp_db(tag);
+        make(
+            &p,
+            "CREATE TABLE customers (customer_id INTEGER PRIMARY KEY, name TEXT);
+             CREATE TABLE orders (order_id INTEGER PRIMARY KEY, customer_id INTEGER, note TEXT);
+             CREATE TABLE returns (return_id INTEGER PRIMARY KEY, order_id INTEGER);
+             CREATE TABLE notes (body TEXT);
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1000)
+             INSERT INTO customers SELECT i, 'c' || i FROM n;
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 300)
+             INSERT INTO orders SELECT i, 399 + i, 'zz_canary_' || i FROM n;
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5)
+             INSERT INTO returns SELECT i, 900000 + i FROM n;
+             INSERT INTO notes VALUES ('a');",
+        );
+        p
+    }
+
+    fn statuses(pr: &Profiles) -> Vec<(String, String, &'static str, Option<String>)> {
+        let r = pr.links.as_ref().expect("a profile run verifies its links");
+        r.verified
+            .links
+            .iter()
+            .chain(&r.verified.rejected)
+            .map(|l| {
+                let d = l.detail.as_ref().unwrap();
+                (
+                    l.from.clone(),
+                    l.to.clone(),
+                    d.status.as_str(),
+                    d.reason.clone(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_profile_run_verifies_its_sources_links_by_the_engine() {
+        let p = links_db("verify");
+        let (_, pr) = profile_with(&src("shop", SourceKind::Sqlite), p.to_str().unwrap()).unwrap();
+        let got = statuses(&pr);
+        // the customer keys the orders point at lie past the 100 the profile read: the engine finds them
+        assert!(
+            got.contains(&(
+                "shop.orders.customer_id".into(),
+                "shop.customers.customer_id".into(),
+                "verified",
+                None
+            )),
+            "{got:?}"
+        );
+        // returns point at no order at all: the engine says so, and only the engine may
+        assert!(
+            got.contains(&(
+                "shop.returns.order_id".into(),
+                "shop.orders.order_id".into(),
+                "rejected",
+                Some("dangling".into())
+            )),
+            "{got:?}"
+        );
+        assert!(pr.kept.is_empty(), "the read rows are dropped once checked");
+        let text = format!("{:?}", pr.links);
+        assert!(!text.contains("zz_canary"), "{text}");
+    }
+
+    #[test]
+    fn verification_never_changes_profiles() {
+        let p = links_db("unchanged");
+        let s = src("shop", SourceKind::Sqlite);
+        let (meta, on) = profile_with(&s, p.to_str().unwrap()).unwrap();
+        // verification out of time before it starts: every probe-needing link is unknown
+        let (meta_late, late) =
+            profile_verify_by(&s, p.to_str().unwrap(), std::time::Instant::now()).unwrap();
+        assert_eq!(
+            serde_json::to_string(&meta).unwrap(),
+            serde_json::to_string(&meta_late).unwrap()
+        );
+        assert_eq!(on.containers, late.containers);
+        assert_eq!(on.unmatched_exclude, late.unmatched_exclude);
+        let got = statuses(&late);
+        assert!(
+            got.contains(&(
+                "shop.orders.customer_id".into(),
+                "shop.customers.customer_id".into(),
+                "unverified",
+                Some("budget".into())
+            )),
+            "{got:?}"
+        );
+    }
+
+    #[test]
+    fn an_excluded_key_is_never_probed_and_schema_mode_verifies_nothing() {
+        let p = links_db("excluded");
+        let mut s = src("shop", SourceKind::Sqlite);
+        s.exclude
+            .insert("customers".into(), vec!["customer_id".into()]);
+        let (_, pr) = profile_with(&s, p.to_str().unwrap()).unwrap();
+        let got = statuses(&pr);
+        assert!(
+            got.contains(&(
+                "shop.orders.customer_id".into(),
+                "shop.customers.customer_id".into(),
+                "unverified",
+                Some("excluded".into())
+            )),
+            "{got:?}"
+        );
+        assert!(!pr.kept.values().any(|k| k
+            .columns
+            .iter()
+            .any(|c| c == "customer_id" && k.rows.is_empty())));
+        let (_, none) = run(&s, p.to_str().unwrap(), Mode::Schema, None).unwrap();
+        assert!(none.links.is_none());
     }
 
     #[test]
@@ -1353,6 +1801,9 @@ mod tests {
             })
             .collect();
         let a = ProfileArgs {
+            source: "test".into(),
+            verify_by: std::time::Instant::now() + std::time::Duration::from_secs(60),
+            observed_at: 0,
             budget: ProfileBudget {
                 rows: 10,
                 bytes: 1 << 20,
@@ -1384,6 +1835,9 @@ mod tests {
         assert!(given.iter().all(|ms| *ms <= 4_000), "{given:?}");
         // a container late in a long list still gets a usable floor, never more than is left
         let late = ProfileArgs {
+            source: "test".into(),
+            verify_by: std::time::Instant::now() + std::time::Duration::from_secs(60),
+            observed_at: 0,
             deadline: Instant::now() + Duration::from_millis(100),
             ..a
         };
@@ -1427,6 +1881,9 @@ mod tests {
             ..Default::default()
         };
         let a = ProfileArgs {
+            source: "test".into(),
+            verify_by: std::time::Instant::now() + std::time::Duration::from_secs(60),
+            observed_at: 0,
             budget: ProfileBudget {
                 rows: 100,
                 bytes: 1 << 20,
@@ -1533,6 +1990,9 @@ mod tests {
                 run(&cfg, file.to_str().unwrap(), Mode::Sample, {
                     let b = profile_ceiling(&cfg);
                     Some(ProfileArgs {
+                        source: "test".into(),
+                        verify_by: std::time::Instant::now() + std::time::Duration::from_secs(60),
+                        observed_at: 0,
                         deadline: Instant::now() + Duration::from_millis(b.ms),
                         budget: b,
                         exclude: BTreeMap::new(),
@@ -1639,6 +2099,9 @@ mod tests {
                 ..Default::default()
             };
             let a = ProfileArgs {
+                source: "test".into(),
+                verify_by: std::time::Instant::now() + std::time::Duration::from_secs(60),
+                observed_at: 0,
                 budget: ProfileBudget {
                     rows: 100,
                     bytes: 1 << 20,
@@ -1794,6 +2257,9 @@ mod tests {
             ..Default::default()
         };
         let a = ProfileArgs {
+            source: "test".into(),
+            verify_by: std::time::Instant::now() + std::time::Duration::from_secs(60),
+            observed_at: 0,
             budget: ProfileBudget {
                 rows: 10,
                 bytes: 100,
@@ -1848,6 +2314,9 @@ mod tests {
             ..Default::default()
         };
         let a = ProfileArgs {
+            source: "test".into(),
+            verify_by: std::time::Instant::now() + std::time::Duration::from_secs(60),
+            observed_at: 0,
             budget: ProfileBudget {
                 rows: 10,
                 bytes: 1_000_000,
@@ -1897,6 +2366,9 @@ mod tests {
             ..Default::default()
         };
         let a = ProfileArgs {
+            source: "test".into(),
+            verify_by: std::time::Instant::now() + std::time::Duration::from_secs(60),
+            observed_at: 0,
             budget: ProfileBudget {
                 rows: 10,
                 bytes: 1 << 20,
@@ -1999,6 +2471,9 @@ mod tests {
                     .collect()
             };
             let a = ProfileArgs {
+                source: "test".into(),
+                verify_by: std::time::Instant::now() + std::time::Duration::from_secs(60),
+                observed_at: 0,
                 budget: ProfileBudget {
                     rows: 5,
                     bytes: 1 << 20,
@@ -2108,6 +2583,9 @@ mod tests {
             ),
         ]);
         let a = ProfileArgs {
+            source: "test".into(),
+            verify_by: std::time::Instant::now() + std::time::Duration::from_secs(60),
+            observed_at: 0,
             budget: ProfileBudget {
                 rows: 10,
                 bytes: 1 << 20,
@@ -3093,6 +3571,173 @@ mod tests {
         (in_db(role), reset)
     }
 
+    /// (status, reason, method) of the checked link from `from`.
+    fn checked(pr: &Profiles, from: &str) -> (&'static str, Option<String>, String) {
+        let r = pr.links.as_ref().expect("a profile run checks its links");
+        let l = r
+            .verified
+            .links
+            .iter()
+            .chain(&r.verified.rejected)
+            .find(|l| l.from == from)
+            .unwrap_or_else(|| panic!("no link from {from}: {:?}", r.verified));
+        let d = l.detail.as_ref().unwrap();
+        (d.status.as_str(), d.reason.clone(), d.method.clone())
+    }
+
+    /// Orders point at customer keys past the 100 a profile reads; returns point at no order.
+    fn assert_links_checked_by_the_engine(pr: &Profiles, source: &str, key: &str) {
+        let from = |t: &str, c: &str| format!("{source}.{t}.{c}");
+        assert_eq!(
+            checked(pr, &from("orders", "customer_id")),
+            ("verified", None, "probe".to_string()),
+            "{:?}",
+            pr.links
+        );
+        assert_eq!(
+            checked(pr, &from("returns", "order_id")),
+            (
+                "rejected",
+                Some("dangling".to_string()),
+                "probe".to_string()
+            )
+        );
+        let r = pr.links.as_ref().unwrap();
+        let l = r
+            .verified
+            .links
+            .iter()
+            .find(|l| l.from == from("orders", "customer_id"))
+            .unwrap();
+        assert_eq!(l.to, from("customers", key));
+        assert!(pr.kept.is_empty(), "the read rows are dropped once checked");
+        assert!(!format!("{:?}", pr.links).contains("zz_canary"));
+    }
+
+    #[test]
+    fn live_postgres_a_profile_run_checks_its_links_by_the_engine() {
+        let Some(admin) = live("AIKOQL_TEST_PG_DSN") else {
+            return;
+        };
+        let mut c = postgres::Client::connect(&admin, postgres::NoTls).unwrap();
+        c.batch_execute("DROP DATABASE IF EXISTS src_links_pg WITH (FORCE)")
+            .unwrap();
+        c.batch_execute("CREATE DATABASE src_links_pg").unwrap();
+        let dsn = admin.replace("dbname=knowledge", "dbname=src_links_pg");
+        postgres::Client::connect(&dsn, postgres::NoTls)
+            .unwrap()
+            .batch_execute(
+                "CREATE TABLE customers (customer_id INT PRIMARY KEY, name TEXT);
+                 CREATE TABLE orders (order_id INT PRIMARY KEY, customer_id INT, note TEXT);
+                 CREATE TABLE returns (return_id INT PRIMARY KEY, order_id INT);
+                 INSERT INTO customers SELECT i, 'c' || i FROM generate_series(1, 1000) i;
+                 INSERT INTO orders SELECT i, 399 + i, 'zz_canary_' || i FROM generate_series(1, 300) i;
+                 INSERT INTO returns SELECT i, 900000 + i FROM generate_series(1, 5) i;
+                 ANALYZE;",
+            )
+            .unwrap();
+        let (_, pr) = profile_with(&src("pg", SourceKind::Postgres), &dsn).unwrap();
+        assert_links_checked_by_the_engine(&pr, "pg", "customer_id");
+    }
+
+    #[test]
+    fn live_clickhouse_a_profile_run_checks_its_links_by_the_engine() {
+        let Some(url) = live("AIKOQL_TEST_CLICKHOUSE_URL") else {
+            return;
+        };
+        let (scheme, rest) = url.split_once("://").unwrap();
+        let (ui, host) = rest.rsplit_once('@').unwrap();
+        let (u, pw) = ui.split_once(':').unwrap();
+        for sql in [
+            "DROP DATABASE IF EXISTS src_links_ch",
+            "CREATE DATABASE src_links_ch",
+            "CREATE TABLE src_links_ch.customers (customer_id UInt64, name String) ENGINE = ReplacingMergeTree ORDER BY customer_id",
+            "CREATE TABLE src_links_ch.orders (order_id UInt64, customer_id UInt64, region_id UInt64, note String) ENGINE = ReplacingMergeTree ORDER BY order_id",
+            // a plain sort key enforces nothing: never a parent
+            "CREATE TABLE src_links_ch.regions (region_id UInt64) ENGINE = MergeTree ORDER BY region_id",
+            "INSERT INTO src_links_ch.regions SELECT number FROM numbers(10)",
+            "CREATE TABLE src_links_ch.returns (return_id UInt64, order_id UInt64) ENGINE = MergeTree ORDER BY return_id",
+            "INSERT INTO src_links_ch.customers SELECT number + 1, concat('c', toString(number + 1)) FROM numbers(1000)",
+            "INSERT INTO src_links_ch.orders SELECT number + 1, number + 400, number % 10, concat('zz_canary_', toString(number)) FROM numbers(300)",
+            "INSERT INTO src_links_ch.returns SELECT number + 1, number + 900001 FROM numbers(5)",
+        ] {
+            ureq::post(&format!("{scheme}://{host}/"))
+                .set("X-ClickHouse-User", u)
+                .set("X-ClickHouse-Key", pw)
+                .send_string(sql)
+                .unwrap();
+        }
+        let mut s = src("ch", SourceKind::Clickhouse);
+        s.database = Some("src_links_ch".into());
+        let (_, pr) = profile_with(&s, &url).unwrap();
+        assert_links_checked_by_the_engine(&pr, "ch", "customer_id");
+        let r = pr.links.as_ref().unwrap();
+        assert!(
+            !r.considered.iter().any(|(f, _)| f == "ch.orders.region_id"),
+            "{:?}",
+            r.considered
+        );
+    }
+
+    #[test]
+    fn live_mongo_a_profile_run_checks_its_links_by_the_engine() {
+        use mongodb::bson::{doc, Document};
+        let Some(uri) = live("AIKOQL_TEST_MONGO_URI") else {
+            return;
+        };
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let client = mongodb::Client::with_uri_str(&uri).await.unwrap();
+            let db = client.database("src_links_mongo");
+            db.drop().await.unwrap();
+            let put = |name: &str, docs: Vec<Document>| {
+                let c = db.collection::<Document>(name);
+                async move { c.insert_many(docs).await.unwrap() }
+            };
+            put("customers", (1..=1000i64).map(|i| doc! {"_id": i, "name": format!("c{i}")}).collect()).await;
+            put(
+                "orders",
+                (1..=300i64)
+                    .map(|i| doc! {"_id": i, "customer_id": 399 + i, "note": format!("zz_canary_{i}")})
+                    .collect(),
+            )
+            .await;
+            put("returns", (1..=5i64).map(|i| doc! {"_id": i, "order_id": 900000 + i}).collect()).await;
+        });
+        let mut s = src("m", SourceKind::Mongodb);
+        s.database = Some("src_links_mongo".into());
+        let (_, pr) = profile_with(&s, &uri).unwrap();
+        assert_links_checked_by_the_engine(&pr, "m", "_id");
+    }
+
+    #[test]
+    fn live_neo4j_a_profile_run_keeps_no_row_and_asks_the_engine_nothing() {
+        let (Some(uri), Some(user), Some(pass)) = (
+            live("AIKOQL_TEST_NEO4J_URI"),
+            live("AIKOQL_TEST_NEO4J_USER"),
+            live("AIKOQL_TEST_NEO4J_PASSWORD"),
+        ) else {
+            return;
+        };
+        let auth = format!(
+            "Basic {}",
+            aikoql_neo4j::base64_encode(&format!("{user}:{pass}"))
+        );
+        let body = serde_json::json!({"statements": [
+            {"statement": "MATCH (n:LinkCustomer) DETACH DELETE n"},
+            {"statement": "UNWIND range(1, 50) AS i CREATE (:LinkCustomer {customer_id: i, note: 'zz_canary_' + i})"},
+        ]});
+        ureq::post(&format!("{}/db/neo4j/tx/commit", uri.trim_end_matches('/')))
+            .set("Authorization", &auth)
+            .send_json(&body)
+            .unwrap();
+        let conn = uri.replacen("://", &format!("://{user}:{pass}@"), 1);
+        let (_, pr) = profile_with(&src("g", SourceKind::Neo4j), &conn).unwrap();
+        let r = pr.links.as_ref().expect("a profile run checks its links");
+        assert_eq!(r.verified.probes, 0, "Neo4j is never asked");
+        assert!(pr.kept.is_empty(), "the read rows are dropped once checked");
+        assert!(!format!("{:?}", pr.links).contains("zz_canary"));
+    }
+
     #[test]
     fn live_postgres_an_excluded_column_the_role_cannot_read_is_never_asked_for() {
         let Some(admin) = live("AIKOQL_TEST_PG_DSN") else {
@@ -3969,7 +4614,7 @@ mod tests {
                 .into_iter()
                 .filter(|(k, _)| *k == lbl)
                 .collect(),
-            unmatched_exclude: vec![],
+            ..Default::default()
         };
         assert_bounded(&mine);
         let h = &mine.containers[&lbl];
