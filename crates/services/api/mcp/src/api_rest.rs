@@ -187,6 +187,7 @@ fn route_inner(
             crate::sources::resolve::tool_sources_resolve(k, &args(), db_path)
         }
         ("POST", "/api/v1/sources/proposals") => {
+            need_auth()?;
             crate::sources::proposals::tool_sources_proposals(k, &args(), db_path)
         }
         ("POST", "/api/v1/sources/ontology") => {
