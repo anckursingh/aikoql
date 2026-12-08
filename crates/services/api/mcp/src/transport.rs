@@ -621,6 +621,28 @@ mod tcp_auth_tests {
         // R5 (review round 3): the budget is per PRINCIPAL (agent_id:tenant),
         // not per connection — one principal on two sockets still gets one
         // budget, so a second connection cannot double the allowance.
+        // the limiter counts per wall-clock minute: a run that crosses one gets a fresh budget
+        // halfway through, so such a run is repeated rather than judged
+        let minute = || {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs()
+                / 60
+        };
+        for _ in 0..3 {
+            let start = minute();
+            let outcome = rate_limit_scenario();
+            if minute() == start {
+                outcome.unwrap();
+                return;
+            }
+        }
+        panic!("three runs in a row crossed a minute");
+    }
+
+    /// Two connections of one principal spend one budget of three calls.
+    fn rate_limit_scenario() -> Result<(), String> {
         let addr = spawn_server_with_limit(&["user1:acme:viewer"], 3);
         let mut a = TcpClient::connect(addr);
         let mut b = TcpClient::connect(addr);
@@ -647,8 +669,13 @@ mod tcp_auth_tests {
             .and_then(|m| m.as_str())
             .unwrap_or_default()
             .to_string();
-        assert!(msg.contains("rate limit exceeded"), "got {msg}");
-        assert!(a.call("list_programs", json!({})).get("error").is_some());
+        if !msg.contains("rate limit exceeded") {
+            return Err(format!("got {msg}"));
+        }
+        if a.call("list_programs", json!({})).get("error").is_none() {
+            return Err("conn A was not refused once the budget was spent".into());
+        }
+        Ok(())
     }
 
     #[test]
