@@ -460,6 +460,24 @@ impl AuthManager {
     /// One read call's view of the property rules: the rules and the
     /// subject's principals are taken once, so a policy change during a scan
     /// never masks half of it.
+    /// Changes whenever a mask could: the property rules, and (when there are
+    /// any) the role graph they reach principals through. A job's identity
+    /// carries it, so a policy change never answers from an older job.
+    pub(crate) fn rules_digest(&self) -> [u8; 32] {
+        let mut parts: Vec<String> = self
+            .property_rules
+            .iter()
+            .map(|r| format!("{r:?}"))
+            .collect();
+        if !parts.is_empty() {
+            let mut roles: Vec<_> = self.role_parents.iter().collect();
+            roles.sort();
+            parts.push(format!("{roles:?}"));
+        }
+        parts.sort();
+        crate::knowledge::kom::sha256(parts.join("\n").as_bytes())
+    }
+
     /// The process's own services (`Subject::internal`) are held to no rule.
     pub(crate) fn masker(&self, subject: &Subject) -> Masker {
         let rules = if subject.is_internal() {

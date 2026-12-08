@@ -1002,3 +1002,31 @@ fn only_an_internal_service_is_outside_the_rules_not_a_name_or_a_role() {
     let now = k.get(KnowledgeContext::from(svc), &id).unwrap();
     assert_eq!(now.properties.get("ssn"), Some(&text("456")));
 }
+
+#[test]
+fn policy_change_invalidates_cached_results() {
+    let k = mk();
+    readable_by_bob(&k, &[("name", text("Alice")), ("ssn", text(CANARY))]);
+    let target: PropertyMap = [("name".to_string(), text("Alice"))].into_iter().collect();
+    let p = k.predict(&bob(), "person", &target, 3).unwrap();
+    let i = k.infer(&bob(), "person", "Alice").unwrap();
+    wait_done(&k, p.job_id);
+    wait_done(&k, i.job_id);
+    assert!(format!("{:?}", k.predict_job_result(p.job_id).unwrap()).contains(CANARY));
+    assert!(format!("{:?}", k.infer_job_result(i.job_id).unwrap()).contains(CANARY));
+
+    deny(&k, "bob", "person", "properties", &["ssn"]);
+    // a finished job answers under the policy in force now, not the one it ran under
+    let merged = k.predict_job_result(p.job_id).unwrap();
+    assert!(!format!("{merged:?}").contains(CANARY), "{merged:?}");
+    let rows = k.infer_job_result(i.job_id).unwrap();
+    assert_masked("infer", &rows.into_iter().map(|s| s.ko).collect::<Vec<_>>());
+    // the same request again is a new job, computed under the new policy
+    let p2 = k.predict(&bob(), "person", &target, 3).unwrap();
+    let i2 = k.infer(&bob(), "person", "Alice").unwrap();
+    assert_ne!(p2.job_id, p.job_id);
+    assert_ne!(i2.job_id, i.job_id);
+    wait_done(&k, p2.job_id);
+    let merged = k.predict_job_result(p2.job_id).unwrap();
+    assert!(!format!("{merged:?}").contains(CANARY), "{merged:?}");
+}

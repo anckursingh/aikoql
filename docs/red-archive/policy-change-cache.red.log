@@ -1,0 +1,22 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.09s
+     Running tests/property_auth.rs (target/debug/deps/property_auth-36ab79e194aee15c)
+
+running 1 test
+test policy_change_invalidates_cached_results ... FAILED
+
+failures:
+
+---- policy_change_invalidates_cached_results stdout ----
+
+thread 'policy_change_invalidates_cached_results' (29209843) panicked at crates/kernel/tests/property_auth.rs:1021:5:
+{"name": Text("Alice"), "predicted_from_count": Int(1), "ssn": Text("CANARY-7f3a")}
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    policy_change_invalidates_cached_results
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 28 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test property_auth`
+EXIT=101

@@ -5814,6 +5814,7 @@ impl Kernel {
         let mut e = Enc::new();
         e.u8(JobKind::Reason.tag());
         enc_subject(&mut e, subject);
+        e.hash256(&self.auth.read().unwrap().rules_digest());
         e.str(rule_type);
         codec::enc_map(&mut e, &rule_props);
         self.jobs.submit(
@@ -5840,6 +5841,7 @@ impl Kernel {
         e.u8(JobKind::Infer.tag());
         // a job answers as its subject: another subject's same input is another job
         enc_subject(&mut e, subject);
+        e.hash256(&self.auth.read().unwrap().rules_digest());
         e.str(type_name);
         e.str(similarity_text);
         self.jobs.submit(
@@ -5866,6 +5868,7 @@ impl Kernel {
         e.u8(JobKind::Predict.tag());
         // a job answers as its subject: another subject's same input is another job
         enc_subject(&mut e, subject);
+        e.hash256(&self.auth.read().unwrap().rules_digest());
         e.str(type_name);
         codec::enc_map(&mut e, target_props);
         e.u64(k as u64);
@@ -5902,7 +5905,10 @@ impl Kernel {
                 rec.kind
             )));
         }
-        crate::jobs::decode_reason_result(&self.jobs.result_blob(job_id)?)
+        let mut claims = crate::jobs::decode_reason_result(&self.jobs.result_blob(job_id)?)?;
+        let mut masker = self.masker(&job_subject(&rec));
+        claims.iter_mut().for_each(|c| masker.apply(c));
+        Ok(claims)
     }
 
     /// M7b — an infer job's scored rows.
@@ -5914,7 +5920,10 @@ impl Kernel {
                 rec.kind
             )));
         }
-        crate::jobs::decode_infer_result(&self.jobs.result_blob(job_id)?)
+        let mut rows = crate::jobs::decode_infer_result(&self.jobs.result_blob(job_id)?)?;
+        let mut masker = self.masker(&job_subject(&rec));
+        rows.iter_mut().for_each(|r| masker.apply(&mut r.ko));
+        Ok(rows)
     }
 
     /// M7b — a predict job's merged property map.
@@ -5926,7 +5935,14 @@ impl Kernel {
                 rec.kind
             )));
         }
-        crate::jobs::decode_predict_result(&self.jobs.result_blob(job_id)?)
+        let (mut merged, ty) = crate::jobs::decode_predict_result(&self.jobs.result_blob(job_id)?)?;
+        // a finished job answers under the rules in force now
+        let mut masker = self.masker(&job_subject(&rec));
+        let tenant = rec.subject_tenant.as_deref();
+        merged.retain(|key, _| {
+            key == "predicted_from_count" || !masker.query_hides(tenant, ty.as_deref(), key)
+        });
+        Ok(merged)
     }
 
     /// cb003 — the ONLY bridge from Class B to Class A (§7 Determinism Law):
@@ -6093,6 +6109,15 @@ impl Kernel {
 }
 
 /// The subject part of a job's input hash.
+/// The subject a job ran under, as its record keeps it.
+fn job_subject(rec: &crate::jobs::JobRecord) -> Subject {
+    Subject::scoped(
+        rec.subject_name.clone(),
+        rec.subject_roles.clone(),
+        rec.subject_tenant.clone(),
+    )
+}
+
 fn enc_subject(e: &mut Enc, subject: &Subject) {
     e.str(&subject.name);
     e.u32(subject.roles.len() as u32);

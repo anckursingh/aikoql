@@ -1,0 +1,9 @@
+{
+  "id": "policy-change-cache",
+  "pre_fix_commit": "d2d286cc774f88cf7a298b88c74bb4b00d274431",
+  "command": "cargo test -p aikoql-kernel --test property_auth policy_change",
+  "captured_at": "2026-12-08T07:50:13Z",
+  "captured_head": "d2d286cc774f88cf7a298b88c74bb4b00d274431",
+  "exit_code": 101,
+  "note": "A finished infer/predict job kept answering with a value a rule deployed afterwards hides, and the same request again returned that cached job instead of computing under the new policy."
+}
