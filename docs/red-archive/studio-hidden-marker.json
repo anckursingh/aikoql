@@ -1,0 +1,9 @@
+{
+  "id": "studio-hidden-marker",
+  "pre_fix_commit": "33df96faf907d5a9cb4fd0dac456a575fdac9c94",
+  "command": "cargo test -p aikoql --bin aikoql -- property_sweep::studio",
+  "captured_at": "2026-12-08T08:12:47Z",
+  "captured_head": "33df96faf907d5a9cb4fd0dac456a575fdac9c94",
+  "exit_code": 101,
+  "note": "Studio's object detail showed a masked object as if it were whole: nothing told the reader that a policy hid properties from them."
+}

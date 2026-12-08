@@ -243,3 +243,117 @@ fn a_job_answers_only_the_subject_that_submitted_it() {
         assert_eq!(r, Err(format!("job {job} not found")), "{other}");
     }
 }
+
+// ---- deploy_policy: property rules ----
+
+fn deploy(k: &Kernel, extra: J) -> Result<J, String> {
+    let mut args = json!({"subject": "root", "roles": ["admin"], "name": "p",
+        "effect": "deny", "principal": "bob", "action": "read", "resource_type": "Person"});
+    for (n, v) in extra.as_object().unwrap() {
+        args[n] = v.clone();
+    }
+    crate::tools::deployment::tool_deploy_policy(k, &args)
+}
+
+fn bob_get(k: &Kernel, koid: &str) -> J {
+    crate::tools::knowledge::tool_get(
+        k,
+        &json!({"subject": "bob", "roles": ["admin"], "koid": koid}),
+    )
+    .unwrap()
+}
+
+#[test]
+fn deploy_policy_hides_the_named_or_all_but_the_excepted_properties() {
+    let (k, koid, _) = store(false);
+    assert!(bob_get(&k, &koid[0]).to_string().contains(CANARY));
+    let r = deploy(&k, json!({"name": "hide-ssn", "properties": ["ssn"]})).unwrap();
+    assert_eq!(r["properties"], json!(["ssn"]), "{r}");
+    let seen = bob_get(&k, &koid[0]).to_string();
+    assert!(!seen.contains(CANARY) && seen.contains("Ann"), "{seen}");
+
+    let (k, koid, _) = store(false);
+    deploy(
+        &k,
+        json!({"name": "only-name", "except_properties": ["name"]}),
+    )
+    .unwrap();
+    let seen = bob_get(&k, &koid[0]).to_string();
+    assert!(!seen.contains(CANARY) && seen.contains("Ann"), "{seen}");
+}
+
+#[test]
+fn deploy_policy_refuses_a_property_rule_it_could_not_enforce_as_written() {
+    let (k, _, _) = store(false);
+    for (extra, why) in [
+        (
+            json!({"properties": ["ssn"], "except_properties": ["name"]}),
+            "not both",
+        ),
+        (
+            json!({"properties": ["ssn"], "effect": "allow"}),
+            "only a deny",
+        ),
+        (
+            json!({"properties": ["ssn"], "action": "write"}),
+            "only on read",
+        ),
+        (json!({"properties": []}), "a non-empty list"),
+        (json!({"properties": [""]}), "a non-empty list"),
+        (json!({"properties": [7]}), "a non-empty list"),
+        (json!({"properties": "ssn"}), "a non-empty list"),
+        (json!({"except_properties": {}}), "a non-empty list"),
+    ] {
+        let r = deploy(&k, extra.clone());
+        assert!(matches!(&r, Err(e) if e.contains(why)), "{extra}: {r:?}");
+    }
+    // nothing was stored by the refusals
+    let stored = k
+        .scan_by_type(&Subject::with_roles("root", &["admin"]), "aikoql:policy")
+        .unwrap();
+    assert!(stored.is_empty(), "{stored:?}");
+}
+
+#[test]
+fn the_audit_line_says_an_answer_was_masked_and_never_what() {
+    let (k, koid, db) = store(true);
+    let mut session = McpSession {
+        agent_id: "bob".into(),
+        roles: vec!["admin".into()],
+        trust_mode: TrustMode::Tcp,
+        ..Default::default()
+    };
+    let txns: crate::tools::TxnRegistry = crate::Mutex::new(crate::HashMap::new());
+    let args = inject_session_forced(&json!({"koid": koid[0]}), &session);
+    crate::tool_registry::call_tool(&k, "get", &args, &db, &mut session, None, &txns).unwrap();
+    let audit = std::fs::read_to_string(crate::audit::audit_log_path(&db)).unwrap();
+    let _ = std::fs::remove_dir_all(std::path::Path::new(&db).parent().unwrap());
+    let line = audit.lines().last().unwrap();
+    assert!(line.contains("masked=1"), "{line}");
+    assert!(!line.contains("ssn") && !line.contains(CANARY), "{line}");
+}
+
+#[test]
+fn studio_detail_marks_what_a_policy_hides_from_the_reader() {
+    let (k, koid, _) = store(true);
+    let bob = Subject::with_roles("bob", &["admin"]);
+    let path = format!("/api/graph?koid={}&detail=1", koid[0]);
+    let out: J = serde_json::from_str(&crate::http::graph_api(&k, &path, &bob).unwrap()).unwrap();
+    let node = out["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["koid"] == koid[0].as_str())
+        .unwrap()
+        .clone();
+    assert_eq!(
+        node["hidden_by_policy"],
+        json!({"names": ["ssn"]}),
+        "{node}"
+    );
+    assert!(!out.to_string().contains(CANARY), "{out}");
+    // a reader the rule does not bind sees no marker
+    let root = Subject::with_roles("root", &["owner"]);
+    let out = crate::http::graph_api(&k, &path, &root).unwrap();
+    assert!(!out.contains("hidden_by_policy"), "{out}");
+}

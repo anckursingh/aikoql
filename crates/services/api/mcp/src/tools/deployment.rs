@@ -457,8 +457,12 @@ pub(crate) fn tool_deploy_policy(k: &Kernel, args: &J) -> Result<J, String> {
                 .into(),
         );
     }
-    let r = k
-        .deploy_policy(
+    let lists: Vec<(&str, &J)> = ["properties", "except_properties"]
+        .into_iter()
+        .filter_map(|key| args.get(key).map(|v| (key, v)))
+        .collect();
+    let r = match lists.as_slice() {
+        [] => k.deploy_policy(
             name,
             effect,
             principal,
@@ -466,9 +470,36 @@ pub(crate) fn tool_deploy_policy(k: &Kernel, args: &J) -> Result<J, String> {
             resource,
             condition,
             &subject_of(args),
-        )
-        .map_err(|e| e.to_string())?;
-    Ok(json!({"koid": r.koid.to_hex(), "version": r.version, "name": name}))
+        ),
+        [(key, list)] => {
+            // a list that is not all text stays invalid, so the kernel refuses it
+            let names = match list {
+                J::Array(xs) => Value::List(
+                    xs.iter()
+                        .map(|x| x.as_str().map_or(Value::Null, |s| Value::Text(s.into())))
+                        .collect(),
+                ),
+                _ => Value::Null,
+            };
+            k.deploy_property_policy(
+                name,
+                effect,
+                principal,
+                action,
+                resource,
+                key,
+                &names,
+                &subject_of(args),
+            )
+        }
+        _ => return Err("properties and except_properties: name one list, not both".into()),
+    }
+    .map_err(|e| e.to_string())?;
+    let mut out = json!({"koid": r.koid.to_hex(), "version": r.version, "name": name});
+    for (key, list) in lists {
+        out[key] = list.clone();
+    }
+    Ok(out)
 }
 
 pub(crate) fn tool_evaluate_policies(k: &Kernel, args: &J) -> Result<J, String> {

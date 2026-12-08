@@ -260,7 +260,7 @@ pub(crate) fn tools_list() -> J {
             {"name": "deploy_program", "description": "Deploy an aikoql program as a versioned Knowledge Object (MRFC-0030).", "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}, "body": {"type": "string"}, "language": {"type": "string"}}, "required": ["name", "body"]}},
             {"name": "execute_program", "description": "Execute a deployed program KO by KOID with optional parameters. Pass execution_id for exactly-once execution: the result is snapshotted and replays with the same id return it without re-running.", "inputSchema": {"type": "object", "properties": {"koid": {"type": "string"}, "params": {"type": "object"}, "execution_id": {"type": "string"}}, "required": ["koid"]}},
             {"name": "list_programs", "description": "List all deployed program Knowledge Objects.", "inputSchema": {"type": "object", "properties": {}}},
-            {"name": "deploy_policy", "description": "Deploy a policy as a versioned Knowledge Object (MRFC-0030). A Deny is enforced on every read, write, evolve, delete and create it matches (principal, action, resource_type; * is a wildcard), even for the owner or an admin, within the deploying tenant; forget the policy to lift it. An Allow is advisory: it never grants access. condition is recorded, not evaluated.", "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}, "effect": {"type": "string"}, "principal": {"type": "string"}, "action": {"type": "string"}, "resource_type": {"type": "string"}, "condition": {"type": "string"}}, "required": ["name", "effect", "principal", "action", "resource_type"]}},
+            {"name": "deploy_policy", "description": "Deploy a policy as a versioned Knowledge Object (MRFC-0030). A Deny is enforced on every read, write, evolve, delete and create it matches (principal, action, resource_type; * is a wildcard), even for the owner or an admin, within the deploying tenant; forget the policy to lift it. An Allow is advisory: it never grants access. condition is recorded, not evaluated. With properties (or except_properties), a Deny on read hides only those properties of resource_type (or every property but those) from the principal: the object stays readable, the hidden values are removed from every answer, and a query or write naming them is refused.", "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}, "effect": {"type": "string"}, "principal": {"type": "string"}, "action": {"type": "string"}, "resource_type": {"type": "string"}, "condition": {"type": "string"}, "properties": {"type": "array", "items": {"type": "string"}, "description": "Hide these properties (exact names) instead of the whole object"}, "except_properties": {"type": "array", "items": {"type": "string"}, "description": "Hide every property but these"}}, "required": ["name", "effect", "principal", "action", "resource_type"]}},
             {"name": "evaluate_policies", "description": "Evaluate all Policy KOs for a (principal, action, resource) tuple. Advisory: no matching Allow answers not allowed, while enforcement blocks only on a matching Deny.", "inputSchema": {"type": "object", "properties": {"principal": {"type": "string"}, "action": {"type": "string"}, "resource_type": {"type": "string"}}, "required": ["principal", "action", "resource_type"]}},
             {"name": "deploy_workflow", "description": "Deploy a workflow as a versioned KO (MRFC-0030): an ordered list of programs ({order, program}), run one after another by execute_workflow. No branching, loops or state between steps.", "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}, "steps": {"type": "array"}}, "required": ["name", "steps"]}},
             {"name": "deploy_trigger", "description": "Deploy an event trigger as a versioned KO (MRFC-0030): check_triggers runs the program whenever a journal event of event_kind is seen. No condition is evaluated and type_filter is stored but not applied yet.", "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}, "event_kind": {"type": "string"}, "type_filter": {"type": "string"}, "program_koid": {"type": "string"}}, "required": ["name", "event_kind", "program_koid"]}},
@@ -437,6 +437,7 @@ pub(crate) fn call_tool(
         return Err(e);
     }
 
+    let masked_before = aikoql_kernel::masked_on_this_thread();
     let res = match name {
         "remember" => tool_remember(k, args),
         "summarize_conversation" => tool_summarize_conversation(k, args),
@@ -563,14 +564,14 @@ pub(crate) fn call_tool(
         _ => Err(format!("unknown tool: {}", name)),
     };
     let wrapped = error_codes::wrap_result(res);
+    // how many objects the answer had something hidden from; never which
+    let masked = aikoql_kernel::masked_on_this_thread() - masked_before;
     if wrapped["ok"] == true {
-        audit_log(
-            db_path,
-            &session.agent_id,
-            name,
-            "ok",
-            &tool_detail(name, args),
-        );
+        let mut detail = tool_detail(name, args);
+        if masked > 0 {
+            detail.push_str(&format!(" masked={masked}"));
+        }
+        audit_log(db_path, &session.agent_id, name, "ok", &detail);
         let mut res = json!({
             "content": [{"type": "text", "text": wrapped["data"].to_string()}],
             "isError": false

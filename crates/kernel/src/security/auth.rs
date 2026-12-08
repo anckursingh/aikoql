@@ -8,6 +8,7 @@ use crate::knowledge::kom::*;
 use crate::storage::repository::KnowledgeRepository;
 use crate::transaction::kernel::Subject;
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 pub const ROLE_TYPE: &str = "aikoql:role";
@@ -116,8 +117,19 @@ impl PropertyMask {
     }
 }
 
+/// How many objects this thread was served with something removed, since
+/// it started: a caller compares two readings around one request.
+pub fn masked_on_this_thread() -> u64 {
+    MASKED_HERE.with(|c| c.get())
+}
+
+thread_local! {
+    static MASKED_HERE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 /// Applies the property rules to the objects one read call returns.
 pub(crate) struct Masker {
+    served: Arc<AtomicU64>,
     rules: Arc<Vec<PropertyRule>>,
     principals: HashSet<String>,
     memo: HashMap<(Option<String>, String), PropertyMask>,
@@ -200,6 +212,8 @@ impl Masker {
         // an edge is a property that names another object: hidden alike
         ko.relationships.retain(|r| !mask.hides(&r.rel_type));
         ko.semantic = None;
+        self.served.fetch_add(1, Ordering::Relaxed);
+        MASKED_HERE.with(|c| c.set(c.get() + 1));
     }
 }
 
@@ -311,6 +325,8 @@ pub struct AuthManager {
     policies: HashMap<String, Vec<AclEntry>>,
     denies: Vec<DenyRule>,
     property_rules: Arc<Vec<PropertyRule>>,
+    /// Objects served masked; kept across reloads (see `refresh`).
+    masked_served: Arc<AtomicU64>,
 }
 
 impl AuthManager {
@@ -348,7 +364,9 @@ impl AuthManager {
 
     /// Reload from the repository, replacing the cached graph.
     pub fn refresh(&mut self, repo: &KnowledgeRepository) -> KResult<()> {
+        let served = Arc::clone(&self.masked_served);
         *self = Self::load(repo)?;
+        self.masked_served = served;
         Ok(())
     }
 
@@ -478,6 +496,10 @@ impl AuthManager {
         crate::knowledge::kom::sha256(parts.join("\n").as_bytes())
     }
 
+    pub(crate) fn masked_objects_served(&self) -> u64 {
+        self.masked_served.load(Ordering::Relaxed)
+    }
+
     /// The process's own services (`Subject::internal`) are held to no rule.
     pub(crate) fn masker(&self, subject: &Subject) -> Masker {
         let rules = if subject.is_internal() {
@@ -491,6 +513,7 @@ impl AuthManager {
             self.effective_principals(subject)
         };
         Masker {
+            served: Arc::clone(&self.masked_served),
             rules,
             principals,
             memo: HashMap::new(),

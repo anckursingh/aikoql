@@ -1,0 +1,31 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.50s
+     Running unittests src/main.rs (target/debug/deps/aikoql-b437100c8b8cee05)
+
+running 2 tests
+test property_sweep::deploy_policy_refuses_a_property_rule_it_could_not_enforce_as_written ... FAILED
+test property_sweep::deploy_policy_hides_the_named_or_all_but_the_excepted_properties ... FAILED
+
+failures:
+
+---- property_sweep::deploy_policy_refuses_a_property_rule_it_could_not_enforce_as_written stdout ----
+
+thread 'property_sweep::deploy_policy_refuses_a_property_rule_it_could_not_enforce_as_written' (29283869) panicked at crates/services/api/mcp/src/property_sweep.rs:308:9:
+{"properties":["ssn"],"except_properties":["name"]}: Ok(Object {"koid": String("0000000027100000000400000000beef"), "version": Number(1), "name": String("p")})
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- property_sweep::deploy_policy_hides_the_named_or_all_but_the_excepted_properties stdout ----
+
+thread 'property_sweep::deploy_policy_hides_the_named_or_all_but_the_excepted_properties' (29283868) panicked at crates/services/api/mcp/src/property_sweep.rs:271:5:
+assertion `left == right` failed: {"koid":"0000000027100000000400000000beef","version":1,"name":"hide-ssn"}
+  left: Null
+ right: Array [String("ssn")]
+
+
+failures:
+    property_sweep::deploy_policy_hides_the_named_or_all_but_the_excepted_properties
+    property_sweep::deploy_policy_refuses_a_property_rule_it_could_not_enforce_as_written
+
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 674 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

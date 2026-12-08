@@ -464,6 +464,29 @@ pub(crate) fn graph_api(k: &Kernel, path: &str, subject: &Subject) -> Result<Str
         node["edge_count"] = json!(count);
     }
 
+    // A detail view says what a policy hides from this reader: the policy's
+    // names (or the only names left), never which of them the object holds.
+    if detail {
+        for node in nodes.iter_mut().filter(|n| n.get("properties").is_some()) {
+            let tenant = node["tenant"].as_str().filter(|t| !t.is_empty());
+            let ty = node["type_name"].as_str().unwrap_or("");
+            let Ok(mask) = k.property_mask(subject, tenant, ty) else {
+                continue;
+            };
+            if mask.is_empty() {
+                continue;
+            }
+            let mut marker = json!({});
+            if !mask.hidden.is_empty() {
+                marker["names"] = json!(mask.hidden);
+            }
+            if let Some(only) = &mask.only {
+                marker["all_but"] = json!(only);
+            }
+            node["hidden_by_policy"] = marker;
+        }
+    }
+
     // Collect available tenants for the filter dropdown.
     let mut tenants: Vec<String> = nodes
         .iter()

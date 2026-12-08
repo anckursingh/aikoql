@@ -1841,6 +1841,11 @@ impl Kernel {
         Ok(())
     }
 
+    /// Objects served with something a rule hides removed, since this kernel opened.
+    pub fn masked_objects_served(&self) -> u64 {
+        self.auth.read().unwrap().masked_objects_served()
+    }
+
     /// One read call's mask (see `Masker`); apply it to everything the call
     /// returns, after the access check.
     pub(crate) fn masker(&self, subject: &Subject) -> Masker {
@@ -5188,6 +5193,65 @@ impl Kernel {
         if let Some(c) = condition {
             props.insert("condition".into(), Value::Text(c.to_string()));
         }
+        self.store_policy(name, props, subject)
+    }
+
+    /// `deploy_policy` with a property list: `properties` hides those
+    /// properties of the type from the principal, `except_properties` every
+    /// other one. Refused unless it can be enforced exactly as written (a
+    /// rule that cannot hides every property of its type, so it is never
+    /// stored by mistake).
+    #[allow(clippy::too_many_arguments)]
+    pub fn deploy_property_policy(
+        &self,
+        name: &str,
+        effect: &str,
+        principal: &str,
+        action: &str,
+        resource_type: &str,
+        key: &str,
+        names: &Value,
+        subject: &Subject,
+    ) -> KResult<Remembered> {
+        let refuse = |why: &str| {
+            Err(KError::InvalidObject(format!(
+                "property policy {name}: {why}"
+            )))
+        };
+        if key != "properties" && key != "except_properties" {
+            return refuse("the list is properties or except_properties");
+        }
+        if !effect.eq_ignore_ascii_case("deny") {
+            return refuse("a property list is only a deny");
+        }
+        if !(action == "*" || action.eq_ignore_ascii_case("read")) {
+            return refuse("a property list hides only on read (action read or *)");
+        }
+        let ok = matches!(names, Value::List(xs) if !xs.is_empty()
+            && xs.iter().all(|x| matches!(x, Value::Text(s) if !s.is_empty())));
+        if !ok {
+            return refuse("names must be a non-empty list of non-empty property names");
+        }
+        let mut props = PropertyMap::new();
+        for (k, v) in [
+            ("name", name),
+            ("effect", effect),
+            ("principal", principal),
+            ("action", action),
+            ("resource_type", resource_type),
+        ] {
+            props.insert(k.into(), Value::Text(v.to_string()));
+        }
+        props.insert(key.into(), names.clone());
+        self.store_policy(name, props, subject)
+    }
+
+    fn store_policy(
+        &self,
+        name: &str,
+        props: PropertyMap,
+        subject: &Subject,
+    ) -> KResult<Remembered> {
         self.remember_trusted(RememberRequest {
             context: subject.clone().into(),
             koid: None,

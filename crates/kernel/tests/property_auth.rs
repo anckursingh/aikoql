@@ -1381,3 +1381,24 @@ fn hostile_property_names_are_matched_exactly() {
         }
     }
 }
+
+#[test]
+fn masked_answers_are_counted_never_named() {
+    let k = mk();
+    let id = readable_by_bob(&k, &[("name", text("Alice")), ("ssn", text(CANARY))]);
+    k.get(bob(), &id).unwrap();
+    assert_eq!(k.masked_objects_served(), 0, "nothing hidden yet");
+    deny(&k, "bob", "person", "properties", &["ssn"]);
+    let before = aikoql_kernel::masked_on_this_thread();
+    k.get(bob(), &id).unwrap();
+    k.scan_by_type(&bob(), "person").unwrap();
+    assert_eq!(
+        k.masked_objects_served(),
+        2,
+        "a policy change keeps the count"
+    );
+    assert_eq!(aikoql_kernel::masked_on_this_thread() - before, 2);
+    // an unmasked reader adds nothing
+    k.get(admin(), &id).unwrap();
+    assert_eq!(k.masked_objects_served(), 2);
+}
