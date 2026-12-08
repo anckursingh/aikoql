@@ -11,6 +11,7 @@
 //!
 //! This module is std-only and free of I/O (same policy as `kom`).
 
+use crate::knowledge::definitions::{ConstraintDef, DimensionDef, MetricDef, RuleDef, TermDef};
 use crate::knowledge::diagnostics::Diagnostic;
 use crate::knowledge::kom::*;
 use std::collections::{BTreeMap, HashMap};
@@ -160,6 +161,12 @@ pub struct PropertyDef {
     /// When `true`, a Null value is accepted for this property.
     /// When `false`, any write must provide a non-Null value of `value_type`.
     pub nullable: bool,
+    /// The unit a numeric value is measured in (`kg`, `ms`); values of two units never mix.
+    pub unit: Option<String>,
+    /// The ISO 4217 code of a money amount; amounts in two currencies never mix.
+    pub currency: Option<String>,
+    /// `(precision, scale)` when the value is a decimal of that exact shape.
+    pub decimal: Option<(u32, u32)>,
     /// Keys this server does not know, kept as stored so a save never drops them.
     pub extra: Extra,
 }
@@ -264,6 +271,11 @@ pub struct OntologyDef {
     pub relationships: BTreeMap<RelKey, RelDef>,
     pub property_defs: BTreeMap<String, PropertyDef>,
     pub mappings: Vec<MappingEntry>,
+    pub terms: Vec<TermDef>,
+    pub metrics: Vec<MetricDef>,
+    pub dimensions: Vec<DimensionDef>,
+    pub rules: Vec<RuleDef>,
+    pub constraints: Vec<ConstraintDef>,
     /// Keys this server does not know, kept as stored so a save never drops them.
     pub extra: Extra,
 }
@@ -737,6 +749,13 @@ impl OntologyDef {
     /// one designed exception: a link or an assertion missing one of its
     /// fields is dropped whole, never half-applied.
     pub fn from_property_map(props: &PropertyMap) -> KResult<OntologyDef> {
+        let def = Self::decode(props)?;
+        def.validate()?;
+        Ok(def)
+    }
+
+    /// Decode exactly what is stored, without checking that its parts agree (see [`Self::validate`]).
+    pub fn decode(props: &PropertyMap) -> KResult<OntologyDef> {
         let namespace =
             opt_text(props, "namespace", "ontology")?.unwrap_or_else(|| "default".into());
         let version = opt_text(props, "version", "ontology")?.unwrap_or_else(|| "1.0".into());
@@ -827,6 +846,9 @@ impl OntologyDef {
                     value_type,
                     required,
                     nullable,
+                    unit: None,
+                    currency: None,
+                    decimal: None,
                     extra: Extra::unknown(pm, PROP_KEYS),
                 },
             );
@@ -921,8 +943,8 @@ impl OntologyDef {
             origin,
             origin_inferred,
             extra: Extra::unknown(props, TOP_KEYS),
+            ..Default::default()
         };
-        def.validate()?;
         Ok(def)
     }
 

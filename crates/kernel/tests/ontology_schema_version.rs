@@ -85,12 +85,12 @@ fn a_newer_schema_still_reads_its_known_sections() {
     let section = Value::List(vec![Value::Map(
         [("name".to_string(), t("revenue"))].into_iter().collect(),
     )]);
-    stored.insert("metrics".into(), section.clone());
+    stored.insert("future_section".into(), section.clone());
     let def = OntologyDef::from_property_map(&stored).unwrap();
     assert_eq!(def.schema_version, Some(2));
     assert_eq!(def.effective_schema_version(), 2);
     assert!(def.classes.contains_key("Account"));
-    assert_eq!(def.extra.get("metrics"), Some(&section));
+    assert_eq!(def.extra.get("future_section"), Some(&section));
     assert_eq!(def.to_property_map(), stored);
     let reg = OntologyRegistry::new(def).unwrap();
     assert!(reg.resolve_class("Account").is_some());
