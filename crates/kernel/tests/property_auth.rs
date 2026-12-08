@@ -328,3 +328,259 @@ fn forgetting_the_policy_lifts_the_mask() {
         .unwrap();
     assert!(k.property_mask(&bob, None, "person").unwrap().is_empty());
 }
+
+// ---------------------------------------------------------------------------
+// Every read the kernel answers applies the mask
+// ---------------------------------------------------------------------------
+
+const CANARY: &str = "CANARY-7f3a";
+
+/// bob may read the object (its ACL says so) but not its `ssn`.
+fn readable_by_bob(k: &Kernel, props: &[(&str, Value)]) -> KOID {
+    let mut req = RememberRequest::create(admin(), meta("person", None));
+    for (key, v) in props {
+        req.properties.insert((*key).into(), v.clone());
+    }
+    req.semantic = Some(SemanticBlock {
+        embedding_model: Some("test".into()),
+        embedding: Some(vec![1.0, 0.0, 0.0]),
+        confidence: None,
+        source: None,
+        summary: Some(format!("summary of {CANARY}")),
+    });
+    req.security = Some(SecurityDescriptor {
+        owner: "root".into(),
+        acl: vec![AclEntry {
+            principal: "bob".into(),
+            action: Action::Read,
+            effect: Effect::Allow,
+        }],
+        classification: None,
+    });
+    k.remember(req).unwrap().koid
+}
+
+fn bob() -> Subject {
+    Subject::new("bob")
+}
+
+fn assert_masked(api: &str, kos: &[KnowledgeObject]) {
+    assert!(!kos.is_empty(), "{api}: returned nothing to check");
+    for ko in kos {
+        assert_eq!(
+            ko.properties.get("name"),
+            Some(&text("Alice")),
+            "{api}: the visible property is kept"
+        );
+        assert!(!ko.properties.contains_key("ssn"), "{api}: {ko:?}");
+        assert!(ko.semantic.is_none(), "{api}: derived text and vector go");
+        assert!(!format!("{ko:?}").contains(CANARY), "{api}: {ko:?}");
+    }
+}
+
+#[test]
+fn every_public_read_api_masks() {
+    let k = mk();
+    let id = readable_by_bob(&k, &[("name", text("Alice")), ("ssn", text(CANARY))]);
+    deny(&k, "bob", "person", "properties", &["ssn"]);
+    let snap = k.snapshot_now();
+    let now = k.clock_now();
+    let koids = k.type_koids("person").unwrap();
+
+    assert_masked("get", &[k.get(bob(), &id).unwrap()]);
+    assert_masked("get_many", &k.get_many(bob(), &[id]).unwrap());
+    assert_masked("get_at", &[k.get_at(bob(), &id, snap).unwrap()]);
+    assert_masked(
+        "get_as_of",
+        &[k.get_as_of(bob(), &id, now).unwrap().unwrap()],
+    );
+    assert_masked(
+        "get_as_of_journal",
+        &[k.get_as_of_journal(bob(), &id, u64::MAX).unwrap().unwrap()],
+    );
+    let hist: Vec<KnowledgeObject> = k
+        .history(bob(), &id)
+        .unwrap()
+        .into_iter()
+        .map(|(_, ko)| ko)
+        .collect();
+    assert_masked("history", &hist);
+    assert_masked("scan_by_type", &k.scan_by_type(&bob(), "person").unwrap());
+    assert_masked(
+        "scan_by_type_filtered",
+        &k.scan_by_type_filtered(&bob(), "person", None).unwrap(),
+    );
+    assert_masked(
+        "scan_by_type_temporal",
+        &k.scan_by_type_temporal(&bob(), "person").unwrap(),
+    );
+    assert_masked(
+        "scan_by_type_range",
+        &k.scan_by_type_range(&bob(), "person", &koids).unwrap(),
+    );
+    assert_masked(
+        "scan_by_type_range_at",
+        &k.scan_by_type_range_at(&bob(), "person", &koids, snap)
+            .unwrap(),
+    );
+    let hits = k
+        .find_similar(SimilarityQuery::new(bob(), 5, Fusion::TextOnly).with_text("Alice"))
+        .unwrap();
+    let hits: Vec<KnowledgeObject> = hits.into_iter().map(|s| s.ko).collect();
+    assert_masked("find_similar", &hits);
+}
+
+#[test]
+fn an_unmasked_reader_still_sees_everything() {
+    let k = mk();
+    let id = readable_by_bob(&k, &[("name", text("Alice")), ("ssn", text(CANARY))]);
+    deny(&k, "bob", "person", "properties", &["ssn"]);
+    let ko = k.get(admin(), &id).unwrap();
+    assert_eq!(ko.properties.get("ssn"), Some(&text(CANARY)));
+    assert!(ko.semantic.is_some());
+}
+
+#[test]
+fn eval_contradictions_compares_only_what_the_reader_may_see() {
+    let k = mk();
+    readable_by_bob(&k, &[("name", text("Alice")), ("ssn", text(CANARY))]);
+    readable_by_bob(&k, &[("name", text("Alice")), ("ssn", text("other"))]);
+    let q = |s: Subject| EvalContradictionQuery {
+        context: s.into(),
+        type_name: "person".into(),
+        property: "ssn".into(),
+        similarity_threshold: 0.5,
+        max_results: 10,
+    };
+    // unmasked, the two differ on ssn
+    assert!(!k.eval_contradictions(q(admin())).unwrap().is_empty());
+    deny(&k, "bob", "person", "properties", &["ssn"]);
+    let got = k.eval_contradictions(q(bob())).unwrap();
+    assert!(got.is_empty(), "{got:?}");
+}
+
+#[test]
+fn trace_withholds_the_payload_hash_of_a_masked_object() {
+    let k = mk();
+    let id = readable_by_bob(&k, &[("name", text("Alice")), ("ssn", text(CANARY))]);
+    deny(&k, "bob", "person", "properties", &["ssn"]);
+    // a hash of the full payload would let a guess at ssn be checked
+    let t = k.trace(bob(), &id).unwrap();
+    assert!(!t.events.is_empty());
+    // so would the chain hashes built on it, and a signature over them
+    for e in &t.events {
+        assert_eq!(e.payload_hash, [0u8; 32]);
+        assert_eq!(e.audit_hash, [0u8; 32]);
+        assert_eq!(e.prev_audit_hash, [0u8; 32]);
+        assert!(e.signature.is_none() && e.audit_signature.is_none());
+    }
+    let t = k.trace(admin(), &id).unwrap();
+    assert!(t.events.iter().all(|e| e.payload_hash != [0u8; 32]));
+}
+
+#[test]
+fn masked_names_are_the_policy_names_not_per_object_presence() {
+    let k = mk();
+    let with = readable_by_bob(&k, &[("name", text("Alice")), ("ssn", text(CANARY))]);
+    let without = readable_by_bob(&k, &[("name", text("Alice"))]);
+    deny(&k, "bob", "person", "properties", &["ssn"]);
+    let a = k.get(bob(), &with).unwrap();
+    let b = k.get(bob(), &without).unwrap();
+    // the two read back alike: whether the object had ssn is not shown
+    assert_eq!(a.properties, b.properties);
+    assert_eq!(a.semantic, b.semantic);
+    assert_eq!(a.extensions, b.extensions);
+}
+
+#[test]
+fn derived_summary_and_embedding_are_hidden_when_any_property_is() {
+    let k = mk();
+    // the object has no ssn at all; its summary could still quote one
+    let id = readable_by_bob(&k, &[("name", text("Alice"))]);
+    deny(&k, "bob", "person", "properties", &["ssn"]);
+    assert!(k.get(bob(), &id).unwrap().semantic.is_none());
+    // with no rule for bob's type, the derived block stays
+    let k = mk();
+    let id = readable_by_bob(&k, &[("name", text("Alice"))]);
+    deny(&k, "bob", "company", "properties", &["ssn"]);
+    assert!(k.get(bob(), &id).unwrap().semantic.is_some());
+}
+
+#[test]
+fn historical_versions_are_masked_by_the_current_policy() {
+    let k = mk();
+    let id = readable_by_bob(&k, &[("name", text("Alice")), ("ssn", text(CANARY))]);
+    let before = k.snapshot_now();
+    let then = k.clock_now();
+    // the rule comes after the version was written
+    deny(&k, "bob", "person", "properties", &["ssn"]);
+    assert_masked("get_at", &[k.get_at(bob(), &id, before).unwrap()]);
+    assert_masked(
+        "get_as_of",
+        &[k.get_as_of(bob(), &id, then).unwrap().unwrap()],
+    );
+    let hist: Vec<KnowledgeObject> = k
+        .history(bob(), &id)
+        .unwrap()
+        .into_iter()
+        .map(|(_, ko)| ko)
+        .collect();
+    assert_masked("history", &hist);
+}
+
+#[test]
+fn system_lists_are_masked_like_any_scan() {
+    let k = mk();
+    let mut req = RememberRequest::create(admin(), meta("aikoql:program", None));
+    req.properties.insert("name".into(), text("Alice"));
+    req.properties.insert("ssn".into(), text(CANARY));
+    req.security = Some(SecurityDescriptor {
+        owner: "root".into(),
+        acl: vec![AclEntry {
+            principal: "bob".into(),
+            action: Action::Read,
+            effect: Effect::Allow,
+        }],
+        classification: None,
+    });
+    k.remember(req).unwrap();
+    deny(&k, "bob", "aikoql:program", "properties", &["ssn"]);
+    let got = k.list_programs(&bob()).unwrap();
+    assert_eq!(got.len(), 1);
+    assert!(!format!("{got:?}").contains(CANARY));
+}
+
+fn wait_done(k: &Kernel, job_id: u64) {
+    let start = std::time::Instant::now();
+    while k.job_status(job_id).unwrap() != JobStatus::Completed {
+        assert!(
+            start.elapsed().as_secs() < 10,
+            "job {job_id} never completed"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_job_result_is_never_shared_across_subjects() {
+    let k = mk();
+    readable_by_bob(&k, &[("name", text("Alice")), ("ssn", text(CANARY))]);
+    deny(&k, "bob", "person", "properties", &["ssn"]);
+    // the same input from two subjects: two jobs, each answered as its own subject
+    let a = k.infer(&admin(), "person", "Alice").unwrap();
+    let b = k.infer(&bob(), "person", "Alice").unwrap();
+    assert_ne!(a.job_id, b.job_id);
+    wait_done(&k, a.job_id);
+    wait_done(&k, b.job_id);
+    assert!(format!("{:?}", k.infer_job_result(a.job_id).unwrap()).contains(CANARY));
+    let got = k.infer_job_result(b.job_id).unwrap();
+    assert_masked("infer", &got.into_iter().map(|s| s.ko).collect::<Vec<_>>());
+
+    let target: PropertyMap = [("name".to_string(), text("Alice"))].into_iter().collect();
+    let a = k.predict(&admin(), "person", &target, 3).unwrap();
+    let b = k.predict(&bob(), "person", &target, 3).unwrap();
+    assert_ne!(a.job_id, b.job_id);
+    wait_done(&k, b.job_id);
+    let merged = k.predict_job_result(b.job_id).unwrap();
+    assert!(!format!("{merged:?}").contains(CANARY), "{merged:?}");
+}

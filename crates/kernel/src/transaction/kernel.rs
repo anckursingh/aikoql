@@ -34,7 +34,7 @@ use crate::lifecycle::constraint::{ConstraintEvalStats, ConstraintEvaluator, Inf
 use crate::lifecycle::schema::SchemaRegistry;
 use crate::object::ObjectManager;
 use crate::relationship::RelationshipManager;
-use crate::security::auth::{AuthManager, PropertyMask, POLICY_TYPE, ROLE_TYPE};
+use crate::security::auth::{AuthManager, Masker, PropertyMask, POLICY_TYPE, ROLE_TYPE};
 use crate::security::crypto::Crypto;
 use crate::security::envelope::{
     Envelope, WrappedDek, CRYPTO_META_KEY, CRYPTO_META_V1, DEKS_NEXT_KEY, DEKS_PREV_KEY,
@@ -1737,6 +1737,12 @@ impl Kernel {
             .property_mask(subject, tenant, type_name))
     }
 
+    /// One read call's mask (see `Masker`); apply it to everything the call
+    /// returns, after the access check.
+    pub(crate) fn masker(&self, subject: &Subject) -> Masker {
+        self.auth.read().unwrap().masker(subject)
+    }
+
     pub(crate) fn check_access(
         &self,
         subject: &Subject,
@@ -1789,13 +1795,14 @@ impl Kernel {
     ) -> KResult<Vec<KnowledgeObject>> {
         // R9: with a type filter, walk the type index; without one, fall back
         // to the full head scan (no narrower scope to seek).
+        let mut masker = self.masker(subject);
         let Some(tn) = type_name else {
             let mut out = Vec::new();
             for (koid, _version, _ts, state) in self.repo.scan_heads()? {
                 if state == LifecycleState::Deleted {
                     continue;
                 }
-                let Some(ko) = self.head_object(&koid)? else {
+                let Some(mut ko) = self.head_object(&koid)? else {
                     continue;
                 };
                 if self
@@ -1807,13 +1814,14 @@ impl Kernel {
                 {
                     continue;
                 }
+                masker.apply(&mut ko);
                 out.push(ko);
             }
             return Ok(out);
         };
         let mut out = Vec::new();
         for koid in self.repo.scan_type(tn)? {
-            let Some(ko) = self.head_object(&koid)? else {
+            let Some(mut ko) = self.head_object(&koid)? else {
                 continue;
             };
             if ko.metadata.type_name != tn {
@@ -1831,6 +1839,7 @@ impl Kernel {
             {
                 continue;
             }
+            masker.apply(&mut ko);
             out.push(ko);
         }
         Ok(out)
@@ -3970,10 +3979,11 @@ impl Kernel {
     pub fn get(&self, ctx: impl Into<KnowledgeContext>, koid: &KOID) -> KResult<KnowledgeObject> {
         let ctx = ctx.into();
         let mut ko = self.head_object(koid)?.ok_or(KError::NotFound(*koid))?;
-        self.auth
-            .read()
-            .unwrap()
-            .authorize(&ctx.subject, &ko, Action::Read)?;
+        let mut masker = {
+            let auth = self.auth.read().unwrap();
+            auth.authorize(&ctx.subject, &ko, Action::Read)?;
+            auth.masker(&ctx.subject)
+        };
         // Field-level decryption (MRFC-0020 Phase 3).
         if let Some(ref fc) = self.field_crypto {
             if let Some(policy) = self
@@ -3987,6 +3997,7 @@ impl Kernel {
                     .map_err(|e| KError::Store(format!("field decrypt: {}", e)))?;
             }
         }
+        masker.apply(&mut ko);
         Ok(ko)
     }
 
@@ -4000,12 +4011,13 @@ impl Kernel {
     ) -> KResult<Vec<KnowledgeObject>> {
         let ctx = ctx.into();
         let mut kos = self.objects.get_many(koids)?;
-        {
+        let mut masker = {
             let auth = self.auth.read().unwrap();
             for ko in &kos {
                 auth.authorize(&ctx.subject, ko, Action::Read)?;
             }
-        }
+            auth.masker(&ctx.subject)
+        };
         // Field-level decryption (MRFC-0020 Phase 3), one policy lock for
         // the batch.
         if let Some(ref fc) = self.field_crypto {
@@ -4018,6 +4030,9 @@ impl Kernel {
                 }
             }
         }
+        for ko in &mut kos {
+            masker.apply(ko);
+        }
         Ok(kos)
     }
 
@@ -4028,13 +4043,10 @@ impl Kernel {
         snap_ts: u64,
     ) -> KResult<KnowledgeObject> {
         let ctx = ctx.into();
-        let ko = self
+        let mut ko = self
             .object_at(koid, snap_ts)?
             .ok_or(KError::NotFound(*koid))?;
-        self.auth
-            .read()
-            .unwrap()
-            .authorize(&ctx.subject, &ko, Action::Read)?;
+        self.authorize_and_mask(&ctx.subject, &mut ko)?;
         Ok(ko)
     }
 
@@ -4083,10 +4095,8 @@ impl Kernel {
         if ko.valid_to().map(|t| t <= at_millis).unwrap_or(false) {
             return Ok(None);
         }
-        self.auth
-            .read()
-            .unwrap()
-            .authorize(&ctx.subject, &ko, Action::Read)?;
+        let mut ko = ko;
+        self.authorize_and_mask(&ctx.subject, &mut ko)?;
         Ok(Some(ko))
     }
 
@@ -4121,10 +4131,8 @@ impl Kernel {
         if ko.valid_to().map(|t| t <= wall).unwrap_or(false) {
             return Ok(None);
         }
-        self.auth
-            .read()
-            .unwrap()
-            .authorize(&ctx.subject, &ko, Action::Read)?;
+        let mut ko = ko;
+        self.authorize_and_mask(&ctx.subject, &mut ko)?;
         Ok(Some(ko))
     }
 
@@ -4139,19 +4147,17 @@ impl Kernel {
     ) -> KResult<Vec<(u64, KnowledgeObject)>> {
         let ctx = ctx.into();
         let mut out = Vec::new();
-        for (ts, ko) in self.objects.scan_versions(koid)? {
+        let versions = self.objects.scan_versions(koid)?;
+        let auth = self.auth.read().unwrap();
+        let mut masker = auth.masker(&ctx.subject);
+        for (ts, mut ko) in versions {
             if ko.lifecycle.state == LifecycleState::Deleted {
                 continue;
             }
-            if self
-                .auth
-                .read()
-                .unwrap()
-                .authorize(&ctx.subject, &ko, Action::Read)
-                .is_err()
-            {
+            if auth.authorize(&ctx.subject, &ko, Action::Read).is_err() {
                 continue;
             }
+            masker.apply(&mut ko);
             out.push((ts, ko));
         }
         Ok(out)
@@ -4264,6 +4270,7 @@ impl Kernel {
     // ---- find_similar (MRFC-0011 §6.4) --------------------------------------
 
     pub fn find_similar(&self, q: SimilarityQuery) -> KResult<Vec<ScoredKO>> {
+        let mut masker = self.masker(&q.context.subject);
         let results = self
             .indexes
             .read()
@@ -4278,7 +4285,14 @@ impl Kernel {
         // of default-time results. Temporal (AS_OF) plans are scan-based and
         // handle time themselves.
         let now = self.clock_now();
-        Ok(results.into_iter().filter(|s| s.ko.valid_at(now)).collect())
+        Ok(results
+            .into_iter()
+            .filter(|s| s.ko.valid_at(now))
+            .map(|mut s| {
+                masker.apply(&mut s.ko);
+                s
+            })
+            .collect())
     }
 
     /// Type-scoped text search via the IndexCoordinator (BM25 when maintainer
@@ -4339,8 +4353,9 @@ impl Kernel {
         status: Option<EpistemicStatus>,
     ) -> KResult<Vec<KnowledgeObject>> {
         let mut out = Vec::new();
+        let mut masker = self.masker(subject);
         for koid in self.repo.scan_type(type_name)? {
-            let Some(ko) = self.readable_object(subject, type_name, &koid)? else {
+            let Some(ko) = self.readable_object(subject, &mut masker, type_name, &koid)? else {
                 continue;
             };
             if let Some(want) = status {
@@ -4366,11 +4381,12 @@ impl Kernel {
         type_name: &str,
     ) -> KResult<Vec<KnowledgeObject>> {
         let mut out = Vec::new();
+        let mut masker = self.masker(subject);
         for koid in self.repo.scan_type(type_name)? {
             let Some(ko) = self.head_object(&koid)? else {
                 continue;
             };
-            let Some(ko) = self.readable_checks(subject, type_name, ko, true)? else {
+            let Some(ko) = self.readable_checks(subject, &mut masker, type_name, ko, true)? else {
                 continue;
             };
             out.push(ko);
@@ -4415,8 +4431,9 @@ impl Kernel {
         koids: &[KOID],
     ) -> KResult<Vec<KnowledgeObject>> {
         let mut out = Vec::new();
+        let mut masker = self.masker(subject);
         for koid in koids {
-            if let Some(ko) = self.readable_object(subject, type_name, koid)? {
+            if let Some(ko) = self.readable_object(subject, &mut masker, type_name, koid)? {
                 out.push(ko);
             }
         }
@@ -4435,8 +4452,11 @@ impl Kernel {
         snap_ts: u64,
     ) -> KResult<Vec<KnowledgeObject>> {
         let mut out = Vec::new();
+        let mut masker = self.masker(subject);
         for koid in koids {
-            if let Some(ko) = self.readable_object_at(subject, type_name, koid, snap_ts)? {
+            if let Some(ko) =
+                self.readable_object_at(subject, &mut masker, type_name, koid, snap_ts)?
+            {
                 out.push(ko);
             }
         }
@@ -4448,19 +4468,21 @@ impl Kernel {
     fn readable_object(
         &self,
         subject: &Subject,
+        masker: &mut Masker,
         type_name: &str,
         koid: &KOID,
     ) -> KResult<Option<KnowledgeObject>> {
         let Some(ko) = self.head_object(koid)? else {
             return Ok(None);
         };
-        self.readable_checks(subject, type_name, ko, false)
+        self.readable_checks(subject, masker, type_name, ko, false)
     }
 
     /// Snapshot read (`object_at`) + the same shared scan filters.
     fn readable_object_at(
         &self,
         subject: &Subject,
+        masker: &mut Masker,
         type_name: &str,
         koid: &KOID,
         snap_ts: u64,
@@ -4468,15 +4490,16 @@ impl Kernel {
         let Some(ko) = self.object_at(koid, snap_ts)? else {
             return Ok(None);
         };
-        self.readable_checks(subject, type_name, ko, false)
+        self.readable_checks(subject, masker, type_name, ko, false)
     }
 
     /// The shared scan filters — one place, both read modes.
     fn readable_checks(
         &self,
         subject: &Subject,
+        masker: &mut Masker,
         type_name: &str,
-        ko: KnowledgeObject,
+        mut ko: KnowledgeObject,
         include_deleted: bool,
     ) -> KResult<Option<KnowledgeObject>> {
         if ko.metadata.type_name != type_name {
@@ -4494,7 +4517,16 @@ impl Kernel {
         {
             return Ok(None);
         }
+        masker.apply(&mut ko);
         Ok(Some(ko))
+    }
+
+    /// The single-object read check plus the mask, under one auth guard.
+    fn authorize_and_mask(&self, subject: &Subject, ko: &mut KnowledgeObject) -> KResult<()> {
+        let auth = self.auth.read().unwrap();
+        auth.authorize(subject, ko, Action::Read)?;
+        auth.masker(subject).apply(ko);
+        Ok(())
     }
 
     /// Return all distinct type names from head objects. Linear scan;
@@ -4566,10 +4598,13 @@ impl Kernel {
     pub fn trace(&self, ctx: impl Into<KnowledgeContext>, koid: &KOID) -> KResult<Lineage> {
         let ctx = ctx.into();
         let head = self.head_object(koid)?.ok_or(KError::NotFound(*koid))?;
-        self.auth
-            .read()
-            .unwrap()
-            .authorize(&ctx.subject, &head, Action::Read)?;
+        // a hash over the full payload (and the chain and signatures built on
+        // it) would let a guess at a hidden value be checked: withheld
+        let masked = {
+            let auth = self.auth.read().unwrap();
+            auth.authorize(&ctx.subject, &head, Action::Read)?;
+            auth.masker(&ctx.subject).masks(&head)
+        };
         let mut versions = Vec::new();
         for (_ts, ko) in self.repo.scan_object_versions(koid)? {
             versions.push(VersionRecord {
@@ -4581,8 +4616,15 @@ impl Kernel {
             });
         }
         let mut events = Vec::new();
-        for ke in self.repo.scan_events()? {
+        for mut ke in self.repo.scan_events()? {
             if ke.koid == *koid {
+                if masked {
+                    ke.payload_hash = [0; 32];
+                    ke.prev_audit_hash = [0; 32];
+                    ke.audit_hash = [0; 32];
+                    ke.signature = None;
+                    ke.audit_signature = None;
+                }
                 events.push(ke);
             }
         }
@@ -5534,12 +5576,7 @@ impl Kernel {
     ) -> KResult<JobHandle> {
         let mut e = Enc::new();
         e.u8(JobKind::Reason.tag());
-        e.str(&subject.name);
-        e.u32(subject.roles.len() as u32);
-        for r in &subject.roles {
-            e.str(r);
-        }
-        e.opt_str(subject.tenant.as_deref());
+        enc_subject(&mut e, subject);
         e.str(rule_type);
         codec::enc_map(&mut e, &rule_props);
         self.jobs.submit(
@@ -5564,6 +5601,8 @@ impl Kernel {
     ) -> KResult<JobHandle> {
         let mut e = Enc::new();
         e.u8(JobKind::Infer.tag());
+        // a job answers as its subject: another subject's same input is another job
+        enc_subject(&mut e, subject);
         e.str(type_name);
         e.str(similarity_text);
         self.jobs.submit(
@@ -5588,6 +5627,8 @@ impl Kernel {
     ) -> KResult<JobHandle> {
         let mut e = Enc::new();
         e.u8(JobKind::Predict.tag());
+        // a job answers as its subject: another subject's same input is another job
+        enc_subject(&mut e, subject);
         e.str(type_name);
         codec::enc_map(&mut e, target_props);
         e.u64(k as u64);
@@ -5812,6 +5853,16 @@ impl Kernel {
         );
         Ok(merged)
     }
+}
+
+/// The subject part of a job's input hash.
+fn enc_subject(e: &mut Enc, subject: &Subject) {
+    e.str(&subject.name);
+    e.u32(subject.roles.len() as u32);
+    for r in &subject.roles {
+        e.str(r);
+    }
+    e.opt_str(subject.tenant.as_deref());
 }
 
 /// AG-22: the default relevance/novelty split for [`mmr_rerank`].

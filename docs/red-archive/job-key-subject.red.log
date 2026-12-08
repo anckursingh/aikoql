@@ -1,0 +1,24 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.09s
+     Running tests/property_auth.rs (target/debug/deps/property_auth-36ab79e194aee15c)
+
+running 1 test
+test a_job_result_is_never_shared_across_subjects ... FAILED
+
+failures:
+
+---- a_job_result_is_never_shared_across_subjects stdout ----
+
+thread 'a_job_result_is_never_shared_across_subjects' (29033106) panicked at crates/kernel/tests/property_auth.rs:552:5:
+assertion `left != right` failed
+  left: 0
+ right: 0
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    a_job_result_is_never_shared_across_subjects
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 18 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test property_auth`
+EXIT=101
