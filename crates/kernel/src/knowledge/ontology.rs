@@ -339,10 +339,24 @@ const TOP_KEYS: &[&str] = &[
     "relationships",
     "property_defs",
     "mappings",
+    "terms",
+    "metrics",
+    "dimensions",
+    "rules",
+    "constraints",
 ];
 const CLASS_KEYS: &[&str] = &["name", "parent", "description", "properties"];
 const REL_KEYS: &[&str] = &["name", "domain", "range", "cardinality", "max_count"];
-const PROP_KEYS: &[&str] = &["name", "type", "required", "nullable"];
+const PROP_KEYS: &[&str] = &[
+    "name",
+    "type",
+    "required",
+    "nullable",
+    "unit",
+    "currency",
+    "precision",
+    "scale",
+];
 const MAPPING_KEYS: &[&str] = &[
     "source",
     "physical_type",
@@ -396,7 +410,11 @@ pub(crate) fn opt_text(
     }
 }
 
-fn opt_bool(m: &BTreeMap<String, Value>, key: &str, what: &str) -> KResult<Option<bool>> {
+pub(crate) fn opt_bool(
+    m: &BTreeMap<String, Value>,
+    key: &str,
+    what: &str,
+) -> KResult<Option<bool>> {
     match m.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(Value::Bool(b)) => Ok(Some(*b)),
@@ -405,7 +423,7 @@ fn opt_bool(m: &BTreeMap<String, Value>, key: &str, what: &str) -> KResult<Optio
 }
 
 /// Exactly an integer in `0..=u32::MAX`: never truncated, saturated or read as absent.
-fn opt_u32(m: &BTreeMap<String, Value>, key: &str, what: &str) -> KResult<Option<u32>> {
+pub(crate) fn opt_u32(m: &BTreeMap<String, Value>, key: &str, what: &str) -> KResult<Option<u32>> {
     match m.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(Value::Int(n)) => u32::try_from(*n).map(Some).map_err(|_| {
@@ -430,7 +448,11 @@ pub(crate) fn opt_list<'a>(
     }
 }
 
-fn item_map<'a>(v: &'a Value, list: &str, i: usize) -> KResult<&'a BTreeMap<String, Value>> {
+pub(crate) fn item_map<'a>(
+    v: &'a Value,
+    list: &str,
+    i: usize,
+) -> KResult<&'a BTreeMap<String, Value>> {
     match v {
         Value::Map(m) => Ok(m),
         other => Err(KError::InvalidObject(format!(
@@ -668,6 +690,16 @@ impl OntologyDef {
             if pd.nullable {
                 pm.insert("nullable".into(), Value::Bool(true));
             }
+            if let Some(u) = &pd.unit {
+                pm.insert("unit".into(), Value::Text(u.clone()));
+            }
+            if let Some(c) = &pd.currency {
+                pm.insert("currency".into(), Value::Text(c.clone()));
+            }
+            if let Some((p, sc)) = pd.decimal {
+                pm.insert("precision".into(), Value::Int(i64::from(p)));
+                pm.insert("scale".into(), Value::Int(i64::from(sc)));
+            }
             props_list.push(Value::Map(pm));
         }
         m.insert("property_defs".into(), Value::List(props_list));
@@ -737,6 +769,14 @@ impl OntologyDef {
         }
         m.insert("mappings".into(), Value::List(map_list));
 
+        crate::knowledge::definitions::encode_sections(
+            &mut m,
+            &self.terms,
+            &self.metrics,
+            &self.dimensions,
+            &self.rules,
+            &self.constraints,
+        );
         m
     }
 
@@ -839,6 +879,25 @@ impl OntologyDef {
             let required = opt_bool(pm, "required", &what)?.unwrap_or(false);
             // absent in ontologies stored before the field was encoded
             let nullable = opt_bool(pm, "nullable", &what)?.unwrap_or(false);
+            let unit = opt_text(pm, "unit", &what)?;
+            let currency = opt_text(pm, "currency", &what)?;
+            let decimal = match (
+                opt_u32(pm, "precision", &what)?,
+                opt_u32(pm, "scale", &what)?,
+            ) {
+                (None, None) => None,
+                (Some(p), Some(sc)) if (1..=38).contains(&p) && sc <= p => Some((p, sc)),
+                (Some(_), Some(_)) => {
+                    return Err(KError::InvalidObject(format!(
+                        "{what}: precision must be 1..=38 and scale at most the precision"
+                    )))
+                }
+                _ => {
+                    return Err(KError::InvalidObject(format!(
+                        "{what}: a decimal needs both precision and scale"
+                    )))
+                }
+            };
             property_defs.insert(
                 name.clone(),
                 PropertyDef {
@@ -846,9 +905,9 @@ impl OntologyDef {
                     value_type,
                     required,
                     nullable,
-                    unit: None,
-                    currency: None,
-                    decimal: None,
+                    unit,
+                    currency,
+                    decimal,
                     extra: Extra::unknown(pm, PROP_KEYS),
                 },
             );
@@ -932,7 +991,13 @@ impl OntologyDef {
             });
         }
 
+        let sections = crate::knowledge::definitions::decode_sections(props)?;
         let def = OntologyDef {
+            terms: sections.terms,
+            metrics: sections.metrics,
+            dimensions: sections.dimensions,
+            rules: sections.rules,
+            constraints: sections.constraints,
             namespace,
             version,
             classes,
@@ -943,7 +1008,6 @@ impl OntologyDef {
             origin,
             origin_inferred,
             extra: Extra::unknown(props, TOP_KEYS),
-            ..Default::default()
         };
         Ok(def)
     }

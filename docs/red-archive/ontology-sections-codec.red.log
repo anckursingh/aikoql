@@ -1,0 +1,125 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.12s
+     Running tests/ontology_definitions_codec.rs (target/debug/deps/ontology_definitions_codec-8600efb1b9bc1b7e)
+
+running 7 tests
+test every_new_section_is_a_known_key ... ok
+test empty_sections_are_not_written ... FAILED
+test a_decimal_property_needs_both_precision_and_scale ... FAILED
+test expr_depth_and_node_count_are_capped_before_recursion ... FAILED
+test property_types_round_trip ... FAILED
+test malformed_section_is_refused_with_a_code_and_no_values ... FAILED
+test new_sections_round_trip ... FAILED
+
+failures:
+
+---- empty_sections_are_not_written stdout ----
+
+thread 'empty_sections_are_not_written' (30325186) panicked at crates/kernel/tests/ontology_definitions_codec.rs:470:5:
+assertion failed: stored.contains_key("metrics")
+
+---- a_decimal_property_needs_both_precision_and_scale stdout ----
+
+thread 'a_decimal_property_needs_both_precision_and_scale' (30325185) panicked at crates/kernel/tests/ontology_definitions_codec.rs:662:5:
+accepted
+
+---- expr_depth_and_node_count_are_capped_before_recursion stdout ----
+
+thread 'expr_depth_and_node_count_are_capped_before_recursion' (30325188) panicked at crates/kernel/tests/ontology_definitions_codec.rs:684:13:
+explicit panic
+
+---- property_types_round_trip stdout ----
+
+thread 'property_types_round_trip' (30325191) panicked at crates/kernel/tests/ontology_definitions_codec.rs:494:5:
+assertion `left == right` failed
+  left: OntologyDef { namespace: "shop", version: "1", schema_version: None, origin: None, origin_inferred: None, classes: {"Order": ClassDef { name: "Order", parent: None, description: None, properties: ["amount"], extra: Extra({}) }}, relationships: {}, property_defs: {"amount": PropertyDef { name: "amount", value_type: "Float", required: false, nullable: false, unit: None, currency: None, decimal: None, extra: Extra({}) }, "weight": PropertyDef { name: "weight", value_type: "Int", required: false, nullable: false, unit: None, currency: None, decimal: None, extra: Extra({}) }}, mappings: [], terms: [], metrics: [], dimensions: [], rules: [], constraints: [], extra: Extra({}) }
+ right: OntologyDef { namespace: "shop", version: "1", schema_version: None, origin: None, origin_inferred: None, classes: {"Order": ClassDef { name: "Order", parent: None, description: None, properties: ["amount"], extra: Extra({}) }}, relationships: {}, property_defs: {"amount": PropertyDef { name: "amount", value_type: "Float", required: false, nullable: false, unit: None, currency: Some("EUR"), decimal: Some((12, 2)), extra: Extra({}) }, "weight": PropertyDef { name: "weight", value_type: "Int", required: false, nullable: false, unit: Some("g"), currency: None, decimal: None, extra: Extra({}) }}, mappings: [], terms: [], metrics: [], dimensions: [], rules: [], constraints: [], extra: Extra({}) }
+
+---- malformed_section_is_refused_with_a_code_and_no_values stdout ----
+
+thread 'malformed_section_is_refused_with_a_code_and_no_values' (30325189) panicked at crates/kernel/tests/ontology_definitions_codec.rs:503:55:
+called `Option::unwrap()` on a `None` value
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- new_sections_round_trip stdout ----
+proptest: FileFailurePersistence::SourceParallel set, but failed to find lib.rs or main.rs
+
+thread 'new_sections_round_trip' (30325190) panicked at crates/kernel/tests/ontology_definitions_codec.rs:448:1:
+Test failed: assertion failed: `(left == right)` 
+  left: `OntologyDef { namespace: "shop", version: "1", schema_version: None, origin: None, origin_inferred: None, classes: {"Order": ClassDef { name: "Order", parent: None, description: None, properties: ["amount"], extra: Extra({}) }}, relationships: {}, property_defs: {"amount": PropertyDef { name: "amount", value_type: "Float", required: false, nullable: false, unit: None, currency: None, decimal: None, extra: Extra({}) }}, mappings: [], terms: [], metrics: [], dimensions: [], rules: [], constraints: [], extra: Extra({}) }`,
+ right: `OntologyDef { namespace: "shop", version: "1", schema_version: None, origin: None, origin_inferred: None, classes: {"Order": ClassDef { name: "Order", parent: None, description: None, properties: ["amount"], extra: Extra({}) }}, relationships: {}, property_defs: {"amount": PropertyDef { name: "amount", value_type: "Float", required: false, nullable: false, unit: None, currency: None, decimal: None, extra: Extra({}) }}, mappings: [], terms: [], metrics: [], dimensions: [], rules: [], constraints: [ConstraintDef { id: "a", check: AllowedValues { property: Class("a"), values: [" "] }, severity: Error, status: Discovered }], extra: Extra({}) }` at crates/kernel/tests/ontology_definitions_codec.rs:455.
+minimal failing input: def = OntologyDef {
+    namespace: "shop",
+    version: "1",
+    schema_version: None,
+    origin: None,
+    origin_inferred: None,
+    classes: {
+        "Order": ClassDef {
+            name: "Order",
+            parent: None,
+            description: None,
+            properties: [
+                "amount",
+            ],
+            extra: Extra(
+                {},
+            ),
+        },
+    },
+    relationships: {},
+    property_defs: {
+        "amount": PropertyDef {
+            name: "amount",
+            value_type: "Float",
+            required: false,
+            nullable: false,
+            unit: None,
+            currency: None,
+            decimal: None,
+            extra: Extra(
+                {},
+            ),
+        },
+    },
+    mappings: [],
+    terms: [],
+    metrics: [],
+    dimensions: [],
+    rules: [],
+    constraints: [
+        ConstraintDef {
+            id: "a",
+            check: AllowedValues {
+                property: Class(
+                    "a",
+                ),
+                values: [
+                    " ",
+                ],
+            },
+            severity: Error,
+            status: Discovered,
+        },
+    ],
+    extra: Extra(
+        {},
+    ),
+}
+	successes: 0
+	local rejects: 0
+	global rejects: 0
+
+
+
+failures:
+    a_decimal_property_needs_both_precision_and_scale
+    empty_sections_are_not_written
+    expr_depth_and_node_count_are_capped_before_recursion
+    malformed_section_is_refused_with_a_code_and_no_values
+    new_sections_round_trip
+    property_types_round_trip
+
+test result: FAILED. 1 passed; 6 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test ontology_definitions_codec`
+EXIT=101

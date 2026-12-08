@@ -50,6 +50,11 @@ pub const SECTIONS: &[&str] = &[
     "relationships",
     "property_defs",
     "mappings",
+    "terms",
+    "metrics",
+    "dimensions",
+    "rules",
+    "constraints",
 ];
 
 /// One row of the code table.
@@ -148,6 +153,20 @@ pub const DIAGNOSTIC_CODES: &[DiagnosticCode] = &[
         summary: "a proposal, evidence or discovery run record is not stored under its content id",
         remediation: "store each record under the id its content names, as discovery does",
     },
+    DiagnosticCode {
+        code: "ONT-STRUCT-003",
+        area: "STRUCT",
+        severity: Severity::Error,
+        summary: "a term, metric, dimension, rule or constraint does not decode",
+        remediation: "write each item with the keys and value kinds its section documents, and no others",
+    },
+    DiagnosticCode {
+        code: "ONT-STRUCT-004",
+        area: "STRUCT",
+        severity: Severity::Error,
+        summary: "a metric expression is nested too deeply or has too many nodes",
+        remediation: "split it into smaller metrics that refer to each other",
+    },
 ];
 
 /// A diagnostic about one stored ontology, or one proposal, evidence or run record.
@@ -158,6 +177,8 @@ pub struct Diagnostic {
     section: &'static str,
     /// What the object is: "ontology", or "record".
     noun: &'static str,
+    /// The position of the item within its section, when it names one.
+    element: Option<usize>,
 }
 
 impl PartialEq for DiagnosticCode {
@@ -182,7 +203,18 @@ impl Diagnostic {
             object: object.copied(),
             section,
             noun: "ontology",
+            element: None,
         })
+    }
+
+    /// The same diagnostic, about item `i` of its section.
+    pub fn at(mut self, i: usize) -> Self {
+        self.element = Some(i);
+        self
+    }
+
+    pub fn element(&self) -> Option<usize> {
+        self.element
     }
 
     /// The same diagnostic, about a proposal, evidence or run record.
@@ -226,6 +258,9 @@ impl fmt::Display for Diagnostic {
         }
         if self.section != self.noun {
             write!(f, " {}", self.section)?;
+        }
+        if let Some(i) = self.element {
+            write!(f, " item {i}")?;
         }
         write!(f, ": {}; {}", self.code.summary, self.code.remediation)
     }
