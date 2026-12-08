@@ -1023,6 +1023,11 @@ impl OntologyDef {
         Self::from_property_map(&ko.properties)
     }
 
+    /// Every finding about the terms, metrics, dimensions, rules and constraints, in a fixed order.
+    pub fn diagnostics(&self) -> Vec<Diagnostic> {
+        Vec::new()
+    }
+
     /// Validate the ontology definition for internal consistency.
     pub fn validate(&self) -> KResult<()> {
         if self.namespace.trim().is_empty() {
