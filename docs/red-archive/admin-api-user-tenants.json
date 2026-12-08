@@ -1,0 +1,9 @@
+{
+  "id": "admin-api-user-tenants",
+  "pre_fix_commit": "f84a740a69e6fb652460fb47a571161ca4f1ca11",
+  "command": "cargo test -p aikoql --test admin_api an_admin_sets_a_users_tenants",
+  "captured_at": "2026-12-08T20:59:52Z",
+  "captured_head": "f84a740a69e6fb652460fb47a571161ca4f1ca11",
+  "exit_code": 101,
+  "note": "The admin API had no way to give a user tenants: POST /api/users ignored a tenants field and PUT /api/users/<sub>/tenants was a 404. Now both set them (validated before anything is written, 400 on a bad name, 404 for an unknown user, admin only) and GET /api/users lists them."
+}

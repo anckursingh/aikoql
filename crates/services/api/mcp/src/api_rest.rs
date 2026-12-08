@@ -609,6 +609,7 @@ pub fn route_admin(
                         "sub": u.sub,
                         "name": u.name,
                         "roles": u.roles,
+                        "tenants": u.tenants,
                         "created_at": u.created_at,
                     })
                 })
@@ -650,8 +651,25 @@ pub fn route_admin(
             if roles.is_empty() {
                 roles = vec!["viewer".to_string()];
             }
-            match with_store(|s| s.upsert_oidc_user(sub, name, &roles)) {
-                Ok(()) => json_response(200, &json!({"data": {"sub": sub, "roles": roles}})),
+            // checked before anything is written, so a refused create leaves no row
+            let tenants = match j.get("tenants") {
+                None => None,
+                Some(t) => match tenants_of_json(t) {
+                    Ok(t) => Some(t),
+                    Err(r) => return r,
+                },
+            };
+            match with_store(|s| {
+                s.upsert_oidc_user(sub, name, &roles)?;
+                if let Some(t) = &tenants {
+                    s.set_tenants(sub, t)?;
+                }
+                s.tenants_of(sub)
+            }) {
+                Ok(t) => json_response(
+                    200,
+                    &json!({"data": {"sub": sub, "roles": roles, "tenants": t.unwrap_or_default()}}),
+                ),
                 Err(r) => r,
             }
         }
@@ -693,8 +711,54 @@ pub fn route_admin(
                 Err(r) => r,
             }
         }
+        ("PUT", p) if p.starts_with("/api/users/") && p.ends_with("/tenants") => {
+            if let Err(r) = admin_only(token, sessions) {
+                return r;
+            }
+            let sub = p
+                .trim_start_matches("/api/users/")
+                .trim_end_matches("/tenants");
+            let j: J = match serde_json::from_str(body) {
+                Ok(j) => j,
+                Err(e) => return err(400, format!("bad JSON: {e}")),
+            };
+            let tenants = match j.get("tenants").map(tenants_of_json) {
+                Some(Ok(t)) => t,
+                Some(Err(r)) => return r,
+                None => return err(400, "missing tenants".into()),
+            };
+            match with_store(|s| {
+                Ok(if s.set_tenants(sub, &tenants)? {
+                    s.tenants_of(sub)?
+                } else {
+                    None
+                })
+            }) {
+                Ok(Some(t)) => json_response(200, &json!({"data": {"sub": sub, "tenants": t}})),
+                Ok(None) => json_response(404, &json!({"error": "user not found"})),
+                Err(r) => r,
+            }
+        }
         _ => json_response(404, &json!({"error": "Not Found"})),
     }
+}
+
+/// A wire `tenants` value: a list of valid tenant names, or a 400 that says what a name may be.
+fn tenants_of_json(v: &J) -> Result<Vec<String>, (String, String, String)> {
+    let bad = || {
+        json_response(
+            400,
+            &json!({"error": "tenants must be a list of names of 1 to 128 characters, with no control characters or surrounding spaces"}),
+        )
+    };
+    v.as_array()
+        .ok_or_else(bad)?
+        .iter()
+        .map(|t| match t.as_str() {
+            Some(t) if crate::users::valid_tenant(t) => Ok(t.to_string()),
+            _ => Err(bad()),
+        })
+        .collect()
 }
 
 /// Task 8: the wire `roles` array of a user-route body — strings only.

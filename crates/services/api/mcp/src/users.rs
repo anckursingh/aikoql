@@ -305,7 +305,6 @@ impl UserStore {
     }
 
     /// Replace the tenants of `sub`; false when there is no such user.
-    #[allow(dead_code)] // the admin route's contract — read there
     pub(crate) fn set_tenants(&self, sub: &str, tenants: &[String]) -> UserResult<bool> {
         if let Some(bad) = tenants.iter().find(|t| !valid_tenant(t)) {
             return Err(invalid(format!(
@@ -324,7 +323,6 @@ impl UserStore {
     }
 
     /// The stored tenants of `sub`; None = no such user.
-    #[allow(dead_code)] // the REST tenant gate's contract — read there
     pub(crate) fn tenants_of(&self, sub: &str) -> UserResult<Option<Vec<String>>> {
         Ok(self.get(sub)?.map(|s| s.row.tenants))
     }
