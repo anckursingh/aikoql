@@ -1,0 +1,20 @@
+
+running 1 test
+studio::tests::checked_links_show_their_verdict_and_only_whole_links_can_be_accepted --- FAILED
+
+failures:
+
+---- studio::tests::checked_links_show_their_verdict_and_only_whole_links_can_be_accepted stdout ----
+
+thread 'studio::tests::checked_links_show_their_verdict_and_only_whole_links_can_be_accepted' (28707679) panicked at crates/services/api/mcp/src/studio.rs:1546:51:
+end of renderDeclared
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    studio::tests::checked_links_show_their_verdict_and_only_whole_links_can_be_accepted
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 668 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

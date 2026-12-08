@@ -1,0 +1,9 @@
+{
+  "id": "studio-test-crlf",
+  "pre_fix_commit": "70fb131ad92a24584f828380230df1b92130d98b",
+  "command": "cargo test -q -p aikoql --bin aikoql -- checked_links_show_their_verdict",
+  "captured_at": "2026-12-08T00:30:09Z",
+  "captured_head": "70fb131ad92a24584f828380230df1b92130d98b",
+  "exit_code": 101,
+  "note": "The Studio link test ended its slice of app.js at \"\\n}\\n\", which a Windows checkout (CRLF) never contains: the test failed on Windows CI only. Reproduced by converting app.js to CRLF for the capture."
+}

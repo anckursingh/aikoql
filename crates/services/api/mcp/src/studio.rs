@@ -1538,12 +1538,12 @@ mod tests {
     #[test]
     fn checked_links_show_their_verdict_and_only_whole_links_can_be_accepted() {
         let page = page_for_tests();
-        // the links a preview offers are drawn by renderDeclared
+        // the links a preview offers are drawn by renderDeclared (ends: "\n}", so CRLF checkouts match)
         let block = page
             .find("function renderDeclared")
             .map(|i| &page[i..])
             .expect("renderDeclared");
-        let render = &block[..block.find("\n}\n").expect("end of renderDeclared")];
+        let render = &block[..block.find("\n}").expect("end of renderDeclared")];
         for list in ["p.rejected_links", "p.composite_links"] {
             assert!(render.contains(list), "the preview must show {list}");
         }
@@ -1557,7 +1557,7 @@ mod tests {
             .find("function linkCheck")
             .map(|i| &page[i..])
             .expect("linkCheck");
-        let check = &check[..check.find("\n}\n").expect("end of linkCheck")];
+        let check = &check[..check.find("\n}").expect("end of linkCheck")];
         // each value is shown escaped and never joined into markup raw
         for field in [
             "v.status",
