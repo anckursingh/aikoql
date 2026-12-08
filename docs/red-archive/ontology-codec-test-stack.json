@@ -1,0 +1,9 @@
+{
+  "id": "ontology-codec-test-stack",
+  "pre_fix_commit": "888ee92586ad9fd7502aa670bf7df40deb0ca3a2",
+  "command": "cargo test -p aikoql-kernel --test ontology_definitions_codec",
+  "captured_at": "2026-12-08T20:11:10Z",
+  "captured_head": "888ee92586ad9fd7502aa670bf7df40deb0ca3a2",
+  "exit_code": 101,
+  "note": "Run with RUST_MIN_STACK=1048576 to stand in for a Windows debug test thread (Windows CI on this branch aborted with a stack overflow in this binary). Two causes in the tests, not the decoder: dropping the test's own 2,000-deep Value recurses through BTreeMap drops, and proptest's recursive strategies in new_sections_round_trip need 1-1.5 MiB on macOS. Fixed by forgetting the deep value and running the proptest on a 16 MiB thread; every codec test now passes at 512 KiB."
+}

@@ -1,0 +1,24 @@
+   Compiling aikoql-kernel v0.5.2 (/private/tmp/claude-501/-Users-pukku-coding-aikoql--claude-worktrees-feature-enterprise-tiers/ea015b83-c5f1-4c50-a55a-4cc452ed6780/scratchpad/red-stack/crates/kernel)
+   Compiling aikoql-storage-v2 v0.5.2 (/private/tmp/claude-501/-Users-pukku-coding-aikoql--claude-worktrees-feature-enterprise-tiers/ea015b83-c5f1-4c50-a55a-4cc452ed6780/scratchpad/red-stack/crates/storage/aikoql-v2)
+   Compiling aikoql-compiler v0.5.2 (/private/tmp/claude-501/-Users-pukku-coding-aikoql--claude-worktrees-feature-enterprise-tiers/ea015b83-c5f1-4c50-a55a-4cc452ed6780/scratchpad/red-stack/crates/compiler)
+   Compiling aikoql-vector v0.5.2 (/private/tmp/claude-501/-Users-pukku-coding-aikoql--claude-worktrees-feature-enterprise-tiers/ea015b83-c5f1-4c50-a55a-4cc452ed6780/scratchpad/red-stack/crates/engines/vector)
+   Compiling aikoql-graph v0.5.2 (/private/tmp/claude-501/-Users-pukku-coding-aikoql--claude-worktrees-feature-enterprise-tiers/ea015b83-c5f1-4c50-a55a-4cc452ed6780/scratchpad/red-stack/crates/engines/graph)
+   Compiling aikoql-scheduler v0.5.2 (/private/tmp/claude-501/-Users-pukku-coding-aikoql--claude-worktrees-feature-enterprise-tiers/ea015b83-c5f1-4c50-a55a-4cc452ed6780/scratchpad/red-stack/crates/engines/scheduler)
+   Compiling aikoql-runtime v0.5.2 (/private/tmp/claude-501/-Users-pukku-coding-aikoql--claude-worktrees-feature-enterprise-tiers/ea015b83-c5f1-4c50-a55a-4cc452ed6780/scratchpad/red-stack/crates/runtime)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 5.33s
+     Running tests/ontology_definitions_codec.rs (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/target/debug/deps/ontology_definitions_codec-8600efb1b9bc1b7e)
+
+running 7 tests
+test a_decimal_property_needs_both_precision_and_scale ... ok
+test empty_sections_are_not_written ... ok
+test every_new_section_is_a_known_key ... ok
+test property_types_round_trip ... ok
+test malformed_section_is_refused_with_a_code_and_no_values ... ok
+
+thread 'expr_depth_and_node_count_are_capped_before_recursion' (31125259) has overflowed its stack
+fatal runtime error: stack overflow, aborting
+error: test failed, to rerun pass `-p aikoql-kernel --test ontology_definitions_codec`
+
+Caused by:
+  process didn't exit successfully: `/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/target/debug/deps/ontology_definitions_codec-8600efb1b9bc1b7e` (signal: 6, SIGABRT: process abort signal)
+EXIT=101

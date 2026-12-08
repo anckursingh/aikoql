@@ -445,17 +445,32 @@ fn sections() -> impl Strategy<Value = OntologyDef> {
         )
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig { cases: 256, ..ProptestConfig::default() })]
-
-    #[test]
-    fn new_sections_round_trip(def in sections()) {
-        let stored = def.to_property_map();
-        let back = OntologyDef::decode(&stored).expect("decodes");
-        prop_assert_eq!(&back, &def);
-        prop_assert_eq!(back.to_property_map(), stored);
-        prop_assert!(back.extra.is_empty(), "every new section is a known key");
-    }
+#[test]
+fn new_sections_round_trip() {
+    // proptest's recursive strategies need more than a Windows debug test thread's 2 MiB stack
+    std::thread::Builder::new()
+        .stack_size(16 << 20)
+        .spawn(|| {
+            let config = ProptestConfig {
+                cases: 256,
+                // replays and records the saved cases beside this file, as `proptest!` does
+                source_file: Some(file!()),
+                ..ProptestConfig::default()
+            };
+            proptest::test_runner::TestRunner::new(config)
+                .run(&sections(), |def| {
+                    let stored = def.to_property_map();
+                    let back = OntologyDef::decode(&stored).expect("decodes");
+                    prop_assert_eq!(&back, &def);
+                    prop_assert_eq!(back.to_property_map(), stored);
+                    prop_assert!(back.extra.is_empty(), "every new section is a known key");
+                    Ok(())
+                })
+                .unwrap();
+        })
+        .unwrap()
+        .join()
+        .unwrap();
 }
 
 #[test]
@@ -691,7 +706,10 @@ fn expr_depth_and_node_count_are_capped_before_recursion() {
     let msg = refused(&with_expr(nested_not(MAX_EXPR_DEPTH + 1)));
     assert!(msg.contains("ONT-STRUCT-004"), "{msg}");
     // far past the cap: refused at the cap, not by exhausting the stack
-    let msg = refused(&with_expr(nested_not(2_000)));
+    let deep = with_expr(nested_not(2_000));
+    let msg = refused(&deep);
+    // dropping the test's own 2,000-deep value recurses past a Windows test thread's stack
+    std::mem::forget(deep);
     assert!(msg.contains("ONT-STRUCT-004"), "{msg}");
     let wide = m(vec![
         ("op", t("and")),
