@@ -24,12 +24,12 @@ fn carries_canary(out: &str) -> bool {
     let hex: String = CANARY.bytes().map(|b| format!("{b:02x}")).collect();
     [
         CANARY.to_string(),
-        hex,
         STANDARD.encode(CANARY).trim_end_matches('=').to_string(),
         URL_SAFE.encode(CANARY).trim_end_matches('=').to_string(),
     ]
     .iter()
     .any(|form| out.contains(form.as_str()))
+        || out.to_ascii_lowercase().contains(&hex)
 }
 
 /// A licensed multi-user server; the bootstrap admin signs in with "pw".
@@ -312,8 +312,8 @@ fn no_live_http_route_serves_a_value_a_rule_hides() {
         ("get", json!({"koid": ann})),
         ("aikoql", json!({"query": "MATCH Person RETURN *"})),
         ("recall", json!({"query": "Ann"})),
-        ("find_similar", json!({"koid": ann})),
-        ("traverse", json!({"start": ann, "depth": 2})),
+        ("find_similar", json!({"text": "Ann"})),
+        ("traverse", json!({"koid": ann, "depth": 2})),
         ("explain", json!({"koid": ann})),
         ("prove", json!({"koid": ann})),
         ("memory_search", json!({"query": "Ann"})),
@@ -329,9 +329,20 @@ fn no_live_http_route_serves_a_value_a_rule_hides() {
                 &out[..out.len().min(400)]
             ));
         }
-        if st == 200 && tool == "get" && out.contains("Ann") {
-            reached.insert("/mcp".to_string());
+        // each call answered, without a tool error, with what the reader may see
+        let j: J = serde_json::from_str(&out).unwrap_or(J::Null);
+        assert!(
+            st == 200 && j["result"].is_object() && j["result"]["isError"] != json!(true),
+            "MCP {tool} did not answer: {st} {out}"
+        );
+        if tool != "memory_search" {
+            // memory_search reads agent memories, not these rows
+            assert!(
+                out.contains("Ann") || out.contains(&ann) || out.contains(&bea),
+                "MCP {tool} reached no visible data: {out}"
+            );
         }
+        reached.insert("/mcp".to_string());
     }
 
     let mut call = |method: &str, path: &str, route: &str, req_body: &str| {
