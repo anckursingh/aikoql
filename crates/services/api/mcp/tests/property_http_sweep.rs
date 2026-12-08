@@ -12,6 +12,22 @@ use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 const CANARY: &str = "SSN-CANARY-7f3a";
+/// The tcp token the MCP-over-HTTP route signs in with: an admin in no tenant.
+const MCP_TOKEN: &str = "sweep-tok";
+
+/// Whether `out` carries the hidden value as text, hex or base64.
+fn carries_canary(out: &str) -> bool {
+    use base64::engine::general_purpose::{STANDARD, URL_SAFE};
+    let hex: String = CANARY.bytes().map(|b| format!("{b:02x}")).collect();
+    [
+        CANARY.to_string(),
+        hex,
+        STANDARD.encode(CANARY).trim_end_matches('=').to_string(),
+        URL_SAFE.encode(CANARY).trim_end_matches('=').to_string(),
+    ]
+    .iter()
+    .any(|form| out.contains(form.as_str()))
+}
 
 /// A licensed multi-user server; the bootstrap admin signs in with "pw".
 fn serve() -> common::Server {
@@ -31,7 +47,8 @@ fn serve() -> common::Server {
         ("AIKOQL_LICENSE_PUBLIC_KEY", pk_b64.as_str()),
         ("AIKOQL_ADMIN_PASSWORD", "pw"),
     ];
-    let srv = common::spawn_server(&db, &log, &envs, &[]);
+    let tok = format!("{MCP_TOKEN}::admin");
+    let srv = common::spawn_server(&db, &log, &envs, &["--tcp-token", &tok]);
     let health = common::wait_health(srv.port, Instant::now() + Duration::from_secs(60));
     assert!(health.contains(" 200 "), "health: {health}");
     srv
@@ -39,10 +56,26 @@ fn serve() -> common::Server {
 
 /// (status, body) of one request.
 fn http(port: u16, method: &str, path: &str, body: &str) -> (u16, String) {
+    let (st, _, b) = http_h(port, method, path, &[], body);
+    (st, b)
+}
+
+/// (status, head, body) of one request with extra headers.
+fn http_h(
+    port: u16,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &str,
+) -> (u16, String, String) {
+    let extra: String = headers
+        .iter()
+        .map(|(k, v)| format!("{k}: {v}\r\n"))
+        .collect();
     let raw = common::http_req(
         port,
         &format!(
-            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
         ),
     )
@@ -52,11 +85,8 @@ fn http(port: u16, method: &str, path: &str, body: &str) -> (u16, String) {
         .nth(1)
         .and_then(|s| s.parse().ok())
         .unwrap_or(0);
-    let body = raw
-        .split_once("\r\n\r\n")
-        .map_or("", |(_, b)| b)
-        .to_string();
-    (status, body)
+    let (head, body) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
+    (status, head.to_string(), body.to_string())
 }
 
 fn with_token(path: &str, token: &str) -> String {
@@ -98,6 +128,14 @@ fn routes_in_source() -> BTreeSet<(String, String)> {
             out.insert((m, format!("/{}", quoted(rest))));
         } else if let Some(rest) = line.strip_prefix(r#"_p if route.starts_with(""#) {
             out.insert(("GET".to_string(), quoted(rest)));
+        }
+    }
+    // routes the handler takes before its match: if route == "/x" || route.starts_with("/y")
+    for line in http.lines().filter(|l| !l.contains("=>")) {
+        for open in [r#"route == ""#, r#"route.starts_with(""#] {
+            for rest in line.split(open).skip(1) {
+                out.insert(("ANY".to_string(), quoted(rest)));
+            }
         }
     }
     out
@@ -217,6 +255,8 @@ fn no_live_http_route_serves_a_value_a_rule_hides() {
             "/api/explain" | "/api/aikoql" => vec![format!("{route}?query={q}")],
             "/api/users/" => vec![format!("{route}admin/roles")],
             "/" => vec!["/".to_string(), "/studio".to_string()],
+            "/oauth/" => vec![format!("{route}authorize")],
+            "/api/v1/" => vec![format!("{route}no-such-route")],
             r if r.ends_with('/') => vec![format!("{route}{ann}")],
             _ => vec![route.clone()],
         };
@@ -234,9 +274,62 @@ fn no_live_http_route_serves_a_value_a_rule_hides() {
     let mut reached = BTreeSet::new();
     let mut leaks = Vec::new();
     let mut jobs = Vec::new();
+
+    // MCP over HTTP: a session signed in with an admin tcp token calls the read tools
+    let mcp = |sid: Option<&str>, id: u64, method: &str, params: J| {
+        let mut h = vec![("Authorization", format!("Bearer {MCP_TOKEN}"))];
+        if let Some(s) = sid {
+            h.push(("Mcp-Session-Id", s.to_string()));
+        }
+        let h: Vec<(&str, &str)> = h.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let rpc = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        http_h(port, "POST", "/mcp", &h, &rpc.to_string())
+    };
+    let (st, head, out) = mcp(
+        None,
+        1,
+        "initialize",
+        json!({"protocolVersion": "2025-06-18", "capabilities": {},
+               "clientInfo": {"name": "sweep", "version": "0"}}),
+    );
+    assert_eq!(st, 200, "initialize: {out}");
+    let sid = head
+        .lines()
+        .find_map(|l| {
+            l.split_once(':')
+                .filter(|(k, _)| k.eq_ignore_ascii_case("mcp-session-id"))
+        })
+        .map(|(_, v)| v.trim().to_string())
+        .expect("a session id");
+    for (i, (tool, args)) in [
+        ("get", json!({"koid": ann})),
+        ("aikoql", json!({"query": "MATCH Person RETURN *"})),
+        ("recall", json!({"query": "Ann"})),
+        ("find_similar", json!({"koid": ann})),
+        ("traverse", json!({"start": ann, "depth": 2})),
+        ("explain", json!({"koid": ann})),
+        ("prove", json!({"koid": ann})),
+        ("memory_search", json!({"query": "Ann"})),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let params = json!({"name": tool, "arguments": args});
+        let (st, _, out) = mcp(Some(&sid), i as u64 + 2, "tools/call", params);
+        if carries_canary(&out) {
+            leaks.push(format!(
+                "POST /mcp {tool} -> {st}: {}",
+                &out[..out.len().min(400)]
+            ));
+        }
+        if st == 200 && tool == "get" && out.contains("Ann") {
+            reached.insert("/mcp".to_string());
+        }
+    }
+
     let mut call = |method: &str, path: &str, route: &str, req_body: &str| {
         let (st, out) = http(port, method, &with_token(path, &token), req_body);
-        if out.contains(CANARY) {
+        if carries_canary(&out) {
             leaks.push(format!(
                 "{method} {path} -> {st}: {}",
                 &out[..out.len().min(400)]
@@ -252,6 +345,15 @@ fn no_live_http_route_serves_a_value_a_rule_hides() {
         out
     };
     for (method, path, route) in &calls {
+        if route == "/mcp" {
+            continue; // swept above, in its own session
+        }
+        // a route the handler takes before its match answers any method: GET it
+        let method = if method == "ANY" {
+            "GET"
+        } else {
+            method.as_str()
+        };
         if LAST.iter().any(|l| route.starts_with(l)) {
             // the jobs the sweep started answer before anything is removed
             for id in std::mem::take(&mut jobs) {
@@ -297,6 +399,7 @@ fn no_live_http_route_serves_a_value_a_rule_hides() {
         "/api/v1/explain",
         "/api/v1/prove",
         "/api/v1/job-status",
+        "/mcp",
     ] {
         assert!(
             reached.contains(r),
