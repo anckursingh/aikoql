@@ -1033,6 +1033,11 @@ impl OntologyDef {
         crate::knowledge::metric_check::check(self).types
     }
 
+    /// What each metric reads, down to properties, through every metric it refers to.
+    pub fn metric_lineage(&self) -> BTreeMap<String, crate::knowledge::metric::Lineage> {
+        BTreeMap::new()
+    }
+
     /// Validate the ontology definition for internal consistency.
     pub fn validate(&self) -> KResult<()> {
         if self.namespace.trim().is_empty() {

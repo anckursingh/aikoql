@@ -546,3 +546,11 @@ pub struct SemType {
     pub currency: Option<String>,
     pub nullable: bool,
 }
+
+/// What a metric reads: the `(class, property)` pairs and metric ids, through every metric it
+/// refers to.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Lineage {
+    pub properties: std::collections::BTreeSet<(String, String)>,
+    pub metrics: std::collections::BTreeSet<String>,
+}
