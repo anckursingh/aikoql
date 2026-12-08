@@ -1,0 +1,52 @@
+   Compiling aikoql-kernel v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/kernel)
+   Compiling aikoql-storage-v2 v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/storage/aikoql-v2)
+   Compiling aikoql-vector v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/engines/vector)
+   Compiling aikoql-compiler v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/compiler)
+   Compiling aikoql-ingestion v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/ingestion)
+   Compiling aikoql-postgres v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/providers/postgres)
+   Compiling aikoql-graph v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/engines/graph)
+   Compiling aikoql-neo4j v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/providers/neo4j)
+   Compiling aikoql-clickhouse v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/providers/clickhouse)
+   Compiling aikoql-mongodb v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/providers/mongodb)
+   Compiling aikoql-sqlite v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/providers/sqlite)
+   Compiling aikoql-runtime v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/runtime)
+   Compiling aikoql-scheduler v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/engines/scheduler)
+   Compiling aikoql-semantic v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/engines/semantic)
+   Compiling aikoql v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/services/api/mcp)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 7.61s
+     Running tests/property_http_sweep.rs (target/debug/deps/property_http_sweep-935271eb6385b854)
+
+running 1 test
+test no_live_http_route_serves_a_value_a_rule_hides ... FAILED
+
+failures:
+
+---- no_live_http_route_serves_a_value_a_rule_hides stdout ----
+
+thread 'no_live_http_route_serves_a_value_a_rule_hides' (29853606) panicked at crates/services/api/mcp/tests/property_http_sweep.rs:391:5:
+hidden value served:
+POST /mcp get -> 200: {"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"{\"koid\":\"01a2556e7ba50000000000000000a9c9\",\"version\":1,\"commit_ts\":1796729633701,\"type_name\":\"Person\",\"state\":\"draft\",\"properties\":{\"name\":\"Ann\",\"ssn\":\"SSN-CANARY-7f3a\"},\"extensions\":{\"authority\":\"agent_derived\",\"epistemic_status\":\"asserted\",\"salience\":0.2,\"scope\":\"session\"},\"semantic\":n
+POST /mcp aikoql -> 200: {"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"{\"results\":[{\"koid\":\"01a2556e7ba50000000000000000a9c9\",\"type_name\":\"Person\",\"version\":1,\"tenant\":null,\"properties\":{\"name\":\"Ann\",\"ssn\":\"SSN-CANARY-7f3a\"},\"extensions\":{\"authority\":\"agent_derived\",\"epistemic_status\":\"asserted\",\"salience\":0.2,\"scope\":\"session\"}},{\"koid\":\"01a2556e7ba90000000
+POST /mcp recall -> 200: {"jsonrpc":"2.0","id":4,"result":{"content":[{"type":"text","text":"{\"query\":\"Ann\",\"semantic\":true,\"items\":[{\"koid\":\"01a2556e7ba50000000000000000a9c9\",\"type_name\":\"Person\",\"version\":2,\"score\":1.0,\"status\":\"asserted\",\"authority\":\"agent_derived\",\"trust\":\"undeclared\",\"snippet\":\"⟦untrusted 9f2ca85618f6e1fa⟧ name: Ann; ssn: SSN-CANARY-7f3a ⟦/untrusted 9f2ca85618
+GET /api/aikoql?query=MATCH%20Person%20RETURN%20* -> 200: {"results":[{"koid":"01a2556e7ba50000000000000000a9c9","type_name":"Person","version":2,"tenant":null,"properties":{"name":"Ann","ssn":"SSN-CANARY-7f3a"}},{"koid":"01a2556e7ba90000000000000000a9c9","type_name":"Person","version":3,"tenant":null,"properties":{"name":"Bea","ssn":"SSN-CANARY-7f3a"}}]}
+GET /api/graph?koid=01a2556e7ba90000000000000000a9c9&detail=1 -> 200: {"nodes":[{"koid":"01a2556e7ba90000000000000000a9c9","type_name":"Person","tenant":"","label":"Bea","color":"#ff5555","version":3,"key_props":[{"key":"name","value":"Bea"},{"key":"ssn","value":"SSN-CANARY-7f3a"}],"properties":{"name":"Bea","ssn":"SSN-CANARY-7f3a"},"lifecycle":{"state":"draft","origin":"Agent(\"mcp-agent\")"},"tags":[],"schema_version":1,"security":{"owner":"admin","classification"
+GET /api/graph?koid=01a2556e7ba50000000000000000a9c9 -> 200: {"nodes":[{"koid":"01a2556e7ba50000000000000000a9c9","type_name":"Person","tenant":"","label":"Ann","color":"#ff5555","version":2,"key_props":[{"key":"name","value":"Ann"},{"key":"ssn","value":"SSN-CANARY-7f3a"}],"size":22,"edge_count":1},{"koid":"01a2556e656b0000000000000000a9c9","type_name":"aikoql:catalog","tenant":"aikoql:catalog","label":"catalog","color":"#f1fa8c","version":1,"key_props":[{"
+GET /api/graph?type=Person -> 200: {"nodes":[{"koid":"01a2556e7ba50000000000000000a9c9","type_name":"Person","tenant":"","label":"Ann","color":"#ff5555","version":2,"key_props":[{"key":"name","value":"Ann"},{"key":"ssn","value":"SSN-CANARY-7f3a"}],"size":22,"edge_count":1},{"koid":"01a2556e7ba90000000000000000a9c9","type_name":"Person","tenant":"","label":"Bea","color":"#ff5555","version":3,"key_props":[{"key":"name","value":"Bea"}
+GET /api/graph -> 200: {"nodes":[{"koid":"01a2556e656b0000000000000000a9c9","type_name":"aikoql:catalog","tenant":"aikoql:catalog","label":"catalog","color":"#f1fa8c","version":1,"key_props":[{"key":"kind","value":"version"},{"key":"name","value":"catalog"},{"key":"version","value":1}],"size":18,"edge_count":0},{"koid":"01a2556e7ba50000000000000000a9c9","type_name":"Person","tenant":"","label":"Ann","color":"#ff5555","v
+GET /api/v1/get/01a2556e7ba50000000000000000a9c9 -> 200: {"data":{"koid":"01a2556e7ba50000000000000000a9c9","version":2,"commit_ts":1796729634002,"type_name":"Person","state":"draft","properties":{"name":"Ann","ssn":"SSN-CANARY-7f3a"},"extensions":{"authority":"agent_derived","epistemic_status":"asserted","salience":0.2,"scope":"session"},"semantic":{"embedding_model":"all-MiniLM-L6-v2","confidence":null,"source":"semantic-engine","summary":null,"embedd
+GET /api/v1/get/01a2556e7ba90000000000000000a9c9 -> 200: {"data":{"koid":"01a2556e7ba90000000000000000a9c9","version":3,"commit_ts":1796729634579,"type_name":"Person","state":"draft","properties":{"name":"Bea","ssn":"SSN-CANARY-7f3a"},"extensions":{"authority":"agent_derived","epistemic_status":"asserted","salience":0.2,"scope":"session"},"semantic":{"embedding_model":"all-MiniLM-L6-v2","confidence":null,"source":"semantic-engine","summary":null,"embedd
+GET /api/v1/graph?koid=01a2556e7ba90000000000000000a9c9&detail=1 -> 200: {"data":{"nodes":[{"koid":"01a2556e7ba90000000000000000a9c9","type_name":"Person","tenant":"","label":"Bea","color":"#ff5555","version":3,"key_props":[{"key":"name","value":"Bea"},{"key":"ssn","value":"SSN-CANARY-7f3a"}],"properties":{"name":"Bea","ssn":"SSN-CANARY-7f3a"},"lifecycle":{"state":"draft","origin":"Agent(\"mcp-agent\")"},"tags":[],"schema_version":1,"security":{"owner":"admin","classif
+GET /api/v1/graph?koid=01a2556e7ba50000000000000000a9c9 -> 200: {"data":{"nodes":[{"koid":"01a2556e7ba50000000000000000a9c9","type_name":"Person","tenant":"","label":"Ann","color":"#ff5555","version":2,"key_props":[{"key":"name","value":"Ann"},{"key":"ssn","value":"SSN-CANARY-7f3a"}],"size":22,"edge_count":1},{"koid":"01a2556e656b0000000000000000a9c9","type_name":"aikoql:catalog","tenant":"aikoql:catalog","label":"catalog","color":"#f1fa8c","version":1,"key_pr
+GET /api/v1/graph?type=Person -> 200: {"data":{"nodes":[{"koid":"01a2556e7ba50000000000000000a9c9","type_name":"Person","tenant":"","label":"Ann","color":"#ff5555","version":2,"key_props":[{"key":"name","value":"Ann"},{"key":"ssn","value":"SSN-CANARY-7f3a"}],"size":22,"edge_count":1},{"koid":"01a2556e7ba90000000000000000a9c9","type_name":"Person","tenant":"","label":"Bea","color":"#ff5555","version":3,"key_props":[{"key":"name","value
+GET /api/v1/graph -> 200: {"data":{"nodes":[{"koid":"01a2556e656b0000000000000000a9c9","type_name":"aikoql:catalog","tenant":"aikoql:catalog","label":"catalog","color":"#f1fa8c","version":1,"key_props":[{"key":"kind","value":"version"},{"key":"name","value":"catalog"},{"key":"version","value":1}],"size":18,"edge_count":0},{"koid":"01a2556e7ba50000000000000000a9c9","type_name":"Person","tenant":"","label":"Ann","color":"#ff
+POST /api/v1/aikoql -> 200: {"data":{"results":[{"koid":"01a2556e7ba50000000000000000a9c9","type_name":"Person","version":2,"tenant":null,"properties":{"name":"Ann","ssn":"SSN-CANARY-7f3a"},"extensions":{"authority":"agent_derived","epistemic_status":"asserted","salience":0.2,"scope":"session"}},{"koid":"01a2556e7ba90000000000000000a9c9","type_name":"Person","version":3,"tenant":null,"properties":{"name":"Bea","ssn":"SSN-CAN
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    no_live_http_route_serves_a_value_a_rule_hides
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.31s
+
+error: test failed, to rerun pass `-p aikoql --test property_http_sweep`
+EXIT=101

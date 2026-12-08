@@ -1,0 +1,9 @@
+{
+  "id": "live-http-sweep-mcp",
+  "pre_fix_commit": "d58d4c7442542fe2dc2e448c586c5ed40c0bc0e4",
+  "command": "cargo test -p aikoql --test property_http_sweep",
+  "captured_at": "2026-12-08T11:33:37Z",
+  "captured_head": "d58d4c7442542fe2dc2e448c586c5ed40c0bc0e4",
+  "exit_code": 101,
+  "note": "The extended live sweep with masking turned off (crates/kernel/src/security/auth.rs masker: every subject treated as internal, reverted after capture): besides the Studio and REST routes, MCP over HTTP served the hidden value through get, aikoql and recall."
+}
