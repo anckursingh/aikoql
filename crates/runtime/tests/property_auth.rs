@@ -261,3 +261,50 @@ fn a_traversal_does_not_follow_a_hidden_edge() {
     hide(&k, "Person", &["employer"]);
     assert_eq!(reached(&k), 0);
 }
+
+#[test]
+fn masked_queries_do_not_depend_on_hidden_values() {
+    // two stores alike in all bob may see; their hidden ssn and salary differ
+    let build = |ssn: &[&str; 2], salary: [i64; 2]| {
+        let k = mk();
+        for i in 0..2 {
+            row(
+                &k,
+                "Person",
+                &[
+                    ("name", text(&format!("p{i}"))),
+                    ("ssn", text(ssn[i])),
+                    ("salary", Value::Int(salary[i])),
+                    ("dept", text(if i == 0 { "eng" } else { "ops" })),
+                ],
+            );
+        }
+        row(&k, "Dept", &[("id", text("eng")), ("code", text("E"))]);
+        hide(&k, "Person", &["ssn", "salary"]);
+        hide(&k, "Dept", &["code"]);
+        k
+    };
+    let a = build(&["111", "222"], [100, 200]);
+    let b = build(&["a far longer hidden value", "9"], [-7, 1_000_000]);
+    for q in [
+        "MATCH Person RETURN *",
+        "MATCH Person ORDER BY name DESC RETURN *",
+        r#"MATCH Person WHERE dept == "eng" RETURN *"#,
+        "MATCH Person GROUP BY dept, COUNT(*) RETURN *",
+        "MATCH Person JOIN Dept ON dept == id RETURN *",
+        "MATCH Person ORDER BY salary DESC RETURN name",
+        r#"MATCH Person WHERE ssn == "111" RETURN *"#,
+    ] {
+        let answer = |k: &Kernel| format!("{:?}", Interpreter::execute(k, &bob_plan(q)));
+        let (x, y) = (answer(&a), answer(&b));
+        assert!(
+            !x.contains("\"111\"") && !x.contains("Int(100)"),
+            "{q}: {x}"
+        );
+        assert!(
+            x.contains("Ok(") || x.contains("PropertyDenied"),
+            "{q}: {x}"
+        );
+        assert_eq!(x, y, "{q}");
+    }
+}

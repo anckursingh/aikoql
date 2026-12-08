@@ -1030,3 +1030,354 @@ fn policy_change_invalidates_cached_results() {
     let merged = k.predict_job_result(p2.job_id).unwrap();
     assert!(!format!("{merged:?}").contains(CANARY), "{merged:?}");
 }
+
+// ---------------------------------------------------------------------------
+// What bob sees never depends on what is hidden from him
+// ---------------------------------------------------------------------------
+
+/// Two people bob may read, one knowing the other; `hidden` is their ssn,
+/// and the summary and vector are built from it, as an enricher would.
+fn store_with_hidden(hidden: &str, vector: Vec<f32>) -> (Kernel, KOID, KOID) {
+    let k = mk();
+    let mut ids = Vec::new();
+    for name in ["Alice", "Bob"] {
+        let mut req = RememberRequest::create(admin(), meta("person", None));
+        req.properties.insert("name".into(), text(name));
+        req.properties.insert("ssn".into(), text(hidden));
+        req.semantic = Some(SemanticBlock {
+            embedding_model: Some("test".into()),
+            embedding: Some(vector.clone()),
+            confidence: None,
+            source: None,
+            summary: Some(format!("{name} {hidden}")),
+        });
+        req.relationships = ids
+            .iter()
+            .map(|t| RelationshipRef {
+                rel_type: "knows".into(),
+                target: *t,
+                direction: Direction::Outbound,
+            })
+            .collect();
+        req.security = Some(SecurityDescriptor {
+            owner: "root".into(),
+            acl: vec![AclEntry {
+                principal: "bob".into(),
+                action: Action::Read,
+                effect: Effect::Allow,
+            }],
+            classification: None,
+        });
+        ids.push(k.remember(req).unwrap().koid);
+    }
+    deny(&k, "bob", "person", "properties", &["ssn"]);
+    (k, ids[0], ids[1])
+}
+
+/// Everything bob can ask, as text: two stores must give the same.
+fn what_bob_sees(k: &Kernel, a: KOID, b: KOID, probe: &str) -> String {
+    let mut out = Vec::new();
+    out.push(format!("{:?}", k.get(bob(), &a)));
+    out.push(format!("{:?}", k.get_many(bob(), &[a, b])));
+    out.push(format!("{:?}", k.history(bob(), &b)));
+    out.push(format!("{:?}", k.scan_by_type(&bob(), "person")));
+    out.push(format!("{:?}", k.trace(bob(), &b)));
+    out.push(format!(
+        "{:?}",
+        k.readable_edges(&bob(), &b, None, Direction::Outbound)
+    ));
+    for q in [
+        SimilarityQuery::new(bob(), 5, Fusion::TextOnly).with_text("Alice"),
+        // the hidden value of one store, asked of both
+        SimilarityQuery::new(bob(), 5, Fusion::TextOnly).with_text(probe),
+        SimilarityQuery::new(bob(), 5, Fusion::VectorOnly).with_vector(vec![1.0, 0.0, 0.0]),
+        SimilarityQuery::new(bob(), 5, Fusion::Rrf { k0: 60 }).with_vector(vec![1.0, 0.0, 0.0]),
+    ] {
+        out.push(format!("{:?}", k.find_similar(q)));
+    }
+    out.push(format!(
+        "{:?}",
+        k.eval_contradictions(EvalContradictionQuery {
+            context: bob().into(),
+            type_name: "person".into(),
+            property: "name".into(),
+            similarity_threshold: 0.0,
+            max_results: 10,
+        })
+    ));
+    out.join("\n")
+}
+
+#[test]
+fn masked_results_do_not_depend_on_hidden_values() {
+    let probe = "123-45-6789";
+    let (k1, a1, b1) = store_with_hidden(probe, vec![1.0, 0.0, 0.0]);
+    let (k2, a2, b2) = store_with_hidden(
+        "a much longer hidden value 000-00-0000",
+        vec![0.0, 1.0, 0.0],
+    );
+    assert_eq!((a1, b1), (a2, b2), "the same history mints the same ids");
+    let (s1, s2) = (
+        what_bob_sees(&k1, a1, b1, probe),
+        what_bob_sees(&k2, a2, b2, probe),
+    );
+    assert!(s1.contains("Alice") && s1.contains("knows"), "{s1}");
+    assert!(!s1.contains(probe), "{s1}");
+    assert_eq!(s1, s2);
+}
+
+// ---------------------------------------------------------------------------
+// Seeded policy fuzz against an independent oracle
+// ---------------------------------------------------------------------------
+
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+    fn pick<'a, T>(&mut self, xs: &'a [T]) -> &'a T {
+        &xs[(self.next() % xs.len() as u64) as usize]
+    }
+    fn subset(&mut self, xs: &[&'static str]) -> Vec<&'static str> {
+        let s: Vec<_> = xs
+            .iter()
+            .copied()
+            .filter(|_| self.next().is_multiple_of(2))
+            .collect();
+        if s.is_empty() {
+            vec![xs[0]]
+        } else {
+            s
+        }
+    }
+}
+
+const PROPS: [&str; 4] = ["p0", "p1", "p2", "p3"];
+
+/// The rule as the oracle reads it: `None` names are a malformed rule.
+struct Spec {
+    tenant: Option<&'static str>,
+    principal: Option<&'static str>,
+    ty: Option<&'static str>,
+    except: bool,
+    names: Option<Vec<&'static str>>,
+}
+
+fn oracle_visible(rules: &[Spec], tenant: Option<&str>, ty: &str) -> BTreeSet<String> {
+    let mine = ["bob", "r1", "r2"];
+    let (mut hidden, mut only): (BTreeSet<&str>, Option<BTreeSet<&str>>) = (BTreeSet::new(), None);
+    for r in rules {
+        let applies = r.tenant.is_none_or(|t| Some(t) == tenant)
+            && r.principal.is_none_or(|p| mine.contains(&p))
+            && r.ty.is_none_or(|t| t == ty);
+        if !applies {
+            continue;
+        }
+        match (&r.names, r.except) {
+            (Some(n), false) => hidden.extend(n.iter().copied()),
+            (Some(n), true) => {
+                let n: BTreeSet<&str> = n.iter().copied().collect();
+                only = Some(match only {
+                    None => n,
+                    Some(o) => o.intersection(&n).copied().collect(),
+                })
+            }
+            (None, _) => only = Some(BTreeSet::new()),
+        }
+    }
+    PROPS
+        .iter()
+        .filter(|p| !hidden.contains(*p) && only.as_ref().is_none_or(|o| o.contains(*p)))
+        .map(|p| p.to_string())
+        .collect()
+}
+
+#[test]
+fn seeded_policy_fuzz_matches_the_oracle() {
+    let mut rng = Rng(0x5EED_F00D);
+    for round in 0..150 {
+        let k = mk();
+        role(&k, "r1", &["r2"]);
+        let mut objects = Vec::new();
+        for ty in ["t0", "t1"] {
+            for tenant in [None, Some("acme")] {
+                let mut req = RememberRequest::create(admin(), meta(ty, tenant));
+                for p in PROPS {
+                    req.properties.insert(p.into(), text(&format!("{p}-value")));
+                }
+                req.security = Some(SecurityDescriptor {
+                    owner: "root".into(),
+                    acl: vec![AclEntry {
+                        principal: "bob".into(),
+                        action: Action::Read,
+                        effect: Effect::Allow,
+                    }],
+                    classification: None,
+                });
+                objects.push((k.remember(req).unwrap().koid, ty, tenant));
+            }
+        }
+        let mut specs = Vec::new();
+        for _ in 0..1 + rng.next() % 4 {
+            let tenant = *rng.pick(&[None, Some("acme"), Some("globex")]);
+            let principal = *rng.pick(&["bob", "r1", "r2", "eve", "*"]);
+            let ty = *rng.pick(&["t0", "t1", "*"]);
+            let except = rng.next().is_multiple_of(2);
+            let key = if except {
+                "except_properties"
+            } else {
+                "properties"
+            };
+            let names = rng.subset(&PROPS);
+            let mut fields = vec![
+                ("principal", text(principal)),
+                ("resource_type", text(ty)),
+                ("effect", text("deny")),
+                ("action", text(rng.pick(&["read", "*"]))),
+                (key, names_value(&names)),
+            ];
+            // one rule in four is malformed in one of the ways a deploy can be
+            let malformed = match rng.next() % 12 {
+                0 => {
+                    fields[2] = ("effect", text("allow"));
+                    true
+                }
+                1 => {
+                    fields[3] = ("action", text("write"));
+                    true
+                }
+                2 => {
+                    fields[4] = (key, text("p0"));
+                    true
+                }
+                _ => false,
+            };
+            policy(&k, tenant, &fields);
+            let w = |s: &'static str| (s != "*").then_some(s);
+            specs.push(Spec {
+                tenant,
+                principal: w(principal),
+                ty: w(ty),
+                except,
+                names: (!malformed).then_some(names),
+            });
+        }
+        // a non-admin reads a tenant's rows only when scoped to it
+        let reader_in = |t: Option<&str>| {
+            let r = Subject::with_roles("bob", &["r1"]);
+            match t {
+                Some(t) => r.in_tenant(t),
+                None => r,
+            }
+        };
+        for (id, ty, tenant) in &objects {
+            let reader = reader_in(*tenant);
+            let want = oracle_visible(&specs, *tenant, ty);
+            let got: BTreeSet<String> = k
+                .get(reader.clone(), id)
+                .unwrap()
+                .properties
+                .keys()
+                .cloned()
+                .collect();
+            assert_eq!(got, want, "round {round}: {ty} in {tenant:?}");
+            let mask = k.property_mask(&reader, *tenant, ty).unwrap();
+            let by_mask: BTreeSet<String> = PROPS
+                .iter()
+                .filter(|p| !mask.hides(p))
+                .map(|p| p.to_string())
+                .collect();
+            assert_eq!(by_mask, want, "round {round}: mask of {ty} in {tenant:?}");
+        }
+        // a scan answers as the gets do
+        for (ty, tenant) in [
+            ("t0", None),
+            ("t1", None),
+            ("t0", Some("acme")),
+            ("t1", Some("acme")),
+        ] {
+            let seen = k.scan_by_type(&reader_in(tenant), ty).unwrap();
+            assert_eq!(seen.len(), 1, "round {round}: scan of {ty} in {tenant:?}");
+            for ko in seen {
+                let want = oracle_visible(&specs, ko.metadata.tenant.as_deref(), ty);
+                let got: BTreeSet<String> = ko.properties.keys().cloned().collect();
+                assert_eq!(got, want, "round {round}: scan of {ty}");
+            }
+        }
+    }
+}
+
+fn names_value(xs: &[&str]) -> Value {
+    names(xs)
+}
+
+// ---------------------------------------------------------------------------
+// Hostile property names match exactly, never loosely
+// ---------------------------------------------------------------------------
+
+#[test]
+fn hostile_property_names_are_matched_exactly() {
+    let long = "s".repeat(10_000);
+    let hostile: Vec<String> = [
+        "ssn",
+        "\u{0455}sn", // Cyrillic dze, looks like "ssn"
+        "SSN",
+        "ssn ",
+        " ssn",
+        "s\u{0}sn",
+        "ss\u{200b}n", // zero-width space
+        "*",
+        "ssn*",
+        "%",
+        "a\"b",
+        "ssn.inner",
+        "🔒",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .chain([long.clone()])
+    .collect();
+    let k = mk();
+    let props: Vec<(&str, Value)> = hostile.iter().map(|n| (n.as_str(), text("v"))).collect();
+    let id = readable_by_bob(&k, &props);
+    // the rule names "ssn", the literal "*", the zero-width one and the long one
+    let hide = ["ssn", "*", "ss\u{200b}n", long.as_str()];
+    deny(&k, "bob", "person", "properties", &hide);
+    let seen = k.get(bob(), &id).unwrap();
+    for n in &hostile {
+        assert_eq!(
+            seen.properties.contains_key(n),
+            !hide.contains(&n.as_str()),
+            "{:?}",
+            n.chars().take(20).collect::<String>()
+        );
+    }
+    // bob may still write what he sees, and never a hidden name
+    let writes = |name: &str| {
+        let head = k.get(admin(), &id).unwrap();
+        let mut req = RememberRequest::create(bob(), meta("person", None));
+        req.koid = Some(id);
+        req.expected_version = Some(head.version);
+        req.properties.insert(name.into(), text("w"));
+        k.remember(req)
+    };
+    for n in &hostile {
+        let r = writes(n);
+        if hide.contains(&n.as_str()) {
+            assert!(
+                matches!(r, Err(KError::PropertyDenied { .. })),
+                "{:?}: {r:?}",
+                n.chars().take(20).collect::<String>()
+            );
+        } else {
+            assert!(
+                !matches!(r, Err(KError::PropertyDenied { .. })),
+                "{:?}: {r:?}",
+                n.chars().take(20).collect::<String>()
+            );
+        }
+    }
+}
