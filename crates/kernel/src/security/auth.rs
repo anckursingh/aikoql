@@ -422,8 +422,10 @@ impl AuthManager {
         if action == Action::Read && subject.tenant.is_some() && tenant.is_none() {
             return Err(out_of_scope());
         }
-        let is_admin = subject.is_admin();
         let principals = self.effective_principals(subject);
+        // admin is a role, held directly or inherited, never a name: a subject called "admin"
+        // without the role is no admin (principals hold the name too)
+        let is_admin = subject.is_admin() || self.effective_roles(subject).contains("admin");
         // POLICY-ENF: an explicit deployed Deny overrides ownership and admin.
         self.check_denies(subject, &principals, tenant, koid, type_name, action)?;
         // T-55 (POC-3 P3-009 MEDIUM): a tenant-less READ is confined to
@@ -431,18 +433,10 @@ impl AuthManager {
         // leaking every tenant's head. Only an explicit admin role (direct
         // or inherited) is the global channel; ownership alone does not
         // bypass — the tenant pin is the door for an unscoped principal.
-        if action == Action::Read
-            && subject.tenant.is_none()
-            && tenant.is_some()
-            && !is_admin
-            && !principals.contains("admin")
-        {
+        if action == Action::Read && subject.tenant.is_none() && tenant.is_some() && !is_admin {
             return Err(out_of_scope());
         }
         if subject.name == security.owner || is_admin {
-            return Ok(());
-        }
-        if principals.contains("admin") {
             return Ok(());
         }
         if let Some(allowed) = Self::eval_acl(&security.acl, &principals, action) {

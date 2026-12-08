@@ -1,0 +1,9 @@
+{
+  "id": "kernel-admin-is-a-role",
+  "pre_fix_commit": "a010cf39916fb5fdd66a00a414480aefe544ae26",
+  "command": "cargo test -p aikoql-kernel --test conformance a_subject_named_admin",
+  "captured_at": "2026-12-08T22:24:27Z",
+  "captured_head": "a010cf39916fb5fdd66a00a414480aefe544ae26",
+  "exit_code": 101,
+  "note": "The kernel counted the subject's own name among its principals and treated a principal called admin as an admin, so a demoted bootstrap account named admin read every tenant and every row. Admin is now the role only, held directly or inherited."
+}
