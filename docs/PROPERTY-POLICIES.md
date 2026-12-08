@@ -71,6 +71,11 @@ a Deny of the whole type, which also fails closed.
   triggers' scans. They return only names, counts and ids to a caller. A
   source mapping that copies a column into another class carries the value
   there: give that class its own rule.
+- The rules are enforced at the server's wire (MCP, REST, Studio). Rust code
+  that embeds the kernel is trusted like an admin: it can build an internal
+  subject, and the kernel's job methods take a job id with no caller, so an
+  embedding server must check that a job belongs to its caller, as the MCP
+  tools do.
 - An erase follows "derived from" links even when a rule hides them, because
   an erasure must reach everything derived from the record.
 - `prove` withholds the chain head hash from a reader any property rule
