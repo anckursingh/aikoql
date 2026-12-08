@@ -64,6 +64,12 @@ pub fn route_v1(
         }
     }
 
+    // the tenant a call names is checked against the signed-in user before any route runs
+    let tenant = match tenant_gate(method, path, &folded_body, token.as_deref(), sessions) {
+        Ok(t) => t,
+        Err((code, body)) => return json_response(code, &body),
+    };
+
     let result: Result<J, String> = route_inner(
         method,
         path,
@@ -72,6 +78,7 @@ pub fn route_v1(
         db_path,
         sessions,
         token.as_deref(),
+        tenant.as_deref(),
         admin,
     );
 
@@ -140,6 +147,7 @@ fn route_inner(
     db_path: &str,
     sessions: &Mutex<HashMap<String, crate::HttpSession>>,
     token: Option<&str>,
+    tenant: Option<&str>,
     admin: Option<&dyn aikoql_storage_v2::engine::StorageAdminApi>,
 ) -> Result<J, String> {
     let need_auth = || check_auth(token, sessions);
@@ -148,7 +156,17 @@ fn route_inner(
             serde_json::from_str(body).unwrap_or(J::Null),
             token,
             sessions,
+            tenant,
         )
+    };
+    // the session's subject, confined to the checked tenant
+    let scoped = || {
+        crate::http::validate_token(token, sessions)
+            .map(|s| match tenant {
+                Some(t) => s.in_tenant(t),
+                None => s,
+            })
+            .ok_or("login required")
     };
 
     // routes match on the path alone; the graph route reads the query string itself
@@ -202,6 +220,16 @@ fn route_inner(
             need_auth()?;
             Ok(crate::chat::chat_status())
         }
+        ("GET", "/api/v1/tenants") => {
+            need_auth()?;
+            // what the console offers in its tenant picker: an admin every tenant the data
+            // holds, anyone else the tenants they were given
+            let tenants = match tenant_access(token, sessions) {
+                Some(TenantAccess::Only(ts)) => ts,
+                _ => tenants_in_data(k)?,
+            };
+            Ok(json!({ "tenants": tenants }))
+        }
         ("GET", "/api/v1/ontology") => {
             need_auth()?;
             tool_get_ontology(k, &args())
@@ -221,13 +249,13 @@ fn route_inner(
 
         ("GET", p) if p.starts_with("/api/v1/schema") => {
             need_auth()?;
-            schema_endpoint(k).and_then(|s| serde_json::from_str(&s).map_err(|e| e.to_string()))
+            schema_endpoint(k, &scoped()?)
+                .and_then(|s| serde_json::from_str(&s).map_err(|e| e.to_string()))
         }
         ("GET", p) if p.starts_with("/api/v1/graph") => {
             need_auth()?;
-            // P3-M1 (auth006): graph executes as the session principal.
-            let subj = crate::http::validate_token(token, sessions).ok_or("login required")?;
-            graph_api(k, path, &subj)
+            // P3-M1 (auth006): graph executes as the session principal, in the checked tenant.
+            graph_api(k, path, &scoped()?)
                 .and_then(|s| serde_json::from_str(&s).map_err(|e| e.to_string()))
         }
 
@@ -273,17 +301,26 @@ fn route_inner(
         ("GET", p) if p.starts_with("/api/v1/explain/") => {
             need_auth()?;
             let hex = p.strip_prefix("/api/v1/explain/").unwrap_or("");
-            tool_explain(k, &with_principal(json!({"koid": hex}), token, sessions))
+            tool_explain(
+                k,
+                &with_principal(json!({"koid": hex}), token, sessions, tenant),
+            )
         }
         ("GET", p) if p.starts_with("/api/v1/get/") => {
             need_auth()?;
             let hex = p.strip_prefix("/api/v1/get/").unwrap_or("");
-            tool_get(k, &with_principal(json!({"koid": hex}), token, sessions))
+            tool_get(
+                k,
+                &with_principal(json!({"koid": hex}), token, sessions, tenant),
+            )
         }
         ("GET", p) if p.starts_with("/api/v1/trace/") => {
             need_auth()?;
             let hex = p.strip_prefix("/api/v1/trace/").unwrap_or("");
-            tool_trace(k, &with_principal(json!({"koid": hex}), token, sessions))
+            tool_trace(
+                k,
+                &with_principal(json!({"koid": hex}), token, sessions, tenant),
+            )
         }
 
         ("POST", "/api/v1/remember") => {
@@ -454,7 +491,7 @@ fn route_inner(
                 .unwrap_or("");
             tool_document_status(
                 k,
-                &with_principal(json!({"koid": koid_hex}), token, sessions),
+                &with_principal(json!({"koid": koid_hex}), token, sessions, tenant),
                 db_path,
             )
         }
@@ -748,7 +785,7 @@ fn tenants_of_json(v: &J) -> Result<Vec<String>, (String, String, String)> {
     let bad = || {
         json_response(
             400,
-            &json!({"error": "tenants must be a list of names of 1 to 128 characters, with no control characters or surrounding spaces"}),
+            &json!({"error": "tenants must be a list of names of 1 to 128 characters, with no control characters or surrounding spaces, outside aikoql:"}),
         )
     };
     v.as_array()
@@ -997,6 +1034,7 @@ fn with_principal(
     mut a: J,
     token: Option<&str>,
     sessions: &Mutex<HashMap<String, crate::HttpSession>>,
+    tenant: Option<&str>,
 ) -> J {
     // REST is a network surface: the server, not the body, decides this
     if !a.is_object() {
@@ -1017,7 +1055,115 @@ fn with_principal(
             obj.insert("roles".into(), json!(s.roles.clone()));
         }
     }
+    // the tenant the gate checked, and no other: a tool reads exactly what was allowed
+    if let Some(o) = a.as_object_mut() {
+        match tenant {
+            Some(t) => o.insert("tenant".into(), json!(t)),
+            None => o.remove("tenant"),
+        };
+    }
     a
+}
+
+/// Every tenant a live object belongs to, sorted.
+fn tenants_in_data(k: &Kernel) -> Result<Vec<String>, String> {
+    let ctx = crate::KnowledgeContext::from(crate::Subject::with_roles("tenant-list", &["admin"]));
+    let mut out = std::collections::BTreeSet::new();
+    for (koid, _, _, state) in k.scan_heads().map_err(|e| e.to_string())? {
+        if state == crate::LifecycleState::Deleted {
+            continue;
+        }
+        if let Ok(ko) = k.get(ctx.clone(), &koid) {
+            // the server's own namespace (its catalog) is not a tenant anyone picks
+            if let Some(t) = ko.metadata.tenant.filter(|t| !t.starts_with("aikoql:")) {
+                out.insert(t);
+            }
+        }
+    }
+    Ok(out.into_iter().collect())
+}
+
+/// What tenants a session may name: any (an admin, by live roles) or only those an admin gave
+/// the user. Both are read on every call, so a change applies to the next request. A user the
+/// store does not hold, or a store that cannot be read, has none.
+enum TenantAccess {
+    Any,
+    Only(Vec<String>),
+}
+
+fn tenant_access(
+    token: Option<&str>,
+    sessions: &Mutex<HashMap<String, crate::HttpSession>>,
+) -> Option<TenantAccess> {
+    let roles = crate::http::live_roles(token, sessions)?;
+    if roles.iter().any(|r| r == "admin") {
+        return Some(TenantAccess::Any);
+    }
+    // justified: Mutex poison is unrecoverable
+    let user = sessions.lock().unwrap().get(token?)?.username.clone();
+    let tenants = crate::session::users()
+        // justified: Mutex poison is unrecoverable
+        .and_then(|s| s.lock().unwrap().tenants_of(&user).ok().flatten())
+        .unwrap_or_default();
+    Some(TenantAccess::Only(tenants))
+}
+
+/// The tenant a call names. A GET names it in its query string, once; anything else in its JSON
+/// body, as a non-empty string (null is none). An empty query value is none, as the console
+/// sends it.
+pub(crate) fn requested_tenant(
+    method: &str,
+    path: &str,
+    body: &J,
+) -> Result<Option<String>, &'static str> {
+    let in_query: Vec<String> = path
+        .split_once('?')
+        .map(|(_, q)| q)
+        .unwrap_or("")
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .filter(|(k, _)| *k == "tenant")
+        .map(|(_, v)| crate::http::url_decode(v))
+        .collect();
+    if method == "GET" {
+        return match in_query.as_slice() {
+            [] => Ok(None),
+            [t] if t.is_empty() => Ok(None),
+            [t] => Ok(Some(t.clone())),
+            _ => Err("invalid tenant: name one tenant"),
+        };
+    }
+    if !in_query.is_empty() {
+        return Err("invalid tenant: name the tenant in the request body");
+    }
+    match body.get("tenant") {
+        None | Some(J::Null) => Ok(None),
+        Some(J::String(t)) if !t.is_empty() => Ok(Some(t.clone())),
+        Some(_) => Err("invalid tenant: must be a non-empty string when provided"),
+    }
+}
+
+/// The REST tenant check: the tenant a call names (see [`requested_tenant`]), if the signed-in
+/// user may use it. A call with no session passes through, to be refused by its route.
+pub(crate) fn tenant_gate(
+    method: &str,
+    path: &str,
+    body: &str,
+    token: Option<&str>,
+    sessions: &Mutex<HashMap<String, crate::HttpSession>>,
+) -> Result<Option<String>, (u16, J)> {
+    let body: J = serde_json::from_str(body).unwrap_or(J::Null);
+    let tenant = requested_tenant(method, path, &body).map_err(|e| (400, json!({ "error": e })))?;
+    if let (Some(t), Some(access)) = (&tenant, tenant_access(token, sessions)) {
+        let allowed = match access {
+            TenantAccess::Any => true,
+            TenantAccess::Only(ts) => ts.contains(t),
+        };
+        if !allowed {
+            return Err((403, json!({"error": "tenant not allowed"})));
+        }
+    }
+    Ok(tenant)
 }
 
 fn openapi_spec() -> Result<J, String> {
@@ -2149,14 +2295,15 @@ mod tests {
             json!({"koid": "x", "subject": "hacker", "roles": ["hacker"]}),
             Some("tok"),
             &sessions,
+            None,
         );
         assert_eq!(a["subject"], "admin");
         assert_eq!(a["roles"], json!(["admin"]));
         // No token → body untouched.
-        let a = with_principal(json!({"subject": "hacker"}), None, &sessions);
+        let a = with_principal(json!({"subject": "hacker"}), None, &sessions, None);
         assert_eq!(a["subject"], "hacker");
         // Unknown token → body untouched.
-        let a = with_principal(json!({"subject": "hacker"}), Some("bogus"), &sessions);
+        let a = with_principal(json!({"subject": "hacker"}), Some("bogus"), &sessions, None);
         assert_eq!(a["subject"], "hacker");
     }
 
@@ -2169,9 +2316,9 @@ mod tests {
             json!({"memory_dir": "/etc"}),
         ] {
             // with no token, an unknown token: the flag is set by the server regardless
-            let a = with_principal(body.clone(), None, &sessions);
+            let a = with_principal(body.clone(), None, &sessions, None);
             assert_eq!(a["confine_paths"], json!(true), "{body}");
-            let a = with_principal(body, Some("bogus"), &sessions);
+            let a = with_principal(body, Some("bogus"), &sessions, None);
             assert_eq!(a["confine_paths"], json!(true));
         }
     }

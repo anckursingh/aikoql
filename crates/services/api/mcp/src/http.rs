@@ -1324,6 +1324,13 @@ pub(crate) fn parse_query_param(path: &str, key: &str) -> String {
 /// a multi-byte character decodes whole, an escape at the very end
 /// decodes, and an invalid escape is kept as written. The hex digits are
 /// read as bytes — a str slice there could split a character and panic.
+/// The console's older read routes, which take their tenant from the query string.
+fn legacy_read(route: &str) -> bool {
+    ["/api/graph", "/api/schema", "/api/explain", "/api/aikoql"]
+        .iter()
+        .any(|p| route.starts_with(p))
+}
+
 pub(crate) fn url_decode(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
@@ -1353,17 +1360,15 @@ pub(crate) fn url_decode(s: &str) -> String {
 // Schema discovery — critical for agent schema-awareness
 // ---------------------------------------------------------------------------
 
-pub(crate) fn schema_endpoint(k: &Kernel) -> Result<String, String> {
+/// The types, their property names, object counts and tenants, as far as `subject` may read
+/// them: an unscoped admin sees everything; anyone else only what the kernel lets them read.
+pub(crate) fn schema_endpoint(k: &Kernel, subject: &Subject) -> Result<String, String> {
     let types = k.list_types().map_err(|e| format!("{}", e))?;
     let heads = k.scan_heads().map_err(|e| format!("{}", e))?;
     let mut schema: serde_json::Map<String, J> = serde_json::Map::new();
 
     // Aggregate property keys per type by scanning live objects.
-    let ctx = KnowledgeContext::from(Subject::scoped(
-        "schema-browser".into(),
-        vec!["admin".into()],
-        None, // unscoped admin — full visibility
-    ));
+    let ctx = KnowledgeContext::from(subject.clone());
     let mut type_props: HashMap<String, HashSet<String>> = HashMap::new();
     let mut type_counts: HashMap<String, usize> = HashMap::new();
     let mut type_tenants: HashMap<String, HashSet<String>> = HashMap::new();
@@ -1669,6 +1674,17 @@ pub(crate) fn handle_http(
     }
 
     let mut set_cookie: Option<String> = None;
+    let legacy_tenant = if legacy_read(route) {
+        api_rest::tenant_gate(method, path, &body_str, token.as_deref(), sessions)
+    } else {
+        Ok(None)
+    };
+    let scoped = |s: Option<Subject>| {
+        s.map(|s| match &legacy_tenant {
+            Ok(Some(t)) => s.in_tenant(t.as_str()),
+            _ => s,
+        })
+    };
     let (status, content_type, body) = match route {
         "/ui" => (
             "200 OK",
@@ -1785,23 +1801,38 @@ pub(crate) fn handle_http(
                 json!({"ok": true}).to_string(),
             )
         }
+        // the console's older read routes check the tenant a call names, as /api/v1 does
+        _p if legacy_read(route) && legacy_tenant.is_err() => {
+            let (code, body) = legacy_tenant.clone().err().unwrap_or((400, J::Null));
+            (
+                if code == 403 {
+                    "403 Forbidden"
+                } else {
+                    "400 Bad Request"
+                },
+                "application/json",
+                body.to_string(),
+            )
+        }
         // P3-M1 (auth005/auth006): the pre-v1 route aliases are part of the
         // same surface — session required, and graph runs as the session's
         // subject (never the old hardcoded graph-browser admin).
-        _p if route.starts_with("/api/graph") => match validate_token(token.as_deref(), sessions) {
-            Some(s) => match graph_api(k, path, &s) {
-                Ok(b) => ("200 OK", "application/json", b),
-                Err(e) => ("500 Internal Server Error", "text/plain", e),
-            },
-            None => (
-                "401 Unauthorized",
-                "application/json",
-                json!({"error": "login required"}).to_string(),
-            ),
-        },
+        _p if route.starts_with("/api/graph") => {
+            match scoped(validate_token(token.as_deref(), sessions)) {
+                Some(s) => match graph_api(k, path, &s) {
+                    Ok(b) => ("200 OK", "application/json", b),
+                    Err(e) => ("500 Internal Server Error", "text/plain", e),
+                },
+                None => (
+                    "401 Unauthorized",
+                    "application/json",
+                    json!({"error": "login required"}).to_string(),
+                ),
+            }
+        }
         _p if route.starts_with("/api/schema") => {
-            match validate_token(token.as_deref(), sessions) {
-                Some(_) => match schema_endpoint(k) {
+            match scoped(validate_token(token.as_deref(), sessions)) {
+                Some(s) => match schema_endpoint(k, &s) {
                     Ok(b) => ("200 OK", "application/json", b),
                     Err(e) => (
                         "500 Internal Server Error",
@@ -1836,24 +1867,12 @@ pub(crate) fn handle_http(
             ),
         },
         _p if route.starts_with("/api/aikoql") => {
-            let session = validate_token(token.as_deref(), sessions);
+            // R9: the REST subject is scoped to the checked tenant — the kernel confines every
+            // read/write to that tenant's objects
+            let session = scoped(validate_token(token.as_deref(), sessions));
             if let Some(session) = session {
                 let query = parse_query_param(path, "query");
-                let tenant = {
-                    let t = parse_query_param(path, "tenant");
-                    if t.is_empty() {
-                        None
-                    } else {
-                        Some(t)
-                    }
-                };
-                // R9: scope the REST subject to the requested tenant — the
-                // kernel confines every read/write to that tenant's objects.
-                let session = match &tenant {
-                    Some(t) => session.in_tenant(t),
-                    None => session,
-                };
-                let tenant_deref = tenant.as_deref();
+                let tenant_deref = legacy_tenant.as_ref().ok().and_then(|t| t.as_deref());
                 match aikoql_endpoint(k, &query, &session, tenant_deref, ontology) {
                     Ok(b) => ("200 OK", "application/json", b),
                     Err(e) => (

@@ -68,10 +68,14 @@ pub(crate) struct UserRow {
     pub tenants: Vec<String>,
 }
 
-/// Whether `t` may be stored as a tenant name: 1 to 128 bytes, no control characters and no
-/// leading or trailing space. Names are compared exactly; nothing is normalised.
+/// Whether `t` may be stored as a tenant name: 1 to 128 bytes, no control characters, no
+/// leading or trailing space, and not in the server's own `aikoql:` namespace (its catalog lives
+/// there). Names are compared exactly; nothing is normalised.
 pub(crate) fn valid_tenant(t: &str) -> bool {
-    (1..=128).contains(&t.len()) && t.trim() == t && !t.chars().any(char::is_control)
+    (1..=128).contains(&t.len())
+        && t.trim() == t
+        && !t.chars().any(char::is_control)
+        && !t.starts_with("aikoql:")
 }
 
 /// A stored row: [`UserRow`] plus the break-glass hash.
@@ -308,7 +312,7 @@ impl UserStore {
     pub(crate) fn set_tenants(&self, sub: &str, tenants: &[String]) -> UserResult<bool> {
         if let Some(bad) = tenants.iter().find(|t| !valid_tenant(t)) {
             return Err(invalid(format!(
-                "invalid tenant {bad:?}: 1 to 128 characters, no control characters or surrounding spaces"
+                "invalid tenant {bad:?}: 1 to 128 characters, no control characters or surrounding spaces, outside aikoql:"
             )));
         }
         let Some(mut row) = self.get(sub)? else {
@@ -522,7 +526,15 @@ mod tests {
             .unwrap();
         store.set_tenants("bob", &v(&["acme"])).unwrap();
         let long = "a".repeat(129);
-        for bad in ["", " acme", "acme ", "a\nb", "a\u{0}b", long.as_str()] {
+        for bad in [
+            "",
+            " acme",
+            "acme ",
+            "a\nb",
+            "a\u{0}b",
+            "aikoql:catalog",
+            long.as_str(),
+        ] {
             assert!(
                 store.set_tenants("bob", &[bad.to_string()]).is_err(),
                 "{bad:?} must be refused"
