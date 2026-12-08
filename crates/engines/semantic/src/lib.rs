@@ -507,8 +507,28 @@ mod tests {
     }
 
     fn remember_body(k: &Kernel, subj: &Subject, type_name: &str, body: &str) -> KOID {
-        let mut props = PropertyMap::new();
-        props.insert("body".into(), Value::Text(body.into()));
+        let props = if type_name == "Ontology" {
+            // the kernel refuses an ontology that does not decode, so write a one-class one
+            aikoql_kernel::OntologyDef {
+                namespace: "test".into(),
+                version: "1".into(),
+                classes: [(
+                    "Thing".to_string(),
+                    aikoql_kernel::ClassDef {
+                        name: "Thing".into(),
+                        description: Some(body.into()),
+                        ..Default::default()
+                    },
+                )]
+                .into(),
+                ..Default::default()
+            }
+            .to_property_map()
+        } else {
+            let mut props = PropertyMap::new();
+            props.insert("body".into(), Value::Text(body.into()));
+            props
+        };
         k.remember(RememberRequest {
             context: subj.into(),
             koid: None,
