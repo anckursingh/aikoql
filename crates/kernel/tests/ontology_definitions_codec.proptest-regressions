@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 328a95dcc8ad5ca7f08e03d9cc201d29e6ada2b97d4cb5151f2c32986b722df4 # shrinks to def = OntologyDef { namespace: "shop", version: "1", schema_version: None, origin: None, origin_inferred: None, classes: {"Order": ClassDef { name: "Order", parent: None, description: None, properties: ["amount"], extra: Extra({}) }}, relationships: {}, property_defs: {"amount": PropertyDef { name: "amount", value_type: "Float", required: false, nullable: false, unit: None, currency: None, decimal: None, extra: Extra({}) }}, mappings: [], terms: [], metrics: [], dimensions: [], rules: [], constraints: [ConstraintDef { id: "a", check: AllowedValues { property: Class("a"), values: [" "] }, severity: Error, status: Discovered }], extra: Extra({}) }
