@@ -515,3 +515,34 @@ impl MetricExpr {
         Value::Map(m)
     }
 }
+
+// ---- types ------------------------------------------------------------------------------------
+
+/// The kind of value an expression gives.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Int,
+    /// Exactly `precision` digits, `scale` of them after the point; precision is at most 38.
+    Decimal {
+        precision: u32,
+        scale: u32,
+    },
+    /// Only from a float property or an explicit cast.
+    Float,
+    Text,
+    Bool,
+    Date,
+    /// A point in time; time zones apply when it is bucketed.
+    Timestamp,
+    /// The null literal, before it meets a typed operand.
+    Null,
+}
+
+/// What an expression gives: its kind, unit or currency, and whether it may be null.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SemType {
+    pub kind: Kind,
+    pub unit: Option<String>,
+    pub currency: Option<String>,
+    pub nullable: bool,
+}

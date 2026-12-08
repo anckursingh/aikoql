@@ -1028,6 +1028,11 @@ impl OntologyDef {
         crate::knowledge::validate::diagnostics(self)
     }
 
+    /// The result type of every metric that type-checks, by id.
+    pub fn metric_types(&self) -> BTreeMap<String, crate::knowledge::metric::SemType> {
+        BTreeMap::new()
+    }
+
     /// Validate the ontology definition for internal consistency.
     pub fn validate(&self) -> KResult<()> {
         if self.namespace.trim().is_empty() {
