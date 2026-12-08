@@ -1841,7 +1841,8 @@ impl Kernel {
         Ok(())
     }
 
-    /// Objects served with something a rule hides removed, since this kernel opened.
+    /// Objects masked while answering since this kernel opened: a search or
+    /// filtered scan masks every object it considers, not only those returned.
     pub fn masked_objects_served(&self) -> u64 {
         self.auth.read().unwrap().masked_objects_served()
     }
@@ -5015,6 +5016,11 @@ impl Kernel {
                 }
             }
         }
+        // the chain head commits to every payload: with the rest of a masked
+        // object known, it checks a guess at a hidden value, as trace's hashes would
+        if self.masker(&ctx.subject).binds() {
+            prev = [0u8; 32];
+        }
         Ok(Proof {
             claim: *claim,
             events: count,
@@ -5252,7 +5258,8 @@ impl Kernel {
         props: PropertyMap,
         subject: &Subject,
     ) -> KResult<Remembered> {
-        self.remember_trusted(RememberRequest {
+        let wanted = props.clone();
+        let r = self.remember_trusted(RememberRequest {
             context: subject.clone().into(),
             koid: None,
             expected_version: Some(0),
@@ -5276,7 +5283,25 @@ impl Kernel {
             origin: Origin::Human,
             note: Some(format!("Deployed policy: {}", name)),
             referential_policy: ReferentialPolicy::Permissive,
-        })
+        })?;
+        // the name is the policy's identity: a second deploy replays the first,
+        // so a different definition under it would be reported but not in force
+        let head = self.head_object(&r.koid)?;
+        if head
+            .as_ref()
+            .is_some_and(|h| h.lifecycle.state == LifecycleState::Deleted)
+        {
+            return Err(KError::InvalidObject(format!(
+                "the policy named {name} was forgotten and its name stays retired: deploy it under another name"
+            )));
+        }
+        let stored = head.map(|h| h.properties);
+        if stored.as_ref() != Some(&wanted) {
+            return Err(KError::InvalidObject(format!(
+                "a policy named {name} already exists with another definition: forget it first, or use another name"
+            )));
+        }
+        Ok(r)
     }
 
     /// Evaluate all applicable Policy KOs for a (principal, action, resource_type) tuple.

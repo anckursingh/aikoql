@@ -1082,6 +1082,8 @@ fn what_bob_sees(k: &Kernel, a: KOID, b: KOID, probe: &str) -> String {
     out.push(format!("{:?}", k.history(bob(), &b)));
     out.push(format!("{:?}", k.scan_by_type(&bob(), "person")));
     out.push(format!("{:?}", k.trace(bob(), &b)));
+    out.push(format!("{:?}", k.prove(bob(), &b)));
+    out.push(format!("{:?}", k.explain(bob(), &b, None)));
     out.push(format!(
         "{:?}",
         k.readable_edges(&bob(), &b, None, Direction::Outbound)
@@ -1123,6 +1125,9 @@ fn masked_results_do_not_depend_on_hidden_values() {
     );
     assert!(s1.contains("Alice") && s1.contains("knows"), "{s1}");
     assert!(!s1.contains(probe), "{s1}");
+    for (i, (x, y)) in s1.lines().zip(s2.lines()).enumerate() {
+        assert_eq!(x, y, "line {i} differs");
+    }
     assert_eq!(s1, s2);
 }
 
@@ -1343,6 +1348,25 @@ fn hostile_property_names_are_matched_exactly() {
     let k = mk();
     let props: Vec<(&str, Value)> = hostile.iter().map(|n| (n.as_str(), text("v"))).collect();
     let id = readable_by_bob(&k, &props);
+    // bob may write it too, so a refusal can only be the rule's
+    let head = k.get(admin(), &id).unwrap();
+    let mut grant = RememberRequest::create(admin(), meta("person", None));
+    grant.koid = Some(id);
+    grant.expected_version = Some(head.version);
+    grant.properties = head.properties.clone();
+    grant.security = Some(SecurityDescriptor {
+        owner: "root".into(),
+        acl: [Action::Read, Action::Write]
+            .into_iter()
+            .map(|action| AclEntry {
+                principal: "bob".into(),
+                action,
+                effect: Effect::Allow,
+            })
+            .collect(),
+        classification: None,
+    });
+    k.remember(grant).unwrap();
     // the rule names "ssn", the literal "*", the zero-width one and the long one
     let hide = ["ssn", "*", "ss\u{200b}n", long.as_str()];
     deny(&k, "bob", "person", "properties", &hide);
@@ -1374,7 +1398,7 @@ fn hostile_property_names_are_matched_exactly() {
             );
         } else {
             assert!(
-                !matches!(r, Err(KError::PropertyDenied { .. })),
+                r.is_ok(),
                 "{:?}: {r:?}",
                 n.chars().take(20).collect::<String>()
             );

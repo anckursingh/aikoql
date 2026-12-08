@@ -357,3 +357,124 @@ fn studio_detail_marks_what_a_policy_hides_from_the_reader() {
     let out = crate::http::graph_api(&k, &path, &root).unwrap();
     assert!(!out.contains("hidden_by_policy"), "{out}");
 }
+
+#[test]
+fn redeploying_a_name_never_reports_a_rule_that_is_not_in_force() {
+    let (k, koid, _) = store(false);
+    deploy(&k, json!({"name": "hide-ssn", "properties": ["ssn"]})).unwrap();
+    // the same name with another list: refused, not silently ignored
+    let r = deploy(&k, json!({"name": "hide-ssn", "properties": ["name"]}));
+    assert!(
+        matches!(&r, Err(e) if e.contains("already") && e.contains("hide-ssn")),
+        "{r:?}"
+    );
+    let seen = bob_get(&k, &koid[0]).to_string();
+    assert!(seen.contains("Ann") && !seen.contains(CANARY), "{seen}");
+    // the same definition again is the same policy
+    let again = deploy(&k, json!({"name": "hide-ssn", "properties": ["ssn"]})).unwrap();
+    assert_eq!(again["properties"], json!(["ssn"]), "{again}");
+}
+
+#[test]
+fn a_forgotten_policy_name_is_refused_not_replayed() {
+    let (k, _, _) = store(false);
+    let r = deploy(&k, json!({"name": "hide-ssn", "properties": ["ssn"]})).unwrap();
+    let id = aikoql_kernel::KOID::from_hex(r["koid"].as_str().unwrap()).unwrap();
+    let root = Subject::with_roles("root", &["admin"]);
+    k.forget(root, &id, aikoql_kernel::ForgetMode::Tombstone, None, None)
+        .unwrap();
+    let again = deploy(&k, json!({"name": "hide-ssn", "properties": ["ssn"]}));
+    assert!(
+        matches!(&again, Err(e) if e.contains("forgotten")),
+        "{again:?}"
+    );
+    deploy(&k, json!({"name": "hide-ssn-2", "properties": ["ssn"]})).unwrap();
+}
+
+#[test]
+fn only_the_submitter_may_approve_a_job() {
+    let (k, _, _) = store(false);
+    let alice = json!({"subject": "alice", "roles": ["admin"], "type_name": "Person",
+                       "properties": {"name": "Ann"}});
+    let job = crate::tools::constraints::tool_predict(&k, &alice).unwrap()["job_id"].clone();
+    let approve = |who: J| {
+        let mut a = who;
+        a["job_id"] = job.clone();
+        crate::tools::constraints::tool_approve_job(&k, &a)
+    };
+    let bob = approve(json!({"subject": "bob", "roles": ["admin"]}));
+    assert_eq!(bob, Err(format!("job {job} not found")));
+    // alice reaches the job (a predict job is not approvable: that is the refusal she gets)
+    let own = approve(json!({"subject": "alice", "roles": ["admin"]}));
+    assert!(
+        matches!(&own, Err(e) if e.contains("not a reason job")),
+        "{own:?}"
+    );
+}
+
+#[test]
+fn rest_and_studio_routes_hide_a_hidden_edge_and_value() {
+    let (k, koid, _) = store(true);
+    let bob = Subject::with_roles("bob", &["admin"]);
+    // control: before the edge is hidden, the graph and a walk show it
+    let path = format!("/api/graph?koid={}", koid[0]);
+    let g: J = serde_json::from_str(&crate::http::graph_api(&k, &path, &bob).unwrap()).unwrap();
+    assert_ne!(g["edges"], json!([]), "{g}");
+    let t = crate::tools::knowledge::tool_traverse(
+        &k,
+        &json!({"subject": "bob", "roles": ["admin"], "koid": koid[0], "start": koid[0], "depth": 2}),
+    )
+    .unwrap();
+    assert_ne!(t["hits"], json!([]), "{t}");
+    // a second rule hides the `knows` edge as well
+    let mut r = RememberRequest::create(
+        Subject::with_roles("root", &["admin"]),
+        meta("aikoql:policy"),
+    );
+    for (key, v) in [
+        ("name", "hide-knows"),
+        ("effect", "deny"),
+        ("principal", "admin"),
+        ("action", "read"),
+        ("resource_type", "Person"),
+    ] {
+        r.properties.insert(key.into(), Value::Text(v.into()));
+    }
+    r.properties.insert(
+        "properties".into(),
+        Value::List(vec![Value::Text("knows".into())]),
+    );
+    k.remember(r).unwrap();
+    for id in &koid {
+        for path in [
+            format!("/api/graph?koid={id}&detail=1"),
+            format!("/api/graph?koid={id}"),
+            "/api/graph?type=Person".to_string(),
+        ] {
+            let out = crate::http::graph_api(&k, &path, &bob).unwrap();
+            assert!(!out.contains(CANARY), "{path}: {out}");
+            assert!(out.contains("Ann"), "{path}: the visible stays: {out}");
+            let g: J = serde_json::from_str(&out).unwrap();
+            assert_eq!(g["edges"], json!([]), "{path}: the hidden edge shows");
+            for n in g["nodes"].as_array().unwrap() {
+                let rels = n["relationships"].as_array().map_or(0, |r| r.len());
+                assert_eq!(rels, 0, "{path}: {n}");
+            }
+        }
+        let t = crate::tools::knowledge::tool_traverse(
+            &k,
+            &json!({"subject": "bob", "roles": ["admin"], "koid": id, "start": id, "depth": 2}),
+        );
+        let t = t.unwrap();
+        assert_eq!(t["hits"], json!([]), "traverse from {id}: {t}");
+    }
+    let q = crate::http::aikoql_endpoint(
+        &k,
+        "MATCH Person RETURN *",
+        &bob,
+        None,
+        &crate::OntologyRegistry::empty(),
+    );
+    let q = format!("{q:?}");
+    assert!(q.contains("Ann") && !q.contains(CANARY), "{q}");
+}

@@ -1,0 +1,31 @@
+   Compiling aikoql-kernel v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/kernel)
+   Compiling aikoql-storage-v2 v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/storage/aikoql-v2)
+   Compiling aikoql-compiler v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/compiler)
+   Compiling aikoql-vector v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/engines/vector)
+   Compiling aikoql-graph v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/engines/graph)
+   Compiling aikoql-scheduler v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/engines/scheduler)
+   Compiling aikoql-runtime v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/runtime)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.92s
+     Running tests/property_auth.rs (target/debug/deps/property_auth-36ab79e194aee15c)
+
+running 1 test
+test masked_results_do_not_depend_on_hidden_values ... FAILED
+
+failures:
+
+---- masked_results_do_not_depend_on_hidden_values stdout ----
+
+thread 'masked_results_do_not_depend_on_hidden_values' (29357711) panicked at crates/kernel/tests/property_auth.rs:1129:9:
+assertion `left == right` failed: line 5 differs
+  left: "Ok(Proof { claim: KOID(00000000271000000002000000c0ffee), events: 4, chain_valid: true, head_audit_hash: [221, 211, 182, 192, 179, 11, 213, 73, 211, 222, 108, 58, 100, 233, 182, 38, 212, 7, 138, 214, 225, 98, 102, 131, 228, 94, 178, 34, 198, 129, 228, 14], signatures_verified: true })"
+ right: "Ok(Proof { claim: KOID(00000000271000000002000000c0ffee), events: 4, chain_valid: true, head_audit_hash: [35, 36, 103, 180, 43, 98, 221, 212, 141, 95, 197, 50, 139, 246, 98, 111, 64, 250, 246, 74, 29, 12, 23, 141, 169, 176, 200, 33, 65, 104, 118, 79], signatures_verified: true })"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    masked_results_do_not_depend_on_hidden_values
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 32 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test property_auth`
+EXIT=101

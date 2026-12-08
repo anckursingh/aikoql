@@ -1,0 +1,9 @@
+{
+  "id": "prove-chain-head",
+  "pre_fix_commit": "caf61f527410ece24e794ca32dddf08c719fb4e6",
+  "command": "cargo test -p aikoql-kernel --test property_auth masked_results_do_not",
+  "captured_at": "2026-12-08T08:32:45Z",
+  "captured_head": "caf61f527410ece24e794ca32dddf08c719fb4e6",
+  "exit_code": 101,
+  "note": "prove gave a masked reader the chain head's audit hash, which commits to every payload: two stores differing only in a hidden value answered differently, and with the rest of the object known a low-entropy hidden value could be checked by recomputing the chain."
+}

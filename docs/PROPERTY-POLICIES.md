@@ -53,10 +53,13 @@ a Deny of the whole type, which also fails closed.
 
 ## Operating
 
-- `metrics` reports `masked_objects_served`: how many objects were returned
-  with something removed since the server started.
-- Each tool call's audit line ends with `masked=N` when its answer was
-  masked. The line never names the hidden properties.
+- `metrics` reports `masked_objects_served`: how many objects were masked
+  while answering since the server started. A search or filtered scan masks
+  every object it considers, before it filters, so this counts objects
+  examined, not only objects returned.
+- Each tool call's audit line ends with `masked=N` when masking took part in
+  its answer (N counted the same way). The line never names the hidden
+  properties.
 - A policy change takes effect on the next read, including the results of
   jobs that already finished. The same job request after a change runs
   again under the new rules.
@@ -70,6 +73,9 @@ a Deny of the whole type, which also fails closed.
   there: give that class its own rule.
 - An erase follows "derived from" links even when a rule hides them, because
   an erasure must reach everything derived from the record.
+- `prove` withholds the chain head hash from a reader any property rule
+  binds: the hash commits to every payload, so it could check a guess at a
+  hidden value. The verdicts (`chain_valid`, `signatures_verified`) stay.
 - Hidden property **names** are not secret: the refusal message, the Studio
   badge and the schema views name them.
 - The journal feeds (`subscribe`, `replay`) and the proof export carry no

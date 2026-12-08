@@ -1,0 +1,22 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.62s
+     Running unittests src/main.rs (target/debug/deps/aikoql-b437100c8b8cee05)
+
+running 1 test
+test property_sweep::redeploying_a_name_never_reports_a_rule_that_is_not_in_force ... FAILED
+
+failures:
+
+---- property_sweep::redeploying_a_name_never_reports_a_rule_that_is_not_in_force stdout ----
+
+thread 'property_sweep::redeploying_a_name_never_reports_a_rule_that_is_not_in_force' (29362658) panicked at crates/services/api/mcp/src/property_sweep.rs:367:5:
+Ok(Object {"koid": String("0000000027100000000400000000beef"), "version": Number(1), "name": String("hide-ssn"), "properties": Array [String("name")]})
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    property_sweep::redeploying_a_name_never_reports_a_rule_that_is_not_in_force
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 678 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101
