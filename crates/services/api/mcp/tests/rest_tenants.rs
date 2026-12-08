@@ -468,4 +468,23 @@ fn a_user_reaches_only_the_tenants_they_were_given() {
         "a demoted admin still read as one: {}",
         r.body
     );
+    // a user left with no roles is no one, not the local operator: discovery shows nothing hidden
+    let r = http(
+        port,
+        "PUT",
+        &format!("/api/users/vera/roles?token={admin}"),
+        "",
+        r#"{"roles":[]}"#,
+    );
+    let roleless = r.status == 200;
+    let r = http(
+        port,
+        "POST",
+        "/api/v1/discover-ontology",
+        &promoted,
+        r#"{"preview":true}"#,
+    );
+    assert!(roleless, "an admin may take every role away");
+    assert_eq!(r.status, 403, "{}", r.body);
+    assert!(!shows_hidden(&r), "discovery: {}", r.body);
 }

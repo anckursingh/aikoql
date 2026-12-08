@@ -1464,6 +1464,14 @@ fn m2_a_non_admin_without_a_tenant_discovers_only_untenanted_types() {
         serde_json::json!(["shared_doc"]),
         "schema: {schema}"
     );
+    // no roles over REST (which confines paths) is no one, not the operator
+    let rest = serde_json::json!({"roles": [], "confine_paths": true, "preview": true});
+    let got = m2_types(&crate::tools::tool_discover_ontology(&k, &rest).expect("discover"));
+    assert_eq!(
+        got,
+        vec!["shared_doc".to_string()],
+        "roleless REST: {got:?}"
+    );
     // the local operator (no roles, over stdio) keeps the platform view
     let operator = serde_json::json!({"preview": true});
     let got = m2_types(&crate::tools::tool_discover_ontology(&k, &operator).expect("discover"));
