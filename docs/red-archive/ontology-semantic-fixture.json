@@ -1,0 +1,9 @@
+{
+  "id": "ontology-semantic-fixture",
+  "pre_fix_commit": "b5eaea54b56f47257c2a58f6ee4e37545a6ce420",
+  "command": "cargo test -p aikoql-semantic --lib semantic_engine_does_not_re_version_ontology_definitions",
+  "captured_at": "2026-12-08T19:26:13Z",
+  "captured_head": "b5eaea54b56f47257c2a58f6ee4e37545a6ce420",
+  "exit_code": 101,
+  "note": "Captured at the commit before the fixture fix: the semantic engine test saved an Ontology object holding only a body, which the kernel write gate added in this PR refuses (no class). The fixture now saves a valid one-class ontology; the assertion is unchanged."
+}

@@ -1,0 +1,9 @@
+{
+  "id": "ontology-timestamp-multibyte",
+  "pre_fix_commit": "7703f1d80c1a6e136bde5b453267baa82fb28997",
+  "command": "cargo test -p aikoql-kernel --test ontology_metric_fuzz a_stored_timestamp_with_a_multibyte",
+  "captured_at": "2026-12-08T19:23:34Z",
+  "captured_head": "7703f1d80c1a6e136bde5b453267baa82fb28997",
+  "exit_code": 101,
+  "note": "A stored timestamp literal whose last six bytes cut through a multibyte character panicked the decoder in is_timestamp (byte-offset split_at) instead of refusing the ontology. Fixed by refusing non-ASCII timestamps before splitting."
+}

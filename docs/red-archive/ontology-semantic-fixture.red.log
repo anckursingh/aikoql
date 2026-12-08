@@ -1,0 +1,211 @@
+   Compiling memchr v2.8.3
+   Compiling syn v2.0.119
+   Compiling libm v0.2.16
+   Compiling either v1.17.0
+   Compiling futures-core v0.3.33
+   Compiling zeroize v1.9.0
+   Compiling bytes v1.12.1
+   Compiling futures-sink v0.3.33
+   Compiling bytemuck_derive v1.12.0
+   Compiling slab v0.4.12
+   Compiling socket2 v0.6.5
+   Compiling futures-channel v0.3.33
+   Compiling mio v1.2.2
+   Compiling smallvec v1.15.2
+   Compiling rayon v1.12.0
+   Compiling futures-io v0.3.33
+   Compiling displaydoc v0.2.7
+   Compiling serde_json v1.0.157
+   Compiling equivalent v1.0.2
+   Compiling tokio v1.53.1
+   Compiling reborrow v0.5.5
+   Compiling pulp-wasm-simd-flag v0.1.1
+   Compiling indexmap v2.14.0
+   Compiling aho-corasick v1.1.5
+   Compiling raw-cpuid v11.6.0
+   Compiling num-traits v0.2.19
+   Compiling bytemuck v1.25.2
+   Compiling litemap v0.8.2
+   Compiling writeable v0.6.3
+   Compiling cipher v0.4.4
+   Compiling dyn-stack v0.13.2
+   Compiling regex-automata v0.4.18
+   Compiling num-complex v0.4.6
+   Compiling http v1.5.0
+   Compiling utf8_iter v1.0.4
+   Compiling pulp v0.22.3
+   Compiling tracing-core v0.1.36
+   Compiling percent-encoding v2.3.2
+   Compiling icu_properties_data v2.2.0
+   Compiling icu_normalizer_data v2.2.0
+   Compiling rustls-pki-types v1.15.1
+   Compiling http-body v1.1.0
+   Compiling memmap2 v0.9.11
+   Compiling core-foundation-sys v0.8.7
+   Compiling nom v7.1.3
+   Compiling rustls v0.23.46
+   Compiling atomic-waker v1.1.2
+   Compiling tower-service v0.3.3
+   Compiling try-lock v0.2.5
+   Compiling system-configuration-sys v0.6.0
+   Compiling core-foundation v0.9.4
+   Compiling want v0.3.1
+   Compiling rustls-webpki v0.103.16
+   Compiling httparse v1.10.1
+   Compiling form_urlencoded v1.2.3
+   Compiling aes v0.8.4
+   Compiling synstructure v0.13.2
+   Compiling darling_core v0.23.0
+   Compiling darling_core v0.20.11
+   Compiling prettyplease v0.2.37
+   Compiling chacha20 v0.9.1
+   Compiling ctr v0.9.2
+   Compiling itertools v0.14.0
+   Compiling allocator-api2 v0.2.21
+   Compiling aes-gcm v0.10.3
+   Compiling tokio-util v0.7.19
+   Compiling regex v1.13.1
+   Compiling hashbrown v0.16.1
+   Compiling zerocopy-derive v0.8.56
+   Compiling zerofrom-derive v0.1.7
+   Compiling yoke-derive v0.8.2
+   Compiling futures-macro v0.3.33
+   Compiling zerovec-derive v0.11.3
+   Compiling thiserror-impl v1.0.69
+   Compiling enum-as-inner v0.6.1
+   Compiling futures-util v0.3.33
+   Compiling tracing-attributes v0.1.31
+   Compiling zerofrom v0.1.8
+   Compiling zerocopy v0.8.56
+   Compiling darling_macro v0.23.0
+   Compiling darling_macro v0.20.11
+   Compiling chacha20poly1305 v0.10.1
+   Compiling yoke v0.8.3
+   Compiling thiserror v1.0.69
+   Compiling system-configuration v0.7.0
+   Compiling darling v0.23.0
+   Compiling darling v0.20.11
+   Compiling zerovec v0.11.6
+   Compiling sysctl v0.6.0
+   Compiling zerotrie v0.2.4
+   Compiling bon-macros v3.9.3
+   Compiling ordered-float v5.3.0
+   Compiling tracing v0.1.44
+   Compiling sync_wrapper v1.0.2
+   Compiling onig_sys v69.9.3
+   Compiling num_cpus v1.17.0
+   Compiling base64 v0.22.1
+   Compiling h2 v0.4.20
+   Compiling unicode-width v0.2.2
+   Compiling tinystr v0.8.3
+   Compiling potential_utf v0.1.5
+   Compiling ipnet v2.12.1
+   Compiling typed-path v0.12.3
+   Compiling tower-layer v0.3.3
+   Compiling icu_locale_core v2.2.0
+   Compiling icu_collections v2.2.0
+   Compiling console v0.15.11
+   Compiling tantivy-query-grammar v0.27.0
+   Compiling tantivy-sstable v0.27.0
+   Compiling icu_provider v2.2.0
+   Compiling icu_properties v2.2.0
+   Compiling icu_normalizer v2.2.0
+   Compiling zip v7.2.0
+   Compiling tokio-rustls v0.26.4
+   Compiling tower v0.5.3
+   Compiling ppv-lite86 v0.2.21
+   Compiling hyper v1.11.0
+   Compiling rand_chacha v0.9.0
+   Compiling rand_chacha v0.3.1
+   Compiling rand v0.9.5
+   Compiling idna_adapter v1.2.2
+   Compiling derive_builder_core v0.20.2
+   Compiling rand v0.8.7
+   Compiling idna v1.1.0
+   Compiling portable-atomic v1.14.0
+   Compiling rand_distr v0.5.1
+   Compiling url v2.5.9
+   Compiling bon v3.9.3
+   Compiling aikoql-kernel v0.5.2 (/private/tmp/claude-501/-Users-pukku-coding-aikoql--claude-worktrees-feature-enterprise-tiers/ea015b83-c5f1-4c50-a55a-4cc452ed6780/scratchpad/red-sem/crates/kernel)
+   Compiling tantivy-columnar v0.27.0
+   Compiling hyper-util v0.1.20
+   Compiling half v2.7.1
+   Compiling safetensors v0.7.0
+   Compiling accelerate-src v0.3.2
+   Compiling webpki-roots v1.0.11
+   Compiling esaxx-rs v0.1.10
+   Compiling option-ext v0.2.0
+   Compiling ryu v1.0.23
+   Compiling gemm-common v0.19.0
+   Compiling float8 v0.6.1
+   Compiling number_prefix v0.4.0
+   Compiling bit-vec v0.8.0
+   Compiling indicatif v0.17.11
+   Compiling serde_urlencoded v0.7.1
+   Compiling gemm-f32 v0.19.0
+   Compiling gemm-c64 v0.19.0
+   Compiling gemm-f64 v0.19.0
+   Compiling gemm-c32 v0.19.0
+   Compiling hyper-rustls v0.27.9
+   Compiling gemm-f16 v0.19.0
+   Compiling tantivy v0.27.0
+   Compiling bit-set v0.8.0
+   Compiling gemm v0.19.0
+   Compiling dirs-sys v0.5.0
+   Compiling candle-core v0.9.2
+   Compiling tower-http v0.6.11
+   Compiling derive_builder_macro v0.20.2
+   Compiling fast-hnsw v1.0.1
+   Compiling futures-executor v0.3.33
+   Compiling monostate-impl v0.1.18
+   Compiling http-body-util v0.1.5
+   Compiling itertools v0.11.0
+   Compiling encoding_rs v0.8.35
+   Compiling mime v0.3.17
+   Compiling base64 v0.13.1
+   Compiling unicode-segmentation v1.13.3
+   Compiling macro_rules_attribute v0.2.3
+   Compiling monostate v0.1.18
+   Compiling futures v0.3.33
+   Compiling spm_precompiled v0.1.4
+   Compiling derive_builder v0.20.2
+   Compiling dirs v6.0.0
+   Compiling rayon-cond v0.3.0
+   Compiling reqwest v0.12.28
+   Compiling fancy-regex v0.17.0
+   Compiling unicode-normalization-alignments v0.1.12
+   Compiling itertools v0.12.1
+   Compiling serde_plain v1.0.2
+   Compiling unicode_categories v0.1.1
+   Compiling lazy_static v1.5.0
+   Compiling aikoql-storage-v2 v0.5.2 (/private/tmp/claude-501/-Users-pukku-coding-aikoql--claude-worktrees-feature-enterprise-tiers/ea015b83-c5f1-4c50-a55a-4cc452ed6780/scratchpad/red-sem/crates/storage/aikoql-v2)
+   Compiling hf-hub v0.4.3
+   Compiling onig v6.5.3
+   Compiling tokenizers v0.20.4
+   Compiling candle-nn v0.9.2
+   Compiling candle-transformers v0.9.2
+   Compiling aikoql-vector v0.5.2 (/private/tmp/claude-501/-Users-pukku-coding-aikoql--claude-worktrees-feature-enterprise-tiers/ea015b83-c5f1-4c50-a55a-4cc452ed6780/scratchpad/red-sem/crates/engines/vector)
+   Compiling aikoql-scheduler v0.5.2 (/private/tmp/claude-501/-Users-pukku-coding-aikoql--claude-worktrees-feature-enterprise-tiers/ea015b83-c5f1-4c50-a55a-4cc452ed6780/scratchpad/red-sem/crates/engines/scheduler)
+   Compiling aikoql-semantic v0.5.2 (/private/tmp/claude-501/-Users-pukku-coding-aikoql--claude-worktrees-feature-enterprise-tiers/ea015b83-c5f1-4c50-a55a-4cc452ed6780/scratchpad/red-sem/crates/engines/semantic)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 23.67s
+     Running unittests src/lib.rs (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/target/debug/deps/aikoql_semantic-b6a59faf2f0ed9ae)
+
+running 1 test
+test tests::semantic_engine_does_not_re_version_ontology_definitions ... FAILED
+
+failures:
+
+---- tests::semantic_engine_does_not_re_version_ontology_definitions stdout ----
+
+thread 'tests::semantic_engine_does_not_re_version_ontology_definitions' (30954197) panicked at crates/engines/semantic/src/lib.rs:532:10:
+called `Result::unwrap()` on an `Err` value: InvalidObject("ontology must define at least one class")
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    tests::semantic_engine_does_not_re_version_ontology_definitions
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 49 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql-semantic --lib`
+EXIT=101

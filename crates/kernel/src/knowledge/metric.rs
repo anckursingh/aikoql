@@ -215,6 +215,10 @@ pub(crate) fn is_date(s: &str) -> bool {
 
 /// Whether `s` is an RFC 3339 timestamp with `Z` or a `±HH:MM` offset.
 pub(crate) fn is_timestamp(s: &str) -> bool {
+    // RFC 3339 is ASCII; checking first also keeps the byte-offset split below on a char boundary
+    if !s.is_ascii() {
+        return false;
+    }
     let Some((date, rest)) = s.split_once('T') else {
         return false;
     };
