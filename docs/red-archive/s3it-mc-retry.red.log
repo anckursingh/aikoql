@@ -1,0 +1,16 @@
+F.
+======================================================================
+FAIL: test_a_server_still_starting_is_retried (__main__.S3ItRetry.test_a_server_still_starting_is_retried)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/scripts/test_s3_it.py", line 61, in test_a_server_still_starting_is_retried
+    self.assertEqual(r.returncode, 0, r.stderr)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 1 != 0 : mc: <ERROR> Unable to initialize new alias from the provided credentials. Server not initialized yet, please try again.
+
+
+----------------------------------------------------------------------
+Ran 2 tests in 0.384s
+
+FAILED (failures=1)
+EXIT=1

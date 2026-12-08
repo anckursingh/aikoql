@@ -46,6 +46,15 @@ trap stop EXIT
 
 free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])'; }
 wait_up() { for _ in $(seq 1 75); do curl -sf "$1" >/dev/null 2>&1 && return 0; sleep 0.2; done; echo "s3-it: $1 never came up" >&2; exit 1; }
+# MinIO answers its ready check before its logins exist ("Server not initialized yet")
+mc_alias() {
+  for _ in $(seq 1 75); do
+    mc alias set s3it "$1" "$AWS_ACCESS_KEY_ID" "$AWS_SECRET_ACCESS_KEY" >/dev/null 2>&1 && return 0
+    sleep "${S3_IT_RETRY_PAUSE:-0.2}"
+  done
+  echo "s3-it: $1 never accepted the test credentials" >&2
+  exit 1
+}
 
 run_tests() {
   cd "$root"
@@ -78,7 +87,7 @@ for backend in ${S3_IT_BACKEND:-minio}; do
         minio server --quiet --address "127.0.0.1:$port" --console-address "127.0.0.1:0" "$data" >/dev/null 2>&1 &
       pid=$!
       wait_up "$AIKOQL_TEST_S3_ENDPOINT/minio/health/ready"
-      mc alias set s3it "$AIKOQL_TEST_S3_ENDPOINT" "$AWS_ACCESS_KEY_ID" "$AWS_SECRET_ACCESS_KEY" >/dev/null
+      mc_alias "$AIKOQL_TEST_S3_ENDPOINT"
       mc mb --ignore-existing "s3it/$AIKOQL_TEST_S3_BUCKET" >/dev/null
       ;;
     moto)
