@@ -1054,9 +1054,16 @@ fn with_principal(
         unreachable!("made an object above")
     };
     // the roles the user store holds now, not those of sign-in: a demotion reaches every tool
-    if let Some(s) = crate::http::validate_token(token, sessions) {
-        o.insert("subject".into(), json!(s.name));
-        o.insert("roles".into(), json!(s.roles));
+    // and without a live session the body names no one: the identity is never the caller's to write
+    match crate::http::validate_token(token, sessions) {
+        Some(s) => {
+            o.insert("subject".into(), json!(s.name));
+            o.insert("roles".into(), json!(s.roles));
+        }
+        None => {
+            o.remove("subject");
+            o.remove("roles");
+        }
     }
     // the tenant the gate checked, and no other: a tool reads exactly what was allowed
     match tenant {
