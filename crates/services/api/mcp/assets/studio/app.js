@@ -280,15 +280,16 @@ function setTenantContext(el) {
   if (sel) sel.dispatchEvent(new Event('change', {bubbles: true}));
 }
 function loadTenants() {
-  api('/api/schema').then(d => {
+  api('/api/schema').then(async d => {
     if (!d.schema) return;
     // Populate dynamic type names for CodeMirror autocomplete.
     window.__schemaTypes = Object.keys(d.schema);
     const propNames = new Set();
     Object.values(d.schema).forEach(i => (i.properties||[]).forEach(p => propNames.add(p)));
     window.__schemaProps = [...propNames];
-    const tenants = new Set();
-    Object.values(d.schema).forEach(info => { if (info.tenants) info.tenants.forEach(t => tenants.add(t)); });
+    // the tenants the server lets this user name: an admin every tenant, anyone else their own
+    const tl = await api('/api/v1/tenants').catch(() => null);
+    const tenants = new Set((tl && tl.data && tl.data.tenants) || []);
     const opts = '<option value="">Default tenant</option>' + [...tenants].map(t => '<option value="'+esc(t)+'">'+esc(t)+'</option>').join('');
     document.getElementById('query-tenant').innerHTML = opts;
     const ot = document.getElementById('ontology-tenant'), cur = ot.value;
@@ -1455,10 +1456,10 @@ function esc(s) {
 function renderUsers(users) {
   const el = document.getElementById('users-list');
   if (!users.length) { el.innerHTML = '<div class="empty-state">No users yet.</div>'; return; }
-  let html = '<table style="width:100%;border-collapse:collapse;font-size:11px;"><tr style="color:var(--muted);text-align:left;"><th>sub</th><th>name</th><th>roles</th><th></th></tr>';
+  let html = '<table style="width:100%;border-collapse:collapse;font-size:11px;"><tr style="color:var(--muted);text-align:left;"><th>sub</th><th>name</th><th>roles</th><th>tenants</th><th></th></tr>';
   users.forEach(u => {
-    const sub = esc(u.sub), name = esc(u.name), roles = esc((u.roles||[]).join(', '));
-    html += '<tr><td class="mono" style="padding:4px 0;">'+esc(sub)+'</td><td>'+esc(name)+'</td><td>'+esc(roles)+'</td><td><button class="btn btn-sec btn-sm" data-sub="'+esc(sub)+'" data-click="setUserRoles">Set roles</button></td></tr>';
+    const sub = esc(u.sub), name = esc(u.name), roles = esc((u.roles||[]).join(', ')), tenants = esc((u.tenants||[]).join(', '));
+    html += '<tr><td class="mono" style="padding:4px 0;">'+esc(sub)+'</td><td>'+esc(name)+'</td><td>'+esc(roles)+'</td><td>'+esc(tenants)+'</td><td><button class="btn btn-sec btn-sm" data-sub="'+esc(sub)+'" data-click="setUserRoles">Set roles</button> <button class="btn btn-sec btn-sm" data-sub="'+esc(sub)+'" data-click="setUserTenants">Set tenants</button></td></tr>';
   });
   html += '</table>';
   el.innerHTML = html;
@@ -1468,8 +1469,10 @@ async function createUser() {
   const name = document.getElementById('user-name').value.trim();
   const roles = document.getElementById('user-roles').value.split(',').map(s => s.trim()).filter(Boolean);
   if (!sub) return;
+  const tenants = userTenants();
   const body = {sub: sub, roles: roles};
   if (name) body.name = name;
+  if (tenants.length) body.tenants = tenants;
   try {
     await apiPost('/api/users', body);
     document.getElementById('user-sub').value = '';
@@ -1482,6 +1485,16 @@ async function setUserRoles(sub) {
   const roles = document.getElementById('user-roles').value.split(',').map(s => s.trim()).filter(Boolean);
   try {
     await apiPut('/api/users/' + encodeURIComponent(sub) + '/roles', {roles: roles});
+    loadUsers();
+  } catch(e) { document.getElementById('users-msg').innerHTML = '<span style="color:var(--red);">'+esc(e.message)+'</span>'; }
+}
+// The tenants typed in the users panel, comma separated.
+function userTenants() {
+  return document.getElementById('user-tenants').value.split(',').map(s => s.trim()).filter(Boolean);
+}
+async function setUserTenants(sub) {
+  try {
+    await apiPut('/api/users/' + encodeURIComponent(sub) + '/tenants', {tenants: userTenants()});
     loadUsers();
   } catch(e) { document.getElementById('users-msg').innerHTML = '<span style="color:var(--red);">'+esc(e.message)+'</span>'; }
 }
@@ -2717,6 +2730,7 @@ const ACTIONS = Object.assign(Object.create(null), {
   adminVerifyBackup: el => adminVerifyBackup(el.dataset.name),
   adminRestoreBackup: el => adminRestoreBackup(el.dataset.name),
   setUserRoles: el => setUserRoles(el.dataset.sub),
+  setUserTenants: el => setUserTenants(el.dataset.sub),
   loadProgramDeps: el => loadProgramDeps(el.dataset.koid),
   runBenchmark: el => runBenchmark(el.dataset.koid),
   compileDocument: el => compileDocument(el.dataset.koid),

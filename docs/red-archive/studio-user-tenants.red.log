@@ -1,0 +1,22 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.24s
+     Running unittests src/main.rs (target/debug/deps/aikoql-b437100c8b8cee05)
+
+running 1 test
+test studio::tests::the_tenant_picker_offers_what_the_user_may_use_and_admins_set_tenants ... FAILED
+
+failures:
+
+---- studio::tests::the_tenant_picker_offers_what_the_user_may_use_and_admins_set_tenants stdout ----
+
+thread 'studio::tests::the_tenant_picker_offers_what_the_user_may_use_and_admins_set_tenants' (31363163) panicked at crates/services/api/mcp/src/studio.rs:1416:9:
+picker source
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    studio::tests::the_tenant_picker_offers_what_the_user_may_use_and_admins_set_tenants
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 712 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

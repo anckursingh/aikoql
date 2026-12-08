@@ -678,6 +678,7 @@ td a:hover { text-decoration: underline; }
             <input type="text" id="user-sub" placeholder="sub (IdP subject)" style="flex:1;padding:8px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:5px;font-size:12px;font-family:var(--font-mono);" />
             <input type="text" id="user-name" placeholder="Name" style="flex:1;padding:8px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:5px;font-size:12px;font-family:var(--font-mono);" />
             <input type="text" id="user-roles" placeholder="roles (comma separated)" style="flex:1;padding:8px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:5px;font-size:12px;font-family:var(--font-mono);" />
+            <input type="text" id="user-tenants" placeholder="tenants (comma separated)" style="flex:1;padding:8px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:5px;font-size:12px;font-family:var(--font-mono);" />
             <button class="btn btn-pri" data-click="createUser">Pre-provision</button>
           </div>
           <div id="users-msg"></div>
@@ -1415,8 +1416,8 @@ mod tests {
         // schema has seen
         assert!(page.contains("api('/api/v1/tenants')"), "picker source");
         assert!(
-            !page.contains("info.tenants.forEach"),
-            "the picker still reads the schema"
+            page.contains("const tenants = new Set((tl && tl.data && tl.data.tenants) || []);"),
+            "the picker is built from that list"
         );
         // the users panel shows and sets each user's tenants
         assert!(page.contains("id=\"user-tenants\""), "tenants input");
@@ -2323,7 +2324,7 @@ mod tests {
         assert!(html.contains("function esc("), "esc helper missing");
         assert!(
             html.contains(
-                "const sub = esc(u.sub), name = esc(u.name), roles = esc((u.roles||[]).join(', '));"
+                "const sub = esc(u.sub), name = esc(u.name), roles = esc((u.roles||[]).join(', ')), tenants = esc((u.tenants||[]).join(', '));"
             ),
             "the row builder must escape every user field"
         );
