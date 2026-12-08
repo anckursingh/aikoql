@@ -1184,6 +1184,7 @@ fn openapi_spec() -> Result<J, String> {
             "/backup": {"post": {"summary": "Create backup"}},
             "/restore": {"post": {"summary": "PITR restore"}},
             "/schema": {"get": {"summary": "Schema discovery"}},
+            "/tenants": {"get": {"summary": "Tenants the caller may name"}},
             "/graph": {"get": {"summary": "Graph data"}},
             "/openapi.json": {"get": {"summary": "This spec"}},
         }

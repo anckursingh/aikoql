@@ -107,6 +107,34 @@ override credentials on later starts.
     roles **before** their first login (no password field — passwords
     exist only for the bootstrap admin)
   - admin-only: `PUT /api/users/{sub}/roles` — set a user's roles
+  - admin-only: `PUT /api/users/{sub}/tenants` — set the tenants a user may
+    name (`POST /api/users` also takes `tenants`; `GET /api/users` lists them)
+
+## Tenants over REST
+
+Every REST call names its tenant: in the JSON body, or as `?tenant=` on a
+GET (once; a query that names two tenants is a 400). The server checks it
+against the signed-in user before the route runs:
+
+- an admin may name any tenant;
+- anyone else may name only the tenants an admin gave them, read from the
+  user store on every call, so taking a tenant away applies to the next
+  request;
+- a tenant the user may not name is a 403, and a call that names none works
+  in the global scope.
+
+The tool then receives exactly the tenant that was checked. The schema
+routes read as the caller, and `GET /api/v1/tenants` lists the tenants the
+caller may pick, which is what Studio's tenant picker shows. A tenant name is
+1 to 128 characters with no control characters or surrounding spaces, and
+names in the server's own `aikoql:` namespace cannot be given to a user.
+
+Limits:
+
+- a config-file login (`[auth].users`) has tenants only when the store also
+  holds a row for that name; without one it has the global scope only;
+- MCP callers signed in through OAuth get no tenant yet; a configured MCP
+  token keeps the tenant written in it.
 
 ## Audit retention and export
 
