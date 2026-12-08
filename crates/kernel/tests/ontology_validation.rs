@@ -114,6 +114,46 @@ fn an_inherited_property_resolves() {
     assert_eq!(found(&def), vec![]);
 }
 
+/// The shop as a discovered or legacy ontology stores it: no class lists its properties, so every
+/// property definition applies to every class.
+fn legacy_shop() -> OntologyDef {
+    let mut def = shop();
+    for c in def.classes.values_mut() {
+        c.properties.clear();
+    }
+    def
+}
+
+#[test]
+fn a_legacy_ontologys_properties_belong_to_every_class() {
+    // the registry's rule: when no class declares a property, every definition applies to every
+    // class; validation must agree, or a discovered ontology could never hold a metric
+    assert_eq!(found(&legacy_shop()), vec![]);
+    // an unknown class or property is still unresolved
+    let mut def = legacy_shop();
+    def.metrics[0].expression = agg(AggFunc::Sum, prop("Invoice", "amount"));
+    assert!(
+        has(&def, "ONT-STRUCT-007", "metrics", 0),
+        "{:?}",
+        found(&def)
+    );
+    let mut def = legacy_shop();
+    def.metrics[0].expression = agg(AggFunc::Sum, prop("Order", "nope"));
+    assert!(
+        has(&def, "ONT-STRUCT-007", "metrics", 0),
+        "{:?}",
+        found(&def)
+    );
+    // once any class declares its properties, the others' lists are exact
+    let mut def = legacy_shop();
+    def.classes.get_mut("Customer").unwrap().properties = vec!["region".into()];
+    assert!(
+        has(&def, "ONT-STRUCT-007", "metrics", 0),
+        "{:?}",
+        found(&def)
+    );
+}
+
 #[test]
 fn required_text_is_not_empty() {
     let cases: Vec<(&str, Edit)> = vec![
