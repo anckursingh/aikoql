@@ -1,0 +1,9 @@
+{
+  "id": "ontology-legacy-properties",
+  "pre_fix_commit": "5cf242d7fb295ec3732cd9e0b47dfbe295c13a8c",
+  "command": "cargo test -p aikoql-kernel --test ontology_validation",
+  "captured_at": "2026-12-08T16:59:13Z",
+  "captured_head": "5cf242d7fb295ec3732cd9e0b47dfbe295c13a8c",
+  "exit_code": 101,
+  "note": "The shop with every class's property list cleared (the shape discovery writes) reports STRUCT-007 on its metrics, dimension and constraint: validation required a class to list a property, while the registry gives every property to every class when none lists any. Found while making rediscovery keep the discovered ontology's sections."
+}

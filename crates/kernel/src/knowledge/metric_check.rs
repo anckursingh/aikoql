@@ -20,7 +20,7 @@ use crate::knowledge::metric::{
     is_decimal, AggFunc, ArithOp, CmpOp, Kind, Lineage, Literal, MetricExpr, SemType,
 };
 use crate::knowledge::ontology::OntologyDef;
-use crate::knowledge::validate::{has_property, nodes};
+use crate::knowledge::validate::{has_property, lists_no_properties, nodes};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 const MAX_PRECISION: u32 = 38;
@@ -85,6 +85,7 @@ pub(crate) fn check(def: &OntologyDef) -> Checked {
         types: BTreeMap::new(),
         cyclic,
     };
+    let unlisted = lists_no_properties(def);
     for i in order {
         let m = &def.metrics[i];
         let mut cx = Cx {
@@ -92,6 +93,7 @@ pub(crate) fn check(def: &OntologyDef) -> Checked {
             metric: m,
             types: &out.types,
             codes: BTreeSet::new(),
+            unlisted,
         };
         let t = cx.metric();
         out.codes.extend(cx.codes.into_iter().map(|c| (i, c)));
@@ -118,6 +120,8 @@ struct Cx<'a> {
     metric: &'a MetricDef,
     types: &'a BTreeMap<String, SemType>,
     codes: BTreeSet<&'static str>,
+    /// See `lists_no_properties`.
+    unlisted: bool,
 }
 
 fn numeric(k: &Kind) -> bool {
@@ -221,7 +225,7 @@ impl Cx<'_> {
         if let Some(t) = &m.time {
             let timestamp = match &t.time {
                 SemanticRef::Property { class, property } => {
-                    has_property(self.def, class, property)
+                    has_property(self.def, self.unlisted, class, property)
                         && self.property_kind(property) == Some(Kind::Timestamp)
                 }
                 _ => false,
@@ -272,7 +276,7 @@ impl Cx<'_> {
                 if mode == Mode::Metric {
                     return self.no("ONT-TYPE-010");
                 }
-                if !has_property(self.def, class, property) {
+                if !has_property(self.def, self.unlisted, class, property) {
                     return None; // reported by the structure stage
                 }
                 let pd = self.def.property_defs.get(property)?;
@@ -668,8 +672,9 @@ impl Cx<'_> {
                 };
                 let t = self.ty(amount, mode)?;
                 let rate_table = ["from_currency", "to_currency"].iter().all(|p| {
-                    has_property(self.def, table, p) && self.property_kind(p) == Some(Kind::Text)
-                }) && has_property(self.def, table, "rate")
+                    has_property(self.def, self.unlisted, table, p)
+                        && self.property_kind(p) == Some(Kind::Text)
+                }) && has_property(self.def, self.unlisted, table, "rate")
                     && self.property_kind("rate").is_some_and(|k| numeric(&k));
                 if !numeric(&t.kind)
                     || t.currency.is_none()

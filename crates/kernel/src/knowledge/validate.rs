@@ -78,8 +78,18 @@ fn blank(s: &str) -> bool {
     s.trim().is_empty()
 }
 
-/// Whether `class` has `property`, itself or through its parents.
-pub(crate) fn has_property(def: &OntologyDef, class: &str, property: &str) -> bool {
+/// Whether no class lists its properties, the shape discovery writes: then every property
+/// definition applies to every class, as the registry's `class_properties` says.
+pub(crate) fn lists_no_properties(def: &OntologyDef) -> bool {
+    def.classes.values().all(|c| c.properties.is_empty())
+}
+
+/// Whether `class` has `property`, itself or through its parents. `unlisted` is
+/// [`lists_no_properties`] of `def`, computed once by the caller.
+pub(crate) fn has_property(def: &OntologyDef, unlisted: bool, class: &str, property: &str) -> bool {
+    if unlisted {
+        return def.classes.contains_key(class) && def.property_defs.contains_key(property);
+    }
     let mut seen = BTreeSet::new();
     let mut cur = Some(class);
     while let Some(c) = cur {
@@ -103,6 +113,8 @@ struct Index<'a> {
     metrics: BTreeMap<&'a str, &'a MetricDef>,
     dimensions: BTreeSet<&'a str>,
     constraints: BTreeSet<&'a str>,
+    /// See [`lists_no_properties`].
+    unlisted: bool,
 }
 
 impl<'a> Index<'a> {
@@ -115,6 +127,7 @@ impl<'a> Index<'a> {
             metrics,
             dimensions: def.dimensions.iter().map(|d| d.id.as_str()).collect(),
             constraints: def.constraints.iter().map(|c| c.id.as_str()).collect(),
+            unlisted: lists_no_properties(def),
         }
     }
 }
@@ -122,7 +135,9 @@ impl<'a> Index<'a> {
 fn resolves(def: &OntologyDef, idx: &Index, r: &SemanticRef) -> bool {
     match r {
         SemanticRef::Class(c) => def.classes.contains_key(c),
-        SemanticRef::Property { class, property } => has_property(def, class, property),
+        SemanticRef::Property { class, property } => {
+            has_property(def, idx.unlisted, class, property)
+        }
         SemanticRef::Relationship { name, domain } => match domain {
             Some(_) => def.relationship(name, domain.as_deref()).is_some(),
             None => def.relationships_named(name).next().is_some(),
@@ -171,7 +186,9 @@ pub(crate) fn nodes(e: &MetricExpr) -> Vec<&MetricExpr> {
 /// Whether every class, property and metric an expression names exists.
 fn expr_resolves(def: &OntologyDef, idx: &Index, e: &MetricExpr) -> bool {
     nodes(e).into_iter().all(|n| match n {
-        MetricExpr::Property { class, property } => has_property(def, class, property),
+        MetricExpr::Property { class, property } => {
+            has_property(def, idx.unlisted, class, property)
+        }
         MetricExpr::Metric(id) => idx.metrics.contains_key(id.as_str()),
         _ => true,
     })
@@ -272,7 +289,9 @@ fn structure(def: &OntologyDef, idx: &Index, f: &mut Findings) {
             ConstraintCheck::Unique { class, properties } => (
                 properties.is_empty(),
                 !def.classes.contains_key(class)
-                    || !properties.iter().all(|p| has_property(def, class, p)),
+                    || !properties
+                        .iter()
+                        .all(|p| has_property(def, idx.unlisted, class, p)),
             ),
             ConstraintCheck::MaxCardinality { relationship, .. } => (false, missing(relationship)),
             ConstraintCheck::RequiresMapping { class } => (false, !def.classes.contains_key(class)),
