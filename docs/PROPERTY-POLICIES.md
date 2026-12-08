@@ -72,6 +72,9 @@ a Deny of the whole type, which also fails closed.
   an erasure must reach everything derived from the record.
 - Hidden property **names** are not secret: the refusal message, the Studio
   badge and the schema views name them.
+- The journal feeds (`subscribe`, `replay`) and the proof export carry no
+  reader and are not masked: grant them only to principals no property rule
+  needs to bind.
 - Extensions (evidence, derivation notes) are not masked. Do not quote a
   hidden value into one.
 - A masked reader's searches scan instead of using the search indexes.
