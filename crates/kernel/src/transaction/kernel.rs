@@ -34,7 +34,7 @@ use crate::lifecycle::constraint::{ConstraintEvalStats, ConstraintEvaluator, Inf
 use crate::lifecycle::schema::SchemaRegistry;
 use crate::object::ObjectManager;
 use crate::relationship::RelationshipManager;
-use crate::security::auth::{AuthManager, POLICY_TYPE, ROLE_TYPE};
+use crate::security::auth::{AuthManager, PropertyMask, POLICY_TYPE, ROLE_TYPE};
 use crate::security::crypto::Crypto;
 use crate::security::envelope::{
     Envelope, WrappedDek, CRYPTO_META_KEY, CRYPTO_META_V1, DEKS_NEXT_KEY, DEKS_PREV_KEY,
@@ -1720,6 +1720,21 @@ impl Kernel {
             out.push((koid, state));
         }
         Ok(out)
+    }
+
+    /// The properties of `type_name` in `tenant` that `subject` may not read
+    /// (a deployed property rule). Empty when no rule applies.
+    pub fn property_mask(
+        &self,
+        subject: &Subject,
+        tenant: Option<&str>,
+        type_name: &str,
+    ) -> KResult<PropertyMask> {
+        Ok(self
+            .auth
+            .read()
+            .unwrap()
+            .property_mask(subject, tenant, type_name))
     }
 
     pub(crate) fn check_access(

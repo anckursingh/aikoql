@@ -7,7 +7,7 @@
 use crate::knowledge::kom::*;
 use crate::storage::repository::KnowledgeRepository;
 use crate::transaction::kernel::Subject;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 pub const ROLE_TYPE: &str = "aikoql:role";
 pub const POLICY_TYPE: &str = "aikoql:policy";
@@ -77,8 +77,91 @@ struct DenyRule {
     resource_type: Option<String>,
 }
 
+/// A read Deny that names `properties` or `except_properties`: it hides
+/// properties of the type and never the object. A binary without this rule
+/// reads it as a Deny of the whole type, so it fails closed there.
+#[derive(Clone, Debug)]
+struct PropertyRule {
+    tenant: Option<String>,
+    principal: Option<String>,
+    resource_type: Option<String>,
+    hide: PropertyHide,
+}
+
+#[derive(Clone, Debug)]
+enum PropertyHide {
+    Named(BTreeSet<String>),
+    AllExcept(BTreeSet<String>),
+}
+
+/// What a subject may not see of one type in one tenant: the policy's names,
+/// the same for every object of the type, so the mask itself says nothing
+/// about what any object holds.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PropertyMask {
+    /// Properties hidden by name.
+    pub hidden: BTreeSet<String>,
+    /// When set, every property outside this set is hidden too.
+    pub only: Option<BTreeSet<String>>,
+}
+
+impl PropertyMask {
+    pub fn is_empty(&self) -> bool {
+        self.hidden.is_empty() && self.only.is_none()
+    }
+
+    pub fn hides(&self, name: &str) -> bool {
+        self.hidden.contains(name) || self.only.as_ref().is_some_and(|o| !o.contains(name))
+    }
+}
+
 fn wild(s: String) -> Option<String> {
     (s != "*").then_some(s)
+}
+
+const PROPERTY_KEYS: [&str; 2] = ["properties", "except_properties"];
+
+/// A non-empty list of non-empty names, or `None`.
+fn name_set(v: &Value) -> Option<BTreeSet<String>> {
+    let Value::List(xs) = v else { return None };
+    let set = xs
+        .iter()
+        .map(|x| value_text(x).filter(|s| !s.is_empty()).map(String::from))
+        .collect::<Option<BTreeSet<String>>>()?;
+    (!set.is_empty()).then_some(set)
+}
+
+/// A policy naming `properties` or `except_properties` is a property rule.
+/// One that cannot be read as one (not a Deny on read, both keys, a bad
+/// list) hides every property of its type from the principals it names: a
+/// missing principal or type names them all.
+fn property_rule(ko: &KnowledgeObject) -> Option<PropertyRule> {
+    let p = &ko.properties;
+    let present: Vec<(&str, &Value)> = PROPERTY_KEYS
+        .iter()
+        .filter_map(|k| p.get(*k).map(|v| (*k, v)))
+        .collect();
+    if present.is_empty() {
+        return None;
+    }
+    let is_deny = text_prop(p, "effect").is_some_and(|e| e.eq_ignore_ascii_case("deny"));
+    let reads = text_prop(p, "action").is_some_and(|a| a == "*" || a.eq_ignore_ascii_case("read"));
+    let parsed = match present.as_slice() {
+        [(key, v)] if is_deny && reads => name_set(v).map(|set| {
+            if *key == "properties" {
+                PropertyHide::Named(set)
+            } else {
+                PropertyHide::AllExcept(set)
+            }
+        }),
+        _ => None,
+    };
+    Some(PropertyRule {
+        tenant: ko.metadata.tenant.clone(),
+        principal: text_prop(p, "principal").and_then(wild),
+        resource_type: text_prop(p, "resource_type").and_then(wild),
+        hide: parsed.unwrap_or_else(|| PropertyHide::AllExcept(BTreeSet::new())),
+    })
 }
 
 /// A deploy-shape policy that is a Deny, or `None`. An unknown action name
@@ -107,6 +190,7 @@ pub struct AuthManager {
     role_parents: HashMap<String, Vec<String>>,
     policies: HashMap<String, Vec<AclEntry>>,
     denies: Vec<DenyRule>,
+    property_rules: Vec<PropertyRule>,
 }
 
 impl AuthManager {
@@ -130,6 +214,8 @@ impl AuthManager {
                 if let Some(target) = text_prop(&ko.properties, "target_type") {
                     auth.policies
                         .insert(target, parse_acl_rules(&ko.properties, "rules"));
+                } else if let Some(rule) = property_rule(&ko) {
+                    auth.property_rules.push(rule);
                 } else if let Some(rule) = deny_rule(&ko) {
                     auth.denies.push(rule);
                 }
@@ -236,6 +322,39 @@ impl AuthManager {
             }
         }
         Err(access_denied(subject, action, koid))
+    }
+
+    /// The properties of `type_name` in `tenant` that `subject` may not read.
+    /// Roles and policies are never masked: an admin must see what binds them.
+    pub fn property_mask(
+        &self,
+        subject: &Subject,
+        tenant: Option<&str>,
+        type_name: &str,
+    ) -> PropertyMask {
+        let mut mask = PropertyMask::default();
+        if self.property_rules.is_empty() || type_name == POLICY_TYPE || type_name == ROLE_TYPE {
+            return mask;
+        }
+        let principals = self.effective_principals(subject);
+        for r in &self.property_rules {
+            let applies = r.tenant.as_deref().is_none_or(|t| Some(t) == tenant)
+                && r.principal.as_ref().is_none_or(|p| principals.contains(p))
+                && r.resource_type.as_deref().is_none_or(|t| t == type_name);
+            if !applies {
+                continue;
+            }
+            match &r.hide {
+                PropertyHide::Named(set) => mask.hidden.extend(set.iter().cloned()),
+                PropertyHide::AllExcept(set) => {
+                    mask.only = Some(match mask.only.take() {
+                        None => set.clone(),
+                        Some(o) => o.intersection(set).cloned().collect(),
+                    })
+                }
+            }
+        }
+        mask
     }
 
     /// POLICY-ENF: a create has no head to authorize, so `remember` asks

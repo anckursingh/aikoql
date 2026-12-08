@@ -1,0 +1,134 @@
+   Compiling aikoql-kernel v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/kernel)
+error[E0599]: no method named `property_mask` found for struct `aikoql_kernel::Kernel` in the current scope
+  --> crates/kernel/tests/property_auth.rs:85:15
+   |
+85 |     let m = k.property_mask(&Subject::new("bob"), None, "person").unwrap();
+   |               ^^^^^^^^^^^^^ method not found in `aikoql_kernel::Kernel`
+
+error[E0599]: no method named `property_mask` found for struct `aikoql_kernel::Kernel` in the current scope
+  --> crates/kernel/tests/property_auth.rs:97:20
+   |
+97 |     let before = k.property_mask(&analyst, None, "person").unwrap();
+   |                    ^^^^^^^^^^^^^ method not found in `aikoql_kernel::Kernel`
+
+error[E0599]: no method named `property_mask` found for struct `aikoql_kernel::Kernel` in the current scope
+   --> crates/kernel/tests/property_auth.rs:100:19
+    |
+100 |     let after = k.property_mask(&analyst, None, "person").unwrap();
+    |                   ^^^^^^^^^^^^^ method not found in `aikoql_kernel::Kernel`
+
+error[E0599]: no method named `property_mask` found for struct `aikoql_kernel::Kernel` in the current scope
+   --> crates/kernel/tests/property_auth.rs:107:15
+    |
+107 |     assert!(k.property_mask(&analyst, None, "company").unwrap().is_empty());
+    |               ^^^^^^^^^^^^^ method not found in `aikoql_kernel::Kernel`
+
+error[E0599]: no method named `property_mask` found for struct `aikoql_kernel::Kernel` in the current scope
+   --> crates/kernel/tests/property_auth.rs:109:10
+    |
+108 |       assert!(k
+    |  _____________-
+109 | |         .property_mask(&Subject::new("bob"), None, "person")
+    | |         -^^^^^^^^^^^^^ method not found in `aikoql_kernel::Kernel`
+    | |_________|
+    |
+
+error[E0599]: no method named `property_mask` found for struct `aikoql_kernel::Kernel` in the current scope
+   --> crates/kernel/tests/property_auth.rs:118:15
+    |
+118 |     let m = k.property_mask(&Subject::new("bob"), None, "person").unwrap();
+    |               ^^^^^^^^^^^^^ method not found in `aikoql_kernel::Kernel`
+
+error[E0599]: no method named `property_mask` found for struct `aikoql_kernel::Kernel` in the current scope
+   --> crates/kernel/tests/property_auth.rs:135:15
+    |
+135 |     let m = k.property_mask(&s, None, "person").unwrap();
+    |               ^^^^^^^^^^^^^ method not found in `aikoql_kernel::Kernel`
+
+error[E0599]: no method named `property_mask` found for struct `aikoql_kernel::Kernel` in the current scope
+   --> crates/kernel/tests/property_auth.rs:141:15
+    |
+141 |     let m = k.property_mask(&s, None, "person").unwrap();
+    |               ^^^^^^^^^^^^^ method not found in `aikoql_kernel::Kernel`
+
+error[E0599]: no method named `property_mask` found for struct `aikoql_kernel::Kernel` in the current scope
+   --> crates/kernel/tests/property_auth.rs:146:15
+    |
+146 |     assert!(k.property_mask(&admin(), None, "person").unwrap().hides("pin"));
+    |               ^^^^^^^^^^^^^ method not found in `aikoql_kernel::Kernel`
+
+error[E0599]: no method named `property_mask` found for struct `aikoql_kernel::Kernel` in the current scope
+   --> crates/kernel/tests/property_auth.rs:160:15
+    |
+160 |     assert!(k.property_mask(&bob, None, "person").unwrap().hides("secret"));
+    |               ^^^^^^^^^^^^^ method not found in `aikoql_kernel::Kernel`
+
+error[E0599]: no method named `property_mask` found for struct `aikoql_kernel::Kernel` in the current scope
+   --> crates/kernel/tests/property_auth.rs:161:15
+    |
+161 |     assert!(k.property_mask(&bob, None, "company").unwrap().hides("secret"));
+    |               ^^^^^^^^^^^^^ method not found in `aikoql_kernel::Kernel`
+
+error[E0599]: no method named `property_mask` found for struct `aikoql_kernel::Kernel` in the current scope
+   --> crates/kernel/tests/property_auth.rs:227:19
+    |
+227 |         let m = k.property_mask(&bob, None, "person").unwrap();
+    |                   ^^^^^^^^^^^^^ method not found in `aikoql_kernel::Kernel`
+
+error[E0599]: no method named `property_mask` found for struct `aikoql_kernel::Kernel` in the current scope
+   --> crates/kernel/tests/property_auth.rs:230:19
+    |
+230 |         assert!(k.property_mask(&bob, None, "company").unwrap().is_empty(), "case {i}");
+    |                   ^^^^^^^^^^^^^ method not found in `aikoql_kernel::Kernel`
+
+error[E0599]: no method named `property_mask` found for struct `aikoql_kernel::Kernel` in the current scope
+   --> crates/kernel/tests/property_auth.rs:232:15
+    |
+232 |             k.property_mask(&Subject::new("eve"), None, "person")
+    |               ^^^^^^^^^^^^^ method not found in `aikoql_kernel::Kernel`
+
+error[E0599]: no method named `property_mask` found for struct `aikoql_kernel::Kernel` in the current scope
+   --> crates/kernel/tests/property_auth.rs:256:15
+    |
+256 |     assert!(k.property_mask(&bob, Some("acme"), "person").unwrap().hides("ssn"));
+    |               ^^^^^^^^^^^^^ method not found in `aikoql_kernel::Kernel`
+
+error[E0599]: no method named `property_mask` found for struct `aikoql_kernel::Kernel` in the current scope
+   --> crates/kernel/tests/property_auth.rs:257:15
+    |
+257 |     assert!(k.property_mask(&bob, Some("globex"), "person").unwrap().is_empty());
+    |               ^^^^^^^^^^^^^ method not found in `aikoql_kernel::Kernel`
+
+error[E0599]: no method named `property_mask` found for struct `aikoql_kernel::Kernel` in the current scope
+   --> crates/kernel/tests/property_auth.rs:258:15
+    |
+258 |     assert!(k.property_mask(&bob, None, "person").unwrap().is_empty());
+    |               ^^^^^^^^^^^^^ method not found in `aikoql_kernel::Kernel`
+
+error[E0599]: no method named `property_mask` found for struct `aikoql_kernel::Kernel` in the current scope
+   --> crates/kernel/tests/property_auth.rs:265:15
+    |
+265 |     let m = k.property_mask(&admin(), None, "aikoql:policy").unwrap();
+    |               ^^^^^^^^^^^^^ method not found in `aikoql_kernel::Kernel`
+
+error[E0599]: no method named `property_mask` found for struct `aikoql_kernel::Kernel` in the current scope
+   --> crates/kernel/tests/property_auth.rs:267:15
+    |
+267 |     assert!(k.property_mask(&admin(), None, "aikoql:role").unwrap().is_empty());
+    |               ^^^^^^^^^^^^^ method not found in `aikoql_kernel::Kernel`
+
+error[E0599]: no method named `property_mask` found for struct `aikoql_kernel::Kernel` in the current scope
+   --> crates/kernel/tests/property_auth.rs:286:15
+    |
+286 |     assert!(k.property_mask(&bob, None, "person").unwrap().hides("ssn"));
+    |               ^^^^^^^^^^^^^ method not found in `aikoql_kernel::Kernel`
+
+error[E0599]: no method named `property_mask` found for struct `aikoql_kernel::Kernel` in the current scope
+   --> crates/kernel/tests/property_auth.rs:288:15
+    |
+288 |     assert!(k.property_mask(&bob, None, "person").unwrap().is_empty());
+    |               ^^^^^^^^^^^^^ method not found in `aikoql_kernel::Kernel`
+
+For more information about this error, try `rustc --explain E0599`.
+error: could not compile `aikoql-kernel` (test "property_auth") due to 21 previous errors
+EXIT=101
