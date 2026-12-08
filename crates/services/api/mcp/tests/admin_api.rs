@@ -515,3 +515,98 @@ fn set_roles_updates_store() {
     );
     assert_eq!(missing.status, 404, "{}", missing.body);
 }
+
+/// The tenants of `sub` as the admin list reports them.
+fn listed_tenants(port: u16, token: &str, sub: &str) -> Option<J> {
+    let r = http(port, "GET", &format!("/api/users?token={token}"), "");
+    assert_eq!(r.status, 200, "{}", r.body);
+    let j: J = serde_json::from_str(&r.body).expect("json");
+    j["users"]
+        .as_array()
+        .expect("users")
+        .iter()
+        .find(|u| u["sub"] == sub)
+        .map(|u| u["tenants"].clone())
+}
+
+#[test]
+fn an_admin_sets_a_users_tenants() {
+    let srv = serve("tenants", None);
+    let token = admin_token(srv.port);
+    let users = format!("/api/users?token={token}");
+    // given on create, stored sorted and unique
+    let r = http(
+        srv.port,
+        "POST",
+        &users,
+        r#"{"sub":"bob","roles":["viewer"],"tenants":["beta","acme","acme"]}"#,
+    );
+    assert_eq!(r.status, 200, "{}", r.body);
+    let j: J = serde_json::from_str(&r.body).expect("json");
+    assert_eq!(j["data"]["tenants"], json!(["acme", "beta"]), "{}", r.body);
+    assert_eq!(
+        listed_tenants(srv.port, &token, "bob"),
+        Some(json!(["acme", "beta"]))
+    );
+    // a user created without tenants has none
+    assert_eq!(
+        http(srv.port, "POST", &users, r#"{"sub":"carol"}"#).status,
+        200
+    );
+    assert_eq!(listed_tenants(srv.port, &token, "carol"), Some(json!([])));
+    // replaced through their own route
+    let put = |sub: &str, body: &str| {
+        http(
+            srv.port,
+            "PUT",
+            &format!("/api/users/{sub}/tenants?token={token}"),
+            body,
+        )
+    };
+    let r = put("bob", r#"{"tenants":["gamma"]}"#);
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(
+        listed_tenants(srv.port, &token, "bob"),
+        Some(json!(["gamma"]))
+    );
+    // an unknown user is not created by it
+    assert_eq!(put("ghost", r#"{"tenants":["acme"]}"#).status, 404);
+    assert_eq!(listed_tenants(srv.port, &token, "ghost"), None);
+    // what is not a list of plain names is refused, and nothing changes
+    for bad in [
+        r#"{"tenants":[" acme"]}"#,
+        r#"{"tenants":[""]}"#,
+        r#"{"tenants":"acme"}"#,
+        r#"{"tenants":[1]}"#,
+        r#"{}"#,
+    ] {
+        let r = put("bob", bad);
+        assert_eq!(r.status, 400, "{bad}: {} {}", r.status, r.body);
+    }
+    assert_eq!(
+        listed_tenants(srv.port, &token, "bob"),
+        Some(json!(["gamma"]))
+    );
+    let r = http(
+        srv.port,
+        "POST",
+        &users,
+        r#"{"sub":"dave","tenants":["a\u0001b"]}"#,
+    );
+    assert_eq!(r.status, 400, "{}", r.body);
+    assert_eq!(
+        listed_tenants(srv.port, &token, "dave"),
+        None,
+        "a refused create writes no row"
+    );
+    // only an admin sets them
+    demote_admin(srv.port);
+    let token = admin_token(srv.port);
+    let r = http(
+        srv.port,
+        "PUT",
+        &format!("/api/users/bob/tenants?token={token}"),
+        r#"{"tenants":["acme"]}"#,
+    );
+    assert_eq!(r.status, 403, "{}", r.body);
+}
