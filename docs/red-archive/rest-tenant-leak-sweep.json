@@ -1,0 +1,9 @@
+{
+  "id": "rest-tenant-leak-sweep",
+  "pre_fix_commit": "0e0eb1cc2eb5d741116f69c8277e97cd4887f41b",
+  "command": "cargo test -p aikoql --test rest_tenants",
+  "captured_at": "2026-12-08T21:31:13Z",
+  "captured_head": "0e0eb1cc2eb5d741116f69c8277e97cd4887f41b",
+  "exit_code": 101,
+  "note": "The sweep's canaries were unreadable to the viewer, so it proved nothing. Shared canaries, a positive control and real read arguments make it bite: it found explain cost, the schema type list and the public metrics breakdown naming other tenants' types, and a demoted admin's token still reading every tenant."
+}

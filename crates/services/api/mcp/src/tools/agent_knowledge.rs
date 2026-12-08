@@ -705,6 +705,19 @@ fn discovery_subject(tenant: &Option<String>) -> Subject {
     .internal()
 }
 
+/// Is the caller the platform's own view: an admin, or the local operator (a call with no roles
+/// comes only over stdio; a network caller without roles is refused before any tool runs)?
+fn platform_caller(args: &J) -> bool {
+    let roles = crate::session::subject_of(args).roles;
+    roles.is_empty() || roles.iter().any(|r| r == "admin")
+}
+
+/// May discovery read `ko`? A tenant scope is confined by the kernel; with no tenant named, only the
+/// platform view reads every tenant, and anyone else the untenanted rows.
+fn discovery_sees(args: &J, tenant: &Option<String>, ko: &KnowledgeObject) -> bool {
+    tenant.is_some() || ko.metadata.tenant.is_none() || platform_caller(args)
+}
+
 pub(crate) fn tool_discover_schema(k: &Kernel, args: &J) -> Result<J, String> {
     let tenant = discovery_tenant(args)?;
     let subject = discovery_subject(&tenant);
@@ -715,7 +728,11 @@ pub(crate) fn tool_discover_schema(k: &Kernel, args: &J) -> Result<J, String> {
         if *state == LifecycleState::Deleted {
             continue;
         }
-        if let Ok(ko) = k.get(KnowledgeContext::from(subject.clone()), koid) {
+        if let Some(ko) = k
+            .get(KnowledgeContext::from(subject.clone()), koid)
+            .ok()
+            .filter(|ko| discovery_sees(args, &tenant, ko))
+        {
             *type_counts
                 .entry(ko.metadata.type_name.clone())
                 .or_insert(0) += 1;
@@ -723,7 +740,7 @@ pub(crate) fn tool_discover_schema(k: &Kernel, args: &J) -> Result<J, String> {
     }
     // A tenant-confined caller is told only the types it can see; the
     // platform view keeps the kernel's full type list.
-    let types: Vec<String> = if tenant.is_some() {
+    let types: Vec<String> = if tenant.is_some() || !platform_caller(args) {
         let mut t: Vec<String> = type_counts.keys().cloned().collect();
         t.sort();
         t
@@ -756,7 +773,9 @@ pub(crate) fn tool_discover_ontology(k: &Kernel, args: &J) -> Result<J, String> 
             continue;
         }
         if let Ok(ko) = k.get(KnowledgeContext::from(subject.clone()), koid) {
-            kos.push(ko);
+            if discovery_sees(args, &tenant, &ko) {
+                kos.push(ko);
+            }
         }
     }
     let mut def = discover_ontology(&kos);

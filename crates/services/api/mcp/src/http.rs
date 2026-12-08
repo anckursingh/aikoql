@@ -1363,7 +1363,6 @@ pub(crate) fn url_decode(s: &str) -> String {
 /// The types, their property names, object counts and tenants, as far as `subject` may read
 /// them: an unscoped admin sees everything; anyone else only what the kernel lets them read.
 pub(crate) fn schema_endpoint(k: &Kernel, subject: &Subject) -> Result<String, String> {
-    let types = k.list_types().map_err(|e| format!("{}", e))?;
     let heads = k.scan_heads().map_err(|e| format!("{}", e))?;
     let mut schema: serde_json::Map<String, J> = serde_json::Map::new();
 
@@ -1393,6 +1392,19 @@ pub(crate) fn schema_endpoint(k: &Kernel, subject: &Subject) -> Result<String, S
         }
     }
 
+    // an admin is shown every type; anyone else only the types they read an object of, so another
+    // tenant's type names stay with it
+    let types = if subject.roles.iter().any(|r| r == "admin") {
+        k.list_types().map_err(|e| format!("{}", e))?
+    } else {
+        let mut seen: Vec<String> = type_counts
+            .keys()
+            .filter(|t| !aikoql_kernel::is_catalog_type(t))
+            .cloned()
+            .collect();
+        seen.sort();
+        seen
+    };
     for t in &types {
         // justified: type with no live objects → empty lists
         let info = json!({
@@ -1415,20 +1427,23 @@ pub(crate) fn schema_endpoint(k: &Kernel, subject: &Subject) -> Result<String, S
 // Query explain — shows the IR plan before execution
 // ---------------------------------------------------------------------------
 
-pub(crate) fn explain_endpoint(query: &str, k: &Kernel) -> Result<String, String> {
+/// `with_cost`: the cost lines, from statistics over every tenant, which only an admin is shown.
+pub(crate) fn explain_endpoint(query: &str, k: &Kernel, with_cost: bool) -> Result<String, String> {
     // P5-M3: EXPLAIN shows the logical pipeline plus each operator's
     // physical strategy (qm002) — one line per op via PhysicalPlan::summary.
     let plan = aikoql_compiler::parser::compile_physical(query).map_err(|e| e.to_string())?;
     // P5-M9 (ND-08): the cost lines show the CBO's per-op estimate and the
     // statistics freshness behind the choice (EXPLAIN COST surface).
-    let cost = aikoql_runtime::cbo::explain_cost(k, query).map_err(|e| e.to_string())?;
-    Ok(json!({
+    let mut out = json!({
         "query": query,
         "operators": plan.summary(),
         "operator_count": plan.operators.len(),
-        "cost": cost,
-    })
-    .to_string())
+    });
+    if with_cost {
+        out["cost"] =
+            json!(aikoql_runtime::cbo::explain_cost(k, query).map_err(|e| e.to_string())?);
+    }
+    Ok(out.to_string())
 }
 
 pub(crate) fn handle_http(
@@ -1849,9 +1864,9 @@ pub(crate) fn handle_http(
         }
         _p if route.starts_with("/api/explain") => match validate_token(token.as_deref(), sessions)
         {
-            Some(_) => {
+            Some(s) => {
                 let query = parse_query_param(path, "query");
-                match explain_endpoint(&query, k) {
+                match explain_endpoint(&query, k, s.roles.iter().any(|r| r == "admin")) {
                     Ok(b) => ("200 OK", "application/json", b),
                     Err(e) => (
                         "400 Bad Request",

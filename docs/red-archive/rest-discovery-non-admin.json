@@ -1,0 +1,9 @@
+{
+  "id": "rest-discovery-non-admin",
+  "pre_fix_commit": "0e0eb1cc2eb5d741116f69c8277e97cd4887f41b",
+  "command": "cargo test -p aikoql --bin aikoql m2_a_non_admin",
+  "captured_at": "2026-12-08T21:31:22Z",
+  "captured_head": "0e0eb1cc2eb5d741116f69c8277e97cd4887f41b",
+  "exit_code": 101,
+  "note": "Discovery ran as an unscoped admin for any caller naming no tenant, so an editor's preview listed every tenant's types."
+}

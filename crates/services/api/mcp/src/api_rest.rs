@@ -175,7 +175,16 @@ fn route_inner(
         // metrics, and login live in the root-level handler.
         ("GET", "/api/v1/openapi.json") => openapi_spec(),
         ("GET", "/api/v1/abi-version") => tool_abi_version(k),
-        ("GET", "/api/v1/metrics-info") => tool_metrics(k),
+        ("GET", "/api/v1/metrics-info") => {
+            let mut m = tool_metrics(k)?;
+            // the type breakdown names every tenant's types: only an admin is shown it
+            let admin = crate::http::validate_token(token, sessions)
+                .is_some_and(|s| s.roles.iter().any(|r| r == "admin"));
+            if let (false, Some(o)) = (admin, m.as_object_mut()) {
+                o.remove("by_type");
+            }
+            Ok(m)
+        }
         ("GET", "/api/v1/audit") => {
             need_auth()?;
             tool_audit_report(k)
@@ -1041,27 +1050,19 @@ fn with_principal(
         a = json!({});
     }
     a["confine_paths"] = json!(true);
-    if let Some(tok) = token {
-        let sessions = sessions.lock().unwrap(); // justified: Mutex poison is unrecoverable
-        if let Some(s) = sessions.get(tok) {
-            let obj = match a.as_object_mut() {
-                Some(o) => o,
-                None => {
-                    a = json!({});
-                    a.as_object_mut().expect("fresh json object") // justified: literal json! object — as_object_mut cannot fail
-                }
-            };
-            obj.insert("subject".into(), json!(s.username.clone()));
-            obj.insert("roles".into(), json!(s.roles.clone()));
-        }
+    let Some(o) = a.as_object_mut() else {
+        unreachable!("made an object above")
+    };
+    // the roles the user store holds now, not those of sign-in: a demotion reaches every tool
+    if let Some(s) = crate::http::validate_token(token, sessions) {
+        o.insert("subject".into(), json!(s.name));
+        o.insert("roles".into(), json!(s.roles));
     }
     // the tenant the gate checked, and no other: a tool reads exactly what was allowed
-    if let Some(o) = a.as_object_mut() {
-        match tenant {
-            Some(t) => o.insert("tenant".into(), json!(t)),
-            None => o.remove("tenant"),
-        };
-    }
+    match tenant {
+        Some(t) => o.insert("tenant".into(), json!(t)),
+        None => o.remove("tenant"),
+    };
     a
 }
 

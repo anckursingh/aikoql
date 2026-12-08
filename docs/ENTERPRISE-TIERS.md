@@ -123,9 +123,14 @@ against the signed-in user before the route runs:
 - a tenant the user may not name is a 403, and a call that names none works
   in the global scope.
 
-The tool then receives exactly the tenant that was checked. The schema
-routes read as the caller, and `GET /api/v1/tenants` lists the tenants the
-caller may pick, which is what Studio's tenant picker shows. A tenant name is
+The tool then receives exactly the tenant that was checked, and the user's
+roles as the store holds them now, so a demoted admin's open session reads as
+its new role at once. The schema routes read as the caller and list only the
+types the caller can see; ontology discovery by a non-admin that names no
+tenant reads only untenanted objects; plan costs (`/api/explain`) and the
+per-type breakdown of `/api/v1/metrics-info` are shown to admins only.
+`GET /api/v1/tenants` lists the tenants the caller may pick, which is what
+Studio's tenant picker shows. A tenant name is
 1 to 128 characters with no control characters or surrounding spaces, and
 names in the server's own `aikoql:` namespace cannot be given to a user.
 
