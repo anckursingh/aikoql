@@ -70,9 +70,8 @@ pub(crate) struct UserRow {
 
 /// Whether `t` may be stored as a tenant name: 1 to 128 bytes, no control characters and no
 /// leading or trailing space. Names are compared exactly; nothing is normalised.
-#[allow(dead_code)]
-pub(crate) fn valid_tenant(_t: &str) -> bool {
-    true
+pub(crate) fn valid_tenant(t: &str) -> bool {
+    (1..=128).contains(&t.len()) && t.trim() == t && !t.chars().any(char::is_control)
 }
 
 /// A stored row: [`UserRow`] plus the break-glass hash.
@@ -98,7 +97,8 @@ impl Stored {
 
     fn to_json(&self) -> Vec<u8> {
         json!({"id": self.row.id, "name": self.row.name, "roles": self.row.roles,
-               "created_at": self.row.created_at, "password_hash": self.password_hash})
+               "created_at": self.row.created_at, "password_hash": self.password_hash,
+               "tenants": self.row.tenants})
         .to_string()
         .into_bytes()
     }
@@ -114,6 +114,16 @@ impl Stored {
             .iter()
             .map(|r| r.as_str().map(String::from).ok_or_else(bad))
             .collect::<UserResult<Vec<String>>>()?;
+        // a row written before tenants existed has none; anything but a list of names is refused
+        let tenants = match v.get("tenants") {
+            None => Vec::new(),
+            Some(t) => t
+                .as_array()
+                .ok_or_else(bad)?
+                .iter()
+                .map(|x| x.as_str().map(String::from).ok_or_else(bad))
+                .collect::<UserResult<Vec<String>>>()?,
+        };
         Ok(Stored {
             row: UserRow {
                 id: v.get("id").and_then(J::as_i64).ok_or_else(bad)?,
@@ -121,7 +131,7 @@ impl Stored {
                 name: text("name"),
                 roles,
                 created_at: text("created_at").ok_or_else(bad)?,
-                tenants: Vec::new(),
+                tenants,
             },
             password_hash: text("password_hash"),
         })
@@ -295,15 +305,28 @@ impl UserStore {
     }
 
     /// Replace the tenants of `sub`; false when there is no such user.
-    #[allow(dead_code)]
-    pub(crate) fn set_tenants(&self, _sub: &str, _tenants: &[String]) -> UserResult<bool> {
+    #[allow(dead_code)] // the admin route's contract — read there
+    pub(crate) fn set_tenants(&self, sub: &str, tenants: &[String]) -> UserResult<bool> {
+        if let Some(bad) = tenants.iter().find(|t| !valid_tenant(t)) {
+            return Err(invalid(format!(
+                "invalid tenant {bad:?}: 1 to 128 characters, no control characters or surrounding spaces"
+            )));
+        }
+        let Some(mut row) = self.get(sub)? else {
+            return Ok(false);
+        };
+        let mut tenants = tenants.to_vec();
+        tenants.sort();
+        tenants.dedup();
+        row.row.tenants = tenants;
+        self.put(&[row])?;
         Ok(true)
     }
 
     /// The stored tenants of `sub`; None = no such user.
-    #[allow(dead_code)]
-    pub(crate) fn tenants_of(&self, _sub: &str) -> UserResult<Option<Vec<String>>> {
-        Ok(Some(Vec::new()))
+    #[allow(dead_code)] // the REST tenant gate's contract — read there
+    pub(crate) fn tenants_of(&self, sub: &str) -> UserResult<Option<Vec<String>>> {
+        Ok(self.get(sub)?.map(|s| s.row.tenants))
     }
 
     /// The stored roles of `sub`; None = no such user.
