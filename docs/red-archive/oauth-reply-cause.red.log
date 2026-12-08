@@ -1,0 +1,22 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.58s
+     Running tests/replication_failover.rs (target/debug/deps/replication_failover-8b8089af632b415a)
+
+running 1 test
+test a_reply_that_never_comes_names_its_cause ... FAILED
+
+failures:
+
+---- a_reply_that_never_comes_names_its_cause stdout ----
+
+thread 'a_reply_that_never_comes_names_its_cause' (30288290) panicked at crates/services/api/mcp/tests/replication_failover.rs:2951:5:
+a silent server must fail with the read error, got: returned ""
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    a_reply_that_never_comes_names_its_cause
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 43 filtered out; finished in 0.05s
+
+error: test failed, to rerun pass `-p aikoql --test replication_failover`
+EXIT=101

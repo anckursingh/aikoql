@@ -2926,10 +2926,16 @@ fn form_enc(pairs: &[(&str, &str)]) -> String {
 /// The OAuth flow against the HTTP surface at `addr`: (client, access, refresh).
 /// The whole reply on `s`, which the server closes after answering.
 fn read_reply(s: &mut std::net::TcpStream, what: &str) -> String {
-    let _ = what;
-    let mut raw = String::new();
-    let _ = std::io::Read::read_to_string(s, &mut raw);
-    raw
+    let mut raw = Vec::new();
+    if let Err(e) = std::io::Read::read_to_end(s, &mut raw) {
+        panic!(
+            "{what}: read failed after {} bytes: {e} ({:?}); got: {}",
+            raw.len(),
+            e.kind(),
+            String::from_utf8_lossy(&raw)
+        );
+    }
+    String::from_utf8_lossy(&raw).into_owned()
 }
 
 #[test]
@@ -2974,8 +2980,9 @@ fn oauth_sign_in(addr: &str, password: &str) -> (String, String, String) {
     let verifier = "ha-failover-pkce-verifier-0123456789-abcdefghijklmnopqrstuvwxyz";
     let challenge = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .encode(sha2::Sha256::digest(verifier.as_bytes()));
+    // argon2id runs unoptimised in test builds; a loaded CI runner needs the headroom
     let mut s = std::net::TcpStream::connect(addr).unwrap();
-    s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
     let body = form_enc(&[
         ("response_type", "code"),
         ("client_id", &client),
