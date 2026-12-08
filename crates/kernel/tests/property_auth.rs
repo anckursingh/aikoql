@@ -796,3 +796,170 @@ fn a_query_with_no_tenant_is_held_to_every_tenants_rules() {
     assert!(k.refuse_hidden_plan(&plan(Some("acme"))).is_err());
     assert!(k.refuse_hidden_plan(&plan(Some("globex"))).is_ok());
 }
+
+// ---------------------------------------------------------------------------
+// Search and the graph
+// ---------------------------------------------------------------------------
+
+#[test]
+fn text_hit_only_in_hidden_property_is_not_returned() {
+    let k = mk();
+    let a = readable_by_bob(&k, &[("name", text("Alice")), ("ssn", text("zebra"))]);
+    let b = readable_by_bob(&k, &[("name", text("zebra")), ("ssn", text("1"))]);
+    deny(&k, "bob", "person", "properties", &["ssn"]);
+    let q = |s: Subject| SimilarityQuery::new(s, 10, Fusion::TextOnly).with_text("zebra");
+    let ids = |hits: Vec<ScoredKO>| hits.into_iter().map(|h| h.ko.koid).collect::<Vec<_>>();
+    // admin finds both; bob finds only what he can see matching
+    let all = ids(k.find_similar(q(admin())).unwrap());
+    assert!(all.contains(&a) && all.contains(&b), "{all:?}");
+    let got = ids(k.find_similar(q(bob())).unwrap());
+    assert_eq!(got, vec![b]);
+    // the score is the same as if the hidden value were anything else
+    let k2 = mk();
+    readable_by_bob(&k2, &[("name", text("Alice")), ("ssn", text("other"))]);
+    let b2 = readable_by_bob(&k2, &[("name", text("zebra")), ("ssn", text("1"))]);
+    deny(&k2, "bob", "person", "properties", &["ssn"]);
+    let s1: Vec<f32> = k
+        .find_similar(q(bob()))
+        .unwrap()
+        .iter()
+        .map(|h| h.score)
+        .collect();
+    let s2: Vec<f32> = k2
+        .find_similar(q(bob()))
+        .unwrap()
+        .iter()
+        .map(|h| h.score)
+        .collect();
+    assert_eq!(s1, s2);
+    let _ = b2;
+}
+
+#[test]
+fn a_similarity_filter_on_a_hidden_property_is_refused() {
+    let k = mk();
+    readable_by_bob(&k, &[("name", text("Alice")), ("ssn", text(CANARY))]);
+    deny(&k, "bob", "person", "properties", &["ssn"]);
+    let mut q = SimilarityQuery::new(bob(), 10, Fusion::TextOnly).with_text("Alice");
+    q.filter = Some(PropertyFilter {
+        type_name: Some("person".into()),
+        required: vec![("ssn".into(), text(CANARY))],
+    });
+    assert!(matches!(
+        k.find_similar(q),
+        Err(KError::PropertyDenied { .. })
+    ));
+}
+
+/// A person with an `employer` edge to a company, both readable by bob.
+fn employed(k: &Kernel) -> (KOID, KOID) {
+    let mut c = RememberRequest::create(admin(), meta("company", None));
+    c.properties.insert("name".into(), text("Acme"));
+    c.security = Some(SecurityDescriptor {
+        owner: "root".into(),
+        acl: vec![AclEntry {
+            principal: "bob".into(),
+            action: Action::Read,
+            effect: Effect::Allow,
+        }],
+        classification: None,
+    });
+    let company = k.remember(c).unwrap().koid;
+    let mut p = RememberRequest::create(admin(), meta("person", None));
+    p.properties.insert("name".into(), text("Alice"));
+    p.relationships = vec![
+        RelationshipRef {
+            rel_type: "employer".into(),
+            target: company,
+            direction: Direction::Outbound,
+        },
+        RelationshipRef {
+            rel_type: "knows".into(),
+            target: company,
+            direction: Direction::Outbound,
+        },
+    ];
+    p.security = Some(SecurityDescriptor {
+        owner: "root".into(),
+        acl: [Action::Read, Action::Write]
+            .into_iter()
+            .map(|action| AclEntry {
+                principal: "bob".into(),
+                action,
+                effect: Effect::Allow,
+            })
+            .collect(),
+        classification: None,
+    });
+    (k.remember(p).unwrap().koid, company)
+}
+
+#[test]
+fn hidden_reference_property_hides_edge_both_ways() {
+    let k = mk();
+    let (person, company) = employed(&k);
+    deny(&k, "bob", "person", "properties", &["employer"]);
+    let rels = |ko: KnowledgeObject| {
+        ko.relationships
+            .into_iter()
+            .map(|r| r.rel_type)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(rels(k.get(bob(), &person).unwrap()), vec!["knows"]);
+    let out = k
+        .readable_edges(&bob(), &person, None, Direction::Outbound)
+        .unwrap();
+    assert_eq!(out, vec![("knows".to_string(), company)]);
+    let inb = k
+        .readable_edges(&bob(), &company, None, Direction::Inbound)
+        .unwrap();
+    assert_eq!(inb, vec![("knows".to_string(), person)]);
+    // admin sees both edges
+    let out = k
+        .readable_edges(&admin(), &person, None, Direction::Outbound)
+        .unwrap();
+    assert_eq!(out.len(), 2);
+    // an edge to an object bob cannot read is not listed either
+    let mut hidden_co = RememberRequest::create(admin(), meta("company", None));
+    hidden_co.properties.insert("name".into(), text("Secret"));
+    let secret = k.remember(hidden_co).unwrap().koid;
+    let mut up = RememberRequest::update(admin(), person, meta("person", None));
+    up.properties = k.get(admin(), &person).unwrap().properties;
+    up.relationships = k.get(admin(), &person).unwrap().relationships;
+    up.relationships.push(RelationshipRef {
+        rel_type: "knows".into(),
+        target: secret,
+        direction: Direction::Outbound,
+    });
+    k.remember(up).unwrap();
+    let out = k
+        .readable_edges(&bob(), &person, None, Direction::Outbound)
+        .unwrap();
+    assert!(!out.iter().any(|(_, t)| *t == secret), "{out:?}");
+}
+
+#[test]
+fn a_masked_write_keeps_hidden_edges_and_cannot_add_them() {
+    let k = mk();
+    let (person, company) = employed(&k);
+    deny(&k, "bob", "person", "properties", &["employer"]);
+    let seen = k.get(bob(), &person).unwrap();
+    let mut up = RememberRequest::update(bob(), person, seen.metadata.clone());
+    up.properties = seen.properties.clone();
+    up.relationships = seen.relationships.clone();
+    k.remember(up).unwrap();
+    let now = k.get(admin(), &person).unwrap();
+    assert!(
+        now.relationships.iter().any(|r| r.rel_type == "employer"),
+        "kept"
+    );
+    // writing the hidden edge is writing the hidden property
+    let mut up = RememberRequest::update(bob(), person, seen.metadata.clone());
+    up.properties = seen.properties.clone();
+    up.relationships = vec![RelationshipRef {
+        rel_type: "employer".into(),
+        target: company,
+        direction: Direction::Outbound,
+    }];
+    assert!(matches!(k.remember(up), Err(KError::PropertyDenied { .. })));
+}

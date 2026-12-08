@@ -194,7 +194,12 @@ impl GraphEngine {
                 Some(Direction::Inbound) => {
                     edges.extend(
                         kernel
-                            .inbound_edges(&cur, q.rel_type.as_deref())?
+                            .readable_edges(
+                                &ctx.subject,
+                                &cur,
+                                q.rel_type.as_deref(),
+                                Direction::Inbound,
+                            )?
                             .into_iter()
                             .map(|(r, t)| (r, t, Direction::Inbound)),
                     );
@@ -202,7 +207,12 @@ impl GraphEngine {
                 Some(Direction::Outbound) => {
                     edges.extend(
                         kernel
-                            .outbound_edges(&cur, q.rel_type.as_deref())?
+                            .readable_edges(
+                                &ctx.subject,
+                                &cur,
+                                q.rel_type.as_deref(),
+                                Direction::Outbound,
+                            )?
                             .into_iter()
                             .map(|(r, t)| (r, t, Direction::Outbound)),
                     );
@@ -210,13 +220,23 @@ impl GraphEngine {
                 None => {
                     edges.extend(
                         kernel
-                            .outbound_edges(&cur, q.rel_type.as_deref())?
+                            .readable_edges(
+                                &ctx.subject,
+                                &cur,
+                                q.rel_type.as_deref(),
+                                Direction::Outbound,
+                            )?
                             .into_iter()
                             .map(|(r, t)| (r, t, Direction::Outbound)),
                     );
                     edges.extend(
                         kernel
-                            .inbound_edges(&cur, q.rel_type.as_deref())?
+                            .readable_edges(
+                                &ctx.subject,
+                                &cur,
+                                q.rel_type.as_deref(),
+                                Direction::Inbound,
+                            )?
                             .into_iter()
                             .map(|(r, t)| (r, t, Direction::Inbound)),
                     );

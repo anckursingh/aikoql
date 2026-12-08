@@ -230,3 +230,34 @@ fn a_subject_without_rules_is_not_slowed_or_changed() {
     let rows = Interpreter::execute(&k, &plan).unwrap();
     assert_eq!(rows.object_count(), 0);
 }
+
+#[test]
+fn a_traversal_does_not_follow_a_hidden_edge() {
+    let k = mk();
+    let company = row(&k, "Company", &[("name", text("Acme"))]);
+    let mut p = RememberRequest::create(admin(), meta("Person"));
+    p.properties.insert("name".into(), text("p"));
+    p.relationships = vec![RelationshipRef {
+        rel_type: "employer".into(),
+        target: company,
+        direction: Direction::Outbound,
+    }];
+    p.security = Some(SecurityDescriptor {
+        owner: "root".into(),
+        acl: vec![AclEntry {
+            principal: "bob".into(),
+            action: Action::Read,
+            effect: Effect::Allow,
+        }],
+        classification: None,
+    });
+    k.remember(p).unwrap();
+    let q = r#"MATCH Person WHERE name == "p" TRAVERSE employer DEPTH 1 RETURN *"#;
+    let reached = |k: &Kernel| match Interpreter::execute(k, &bob_plan(q)).unwrap() {
+        RowSet::Traversal(e) => e.len(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(reached(&k), 1, "the edge is visible without a rule");
+    hide(&k, "Person", &["employer"]);
+    assert_eq!(reached(&k), 0);
+}

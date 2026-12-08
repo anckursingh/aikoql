@@ -1396,11 +1396,14 @@ impl Kernel {
             .read()
             .unwrap()
             .authorize(&ctx.subject, &head, Action::Write)?;
-        self.refuse_hidden_writes(
+        self.refuse_hidden_names(
             &ctx.subject,
             head.metadata.tenant.as_deref(),
             &head.metadata.type_name,
-            &req.b_properties,
+            req.b_properties
+                .keys()
+                .map(String::as_str)
+                .chain(req.b_relationships.iter().map(|r| r.rel_type.as_str())),
         )?;
         if head.invalidation().is_some() {
             return Err(KError::InvalidObject(

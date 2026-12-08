@@ -2311,9 +2311,26 @@ impl Kernel {
         type_name: &str,
         props: &PropertyMap,
     ) -> KResult<()> {
+        self.refuse_hidden_names(subject, tenant, type_name, props.keys().map(String::as_str))
+    }
+
+    /// `refuse_hidden_writes` over any names: property keys and edge types.
+    pub(crate) fn refuse_hidden_names<'a>(
+        &self,
+        subject: &Subject,
+        tenant: Option<&str>,
+        type_name: &str,
+        names: impl IntoIterator<Item = &'a str>,
+    ) -> KResult<()> {
         let mut masker = self.masker(subject);
         let mask = masker.mask_of(tenant, type_name);
-        let hidden: Vec<String> = props.keys().filter(|k| mask.hides(k)).cloned().collect();
+        let mut hidden: Vec<String> = names
+            .into_iter()
+            .filter(|k| mask.hides(k))
+            .map(String::from)
+            .collect();
+        hidden.sort();
+        hidden.dedup();
         if hidden.is_empty() {
             return Ok(());
         }
@@ -2325,11 +2342,14 @@ impl Kernel {
     }
 
     fn refuse_hidden_request(&self, req: &RememberRequest) -> KResult<()> {
-        self.refuse_hidden_writes(
+        self.refuse_hidden_names(
             &req.context.subject,
             req.metadata.tenant.as_deref(),
             &req.metadata.type_name,
-            &req.properties,
+            req.properties
+                .keys()
+                .map(String::as_str)
+                .chain(req.relationships.iter().map(|r| r.rel_type.as_str())),
         )
     }
 
@@ -2599,6 +2619,7 @@ impl Kernel {
         // masked read written back loses nothing.
         let mut properties = req.properties.clone();
         let mut semantic = req.semantic.clone();
+        let mut req_relationships = req.relationships.clone();
         if let Some(h) = &head {
             let mut masker = self.masker(&req.context.subject);
             if masker.masks(h) {
@@ -2606,6 +2627,11 @@ impl Kernel {
                 for (k, v) in &h.properties {
                     if mask.hides(k) && !properties.contains_key(k) {
                         properties.insert(k.clone(), v.clone());
+                    }
+                }
+                for r in &h.relationships {
+                    if mask.hides(&r.rel_type) && !req_relationships.contains(r) {
+                        req_relationships.push(r.clone());
                     }
                 }
                 if semantic.is_none() {
@@ -2686,7 +2712,7 @@ impl Kernel {
             properties,
             semantic,
             relationships: if creating {
-                req.relationships.clone()
+                req_relationships
             } else {
                 // Kernel-managed edges (written by derive/supersede/contradict)
                 // survive updates the caller did not restate — dropping them
@@ -2694,7 +2720,7 @@ impl Kernel {
                 // traversal, and conflict resolution. Symmetric with the
                 // extension carry-forward above. Caller-restated edges are
                 // replaced wholesale as before (remember() semantics).
-                let mut rels = req.relationships.clone();
+                let mut rels = req_relationships;
                 let h = head.as_ref().unwrap();
                 for hr in &h.relationships {
                     if (hr.rel_type == SUPERSEDES
@@ -4732,6 +4758,47 @@ impl Kernel {
         rel_type_filter: Option<&str>,
     ) -> KResult<Vec<(String, KOID)>> {
         self.relationships.inbound(koid, rel_type_filter)
+    }
+
+    /// The edges of `koid` in one direction that `subject` may see: both ends
+    /// readable, and the edge's type hidden by neither end's rules (an edge
+    /// is a property naming another object, so it is hidden both ways).
+    pub fn readable_edges(
+        &self,
+        subject: &Subject,
+        koid: &KOID,
+        rel_type_filter: Option<&str>,
+        direction: Direction,
+    ) -> KResult<Vec<(String, KOID)>> {
+        let auth = self.auth.read().unwrap();
+        let me = self.head_object(koid)?.ok_or(KError::NotFound(*koid))?;
+        auth.authorize(subject, &me, Action::Read)?;
+        let edges = match direction {
+            Direction::Outbound => self.outbound_edges(koid, rel_type_filter)?,
+            Direction::Inbound => self.inbound_edges(koid, rel_type_filter)?,
+        };
+        let mut masker = auth.masker(subject);
+        let mut out = Vec::with_capacity(edges.len());
+        for (rel, other) in edges {
+            if masker
+                .mask_of(me.metadata.tenant.as_deref(), &me.metadata.type_name)
+                .hides(&rel)
+            {
+                continue;
+            }
+            let Some(o) = self.head_object(&other)? else {
+                continue;
+            };
+            if auth.authorize(subject, &o, Action::Read).is_err()
+                || masker
+                    .mask_of(o.metadata.tenant.as_deref(), &o.metadata.type_name)
+                    .hides(&rel)
+            {
+                continue;
+            }
+            out.push((rel, other));
+        }
+        Ok(out)
     }
 
     // ---- trace / explain / prove (MRFC-0011 §6.5–6.7) ------------------------

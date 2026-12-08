@@ -494,6 +494,14 @@ impl Interpreter {
                     )
                 };
 
+                // the edges the subject may see: a hidden edge type is a hidden property
+                let walker = self
+                    .cached_subject
+                    .clone()
+                    .unwrap_or_else(|| Subject::new("system"));
+                let edges_of = |from: &KOID| {
+                    kernel.readable_edges(&walker, from, rel_type.as_deref(), Direction::Outbound)
+                };
                 let mut results = Vec::new();
                 let mut visited = std::collections::HashSet::new();
                 let mut queue: std::collections::VecDeque<(KOID, usize)> =
@@ -503,7 +511,7 @@ impl Interpreter {
                     if !visited.insert(*start) {
                         continue;
                     }
-                    if let Ok(edges) = kernel.outbound_edges(start, rel_type.as_deref()) {
+                    if let Ok(edges) = edges_of(start) {
                         for (rt, target) in &edges {
                             if visited.insert(*target) && endpoint_live(target) {
                                 results.push((*target, rt.clone(), 1usize));
@@ -519,7 +527,7 @@ impl Interpreter {
                     if d >= *depth {
                         continue;
                     }
-                    if let Ok(next_edges) = kernel.outbound_edges(&cur, rel_type.as_deref()) {
+                    if let Ok(next_edges) = edges_of(&cur) {
                         for (rt, target) in next_edges {
                             if visited.insert(target) && endpoint_live(&target) {
                                 results.push((target, rt.clone(), d + 1));

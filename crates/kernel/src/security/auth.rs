@@ -145,6 +145,41 @@ impl Masker {
         compute_mask(&self.rules, &self.principals, None, type_name)
     }
 
+    /// Whether any rule names this subject at all (whatever its type and
+    /// tenant): such a subject's searches score only what it may see.
+    pub(crate) fn binds(&self) -> bool {
+        self.rules.iter().any(|r| {
+            r.principal
+                .as_ref()
+                .is_none_or(|p| self.principals.contains(p))
+        })
+    }
+
+    /// The mask a query by a subject scoped to `tenant` is held to: that
+    /// tenant's, or every tenant's when the subject has none. `type_name`
+    /// `None` (a query over every type) is held to every type's rules.
+    pub(crate) fn query_hides(
+        &mut self,
+        tenant: Option<&str>,
+        type_name: Option<&str>,
+        name: &str,
+    ) -> bool {
+        match (tenant, type_name) {
+            (Some(t), Some(ty)) => self.mask_of(Some(t), ty).hides(name),
+            (None, Some(ty)) => self.mask_in_any_tenant(ty).hides(name),
+            (_, None) => self.rules.iter().any(|r| {
+                tenant.is_none_or(|t| r.tenant.as_deref().is_none_or(|rt| rt == t))
+                    && r.principal
+                        .as_ref()
+                        .is_none_or(|p| self.principals.contains(p))
+                    && match &r.hide {
+                        PropertyHide::Named(set) => set.contains(name),
+                        PropertyHide::AllExcept(set) => !set.contains(name),
+                    }
+            }),
+        }
+    }
+
     /// Whether any rule hides something of this object's type and tenant.
     pub(crate) fn masks(&mut self, ko: &KnowledgeObject) -> bool {
         !self.rules.is_empty()
@@ -162,6 +197,8 @@ impl Masker {
         }
         let mask = self.mask_of(ko.metadata.tenant.as_deref(), &ko.metadata.type_name);
         ko.properties.retain(|k, _| !mask.hides(k));
+        // an edge is a property that names another object: hidden alike
+        ko.relationships.retain(|r| !mask.hides(&r.rel_type));
         ko.semantic = None;
     }
 }
