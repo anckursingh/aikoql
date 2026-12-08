@@ -1319,6 +1319,42 @@ mod tests {
     }
 
     #[test]
+    fn ontology_panel_lists_definitions_read_only_and_checks_them() {
+        // terms, metrics, dimensions, rules and constraints are shown, not edited here; Check
+        // runs the validator on the active ontology and lists its findings
+        let page = page_for_tests();
+        assert!(
+            page.contains("id=\"ontology-definitions\""),
+            "no definitions list"
+        );
+        assert!(
+            page.contains("data-click=\"checkOntology\""),
+            "no Check button"
+        );
+        assert!(
+            page.contains("checkOntology: el => checkOntology()"),
+            "no handler"
+        );
+        let a = page
+            .find("function renderDefinitions(")
+            .expect("renderDefinitions");
+        let body = &page[a..a + 2500];
+        for section in ["terms", "metrics", "dimensions", "rules", "constraints"] {
+            assert!(body.contains(section), "{section}: {body}");
+        }
+        assert!(
+            !body.contains("contenteditable") && !body.contains("<input"),
+            "{body}"
+        );
+        let a = page
+            .find("async function checkOntology()")
+            .expect("checkOntology");
+        let body = &page[a..a + 1500];
+        assert!(body.contains("/api/v1/ontology/validate"), "{body}");
+        assert!(body.contains("remediation"), "{body}");
+    }
+
+    #[test]
     fn studio_sends_the_session_token_in_a_header_never_a_url() {
         // A token in a URL lands in browser history, proxy/server logs and
         // (before the Referrer-Policy) Referer headers. Every Studio request
