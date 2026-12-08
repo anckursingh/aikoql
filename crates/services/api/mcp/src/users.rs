@@ -64,6 +64,15 @@ pub(crate) struct UserRow {
     pub name: Option<String>,
     pub roles: Vec<String>,
     pub created_at: String,
+    /// The tenants this user may name on a REST call, sorted and unique. An admin may name any.
+    pub tenants: Vec<String>,
+}
+
+/// Whether `t` may be stored as a tenant name: 1 to 128 bytes, no control characters and no
+/// leading or trailing space. Names are compared exactly; nothing is normalised.
+#[allow(dead_code)]
+pub(crate) fn valid_tenant(_t: &str) -> bool {
+    true
 }
 
 /// A stored row: [`UserRow`] plus the break-glass hash.
@@ -81,6 +90,7 @@ impl Stored {
                 name: None,
                 roles: Vec::new(),
                 created_at: rfc3339_utc_now(),
+                tenants: Vec::new(),
             },
             password_hash: None,
         }
@@ -111,6 +121,7 @@ impl Stored {
                 name: text("name"),
                 roles,
                 created_at: text("created_at").ok_or_else(bad)?,
+                tenants: Vec::new(),
             },
             password_hash: text("password_hash"),
         })
@@ -283,6 +294,18 @@ impl UserStore {
         self.put(&[row])
     }
 
+    /// Replace the tenants of `sub`; false when there is no such user.
+    #[allow(dead_code)]
+    pub(crate) fn set_tenants(&self, _sub: &str, _tenants: &[String]) -> UserResult<bool> {
+        Ok(true)
+    }
+
+    /// The stored tenants of `sub`; None = no such user.
+    #[allow(dead_code)]
+    pub(crate) fn tenants_of(&self, _sub: &str) -> UserResult<Option<Vec<String>>> {
+        Ok(Some(Vec::new()))
+    }
+
     /// The stored roles of `sub`; None = no such user.
     #[allow(dead_code)] // the Tasks 5/6/8 contract — read there
     pub(crate) fn roles_of(&self, sub: &str) -> UserResult<Option<Vec<String>>> {
@@ -353,6 +376,8 @@ fn read_legacy(path: &Path) -> rusqlite::Result<Vec<Stored>> {
                 roles: serde_json::from_str(&roles)
                     .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?,
                 created_at: row.get(4)?,
+                // the legacy table never had tenants
+                tenants: Vec::new(),
             },
             password_hash: row.get(5)?,
         })
@@ -398,6 +423,98 @@ mod tests {
 
     fn mem_store() -> UserStore {
         UserStore::new(Arc::new(MemoryEngine::new()))
+    }
+
+    fn v(xs: &[&str]) -> Vec<String> {
+        xs.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn a_users_tenants_are_stored_sorted_and_unique() {
+        let store = mem_store();
+        store
+            .upsert_oidc_user("bob", None, &v(&["viewer"]))
+            .unwrap();
+        assert!(store
+            .set_tenants("bob", &v(&["beta", "acme", "acme"]))
+            .unwrap());
+        assert_eq!(store.tenants_of("bob").unwrap(), Some(v(&["acme", "beta"])));
+        let rows = store.list_users().unwrap();
+        assert_eq!(rows[0].tenants, v(&["acme", "beta"]));
+        // replacing is replacing, and an empty list removes them all
+        assert!(store.set_tenants("bob", &v(&["gamma"])).unwrap());
+        assert_eq!(store.tenants_of("bob").unwrap(), Some(v(&["gamma"])));
+        assert!(store.set_tenants("bob", &[]).unwrap());
+        assert_eq!(store.tenants_of("bob").unwrap(), Some(vec![]));
+    }
+
+    #[test]
+    fn an_unknown_user_gets_no_tenants_and_no_row() {
+        let store = mem_store();
+        assert!(!store.set_tenants("ghost", &v(&["acme"])).unwrap());
+        assert_eq!(store.tenants_of("ghost").unwrap(), None);
+        assert!(store.list_users().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_row_written_before_tenants_existed_has_none() {
+        let store = mem_store();
+        let mut batch = WriteBatch::new();
+        batch.put(
+            user_key("old"),
+            br#"{"id":1,"name":null,"roles":["viewer"],"created_at":"2026-01-01T00:00:00Z","password_hash":null}"#.to_vec(),
+        );
+        store.store.write_batch(&batch).unwrap();
+        assert_eq!(store.tenants_of("old").unwrap(), Some(vec![]));
+        // a tenants field that is not a list of names is not a users record: fail closed
+        let mut batch = WriteBatch::new();
+        batch.put(
+            user_key("odd"),
+            br#"{"id":2,"name":null,"roles":["viewer"],"created_at":"2026-01-01T00:00:00Z","password_hash":null,"tenants":[1]}"#.to_vec(),
+        );
+        store.store.write_batch(&batch).unwrap();
+        assert!(store.tenants_of("odd").is_err());
+    }
+
+    #[test]
+    fn changing_roles_or_signing_in_again_keeps_tenants() {
+        let store = mem_store();
+        store
+            .upsert_oidc_user("bob", Some("Bob"), &v(&["viewer"]))
+            .unwrap();
+        store.set_tenants("bob", &v(&["acme"])).unwrap();
+        store.set_roles("bob", &v(&["admin"])).unwrap();
+        store
+            .upsert_oidc_user("bob", Some("Bob B"), &v(&["viewer"]))
+            .unwrap();
+        assert_eq!(store.tenants_of("bob").unwrap(), Some(v(&["acme"])));
+        // and setting tenants keeps the roles
+        store.set_tenants("bob", &v(&["beta"])).unwrap();
+        assert_eq!(store.roles_of("bob").unwrap(), Some(v(&["viewer"])));
+    }
+
+    #[test]
+    fn a_tenant_name_that_is_not_plain_text_is_refused() {
+        let store = mem_store();
+        store
+            .upsert_oidc_user("bob", None, &v(&["viewer"]))
+            .unwrap();
+        store.set_tenants("bob", &v(&["acme"])).unwrap();
+        let long = "a".repeat(129);
+        for bad in ["", " acme", "acme ", "a\nb", "a\u{0}b", long.as_str()] {
+            assert!(
+                store.set_tenants("bob", &[bad.to_string()]).is_err(),
+                "{bad:?} must be refused"
+            );
+        }
+        assert_eq!(
+            store.tenants_of("bob").unwrap(),
+            Some(v(&["acme"])),
+            "unchanged"
+        );
+        assert!(
+            valid_tenant(&"a".repeat(128)) && valid_tenant("Acme Corp") && valid_tenant("t-1.eu")
+        );
     }
 
     #[test]
