@@ -2,6 +2,9 @@
 //! REST API serve is called over TCP by a signed-in reader a rule binds, and
 //! no answer carries the hidden value. The route list is read from the
 //! server's own source, so a route added later is swept or fails this test.
+//! The one route not read is the `GET /mcp` event stream, held open until the
+//! client leaves: it carries subscription events (documented as unmasked in
+//! docs/PROPERTY-POLICIES.md) and the later chunks of a streamed query.
 
 mod common;
 
@@ -207,6 +210,10 @@ fn no_live_http_route_serves_a_value_a_rule_hides() {
         .to_string(),
     );
     assert_eq!(st, 200, "{b}");
+    let policy = serde_json::from_str::<J>(&b).unwrap()["data"]["koid"]
+        .as_str()
+        .expect("the policy's koid")
+        .to_string();
 
     let q = "MATCH%20Person%20RETURN%20*";
     let base = json!({
@@ -412,6 +419,36 @@ fn no_live_http_route_serves_a_value_a_rule_hides() {
         .map(|(m, _, r)| (m.clone(), r.clone()))
         .collect();
     assert_eq!(called, routes_in_source());
+
+    // the sweep's own writes kept the hidden value: a clean pass is not an empty store
+    let (st, body) = http(
+        port,
+        "POST",
+        "/api/login",
+        r#"{"username":"admin","password":"pw"}"#,
+    );
+    assert_eq!(st, 200, "{body}");
+    let token = serde_json::from_str::<J>(&body).unwrap()["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (st, b) = http(
+        port,
+        "POST",
+        &with_token("/api/v1/forget", &token),
+        &json!({"koid": policy}).to_string(),
+    );
+    assert_eq!(st, 200, "forget the rule: {b}");
+    let (_, after) = http(
+        port,
+        "GET",
+        &with_token(&format!("/api/v1/get/{bea}"), &token),
+        "",
+    );
+    assert!(
+        after.contains(CANARY),
+        "the hidden value is still stored: {after}"
+    );
     assert!(
         called.len() > 90,
         "the route list parsed too few routes: {}",
