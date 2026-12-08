@@ -460,14 +460,20 @@ impl AuthManager {
     /// One read call's view of the property rules: the rules and the
     /// subject's principals are taken once, so a policy change during a scan
     /// never masks half of it.
+    /// The process's own services (`Subject::internal`) are held to no rule.
     pub(crate) fn masker(&self, subject: &Subject) -> Masker {
-        let principals = if self.property_rules.is_empty() {
+        let rules = if subject.is_internal() {
+            Arc::default()
+        } else {
+            Arc::clone(&self.property_rules)
+        };
+        let principals = if rules.is_empty() {
             HashSet::new()
         } else {
             self.effective_principals(subject)
         };
         Masker {
-            rules: Arc::clone(&self.property_rules),
+            rules,
             principals,
             memo: HashMap::new(),
         }

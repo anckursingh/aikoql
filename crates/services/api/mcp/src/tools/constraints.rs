@@ -167,6 +167,12 @@ pub(crate) fn tool_job_status(k: &Kernel, args: &J) -> Result<J, String> {
     let rec = recs
         .iter()
         .find(|r| r.job_id == job_id)
+        // a job's result is what its submitter could see: only they may poll it
+        .filter(|r| {
+            let me = subject_of(args);
+            (&r.subject_name, &r.subject_roles, &r.subject_tenant)
+                == (&me.name, &me.roles, &me.tenant)
+        })
         .ok_or_else(|| format!("job {job_id} not found"))?;
     let status = match rec.status {
         JobStatus::Running => "running",

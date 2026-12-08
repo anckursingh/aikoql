@@ -300,11 +300,11 @@ fn capture_outcome(
 /// The identity a trigger's program runs as: the trigger engine's admin, scoped to the tenant that deployed the trigger. An untenanted trigger (the
 /// operator's) keeps full visibility; a tenant's must not (it used to run unscoped whoever deployed it).
 fn trigger_subject(trigger_tenant: Option<&str>) -> Subject {
-    Subject {
-        name: "trigger-engine".into(),
-        roles: vec!["admin".into()],
-        tenant: trigger_tenant.map(String::from),
-    }
+    Subject::scoped(
+        "trigger-engine".into(),
+        vec!["admin".into()],
+        trigger_tenant.map(String::from),
+    )
 }
 
 /// May a trigger of `trigger_tenant` fire for an event on an object of `event_tenant`? The operator's trigger sees every event; a tenant's only its own.
@@ -323,7 +323,7 @@ pub fn check_and_fire_triggers(kernel: &Kernel, last_seq: u64) -> Result<u64, St
         return Ok(last_seq);
     }
 
-    let subject = trigger_subject(None); // the scan sees every trigger; each one runs as its own tenant (below)
+    let subject = trigger_subject(None).internal(); // the scan sees every trigger; each one runs as its own tenant (below)
     let events = kernel.journal().map_err(|e| e.to_string())?;
     let triggers = kernel
         .scan_by_type(&subject, "aikoql:trigger")

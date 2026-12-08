@@ -331,7 +331,7 @@ fn run_batches(
 /// Documents a restart left `processing`, marked `interrupted`; the count.
 /// Runs at startup on a node that writes, before any worker can start.
 pub(crate) fn interrupt_unfinished_documents(k: &Kernel) -> usize {
-    let system = crate::Subject::with_roles("aikoql-system", &["admin"]);
+    let system = crate::Subject::with_roles("aikoql-system", &["admin"]).internal();
     let Ok(docs) = k.list_documents(&system) else {
         return 0;
     };

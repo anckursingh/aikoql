@@ -253,6 +253,10 @@ pub struct Subject {
     /// objects in any other tenant (untenanted objects remain shared). `None`
     /// means unscoped — the pre-R9 single-tenant behavior, unchanged.
     pub tenant: Option<String>,
+    /// A service of this process acting for itself (an importer, a config
+    /// read), not for a caller: property rules do not apply to it. Private,
+    /// so only `Subject::internal` sets it — never a name, a role or a wire.
+    internal: bool,
 }
 
 impl Subject {
@@ -261,6 +265,7 @@ impl Subject {
             name: name.into(),
             roles: vec![],
             tenant: None,
+            internal: false,
         }
     }
     pub fn with_roles(name: &str, roles: &[&str]) -> Self {
@@ -268,7 +273,25 @@ impl Subject {
             name: name.into(),
             roles: roles.iter().map(|r| r.to_string()).collect(),
             tenant: None,
+            internal: false,
         }
+    }
+    pub fn scoped(name: String, roles: Vec<String>, tenant: Option<String>) -> Self {
+        Subject {
+            name,
+            roles,
+            tenant,
+            internal: false,
+        }
+    }
+    /// This subject as one of the process's own services, held to no
+    /// property rule. Use it only where nothing read flows back to a caller.
+    pub fn internal(mut self) -> Self {
+        self.internal = true;
+        self
+    }
+    pub fn is_internal(&self) -> bool {
+        self.internal
     }
     /// Confine this subject to one tenant (R9).
     pub fn in_tenant(mut self, tenant: impl Into<String>) -> Self {

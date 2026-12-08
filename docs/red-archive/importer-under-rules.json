@@ -1,0 +1,9 @@
+{
+  "id": "importer-under-rules",
+  "pre_fix_commit": "cb6236726fcac6742dba306cfc9fec2a32a8d9a4",
+  "command": "cargo test -p aikoql --bin aikoql sources::import::tests::a_",
+  "captured_at": "2026-12-08T07:31:57Z",
+  "captured_head": "cb6236726fcac6742dba306cfc9fec2a32a8d9a4",
+  "exit_code": 101,
+  "note": "Under a rule hiding the link columns from everyone, a re-import of an unchanged source was refused (ACCESS_DENIED on the importer's own write) and the link index read masked keys; a malformed rule hiding everything stopped source discovery itself."
+}

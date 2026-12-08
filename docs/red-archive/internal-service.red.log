@@ -1,0 +1,22 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.31s
+     Running tests/property_auth.rs (target/debug/deps/property_auth-36ab79e194aee15c)
+
+running 1 test
+test only_an_internal_service_is_outside_the_rules_not_a_name_or_a_role ... FAILED
+
+failures:
+
+---- only_an_internal_service_is_outside_the_rules_not_a_name_or_a_role stdout ----
+
+thread 'only_an_internal_service_is_outside_the_rules_not_a_name_or_a_role' (29135244) panicked at crates/kernel/tests/property_auth.rs:993:5:
+assertion failed: sees_ssn(svc.clone())
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    only_an_internal_service_is_outside_the_rules_not_a_name_or_a_role
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 27 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test property_auth`
+EXIT=101

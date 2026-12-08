@@ -1036,11 +1036,7 @@ fn t12_acl_allow_deny_precedence_and_admin_role() {
 #[test]
 fn t12b_acl_wildcard_is_everyone_in_the_tenant() {
     let (k, _c) = mk();
-    let in_acme = |name: &str| Subject {
-        name: name.into(),
-        roles: vec![],
-        tenant: Some("acme".into()),
-    };
+    let in_acme = |name: &str| Subject::scoped(name.into(), vec![], Some("acme".into()));
     let wildcard = |effect| SecurityDescriptor {
         owner: "alice".into(),
         acl: vec![AclEntry {
@@ -1059,11 +1055,7 @@ fn t12b_acl_wildcard_is_everyone_in_the_tenant() {
         k.get(in_acme("bob"), &shared).is_ok(),
         "anyone in the tenant reads"
     );
-    let globex = Subject {
-        name: "carol".into(),
-        roles: vec![],
-        tenant: Some("globex".into()),
-    };
+    let globex = Subject::scoped("carol".into(), vec![], Some("globex".into()));
     assert!(
         k.get(globex.clone(), &shared).is_err(),
         "never another tenant"

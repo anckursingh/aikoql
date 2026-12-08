@@ -963,3 +963,42 @@ fn a_masked_write_keeps_hidden_edges_and_cannot_add_them() {
     }];
     assert!(matches!(k.remember(up), Err(KError::PropertyDenied { .. })));
 }
+
+#[test]
+fn only_an_internal_service_is_outside_the_rules_not_a_name_or_a_role() {
+    let k = mk();
+    let id = person(
+        &k,
+        &admin(),
+        None,
+        &[("ssn", text("123")), ("name", text("a"))],
+    );
+    // a wildcard rule: every principal, every role
+    deny(&k, "*", "person", "properties", &["ssn"]);
+    let sees_ssn = |s: Subject| {
+        k.get(KnowledgeContext::from(s), &id)
+            .unwrap()
+            .properties
+            .contains_key("ssn")
+    };
+    // a caller that names itself "system" with the admin role is still a caller
+    assert!(!sees_ssn(Subject::with_roles("system", &["admin"])));
+    assert!(!sees_ssn(Subject::scoped(
+        "system".into(),
+        vec!["admin".into()],
+        None
+    )));
+    // the process's own service reads and rewrites what the rule hides
+    let svc = Subject::with_roles("sqlite-importer", &["admin"]).internal();
+    assert!(sees_ssn(svc.clone()));
+    assert!(k.property_mask(&svc, None, "person").unwrap().is_empty());
+    let head = k.get(KnowledgeContext::from(svc.clone()), &id).unwrap();
+    let mut req = RememberRequest::create(svc.clone(), meta("person", None));
+    req.koid = Some(id);
+    req.expected_version = Some(head.version);
+    req.properties = head.properties.clone();
+    req.properties.insert("ssn".into(), text("456"));
+    k.remember(req).unwrap();
+    let now = k.get(KnowledgeContext::from(svc), &id).unwrap();
+    assert_eq!(now.properties.get("ssn"), Some(&text("456")));
+}

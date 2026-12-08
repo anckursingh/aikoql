@@ -1,0 +1,24 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.63s
+     Running unittests src/main.rs (target/debug/deps/aikoql-b437100c8b8cee05)
+
+running 1 test
+test property_sweep::a_job_answers_only_the_subject_that_submitted_it ... FAILED
+
+failures:
+
+---- property_sweep::a_job_answers_only_the_subject_that_submitted_it stdout ----
+
+thread 'property_sweep::a_job_answers_only_the_subject_that_submitted_it' (29157491) panicked at crates/services/api/mcp/src/property_sweep.rs:235:9:
+assertion `left == right` failed: {"subject":"bob","roles":["admin"]}
+  left: Ok(Object {"job_id": Number(0), "status": String("completed"), "error": Null, "input_hash": String("f6dc0fb4d29b3393844123674744368c0489f1de6d60c667f07a965797b1776b"), "predicted": Object {"name": String("Ann"), "predicted_from_count": Number(2), "ssn": String("CANARY-7f3a-ssn")}})
+ right: Err("job 0 not found")
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    property_sweep::a_job_answers_only_the_subject_that_submitted_it
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 673 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

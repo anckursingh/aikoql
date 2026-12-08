@@ -752,11 +752,7 @@ fn auth006_graph_runs_as_session_subject_not_hardcoded_admin() {
 
     // Confined subject: either an empty graph or a confinement error —
     // never the acme head. (The pin: an internal admin ctx would see it.)
-    let confined = crate::Subject {
-        name: "bob".into(),
-        roles: vec![],
-        tenant: Some("other".into()),
-    };
+    let confined = crate::Subject::scoped("bob".into(), vec![], Some("other".into()));
     // confined away is also not-hardcoded-admin
     if let Ok(s) = crate::http::graph_api(&k, "/api/graph", &confined) {
         let v: serde_json::Value = serde_json::from_str(&s).expect("graph json");
@@ -768,11 +764,7 @@ fn auth006_graph_runs_as_session_subject_not_hardcoded_admin() {
     }
 
     // An unscoped admin sees the head.
-    let free = crate::Subject {
-        name: "alice".into(),
-        roles: vec!["admin".into()],
-        tenant: None,
-    };
+    let free = crate::Subject::scoped("alice".into(), vec!["admin".into()], None);
     let s = crate::http::graph_api(&k, "/api/graph", &free).expect("admin graph");
     let v: serde_json::Value = serde_json::from_str(&s).expect("graph json");
     assert!(
@@ -1336,11 +1328,7 @@ fn s08_discover_ontology_hot_reloads_the_compile_registry() {
     )
     .expect("remember");
 
-    let subject = crate::Subject {
-        name: "admin".into(),
-        roles: vec!["admin".into()],
-        tenant: None,
-    };
+    let subject = crate::Subject::scoped("admin".into(), vec!["admin".into()], None);
     let empty = crate::OntologyRegistry::empty();
     // Precondition: before discovery no installed registry resolves the
     // type. (S-7 superseded the old "query must fail first" pin — the
@@ -1607,11 +1595,7 @@ fn reopen(db: &str) -> crate::Kernel {
 
 /// How many rows `MATCH GlobalCanary` returns to `tenant` over the HTTP query path.
 fn canary_rows(k: &crate::Kernel, tenant: &str) -> usize {
-    let subject = crate::Subject {
-        name: "admin".into(),
-        roles: vec!["admin".into()],
-        tenant: Some(tenant.into()),
-    };
+    let subject = crate::Subject::scoped("admin".into(), vec!["admin".into()], Some(tenant.into()));
     let empty = crate::OntologyRegistry::empty();
     let out =
         crate::http::aikoql_endpoint(k, "MATCH GlobalCanary RETURN *", &subject, None, &empty)
@@ -1797,11 +1781,7 @@ fn s07_rest_query_aligns_with_mcp_for_stored_unregistered_types() {
     );
 
     // The studio path must agree with MCP on the same KB and query.
-    let subject = crate::Subject {
-        name: "admin".into(),
-        roles: vec!["admin".into()],
-        tenant: None,
-    };
+    let subject = crate::Subject::scoped("admin".into(), vec!["admin".into()], None);
     let empty = crate::OntologyRegistry::empty();
     let rest = crate::http::aikoql_endpoint(&k, "MATCH s7_thing RETURN *", &subject, None, &empty);
     assert!(

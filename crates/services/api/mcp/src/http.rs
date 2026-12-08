@@ -71,7 +71,7 @@ fn decode_registry(ko: &KnowledgeObject, tenant: &str) -> Option<Arc<OntologyReg
 /// one and each tenant's own. Called at startup and after any ontology write.
 pub(crate) fn refresh_ontologies(k: &Kernel) {
     install_ontology(load_ontology_registry(k));
-    let subj = Subject::with_roles("system", &["admin"]);
+    let subj = Subject::with_roles("system", &["admin"]).internal();
     let tenants: std::collections::BTreeSet<String> = k
         .scan_by_type(&subj, ONTOLOGY_TYPE)
         .map(|kos| {
@@ -133,7 +133,7 @@ pub(crate) fn active_ontology_for(
     k: &Kernel,
     tenant: Option<&str>,
 ) -> Option<(KnowledgeObject, &'static str)> {
-    let subj = Subject::with_roles("system", &["admin"]);
+    let subj = Subject::with_roles("system", &["admin"]).internal();
     let scoped: Vec<KnowledgeObject> = k
         .scan_by_type(&subj, ONTOLOGY_TYPE)
         .ok()?
@@ -167,7 +167,7 @@ pub(crate) fn refuse_newer_ontology_in_scope(
     k: &Kernel,
     tenant: Option<&str>,
 ) -> Result<(), String> {
-    let subj = Subject::with_roles("system", &["admin"]);
+    let subj = Subject::with_roles("system", &["admin"]).internal();
     for ko in k
         .scan_by_type(&subj, ONTOLOGY_TYPE)
         .map_err(|e| e.to_string())?
@@ -1101,11 +1101,11 @@ pub(crate) fn validate_token(
     if sess.created.elapsed().as_secs() >= sess.ttl_secs {
         return None;
     }
-    let mut subject = Subject {
-        name: sess.username.clone(),
-        roles: sess.roles.clone(),
-        tenant: None, // REST sessions carry no tenant claim; callers scope via query param
-    };
+    let mut subject = Subject::scoped(
+        sess.username.clone(),
+        sess.roles.clone(),
+        None, // REST sessions carry no tenant claim; callers scope via query param
+    );
     // Enterprise (Task 5): the store's roles are authoritative, per request
     // — a revocation takes effect on the next call. Users not in the store
     // (config-file logins) keep their session snapshot.
@@ -1336,11 +1336,11 @@ pub(crate) fn schema_endpoint(k: &Kernel) -> Result<String, String> {
     let mut schema: serde_json::Map<String, J> = serde_json::Map::new();
 
     // Aggregate property keys per type by scanning live objects.
-    let ctx = KnowledgeContext::from(Subject {
-        name: "schema-browser".into(),
-        roles: vec!["admin".into()],
-        tenant: None, // unscoped admin — full visibility
-    });
+    let ctx = KnowledgeContext::from(Subject::scoped(
+        "schema-browser".into(),
+        vec!["admin".into()],
+        None, // unscoped admin — full visibility
+    ));
     let mut type_props: HashMap<String, HashSet<String>> = HashMap::new();
     let mut type_counts: HashMap<String, usize> = HashMap::new();
     let mut type_tenants: HashMap<String, HashSet<String>> = HashMap::new();
