@@ -2924,6 +2924,36 @@ fn form_enc(pairs: &[(&str, &str)]) -> String {
 }
 
 /// The OAuth flow against the HTTP surface at `addr`: (client, access, refresh).
+/// The whole reply on `s`, which the server closes after answering.
+fn read_reply(s: &mut std::net::TcpStream, what: &str) -> String {
+    let _ = what;
+    let mut raw = String::new();
+    let _ = std::io::Read::read_to_string(s, &mut raw);
+    raw
+}
+
+#[test]
+fn a_reply_that_never_comes_names_its_cause() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mut s = std::net::TcpStream::connect(addr).unwrap();
+    let _held = listener.accept().unwrap(); // accepted, never answered
+    s.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
+    let msg = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        read_reply(&mut s, "authorize")
+    }))
+    .map(|raw| format!("returned {raw:?}"))
+    .unwrap_or_else(|p| {
+        p.downcast_ref::<String>()
+            .cloned()
+            .unwrap_or_else(|| "non-text panic".into())
+    });
+    assert!(
+        msg.contains("authorize") && msg.contains("after 0 bytes"),
+        "a silent server must fail with the read error, got: {msg}"
+    );
+}
+
 fn oauth_sign_in(addr: &str, password: &str) -> (String, String, String) {
     use base64::Engine as _;
     use sha2::Digest as _;
@@ -2962,8 +2992,7 @@ fn oauth_sign_in(addr: &str, password: &str) -> (String, String, String) {
         body.len()
     )
     .unwrap();
-    let mut raw = String::new();
-    let _ = std::io::Read::read_to_string(&mut s, &mut raw);
+    let raw = read_reply(&mut s, "authorize");
     let location = raw
         .lines()
         .find_map(|l| {
