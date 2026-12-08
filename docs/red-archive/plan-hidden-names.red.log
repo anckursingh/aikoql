@@ -1,0 +1,38 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.11s
+     Running tests/property_auth.rs (target/debug/deps/property_auth-4f4b1d0f07b1f796)
+
+running 5 tests
+test a_subject_without_rules_is_not_slowed_or_changed ... ok
+test metric_over_denied_property_is_refused ... FAILED
+test the_refusal_does_not_depend_on_the_data ... ok
+test every_clause_that_names_a_hidden_property_is_refused ... FAILED
+test index_on_hidden_property_never_narrows_a_masked_query ... FAILED
+
+failures:
+
+---- metric_over_denied_property_is_refused stdout ----
+
+thread 'metric_over_denied_property_is_refused' (29078112) panicked at crates/runtime/tests/property_auth.rs:110:18:
+MATCH Person GROUP BY SUM(salary) RETURN *: Ok(Grouped([{"sum(salary)": Null}]))
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- every_clause_that_names_a_hidden_property_is_refused stdout ----
+
+thread 'every_clause_that_names_a_hidden_property_is_refused' (29078110) panicked at crates/runtime/tests/property_auth.rs:110:18:
+MATCH Person WHERE ssn == "111" RETURN *: Ok(Objects([]))
+
+---- index_on_hidden_property_never_narrows_a_masked_query stdout ----
+
+thread 'index_on_hidden_property_never_narrows_a_masked_query' (29078111) panicked at crates/runtime/tests/property_auth.rs:185:5:
+assertion failed: matches!(cbo::cost_optimize(&k, &plan), Err(KError::PropertyDenied { .. }))
+
+
+failures:
+    every_clause_that_names_a_hidden_property_is_refused
+    index_on_hidden_property_never_narrows_a_masked_query
+    metric_over_denied_property_is_refused
+
+test result: FAILED. 2 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql-runtime --test property_auth`
+EXIT=101

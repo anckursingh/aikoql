@@ -1,0 +1,9 @@
+{
+  "id": "plan-hidden-names",
+  "pre_fix_commit": "8e7e8f99241dfc35bccac481c64f28f843440dd6",
+  "command": "cargo test -p aikoql-runtime --test property_auth",
+  "captured_at": "2026-12-08T07:18:47Z",
+  "captured_head": "8e7e8f99241dfc35bccac481c64f28f843440dd6",
+  "exit_code": 101,
+  "note": "A query could filter, sort, group, aggregate, join on and return a hidden property: masked rows answered from the hidden values through the filter, and the cost optimizer (explain) and a covering index on the hidden property narrowed the scan before any row was masked."
+}

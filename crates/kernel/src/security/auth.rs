@@ -7,7 +7,9 @@
 use crate::knowledge::kom::*;
 use crate::storage::repository::KnowledgeRepository;
 use crate::transaction::kernel::Subject;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 pub const ROLE_TYPE: &str = "aikoql:role";
 pub const POLICY_TYPE: &str = "aikoql:policy";
@@ -77,8 +79,223 @@ struct DenyRule {
     resource_type: Option<String>,
 }
 
+/// A read Deny that names `properties` or `except_properties`: it hides
+/// properties of the type and never the object. A binary without this rule
+/// reads it as a Deny of the whole type, so it fails closed there.
+#[derive(Clone, Debug)]
+struct PropertyRule {
+    tenant: Option<String>,
+    principal: Option<String>,
+    resource_type: Option<String>,
+    hide: PropertyHide,
+}
+
+#[derive(Clone, Debug)]
+enum PropertyHide {
+    Named(BTreeSet<String>),
+    AllExcept(BTreeSet<String>),
+}
+
+/// What a subject may not see of one type in one tenant: the policy's names,
+/// the same for every object of the type, so the mask itself says nothing
+/// about what any object holds.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PropertyMask {
+    /// Properties hidden by name.
+    pub hidden: BTreeSet<String>,
+    /// When set, every property outside this set is hidden too.
+    pub only: Option<BTreeSet<String>>,
+}
+
+impl PropertyMask {
+    pub fn is_empty(&self) -> bool {
+        self.hidden.is_empty() && self.only.is_none()
+    }
+
+    pub fn hides(&self, name: &str) -> bool {
+        self.hidden.contains(name) || self.only.as_ref().is_some_and(|o| !o.contains(name))
+    }
+}
+
+/// How many objects this thread was served with something removed, since
+/// it started: a caller compares two readings around one request.
+pub fn masked_on_this_thread() -> u64 {
+    MASKED_HERE.with(|c| c.get())
+}
+
+thread_local! {
+    static MASKED_HERE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Applies the property rules to the objects one read call returns.
+pub(crate) struct Masker {
+    served: Arc<AtomicU64>,
+    rules: Arc<Vec<PropertyRule>>,
+    principals: HashSet<String>,
+    memo: HashMap<(Option<String>, String), PropertyMask>,
+}
+
+impl Masker {
+    pub(crate) fn mask_of(&mut self, tenant: Option<&str>, type_name: &str) -> &PropertyMask {
+        static NONE: PropertyMask = PropertyMask {
+            hidden: BTreeSet::new(),
+            only: None,
+        };
+        if self.rules.is_empty() {
+            return &NONE;
+        }
+        let key = (tenant.map(String::from), type_name.to_string());
+        let (rules, principals) = (&self.rules, &self.principals);
+        self.memo
+            .entry(key)
+            .or_insert_with(|| compute_mask(rules, principals, Some(tenant), type_name))
+    }
+
+    /// The mask in every tenant at once: what a subject with no tenant of its
+    /// own may not name in a query that can reach any tenant's objects.
+    pub(crate) fn mask_in_any_tenant(&self, type_name: &str) -> PropertyMask {
+        compute_mask(&self.rules, &self.principals, None, type_name)
+    }
+
+    /// Whether any rule names this subject at all (whatever its type and
+    /// tenant): such a subject's searches score only what it may see.
+    pub(crate) fn binds(&self) -> bool {
+        self.rules.iter().any(|r| {
+            r.principal
+                .as_ref()
+                .is_none_or(|p| self.principals.contains(p))
+        })
+    }
+
+    /// The mask a query by a subject scoped to `tenant` is held to: that
+    /// tenant's, or every tenant's when the subject has none. `type_name`
+    /// `None` (a query over every type) is held to every type's rules.
+    pub(crate) fn query_hides(
+        &mut self,
+        tenant: Option<&str>,
+        type_name: Option<&str>,
+        name: &str,
+    ) -> bool {
+        match (tenant, type_name) {
+            (Some(t), Some(ty)) => self.mask_of(Some(t), ty).hides(name),
+            (None, Some(ty)) => self.mask_in_any_tenant(ty).hides(name),
+            (_, None) => self.rules.iter().any(|r| {
+                tenant.is_none_or(|t| r.tenant.as_deref().is_none_or(|rt| rt == t))
+                    && r.principal
+                        .as_ref()
+                        .is_none_or(|p| self.principals.contains(p))
+                    && match &r.hide {
+                        PropertyHide::Named(set) => set.contains(name),
+                        PropertyHide::AllExcept(set) => !set.contains(name),
+                    }
+            }),
+        }
+    }
+
+    /// Whether any rule hides something of this object's type and tenant.
+    pub(crate) fn masks(&mut self, ko: &KnowledgeObject) -> bool {
+        !self.rules.is_empty()
+            && !self
+                .mask_of(ko.metadata.tenant.as_deref(), &ko.metadata.type_name)
+                .is_empty()
+    }
+
+    /// Remove what the subject may not read. The derived block (summary and
+    /// embedding, built from every property) goes whenever the type has a
+    /// rule for the subject, whether or not this object holds the property.
+    pub(crate) fn apply(&mut self, ko: &mut KnowledgeObject) {
+        if !self.masks(ko) {
+            return;
+        }
+        let mask = self.mask_of(ko.metadata.tenant.as_deref(), &ko.metadata.type_name);
+        ko.properties.retain(|k, _| !mask.hides(k));
+        // an edge is a property that names another object: hidden alike
+        ko.relationships.retain(|r| !mask.hides(&r.rel_type));
+        ko.semantic = None;
+        self.served.fetch_add(1, Ordering::Relaxed);
+        MASKED_HERE.with(|c| c.set(c.get() + 1));
+    }
+}
+
+/// `tenant`: `Some(t)` matches rules of no tenant or of `t`; `None` matches
+/// every rule, whatever its tenant.
+fn compute_mask(
+    rules: &[PropertyRule],
+    principals: &HashSet<String>,
+    tenant: Option<Option<&str>>,
+    type_name: &str,
+) -> PropertyMask {
+    let mut mask = PropertyMask::default();
+    if type_name == POLICY_TYPE || type_name == ROLE_TYPE {
+        return mask;
+    }
+    for r in rules {
+        let applies = tenant.is_none_or(|t| r.tenant.as_deref().is_none_or(|rt| Some(rt) == t))
+            && r.principal.as_ref().is_none_or(|p| principals.contains(p))
+            && r.resource_type.as_deref().is_none_or(|t| t == type_name);
+        if !applies {
+            continue;
+        }
+        match &r.hide {
+            PropertyHide::Named(set) => mask.hidden.extend(set.iter().cloned()),
+            PropertyHide::AllExcept(set) => {
+                mask.only = Some(match mask.only.take() {
+                    None => set.clone(),
+                    Some(o) => o.intersection(set).cloned().collect(),
+                })
+            }
+        }
+    }
+    mask
+}
+
 fn wild(s: String) -> Option<String> {
     (s != "*").then_some(s)
+}
+
+const PROPERTY_KEYS: [&str; 2] = ["properties", "except_properties"];
+
+/// A non-empty list of non-empty names, or `None`.
+fn name_set(v: &Value) -> Option<BTreeSet<String>> {
+    let Value::List(xs) = v else { return None };
+    let set = xs
+        .iter()
+        .map(|x| value_text(x).filter(|s| !s.is_empty()).map(String::from))
+        .collect::<Option<BTreeSet<String>>>()?;
+    (!set.is_empty()).then_some(set)
+}
+
+/// A policy naming `properties` or `except_properties` is a property rule.
+/// One that cannot be read as one (not a Deny on read, both keys, a bad
+/// list) hides every property of its type from the principals it names: a
+/// missing principal or type names them all.
+fn property_rule(ko: &KnowledgeObject) -> Option<PropertyRule> {
+    let p = &ko.properties;
+    let present: Vec<(&str, &Value)> = PROPERTY_KEYS
+        .iter()
+        .filter_map(|k| p.get(*k).map(|v| (*k, v)))
+        .collect();
+    if present.is_empty() {
+        return None;
+    }
+    let is_deny = text_prop(p, "effect").is_some_and(|e| e.eq_ignore_ascii_case("deny"));
+    let reads = text_prop(p, "action").is_some_and(|a| a == "*" || a.eq_ignore_ascii_case("read"));
+    let parsed = match present.as_slice() {
+        [(key, v)] if is_deny && reads => name_set(v).map(|set| {
+            if *key == "properties" {
+                PropertyHide::Named(set)
+            } else {
+                PropertyHide::AllExcept(set)
+            }
+        }),
+        _ => None,
+    };
+    Some(PropertyRule {
+        tenant: ko.metadata.tenant.clone(),
+        principal: text_prop(p, "principal").and_then(wild),
+        resource_type: text_prop(p, "resource_type").and_then(wild),
+        hide: parsed.unwrap_or_else(|| PropertyHide::AllExcept(BTreeSet::new())),
+    })
 }
 
 /// A deploy-shape policy that is a Deny, or `None`. An unknown action name
@@ -107,12 +324,16 @@ pub struct AuthManager {
     role_parents: HashMap<String, Vec<String>>,
     policies: HashMap<String, Vec<AclEntry>>,
     denies: Vec<DenyRule>,
+    property_rules: Arc<Vec<PropertyRule>>,
+    /// Objects served masked; kept across reloads (see `refresh`).
+    masked_served: Arc<AtomicU64>,
 }
 
 impl AuthManager {
     /// Load role and policy objects from the repository.
     pub fn load(repo: &KnowledgeRepository) -> KResult<Self> {
         let mut auth = AuthManager::default();
+        let mut property_rules = Vec::new();
         for (koid, _version, ts, state) in repo.scan_heads()? {
             // a forgotten role or policy no longer binds anyone
             if state == LifecycleState::Deleted {
@@ -130,17 +351,22 @@ impl AuthManager {
                 if let Some(target) = text_prop(&ko.properties, "target_type") {
                     auth.policies
                         .insert(target, parse_acl_rules(&ko.properties, "rules"));
+                } else if let Some(rule) = property_rule(&ko) {
+                    property_rules.push(rule);
                 } else if let Some(rule) = deny_rule(&ko) {
                     auth.denies.push(rule);
                 }
             }
         }
+        auth.property_rules = Arc::new(property_rules);
         Ok(auth)
     }
 
     /// Reload from the repository, replacing the cached graph.
     pub fn refresh(&mut self, repo: &KnowledgeRepository) -> KResult<()> {
+        let served = Arc::clone(&self.masked_served);
         *self = Self::load(repo)?;
+        self.masked_served = served;
         Ok(())
     }
 
@@ -236,6 +462,62 @@ impl AuthManager {
             }
         }
         Err(access_denied(subject, action, koid))
+    }
+
+    /// The properties of `type_name` in `tenant` that `subject` may not read.
+    /// Roles and policies are never masked: an admin must see what binds them.
+    pub fn property_mask(
+        &self,
+        subject: &Subject,
+        tenant: Option<&str>,
+        type_name: &str,
+    ) -> PropertyMask {
+        self.masker(subject).mask_of(tenant, type_name).clone()
+    }
+
+    /// One read call's view of the property rules: the rules and the
+    /// subject's principals are taken once, so a policy change during a scan
+    /// never masks half of it.
+    /// Changes whenever a mask could: the property rules, and (when there are
+    /// any) the role graph they reach principals through. A job's identity
+    /// carries it, so a policy change never answers from an older job.
+    pub(crate) fn rules_digest(&self) -> [u8; 32] {
+        let mut parts: Vec<String> = self
+            .property_rules
+            .iter()
+            .map(|r| format!("{r:?}"))
+            .collect();
+        if !parts.is_empty() {
+            let mut roles: Vec<_> = self.role_parents.iter().collect();
+            roles.sort();
+            parts.push(format!("{roles:?}"));
+        }
+        parts.sort();
+        crate::knowledge::kom::sha256(parts.join("\n").as_bytes())
+    }
+
+    pub(crate) fn masked_objects_served(&self) -> u64 {
+        self.masked_served.load(Ordering::Relaxed)
+    }
+
+    /// The process's own services (`Subject::internal`) are held to no rule.
+    pub(crate) fn masker(&self, subject: &Subject) -> Masker {
+        let rules = if subject.is_internal() {
+            Arc::default()
+        } else {
+            Arc::clone(&self.property_rules)
+        };
+        let principals = if rules.is_empty() {
+            HashSet::new()
+        } else {
+            self.effective_principals(subject)
+        };
+        Masker {
+            served: Arc::clone(&self.masked_served),
+            rules,
+            principals,
+            memo: HashMap::new(),
+        }
     }
 
     /// POLICY-ENF: a create has no head to authorize, so `remember` asks

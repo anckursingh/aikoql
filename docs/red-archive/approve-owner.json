@@ -1,0 +1,9 @@
+{
+  "id": "approve-owner",
+  "pre_fix_commit": "caf61f527410ece24e794ca32dddf08c719fb4e6",
+  "command": "cargo test -p aikoql --bin aikoql -- property_sweep::only_the_submitter",
+  "captured_at": "2026-12-08T08:34:52Z",
+  "captured_head": "caf61f527410ece24e794ca32dddf08c719fb4e6",
+  "exit_code": 101,
+  "note": "approve_job acted on any job id it was given: bob reached alice's job (here refused only for its kind), so he could commit another subject's reason claims."
+}

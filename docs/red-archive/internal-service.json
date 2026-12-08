@@ -1,0 +1,9 @@
+{
+  "id": "internal-service",
+  "pre_fix_commit": "cb6236726fcac6742dba306cfc9fec2a32a8d9a4",
+  "command": "cargo test -p aikoql-kernel --test property_auth only_an_internal",
+  "captured_at": "2026-12-08T07:31:57Z",
+  "captured_head": "cb6236726fcac6742dba306cfc9fec2a32a8d9a4",
+  "exit_code": 101,
+  "note": "Every subject was masked alike: the process's own services (importer, config reads) had no way past a rule, and nothing told a real internal service apart from a caller that named itself system with the admin role."
+}

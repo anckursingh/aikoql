@@ -1,0 +1,24 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.19s
+     Running unittests src/main.rs (target/debug/deps/aikoql-b437100c8b8cee05)
+
+running 1 test
+test property_sweep::studio_detail_marks_what_a_policy_hides_from_the_reader ... FAILED
+
+failures:
+
+---- property_sweep::studio_detail_marks_what_a_policy_hides_from_the_reader stdout ----
+
+thread 'property_sweep::studio_detail_marks_what_a_policy_hides_from_the_reader' (29299239) panicked at crates/services/api/mcp/src/property_sweep.rs:349:5:
+assertion `left == right` failed: {"koid":"0000000027100000000300000000beef","type_name":"Person","tenant":"","label":"Ann B","color":"#ff5555","version":1,"key_props":[{"key":"name","value":"Ann B"}],"properties":{"name":"Ann B"},"lifecycle":{"state":"draft","origin":"Human"},"tags":[],"schema_version":1,"security":{"owner":"root","classification":null,"acl_count":0},"extensions":{"authority":"human_approved","epistemic_status":"asserted","salience":1.0,"scope":"user"},"relationships":[{"target":"0000000027100000000200000000beef","type":"knows","direction":"Outbound"}],"event_refs":1,"size":22,"edge_count":1}
+  left: Null
+ right: Object {"names": Array [String("ssn")]}
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    property_sweep::studio_detail_marks_what_a_policy_hides_from_the_reader
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 677 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

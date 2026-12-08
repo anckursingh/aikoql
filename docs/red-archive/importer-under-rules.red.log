@@ -1,0 +1,37 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.42s
+     Running unittests src/main.rs (target/debug/deps/aikoql-b437100c8b8cee05)
+
+running 8 tests
+test sources::import::tests::a_row_deleted_at_the_source_and_later_inserted_again_is_visible_again ... ok
+test sources::import::tests::a_declared_identity_key_makes_a_re_import_update_in_place_and_prunes_what_vanished ... ok
+test sources::import::tests::a_tenant_sources_objects_land_in_that_tenant_only ... ok
+test sources::import::tests::a_malformed_rule_hiding_everything_does_not_stop_the_sources_own_work ... FAILED
+test sources::import::tests::a_rerun_under_a_rule_hiding_the_link_columns_writes_nothing_and_keeps_the_edges ... FAILED
+test sources::import::tests::a_declared_link_becomes_a_relationship_to_the_row_it_names ... ok
+test sources::import::tests::a_type_already_holding_another_sources_objects_is_refused_not_overwritten ... ok
+test sources::import::tests::a_hung_source_call_ends_and_frees_its_gate_slot ... ok
+
+failures:
+
+---- sources::import::tests::a_malformed_rule_hiding_everything_does_not_stop_the_sources_own_work stdout ----
+
+thread 'sources::import::tests::a_malformed_rule_hiding_everything_does_not_stop_the_sources_own_work' (29135287) panicked at crates/services/api/mcp/src/sources/import.rs:1318:71:
+called `Result::unwrap()` on an `Err` value: "ACCESS_DENIED: source-discovery may not use containers, database, fingerprint, kind, label, name, references, truncated, version of aikoql:source: a policy hides them from them"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- sources::import::tests::a_rerun_under_a_rule_hiding_the_link_columns_writes_nothing_and_keeps_the_edges stdout ----
+
+thread 'sources::import::tests::a_rerun_under_a_rule_hiding_the_link_columns_writes_nothing_and_keeps_the_edges' (29135288) panicked at crates/services/api/mcp/src/sources/import.rs:1278:13:
+assertion `left == right` failed: {"run_id":"5164-1796715118124001000","imported":{},"unchanged":{},"pruned":{},"links":{},"truncated":[],"skipped":[{"container":"customers","reason":"failed after 0 rows: ACCESS_DENIED: sqlite-importer may not use id of customers: a policy hides them from them"}]}
+  left: Null
+ right: 0
+
+
+failures:
+    sources::import::tests::a_malformed_rule_hiding_everything_does_not_stop_the_sources_own_work
+    sources::import::tests::a_rerun_under_a_rule_hiding_the_link_columns_writes_nothing_and_keeps_the_edges
+
+test result: FAILED. 6 passed; 2 failed; 0 ignored; 0 measured; 663 filtered out; finished in 0.41s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

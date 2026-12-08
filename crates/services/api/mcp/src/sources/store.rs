@@ -42,7 +42,7 @@ pub(crate) struct SnapshotOutcome {
 }
 
 fn subject(src: &SourceConfig) -> Subject {
-    let s = Subject::with_roles("source-discovery", &["admin"]);
+    let s = Subject::with_roles("source-discovery", &["admin"]).internal();
     match &src.tenant {
         Some(t) => s.in_tenant(t),
         None => s,

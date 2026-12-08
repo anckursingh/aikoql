@@ -1,0 +1,9 @@
+{
+  "id": "s3it-mc-retry",
+  "pre_fix_commit": "b0fa433664ed74af96b6edc85f283255bd6d134c",
+  "command": "python3 scripts/test_s3_it.py",
+  "captured_at": "2026-12-08T06:59:35Z",
+  "captured_head": "b0fa433664ed74af96b6edc85f283255bd6d134c",
+  "exit_code": 1,
+  "note": "MinIO answers its ready check before its logins exist; the first mc alias set fails 'Server not initialized yet' (CI 2026-12-07 on main, 2026-12-08 on #67). The stub mc fails twice; the script gave up at once."
+}

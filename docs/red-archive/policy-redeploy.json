@@ -1,0 +1,9 @@
+{
+  "id": "policy-redeploy",
+  "pre_fix_commit": "caf61f527410ece24e794ca32dddf08c719fb4e6",
+  "command": "cargo test -p aikoql --bin aikoql -- property_sweep::redeploying",
+  "captured_at": "2026-12-08T08:33:34Z",
+  "captured_head": "caf61f527410ece24e794ca32dddf08c719fb4e6",
+  "exit_code": 101,
+  "note": "Deploying a policy under an existing name with another definition replayed the original (idempotency key deploy-policy-<name>) while the tool echoed the new list: it reported a rule that was not in force. A probe also showed a forgotten policy's name redeployed 'successfully' by replaying the tombstoned policy, which was not in force."
+}

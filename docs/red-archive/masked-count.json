@@ -1,0 +1,9 @@
+{
+  "id": "masked-count",
+  "pre_fix_commit": "33df96faf907d5a9cb4fd0dac456a575fdac9c94",
+  "command": "bash -c cargo test -p aikoql-kernel --test property_auth masked_answers && cargo test -p aikoql --bin aikoql -- property_sweep::the_audit_line",
+  "captured_at": "2026-12-08T08:11:05Z",
+  "captured_head": "33df96faf907d5a9cb4fd0dac456a575fdac9c94",
+  "exit_code": 101,
+  "note": "Nothing recorded that an answer was masked: no count of objects served with hidden properties removed, and a tool call's audit line said nothing of it (the service test failed the same way: no masked=N)."
+}

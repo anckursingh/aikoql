@@ -452,4 +452,61 @@ mod tests {
         }
         assert!(m.prompts.lock().unwrap().is_empty());
     }
+
+    #[test]
+    fn chat_context_never_sends_a_hidden_value_to_the_provider() {
+        const CANARY: &str = "CANARY-7f3a-zebra-codeword";
+        let k = kernel();
+        let acme = seed(
+            &k,
+            Some("acme"),
+            "Note",
+            &[
+                ("title", "Zebra policy"),
+                ("body", &format!("Zebras are allowed {CANARY}")),
+            ],
+        );
+        // a rule hides the body from alice; the title stays hers
+        let mut r = crate::RememberRequest::create(
+            crate::Subject::with_roles("root", &["admin"]),
+            crate::Metadata {
+                type_name: "aikoql:policy".into(),
+                tenant: None,
+                schema_version: 1,
+                tags: vec![],
+            },
+        );
+        for (key, v) in [
+            ("name", "hide-body"),
+            ("effect", "deny"),
+            ("principal", "alice"),
+            ("action", "read"),
+            ("resource_type", "Note"),
+        ] {
+            r.properties
+                .insert(key.into(), crate::Value::Text(v.into()));
+        }
+        r.properties.insert(
+            "properties".into(),
+            crate::Value::List(vec![crate::Value::Text("body".into())]),
+        );
+        k.remember(r).unwrap();
+        // the model's own query, a query naming the hidden property (refused,
+        // so the fallback search runs), and the model refusing outright
+        for first in [
+            q("MATCH Note RETURN *"),
+            q("MATCH Note RETURN body"),
+            q_refuse(),
+        ] {
+            let m = StubModel::new(vec![first, answer(STMT, &acme), answer(STMT, &acme)]);
+            let out = ask(&k, &m);
+            let prompts = m.prompts.lock().unwrap().join("\n");
+            assert!(
+                prompts.contains("Zebra policy"),
+                "the title is still sent: {prompts}"
+            );
+            assert!(!prompts.contains(CANARY), "{prompts}");
+            assert!(!out.to_string().contains(CANARY), "{out}");
+        }
+    }
 }

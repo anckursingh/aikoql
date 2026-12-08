@@ -251,6 +251,8 @@ pub(crate) fn run_work(kernel: &Kernel, work: &JobWork) -> KResult<Vec<u8>> {
             let merged = kernel.run_predict(subject, type_name, props, *k)?;
             let mut e = Enc::new();
             crate::knowledge::codec::enc_map(&mut e, &merged);
+            // the type, so a later read masks the map by that type's rules
+            e.str(type_name);
             Ok(e.buf)
         }
     }
@@ -287,11 +289,19 @@ pub(crate) fn decode_infer_result(buf: &[u8]) -> KResult<Vec<ScoredKO>> {
     Ok(out)
 }
 
-pub(crate) fn decode_predict_result(buf: &[u8]) -> KResult<BTreeMap<String, Value>> {
+/// The merged map and its type (`None` for a result stored before the type was).
+pub(crate) fn decode_predict_result(
+    buf: &[u8],
+) -> KResult<(BTreeMap<String, Value>, Option<String>)> {
     let mut d = Dec::new(buf);
     let m = crate::knowledge::codec::dec_map(&mut d)?;
+    let ty = if d.remaining() > 0 {
+        Some(d.str()?)
+    } else {
+        None
+    };
     d.finish()?;
-    Ok(m)
+    Ok((m, ty))
 }
 
 /// The Class-B scheduler: admission control + the persisted job table.

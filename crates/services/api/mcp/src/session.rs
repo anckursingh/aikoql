@@ -393,11 +393,7 @@ pub(crate) fn subject_of(args: &J) -> Subject {
         .get("tenant")
         .and_then(|t| t.as_str())
         .map(String::from);
-    Subject {
-        name: name.into(),
-        roles,
-        tenant,
-    }
+    Subject::scoped(name.into(), roles, tenant)
 }
 
 // ---------------------------------------------------------------------------

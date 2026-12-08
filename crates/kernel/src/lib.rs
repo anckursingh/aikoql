@@ -50,6 +50,7 @@ pub mod transaction {
 
 pub mod lifecycle;
 pub mod security;
+pub use security::auth::{masked_on_this_thread, PropertyMask};
 
 // Compatibility shims for the pre-HLD module layout.
 pub mod codec {

@@ -499,7 +499,7 @@ fn tenant_of(ko: &KnowledgeObject) -> Option<String> {
 }
 
 fn admin(tenant: Option<&str>) -> Subject {
-    let s = Subject::with_roles("system", &["admin"]);
+    let s = Subject::with_roles("system", &["admin"]).internal();
     match tenant {
         Some(t) => s.in_tenant(t),
         None => s,

@@ -163,11 +163,8 @@ pub(crate) fn tool_job_status(k: &Kernel, args: &J) -> Result<J, String> {
         .get("job_id")
         .and_then(|v| v.as_u64())
         .ok_or("missing: job_id")?;
-    let recs = k.jobs().map_err(|e| e.to_string())?;
-    let rec = recs
-        .iter()
-        .find(|r| r.job_id == job_id)
-        .ok_or_else(|| format!("job {job_id} not found"))?;
+    let rec = own_job(k, args, job_id)?;
+    let rec = &rec;
     let status = match rec.status {
         JobStatus::Running => "running",
         JobStatus::Completed => "completed",
@@ -224,11 +221,27 @@ pub(crate) fn tool_approve_job(k: &Kernel, args: &J) -> Result<J, String> {
         .get("job_id")
         .and_then(|v| v.as_u64())
         .ok_or("missing: job_id")?;
+    own_job(k, args, job_id)?;
     let committed = k.approve_job(job_id).map_err(|e| e.to_string())?;
     Ok(json!({
         "committed": committed.iter().map(|r| r.koid.to_hex()).collect::<Vec<_>>(),
         "count": committed.len(),
     }))
+}
+
+/// A job as only its submitter may see or act on it: its result is what they
+/// could see, and job ids are sequential, so anyone else is told it is not found.
+fn own_job(k: &Kernel, args: &J, job_id: u64) -> Result<aikoql_kernel::JobRecord, String> {
+    let me = subject_of(args);
+    k.jobs()
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .find(|r| {
+            r.job_id == job_id
+                && (&r.subject_name, &r.subject_roles, &r.subject_tenant)
+                    == (&me.name, &me.roles, &me.tenant)
+        })
+        .ok_or_else(|| format!("job {job_id} not found"))
 }
 
 fn hex(h: &[u8; 32]) -> String {

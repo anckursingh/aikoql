@@ -473,6 +473,8 @@ jobs:
         run: |
           go install github.com/minio/minio@v0.0.0-20251015172955-9e49d5e7a648
           go install github.com/minio/mc@v0.0.0-20250813083541-7394ce0dd2a8
+      - name: s3-it.sh against stand-in tools
+        run: python3 scripts/test_s3_it.py
       - name: Real-S3 tests (throwaway MinIO)
         run: PATH="$PATH:$(go env GOPATH)/bin" bash scripts/s3-it.sh
 

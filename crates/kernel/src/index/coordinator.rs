@@ -75,6 +75,34 @@ impl IndexCoordinator {
         if q.k == 0 {
             return Err(KError::InvalidQuery("k must be >= 1".into()));
         }
+        // A subject a property rule names is scored on what it may see: the
+        // indexes (and the slim vector records) hold every property's text,
+        // so they would let a hidden value choose and rank the hits. Its
+        // search takes the exact path, masking each object before it is
+        // filtered or scored; a filter on a hidden property is refused.
+        let mut masker = kernel.masker(&q.context.subject);
+        let masked = masker.binds();
+        if masked {
+            if let Some(f) = &q.filter {
+                let tenant = q.context.subject.tenant.as_deref();
+                let mut hidden: Vec<String> = f
+                    .required
+                    .iter()
+                    .filter(|(k, _)| masker.query_hides(tenant, f.type_name.as_deref(), k))
+                    .map(|(k, _)| k.clone())
+                    .collect();
+                if !hidden.is_empty() {
+                    hidden.sort();
+                    hidden.dedup();
+                    return Err(KError::PropertyDenied {
+                        subject: q.context.subject.name.clone(),
+                        type_name: f.type_name.clone().unwrap_or_else(|| "*".into()),
+                        properties: hidden,
+                    });
+                }
+            }
+        }
+        let use_indexes = use_indexes && !masked;
         let snap = q.context.snapshot.unwrap_or_else(|| kernel.snapshot());
         // R9: a type-scoped query walks the type index instead of all heads.
         // The per-KO type filter below stays — it guards stale index entries.
@@ -151,7 +179,7 @@ impl IndexCoordinator {
         // below; extend the slim read only if those fusions need the win.
         // VectorOnly never scores text, so a query that carries it (recall
         // does) still takes this leg.
-        if matches!(q.fusion, Fusion::VectorOnly) {
+        if matches!(q.fusion, Fusion::VectorOnly) && !masked {
             let required: Vec<String> = q
                 .filter
                 .as_ref()
@@ -387,7 +415,7 @@ impl IndexCoordinator {
             vec_scored.clear();
             txt_scored.clear();
             for (koid, state) in &candidates {
-                let ko = match kernel.object_at(koid, snap)? {
+                let mut ko = match kernel.object_at(koid, snap)? {
                     Some(ko) => ko,
                     None => continue,
                 };
@@ -400,6 +428,7 @@ impl IndexCoordinator {
                 if *state == LifecycleState::Deleted {
                     continue;
                 }
+                masker.apply(&mut ko);
                 if let Some(f) = &q.filter {
                     if let Some(tn) = &f.type_name {
                         if &ko.metadata.type_name != tn {

@@ -1,0 +1,9 @@
+{
+  "id": "job-owner",
+  "pre_fix_commit": "cb6236726fcac6742dba306cfc9fec2a32a8d9a4",
+  "command": "cargo test -p aikoql --bin aikoql -- property_sweep::a_job",
+  "captured_at": "2026-12-08T07:39:11Z",
+  "captured_head": "cb6236726fcac6742dba306cfc9fec2a32a8d9a4",
+  "exit_code": 101,
+  "note": "job_status answered any caller who named a job id (ids are sequential): bob read alice's completed predict job, including the property values her view produced; alice in another tenant could too."
+}

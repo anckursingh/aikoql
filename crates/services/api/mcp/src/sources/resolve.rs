@@ -113,7 +113,7 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
             "{INVALID}no mapping in the active ontology asserts properties of class '{shown}' - publish assertions first"
         ));
     }
-    let scan = Subject::with_roles("system", &["admin"]);
+    let scan = Subject::with_roles("system", &["admin"]).internal();
     let scan = match &tenant {
         Some(t) => scan.in_tenant(t),
         None => scan,
@@ -179,7 +179,7 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
     }
 
     // ---- build what the claims say ---------------------------------------------------
-    let mut subject = Subject::new("resolver");
+    let mut subject = Subject::new("resolver").internal();
     if let Some(t) = &tenant {
         subject = subject.in_tenant(t);
     }

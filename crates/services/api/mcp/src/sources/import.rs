@@ -165,7 +165,7 @@ type TargetIndex = std::collections::HashMap<String, Vec<KOID>>;
 
 fn target_index(k: &Kernel, tenant: Option<&str>, d: &LinkDef) -> TargetIndex {
     // the importer's own subject may not see another source's objects: read as the system
-    let subject = crate::Subject::with_roles("system", &["admin"]);
+    let subject = crate::Subject::with_roles("system", &["admin"]).internal();
     let subject = match tenant {
         Some(t) => subject.in_tenant(t),
         None => subject,
@@ -366,7 +366,7 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
     }
     let mut link_report: BTreeMap<String, BTreeMap<String, J>> = BTreeMap::new();
     let conn = src.connection()?;
-    let mut subject = Subject::new(importer);
+    let mut subject = Subject::new(importer).internal();
     if let Some(t) = &src.tenant {
         subject = subject.in_tenant(t);
     }
@@ -603,8 +603,9 @@ mod tests {
         with_test_sources(vec![src], vec![(name, conn(db))], f)
     }
 
+    /// What the store holds, whatever a policy hides from callers.
     fn live(k: &Kernel, ty: &str, tenant: Option<&str>) -> Vec<aikoql_kernel::KnowledgeObject> {
-        let s = crate::Subject::with_roles("test", &["admin"]);
+        let s = crate::Subject::with_roles("test", &["admin"]).internal();
         let s = match tenant {
             Some(t) => s.in_tenant(t),
             None => s,
@@ -1216,5 +1217,115 @@ mod tests {
             !text.contains("a@x.test") && !text.contains(db.to_str().unwrap()),
             "no row values or paths: {text}"
         );
+    }
+
+    // ---- property rules: the importer is the store's own service ----
+
+    /// A deployed rule hiding `props` of `ty` from every principal; `None`
+    /// is the malformed form (not a list) that hides every property of every type.
+    fn hide_from_everyone(k: &Kernel, ty: Option<&str>, props: Option<&[&str]>) {
+        let mut req = aikoql_kernel::RememberRequest::create(
+            crate::Subject::with_roles("root", &["admin"]),
+            aikoql_kernel::Metadata {
+                type_name: "aikoql:policy".into(),
+                tenant: None,
+                schema_version: 1,
+                tags: vec![],
+            },
+        );
+        let t = |s: &str| Value::Text(s.into());
+        for (key, v) in [
+            ("name", t("hide")),
+            ("effect", t("deny")),
+            ("action", t("read")),
+        ] {
+            req.properties.insert(key.into(), v);
+        }
+        if let Some(ty) = ty {
+            req.properties.insert("resource_type".into(), t(ty));
+        }
+        req.properties.insert(
+            "properties".into(),
+            match props {
+                Some(p) => Value::List(p.iter().map(|s| t(s)).collect()),
+                None => t("not a list"),
+            },
+        );
+        k.remember(req).unwrap();
+    }
+
+    #[test]
+    fn a_rerun_under_a_rule_hiding_the_link_columns_writes_nothing_and_keeps_the_edges() {
+        let (k, db) = (kernel(), tmp_db("hidelink"));
+        make(
+            &db,
+            "CREATE TABLE customers (id TEXT PRIMARY KEY, name TEXT);
+             CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_ref TEXT);
+             INSERT INTO customers VALUES ('c1', 'Ann'), ('c2', 'Bob');
+             INSERT INTO orders VALUES (1, 'c1'), (2, 'c2');",
+        );
+        run(sqlite_source("crm", None), &db, || {
+            tool_sources_discover(&k, &json!({"source": "crm"}), "x").unwrap();
+            publish_with_link(&k);
+            import(&k, &["customers"]).unwrap();
+            import(&k, &["orders"]).unwrap();
+            assert_eq!(edges_of(&k, 1).len(), 1);
+            hide_from_everyone(&k, Some("customers"), Some(&["id"]));
+            hide_from_everyone(&k, Some("orders"), Some(&["customer_ref"]));
+            let before = head(&k);
+            let a = import(&k, &["customers"]).unwrap();
+            let b = import(&k, &["orders"]).unwrap();
+            assert_eq!(a["imported"]["customers"], 0, "{a}");
+            assert_eq!(b["imported"]["orders"], 0, "{b}");
+            assert_eq!(b["unchanged"]["orders"], 2, "{b}");
+            assert_eq!(b["links"]["orders"]["placed_by"]["linked"], 2, "{b}");
+            assert_eq!(head(&k), before, "an unchanged source writes nothing");
+            assert_eq!(edges_of(&k, 1).len(), 1);
+            assert_eq!(edges_of(&k, 2).len(), 1);
+
+            // a changed hidden value at the source still lands
+            make(&db, "UPDATE orders SET customer_ref = 'c1' WHERE id = 2;");
+            let r = import(&k, &["orders"]).unwrap();
+            assert_eq!(r["imported"]["orders"], 1, "{r}");
+            assert_eq!(
+                edges_of(&k, 2),
+                edges_of(&k, 1),
+                "order 2 now points at Ann"
+            );
+            let o2 = live(&k, "orders", None)
+                .into_iter()
+                .find(|ko| ko.properties.get("id") == Some(&Value::Int(2)))
+                .unwrap();
+            assert_eq!(
+                o2.properties.get("customer_ref"),
+                Some(&Value::Text("c1".into()))
+            );
+        });
+    }
+
+    #[test]
+    fn a_malformed_rule_hiding_everything_does_not_stop_the_sources_own_work() {
+        let (k, db) = (kernel(), tmp_db("hideall"));
+        make(
+            &db,
+            "CREATE TABLE customers (id TEXT PRIMARY KEY, name TEXT);
+             CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_ref TEXT);
+             INSERT INTO customers VALUES ('c1', 'Ann');
+             INSERT INTO orders VALUES (1, 'c1');",
+        );
+        run(sqlite_source("crm", None), &db, || {
+            // publishing is the caller's own write: under this rule it would be refused
+            tool_sources_discover(&k, &json!({"source": "crm"}), "x").unwrap();
+            publish_with_link(&k);
+            hide_from_everyone(&k, None, None);
+            crate::http::refresh_ontologies(&k);
+            tool_sources_discover(&k, &json!({"source": "crm"}), "x").unwrap();
+            import(&k, &["customers"]).unwrap();
+            let r = import(&k, &["orders"]).unwrap();
+            assert_eq!(r["links"]["orders"]["placed_by"]["linked"], 1, "{r}");
+            assert_eq!(edges_of(&k, 1).len(), 1);
+            let again = import(&k, &["orders"]).unwrap();
+            assert_eq!(again["imported"]["orders"], 0, "{again}");
+        });
     }
 }

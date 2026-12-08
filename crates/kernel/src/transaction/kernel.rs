@@ -34,7 +34,7 @@ use crate::lifecycle::constraint::{ConstraintEvalStats, ConstraintEvaluator, Inf
 use crate::lifecycle::schema::SchemaRegistry;
 use crate::object::ObjectManager;
 use crate::relationship::RelationshipManager;
-use crate::security::auth::{AuthManager, POLICY_TYPE, ROLE_TYPE};
+use crate::security::auth::{AuthManager, Masker, PropertyMask, POLICY_TYPE, ROLE_TYPE};
 use crate::security::crypto::Crypto;
 use crate::security::envelope::{
     Envelope, WrappedDek, CRYPTO_META_KEY, CRYPTO_META_V1, DEKS_NEXT_KEY, DEKS_PREV_KEY,
@@ -253,6 +253,10 @@ pub struct Subject {
     /// objects in any other tenant (untenanted objects remain shared). `None`
     /// means unscoped — the pre-R9 single-tenant behavior, unchanged.
     pub tenant: Option<String>,
+    /// A service of this process acting for itself (an importer, a config
+    /// read), not for a caller: property rules do not apply to it. Private,
+    /// so only `Subject::internal` sets it — never a name, a role or a wire.
+    internal: bool,
 }
 
 impl Subject {
@@ -261,6 +265,7 @@ impl Subject {
             name: name.into(),
             roles: vec![],
             tenant: None,
+            internal: false,
         }
     }
     pub fn with_roles(name: &str, roles: &[&str]) -> Self {
@@ -268,7 +273,25 @@ impl Subject {
             name: name.into(),
             roles: roles.iter().map(|r| r.to_string()).collect(),
             tenant: None,
+            internal: false,
         }
+    }
+    pub fn scoped(name: String, roles: Vec<String>, tenant: Option<String>) -> Self {
+        Subject {
+            name,
+            roles,
+            tenant,
+            internal: false,
+        }
+    }
+    /// This subject as one of the process's own services, held to no
+    /// property rule. Use it only where nothing read flows back to a caller.
+    pub fn internal(mut self) -> Self {
+        self.internal = true;
+        self
+    }
+    pub fn is_internal(&self) -> bool {
+        self.internal
     }
     /// Confine this subject to one tenant (R9).
     pub fn in_tenant(mut self, tenant: impl Into<String>) -> Self {
@@ -1722,6 +1745,114 @@ impl Kernel {
         Ok(out)
     }
 
+    /// The properties of `type_name` in `tenant` that `subject` may not read
+    /// (a deployed property rule). Empty when no rule applies.
+    pub fn property_mask(
+        &self,
+        subject: &Subject,
+        tenant: Option<&str>,
+        type_name: &str,
+    ) -> KResult<PropertyMask> {
+        Ok(self
+            .auth
+            .read()
+            .unwrap()
+            .property_mask(subject, tenant, type_name))
+    }
+
+    /// A query may not name a property a rule hides from its subject — to
+    /// filter, sort, group, aggregate, join or return it. Masking rows is not
+    /// enough: an index narrows the scan before a row is masked, and a filter
+    /// or an aggregate answers from the hidden values. Decided on the plan's
+    /// names alone. A subject with no tenant is held to every tenant's rules.
+    pub fn refuse_hidden_plan<'a>(
+        &self,
+        ops: impl IntoIterator<Item = &'a crate::ir::IrOp>,
+    ) -> KResult<()> {
+        use crate::ir::{IrOp, Predicate};
+        fn walk(p: &Predicate, out: &mut Vec<String>) {
+            match p {
+                Predicate::Cmp { property, .. } => out.push(property.clone()),
+                Predicate::And(a, b) | Predicate::Or(a, b) => {
+                    walk(a, out);
+                    walk(b, out);
+                }
+            }
+        }
+        let mut scan = None;
+        let mut types: Vec<&str> = Vec::new();
+        let mut names: Vec<String> = Vec::new();
+        for op in ops {
+            match op {
+                IrOp::Scan {
+                    type_name,
+                    subject,
+                    roles,
+                    tenant,
+                } => {
+                    scan.get_or_insert((subject, roles, tenant));
+                    types.push(type_name);
+                }
+                IrOp::Filter { predicates } => predicates.iter().for_each(|p| walk(p, &mut names)),
+                IrOp::Project { fields } => names.extend(fields.iter().cloned()),
+                IrOp::Sort { keys } => names.extend(keys.iter().map(|k| k.field.clone())),
+                IrOp::Aggregate { keys, aggs } => {
+                    names.extend(keys.iter().cloned());
+                    names.extend(aggs.iter().filter_map(|a| a.field.clone()));
+                }
+                IrOp::Join {
+                    right_type,
+                    on_left,
+                    on_right,
+                    ..
+                } => {
+                    types.push(right_type);
+                    names.push(on_left.clone());
+                    names.push(on_right.clone());
+                }
+                _ => {}
+            }
+        }
+        let Some((name, roles, tenant)) = scan else {
+            return Ok(());
+        };
+        let roles: Vec<&str> = roles.iter().map(String::as_str).collect();
+        let mut subject = Subject::with_roles(name, &roles);
+        if let Some(t) = tenant {
+            subject = subject.in_tenant(t);
+        }
+        let mut masker = self.masker(&subject);
+        for t in types {
+            let mask = match tenant {
+                Some(tn) => masker.mask_of(Some(tn), t).clone(),
+                None => masker.mask_in_any_tenant(t),
+            };
+            let mut hidden: Vec<String> = names.iter().filter(|n| mask.hides(n)).cloned().collect();
+            if !hidden.is_empty() {
+                hidden.sort();
+                hidden.dedup();
+                return Err(KError::PropertyDenied {
+                    subject: subject.name.clone(),
+                    type_name: t.to_string(),
+                    properties: hidden,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Objects masked while answering since this kernel opened: a search or
+    /// filtered scan masks every object it considers, not only those returned.
+    pub fn masked_objects_served(&self) -> u64 {
+        self.auth.read().unwrap().masked_objects_served()
+    }
+
+    /// One read call's mask (see `Masker`); apply it to everything the call
+    /// returns, after the access check.
+    pub(crate) fn masker(&self, subject: &Subject) -> Masker {
+        self.auth.read().unwrap().masker(subject)
+    }
+
     pub(crate) fn check_access(
         &self,
         subject: &Subject,
@@ -1774,13 +1905,14 @@ impl Kernel {
     ) -> KResult<Vec<KnowledgeObject>> {
         // R9: with a type filter, walk the type index; without one, fall back
         // to the full head scan (no narrower scope to seek).
+        let mut masker = self.masker(subject);
         let Some(tn) = type_name else {
             let mut out = Vec::new();
             for (koid, _version, _ts, state) in self.repo.scan_heads()? {
                 if state == LifecycleState::Deleted {
                     continue;
                 }
-                let Some(ko) = self.head_object(&koid)? else {
+                let Some(mut ko) = self.head_object(&koid)? else {
                     continue;
                 };
                 if self
@@ -1792,13 +1924,14 @@ impl Kernel {
                 {
                     continue;
                 }
+                masker.apply(&mut ko);
                 out.push(ko);
             }
             return Ok(out);
         };
         let mut out = Vec::new();
         for koid in self.repo.scan_type(tn)? {
-            let Some(ko) = self.head_object(&koid)? else {
+            let Some(mut ko) = self.head_object(&koid)? else {
                 continue;
             };
             if ko.metadata.type_name != tn {
@@ -1816,6 +1949,7 @@ impl Kernel {
             {
                 continue;
             }
+            masker.apply(&mut ko);
             out.push(ko);
         }
         Ok(out)
@@ -2192,7 +2326,60 @@ impl Kernel {
     /// Verified claim, a forged authority, or a fabricated evidence trail.
     pub fn remember(&self, req: RememberRequest) -> KResult<Remembered> {
         Self::refuse_managed_extensions(&req)?;
+        self.refuse_hidden_request(&req)?;
         self.remember_trusted(req)
+    }
+
+    /// A caller may not write a property a rule hides from them. Decided on the
+    /// names alone, before any data is consulted, so the refusal says nothing
+    /// about what the store holds (a uniqueness or constraint error would).
+    pub(crate) fn refuse_hidden_writes(
+        &self,
+        subject: &Subject,
+        tenant: Option<&str>,
+        type_name: &str,
+        props: &PropertyMap,
+    ) -> KResult<()> {
+        self.refuse_hidden_names(subject, tenant, type_name, props.keys().map(String::as_str))
+    }
+
+    /// `refuse_hidden_writes` over any names: property keys and edge types.
+    pub(crate) fn refuse_hidden_names<'a>(
+        &self,
+        subject: &Subject,
+        tenant: Option<&str>,
+        type_name: &str,
+        names: impl IntoIterator<Item = &'a str>,
+    ) -> KResult<()> {
+        let mut masker = self.masker(subject);
+        let mask = masker.mask_of(tenant, type_name);
+        let mut hidden: Vec<String> = names
+            .into_iter()
+            .filter(|k| mask.hides(k))
+            .map(String::from)
+            .collect();
+        hidden.sort();
+        hidden.dedup();
+        if hidden.is_empty() {
+            return Ok(());
+        }
+        Err(KError::PropertyDenied {
+            subject: subject.name.clone(),
+            type_name: type_name.into(),
+            properties: hidden,
+        })
+    }
+
+    fn refuse_hidden_request(&self, req: &RememberRequest) -> KResult<()> {
+        self.refuse_hidden_names(
+            &req.context.subject,
+            req.metadata.tenant.as_deref(),
+            &req.metadata.type_name,
+            req.properties
+                .keys()
+                .map(String::as_str)
+                .chain(req.relationships.iter().map(|r| r.rel_type.as_str())),
+        )
     }
 
     /// A caller may not supply a kernel-managed extension key, on any public write path.
@@ -2456,21 +2643,46 @@ impl Kernel {
             });
         }
         let creating = head.is_none();
+        // What a rule hides from the writer, they never saw: an update that
+        // leaves it out keeps it (and the derived block built from it), so a
+        // masked read written back loses nothing.
+        let mut properties = req.properties.clone();
+        let mut semantic = req.semantic.clone();
+        let mut req_relationships = req.relationships.clone();
+        if let Some(h) = &head {
+            let mut masker = self.masker(&req.context.subject);
+            if masker.masks(h) {
+                let mask = masker.mask_of(h.metadata.tenant.as_deref(), &h.metadata.type_name);
+                for (k, v) in &h.properties {
+                    if mask.hides(k) && !properties.contains_key(k) {
+                        properties.insert(k.clone(), v.clone());
+                    }
+                }
+                for r in &h.relationships {
+                    if mask.hides(&r.rel_type) && !req_relationships.contains(r) {
+                        req_relationships.push(r.clone());
+                    }
+                }
+                if semantic.is_none() {
+                    semantic = h.semantic.clone();
+                }
+            }
+        }
         let mut extensions = Self::prepare_extensions(req, head.as_ref())?;
         // MRFC-0060 Phase C6: compute write-set for incremental constraint evaluation.
         let write_set: Option<HashSet<String>> = if creating {
             // A create writes exactly the request's properties — that IS the write-set.
-            Some(req.properties.keys().cloned().collect())
+            Some(properties.keys().cloned().collect())
         } else {
             let head_props = &head.as_ref().unwrap().properties;
             let mut changed = HashSet::new();
-            for k in req.properties.keys() {
-                if head_props.get(k) != req.properties.get(k) {
+            for k in properties.keys() {
+                if head_props.get(k) != properties.get(k) {
                     changed.insert(k.clone());
                 }
             }
             for k in head_props.keys() {
-                if !req.properties.contains_key(k) {
+                if !properties.contains_key(k) {
                     changed.insert(k.clone());
                 }
             }
@@ -2526,10 +2738,10 @@ impl Kernel {
             version: cur_v + 1,
             commit_ts: 0,
             metadata: req.metadata.clone(),
-            properties: req.properties.clone(),
-            semantic: req.semantic.clone(),
+            properties,
+            semantic,
             relationships: if creating {
-                req.relationships.clone()
+                req_relationships
             } else {
                 // Kernel-managed edges (written by derive/supersede/contradict)
                 // survive updates the caller did not restate — dropping them
@@ -2537,7 +2749,7 @@ impl Kernel {
                 // traversal, and conflict resolution. Symmetric with the
                 // extension carry-forward above. Caller-restated edges are
                 // replaced wholesale as before (remember() semantics).
-                let mut rels = req.relationships.clone();
+                let mut rels = req_relationships;
                 let h = head.as_ref().unwrap();
                 for hr in &h.relationships {
                     if (hr.rel_type == SUPERSEDES
@@ -2809,6 +3021,7 @@ impl Kernel {
     pub fn transact(&self, ops: Vec<TransactionOp>) -> KResult<Vec<Remembered>> {
         for op in &ops {
             Self::refuse_managed_extensions(&op.request)?;
+            self.refuse_hidden_request(&op.request)?;
         }
         Ok(self.transact_inner(ops, None, None, false)?.0)
     }
@@ -2843,6 +3056,7 @@ impl Kernel {
     ) -> KResult<(Vec<Remembered>, bool)> {
         for op in &ops {
             Self::refuse_managed_extensions(&op.request)?;
+            self.refuse_hidden_request(&op.request)?;
         }
         self.transact_inner(ops, None, Some(txn_id), false)
     }
@@ -3955,10 +4169,11 @@ impl Kernel {
     pub fn get(&self, ctx: impl Into<KnowledgeContext>, koid: &KOID) -> KResult<KnowledgeObject> {
         let ctx = ctx.into();
         let mut ko = self.head_object(koid)?.ok_or(KError::NotFound(*koid))?;
-        self.auth
-            .read()
-            .unwrap()
-            .authorize(&ctx.subject, &ko, Action::Read)?;
+        let mut masker = {
+            let auth = self.auth.read().unwrap();
+            auth.authorize(&ctx.subject, &ko, Action::Read)?;
+            auth.masker(&ctx.subject)
+        };
         // Field-level decryption (MRFC-0020 Phase 3).
         if let Some(ref fc) = self.field_crypto {
             if let Some(policy) = self
@@ -3972,6 +4187,7 @@ impl Kernel {
                     .map_err(|e| KError::Store(format!("field decrypt: {}", e)))?;
             }
         }
+        masker.apply(&mut ko);
         Ok(ko)
     }
 
@@ -3985,12 +4201,13 @@ impl Kernel {
     ) -> KResult<Vec<KnowledgeObject>> {
         let ctx = ctx.into();
         let mut kos = self.objects.get_many(koids)?;
-        {
+        let mut masker = {
             let auth = self.auth.read().unwrap();
             for ko in &kos {
                 auth.authorize(&ctx.subject, ko, Action::Read)?;
             }
-        }
+            auth.masker(&ctx.subject)
+        };
         // Field-level decryption (MRFC-0020 Phase 3), one policy lock for
         // the batch.
         if let Some(ref fc) = self.field_crypto {
@@ -4003,6 +4220,9 @@ impl Kernel {
                 }
             }
         }
+        for ko in &mut kos {
+            masker.apply(ko);
+        }
         Ok(kos)
     }
 
@@ -4013,13 +4233,10 @@ impl Kernel {
         snap_ts: u64,
     ) -> KResult<KnowledgeObject> {
         let ctx = ctx.into();
-        let ko = self
+        let mut ko = self
             .object_at(koid, snap_ts)?
             .ok_or(KError::NotFound(*koid))?;
-        self.auth
-            .read()
-            .unwrap()
-            .authorize(&ctx.subject, &ko, Action::Read)?;
+        self.authorize_and_mask(&ctx.subject, &mut ko)?;
         Ok(ko)
     }
 
@@ -4068,10 +4285,8 @@ impl Kernel {
         if ko.valid_to().map(|t| t <= at_millis).unwrap_or(false) {
             return Ok(None);
         }
-        self.auth
-            .read()
-            .unwrap()
-            .authorize(&ctx.subject, &ko, Action::Read)?;
+        let mut ko = ko;
+        self.authorize_and_mask(&ctx.subject, &mut ko)?;
         Ok(Some(ko))
     }
 
@@ -4106,10 +4321,8 @@ impl Kernel {
         if ko.valid_to().map(|t| t <= wall).unwrap_or(false) {
             return Ok(None);
         }
-        self.auth
-            .read()
-            .unwrap()
-            .authorize(&ctx.subject, &ko, Action::Read)?;
+        let mut ko = ko;
+        self.authorize_and_mask(&ctx.subject, &mut ko)?;
         Ok(Some(ko))
     }
 
@@ -4124,19 +4337,17 @@ impl Kernel {
     ) -> KResult<Vec<(u64, KnowledgeObject)>> {
         let ctx = ctx.into();
         let mut out = Vec::new();
-        for (ts, ko) in self.objects.scan_versions(koid)? {
+        let versions = self.objects.scan_versions(koid)?;
+        let auth = self.auth.read().unwrap();
+        let mut masker = auth.masker(&ctx.subject);
+        for (ts, mut ko) in versions {
             if ko.lifecycle.state == LifecycleState::Deleted {
                 continue;
             }
-            if self
-                .auth
-                .read()
-                .unwrap()
-                .authorize(&ctx.subject, &ko, Action::Read)
-                .is_err()
-            {
+            if auth.authorize(&ctx.subject, &ko, Action::Read).is_err() {
                 continue;
             }
+            masker.apply(&mut ko);
             out.push((ts, ko));
         }
         Ok(out)
@@ -4153,6 +4364,12 @@ impl Kernel {
     /// baseline-derived from the sources — never silently full). Origin is
     /// Reason, so the epistemic baseline is Inferred.
     pub fn derive(&self, req: DeriveRequest) -> KResult<Remembered> {
+        self.refuse_hidden_writes(
+            &req.context.subject,
+            req.context.tenant.as_deref(),
+            &req.type_name,
+            &req.properties,
+        )?;
         let mut rels = Vec::with_capacity(req.sources.len());
         let mut src_conf: Vec<f32> = Vec::new();
         // Review P1-8 (Model B): a derivation with no explicit evidence
@@ -4249,6 +4466,7 @@ impl Kernel {
     // ---- find_similar (MRFC-0011 §6.4) --------------------------------------
 
     pub fn find_similar(&self, q: SimilarityQuery) -> KResult<Vec<ScoredKO>> {
+        let mut masker = self.masker(&q.context.subject);
         let results = self
             .indexes
             .read()
@@ -4263,7 +4481,14 @@ impl Kernel {
         // of default-time results. Temporal (AS_OF) plans are scan-based and
         // handle time themselves.
         let now = self.clock_now();
-        Ok(results.into_iter().filter(|s| s.ko.valid_at(now)).collect())
+        Ok(results
+            .into_iter()
+            .filter(|s| s.ko.valid_at(now))
+            .map(|mut s| {
+                masker.apply(&mut s.ko);
+                s
+            })
+            .collect())
     }
 
     /// Type-scoped text search via the IndexCoordinator (BM25 when maintainer
@@ -4324,8 +4549,9 @@ impl Kernel {
         status: Option<EpistemicStatus>,
     ) -> KResult<Vec<KnowledgeObject>> {
         let mut out = Vec::new();
+        let mut masker = self.masker(subject);
         for koid in self.repo.scan_type(type_name)? {
-            let Some(ko) = self.readable_object(subject, type_name, &koid)? else {
+            let Some(ko) = self.readable_object(subject, &mut masker, type_name, &koid)? else {
                 continue;
             };
             if let Some(want) = status {
@@ -4351,11 +4577,12 @@ impl Kernel {
         type_name: &str,
     ) -> KResult<Vec<KnowledgeObject>> {
         let mut out = Vec::new();
+        let mut masker = self.masker(subject);
         for koid in self.repo.scan_type(type_name)? {
             let Some(ko) = self.head_object(&koid)? else {
                 continue;
             };
-            let Some(ko) = self.readable_checks(subject, type_name, ko, true)? else {
+            let Some(ko) = self.readable_checks(subject, &mut masker, type_name, ko, true)? else {
                 continue;
             };
             out.push(ko);
@@ -4400,8 +4627,9 @@ impl Kernel {
         koids: &[KOID],
     ) -> KResult<Vec<KnowledgeObject>> {
         let mut out = Vec::new();
+        let mut masker = self.masker(subject);
         for koid in koids {
-            if let Some(ko) = self.readable_object(subject, type_name, koid)? {
+            if let Some(ko) = self.readable_object(subject, &mut masker, type_name, koid)? {
                 out.push(ko);
             }
         }
@@ -4420,8 +4648,11 @@ impl Kernel {
         snap_ts: u64,
     ) -> KResult<Vec<KnowledgeObject>> {
         let mut out = Vec::new();
+        let mut masker = self.masker(subject);
         for koid in koids {
-            if let Some(ko) = self.readable_object_at(subject, type_name, koid, snap_ts)? {
+            if let Some(ko) =
+                self.readable_object_at(subject, &mut masker, type_name, koid, snap_ts)?
+            {
                 out.push(ko);
             }
         }
@@ -4433,19 +4664,21 @@ impl Kernel {
     fn readable_object(
         &self,
         subject: &Subject,
+        masker: &mut Masker,
         type_name: &str,
         koid: &KOID,
     ) -> KResult<Option<KnowledgeObject>> {
         let Some(ko) = self.head_object(koid)? else {
             return Ok(None);
         };
-        self.readable_checks(subject, type_name, ko, false)
+        self.readable_checks(subject, masker, type_name, ko, false)
     }
 
     /// Snapshot read (`object_at`) + the same shared scan filters.
     fn readable_object_at(
         &self,
         subject: &Subject,
+        masker: &mut Masker,
         type_name: &str,
         koid: &KOID,
         snap_ts: u64,
@@ -4453,15 +4686,16 @@ impl Kernel {
         let Some(ko) = self.object_at(koid, snap_ts)? else {
             return Ok(None);
         };
-        self.readable_checks(subject, type_name, ko, false)
+        self.readable_checks(subject, masker, type_name, ko, false)
     }
 
     /// The shared scan filters — one place, both read modes.
     fn readable_checks(
         &self,
         subject: &Subject,
+        masker: &mut Masker,
         type_name: &str,
-        ko: KnowledgeObject,
+        mut ko: KnowledgeObject,
         include_deleted: bool,
     ) -> KResult<Option<KnowledgeObject>> {
         if ko.metadata.type_name != type_name {
@@ -4479,7 +4713,16 @@ impl Kernel {
         {
             return Ok(None);
         }
+        masker.apply(&mut ko);
         Ok(Some(ko))
+    }
+
+    /// The single-object read check plus the mask, under one auth guard.
+    fn authorize_and_mask(&self, subject: &Subject, ko: &mut KnowledgeObject) -> KResult<()> {
+        let auth = self.auth.read().unwrap();
+        auth.authorize(subject, ko, Action::Read)?;
+        auth.masker(subject).apply(ko);
+        Ok(())
     }
 
     /// Return all distinct type names from head objects. Linear scan;
@@ -4546,15 +4789,59 @@ impl Kernel {
         self.relationships.inbound(koid, rel_type_filter)
     }
 
+    /// The edges of `koid` in one direction that `subject` may see: both ends
+    /// readable, and the edge's type hidden by neither end's rules (an edge
+    /// is a property naming another object, so it is hidden both ways).
+    pub fn readable_edges(
+        &self,
+        subject: &Subject,
+        koid: &KOID,
+        rel_type_filter: Option<&str>,
+        direction: Direction,
+    ) -> KResult<Vec<(String, KOID)>> {
+        let auth = self.auth.read().unwrap();
+        let me = self.head_object(koid)?.ok_or(KError::NotFound(*koid))?;
+        auth.authorize(subject, &me, Action::Read)?;
+        let edges = match direction {
+            Direction::Outbound => self.outbound_edges(koid, rel_type_filter)?,
+            Direction::Inbound => self.inbound_edges(koid, rel_type_filter)?,
+        };
+        let mut masker = auth.masker(subject);
+        let mut out = Vec::with_capacity(edges.len());
+        for (rel, other) in edges {
+            if masker
+                .mask_of(me.metadata.tenant.as_deref(), &me.metadata.type_name)
+                .hides(&rel)
+            {
+                continue;
+            }
+            let Some(o) = self.head_object(&other)? else {
+                continue;
+            };
+            if auth.authorize(subject, &o, Action::Read).is_err()
+                || masker
+                    .mask_of(o.metadata.tenant.as_deref(), &o.metadata.type_name)
+                    .hides(&rel)
+            {
+                continue;
+            }
+            out.push((rel, other));
+        }
+        Ok(out)
+    }
+
     // ---- trace / explain / prove (MRFC-0011 §6.5–6.7) ------------------------
 
     pub fn trace(&self, ctx: impl Into<KnowledgeContext>, koid: &KOID) -> KResult<Lineage> {
         let ctx = ctx.into();
         let head = self.head_object(koid)?.ok_or(KError::NotFound(*koid))?;
-        self.auth
-            .read()
-            .unwrap()
-            .authorize(&ctx.subject, &head, Action::Read)?;
+        // a hash over the full payload (and the chain and signatures built on
+        // it) would let a guess at a hidden value be checked: withheld
+        let masked = {
+            let auth = self.auth.read().unwrap();
+            auth.authorize(&ctx.subject, &head, Action::Read)?;
+            auth.masker(&ctx.subject).masks(&head)
+        };
         let mut versions = Vec::new();
         for (_ts, ko) in self.repo.scan_object_versions(koid)? {
             versions.push(VersionRecord {
@@ -4566,8 +4853,15 @@ impl Kernel {
             });
         }
         let mut events = Vec::new();
-        for ke in self.repo.scan_events()? {
+        for mut ke in self.repo.scan_events()? {
             if ke.koid == *koid {
+                if masked {
+                    ke.payload_hash = [0; 32];
+                    ke.prev_audit_hash = [0; 32];
+                    ke.audit_hash = [0; 32];
+                    ke.signature = None;
+                    ke.audit_signature = None;
+                }
                 events.push(ke);
             }
         }
@@ -4721,6 +5015,11 @@ impl Kernel {
                     valid = false;
                 }
             }
+        }
+        // the chain head commits to every payload: with the rest of a masked
+        // object known, it checks a guess at a hidden value, as trace's hashes would
+        if self.masker(&ctx.subject).binds() {
+            prev = [0u8; 32];
         }
         Ok(Proof {
             claim: *claim,
@@ -4900,7 +5199,67 @@ impl Kernel {
         if let Some(c) = condition {
             props.insert("condition".into(), Value::Text(c.to_string()));
         }
-        self.remember_trusted(RememberRequest {
+        self.store_policy(name, props, subject)
+    }
+
+    /// `deploy_policy` with a property list: `properties` hides those
+    /// properties of the type from the principal, `except_properties` every
+    /// other one. Refused unless it can be enforced exactly as written (a
+    /// rule that cannot hides every property of its type, so it is never
+    /// stored by mistake).
+    #[allow(clippy::too_many_arguments)]
+    pub fn deploy_property_policy(
+        &self,
+        name: &str,
+        effect: &str,
+        principal: &str,
+        action: &str,
+        resource_type: &str,
+        key: &str,
+        names: &Value,
+        subject: &Subject,
+    ) -> KResult<Remembered> {
+        let refuse = |why: &str| {
+            Err(KError::InvalidObject(format!(
+                "property policy {name}: {why}"
+            )))
+        };
+        if key != "properties" && key != "except_properties" {
+            return refuse("the list is properties or except_properties");
+        }
+        if !effect.eq_ignore_ascii_case("deny") {
+            return refuse("a property list is only a deny");
+        }
+        if !(action == "*" || action.eq_ignore_ascii_case("read")) {
+            return refuse("a property list hides only on read (action read or *)");
+        }
+        let ok = matches!(names, Value::List(xs) if !xs.is_empty()
+            && xs.iter().all(|x| matches!(x, Value::Text(s) if !s.is_empty())));
+        if !ok {
+            return refuse("names must be a non-empty list of non-empty property names");
+        }
+        let mut props = PropertyMap::new();
+        for (k, v) in [
+            ("name", name),
+            ("effect", effect),
+            ("principal", principal),
+            ("action", action),
+            ("resource_type", resource_type),
+        ] {
+            props.insert(k.into(), Value::Text(v.to_string()));
+        }
+        props.insert(key.into(), names.clone());
+        self.store_policy(name, props, subject)
+    }
+
+    fn store_policy(
+        &self,
+        name: &str,
+        props: PropertyMap,
+        subject: &Subject,
+    ) -> KResult<Remembered> {
+        let wanted = props.clone();
+        let r = self.remember_trusted(RememberRequest {
             context: subject.clone().into(),
             koid: None,
             expected_version: Some(0),
@@ -4924,7 +5283,25 @@ impl Kernel {
             origin: Origin::Human,
             note: Some(format!("Deployed policy: {}", name)),
             referential_policy: ReferentialPolicy::Permissive,
-        })
+        })?;
+        // the name is the policy's identity: a second deploy replays the first,
+        // so a different definition under it would be reported but not in force
+        let head = self.head_object(&r.koid)?;
+        if head
+            .as_ref()
+            .is_some_and(|h| h.lifecycle.state == LifecycleState::Deleted)
+        {
+            return Err(KError::InvalidObject(format!(
+                "the policy named {name} was forgotten and its name stays retired: deploy it under another name"
+            )));
+        }
+        let stored = head.map(|h| h.properties);
+        if stored.as_ref() != Some(&wanted) {
+            return Err(KError::InvalidObject(format!(
+                "a policy named {name} already exists with another definition: forget it first, or use another name"
+            )));
+        }
+        Ok(r)
     }
 
     /// Evaluate all applicable Policy KOs for a (principal, action, resource_type) tuple.
@@ -5405,6 +5782,12 @@ impl Kernel {
         subject: &Subject,
     ) -> KResult<Remembered> {
         let ko = self.get(KnowledgeContext::from(subject.clone()), koid)?;
+        self.refuse_hidden_writes(
+            subject,
+            ko.metadata.tenant.as_deref(),
+            &ko.metadata.type_name,
+            &updates,
+        )?;
         let mut props = ko.properties.clone();
         props.extend(updates);
         let mut extensions = ExtensionMap::new();
@@ -5519,12 +5902,8 @@ impl Kernel {
     ) -> KResult<JobHandle> {
         let mut e = Enc::new();
         e.u8(JobKind::Reason.tag());
-        e.str(&subject.name);
-        e.u32(subject.roles.len() as u32);
-        for r in &subject.roles {
-            e.str(r);
-        }
-        e.opt_str(subject.tenant.as_deref());
+        enc_subject(&mut e, subject);
+        e.hash256(&self.auth.read().unwrap().rules_digest());
         e.str(rule_type);
         codec::enc_map(&mut e, &rule_props);
         self.jobs.submit(
@@ -5549,6 +5928,9 @@ impl Kernel {
     ) -> KResult<JobHandle> {
         let mut e = Enc::new();
         e.u8(JobKind::Infer.tag());
+        // a job answers as its subject: another subject's same input is another job
+        enc_subject(&mut e, subject);
+        e.hash256(&self.auth.read().unwrap().rules_digest());
         e.str(type_name);
         e.str(similarity_text);
         self.jobs.submit(
@@ -5573,6 +5955,9 @@ impl Kernel {
     ) -> KResult<JobHandle> {
         let mut e = Enc::new();
         e.u8(JobKind::Predict.tag());
+        // a job answers as its subject: another subject's same input is another job
+        enc_subject(&mut e, subject);
+        e.hash256(&self.auth.read().unwrap().rules_digest());
         e.str(type_name);
         codec::enc_map(&mut e, target_props);
         e.u64(k as u64);
@@ -5609,7 +5994,10 @@ impl Kernel {
                 rec.kind
             )));
         }
-        crate::jobs::decode_reason_result(&self.jobs.result_blob(job_id)?)
+        let mut claims = crate::jobs::decode_reason_result(&self.jobs.result_blob(job_id)?)?;
+        let mut masker = self.masker(&job_subject(&rec));
+        claims.iter_mut().for_each(|c| masker.apply(c));
+        Ok(claims)
     }
 
     /// M7b — an infer job's scored rows.
@@ -5621,7 +6009,10 @@ impl Kernel {
                 rec.kind
             )));
         }
-        crate::jobs::decode_infer_result(&self.jobs.result_blob(job_id)?)
+        let mut rows = crate::jobs::decode_infer_result(&self.jobs.result_blob(job_id)?)?;
+        let mut masker = self.masker(&job_subject(&rec));
+        rows.iter_mut().for_each(|r| masker.apply(&mut r.ko));
+        Ok(rows)
     }
 
     /// M7b — a predict job's merged property map.
@@ -5633,7 +6024,14 @@ impl Kernel {
                 rec.kind
             )));
         }
-        crate::jobs::decode_predict_result(&self.jobs.result_blob(job_id)?)
+        let (mut merged, ty) = crate::jobs::decode_predict_result(&self.jobs.result_blob(job_id)?)?;
+        // a finished job answers under the rules in force now
+        let mut masker = self.masker(&job_subject(&rec));
+        let tenant = rec.subject_tenant.as_deref();
+        merged.retain(|key, _| {
+            key == "predicted_from_count" || !masker.query_hides(tenant, ty.as_deref(), key)
+        });
+        Ok(merged)
     }
 
     /// cb003 — the ONLY bridge from Class B to Class A (§7 Determinism Law):
@@ -5797,6 +6195,25 @@ impl Kernel {
         );
         Ok(merged)
     }
+}
+
+/// The subject part of a job's input hash.
+/// The subject a job ran under, as its record keeps it.
+fn job_subject(rec: &crate::jobs::JobRecord) -> Subject {
+    Subject::scoped(
+        rec.subject_name.clone(),
+        rec.subject_roles.clone(),
+        rec.subject_tenant.clone(),
+    )
+}
+
+fn enc_subject(e: &mut Enc, subject: &Subject) {
+    e.str(&subject.name);
+    e.u32(subject.roles.len() as u32);
+    for r in &subject.roles {
+        e.str(r);
+    }
+    e.opt_str(subject.tenant.as_deref());
 }
 
 /// AG-22: the default relevance/novelty split for [`mmr_rerank`].

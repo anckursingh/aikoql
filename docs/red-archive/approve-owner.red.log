@@ -1,0 +1,24 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.17s
+     Running unittests src/main.rs (target/debug/deps/aikoql-b437100c8b8cee05)
+
+running 1 test
+test property_sweep::only_the_submitter_may_approve_a_job ... FAILED
+
+failures:
+
+---- property_sweep::only_the_submitter_may_approve_a_job stdout ----
+
+thread 'property_sweep::only_the_submitter_may_approve_a_job' (29370527) panicked at crates/services/api/mcp/src/property_sweep.rs:406:5:
+assertion `left == right` failed
+  left: Err("UNSUPPORTED_OPERATION: job 0 is a Predict job, not a reason job")
+ right: Err("job 0 not found")
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    property_sweep::only_the_submitter_may_approve_a_job
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 680 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

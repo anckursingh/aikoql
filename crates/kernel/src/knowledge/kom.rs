@@ -3280,6 +3280,13 @@ pub enum KError {
         action: Action,
         koid: KOID,
     },
+    /// A write names properties a policy hides from the writer: one who
+    /// cannot read a property cannot write it. Decided on names alone.
+    PropertyDenied {
+        subject: String,
+        type_name: String,
+        properties: Vec<String>,
+    },
     InvalidState {
         from: LifecycleState,
         to: LifecycleState,
@@ -3337,6 +3344,17 @@ impl fmt::Display for KError {
             } => {
                 write!(f, "ACCESS_DENIED: {} cannot {} {}", subject, action, koid)
             }
+            KError::PropertyDenied {
+                subject,
+                type_name,
+                properties,
+            } => write!(
+                f,
+                "ACCESS_DENIED: {} may not use {} of {}: a policy hides them from them",
+                subject,
+                properties.join(", "),
+                type_name
+            ),
             KError::InvalidState { from, to } => {
                 write!(f, "INVALID_STATE: {} -> {}", from, to)
             }

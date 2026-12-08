@@ -1,0 +1,9 @@
+{
+  "id": "property-mask",
+  "pre_fix_commit": "b15dc9f6dfba34b2038e6949b58fc14d70cf5239",
+  "command": "cargo test -p aikoql-kernel --test property_auth",
+  "captured_at": "2026-12-08T07:02:22Z",
+  "captured_head": "b15dc9f6dfba34b2038e6949b58fc14d70cf5239",
+  "exit_code": 101,
+  "note": "Property rules on the deploy-shape Deny (properties / except_properties): the kernel had no property_mask, so no rule could hide a property."
+}

@@ -131,6 +131,7 @@ pub(crate) fn tool_metrics(k: &Kernel) -> Result<J, String> {
             "deleted": deleted,
         },
         "by_type": by_type,
+        "masked_objects_served": k.masked_objects_served(),
     }))
 }
 

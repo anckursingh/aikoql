@@ -1,0 +1,9 @@
+{
+  "id": "search-graph-mask",
+  "pre_fix_commit": "409e66a4babd7f1e913c3ab90fa8242e39c7baf7",
+  "command": "cargo test -p aikoql-kernel --test property_auth",
+  "captured_at": "2026-12-08T07:23:02Z",
+  "captured_head": "409e66a4babd7f1e913c3ab90fa8242e39c7baf7",
+  "exit_code": 101,
+  "note": "Similarity search scored and chose hits by the hidden text (a match only in ssn was returned, and the score moved with the hidden value); its required-property filter compared hidden values; a hidden edge type was listed both ways and kept on the object; a masked write could add the hidden edge."
+}

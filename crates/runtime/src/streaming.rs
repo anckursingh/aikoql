@@ -371,6 +371,7 @@ pub fn execute_streaming<'a>(
             "{what} is not streaming in P5-M4; use the materializing executor"
         ))
     };
+    kernel.refuse_hidden_plan(plan.operators.iter().map(|po| &po.op))?;
     let ops = &plan.operators;
     let Some(first) = ops.first() else {
         return Err(not_streaming("an empty plan"));

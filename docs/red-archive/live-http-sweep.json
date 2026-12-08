@@ -1,0 +1,9 @@
+{
+  "id": "live-http-sweep",
+  "pre_fix_commit": "f43585498a3c97e352e85bbf6b550e4033942ff3",
+  "command": "cargo test -p aikoql --test property_http_sweep",
+  "captured_at": "2026-12-08T11:26:27Z",
+  "captured_head": "f43585498a3c97e352e85bbf6b550e4033942ff3",
+  "exit_code": 101,
+  "note": "The live HTTP sweep with masking turned off (crates/kernel/src/security/auth.rs masker: every subject treated as internal, reverted after capture): 12 Studio and REST routes served the hidden value, so the sweep fails when a route stops masking."
+}

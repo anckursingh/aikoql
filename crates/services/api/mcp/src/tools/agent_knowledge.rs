@@ -696,11 +696,13 @@ fn discovery_tenant(args: &J) -> Result<Option<String>, String> {
 /// it: the kernel's R9 rule denies a scoped subject every other tenant's rows
 /// (and untenanted ones) even with the admin role.
 fn discovery_subject(tenant: &Option<String>) -> Subject {
-    Subject {
-        name: "ontology-discovery".into(),
-        roles: vec!["admin".into()],
-        tenant: tenant.clone(),
-    }
+    Subject::scoped(
+        "ontology-discovery".into(),
+        vec!["admin".into()],
+        tenant.clone(),
+    )
+    // names, value types and counts leave it, never values
+    .internal()
 }
 
 pub(crate) fn tool_discover_schema(k: &Kernel, args: &J) -> Result<J, String> {

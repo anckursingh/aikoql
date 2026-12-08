@@ -980,6 +980,13 @@ function renderNodeDetail(node) {
   if (node.security && node.security.classification) {
     h += '<span class="badge badge-red">'+esc(node.security.classification)+'</span> ';
   }
+  // a policy hides some properties from this reader: say so, never what they hold
+  const hid = node.hidden_by_policy;
+  if (hid) {
+    const what = hid.names ? 'hidden: ' + hid.names.join(', ') : '';
+    const left = hid.all_but ? 'only ' + hid.all_but.join(', ') + ' shown' : '';
+    h += '<span class="badge badge-orange" title="'+esc([what, left].filter(Boolean).join('; '))+'">hidden by policy</span> ';
+  }
   h += '<div style="margin-top:6px;"></div>';
 
   // Identity

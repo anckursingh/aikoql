@@ -1,0 +1,9 @@
+{
+  "id": "deploy-property-rule",
+  "pre_fix_commit": "33df96faf907d5a9cb4fd0dac456a575fdac9c94",
+  "command": "cargo test -p aikoql --bin aikoql -- property_sweep::deploy",
+  "captured_at": "2026-12-08T08:10:01Z",
+  "captured_head": "33df96faf907d5a9cb4fd0dac456a575fdac9c94",
+  "exit_code": 101,
+  "note": "deploy_policy ignored properties/except_properties: a property rule could only be written by hand, and one that could not be enforced as written (both keys, an allow, a write, a bad list) was stored silently, where it hides every property of the type."
+}

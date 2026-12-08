@@ -68,7 +68,7 @@ above (e.g. `NOT_FOUND: <koid>` → NOT_FOUND via the "not_found" keyword).
 | INVALID_QUERY | aikoql parse or semantic error |
 | VERSION_CONFLICT | OCC expected/found version mismatch |
 | CLAIM_CONFLICT | task claim/handoff refused — held by another agent or already released (AG-41) |
-| ACCESS_DENIED | owner-default ACL refusal |
+| ACCESS_DENIED | owner-default ACL refusal, or a query or write naming a property a policy hides from the caller (the names, never a value; see PROPERTY-POLICIES.md) |
 | INVALID_STATE | illegal state transition |
 | INVALID_EPISTEMIC | illegal epistemic transition |
 | NOT_FOUND | unknown KOID or index entry |

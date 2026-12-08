@@ -1,0 +1,9 @@
+{
+  "id": "job-key-subject",
+  "pre_fix_commit": "0dfb63f07e4cd35f075ecce3f6bca66606405cdb",
+  "command": "cargo test -p aikoql-kernel --test property_auth a_job",
+  "captured_at": "2026-12-08T07:08:30Z",
+  "captured_head": "0dfb63f07e4cd35f075ecce3f6bca66606405cdb",
+  "exit_code": 101,
+  "note": "infer and predict jobs were keyed by their input alone, so a second subject with the same input got the first subject's job and its results (unmasked, and objects it could not read)."
+}

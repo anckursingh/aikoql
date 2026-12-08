@@ -1650,4 +1650,6 @@ fn remote_http_requires_auth(allow_remote: bool, auth_configured: bool) -> Resul
 }
 
 #[cfg(test)]
+mod property_sweep;
+#[cfg(test)]
 mod tests;

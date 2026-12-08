@@ -1,0 +1,31 @@
+   Compiling aikoql-kernel v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/kernel)
+   Compiling aikoql-storage-v2 v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/storage/aikoql-v2)
+   Compiling aikoql-compiler v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/compiler)
+   Compiling aikoql-vector v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/engines/vector)
+   Compiling aikoql-graph v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/engines/graph)
+   Compiling aikoql-scheduler v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/engines/scheduler)
+   Compiling aikoql-runtime v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/runtime)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.19s
+     Running tests/property_auth.rs (target/debug/deps/property_auth-36ab79e194aee15c)
+
+running 1 test
+test masked_answers_are_counted_never_named ... FAILED
+
+failures:
+
+---- masked_answers_are_counted_never_named stdout ----
+
+thread 'masked_answers_are_counted_never_named' (29290424) panicked at crates/kernel/tests/property_auth.rs:1395:5:
+assertion `left == right` failed: a policy change keeps the count
+  left: 0
+ right: 2
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    masked_answers_are_counted_never_named
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 32 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test property_auth`
+EXIT=101

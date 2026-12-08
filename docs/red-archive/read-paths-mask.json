@@ -1,0 +1,9 @@
+{
+  "id": "read-paths-mask",
+  "pre_fix_commit": "0dfb63f07e4cd35f075ecce3f6bca66606405cdb",
+  "command": "cargo test -p aikoql-kernel --test property_auth",
+  "captured_at": "2026-12-08T07:06:24Z",
+  "captured_head": "0dfb63f07e4cd35f075ecce3f6bca66606405cdb",
+  "exit_code": 101,
+  "note": "Every kernel read (get, get_many, get_at, get_as_of, get_as_of_journal, history, the scan_by_type family, find_similar, eval_contradictions, trace, list_*) returned the hidden property, its summary and embedding, and trace returned payload hashes a guess could be checked against."
+}
