@@ -1,0 +1,9 @@
+{
+  "id": "ontology-write-paths",
+  "pre_fix_commit": "b328f44b1306ae5eda2c913f0a563e79a62f2c60",
+  "command": "cargo test -p aikoql --bin aikoql sections",
+  "captured_at": "2026-12-08T16:56:42Z",
+  "captured_head": "b328f44b1306ae5eda2c913f0a563e79a62f2c60",
+  "exit_code": 101,
+  "note": "Both tests fail before the fix: rediscovery over no objects is refused by the kernel write gate (an ontology needs a class), so the writer test cannot reach its rediscovery step, and rediscovery reports no sections_dropped because it does not yet carry the discovered ontology's sections forward. The checks.rs change in the same commit only takes the ontology serial lock in its save tests."
+}

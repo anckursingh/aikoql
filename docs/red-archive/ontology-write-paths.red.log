@@ -1,0 +1,30 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.23s
+     Running unittests src/main.rs (target/debug/deps/aikoql-b437100c8b8cee05)
+
+running 3 tests
+test config::tests::env_and_cli_layers_apply_across_sections ... ok
+test sources::ontology::tests::rediscovery_keeps_the_discovered_ontologys_sections_while_they_still_hold ... FAILED
+test sources::ontology::tests::every_writer_keeps_the_definition_sections ... FAILED
+
+failures:
+
+---- sources::ontology::tests::rediscovery_keeps_the_discovered_ontologys_sections_while_they_still_hold stdout ----
+
+thread 'sources::ontology::tests::rediscovery_keeps_the_discovered_ontologys_sections_while_they_still_hold' (30434177) panicked at crates/services/api/mcp/src/sources/ontology.rs:2069:72:
+no error: "INVALID_OBJECT: ontology must define at least one class"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- sources::ontology::tests::every_writer_keeps_the_definition_sections stdout ----
+
+thread 'sources::ontology::tests::every_writer_keeps_the_definition_sections' (30434176) panicked at crates/services/api/mcp/src/sources/ontology.rs:2039:66:
+called `Result::unwrap()` on an `Err` value: "INVALID_OBJECT: ontology must define at least one class"
+
+
+failures:
+    sources::ontology::tests::every_writer_keeps_the_definition_sections
+    sources::ontology::tests::rediscovery_keeps_the_discovered_ontologys_sections_while_they_still_hold
+
+test result: FAILED. 1 passed; 2 failed; 0 ignored; 0 measured; 695 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

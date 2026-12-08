@@ -780,7 +780,10 @@ pub(crate) fn tool_discover_ontology(k: &Kernel, args: &J) -> Result<J, String> 
         return Ok(summary(false, None, None, false));
     }
     crate::http::refuse_newer_ontology_in_scope(k, tenant.as_deref())?;
-    let props = def.to_property_map();
+    // nothing to discover: an ontology without classes is not an ontology
+    if def.classes.is_empty() {
+        return Ok(summary(false, None, None, false));
+    }
     // Re-discovery updates the scope's existing auto-discovered Ontology KO
     // in place (CAS on its version); identical content writes nothing.
     let existing = k
@@ -791,6 +794,39 @@ pub(crate) fn tool_discover_ontology(k: &Kernel, args: &J) -> Result<J, String> 
             ko.metadata.tags.iter().any(|t| t == "auto-discovered") && ko.metadata.tenant == tenant
         })
         .max_by_key(|ko| ko.commit_ts);
+    // definitions someone added to the discovered ontology stay while what they read still exists
+    let mut sections_dropped = false;
+    if let Some(head) = existing
+        .as_ref()
+        .and_then(|ko| aikoql_kernel::OntologyDef::decode(&ko.properties).ok())
+        .filter(|h| {
+            !(h.terms.is_empty()
+                && h.metrics.is_empty()
+                && h.dimensions.is_empty()
+                && h.rules.is_empty()
+                && h.constraints.is_empty())
+        })
+    {
+        def.terms = head.terms;
+        def.metrics = head.metrics;
+        def.dimensions = head.dimensions;
+        def.rules = head.rules;
+        def.constraints = head.constraints;
+        if def.validate().is_err() {
+            sections_dropped = true;
+            def.terms.clear();
+            def.metrics.clear();
+            def.dimensions.clear();
+            def.rules.clear();
+            def.constraints.clear();
+        }
+    }
+    let summary = |saved: bool, koid: Option<String>, version: Option<u64>, changed: bool| {
+        let mut j = summary(saved, koid, version, changed);
+        j["sections_dropped"] = json!(sections_dropped);
+        j
+    };
+    let props = def.to_property_map();
     if let Some(ko) = &existing {
         if ko.properties == props {
             return Ok(summary(
