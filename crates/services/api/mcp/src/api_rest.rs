@@ -2301,12 +2301,28 @@ mod tests {
         );
         assert_eq!(a["subject"], "admin");
         assert_eq!(a["roles"], json!(["admin"]));
-        // No token → body untouched.
-        let a = with_principal(json!({"subject": "hacker"}), None, &sessions, None);
-        assert_eq!(a["subject"], "hacker");
-        // Unknown token → body untouched.
-        let a = with_principal(json!({"subject": "hacker"}), Some("bogus"), &sessions, None);
-        assert_eq!(a["subject"], "hacker");
+        // No session (no token, an unknown one, an expired one) → the body names no one either.
+        sessions.lock().unwrap().insert(
+            "old".into(),
+            crate::HttpSession {
+                username: "admin".into(),
+                roles: vec!["admin".into()],
+                created: std::time::Instant::now(),
+                ttl_secs: 0,
+            },
+        );
+        for tok in [None, Some("bogus"), Some("old")] {
+            let a = with_principal(
+                json!({"subject": "admin", "roles": ["admin"]}),
+                tok,
+                &sessions,
+                None,
+            );
+            assert!(
+                a.get("subject").is_none() && a.get("roles").is_none(),
+                "{tok:?}: {a}"
+            );
+        }
     }
 
     #[test]
