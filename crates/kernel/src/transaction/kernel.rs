@@ -1737,6 +1737,87 @@ impl Kernel {
             .property_mask(subject, tenant, type_name))
     }
 
+    /// A query may not name a property a rule hides from its subject — to
+    /// filter, sort, group, aggregate, join or return it. Masking rows is not
+    /// enough: an index narrows the scan before a row is masked, and a filter
+    /// or an aggregate answers from the hidden values. Decided on the plan's
+    /// names alone. A subject with no tenant is held to every tenant's rules.
+    pub fn refuse_hidden_plan<'a>(
+        &self,
+        ops: impl IntoIterator<Item = &'a crate::ir::IrOp>,
+    ) -> KResult<()> {
+        use crate::ir::{IrOp, Predicate};
+        fn walk(p: &Predicate, out: &mut Vec<String>) {
+            match p {
+                Predicate::Cmp { property, .. } => out.push(property.clone()),
+                Predicate::And(a, b) | Predicate::Or(a, b) => {
+                    walk(a, out);
+                    walk(b, out);
+                }
+            }
+        }
+        let mut scan = None;
+        let mut types: Vec<&str> = Vec::new();
+        let mut names: Vec<String> = Vec::new();
+        for op in ops {
+            match op {
+                IrOp::Scan {
+                    type_name,
+                    subject,
+                    roles,
+                    tenant,
+                } => {
+                    scan.get_or_insert((subject, roles, tenant));
+                    types.push(type_name);
+                }
+                IrOp::Filter { predicates } => predicates.iter().for_each(|p| walk(p, &mut names)),
+                IrOp::Project { fields } => names.extend(fields.iter().cloned()),
+                IrOp::Sort { keys } => names.extend(keys.iter().map(|k| k.field.clone())),
+                IrOp::Aggregate { keys, aggs } => {
+                    names.extend(keys.iter().cloned());
+                    names.extend(aggs.iter().filter_map(|a| a.field.clone()));
+                }
+                IrOp::Join {
+                    right_type,
+                    on_left,
+                    on_right,
+                    ..
+                } => {
+                    types.push(right_type);
+                    names.push(on_left.clone());
+                    names.push(on_right.clone());
+                }
+                _ => {}
+            }
+        }
+        let Some((name, roles, tenant)) = scan else {
+            return Ok(());
+        };
+        let roles: Vec<&str> = roles.iter().map(String::as_str).collect();
+        let mut subject = Subject::with_roles(name, &roles);
+        if let Some(t) = tenant {
+            subject = subject.in_tenant(t);
+        }
+        let mut masker = self.masker(&subject);
+        for t in types {
+            let mask = match tenant {
+                Some(tn) => masker.mask_of(Some(tn), t).clone(),
+                None => masker.mask_in_any_tenant(t),
+            };
+            let mut hidden: Vec<String> = names.iter().filter(|n| mask.hides(n)).cloned().collect();
+            if !hidden.is_empty() {
+                hidden.sort();
+                hidden.dedup();
+                return Err(KError::PropertyDenied {
+                    subject: subject.name.clone(),
+                    type_name: t.to_string(),
+                    properties: hidden,
+                });
+            }
+        }
+        Ok(())
+    }
+
     /// One read call's mask (see `Masker`); apply it to everything the call
     /// returns, after the access check.
     pub(crate) fn masker(&self, subject: &Subject) -> Masker {

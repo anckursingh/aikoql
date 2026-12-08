@@ -350,6 +350,8 @@ fn total_cpu(costs: &[Cost]) -> u64 {
 /// full scan. Everything else is cost-modeled, never rewritten (cbo006: the
 /// CBO does not touch fusion or op order — scores are oracle bits).
 pub fn cost_optimize(kernel: &Kernel, plan: &IrPlan) -> KResult<CostReport> {
+    // before any index is consulted or costed: a hidden property never steers the plan
+    kernel.refuse_hidden_plan(&plan.operators)?;
     let mut ops = PhysicalPlan::from_ops(plan.operators.clone()).operators;
     let type_name = match ops.first().map(|po| &po.op) {
         Some(IrOp::Scan { type_name, .. }) => Some(type_name.clone()),

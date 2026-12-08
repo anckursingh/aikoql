@@ -759,3 +759,40 @@ fn unique_conflict_on_a_hidden_property_reveals_nothing() {
     assert_eq!(a, b);
     assert!(a.contains("PropertyDenied"), "{a}");
 }
+
+#[test]
+fn a_query_with_no_tenant_is_held_to_every_tenants_rules() {
+    use aikoql_kernel::ir::{IrOp, Predicate};
+    let k = mk();
+    policy(
+        &k,
+        Some("acme"),
+        &[
+            ("effect", text("deny")),
+            ("principal", text("bob")),
+            ("action", text("read")),
+            ("resource_type", text("person")),
+            ("properties", names(&["ssn"])),
+        ],
+    );
+    let plan = |tenant: Option<&str>| {
+        vec![
+            IrOp::Scan {
+                type_name: "person".into(),
+                subject: "bob".into(),
+                roles: vec![],
+                tenant: tenant.map(String::from),
+            },
+            IrOp::Filter {
+                predicates: vec![Predicate::eq("ssn", text("1"))],
+            },
+        ]
+    };
+    // unscoped, the scan can reach acme's objects
+    assert!(matches!(
+        k.refuse_hidden_plan(&plan(None)),
+        Err(KError::PropertyDenied { .. })
+    ));
+    assert!(k.refuse_hidden_plan(&plan(Some("acme"))).is_err());
+    assert!(k.refuse_hidden_plan(&plan(Some("globex"))).is_ok());
+}

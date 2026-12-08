@@ -3350,7 +3350,7 @@ impl fmt::Display for KError {
                 properties,
             } => write!(
                 f,
-                "ACCESS_DENIED: {} cannot write {} of {}: a policy hides them from them",
+                "ACCESS_DENIED: {} may not use {} of {}: a policy hides them from them",
                 subject,
                 properties.join(", "),
                 type_name

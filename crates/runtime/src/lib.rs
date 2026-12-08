@@ -329,6 +329,7 @@ impl Interpreter {
     /// from the covering index (the CBO chose it, verified clean) — every
     /// other strategy is informational and the executor dispatches on the op.
     pub fn execute_physical(kernel: &Kernel, plan: &PhysicalPlan) -> KResult<RowSet> {
+        kernel.refuse_hidden_plan(plan.operators.iter().map(|po| &po.op))?;
         let mut interp = Interpreter {
             cached_objects: None,
             cached_subject: None,

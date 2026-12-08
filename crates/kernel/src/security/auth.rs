@@ -134,30 +134,15 @@ impl Masker {
         }
         let key = (tenant.map(String::from), type_name.to_string());
         let (rules, principals) = (&self.rules, &self.principals);
-        self.memo.entry(key).or_insert_with(|| {
-            let mut mask = PropertyMask::default();
-            if type_name == POLICY_TYPE || type_name == ROLE_TYPE {
-                return mask;
-            }
-            for r in rules.iter() {
-                let applies = r.tenant.as_deref().is_none_or(|t| Some(t) == tenant)
-                    && r.principal.as_ref().is_none_or(|p| principals.contains(p))
-                    && r.resource_type.as_deref().is_none_or(|t| t == type_name);
-                if !applies {
-                    continue;
-                }
-                match &r.hide {
-                    PropertyHide::Named(set) => mask.hidden.extend(set.iter().cloned()),
-                    PropertyHide::AllExcept(set) => {
-                        mask.only = Some(match mask.only.take() {
-                            None => set.clone(),
-                            Some(o) => o.intersection(set).cloned().collect(),
-                        })
-                    }
-                }
-            }
-            mask
-        })
+        self.memo
+            .entry(key)
+            .or_insert_with(|| compute_mask(rules, principals, Some(tenant), type_name))
+    }
+
+    /// The mask in every tenant at once: what a subject with no tenant of its
+    /// own may not name in a query that can reach any tenant's objects.
+    pub(crate) fn mask_in_any_tenant(&self, type_name: &str) -> PropertyMask {
+        compute_mask(&self.rules, &self.principals, None, type_name)
     }
 
     /// Whether any rule hides something of this object's type and tenant.
@@ -179,6 +164,38 @@ impl Masker {
         ko.properties.retain(|k, _| !mask.hides(k));
         ko.semantic = None;
     }
+}
+
+/// `tenant`: `Some(t)` matches rules of no tenant or of `t`; `None` matches
+/// every rule, whatever its tenant.
+fn compute_mask(
+    rules: &[PropertyRule],
+    principals: &HashSet<String>,
+    tenant: Option<Option<&str>>,
+    type_name: &str,
+) -> PropertyMask {
+    let mut mask = PropertyMask::default();
+    if type_name == POLICY_TYPE || type_name == ROLE_TYPE {
+        return mask;
+    }
+    for r in rules {
+        let applies = tenant.is_none_or(|t| r.tenant.as_deref().is_none_or(|rt| Some(rt) == t))
+            && r.principal.as_ref().is_none_or(|p| principals.contains(p))
+            && r.resource_type.as_deref().is_none_or(|t| t == type_name);
+        if !applies {
+            continue;
+        }
+        match &r.hide {
+            PropertyHide::Named(set) => mask.hidden.extend(set.iter().cloned()),
+            PropertyHide::AllExcept(set) => {
+                mask.only = Some(match mask.only.take() {
+                    None => set.clone(),
+                    Some(o) => o.intersection(set).cloned().collect(),
+                })
+            }
+        }
+    }
+    mask
 }
 
 fn wild(s: String) -> Option<String> {
