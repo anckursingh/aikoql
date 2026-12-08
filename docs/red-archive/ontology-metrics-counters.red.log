@@ -1,0 +1,23 @@
+   Compiling aikoql v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/services/api/mcp)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.53s
+     Running unittests src/main.rs (target/debug/deps/aikoql-b437100c8b8cee05)
+
+running 1 test
+test sources::checks::tests::checks_and_refusals_are_counted ... FAILED
+
+failures:
+
+---- sources::checks::tests::checks_and_refusals_are_counted stdout ----
+
+thread 'sources::checks::tests::checks_and_refusals_are_counted' (30503240) panicked at crates/services/api/mcp/src/sources/checks.rs:891:32:
+no aikoql_ontology_findings_total{severity="error"}  in 
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    sources::checks::tests::checks_and_refusals_are_counted
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 703 filtered out; finished in 0.02s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

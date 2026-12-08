@@ -901,6 +901,7 @@ pub(crate) fn tool_validate_ontology(k: &Kernel, args: &J) -> Result<J, String> 
         tenant.as_deref(),
         &def,
     )?);
+    crate::observability::record_ontology_findings(&diags);
     let diagnostics: Vec<J> = diags
         .iter()
         .map(|d| {
@@ -1044,8 +1045,10 @@ pub(crate) fn save_ontology(k: &Kernel, args: &J, op: SaveOp) -> Result<J, Strin
     // the server owns the origin: whatever the caller sent is replaced below
     props.remove("origin");
     props.remove("origin_inferred");
-    let def = aikoql_kernel::OntologyDef::from_property_map(&props)
-        .map_err(|e| format!("invalid ontology: {e}"))?;
+    let def = aikoql_kernel::OntologyDef::from_property_map(&props).map_err(|e| {
+        crate::observability::record_ontology_refusal();
+        format!("invalid ontology: {e}")
+    })?;
     // the read-then-create below must be atomic: unserialised, two first saves each see
     // "no manual ontology" and each create one, the later silently shadowing the earlier.
     // A process-local lock is enough: storage holds an exclusive file lock on the data
@@ -1112,13 +1115,17 @@ fn source_findings(
         .and_then(|(ko, _)| aikoql_kernel::OntologyDef::decode(&ko.properties).ok())
         .map(|d| d.mappings)
         .unwrap_or_default();
-    let mut warnings: Vec<String> = def.diagnostics().iter().map(|d| d.to_string()).collect();
-    for d in crate::sources::checks::check(k, subject, tenant, def)? {
+    let mut found = def.diagnostics();
+    found.extend(crate::sources::checks::check(k, subject, tenant, def)?);
+    crate::observability::record_ontology_findings(&found);
+    let mut warnings = Vec::new();
+    for d in found {
         let unchanged = d.section() == "mappings"
             && d.element()
                 .and_then(|i| def.mappings.get(i))
                 .is_some_and(|m| previous.contains(m));
         if d.severity() == Severity::Error && !unchanged {
+            crate::observability::record_ontology_refusal();
             return Err(format!("invalid ontology: {d}"));
         }
         warnings.push(d.to_string());
