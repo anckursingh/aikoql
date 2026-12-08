@@ -18,7 +18,15 @@ pub(crate) fn check(
     tenant: Option<&str>,
     def: &OntologyDef,
 ) -> Result<Vec<Diagnostic>, String> {
-    let schemas = Schemas::load(k, tenant)?;
+    // recorded schemas are admin data, as the source routes are: anyone else sees every
+    // source mapping as unchecked, so a present container looks like a missing one
+    let schemas = if subject.roles.iter().any(|r| r == "admin") {
+        Schemas::load(k, tenant)?
+    } else {
+        Schemas {
+            by_kind: BTreeMap::new(),
+        }
+    };
     let mut out = Vec::new();
     for (i, m) in def.mappings.iter().enumerate() {
         // objects written to this server directly: no source schema describes them
@@ -665,7 +673,7 @@ mod tests {
         def: &OntologyDef,
         version: Option<u64>,
     ) -> Result<serde_json::Value, String> {
-        let mut args = json!({"definition": def_json(def)});
+        let mut args = json!({"definition": def_json(def), "subject": "alice", "roles": ["admin"]});
         if let Some(v) = version {
             args["expected_version"] = json!(v);
         }
@@ -766,7 +774,12 @@ mod tests {
 
     // ---- validate_ontology ----
 
-    fn validate(k: &Kernel, args: serde_json::Value) -> Result<serde_json::Value, String> {
+    /// As an admin, unless the call names its caller.
+    fn validate(k: &Kernel, mut args: serde_json::Value) -> Result<serde_json::Value, String> {
+        if args.get("roles").is_none() {
+            args["subject"] = json!("alice");
+            args["roles"] = json!(["admin"]);
+        }
         crate::tools::tool_validate_ontology(k, &args)
     }
 

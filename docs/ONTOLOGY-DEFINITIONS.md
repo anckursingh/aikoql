@@ -101,9 +101,12 @@ source publishing) and in `validate_ontology`.
 ### When a source finding refuses a save
 
 - **A schema that was not seen is never an error.** There may be no configured source of the
-  mapping's kind in the scope, no recorded schema for it yet, or a container or field list cut
-  short by `max_containers`. Each of these gives the warning `ONT-MAP-003`. Another tenant's
-  sources are never consulted.
+  mapping's kind in the scope, no recorded schema for it yet, or a container list cut short by
+  `max_containers` (or a field list cut short when it was recorded). Each of these gives the
+  warning `ONT-MAP-003`. Another tenant's sources are never consulted.
+- **Only an admin's check reads recorded schemas.** They are admin data, as the source routes
+  are. For any other caller every source mapping is unchecked (`ONT-MAP-003`), so a present
+  container cannot be told from a missing one.
 - **Only a mapping the save adds or changes can be refused.** A source that drifted under an
   unchanged mapping is reported as a warning. It never blocks an unrelated edit.
 - **Mappings with source `native` are not checked.** They describe objects written to this server

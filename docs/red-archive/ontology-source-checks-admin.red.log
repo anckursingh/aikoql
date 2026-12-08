@@ -1,0 +1,24 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.57s
+     Running unittests src/main.rs (target/debug/deps/aikoql-b437100c8b8cee05)
+
+running 1 test
+test sources::checks::tests::only_an_admin_learns_what_a_recorded_schema_holds ... FAILED
+
+failures:
+
+---- sources::checks::tests::only_an_admin_learns_what_a_recorded_schema_holds stdout ----
+
+thread 'sources::checks::tests::only_an_admin_learns_what_a_recorded_schema_holds' (30559942) panicked at crates/services/api/mcp/src/sources/checks.rs:953:17:
+assertion `left == right` failed
+  left: []
+ right: [("ONT-MAP-003", "mappings", Some(0))]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    sources::checks::tests::only_an_admin_learns_what_a_recorded_schema_holds
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 704 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101
