@@ -883,4 +883,52 @@ mod tests {
             );
         }
     }
+
+    fn counter(text: &str, line: &str) -> u64 {
+        text.lines()
+            .find_map(|l| l.strip_prefix(line))
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or_else(|| panic!("no {line} in {text}"))
+    }
+
+    #[test]
+    fn checks_and_refusals_are_counted() {
+        let _serial = crate::http::ontology_serial();
+        let k = kernel();
+        let errors = "aikoql_ontology_findings_total{severity=\"error\"} ";
+        let warnings = "aikoql_ontology_findings_total{severity=\"warning\"} ";
+        let refused = "aikoql_ontology_saves_refused_total ";
+        with_test_sources(vec![sqlite_source("crm", None)], vec![], || {
+            record_snapshot(&k, &sqlite_source("crm", None), &crm()).unwrap();
+            let before = crate::observability::prometheus_ontology_metrics();
+            let mut bad = shop();
+            bad.mappings.push(mapping("invoices", "Order", &[]));
+            validate(&k, json!({"definition": def_json(&bad)})).unwrap();
+            save(&k, &bad, None).expect_err("refused");
+            let mut warned = shop();
+            warned.mappings.push(MappingEntry {
+                source: "postgres".into(),
+                ..mapping("invoices", "Order", &[])
+            });
+            validate(&k, json!({"definition": def_json(&warned)})).unwrap();
+            let after = crate::observability::prometheus_ontology_metrics();
+            // other tests run alongside: the counters only ever grow by at least this run's share
+            assert!(
+                counter(&after, errors) > counter(&before, errors),
+                "{after}"
+            );
+            assert!(
+                counter(&after, warnings) > counter(&before, warnings),
+                "{after}"
+            );
+            assert!(
+                counter(&after, refused) > counter(&before, refused),
+                "{after}"
+            );
+            assert!(
+                !after.contains("invoices") && !after.contains("Order"),
+                "{after}"
+            );
+        });
+    }
 }

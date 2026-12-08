@@ -196,6 +196,11 @@ pub(crate) fn prometheus_source_metrics() -> String {
     )
 }
 
+/// Ontology findings by severity, and refused ontology saves.
+pub(crate) fn prometheus_ontology_metrics() -> String {
+    String::new()
+}
+
 /// A persistent, size-rotated log file. Every line the server logs also lands here, so what
 /// happened is still on disk after a restart, a crash or a closed terminal.
 #[derive(Clone)]
