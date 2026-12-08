@@ -559,7 +559,8 @@ pub fn refuse_newer_ontology(ko: &KnowledgeObject, known: u32) -> KResult<()> {
 /// The write gate for one object, run on every kernel write before anything is stored.
 ///
 /// An incoming ontology must carry no `schema_version`, or one in `1..=known`, and unless
-/// `shared_relationship_names`, no relationship name on two domains. A stored head that is a newer
+/// `shared_relationship_names`, no relationship name on two domains; when `validate`, it must
+/// decode and validate. A stored head that is a newer
 /// ontology may only be written again with identical properties and its type unchanged, so nothing
 /// a newer server stored is lost.
 pub fn check_ontology_write(
@@ -567,6 +568,7 @@ pub fn check_ontology_write(
     head: Option<&KnowledgeObject>,
     known: u32,
     shared_relationship_names: bool,
+    validate: bool,
 ) -> KResult<()> {
     if let Some(h) = head {
         // the same stored content written again (a tag change, an evidence append) loses nothing
@@ -589,6 +591,11 @@ pub fn check_ontology_write(
                 Some(&incoming.koid),
                 "relationships",
             ));
+        }
+        // whichever tool writes it: an ontology that does not decode or validate would break
+        // every later load of its scope
+        if validate {
+            OntologyDef::from_property_map(&incoming.properties)?;
         }
     }
     Ok(())

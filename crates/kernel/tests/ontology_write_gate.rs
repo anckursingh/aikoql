@@ -93,3 +93,36 @@ fn an_integer_literal_past_what_studio_can_round_trip_is_refused() {
     };
     save(&k, None, &def, &[]).expect("2^53 itself is exact");
 }
+
+#[test]
+fn a_transaction_holding_an_invalid_ontology_writes_nothing() {
+    let k = kernel();
+    let mut bad = RememberRequest::create(ctx(), meta(&[]));
+    bad.properties = mistyped().to_property_map();
+    let other = RememberRequest::create(
+        ctx(),
+        Metadata {
+            type_name: "note".into(),
+            tenant: None,
+            schema_version: 1,
+            tags: vec![],
+        },
+    );
+    let err = k
+        .transact(vec![
+            TransactionOp::new(ctx(), other),
+            TransactionOp::new(ctx(), bad),
+        ])
+        .expect_err("refused");
+    assert!(err.to_string().contains("ONT-TYPE-001"), "{err}");
+    let ontologies = k
+        .scan_by_type(&Subject::with_roles("alice", &["admin"]), ONTOLOGY_TYPE)
+        .unwrap();
+    let notes = k
+        .scan_by_type(&Subject::with_roles("alice", &["admin"]), "note")
+        .unwrap();
+    assert!(
+        ontologies.is_empty() && notes.is_empty(),
+        "nothing of the transaction was stored"
+    );
+}

@@ -234,8 +234,8 @@ pub const DIAGNOSTIC_CODES: &[DiagnosticCode] = &[
         code: "ONT-TYPE-005",
         area: "TYPE",
         severity: Severity::Error,
-        summary: "a decimal's precision or scale is out of range, or a product needs more than 38 decimal places",
-        remediation: "use a precision of 1 to 38 and a scale at most the precision",
+        summary: "a decimal's precision or scale is out of range, a product needs more than 38 decimal places, or an integer literal is beyond 2^53 either way",
+        remediation: "use a precision of 1 to 38 and a scale at most the precision; write a larger integer as a decimal",
     },
     DiagnosticCode {
         code: "ONT-TYPE-006",

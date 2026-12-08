@@ -725,6 +725,8 @@ pub struct Kernel {
     known_record_schema: u32,
     /// Whether an ontology save may define one relationship name on two domains.
     shared_relationship_names: bool,
+    /// Whether an ontology write is decoded and validated; see `with_unvalidated_ontology_writes`.
+    validate_ontology_writes: bool,
     relationships: Arc<RelationshipManager>,
     objects: Arc<ObjectManager>,
     /// Optional 32-byte HMAC-SHA256 key for at-rest version signatures.
@@ -948,6 +950,7 @@ impl Kernel {
             known_record_schema: crate::knowledge::proposal::PROPOSAL_SCHEMA_VERSION,
             shared_relationship_names:
                 crate::knowledge::ontology::SHARED_RELATIONSHIP_NAMES_WRITABLE,
+            validate_ontology_writes: true,
             relationships,
             objects,
             access_counts: Arc::new(Mutex::new(HashMap::new())),
@@ -1061,6 +1064,14 @@ impl Kernel {
     /// Tests use it to stand in for a server past that release floor.
     pub fn with_shared_relationship_names_writable(mut self, on: bool) -> Self {
         self.shared_relationship_names = on;
+        self
+    }
+
+    /// Stores ontology writes without decoding or validating them. Tests use it to stand in for
+    /// a store holding an ontology this build refuses (written before a check existed, restored,
+    /// or replicated); the server never sets it.
+    pub fn with_unvalidated_ontology_writes(mut self, on: bool) -> Self {
+        self.validate_ontology_writes = !on;
         self
     }
 
@@ -1389,6 +1400,7 @@ impl Kernel {
             known_ontology_schema: self.known_ontology_schema,
             known_record_schema: self.known_record_schema,
             shared_relationship_names: self.shared_relationship_names,
+            validate_ontology_writes: self.validate_ontology_writes,
             relationships: self.relationships.clone(),
             objects: self.objects.clone(),
             access_counts: self.access_counts.clone(),
@@ -2783,6 +2795,7 @@ impl Kernel {
                 head.as_ref(),
                 self.known_ontology_schema,
                 self.shared_relationship_names,
+                self.validate_ontology_writes,
             )?;
             // remember is never discovery's path: it writes through transact_records
             crate::knowledge::proposal::check_reserved_write(&ko, head.as_ref(), false)?;
@@ -3286,6 +3299,7 @@ impl Kernel {
                     r.head.as_ref(),
                     self.known_ontology_schema,
                     self.shared_relationship_names,
+                    self.validate_ontology_writes,
                 )?;
                 crate::knowledge::proposal::check_reserved_write(&ko, r.head.as_ref(), discovery)?;
                 crate::knowledge::proposal::check_record_write(

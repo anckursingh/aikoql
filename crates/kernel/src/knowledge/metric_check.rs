@@ -295,6 +295,10 @@ impl Cx<'_> {
                 let kind = match value {
                     Literal::Null => Kind::Null,
                     Literal::Bool(_) => Kind::Bool,
+                    // beyond 2^53 a JSON client (Studio) rounds it without a word
+                    Literal::Int(n) if n.unsigned_abs() > 1 << 53 => {
+                        return self.no("ONT-TYPE-005")
+                    }
                     Literal::Int(_) => Kind::Int,
                     Literal::Decimal(s) => {
                         let (p, sc) = literal_shape(s);

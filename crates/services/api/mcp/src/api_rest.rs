@@ -1096,6 +1096,8 @@ mod tests {
     fn m3_a_stored_ontology_the_decoder_refuses_is_a_named_warning() {
         let _serial = crate::http::ontology_serial();
         let (k, db) = m3_kernel("refused");
+        // a store holding what this build refuses: written before the check, or restored
+        let k = k.with_unvalidated_ontology_writes(true);
         let def = |max: i64| {
             serde_json::json!({
                 "namespace": "ns", "version": "1.0",
