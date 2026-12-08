@@ -1,0 +1,96 @@
+   Compiling aikoql-kernel v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/kernel)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.25s
+     Running tests/ontology_metric_grain.rs (target/debug/deps/ontology_metric_grain-3e370cee6991033f)
+
+running 6 tests
+test the_fixtures_are_clean ... ok
+test invalid_grain_rejected ... FAILED
+test derived_metrics_combine_one_grain ... FAILED
+test aggregation_class_matches_the_expression ... FAILED
+test semi_additive_over_disallowed_dimension_rejected ... FAILED
+test non_additive_reaggregation_rejected ... FAILED
+
+failures:
+
+---- invalid_grain_rejected stdout ----
+
+thread 'invalid_grain_rejected' (30358710) panicked at crates/kernel/tests/ontology_metric_grain.rs:92:9:
+[]: []
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- derived_metrics_combine_one_grain stdout ----
+
+thread 'derived_metrics_combine_one_grain' (30358709) panicked at crates/kernel/tests/ontology_metric_grain.rs:268:5:
+[]
+
+---- aggregation_class_matches_the_expression stdout ----
+
+thread 'aggregation_class_matches_the_expression' (30358708) panicked at crates/kernel/tests/ontology_metric_grain.rs:143:9:
+Agg { func: Avg, arg: Property { class: "Order", property: "amount" }, filter: None } Additive: []
+
+---- semi_additive_over_disallowed_dimension_rejected stdout ----
+
+thread 'semi_additive_over_disallowed_dimension_rejected' (30358712) panicked at crates/kernel/tests/ontology_metric_grain.rs:226:5:
+[]
+
+---- non_additive_reaggregation_rejected stdout ----
+
+thread 'non_additive_reaggregation_rejected' (30358711) panicked at crates/kernel/tests/ontology_metric_grain.rs:194:13:
+aov Sum: []
+
+
+failures:
+    aggregation_class_matches_the_expression
+    derived_metrics_combine_one_grain
+    invalid_grain_rejected
+    non_additive_reaggregation_rejected
+    semi_additive_over_disallowed_dimension_rejected
+
+test result: FAILED. 1 passed; 5 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test ontology_metric_grain`
+     Running tests/ontology_metric_graph.rs (target/debug/deps/ontology_metric_graph-aa6a9fba878fed0f)
+
+running 4 tests
+test cycle_rejected ... FAILED
+test every_dependency_has_lineage ... FAILED
+test dimension_hierarchy_cycle_rejected ... FAILED
+test a_long_chain_checks_without_recursion ... FAILED
+
+failures:
+
+---- cycle_rejected stdout ----
+
+thread 'cycle_rejected' (30358720) panicked at crates/kernel/tests/ontology_metric_graph.rs:32:9:
+3: []
+
+---- every_dependency_has_lineage stdout ----
+
+thread 'every_dependency_has_lineage' (30358722) panicked at crates/kernel/tests/ontology_metric_graph.rs:77:23:
+no entry found for key
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- dimension_hierarchy_cycle_rejected stdout ----
+
+thread 'dimension_hierarchy_cycle_rejected' (30358721) panicked at crates/kernel/tests/ontology_metric_graph.rs:67:5:
+assertion failed: with_levels(cyclic).contains(&g)
+
+---- a_long_chain_checks_without_recursion stdout ----
+
+thread 'a_long_chain_checks_without_recursion' (30358719) panicked at crates/kernel/tests/ontology_metric_graph.rs:158:23:
+no entry found for key
+
+
+failures:
+    a_long_chain_checks_without_recursion
+    cycle_rejected
+    dimension_hierarchy_cycle_rejected
+    every_dependency_has_lineage
+
+test result: FAILED. 0 passed; 4 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.46s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test ontology_metric_graph`
+error: 2 targets failed:
+    `-p aikoql-kernel --test ontology_metric_grain`
+    `-p aikoql-kernel --test ontology_metric_graph`
+EXIT=101

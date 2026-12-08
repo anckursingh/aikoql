@@ -279,6 +279,55 @@ pub const DIAGNOSTIC_CODES: &[DiagnosticCode] = &[
         summary: "a metric divides by a literal zero, which always gives null",
         remediation: "divide by something that can be non-zero",
     },
+    DiagnosticCode {
+        code: "ONT-GRAPH-001",
+        area: "GRAPH",
+        severity: Severity::Error,
+        summary: "a metric refers to itself through other metrics, or to a metric that does",
+        remediation: "break the cycle so every metric rests on properties",
+    },
+    DiagnosticCode {
+        code: "ONT-GRAPH-002",
+        area: "GRAPH",
+        severity: Severity::Error,
+        summary: "a dimension hierarchy repeats a level, names a parent level it does not have, or loops",
+        remediation: "give each level one name and a parent that rolls up to a top level",
+    },
+    DiagnosticCode {
+        code: "ONT-METRIC-003",
+        area: "METRIC",
+        severity: Severity::Error,
+        summary: "a metric's grain is empty, or names a metric, a relationship or a dimension the metric is not sliced by",
+        remediation: "make the grain the classes, properties or listed dimensions one value is about",
+    },
+    DiagnosticCode {
+        code: "ONT-METRIC-004",
+        area: "METRIC",
+        severity: Severity::Error,
+        summary: "a non-additive or derived metric is summed or averaged again",
+        remediation: "aggregate the rows it is built from instead, or take its minimum or maximum",
+    },
+    DiagnosticCode {
+        code: "ONT-METRIC-005",
+        area: "METRIC",
+        severity: Severity::Error,
+        summary: "a semi-additive metric is summed across a dimension it cannot sum over, or cannot be sliced by it",
+        remediation: "keep that dimension in the grain and in the metric's dimensions",
+    },
+    DiagnosticCode {
+        code: "ONT-METRIC-006",
+        area: "METRIC",
+        severity: Severity::Error,
+        summary: "a metric's aggregation class does not match its expression",
+        remediation: "declare additive only for sums and counts, and derived only for expressions over metrics",
+    },
+    DiagnosticCode {
+        code: "ONT-METRIC-007",
+        area: "METRIC",
+        severity: Severity::Error,
+        summary: "a derived metric combines metrics of different grains",
+        remediation: "combine metrics about the same thing, or restate one at the other's grain",
+    },
 ];
 
 /// A diagnostic about one stored ontology, or one proposal, evidence or run record.

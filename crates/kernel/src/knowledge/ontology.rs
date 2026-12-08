@@ -1034,8 +1034,8 @@ impl OntologyDef {
     }
 
     /// What each metric reads, down to properties, through every metric it refers to.
-    pub fn metric_lineage(&self) -> BTreeMap<String, crate::knowledge::metric::Lineage> {
-        BTreeMap::new()
+    pub fn lineage(&self, metric: &str) -> Option<crate::knowledge::metric::Lineage> {
+        crate::knowledge::metric_check::lineage(self, metric)
     }
 
     /// Validate the ontology definition for internal consistency.

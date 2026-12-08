@@ -73,8 +73,7 @@ fn dimension_hierarchy_cycle_rejected() {
 #[test]
 fn every_dependency_has_lineage() {
     let def = shop();
-    let lineage = def.metric_lineage();
-    let aov = &lineage["aov"];
+    let aov = def.lineage("aov").expect("aov has lineage");
     let props: BTreeSet<(String, String)> = [("Order", "amount"), ("Order", "status")]
         .iter()
         .map(|(c, p)| (c.to_string(), p.to_string()))
@@ -85,10 +84,11 @@ fn every_dependency_has_lineage() {
         .map(|s| s.to_string())
         .collect();
     assert_eq!(aov.metrics, metrics);
-    assert_eq!(lineage["revenue"].metrics, BTreeSet::new());
+    assert_eq!(def.lineage("revenue").unwrap().metrics, BTreeSet::new());
+    assert_eq!(def.lineage("nope"), None);
     // every metric has lineage, and every element of it is defined
-    assert_eq!(lineage.len(), def.metrics.len());
-    for l in lineage.values() {
+    for m in &def.metrics {
+        let l = def.lineage(&m.id).expect("lineage");
         for (c, p) in &l.properties {
             assert!(def.classes[c].properties.contains(p));
         }
@@ -105,7 +105,9 @@ fn every_dependency_has_lineage() {
             "paid".into(),
         ))),
     }];
-    assert!(def.metric_lineage()["revenue"]
+    assert!(def
+        .lineage("revenue")
+        .unwrap()
         .properties
         .contains(&("Order".to_string(), "status".to_string())));
 }
@@ -150,12 +152,12 @@ fn a_long_chain_checks_without_recursion() {
         (
             def.diagnostics().is_empty(),
             def.metric_types().len(),
-            def.metric_lineage(),
+            def.lineage(&format!("m{}", n - 1)).map(|l| l.metrics.len()),
         )
     });
     assert!(clean);
     assert_eq!(types, 3 + n);
-    assert_eq!(lineage[&format!("m{}", n - 1)].metrics.len(), n);
+    assert_eq!(lineage, Some(n));
     let cyclic = small_stack(move || chain(n, true).diagnostics().len());
     assert_eq!(
         cyclic, n,

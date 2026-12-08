@@ -170,7 +170,7 @@ fn diagnostics_come_in_a_fixed_order() {
     def.rules[0].constraints = vec!["nope".into()];
     def.terms[0].refers_to = SemanticRef::Metric("nope".into());
     def.metrics[1].aggregation = None;
-    def.metrics[0].grain = vec![SemanticRef::Class("Nope".into())];
+    def.metrics[0].dimensions = vec!["nope".into()];
     let sections: Vec<String> = found(&def).into_iter().map(|(_, s, _)| s).collect();
     assert_eq!(sections, vec!["terms", "metrics", "metrics", "rules"]);
     assert_eq!(found(&def), found(&def.clone()));

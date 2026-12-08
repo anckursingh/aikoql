@@ -3,12 +3,12 @@
 //! Every finding is a [`Diagnostic`]: a stable code, the section and the item's position. None
 //! carries a name, literal or stored value, so a finding may be shown to any caller.
 
-use crate::knowledge::definitions::{ConstraintCheck, SemanticRef};
+use crate::knowledge::definitions::{Aggregation, ConstraintCheck, MetricDef, SemanticRef};
 use crate::knowledge::diagnostics::{Diagnostic, Severity};
 use crate::knowledge::kom::{KError, KResult};
-use crate::knowledge::metric::MetricExpr;
+use crate::knowledge::metric::{AggFunc, ArithOp, MetricExpr};
 use crate::knowledge::ontology::OntologyDef;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The sections in their reporting order.
 const ORDER: [&str; 5] = ["terms", "metrics", "dimensions", "rules", "constraints"];
@@ -29,10 +29,17 @@ impl Findings {
 /// Every finding, ordered by section, then item, then code.
 pub(crate) fn diagnostics(def: &OntologyDef) -> Vec<Diagnostic> {
     let mut f = Findings(BTreeSet::new());
-    structure(def, &mut f);
-    for (i, code) in crate::knowledge::metric_check::check(def).codes {
+    let idx = Index::of(def);
+    structure(def, &idx, &mut f);
+    let checked = crate::knowledge::metric_check::check(def);
+    for (i, code) in checked.codes {
         f.add(code, "metrics", i);
     }
+    for i in checked.cyclic {
+        f.add("ONT-GRAPH-001", "metrics", i);
+    }
+    hierarchies(def, &mut f);
+    semantics(def, &idx, &mut f);
     f.0.into_iter()
         .map(|(s, i, code)| {
             Diagnostic::new(code, None, ORDER[s])
@@ -90,7 +97,29 @@ pub(crate) fn has_property(def: &OntologyDef, class: &str, property: &str) -> bo
     false
 }
 
-pub(crate) fn resolves(def: &OntologyDef, r: &SemanticRef) -> bool {
+/// The ids of each section, for lookups that stay cheap with thousands of items.
+struct Index<'a> {
+    /// The first metric with each id.
+    metrics: BTreeMap<&'a str, &'a MetricDef>,
+    dimensions: BTreeSet<&'a str>,
+    constraints: BTreeSet<&'a str>,
+}
+
+impl<'a> Index<'a> {
+    fn of(def: &'a OntologyDef) -> Self {
+        let mut metrics = BTreeMap::new();
+        for m in &def.metrics {
+            metrics.entry(m.id.as_str()).or_insert(m);
+        }
+        Index {
+            metrics,
+            dimensions: def.dimensions.iter().map(|d| d.id.as_str()).collect(),
+            constraints: def.constraints.iter().map(|c| c.id.as_str()).collect(),
+        }
+    }
+}
+
+fn resolves(def: &OntologyDef, idx: &Index, r: &SemanticRef) -> bool {
     match r {
         SemanticRef::Class(c) => def.classes.contains_key(c),
         SemanticRef::Property { class, property } => has_property(def, class, property),
@@ -98,8 +127,8 @@ pub(crate) fn resolves(def: &OntologyDef, r: &SemanticRef) -> bool {
             Some(_) => def.relationship(name, domain.as_deref()).is_some(),
             None => def.relationships_named(name).next().is_some(),
         },
-        SemanticRef::Metric(id) => def.metrics.iter().any(|m| &m.id == id),
-        SemanticRef::Dimension(id) => def.dimensions.iter().any(|d| &d.id == id),
+        SemanticRef::Metric(id) => idx.metrics.contains_key(id.as_str()),
+        SemanticRef::Dimension(id) => idx.dimensions.contains(id.as_str()),
     }
 }
 
@@ -140,10 +169,10 @@ pub(crate) fn nodes(e: &MetricExpr) -> Vec<&MetricExpr> {
 }
 
 /// Whether every class, property and metric an expression names exists.
-fn expr_resolves(def: &OntologyDef, e: &MetricExpr) -> bool {
+fn expr_resolves(def: &OntologyDef, idx: &Index, e: &MetricExpr) -> bool {
     nodes(e).into_iter().all(|n| match n {
         MetricExpr::Property { class, property } => has_property(def, class, property),
-        MetricExpr::Metric(id) => def.metrics.iter().any(|m| &m.id == id),
+        MetricExpr::Metric(id) => idx.metrics.contains_key(id.as_str()),
         _ => true,
     })
 }
@@ -161,9 +190,9 @@ fn ids<'a>(f: &mut Findings, section: &str, ids: impl Iterator<Item = &'a str>) 
     }
 }
 
-fn structure(def: &OntologyDef, f: &mut Findings) {
-    let dim = |id: &String| def.dimensions.iter().any(|d| &d.id == id);
-    let missing = |r: &SemanticRef| !resolves(def, r);
+fn structure(def: &OntologyDef, idx: &Index, f: &mut Findings) {
+    let dim = |id: &String| idx.dimensions.contains(id.as_str());
+    let missing = |r: &SemanticRef| !resolves(def, idx, r);
 
     ids(f, "terms", def.terms.iter().map(|t| t.id.as_str()));
     for (i, t) in def.terms.iter().enumerate() {
@@ -181,17 +210,15 @@ fn structure(def: &OntologyDef, f: &mut Findings) {
             f.add("ONT-STRUCT-008", "metrics", i);
         }
         let semi_over = match &m.aggregation {
-            Some(crate::knowledge::definitions::Aggregation::SemiAdditive {
-                non_additive_over,
-            }) => non_additive_over.as_slice(),
+            Some(Aggregation::SemiAdditive { non_additive_over }) => non_additive_over.as_slice(),
             _ => &[],
         };
         if m.grain.iter().any(missing)
             || !m.dimensions.iter().all(dim)
             || !semi_over.iter().all(dim)
             || m.time.as_ref().is_some_and(|t| missing(&t.time))
-            || !expr_resolves(def, &m.expression)
-            || !m.filters.iter().all(|e| expr_resolves(def, e))
+            || !expr_resolves(def, idx, &m.expression)
+            || !m.filters.iter().all(|e| expr_resolves(def, idx, e))
         {
             f.add("ONT-STRUCT-007", "metrics", i);
         }
@@ -222,7 +249,7 @@ fn structure(def: &OntologyDef, f: &mut Findings) {
         if blank(&r.name) || blank(&r.statement) {
             f.add("ONT-STRUCT-008", "rules", i);
         }
-        let known = |c: &String| def.constraints.iter().any(|k| &k.id == c);
+        let known = |c: &String| idx.constraints.contains(c.as_str());
         if missing(&r.applies_to) || !r.constraints.iter().all(known) {
             f.add("ONT-STRUCT-007", "rules", i);
         }
@@ -255,6 +282,171 @@ fn structure(def: &OntologyDef, f: &mut Findings) {
         }
         if unresolved {
             f.add("ONT-STRUCT-007", "constraints", i);
+        }
+    }
+}
+
+// ---- stage 3: graph --------------------------------------------------------------------------
+
+/// Dimension hierarchies: unique level names, parents that exist, and no level above itself.
+fn hierarchies(def: &OntologyDef, f: &mut Findings) {
+    for (i, d) in def.dimensions.iter().enumerate() {
+        let mut parent: BTreeMap<&str, Option<&str>> = BTreeMap::new();
+        let mut bad = false;
+        for l in &d.levels {
+            bad |= parent
+                .insert(l.name.as_str(), l.parent.as_deref())
+                .is_some();
+        }
+        // from each level, walking up must reach a top level within as many steps as levels
+        for l in &d.levels {
+            let mut cur = Some(l.name.as_str());
+            let mut steps = 0;
+            while let Some(c) = cur {
+                match parent.get(c) {
+                    Some(p) if steps <= d.levels.len() => cur = *p,
+                    _ => {
+                        bad = true;
+                        break;
+                    }
+                }
+                steps += 1;
+            }
+        }
+        if bad {
+            f.add("ONT-GRAPH-002", "dimensions", i);
+        }
+    }
+}
+
+// ---- stage 6: metric semantics -------------------------------------------------------------
+
+fn agg_class<'a>(idx: &Index<'a>, id: &str) -> Option<&'a Aggregation> {
+    idx.metrics.get(id).and_then(|m| m.aggregation.as_ref())
+}
+
+/// Whether an expression sums or counts rows, or adds such sums up, so it can be summed again.
+/// Walks only through `+`, `-` and scaling by a constant.
+fn additive(idx: &Index, e: &MetricExpr) -> bool {
+    let mut stack = vec![e];
+    while let Some(n) = stack.pop() {
+        let ok = match n {
+            MetricExpr::Agg { func, .. } => matches!(func, AggFunc::Sum | AggFunc::Count),
+            MetricExpr::Arith {
+                op: ArithOp::Add | ArithOp::Sub,
+                left,
+                right,
+            } => {
+                stack.push(left);
+                stack.push(right);
+                true
+            }
+            MetricExpr::Arith {
+                op: ArithOp::Mul,
+                left,
+                right,
+            } => match (left.as_ref(), right.as_ref()) {
+                (MetricExpr::Literal { .. }, other) | (other, MetricExpr::Literal { .. }) => {
+                    stack.push(other);
+                    true
+                }
+                _ => false,
+            },
+            // an unknown metric is reported by the structure stage
+            MetricExpr::Metric(id) => agg_class(idx, id).is_none_or(|a| {
+                matches!(a, Aggregation::Additive | Aggregation::SemiAdditive { .. })
+            }),
+            _ => false,
+        };
+        if !ok {
+            return false;
+        }
+    }
+    true
+}
+
+fn semantics(def: &OntologyDef, idx: &Index, f: &mut Findings) {
+    for (i, m) in def.metrics.iter().enumerate() {
+        let sliced = |d: &str| m.dimensions.iter().any(|x| x == d);
+        let grain_ok = !m.grain.is_empty()
+            && m.grain.iter().all(|g| match g {
+                SemanticRef::Class(_) | SemanticRef::Property { .. } => true,
+                SemanticRef::Dimension(d) => sliced(d),
+                SemanticRef::Metric(_) | SemanticRef::Relationship { .. } => false,
+            });
+        if !grain_ok {
+            f.add("ONT-METRIC-003", "metrics", i);
+        }
+
+        let all = nodes(&m.expression);
+        let refs: Vec<&str> = all
+            .iter()
+            .filter_map(|n| match n {
+                MetricExpr::Metric(r) => Some(r.as_str()),
+                _ => None,
+            })
+            .collect();
+        let class_ok = match &m.aggregation {
+            None | Some(Aggregation::NonAdditive) => true,
+            Some(Aggregation::Additive) | Some(Aggregation::SemiAdditive { .. }) => {
+                additive(idx, &m.expression)
+            }
+            Some(Aggregation::Derived) => {
+                !refs.is_empty() && !all.iter().any(|n| matches!(n, MetricExpr::Agg { .. }))
+            }
+        };
+        if !class_ok {
+            f.add("ONT-METRIC-006", "metrics", i);
+        }
+
+        if let Some(Aggregation::SemiAdditive { non_additive_over }) = &m.aggregation {
+            if !non_additive_over.iter().all(|d| sliced(d)) {
+                f.add("ONT-METRIC-005", "metrics", i);
+            }
+        }
+        // summing or averaging a metric again: never a non-additive or derived one, and a
+        // semi-additive one only per each dimension it cannot sum over
+        let in_grain = |d: &str| {
+            m.grain
+                .iter()
+                .any(|g| matches!(g, SemanticRef::Dimension(x) if x == d))
+        };
+        for n in &all {
+            let MetricExpr::Agg {
+                func: AggFunc::Sum | AggFunc::Avg,
+                arg,
+                ..
+            } = n
+            else {
+                continue;
+            };
+            for inner in nodes(arg) {
+                let MetricExpr::Metric(r) = inner else {
+                    continue;
+                };
+                match agg_class(idx, r) {
+                    Some(Aggregation::NonAdditive) | Some(Aggregation::Derived) => {
+                        f.add("ONT-METRIC-004", "metrics", i)
+                    }
+                    Some(Aggregation::SemiAdditive { non_additive_over })
+                        if !non_additive_over.iter().all(|d| in_grain(d)) =>
+                    {
+                        f.add("ONT-METRIC-005", "metrics", i)
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        if m.aggregation == Some(Aggregation::Derived) {
+            let grains: BTreeSet<BTreeSet<&SemanticRef>> = refs
+                .iter()
+                .filter_map(|r| idx.metrics.get(r))
+                .map(|x| x.grain.iter().collect())
+                .collect();
+            if grains.len() > 1 {
+                f.add("ONT-METRIC-007", "metrics", i);
+            }
         }
     }
 }

@@ -17,7 +17,7 @@
 
 use crate::knowledge::definitions::{MetricDef, SemanticRef};
 use crate::knowledge::metric::{
-    is_decimal, AggFunc, ArithOp, CmpOp, Kind, Literal, MetricExpr, SemType,
+    is_decimal, AggFunc, ArithOp, CmpOp, Kind, Lineage, Literal, MetricExpr, SemType,
 };
 use crate::knowledge::ontology::OntologyDef;
 use crate::knowledge::validate::{has_property, nodes};
@@ -31,6 +31,8 @@ const TIME_GRAINS: [&str; 6] = ["hour", "day", "week", "month", "quarter", "year
 pub(crate) struct Checked {
     pub codes: Vec<(usize, &'static str)>,
     pub types: BTreeMap<String, SemType>,
+    /// Indices of metrics on a cycle of metric references, or behind one.
+    pub cyclic: BTreeSet<usize>,
 }
 
 /// The metrics' indices in dependency order (a metric after every metric it refers to), and the
@@ -77,10 +79,11 @@ pub(crate) fn dependency_order(metrics: &[MetricDef]) -> (Vec<usize>, BTreeSet<u
 
 pub(crate) fn check(def: &OntologyDef) -> Checked {
     // metrics on a cycle are left untyped; the graph stage reports them
-    let (order, _cyclic) = dependency_order(&def.metrics);
+    let (order, cyclic) = dependency_order(&def.metrics);
     let mut out = Checked {
         codes: Vec::new(),
         types: BTreeMap::new(),
+        cyclic,
     };
     for i in order {
         let m = &def.metrics[i];
@@ -685,4 +688,39 @@ impl Cx<'_> {
             _ => self.no("ONT-TYPE-006"),
         }
     }
+}
+
+/// What metric `id` reads, through every metric it refers to; `None` if no metric has that id.
+/// One walk over the reference graph, without recursion.
+pub(crate) fn lineage(def: &OntologyDef, id: &str) -> Option<Lineage> {
+    let mut by_id: BTreeMap<&str, &MetricDef> = BTreeMap::new();
+    for m in &def.metrics {
+        by_id.entry(m.id.as_str()).or_insert(m);
+    }
+    let start = *by_id.get(id)?;
+    let mut out = Lineage::default();
+    let mut seen: BTreeSet<&str> = BTreeSet::from([id]);
+    let mut stack = vec![start];
+    while let Some(m) = stack.pop() {
+        for n in std::iter::once(&m.expression)
+            .chain(m.filters.iter())
+            .flat_map(nodes)
+        {
+            match n {
+                MetricExpr::Property { class, property } => {
+                    out.properties.insert((class.clone(), property.clone()));
+                }
+                MetricExpr::Metric(r) => {
+                    if let Some(next) = by_id.get(r.as_str()) {
+                        out.metrics.insert(r.clone());
+                        if seen.insert(r.as_str()) {
+                            stack.push(next);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    Some(out)
 }
