@@ -144,7 +144,7 @@ fn a_scan_during_policy_changes_is_wholly_masked_or_wholly_not() {
         let (k, stop) = (Arc::clone(&k), Arc::clone(&stop));
         std::thread::spawn(move || {
             let mut toggles = 0u32;
-            // each change reloads the rules from the store: a bounded number keeps the run short
+            // each change reloads the rules from the store: 200 changes keep the run short
             while toggles < 200 {
                 let id = hide_ssn(&k);
                 k.forget(admin(), &id, ForgetMode::Tombstone, None, None)
