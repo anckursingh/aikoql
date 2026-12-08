@@ -1409,6 +1409,40 @@ mod tests {
     }
 
     #[test]
+    fn the_tenant_picker_offers_what_the_user_may_use_and_admins_set_tenants() {
+        let page = page_for_tests();
+        // the picker lists the tenants the server lets this user name, not every tenant the
+        // schema has seen
+        assert!(page.contains("api('/api/v1/tenants')"), "picker source");
+        assert!(
+            !page.contains("info.tenants.forEach"),
+            "the picker still reads the schema"
+        );
+        // the users panel shows and sets each user's tenants
+        assert!(page.contains("id=\"user-tenants\""), "tenants input");
+        assert!(page.contains("<th>tenants</th>"), "tenants column");
+        assert!(
+            page.contains("data-click=\"setUserTenants\""),
+            "Set tenants button"
+        );
+        assert!(page.contains("setUserTenants: el => setUserTenants(el.dataset.sub)"));
+        let a = page
+            .find("async function setUserTenants(")
+            .expect("setUserTenants");
+        assert!(
+            page[a..a + 600].contains("'/tenants'"),
+            "PUTs the tenants route"
+        );
+        let c = page
+            .find("async function createUser()")
+            .expect("createUser");
+        assert!(
+            page[c..c + 900].contains("body.tenants"),
+            "create sends tenants"
+        );
+    }
+
+    #[test]
     fn the_escape_lint_is_not_bypassable_by_template_literals() {
         // The lint understands `+` concatenation. A markup template literal
         // (`<b>${x}</b>`) would slip past it, so the page may not use any until
