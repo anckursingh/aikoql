@@ -2729,6 +2729,161 @@ mod tests {
         );
     }
 
+    // ---- the tenant gate under fuzzed requests ----
+
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 >> 12;
+            self.0 ^= self.0 << 25;
+            self.0 ^= self.0 >> 27;
+            self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
+        }
+        fn below(&mut self, n: usize) -> usize {
+            (self.next() % n as u64) as usize
+        }
+    }
+
+    const NAMES: &[&str] = &[
+        "acme",
+        "ACME",
+        " acme",
+        "acme ",
+        "zq-hidden",
+        "a b",
+        "a+b",
+        "é",
+        "\u{0}",
+        "",
+        "aikoql:catalog",
+        "%",
+        "%zz",
+        "%e9",
+        "%FF",
+        "&",
+        "=",
+        "tenant",
+        "\u{202e}acme",
+    ];
+
+    fn encode(r: &mut Rng, v: &str) -> String {
+        match r.below(3) {
+            0 => v.to_string(),
+            1 => v.bytes().map(|b| format!("%{b:02X}")).collect(),
+            _ => v.replace(' ', "+"),
+        }
+    }
+
+    /// The reference reading of a GET's tenant: the values of the pairs whose key is exactly
+    /// `tenant`; two or more is a refusal, an empty one is none.
+    fn oracle_get(path: &str) -> Result<Option<String>, u16> {
+        let vals: Vec<String> = path
+            .split_once('?')
+            .map_or("", |(_, q)| q)
+            .split('&')
+            .filter_map(|p| p.split_once('='))
+            .filter(|(k, _)| *k == "tenant")
+            .map(|(_, v)| crate::http::url_decode(v))
+            .collect();
+        match vals.as_slice() {
+            [] => Ok(None),
+            [v] if v.is_empty() => Ok(None),
+            [v] => Ok(Some(v.clone())),
+            _ => Err(400),
+        }
+    }
+
+    #[test]
+    fn the_tenant_gate_reads_every_request_one_way_and_tools_get_what_it_checked() {
+        let sessions = Mutex::new(HashMap::new());
+        for (tok, role) in [("adm", "admin"), ("vw", "viewer")] {
+            sessions.lock().unwrap().insert(
+                tok.into(),
+                crate::HttpSession {
+                    username: tok.into(),
+                    roles: vec![role.into()],
+                    created: std::time::Instant::now(),
+                    ttl_secs: 86_400,
+                },
+            );
+        }
+        for seed in 0..2000u64 {
+            let mut r = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+            let name = |r: &mut Rng| NAMES[r.below(NAMES.len())].to_string();
+            // a query string of tenant pairs, look-alike keys and noise, in any order
+            let mut pairs = Vec::new();
+            for _ in 0..r.below(5) {
+                let v = name(&mut r);
+                pairs.push(match r.below(7) {
+                    0..=2 => format!("tenant={}", encode(&mut r, &v)),
+                    3 => format!("Tenant={}", encode(&mut r, &v)),
+                    4 => "tenant".to_string(),
+                    5 => format!("token=x&query={}", encode(&mut r, &v)),
+                    _ => format!("tenant%3D{v}"),
+                });
+            }
+            let path = format!("/api/v1/ontology?{}", pairs.join("&"));
+            // a body whose tenant is any JSON value, sometimes named twice
+            let value = match r.below(6) {
+                0 => json!(name(&mut r)),
+                1 => J::Null,
+                2 => json!(r.below(10)),
+                3 => json!([name(&mut r)]),
+                4 => json!({"t": name(&mut r)}),
+                _ => json!(true),
+            };
+            let body = if r.below(4) == 0 {
+                format!(r#"{{"tenant":"acme","tenant":{value}}}"#)
+            } else {
+                json!({ "tenant": value, "koid": "x" }).to_string()
+            };
+            for (tok, admin) in [("adm", true), ("vw", false)] {
+                let decide = |want: Result<Option<String>, u16>| match want {
+                    Ok(Some(_)) if !admin => Err(403),
+                    w => w,
+                };
+                // GET: the query string, read exactly as the reference reads it
+                let got = tenant_gate("GET", &path, "", Some(tok), &sessions).map_err(|e| e.0);
+                assert_eq!(
+                    got,
+                    decide(oracle_get(&path)),
+                    "seed {seed} {tok} GET {path:?}"
+                );
+                // POST: the body's last `tenant`; one in the query string is refused
+                let parsed: J = serde_json::from_str(&body).unwrap();
+                let want = match parsed.get("tenant") {
+                    None | Some(J::Null) => Ok(None),
+                    Some(J::String(t)) if !t.is_empty() => Ok(Some(t.clone())),
+                    Some(_) => Err(400),
+                };
+                let got = tenant_gate(
+                    "POST",
+                    "/api/v1/ontology/validate",
+                    &body,
+                    Some(tok),
+                    &sessions,
+                )
+                .map_err(|e| e.0);
+                assert_eq!(got, decide(want), "seed {seed} {tok} POST {body}");
+                if oracle_get(&path) != Ok(None) {
+                    let got =
+                        tenant_gate("POST", &path, &body, Some(tok), &sessions).map_err(|e| e.0);
+                    assert_eq!(got, Err(400), "seed {seed} {tok} POST with a query tenant");
+                }
+                // whatever passed is exactly what the tool reads
+                if let Ok(checked) = got {
+                    let args =
+                        with_principal(parsed.clone(), Some(tok), &sessions, checked.as_deref());
+                    assert_eq!(
+                        args.get("tenant").and_then(|t| t.as_str()),
+                        checked.as_deref(),
+                        "seed {seed} {tok}: {body}"
+                    );
+                }
+            }
+        }
+    }
+
     // ---- source schema discovery routes ----
 
     #[test]
