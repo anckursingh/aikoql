@@ -2442,6 +2442,81 @@ mod tests {
         m3_cleanup(k, db);
     }
 
+    /// Every `(method, path)` the router matches, read from this file so a new route is covered
+    /// without editing the test. A prefix route gets a sample path under its prefix.
+    fn every_route() -> Vec<(String, String)> {
+        let src = include_str!("api_rest.rs");
+        let body = &src[src.find("fn route_inner(").unwrap()..src.find("fn check_auth(").unwrap()];
+        let mut out = Vec::new();
+        for line in body.lines().map(str::trim) {
+            let Some(rest) = line.strip_prefix("(\"") else {
+                continue;
+            };
+            let Some((method, rest)) = rest.split_once("\", ") else {
+                continue;
+            };
+            let path = if let Some(p) = rest.strip_prefix('"') {
+                p.split('"').next().unwrap().to_string()
+            } else if let Some(i) = rest.find("starts_with(\"") {
+                let prefix = rest[i + 13..].split('"').next().unwrap();
+                let mut p = format!("{}{}", prefix, if prefix.ends_with('/') { "x" } else { "" });
+                if rest.contains("ends_with(\"/status\")") {
+                    p.push_str("/status");
+                }
+                p
+            } else {
+                continue;
+            };
+            if path.starts_with("/api/v1/") {
+                out.push((method.to_string(), path));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn every_route_but_the_public_ones_needs_a_session() {
+        let public = [
+            "/api/v1/openapi.json",
+            "/api/v1/abi-version",
+            "/api/v1/metrics-info",
+        ];
+        let routes = every_route();
+        assert!(
+            routes.len() > 90,
+            "the route table was not read: {routes:?}"
+        );
+        let (k, db) = m3_kernel("every-route-auth");
+        let sessions = Mutex::new(HashMap::new());
+        let rate = Mutex::new(crate::rate_limiter::RateLimiter::new(false, 1));
+        let mut open = Vec::new();
+        for (method, path) in routes {
+            if public.contains(&path.as_str()) {
+                continue;
+            }
+            let (status, _, out) = route_v1(
+                &method,
+                &path,
+                "{}",
+                &k,
+                &db.to_string_lossy(),
+                &sessions,
+                None,
+                &rate,
+                None,
+            );
+            if !status.starts_with("401") {
+                open.push(format!("{method} {path} -> {status} {out}"));
+            }
+        }
+        m3_cleanup(k, db);
+        assert!(
+            open.is_empty(),
+            "served without a session:\n{}",
+            open.join("\n")
+        );
+    }
+
     // ---- source schema discovery routes ----
 
     #[test]
