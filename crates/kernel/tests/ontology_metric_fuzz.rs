@@ -225,6 +225,37 @@ fn an_unresolved_leaf_is_always_reported_as_unresolved() {
     );
 }
 
+#[test]
+fn a_stored_timestamp_with_a_multibyte_character_is_refused_not_a_panic() {
+    // the offset is the last six bytes: these put a character across that cut, or around it
+    for s in [
+        "2024-01-01Té12345",
+        "2024-01-01T00:00:00é00:0",
+        "2024-01-01T00:00:0€00:00",
+        "2024-01-01T€€€",
+    ] {
+        let mut def = shop();
+        let filter = MetricExpr::Compare {
+            op: CmpOp::Ge,
+            left: Box::new(prop("Order", "placed_at")),
+            right: Box::new(lit(Literal::Timestamp(s.into()))),
+        };
+        let e = MetricExpr::Agg {
+            func: AggFunc::Count,
+            arg: Box::new(prop("Order", "amount")),
+            filter: Some(Box::new(filter)),
+        };
+        def.metrics.push(metric("since", e, Aggregation::Additive));
+        let props = def.to_property_map();
+        let out = std::panic::catch_unwind(|| OntologyDef::decode(&props).is_err());
+        assert_eq!(
+            out.ok(),
+            Some(true),
+            "{s:?} must be refused without a panic"
+        );
+    }
+}
+
 /// Run `f` on a thread whose stack holds no recursion over a deep expression.
 fn small_stack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
     std::thread::Builder::new()
