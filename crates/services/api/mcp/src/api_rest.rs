@@ -1147,6 +1147,36 @@ mod tests {
     }
 
     #[test]
+    fn validate_route_reports_without_writing() {
+        let _serial = crate::http::ontology_serial();
+        let (k, db) = m3_kernel("validate-route");
+        let before = k.journal_head().unwrap();
+        let mut def = m3_def("v", "Thing");
+        def["mappings"] = serde_json::json!([
+            {"source": "native", "physical_type": "Thing", "class": "Nope", "property_map": {}}
+        ]);
+        let (status, out) = m3_call(
+            &k,
+            &db,
+            "POST",
+            "/api/v1/ontology/validate",
+            serde_json::json!({"definition": m3_def("v", "Thing")}),
+        );
+        assert_eq!(status, "200 OK", "{out}");
+        assert_eq!(out["data"]["valid"], true, "{out}");
+        // a draft the decoder refuses is a bad request naming its code
+        let (status, out) = m3_call(
+            &k,
+            &db,
+            "POST",
+            "/api/v1/ontology/validate",
+            serde_json::json!({"definition": def}),
+        );
+        assert_eq!(status, "400 Bad Request", "{out}");
+        assert_eq!(k.journal_head().unwrap(), before, "nothing was written");
+    }
+
+    #[test]
     fn m3_a_scope_with_a_newer_ontology_refuses_every_save() {
         let _serial = crate::http::ontology_serial();
         let (k, db) = m3_kernel("newer-schema");

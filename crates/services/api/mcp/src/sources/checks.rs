@@ -763,4 +763,123 @@ mod tests {
         .expect("saved");
         assert!(warnings(&out).contains("ONT-SEC-002"), "{out}");
     }
+
+    // ---- validate_ontology ----
+
+    fn validate(k: &Kernel, args: serde_json::Value) -> Result<serde_json::Value, String> {
+        crate::tools::tool_validate_ontology(k, &args)
+    }
+
+    fn codes(out: &serde_json::Value) -> Vec<(String, String, Option<u64>)> {
+        out["diagnostics"]
+            .as_array()
+            .expect("diagnostics")
+            .iter()
+            .map(|d| {
+                (
+                    d["code"].as_str().unwrap().to_string(),
+                    d["section"].as_str().unwrap().to_string(),
+                    d["item"].as_u64(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn validate_reports_the_active_ontologys_findings_types_and_lineage() {
+        let _serial = crate::http::ontology_serial();
+        let k = kernel();
+        with_test_sources(vec![sqlite_source("crm", None)], vec![], || {
+            // nothing active yet
+            let none = validate(&k, json!({})).expect("validated");
+            assert_eq!(none["active"], serde_json::Value::Null, "{none}");
+            record_snapshot(&k, &sqlite_source("crm", None), &crm()).unwrap();
+            save(&k, &shop(), None).expect("saved");
+            let out = validate(&k, json!({"metric": "revenue"})).expect("validated");
+            assert_eq!(out["valid"], true, "{out}");
+            assert_eq!(codes(&out), vec![]);
+            let t = &out["metric_types"]["revenue"];
+            assert_eq!(t["kind"], "int", "{out}");
+            assert_eq!(t["nullable"], false, "{out}");
+            assert_eq!(
+                out["lineage"],
+                json!({"metric": "revenue", "properties": [["Order", "amount"]], "metrics": []})
+            );
+            // an unknown metric has no lineage, and says so
+            let err = validate(&k, json!({"metric": "nope"})).expect_err("unknown metric");
+            assert!(err.contains("nope") || err.contains("metric"), "{err}");
+        });
+    }
+
+    #[test]
+    fn validate_checks_a_draft_without_saving_it() {
+        let _serial = crate::http::ontology_serial();
+        let k = kernel();
+        with_test_sources(vec![sqlite_source("crm", None)], vec![], || {
+            record_snapshot(&k, &sqlite_source("crm", None), &crm()).unwrap();
+            let before = k.journal_head().unwrap();
+            let mut def = shop();
+            def.mappings.push(mapping("invoices", "Order", &[]));
+            // a type error too: text plus a number
+            def.metrics[0].expression = MetricExpr::Agg {
+                func: AggFunc::Sum,
+                arg: Box::new(MetricExpr::Arith {
+                    op: aikoql_kernel::knowledge::metric::ArithOp::Add,
+                    left: Box::new(MetricExpr::Literal {
+                        value: aikoql_kernel::knowledge::metric::Literal::Text(
+                            "CANARY-a17e".into(),
+                        ),
+                        unit: None,
+                        currency: None,
+                    }),
+                    right: Box::new(MetricExpr::Property {
+                        class: "Order".into(),
+                        property: "amount".into(),
+                    }),
+                }),
+                filter: None,
+            };
+            let out = validate(&k, json!({"definition": def_json(&def)})).expect("validated");
+            assert_eq!(out["valid"], false, "{out}");
+            let found = codes(&out);
+            assert!(
+                found.contains(&("ONT-MAP-001".into(), "mappings".into(), Some(2))),
+                "{found:?}"
+            );
+            assert!(
+                found
+                    .iter()
+                    .any(|(c, s, i)| c.starts_with("ONT-TYPE-") && s == "metrics" && *i == Some(0)),
+                "{found:?}"
+            );
+            let d = &out["diagnostics"][0];
+            for key in ["severity", "remediation", "message"] {
+                assert!(d[key].is_string(), "{key}: {d}");
+            }
+            assert!(!out.to_string().contains("CANARY-a17e"), "{out}");
+            assert_eq!(k.journal_head().unwrap(), before, "nothing was written");
+            // a draft that does not decode is refused with its code
+            let mut raw = def_json(&shop());
+            raw["metrics"][0]["surprise"] = json!(1);
+            let err = validate(&k, json!({"definition": raw})).expect_err("refused");
+            assert!(err.contains("ONT-STRUCT-003"), "{err}");
+        });
+    }
+
+    #[test]
+    fn validate_is_a_registered_tool() {
+        let list = crate::tool_registry::tools_list();
+        let tool = list["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "validate_ontology")
+            .expect("listed");
+        for key in ["definition", "metric"] {
+            assert!(
+                tool["inputSchema"]["properties"][key].is_object(),
+                "{key}: {tool}"
+            );
+        }
+    }
 }

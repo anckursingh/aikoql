@@ -870,6 +870,12 @@ pub(crate) fn tool_discover_ontology(k: &Kernel, args: &J) -> Result<J, String> 
     Ok(summary(true, Some(r.koid.to_hex()), Some(r.version), true))
 }
 
+/// POST /api/v1/ontology/validate — check an ontology without saving it.
+#[allow(dead_code)] // routed with the implementation
+pub(crate) fn tool_validate_ontology(_k: &Kernel, _args: &J) -> Result<J, String> {
+    Err("not implemented".into())
+}
+
 /// GET /api/v1/ontology — the active ontology, exactly as the compiler sees
 /// it (so Studio never shows one ontology while queries compile against
 /// another).
