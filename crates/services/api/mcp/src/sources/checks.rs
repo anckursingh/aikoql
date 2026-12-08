@@ -678,6 +678,8 @@ mod tests {
 
     #[test]
     fn a_save_refuses_a_new_mapping_to_a_missing_container_and_reports_warnings() {
+        // a save republishes the process-wide ontology slot; taken before the sources lock, as elsewhere
+        let _serial = crate::http::ontology_serial();
         let k = kernel();
         with_test_sources(vec![sqlite_source("crm", None)], vec![], || {
             record_snapshot(&k, &sqlite_source("crm", None), &crm()).unwrap();
@@ -698,6 +700,8 @@ mod tests {
 
     #[test]
     fn a_kernel_warning_is_reported_by_the_save() {
+        // a save republishes the process-wide ontology slot; taken before the sources lock, as elsewhere
+        let _serial = crate::http::ontology_serial();
         let k = kernel();
         let mut def = shop();
         def.metrics.push(MetricDef {
@@ -720,6 +724,8 @@ mod tests {
 
     #[test]
     fn source_drift_never_blocks_an_unrelated_save() {
+        // a save republishes the process-wide ontology slot; taken before the sources lock, as elsewhere
+        let _serial = crate::http::ontology_serial();
         let k = kernel();
         with_test_sources(vec![sqlite_source("crm", None)], vec![], || {
             let s = sqlite_source("crm", None);
@@ -746,6 +752,8 @@ mod tests {
 
     #[test]
     fn a_hidden_property_never_refuses_a_save() {
+        // a save republishes the process-wide ontology slot; taken before the sources lock, as elsewhere
+        let _serial = crate::http::ontology_serial();
         let k = kernel();
         hide(&k, "Order", &["amount"]);
         let out = with_test_sources(vec![sqlite_source("crm", None)], vec![], || {

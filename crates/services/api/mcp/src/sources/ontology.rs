@@ -1897,4 +1897,214 @@ mod tests {
             json!(["note", "email"])
         );
     }
+
+    // ---- every writer keeps the definition sections it does not own ----
+
+    type Sections = (
+        Vec<aikoql_kernel::TermDef>,
+        Vec<aikoql_kernel::MetricDef>,
+        Vec<aikoql_kernel::DimensionDef>,
+        Vec<aikoql_kernel::RuleDef>,
+        Vec<aikoql_kernel::ConstraintDef>,
+    );
+
+    fn sections(def: &aikoql_kernel::OntologyDef) -> Sections {
+        (
+            def.terms.clone(),
+            def.metrics.clone(),
+            def.dimensions.clone(),
+            def.rules.clone(),
+            def.constraints.clone(),
+        )
+    }
+
+    /// A metric, term, dimension, rule and constraint over `class.name`.
+    fn add_sections(def: &mut aikoql_kernel::OntologyDef, class: &str) {
+        use aikoql_kernel::knowledge::metric::AggFunc;
+        use aikoql_kernel::*;
+        let props = &mut def.classes.get_mut(class).expect("the class").properties;
+        if !props.iter().any(|p| p == "name") {
+            props.push("name".into());
+        }
+        def.property_defs.entry("name".into()).or_insert_with(|| {
+            aikoql_kernel::knowledge::ontology::PropertyDef {
+                name: "name".into(),
+                value_type: "Text".into(),
+                nullable: true,
+                ..Default::default()
+            }
+        });
+        let name = SemanticRef::Property {
+            class: class.into(),
+            property: "name".into(),
+        };
+        def.metrics.push(MetricDef {
+            id: "how_many".into(),
+            name: "How many".into(),
+            aliases: vec![],
+            description: None,
+            expression: MetricExpr::Agg {
+                func: AggFunc::Count,
+                arg: Box::new(MetricExpr::Property {
+                    class: class.into(),
+                    property: "name".into(),
+                }),
+                filter: None,
+            },
+            grain: vec![SemanticRef::Class(class.into())],
+            dimensions: vec!["by_name".into()],
+            filters: vec![],
+            unit: None,
+            aggregation: Some(Aggregation::Additive),
+            time: None,
+            on_empty: Some(OnEmpty::Zero),
+            evidence_refs: vec![],
+            certification: None,
+            status: DefinitionStatus::Draft,
+        });
+        def.dimensions.push(DimensionDef {
+            id: "by_name".into(),
+            name: "By name".into(),
+            aliases: vec![],
+            description: None,
+            property: name.clone(),
+            levels: vec![],
+            unit: None,
+            evidence_refs: vec![],
+            status: DefinitionStatus::Draft,
+        });
+        def.terms.push(TermDef {
+            id: "headcount".into(),
+            label: "Headcount".into(),
+            aliases: vec![],
+            description: None,
+            refers_to: SemanticRef::Metric("how_many".into()),
+            locale: None,
+            domain: None,
+            evidence_refs: vec![],
+            status: DefinitionStatus::Draft,
+        });
+        def.constraints.push(ConstraintDef {
+            id: "named".into(),
+            check: ConstraintCheck::Required { property: name },
+            severity: ConstraintSeverity::Warning,
+            status: DefinitionStatus::Draft,
+        });
+        def.rules.push(RuleDef {
+            id: "every_one_named".into(),
+            name: "Every one is named".into(),
+            statement: "Every one has a name.".into(),
+            applies_to: SemanticRef::Class(class.into()),
+            constraints: vec!["named".into()],
+            status: DefinitionStatus::Draft,
+        });
+    }
+
+    fn def_json(def: &aikoql_kernel::OntologyDef) -> J {
+        crate::helpers::value_to_json(&aikoql_kernel::Value::Map(def.to_property_map()))
+    }
+
+    #[test]
+    fn every_writer_keeps_the_definition_sections() {
+        let (k, crm, shop) = (kernel(), crm_db("sections"), shop_db("sections"));
+        two_sources(&crm, &shop, || {
+            let mut def = aikoql_kernel::OntologyDef {
+                namespace: "acme".into(),
+                version: "1".into(),
+                ..Default::default()
+            };
+            def.classes.insert(
+                "Widget".into(),
+                aikoql_kernel::ClassDef {
+                    name: "Widget".into(),
+                    properties: vec!["name".to_string()],
+                    ..Default::default()
+                },
+            );
+            add_sections(&mut def, "Widget");
+            assert_eq!(def.diagnostics(), vec![], "the fixture is clean");
+            let want = sections(&def);
+            crate::tools::tool_save_ontology(&k, &json!({"definition": def_json(&def)}))
+                .expect("saved");
+            assert_eq!(sections(&manual(&k).unwrap().1), want, "a save");
+            rest_save(&k);
+            assert_eq!(sections(&manual(&k).unwrap().1), want, "a Studio resave");
+            publish(&k);
+            let (ko, published) = manual(&k).unwrap();
+            assert!(
+                published.classes.contains_key("Customer"),
+                "the publish ran"
+            );
+            assert_eq!(sections(&published), want, "a source publish");
+            crate::tools::tool_discover_ontology(&k, &json!({})).unwrap();
+            let (after, rediscovered) = manual(&k).unwrap();
+            assert_eq!(
+                after.version, ko.version,
+                "rediscovery never writes the manual one"
+            );
+            assert_eq!(sections(&rediscovered), want, "a rediscovery");
+        });
+    }
+
+    fn discovered(k: &Kernel) -> (aikoql_kernel::KnowledgeObject, aikoql_kernel::OntologyDef) {
+        let ko = k
+            .scan_by_type(
+                &crate::Subject::with_roles("a", &["admin"]),
+                crate::ONTOLOGY_TYPE,
+            )
+            .unwrap()
+            .into_iter()
+            .find(|ko| ko.metadata.tags.iter().any(|t| t == "auto-discovered"))
+            .expect("a discovered ontology");
+        let def = aikoql_kernel::OntologyDef::from_ko(&ko).unwrap();
+        (ko, def)
+    }
+
+    #[test]
+    fn rediscovery_keeps_the_discovered_ontologys_sections_while_they_still_hold() {
+        let _serial = crate::http::ontology_serial();
+        let k = kernel();
+        let admin = crate::Subject::with_roles("a", &["admin"]);
+        // nothing to discover: nothing is written, and nothing fails
+        let out = crate::tools::tool_discover_ontology(&k, &json!({})).expect("no error");
+        assert_eq!(out["saved"], false, "{out}");
+        seed_object(&k, "Widget", "w-1");
+        crate::tools::tool_discover_ontology(&k, &json!({})).unwrap();
+        // someone adds definitions to the discovered ontology itself
+        let (ko, mut def) = discovered(&k);
+        add_sections(&mut def, "Widget");
+        let want = sections(&def);
+        let mut req =
+            aikoql_kernel::RememberRequest::update(admin.clone(), ko.koid, ko.metadata.clone());
+        req.properties = def.to_property_map();
+        k.remember(req).unwrap();
+        // new objects: discovery writes a new definition, and keeps the sections
+        seed_object(&k, "Gadget", "g-1");
+        let out = crate::tools::tool_discover_ontology(&k, &json!({})).unwrap();
+        assert_eq!(out["changed"], true, "{out}");
+        assert_eq!(out["sections_dropped"], false, "{out}");
+        let (_, def) = discovered(&k);
+        assert!(def.classes.contains_key("Gadget"));
+        assert_eq!(sections(&def), want);
+        // the class they read is gone: the new definition is written without them, and says so
+        for (id, _, _, _) in k.scan_heads().unwrap() {
+            let ko = k.get(admin.clone(), &id).unwrap();
+            if ko.metadata.type_name == "Widget" {
+                k.forget(
+                    admin.clone(),
+                    &id,
+                    aikoql_kernel::ForgetMode::Tombstone,
+                    None,
+                    None,
+                )
+                .unwrap();
+            }
+        }
+        let out = crate::tools::tool_discover_ontology(&k, &json!({})).unwrap();
+        assert_eq!(out["changed"], true, "{out}");
+        assert_eq!(out["sections_dropped"], true, "{out}");
+        let (_, def) = discovered(&k);
+        assert!(!def.classes.contains_key("Widget"));
+        assert_eq!(sections(&def), Sections::default());
+    }
 }
