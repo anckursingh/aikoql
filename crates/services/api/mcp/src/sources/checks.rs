@@ -931,4 +931,39 @@ mod tests {
             );
         });
     }
+
+    #[test]
+    fn only_an_admin_learns_what_a_recorded_schema_holds() {
+        // source schemas are admin data: anyone else cannot tell a present container or column
+        // from a missing one, nor whether the source was discovered
+        let _serial = crate::http::ontology_serial();
+        let k = kernel();
+        let viewer = Subject::with_roles("bob", &["viewer"]);
+        with_test_sources(vec![sqlite_source("crm", None)], vec![], || {
+            record_snapshot(&k, &sqlite_source("crm", None), &crm()).unwrap();
+            let mut present = shop();
+            present.mappings.truncate(1);
+            let mut missing = present.clone();
+            missing.mappings[0].physical_type = "invoices".into();
+            let mut column = present.clone();
+            column.mappings[0]
+                .property_map
+                .insert("ssn".into(), "email".into());
+            for def in [&present, &missing, &column] {
+                assert_eq!(
+                    found(&check(&k, &viewer, None, def).unwrap()),
+                    vec![at("ONT-MAP-003", 0)]
+                );
+                let out = validate(
+                    &k,
+                    json!({"definition": def_json(def), "subject": "bob", "roles": ["viewer"]}),
+                )
+                .unwrap();
+                assert_eq!(
+                    codes(&out),
+                    vec![("ONT-MAP-003".into(), "mappings".into(), Some(0))]
+                );
+            }
+        });
+    }
 }
