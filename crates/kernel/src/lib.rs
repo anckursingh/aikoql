@@ -42,6 +42,7 @@ pub mod knowledge {
     pub mod proposal;
     pub mod scope;
     pub mod scoring;
+    pub mod validate;
 }
 
 pub mod storage;

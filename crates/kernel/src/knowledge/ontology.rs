@@ -1025,7 +1025,7 @@ impl OntologyDef {
 
     /// Every finding about the terms, metrics, dimensions, rules and constraints, in a fixed order.
     pub fn diagnostics(&self) -> Vec<Diagnostic> {
-        Vec::new()
+        crate::knowledge::validate::diagnostics(self)
     }
 
     /// Validate the ontology definition for internal consistency.
@@ -1116,7 +1116,7 @@ impl OntologyDef {
             }
         }
 
-        Ok(())
+        crate::knowledge::validate::refuse_errors(&self.diagnostics())
     }
 }
 

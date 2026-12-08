@@ -167,6 +167,41 @@ pub const DIAGNOSTIC_CODES: &[DiagnosticCode] = &[
         summary: "a metric expression is nested too deeply or has too many nodes",
         remediation: "split it into smaller metrics that refer to each other",
     },
+    DiagnosticCode {
+        code: "ONT-STRUCT-005",
+        area: "STRUCT",
+        severity: Severity::Error,
+        summary: "an id is not a letter followed by up to 127 letters, digits, '_', '.', ':' or '-'",
+        remediation: "rename the item with an id of that form",
+    },
+    DiagnosticCode {
+        code: "ONT-STRUCT-006",
+        area: "STRUCT",
+        severity: Severity::Error,
+        summary: "two items of one section share an id",
+        remediation: "give each item of the section its own id",
+    },
+    DiagnosticCode {
+        code: "ONT-STRUCT-007",
+        area: "STRUCT",
+        severity: Severity::Error,
+        summary: "an item refers to a class, property, relationship, metric, dimension or constraint the ontology does not define",
+        remediation: "define what it refers to, or correct the reference",
+    },
+    DiagnosticCode {
+        code: "ONT-STRUCT-008",
+        area: "STRUCT",
+        severity: Severity::Error,
+        summary: "a name, label, statement, alias or list that must not be empty is empty",
+        remediation: "fill it in",
+    },
+    DiagnosticCode {
+        code: "ONT-METRIC-001",
+        area: "METRIC",
+        severity: Severity::Error,
+        summary: "a metric does not declare its aggregation class or what it returns when nothing contributes",
+        remediation: "set aggregation and on_empty",
+    },
 ];
 
 /// A diagnostic about one stored ontology, or one proposal, evidence or run record.

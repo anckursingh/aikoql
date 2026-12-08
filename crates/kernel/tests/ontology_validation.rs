@@ -12,6 +12,9 @@ use aikoql_kernel::{
 
 const CANARY: &str = "CANARY-51c7";
 
+/// An edit that breaks one item of a fixture.
+type Edit = fn(&mut OntologyDef);
+
 pub fn class(def: &mut OntologyDef, name: &str, props: &[(&str, &str)]) {
     def.classes.insert(
         name.into(),
@@ -220,7 +223,7 @@ fn ids_are_well_formed_and_unique() {
 
 #[test]
 fn references_resolve() {
-    let cases: Vec<(&str, usize, fn(&mut OntologyDef))> = vec![
+    let cases: Vec<(&str, usize, Edit)> = vec![
         ("terms", 0, |d| {
             d.terms[0].refers_to = SemanticRef::Metric(CANARY.into())
         }),
@@ -292,7 +295,7 @@ fn an_inherited_property_resolves() {
 
 #[test]
 fn required_text_is_not_empty() {
-    let cases: Vec<(&str, fn(&mut OntologyDef))> = vec![
+    let cases: Vec<(&str, Edit)> = vec![
         ("metrics", |d| d.metrics[0].name = " ".into()),
         ("terms", |d| d.terms[0].label = String::new()),
         ("terms", |d| d.terms[0].aliases[0].text = String::new()),

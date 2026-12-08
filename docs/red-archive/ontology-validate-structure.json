@@ -1,0 +1,9 @@
+{
+  "id": "ontology-validate-structure",
+  "pre_fix_commit": "0e164994e12a8ff4dce2024ad012415c0b516304",
+  "command": "cargo test -p aikoql-kernel --test ontology_validation",
+  "captured_at": "2026-12-08T16:23:30Z",
+  "captured_head": "0e164994e12a8ff4dce2024ad012415c0b516304",
+  "exit_code": 101,
+  "note": "diagnostics() returned nothing: malformed or duplicate ids, references to undefined classes, properties, metrics, dimensions and constraints, empty required text and metrics without an aggregation class or empty result were all saved."
+}
