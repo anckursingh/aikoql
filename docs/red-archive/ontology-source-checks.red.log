@@ -1,0 +1,118 @@
+   Compiling aikoql v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/services/api/mcp)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.47s
+     Running unittests src/main.rs (target/debug/deps/aikoql-b437100c8b8cee05)
+
+running 14 tests
+test sources::checks::tests::a_one_to_one_link_needs_a_unique_target_column ... FAILED
+test sources::checks::tests::a_schema_not_recorded_or_cut_short_is_only_a_warning ... FAILED
+test sources::checks::tests::a_link_must_name_a_target_that_exists ... FAILED
+test sources::checks::tests::a_mapping_that_matches_its_recorded_source_is_clean ... ok
+test sources::checks::tests::a_save_refuses_a_new_mapping_to_a_missing_container_and_reports_warnings ... FAILED
+test sources::checks::tests::a_kernel_warning_is_reported_by_the_save ... FAILED
+test sources::checks::tests::a_container_missing_from_a_known_schema_is_an_error ... FAILED
+test sources::checks::tests::another_tenants_source_is_never_consulted ... FAILED
+test sources::checks::tests::a_metric_reading_a_hidden_property_is_a_warning_for_that_caller ... FAILED
+test sources::checks::tests::a_hidden_property_never_refuses_a_save ... FAILED
+test sources::checks::tests::any_source_of_the_kind_may_hold_the_container ... ok
+test sources::checks::tests::native_mappings_are_not_source_mappings ... FAILED
+test sources::checks::tests::every_column_a_mapping_names_must_exist ... FAILED
+test sources::checks::tests::source_drift_never_blocks_an_unrelated_save ... FAILED
+
+failures:
+
+---- sources::checks::tests::a_one_to_one_link_needs_a_unique_target_column stdout ----
+
+thread 'sources::checks::tests::a_one_to_one_link_needs_a_unique_target_column' (30408537) panicked at crates/services/api/mcp/src/sources/checks.rs:375:9:
+assertion `left == right` failed
+  left: []
+ right: [("ONT-REL-005", "mappings", Some(1))]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- sources::checks::tests::a_schema_not_recorded_or_cut_short_is_only_a_warning stdout ----
+
+thread 'sources::checks::tests::a_schema_not_recorded_or_cut_short_is_only_a_warning' (30408539) panicked at crates/services/api/mcp/src/sources/checks.rs:257:9:
+assertion `left == right` failed
+  left: []
+ right: [("ONT-MAP-003", "mappings", Some(0)), ("ONT-MAP-003", "mappings", Some(1))]
+
+---- sources::checks::tests::a_link_must_name_a_target_that_exists stdout ----
+
+thread 'sources::checks::tests::a_link_must_name_a_target_that_exists' (30408534) panicked at crates/services/api/mcp/src/sources/checks.rs:343:13:
+assertion `left == right` failed: clients.id
+  left: []
+ right: [("ONT-REL-004", "mappings", Some(1))]
+
+---- sources::checks::tests::a_save_refuses_a_new_mapping_to_a_missing_container_and_reports_warnings stdout ----
+
+thread 'sources::checks::tests::a_save_refuses_a_new_mapping_to_a_missing_container_and_reports_warnings' (30408538) panicked at crates/services/api/mcp/src/sources/checks.rs:470:44:
+refused: Object {"koid": String("0000000027100000000500000000beef"), "version": Number(1), "source": String("manual"), "origin": String("manual"), "namespace": String("shop")}
+
+---- sources::checks::tests::a_kernel_warning_is_reported_by_the_save stdout ----
+
+thread 'sources::checks::tests::a_kernel_warning_is_reported_by_the_save' (30408533) panicked at crates/services/api/mcp/src/sources/checks.rs:502:9:
+{"koid":"0000000027100000000100000000beef","version":1,"source":"manual","origin":"manual","namespace":"shop"}
+
+---- sources::checks::tests::a_container_missing_from_a_known_schema_is_an_error stdout ----
+
+thread 'sources::checks::tests::a_container_missing_from_a_known_schema_is_an_error' (30408531) panicked at crates/services/api/mcp/src/sources/checks.rs:206:9:
+assertion `left == right` failed
+  left: []
+ right: [("ONT-MAP-001", "mappings", Some(2))]
+
+---- sources::checks::tests::another_tenants_source_is_never_consulted stdout ----
+
+thread 'sources::checks::tests::another_tenants_source_is_never_consulted' (30408540) panicked at crates/services/api/mcp/src/sources/checks.rs:305:9:
+assertion `left == right` failed
+  left: []
+ right: [("ONT-MAP-003", "mappings", Some(0))]
+
+---- sources::checks::tests::a_metric_reading_a_hidden_property_is_a_warning_for_that_caller stdout ----
+
+thread 'sources::checks::tests::a_metric_reading_a_hidden_property_is_a_warning_for_that_caller' (30408536) panicked at crates/services/api/mcp/src/sources/checks.rs:425:13:
+assertion `left == right` failed: Order.amount
+  left: []
+ right: [("ONT-SEC-002", "metrics", Some(0))]
+
+---- sources::checks::tests::a_hidden_property_never_refuses_a_save stdout ----
+
+thread 'sources::checks::tests::a_hidden_property_never_refuses_a_save' (30408532) panicked at crates/services/api/mcp/src/sources/checks.rs:540:9:
+{"koid":"0000000027100000000600000000beef","version":1,"source":"manual","origin":"manual","namespace":"shop"}
+
+---- sources::checks::tests::native_mappings_are_not_source_mappings stdout ----
+
+thread 'sources::checks::tests::native_mappings_are_not_source_mappings' (30408543) panicked at crates/services/api/mcp/src/sources/checks.rs:291:9:
+assertion `left == right` failed
+  left: []
+ right: [("ONT-MAP-003", "mappings", Some(0)), ("ONT-MAP-003", "mappings", Some(1))]
+
+---- sources::checks::tests::every_column_a_mapping_names_must_exist stdout ----
+
+thread 'sources::checks::tests::every_column_a_mapping_names_must_exist' (30408542) panicked at crates/services/api/mcp/src/sources/checks.rs:245:13:
+assertion `left == right` failed: case 0
+  left: []
+ right: [("ONT-MAP-002", "mappings", Some(0))]
+
+---- sources::checks::tests::source_drift_never_blocks_an_unrelated_save stdout ----
+
+thread 'sources::checks::tests::source_drift_never_blocks_an_unrelated_save' (30408544) panicked at crates/services/api/mcp/src/sources/checks.rs:520:13:
+{"koid":"0000000027100000000500000000beef","version":2,"source":"manual","origin":"manual","namespace":"shop"}
+
+
+failures:
+    sources::checks::tests::a_container_missing_from_a_known_schema_is_an_error
+    sources::checks::tests::a_hidden_property_never_refuses_a_save
+    sources::checks::tests::a_kernel_warning_is_reported_by_the_save
+    sources::checks::tests::a_link_must_name_a_target_that_exists
+    sources::checks::tests::a_metric_reading_a_hidden_property_is_a_warning_for_that_caller
+    sources::checks::tests::a_one_to_one_link_needs_a_unique_target_column
+    sources::checks::tests::a_save_refuses_a_new_mapping_to_a_missing_container_and_reports_warnings
+    sources::checks::tests::a_schema_not_recorded_or_cut_short_is_only_a_warning
+    sources::checks::tests::another_tenants_source_is_never_consulted
+    sources::checks::tests::every_column_a_mapping_names_must_exist
+    sources::checks::tests::native_mappings_are_not_source_mappings
+    sources::checks::tests::source_drift_never_blocks_an_unrelated_save
+
+test result: FAILED. 2 passed; 12 failed; 0 ignored; 0 measured; 682 filtered out; finished in 0.03s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

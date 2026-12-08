@@ -5,18 +5,234 @@
 //! seen is unknown, not absent.
 
 use crate::Kernel;
+use aikoql_ingestion::{ConnectorMetadata, ContainerInfo};
 use aikoql_kernel::knowledge::diagnostics::Diagnostic;
-use aikoql_kernel::{OntologyDef, Subject};
+use aikoql_kernel::knowledge::ontology::{Cardinality, MappingEntry};
+use aikoql_kernel::{OntologyDef, PropertyMask, Subject};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// The source and security diagnostics of `def` in the `tenant` scope, as `subject` sees them.
-#[allow(dead_code)] // wired into the save path with the implementation
 pub(crate) fn check(
-    _k: &Kernel,
-    _subject: &Subject,
-    _tenant: Option<&str>,
-    _def: &OntologyDef,
+    k: &Kernel,
+    subject: &Subject,
+    tenant: Option<&str>,
+    def: &OntologyDef,
 ) -> Result<Vec<Diagnostic>, String> {
-    Ok(Vec::new())
+    let schemas = Schemas::load(k, tenant)?;
+    let mut out = Vec::new();
+    for (i, m) in def.mappings.iter().enumerate() {
+        // objects written to this server directly: no source schema describes them
+        if m.source == "native" {
+            continue;
+        }
+        for code in schemas.mapping_codes(def, m) {
+            out.push(diagnostic(code, "mappings").at(i));
+        }
+    }
+    let mut masks: HashMap<String, PropertyMask> = HashMap::new();
+    for (i, m) in def.metrics.iter().enumerate() {
+        let Some(lineage) = def.lineage(&m.id) else {
+            continue;
+        };
+        for (class, prop) in &lineage.properties {
+            if hidden(k, subject, tenant, def, class, prop, &mut masks)? {
+                out.push(diagnostic("ONT-SEC-002", "metrics").at(i));
+                break;
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn diagnostic(code: &str, section: &str) -> Diagnostic {
+    Diagnostic::new(code, None, section).expect("a code and section of the table")
+}
+
+/// Whether a rule hides `class.prop` from `subject`: on the class, or on the column of any
+/// container mapped to the class (imported rows are typed by their container).
+fn hidden(
+    k: &Kernel,
+    subject: &Subject,
+    tenant: Option<&str>,
+    def: &OntologyDef,
+    class: &str,
+    prop: &str,
+    masks: &mut HashMap<String, PropertyMask>,
+) -> Result<bool, String> {
+    let mut hides = |ty: &str, name: &str| -> Result<bool, String> {
+        if !masks.contains_key(ty) {
+            let mask = k
+                .property_mask(subject, tenant, ty)
+                .map_err(|e| e.to_string())?;
+            masks.insert(ty.to_string(), mask);
+        }
+        Ok(masks[ty].hides(name))
+    };
+    if hides(class, prop)? {
+        return Ok(true);
+    }
+    for m in def.mappings.iter().filter(|m| m.class == class) {
+        let renamed = m.property_map.iter().filter(|(_, p)| *p == prop);
+        let mut columns: Vec<&str> = renamed.map(|(c, _)| c.as_str()).collect();
+        // a column the map does not rename passes through under its own name
+        if !m.property_map.contains_key(prop) {
+            columns.push(prop);
+        }
+        for c in columns {
+            if hides(&m.physical_type, c)? {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// The recorded schemas of the scope's sources, by source kind.
+struct Schemas {
+    by_kind: BTreeMap<&'static str, Kind>,
+}
+
+#[derive(Default)]
+struct Kind {
+    /// Every configured source of the kind has a recorded schema, and none was cut short.
+    complete: bool,
+    recorded: Vec<ConnectorMetadata>,
+}
+
+/// What the recorded schemas say about a container.
+enum Seen<'a> {
+    Found(Vec<&'a ContainerInfo>),
+    Absent,
+    Unknown,
+}
+
+impl Schemas {
+    /// Only the scope's own sources: another tenant's schema must never decide a finding.
+    fn load(k: &Kernel, tenant: Option<&str>) -> Result<Self, String> {
+        let mut by_kind: BTreeMap<&'static str, Kind> = BTreeMap::new();
+        for src in super::configured()
+            .iter()
+            .filter(|s| s.tenant.as_deref() == tenant)
+        {
+            let kind = by_kind.entry(src.kind.as_str()).or_insert(Kind {
+                complete: true,
+                recorded: Vec::new(),
+            });
+            match super::store::latest_snapshot(k, src)? {
+                Some(meta) => {
+                    kind.complete &= !meta.truncated;
+                    kind.recorded.push(meta);
+                }
+                None => kind.complete = false,
+            }
+        }
+        Ok(Schemas { by_kind })
+    }
+
+    fn container(&self, kind: &str, name: &str) -> Seen<'_> {
+        let Some(k) = self.by_kind.get(kind) else {
+            return Seen::Unknown;
+        };
+        let found: Vec<&ContainerInfo> = k
+            .recorded
+            .iter()
+            .flat_map(|m| m.containers.iter().filter(|c| c.name == name))
+            .collect();
+        match (found.is_empty(), k.complete) {
+            (false, _) => Seen::Found(found),
+            (true, true) => Seen::Absent,
+            (true, false) => Seen::Unknown,
+        }
+    }
+
+    /// `Ok(true)` when some recorded copy of the container has the column, `Ok(false)` when none
+    /// has it and every copy lists all its fields, `Err(())` when that is not known.
+    fn has_field(found: &[&ContainerInfo], column: &str) -> Result<bool, ()> {
+        if found
+            .iter()
+            .any(|c| c.fields.iter().any(|f| f.name == column))
+        {
+            Ok(true)
+        } else if found.iter().any(|c| c.fields_truncated) {
+            Err(())
+        } else {
+            Ok(false)
+        }
+    }
+
+    /// The codes one mapping earns, once each, in code order.
+    fn mapping_codes(&self, def: &OntologyDef, m: &MappingEntry) -> BTreeSet<&'static str> {
+        let mut codes = BTreeSet::new();
+        match self.container(&m.source, &m.physical_type) {
+            Seen::Absent => {
+                codes.insert("ONT-MAP-001");
+            }
+            Seen::Unknown => {
+                codes.insert("ONT-MAP-003");
+            }
+            Seen::Found(found) => {
+                let columns = m
+                    .property_map
+                    .keys()
+                    .chain(&m.identity)
+                    .chain(m.asserts.iter().map(|a| &a.key_column))
+                    .chain(m.asserts.iter().flat_map(|a| a.properties.keys()))
+                    .chain(m.links.iter().map(|l| &l.column));
+                for c in columns {
+                    match Self::has_field(&found, c) {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            codes.insert("ONT-MAP-002");
+                        }
+                        Err(()) => {
+                            codes.insert("ONT-MAP-003");
+                        }
+                    }
+                }
+            }
+        }
+        for l in &m.links {
+            match self.container(&l.target_source, &l.target_type) {
+                Seen::Absent => {
+                    codes.insert("ONT-REL-004");
+                }
+                Seen::Unknown => {
+                    codes.insert("ONT-MAP-003");
+                }
+                Seen::Found(found) => match Self::has_field(&found, &l.target_column) {
+                    Ok(false) => {
+                        codes.insert("ONT-REL-004");
+                    }
+                    Err(()) => {
+                        codes.insert("ONT-MAP-003");
+                    }
+                    Ok(true) => {
+                        let one_to_one = def.relationships.values().any(|r| {
+                            r.name == l.name && r.cardinality == Some(Cardinality::OneToOne)
+                        });
+                        if one_to_one && !unique(&found, &l.target_column) {
+                            codes.insert("ONT-REL-005");
+                        }
+                    }
+                },
+            }
+        }
+        codes
+    }
+}
+
+/// Whether the column is known to be unique in some recorded copy of the container. Where the
+/// source would not say (its indexes could not be read), it is not judged.
+fn unique(found: &[&ContainerInfo], column: &str) -> bool {
+    found.iter().any(|c| {
+        c.indexes_unknown.is_some()
+            || c.unique_groups
+                .iter()
+                .any(|g| g.len() == 1 && g[0] == column)
+            || c.fields
+                .iter()
+                .any(|f| f.name == column && (f.is_unique || f.is_primary_key))
+    })
 }
 
 #[cfg(test)]

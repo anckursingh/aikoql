@@ -1,0 +1,9 @@
+{
+  "id": "ontology-source-checks",
+  "pre_fix_commit": "524ab513f5a887272b4ac5e055d41a9ec2b8126a",
+  "command": "cargo test -p aikoql --bin aikoql sources::checks",
+  "captured_at": "2026-12-08T16:49:54Z",
+  "captured_head": "524ab513f5a887272b4ac5e055d41a9ec2b8126a",
+  "exit_code": 101,
+  "note": "Twelve of fourteen tests fail on their assertions with a stub check: missing containers and columns, unknown or cut-short schemas, another tenant's source, link targets, one-to-one uniqueness, hidden metric properties, and the save path's refusals and warnings. The two passing tests are the clean fixtures."
+}

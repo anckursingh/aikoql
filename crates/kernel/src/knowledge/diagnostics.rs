@@ -328,6 +328,48 @@ pub const DIAGNOSTIC_CODES: &[DiagnosticCode] = &[
         summary: "a derived metric combines metrics of different grains",
         remediation: "combine metrics about the same thing, or restate one at the other's grain",
     },
+    DiagnosticCode {
+        code: "ONT-MAP-001",
+        area: "MAP",
+        severity: Severity::Error,
+        summary: "a mapping names a container its source's recorded schema does not have",
+        remediation: "map a container the source has, or discover the source again if it was added since",
+    },
+    DiagnosticCode {
+        code: "ONT-MAP-002",
+        area: "MAP",
+        severity: Severity::Error,
+        summary: "a mapping names a column its container does not have in the recorded schema",
+        remediation: "name a column the container has, or discover the source again if it was added since",
+    },
+    DiagnosticCode {
+        code: "ONT-MAP-003",
+        area: "MAP",
+        severity: Severity::Warning,
+        summary: "a mapping could not be checked: its source's schema is not recorded or was cut short",
+        remediation: "configure and discover the source in this scope so its mappings can be checked",
+    },
+    DiagnosticCode {
+        code: "ONT-REL-004",
+        area: "REL",
+        severity: Severity::Error,
+        summary: "a link names a target container or column its source's recorded schema does not have",
+        remediation: "link to a container and column the target source has",
+    },
+    DiagnosticCode {
+        code: "ONT-REL-005",
+        area: "REL",
+        severity: Severity::Warning,
+        summary: "a one-to-one link's target column is not unique, so one row may link to several",
+        remediation: "link by a unique column of the target, or declare the relationship one-to-many",
+    },
+    DiagnosticCode {
+        code: "ONT-SEC-002",
+        area: "SEC",
+        severity: Severity::Warning,
+        summary: "a metric reads a property a rule hides from you, so you cannot compute it in full",
+        remediation: "ask an owner of the rule for access, or define the metric without that property",
+    },
 ];
 
 /// A diagnostic about one stored ontology, or one proposal, evidence or run record.

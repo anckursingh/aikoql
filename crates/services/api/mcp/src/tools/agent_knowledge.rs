@@ -934,6 +934,7 @@ pub(crate) fn save_ontology(k: &Kernel, args: &J, op: SaveOp) -> Result<J, Strin
     if inferred {
         props.insert("origin_inferred".into(), Value::Bool(true));
     }
+    let warnings = source_findings(k, &subject, tenant.as_deref(), &def, active.as_ref())?;
     let existing = active.filter(|(_, source)| *source == "manual");
     let metadata = Metadata {
         type_name: ONTOLOGY_TYPE.into(),
@@ -967,7 +968,37 @@ pub(crate) fn save_ontology(k: &Kernel, args: &J, op: SaveOp) -> Result<J, Strin
         "source": "manual",
         "origin": origin.as_str(),
         "namespace": def.namespace,
+        "warnings": warnings,
     }))
+}
+
+/// The findings a save reports, or the refusal. A source or security finding is an error only for
+/// a mapping this save adds or changes: a source that drifted under an unchanged mapping is
+/// reported, but never blocks an unrelated edit.
+fn source_findings(
+    k: &Kernel,
+    subject: &aikoql_kernel::Subject,
+    tenant: Option<&str>,
+    def: &aikoql_kernel::OntologyDef,
+    active: Option<&(KnowledgeObject, &str)>,
+) -> Result<Vec<String>, String> {
+    use aikoql_kernel::knowledge::diagnostics::Severity;
+    let previous = active
+        .and_then(|(ko, _)| aikoql_kernel::OntologyDef::decode(&ko.properties).ok())
+        .map(|d| d.mappings)
+        .unwrap_or_default();
+    let mut warnings: Vec<String> = def.diagnostics().iter().map(|d| d.to_string()).collect();
+    for d in crate::sources::checks::check(k, subject, tenant, def)? {
+        let unchanged = d.section() == "mappings"
+            && d.element()
+                .and_then(|i| def.mappings.get(i))
+                .is_some_and(|m| previous.contains(m));
+        if d.severity() == Severity::Error && !unchanged {
+            return Err(format!("invalid ontology: {d}"));
+        }
+        warnings.push(d.to_string());
+    }
+    Ok(warnings)
 }
 
 #[cfg(test)]
