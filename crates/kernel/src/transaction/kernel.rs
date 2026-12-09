@@ -432,6 +432,24 @@ impl RememberRequest {
     }
 }
 
+/// The store as governance sealing reads it, inside a write.
+struct SealView<'a>(&'a Kernel);
+
+impl crate::knowledge::governance::SealReads for SealView<'_> {
+    fn head(&self, koid: &KOID) -> KResult<Option<KnowledgeObject>> {
+        self.0.head_object(koid)
+    }
+
+    fn referrers(&self, koid: &KOID, rel: &str) -> KResult<Vec<KOID>> {
+        Ok(self
+            .0
+            .inbound_edges(koid, Some(rel))?
+            .into_iter()
+            .map(|(_, from)| from)
+            .collect())
+    }
+}
+
 /// Which write path a batch came through: each may write only its own reserved types.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Writer {
@@ -3068,16 +3086,85 @@ impl Kernel {
 
     /// Record a review decision on a proposal. The proposal itself never changes: its state is
     /// its newest decision.
+    ///
+    /// The decision lives in the proposal's tenant and carries its security; the caller must be
+    /// able to read the proposal. The kernel checks the transition, the reviewer's role and that
+    /// the reviewer did not ask for the review, under its write lock.
     pub fn review(
         &self,
-        _r: crate::knowledge::governance::Review,
+        r: crate::knowledge::governance::Review,
     ) -> KResult<crate::knowledge::governance::Reviewed> {
-        Err(KError::UnsupportedOperation("review".into()))
+        use crate::knowledge::governance::{DECIDES, DECISION_TYPE};
+        let target = self
+            .head_object(&r.target)?
+            .ok_or(KError::NotFound(r.target))?;
+        self.auth
+            .read()
+            .unwrap()
+            .authorize(&r.context.subject, &target, Action::Read)?;
+        let mut props = PropertyMap::new();
+        props.insert("target".into(), Value::Text(r.target.to_hex()));
+        props.insert("kind".into(), Value::Text(r.kind.as_str().into()));
+        if let Some(why) = &r.rationale {
+            props.insert("rationale".into(), Value::Text(why.clone()));
+        }
+        props.insert(
+            "evidence".into(),
+            Value::List(r.evidence.iter().map(|e| Value::Text(e.to_hex())).collect()),
+        );
+        let mut req = RememberRequest::create(
+            r.context.clone(),
+            Metadata {
+                type_name: DECISION_TYPE.into(),
+                tenant: target.metadata.tenant.clone(),
+                schema_version: 1,
+                tags: vec![],
+            },
+        );
+        req.properties = props;
+        // whoever reads the proposal reads its decisions; the reviewer owns the record, which no
+        // one may change or forget
+        let mut acl = target.security.acl.clone();
+        acl.push(AclEntry {
+            principal: target.security.owner.clone(),
+            action: Action::Read,
+            effect: Effect::Allow,
+        });
+        req.security = Some(SecurityDescriptor {
+            owner: r.context.subject.name.clone(),
+            acl,
+            classification: target.security.classification.clone(),
+        });
+        req.relationships = vec![RelationshipRef {
+            rel_type: DECIDES.into(),
+            target: r.target,
+            direction: Direction::Outbound,
+        }];
+        let op = TransactionOp::new(r.context.clone(), req);
+        Self::refuse_managed_extensions(&op.request)?;
+        self.refuse_hidden_request(&op.request)?;
+        let out = self
+            .transact_inner(vec![op], None, None, Writer::Publication)?
+            .0;
+        let decision = out[0].koid;
+        let state = match self
+            .head_object(&decision)?
+            .and_then(|h| h.properties.get("state").cloned())
+        {
+            Some(Value::Text(s)) => s,
+            _ => return Err(KError::Store("a review stored no state".into())),
+        };
+        Ok(crate::knowledge::governance::Reviewed { decision, state })
     }
 
     /// A proposal's review state as `subject` reads it: `proposed` until a decision is recorded.
-    pub fn review_state(&self, _subject: &Subject, _target: &KOID) -> KResult<String> {
-        Err(KError::UnsupportedOperation("review_state".into()))
+    pub fn review_state(&self, subject: &Subject, target: &KOID) -> KResult<String> {
+        let head = self.head_object(target)?.ok_or(KError::NotFound(*target))?;
+        self.auth
+            .read()
+            .unwrap()
+            .authorize(subject, &head, Action::Read)?;
+        crate::knowledge::governance::review_state(&SealView(self), target).map(|(s, _)| s)
     }
 
     /// Publish one ontology version with its impact report and decision, in one batch.
@@ -3164,10 +3251,16 @@ impl Kernel {
             ),
         );
 
+        let mut decision = record(DECISION_TYPE, decision);
+        decision.relationships = vec![RelationshipRef {
+            rel_type: crate::knowledge::governance::DECIDES.into(),
+            target: koid,
+            direction: Direction::Outbound,
+        }];
         let ops = vec![
             TransactionOp::new(p.context.clone(), ontology),
             TransactionOp::new(p.context.clone(), record(IMPACT_TYPE, impact)),
-            TransactionOp::new(p.context.clone(), record(DECISION_TYPE, decision)),
+            TransactionOp::new(p.context.clone(), decision),
         ];
         for op in &ops {
             Self::refuse_managed_extensions(&op.request)?;
@@ -3356,10 +3449,11 @@ impl Kernel {
                     head: r.head.as_ref(),
                     cur_v: r.cur_v,
                     actor: &r.op.context.subject.name,
+                    roles: &r.op.context.subject.roles,
                     props: &mut r.op.request.properties,
                 })
                 .collect();
-            crate::knowledge::governance::seal(&mut batch, self.clock.millis())?;
+            crate::knowledge::governance::seal(&mut batch, self.clock.millis(), &SealView(self))?;
         }
 
         // Set of KOIDs that will exist after the batch (for referential checks).

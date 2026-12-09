@@ -205,7 +205,16 @@ pub(crate) struct Sealing<'a> {
     pub head: Option<&'a KnowledgeObject>,
     pub cur_v: u64,
     pub actor: &'a str,
+    pub roles: &'a [String],
     pub props: &'a mut PropertyMap,
+}
+
+/// What sealing reads from the store, under the same write lock as the batch.
+pub(crate) trait SealReads {
+    /// The current head of `koid`, if it exists.
+    fn head(&self, koid: &KOID) -> KResult<Option<KnowledgeObject>>;
+    /// The objects with an edge of type `rel` to `koid`.
+    fn referrers(&self, koid: &KOID, rel: &str) -> KResult<Vec<KOID>>;
 }
 
 fn text(props: &PropertyMap, key: &str) -> Option<String> {
@@ -236,10 +245,20 @@ fn kind_text(kind: ChangeKind) -> &'static str {
 /// ontology version, one new impact report and one new decision, both naming that ontology. The
 /// semantic version, the change and the decision's version come from the head read under the
 /// write lock; whatever the request said about them is replaced.
-pub(crate) fn seal(batch: &mut [Sealing<'_>], now_millis: u64) -> KResult<()> {
+pub(crate) fn seal(
+    batch: &mut [Sealing<'_>],
+    now_millis: u64,
+    reads: &dyn SealReads,
+) -> KResult<()> {
     let Some(first) = batch.first().map(|s| s.koid) else {
         return Err(KError::InvalidObject("an empty publication".into()));
     };
+    if let [one] = batch {
+        if one.type_name == DECISION_TYPE && one.head.is_none() {
+            return seal_review(one, now_millis, reads);
+        }
+        return Err(refusal(&first));
+    }
     let one = |ty: &str| {
         let mut it = batch.iter().enumerate().filter(|(_, s)| s.type_name == ty);
         match (it.next(), it.next()) {
@@ -363,5 +382,136 @@ pub(crate) fn seal(batch: &mut [Sealing<'_>], now_millis: u64) -> KResult<()> {
     }
     let digest: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
     decision.insert("evidence_digest".into(), Value::Text(digest));
+    Ok(())
+}
+
+fn digest(parts: &[&str], evidence: &[String]) -> String {
+    let mut h = Sha256::new();
+    for part in parts
+        .iter()
+        .copied()
+        .chain(evidence.iter().map(String::as_str))
+    {
+        h.update(part.as_bytes());
+        h.update([0]);
+    }
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The evidence ids a decision names, sorted; anything but a list of ids is refused.
+fn evidence_ids(props: &PropertyMap, koid: &KOID) -> KResult<Vec<String>> {
+    let mut ids: Vec<String> = match props.get("evidence") {
+        None => vec![],
+        Some(Value::List(l)) => l
+            .iter()
+            .map(|v| match v {
+                Value::Text(t) if KOID::from_hex(t).is_ok() => Ok(t.clone()),
+                _ => Err(refusal(koid)),
+            })
+            .collect::<KResult<_>>()?,
+        Some(_) => return Err(refusal(koid)),
+    };
+    ids.sort();
+    Ok(ids)
+}
+
+/// A proposal's review state and, while a review is pending, who asked for it: from its newest
+/// review decision.
+pub(crate) fn review_state(
+    reads: &dyn SealReads,
+    target: &KOID,
+) -> KResult<(String, Option<String>)> {
+    let mut newest: Option<(i64, KOID, String, String)> = None;
+    for d in reads.referrers(target, DECIDES)? {
+        let Some(ko) = reads.head(&d)? else { continue };
+        if ko.metadata.type_name != DECISION_TYPE
+            || text(&ko.properties, "policy").as_deref() != Some(REVIEW_POLICY)
+            || text(&ko.properties, "target").as_deref() != Some(&target.to_hex())
+        {
+            continue;
+        }
+        let at = match ko.properties.get("decided_at") {
+            Some(Value::Int(i)) => *i,
+            _ => continue,
+        };
+        let kind = text(&ko.properties, "kind").unwrap_or_default();
+        let actor = text(&ko.properties, "actor").unwrap_or_default();
+        if newest
+            .as_ref()
+            .is_none_or(|(t, k, _, _)| (at, d) > (*t, *k))
+        {
+            newest = Some((at, d, kind, actor));
+        }
+    }
+    Ok(match newest {
+        None => ("proposed".into(), None),
+        Some((_, _, kind, actor)) => match ReviewKind::from_text(&kind) {
+            Some(ReviewKind::RequestReview) => ("review_required".into(), Some(actor)),
+            Some(ReviewKind::Approve) => ("approved".into(), None),
+            Some(ReviewKind::Reject) => ("rejected".into(), None),
+            // a decision kind this server does not know: nothing may follow from it
+            None => (kind, None),
+        },
+    })
+}
+
+/// The state a review decision leads to.
+fn state_after(kind: ReviewKind) -> &'static str {
+    match kind {
+        ReviewKind::RequestReview => "review_required",
+        ReviewKind::Approve => "approved",
+        ReviewKind::Reject => "rejected",
+    }
+}
+
+/// Checks one review decision against the proposal's current state and the reviewer, and fills
+/// in its actor, the proposal version it decided, its time and its evidence digest.
+fn seal_review(d: &mut Sealing<'_>, now_millis: u64, reads: &dyn SealReads) -> KResult<()> {
+    let gov = |code: &str| diagnostic_at(code, Some(&d.koid), "record");
+    let target = text(d.props, "target")
+        .and_then(|t| KOID::from_hex(&t).ok())
+        .ok_or_else(|| refusal(&d.koid))?;
+    let proposal = reads
+        .head(&target)?
+        .filter(|h| h.metadata.type_name == super::proposal::PROPOSAL_TYPE)
+        .ok_or_else(|| gov("ONT-GOV-008"))?;
+    let kind = text(d.props, "kind")
+        .and_then(|k| ReviewKind::from_text(&k))
+        .ok_or_else(|| gov("ONT-GOV-008"))?;
+    let (state, requester) = review_state(reads, &target)?;
+    let follows = matches!(
+        (state.as_str(), kind),
+        ("proposed", _)
+            | ("review_required", ReviewKind::Approve | ReviewKind::Reject)
+            | ("rejected", ReviewKind::RequestReview)
+            | ("approved", ReviewKind::Reject)
+    );
+    if !follows {
+        return Err(gov("ONT-GOV-008"));
+    }
+    if kind != ReviewKind::RequestReview {
+        let has = |r: &str| d.roles.iter().any(|x| x == r);
+        if has("agent") {
+            return Err(gov("ONT-GOV-007"));
+        }
+        if !(has("admin") || has(REVIEWER_ROLE)) {
+            return Err(gov("ONT-GOV-004"));
+        }
+        if requester.as_deref() == Some(d.actor) {
+            return Err(gov("ONT-GOV-005"));
+        }
+    }
+    let evidence = evidence_ids(d.props, &d.koid)?;
+    let version = proposal.version.to_string();
+    let hex = target.to_hex();
+    let sum = digest(&[&hex, &version, kind.as_str()], &evidence);
+    let props = &mut *d.props;
+    props.insert("actor".into(), Value::Text(d.actor.to_string()));
+    props.insert("policy".into(), Value::Text(REVIEW_POLICY.into()));
+    props.insert("policy_version".into(), Value::Int(1));
+    props.insert("target_version".into(), Value::Int(proposal.version as i64));
+    props.insert("state".into(), Value::Text(state_after(kind).into()));
+    props.insert("decided_at".into(), Value::Int(now_millis as i64));
+    props.insert("evidence_digest".into(), Value::Text(sum));
     Ok(())
 }

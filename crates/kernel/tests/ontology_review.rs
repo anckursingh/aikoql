@@ -58,6 +58,20 @@ fn proposal(k: &Kernel, tenant: Option<&str>, container: &str) -> KOID {
     );
     r.koid = Some(id);
     r.properties = p.to_property_map();
+    // readable by everyone, so the reviewer rules (not read access) decide who may review
+    r.security = Some(SecurityDescriptor {
+        owner: "discovery".into(),
+        acl: vec![AclEntry {
+            principal: "*".into(),
+            action: Action::Read,
+            effect: Effect::Allow,
+        }],
+        classification: None,
+    });
+    if let Ok(head) = k.get(who("admin", &["admin"], None), &id) {
+        // a retry writes the same record again as its next version
+        r.expected_version = Some(head.version);
+    }
     k.transact_records(vec![TransactionOp::new(r.context.clone(), r)])
         .unwrap();
     id
@@ -165,6 +179,43 @@ fn an_agent_never_approves_and_a_reviewer_needs_the_role() {
         "ONT-GOV-004",
     );
     assert_eq!(state(&k, &p), "proposed");
+    // a proposal the reviewer cannot read cannot be reviewed either
+    let hidden = {
+        let run = RunDef::default();
+        let mut d = ProposalDef {
+            namespace: "sources".into(),
+            kind: ProposalKind::Term,
+            candidate: Value::Text("hidden".into()),
+            method: "suggest_terms".into(),
+            method_version: "1".into(),
+            policy_version: "suggest_terms/1".into(),
+            ..Default::default()
+        };
+        d.run = run.id(None);
+        let id = d.id(None).unwrap();
+        let mut r = RememberRequest::create(
+            who("discovery", &["admin"], None),
+            Metadata {
+                type_name: PROPOSAL_TYPE.into(),
+                tenant: None,
+                schema_version: 1,
+                tags: vec![],
+            },
+        );
+        r.koid = Some(id);
+        r.properties = d.to_property_map();
+        k.transact_records(vec![TransactionOp::new(r.context.clone(), r)])
+            .unwrap();
+        id
+    };
+    let e = review(
+        &k,
+        who("bob", &["ontology-reviewer"], None),
+        hidden,
+        ReviewKind::Approve,
+    )
+    .expect_err("cannot read it");
+    assert!(matches!(e, KError::AccessDenied { .. }), "{e}");
 }
 
 #[test]
@@ -211,6 +262,11 @@ fn a_retry_never_resets_a_decision() {
     review(&k, who("alice", &["admin"], None), p, ReviewKind::Approve).unwrap();
     let again = proposal(&k, None, "turnover");
     assert_eq!(again, p);
+    assert_eq!(
+        k.get(who("admin", &["admin"], None), &p).unwrap().version,
+        2,
+        "written again"
+    );
     assert_eq!(state(&k, &p), "approved");
 }
 
