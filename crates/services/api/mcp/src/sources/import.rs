@@ -753,39 +753,46 @@ mod tests {
         });
     }
 
+    /// Two configured sources with a table of one name: each imports into its own type, named
+    /// `<source>:<container>`, with its own object ids; neither overwrites, hides or is refused
+    /// for the other, and importing again changes nothing.
     #[test]
-    fn a_type_already_holding_another_sources_objects_is_refused_not_overwritten() {
+    fn two_sources_with_one_table_name_import_into_their_own_types() {
         let k = kernel();
         let (a, b) = (crm_db("imp6a"), crm_db("imp6b"));
         with_test_sources(
             vec![sqlite_source("crm", None), sqlite_source("other", None)],
             vec![("crm".into(), conn(&a)), ("other".into(), conn(&b))],
             || {
-                for n in ["crm", "other"] {
+                let into = |n: &str| {
                     tool_sources_discover(&k, &json!({"source": n}), "x").unwrap();
-                }
-                import(&k, &["customers"]).unwrap();
-                let r = tool_sources_import(
-                    &k,
-                    &json!({"source": "other", "containers": ["customers"]}),
-                    "x",
-                )
-                .unwrap();
-                assert_eq!(r["imported"].get("customers"), None);
-                let skipped = r["skipped"].as_array().unwrap();
-                assert_eq!(skipped.len(), 1, "{r}");
-                assert!(
-                    skipped[0]["reason"]
-                        .as_str()
+                    tool_sources_import(&k, &json!({"source": n, "containers": ["customers"]}), "x")
                         .unwrap()
-                        .contains("another source"),
-                    "{r}"
+                };
+                for n in ["crm", "other"] {
+                    let r = into(n);
+                    assert_eq!(r["imported"]["customers"], 1, "{n}: {r}");
+                    assert_eq!(r["skipped"], json!([]), "{n}: {r}");
+                }
+                let (crm, other) = (
+                    live(&k, "crm:customers", None),
+                    live(&k, "other:customers", None),
                 );
-                assert!(live(&k, "customers", None)[0]
-                    .metadata
-                    .tags
-                    .iter()
-                    .any(|t| t == "src:crm"));
+                assert_eq!((crm.len(), other.len()), (1, 1));
+                assert_ne!(crm[0].koid, other[0].koid);
+                assert!(crm[0].metadata.tags.iter().any(|t| t == "src:crm"));
+                assert!(other[0].metadata.tags.iter().any(|t| t == "src:other"));
+                assert!(live(&k, "customers", None).is_empty());
+                let again = into("crm");
+                assert_eq!(
+                    (
+                        &again["imported"]["customers"],
+                        &again["unchanged"]["customers"]
+                    ),
+                    (&json!(0), &json!(1)),
+                    "{again}"
+                );
+                assert_eq!(live(&k, "crm:customers", None)[0].koid, crm[0].koid);
             },
         );
     }

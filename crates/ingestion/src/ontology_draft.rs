@@ -1081,6 +1081,52 @@ mod tests {
         assert_eq!(maps[0]["identity"], json!(["id"]));
     }
 
+    /// Two configured sources of one kind with a table of one name: each is mapped, to the
+    /// physical type its own import writes (`<source>:<container>`), naming the source it reads.
+    #[test]
+    fn two_sources_of_one_kind_map_their_own_types() {
+        let cols: &[Col] = &[ID, ("email", "text", false, false, false)];
+        let a = meta("postgres", "crm", &[("customers", cols)], &[]);
+        let b = meta("postgres", "billing", &[("customers", cols)], &[]);
+        let d = definition_from_sources(
+            &[
+                SourceInput {
+                    name: "crm",
+                    kind: "postgres",
+                    meta: &a,
+                },
+                SourceInput {
+                    name: "billing",
+                    kind: "postgres",
+                    meta: &b,
+                },
+            ],
+            &[],
+        );
+        let mut maps: Vec<(String, String)> = list(&d, "mappings")
+            .iter()
+            .map(|m| {
+                (
+                    m["source"].as_str().unwrap().to_string(),
+                    m["physical_type"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect();
+        maps.sort();
+        assert_eq!(
+            maps,
+            [
+                ("billing".to_string(), "billing:customers".to_string()),
+                ("crm".to_string(), "crm:customers".to_string()),
+            ]
+        );
+        assert!(
+            !d.warnings.iter().any(|w| w.contains("skipped")),
+            "{:?}",
+            d.warnings
+        );
+    }
+
     fn crm_and_shop() -> (ConnectorMetadata, ConnectorMetadata) {
         (
             meta(
