@@ -940,9 +940,14 @@ impl Interpreter {
                     g.sort_by(|x, y| compare_by_keys(keys, x, y));
                     RowSet::Grouped(g)
                 }
+                // joined rows order by the left row's fields; each keeps its match
+                RowSet::Joined(mut p) => {
+                    p.sort_by(|x, y| compare_by_keys(keys, &x.0.properties, &y.0.properties));
+                    RowSet::Joined(p)
+                }
                 _ => {
                     return Err(KError::InvalidQuery(
-                        "Sort requires Object or Grouped input".into(),
+                        "Sort requires Object, Grouped or Joined input".into(),
                     ))
                 }
             }),
@@ -954,9 +959,11 @@ impl Interpreter {
             IrOp::Aggregate { keys, aggs } => {
                 let kos = match input {
                     RowSet::Objects(kos) => kos,
+                    // one left row per joined row: groups and aggregates read the left fields
+                    RowSet::Joined(p) => p.into_iter().map(|(l, _)| l).collect(),
                     _ => {
                         return Err(KError::InvalidQuery(
-                            "Aggregate requires Object input".into(),
+                            "Aggregate requires Object or Joined input".into(),
                         ))
                     }
                 };

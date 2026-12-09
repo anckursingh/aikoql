@@ -350,3 +350,53 @@ fn jn009_skewed_distribution_matches_the_reference_nested_loop() {
         "runtime join ≡ reference nested loop, row for row"
     );
 }
+
+// --- ordering and grouping joined rows -------------------------------------------
+
+/// Seeded: random employees and departments (duplicate, missing and unmatched keys). ORDER BY
+/// after a JOIN returns exactly the unordered join's pairs, ordered by the left row (stable:
+/// equal keys keep join order); GROUP BY after a JOIN counts every joined row once.
+#[test]
+fn ordering_and_grouping_joined_rows_fuzz() {
+    for seed in 1..=40u64 {
+        let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        let mut next = |n: u64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x % n
+        };
+        let k = mk();
+        for d in 0..next(5) {
+            dept(&k, &format!("d{d}"), (next(4)) as i64);
+        }
+        for e in 0..next(12) {
+            let key = (next(5) != 0).then(|| next(5) as i64);
+            emp(&k, &format!("e{:02}", next(30) * 100 + e), key);
+        }
+        for kind in ["JOIN", "LEFT JOIN"] {
+            let base = format!("MATCH Employee {kind} Department ON dept_id == id");
+            let plain = pairs(&k, &format!("{base} RETURN *"));
+            let mut want = plain.clone();
+            want.sort_by(|a, b| b.0.cmp(&a.0)); // stable, like the runtime's sort
+            let got = pairs(&k, &format!("{base} ORDER BY name DESC RETURN *"));
+            assert_eq!(got, want, "seed {seed} {kind}");
+            let plan = parser::compile_with_subject(
+                &format!("{base} GROUP BY dept_id, COUNT(*) RETURN *"),
+                "alice",
+            )
+            .unwrap();
+            let RowSet::Grouped(groups) = Interpreter::execute(&k, &plan).unwrap() else {
+                panic!("seed {seed}: grouped rows")
+            };
+            let counted: i64 = groups
+                .iter()
+                .map(|g| match g.get("count") {
+                    Some(Value::Int(n)) => *n,
+                    other => panic!("seed {seed}: count {other:?}"),
+                })
+                .sum();
+            assert_eq!(counted as usize, plain.len(), "seed {seed} {kind}");
+        }
+    }
+}
