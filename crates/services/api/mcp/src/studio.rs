@@ -472,6 +472,7 @@ td a:hover { text-decoration: underline; }
             <select id="query-tenant" style="padding:5px 8px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:5px;font-size:11px;font-family:var(--font);">
               <option value="">Default tenant</option>
             </select>
+            <label class="tenant-ctx" title="Show each source's own column names instead of the ontology's"><input type="checkbox" id="query-raw"> Raw names</label>
           </div>
         </div>
         <div id="query-results"></div>
