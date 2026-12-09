@@ -270,3 +270,54 @@ fn a_decision_never_carries_another_tenants_evidence() {
     });
     assert!(matches!(cert, Err(KError::NotFound(_))), "{cert:?}");
 }
+
+/// A governance record names only its own scope's records: an author who reads every tenant
+/// (an untenanted admin) cannot cite a tenant's record in a global decision or certification,
+/// which everyone may read. A tenant's decision may cite a shared, untenanted record.
+#[test]
+fn a_decision_cites_only_its_own_scopes_records() {
+    let k = kernel();
+    let (first, _, _) = acme(&k);
+    let root = || Subject::with_roles("root", &["admin"]);
+    let global = |evidence: Vec<KOID>| {
+        let mut p = Publication::direct(
+            root(),
+            None,
+            0,
+            Metadata {
+                type_name: ONTOLOGY_TYPE.into(),
+                tenant: None,
+                schema_version: 1,
+                tags: vec![],
+            },
+            shop().to_property_map(),
+        );
+        p.decision.evidence = evidence;
+        k.publish_ontology(p)
+    };
+    let refused = global(vec![first.decision]).expect_err("a tenant's record in a global decision");
+    assert!(matches!(refused, KError::NotFound(_)), "{refused}");
+    let shared = global(vec![]).unwrap();
+    let cert = |ontology: KOID, who: Subject, evidence: Vec<KOID>| {
+        k.certify(Certification {
+            context: who.into(),
+            ontology,
+            section: "classes".into(),
+            element: "Order".into(),
+            kind: CertificationKind::Certify,
+            level: "gold".into(),
+            rationale: None,
+            evidence,
+            valid_for_millis: 1_000,
+        })
+    };
+    let refused = cert(shared.koid, root(), vec![first.impact]).expect_err("cross-scope");
+    assert!(matches!(refused, KError::NotFound(_)), "{refused}");
+    // a tenant's certification may rest on a shared record
+    cert(
+        first.koid,
+        who("bob", &["ontology-reviewer"], "acme"),
+        vec![shared.decision],
+    )
+    .unwrap();
+}

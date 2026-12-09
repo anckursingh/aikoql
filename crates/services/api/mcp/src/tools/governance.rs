@@ -1531,4 +1531,55 @@ mod tests {
             "{after}"
         );
     }
+
+    /// A global ontology's impact report, which everyone may read, names only shared objects:
+    /// an untenanted admin's save never names a tenant's view, and another tenant reads none of
+    /// its ids in the history.
+    #[test]
+    fn a_global_impact_names_no_tenants_objects() {
+        use super::tool_ontology_history;
+        let _serial = crate::http::ontology_serial();
+        let k = kernel();
+        let first = save(&k, None, &["Customer", "Order"], None);
+        let shared = view(&k, None, "everyone", "MATCH Customer RETURN *");
+        let acme = view(&k, Some("acme"), "acme-only", "MATCH Customer RETURN *");
+        let next = save(&k, None, &["Order"], first["version"].as_u64());
+        let (deps, _) = reported(&k, &next);
+        let koids: Vec<_> = deps.iter().map(|(_, koid, _)| koid.clone()).collect();
+        assert!(koids.contains(&shared), "{deps:?}");
+        assert!(!koids.contains(&acme), "a tenant's view: {deps:?}");
+        let h = tool_ontology_history(&k, &as_who("eve", &["viewer"], None)).unwrap();
+        assert!(!h.to_string().contains(&acme), "{h}");
+    }
+
+    /// A discovered ontology is readable in its scope like a saved one, so a reviewer certifies
+    /// its elements and reads its history.
+    #[test]
+    fn a_reviewer_certifies_a_discovered_ontology() {
+        use super::{tool_certify_element, tool_ontology_history};
+        let _serial = crate::http::ontology_serial();
+        let k = kernel();
+        crate::tools::tool_remember(
+            &k,
+            &with(
+                &admin(None),
+                json!({"type_name": "Customer", "properties": {"name": "Ada"}}),
+            ),
+        )
+        .unwrap();
+        crate::tools::tool_discover_ontology(&k, &admin(None)).unwrap();
+        let bob = as_who("bob", &["ontology-reviewer"], None);
+        let out = tool_certify_element(
+            &k,
+            &with(
+                &bob,
+                json!({"section": "classes", "element": "Customer", "kind": "certify",
+                       "level": "gold", "valid_for_days": 30}),
+            ),
+        )
+        .unwrap();
+        assert_eq!(out["status"]["state"], "certified", "{out}");
+        let h = tool_ontology_history(&k, &bob).unwrap();
+        assert_eq!(h["versions"][0]["decision"]["kind"], "rediscover", "{h}");
+    }
 }
