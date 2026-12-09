@@ -3121,6 +3121,64 @@ mod tests {
         }
     }
 
+    /// Through the router, not only the route list: a viewer is refused every sources route,
+    /// the GET listing included, before the route reads anything.
+    #[test]
+    fn a_viewer_is_refused_every_sources_route() {
+        use crate::sources::testkit::*;
+        let (k, db) = m3_kernel("sources-viewer");
+        let crm = crm_db("viewer");
+        crate::sources::with_test_sources(
+            vec![sqlite_source("crm", None)],
+            vec![("crm".into(), conn(&crm))],
+            || {
+                for (m, p, body) in [
+                    ("GET", "/api/v1/sources", serde_json::json!({})),
+                    (
+                        "POST",
+                        "/api/v1/sources/discover",
+                        serde_json::json!({"source": "crm"}),
+                    ),
+                    (
+                        "POST",
+                        "/api/v1/sources/profiles",
+                        serde_json::json!({"source": "crm"}),
+                    ),
+                    (
+                        "POST",
+                        "/api/v1/sources/ontology",
+                        serde_json::json!({"sources": ["crm"], "preview": true}),
+                    ),
+                    (
+                        "POST",
+                        "/api/v1/sources/resolve",
+                        serde_json::json!({"class": "Customer"}),
+                    ),
+                    (
+                        "POST",
+                        "/api/v1/sources/import",
+                        serde_json::json!({"source": "crm", "containers": ["customers"]}),
+                    ),
+                    (
+                        "POST",
+                        "/api/v1/sources/proposals",
+                        serde_json::json!({"sources": ["crm"]}),
+                    ),
+                ] {
+                    let (st, out) = m3_call_as(&k, &db, &["viewer"], m, p, body);
+                    assert!(st.starts_with("403"), "{m} {p}: {st} {out}");
+                    assert!(!out.to_string().contains("crm"), "{m} {p} leaks: {out}");
+                }
+                assert!(
+                    crate::sources::store::latest_snapshot(&k, &sqlite_source("crm", None))
+                        .unwrap()
+                        .is_none(),
+                    "a refused discover wrote nothing"
+                );
+            },
+        );
+    }
+
     #[test]
     fn sources_routes_map_errors_to_the_right_statuses() {
         use crate::sources::testkit::*;
