@@ -31,10 +31,27 @@ pub struct Projected {
 impl MappingUsed {
     /// `row` (this source's physical columns) in canonical names.
     pub fn project(&self, row: &PropertyMap) -> Projected {
-        Projected {
-            properties: row.clone(),
+        let canonical_of: BTreeMap<&str, &str> = self
+            .physical_of
+            .iter()
+            .map(|(canonical, physical)| (physical.as_str(), canonical.as_str()))
+            .collect();
+        let mut out = Projected {
+            properties: PropertyMap::new(),
             shadowed: PropertyMap::new(),
+        };
+        for (column, value) in row {
+            if let Some(canonical) = canonical_of.get(column.as_str()) {
+                out.properties
+                    .insert((*canonical).to_string(), value.clone());
+            } else if self.physical_of.contains_key(column) {
+                // another column carries this canonical name
+                out.shadowed.insert(column.clone(), value.clone());
+            } else {
+                out.properties.insert(column.clone(), value.clone());
+            }
         }
+        out
     }
 }
 

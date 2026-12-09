@@ -1,0 +1,9 @@
+{
+  "id": "canonical-projection",
+  "pre_fix_commit": "d56cb6e3b91a295a020aefbdb845f9a7ee13fc36",
+  "command": "cargo test -p aikoql-compiler --test semantic_resolution",
+  "captured_at": "2026-12-09T17:07:02Z",
+  "captured_head": "d56cb6e3b91a295a020aefbdb845f9a7ee13fc36",
+  "exit_code": 101,
+  "note": "project returned the physical row unchanged, so mapped columns kept physical names and a column a canonical name shadows was not kept apart."
+}
