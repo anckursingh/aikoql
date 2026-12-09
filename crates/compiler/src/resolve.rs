@@ -8,6 +8,7 @@ use aikoql_kernel::knowledge::ontology::{
     ClassName, MappingEntry, OntologyIdentity, OntologyRegistry,
 };
 use aikoql_kernel::lifecycle::schema::SchemaRegistry;
+use aikoql_kernel::DefinitionStatus;
 use aikoql_kernel::PropertyMap;
 use std::collections::BTreeMap;
 
@@ -97,6 +98,9 @@ pub struct SemanticCompile {
 
 /// The warning for a class named through a term.
 pub const CLASS_TERM: &str = "AIKOQL1050";
+/// The warning for a class named through a deprecated term, such as the old name of a renamed
+/// class.
+pub const DEPRECATED_CLASS_NAME: &str = "AIKOQL1052";
 
 /// Compile `source` against `ontology` for the caller, resolving classes and their terms.
 pub fn compile_semantic(
@@ -132,7 +136,7 @@ pub fn compile_semantic(
     let mut joined = vec![];
     if let Some(j) = &m.join {
         if let Some(named) = ontology.resolve_class_name(&j.right_type) {
-            warn_term(&mut out, &j.right_type, named);
+            warn_term(&mut out, ontology, &j.right_type, named);
             joined = ontology
                 .mappings_for_class(named.class)
                 .into_iter()
@@ -149,7 +153,7 @@ pub fn compile_semantic(
         });
         return Ok(out);
     };
-    warn_term(&mut out, &m.entity, named);
+    warn_term(&mut out, ontology, &m.entity, named);
     out.class = Some(named.class.to_string());
     let mappings = ontology.mappings_for_class(named.class);
     if mappings.is_empty() {
@@ -236,16 +240,34 @@ fn used(me: &MappingEntry) -> MappingUsed {
     }
 }
 
-fn warn_term(out: &mut SemanticCompile, written: &str, named: ClassName<'_>) {
-    if named.term.is_some() {
-        out.warnings.push(QueryWarning {
-            code: CLASS_TERM,
+fn warn_term(
+    out: &mut SemanticCompile,
+    ontology: &OntologyRegistry,
+    written: &str,
+    named: ClassName<'_>,
+) {
+    let Some(term) = named.term else { return };
+    let class = named.class;
+    let deprecated = ontology
+        .definition()
+        .terms
+        .iter()
+        .find(|t| t.id == term)
+        .is_some_and(|t| t.status == DefinitionStatus::Deprecated);
+    out.warnings.push(if deprecated {
+        QueryWarning {
+            code: DEPRECATED_CLASS_NAME,
             message: format!(
-                "'{written}' is a term for class '{}'; the query reads {}",
-                named.class, named.class
+                "'{written}' is a deprecated name for class '{class}'; the query reads {class}, \
+                 and should name it"
             ),
-        });
-    }
+        }
+    } else {
+        QueryWarning {
+            code: CLASS_TERM,
+            message: format!("'{written}' is a term for class '{class}'; the query reads {class}"),
+        }
+    });
 }
 
 /// The JOIN reads `class`'s sources, each on its own column (the class itself when it has

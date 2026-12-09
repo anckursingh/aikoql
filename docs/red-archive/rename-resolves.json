@@ -1,0 +1,9 @@
+{
+  "id": "rename-resolves",
+  "pre_fix_commit": "48282b7e063995aa73577c676f331245a313ffb6",
+  "command": "cargo test -p aikoql-kernel --test ontology_evolution",
+  "captured_at": "2026-12-09T17:36:54Z",
+  "captured_head": "48282b7e063995aa73577c676f331245a313ffb6",
+  "exit_code": 101,
+  "note": "A class renamed with its old name kept by a term graded major, and a query on the old name carried no deprecation warning. GREEN: the classifier compares the old version with the renamed class's references moved, grading what the move accounts for minor; a query through a deprecated term warns AIKOQL1052."
+}

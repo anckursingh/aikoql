@@ -804,3 +804,41 @@ fn seeded_fuzz_rename_grades() {
     }
     assert!(minor >= 100, "only {minor} rounds were clean renames");
 }
+
+/// A class renamed to the text of a term that meant it: the term goes, the new class name takes
+/// its place, and no query breaks.
+#[test]
+fn a_rename_onto_its_own_term_is_minor() {
+    let mut base = mapped_shop();
+    base.terms.push(TermDef {
+        id: "client".into(),
+        label: "Client".into(),
+        aliases: vec![alias("Kunde")],
+        description: None,
+        refers_to: SemanticRef::Class("Customer".into()),
+        locale: None,
+        domain: None,
+        evidence_refs: vec![],
+        status: DefinitionStatus::Approved,
+    });
+    let mut new = base.clone();
+    renamed(&mut new, Rename::default());
+    let client = new.terms.iter().position(|t| t.id == "client").unwrap();
+    let kept = new.terms.remove(client);
+    assert_eq!(
+        level(&base, &new),
+        Some(Level::Major),
+        "the alias Kunde went"
+    );
+    let mut kunde = new.clone();
+    kunde.terms.last_mut().unwrap().aliases.push(alias("Kunde"));
+    let e = classify(&base, &kunde);
+    assert_eq!(e.level, Some(Level::Minor), "{e:?}");
+    assert!(e.diagnostics().is_empty());
+    // keeping the term, now naming the class by its own name, is minor too
+    let mut both = new.clone();
+    let mut kept = kept;
+    kept.refers_to = SemanticRef::Class("Client".into());
+    both.terms.push(kept);
+    assert_eq!(level(&base, &both), Some(Level::Minor));
+}
