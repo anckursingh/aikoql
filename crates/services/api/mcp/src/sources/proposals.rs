@@ -75,10 +75,20 @@ fn existing(
 
 /// A new record. Discovery derived it: the caller only asked for it to be recorded and approved
 /// nothing, so the kernel stamps it from origin Reason (inferred, agent_derived, global).
+/// Reviewers read what they decide on: the record grants the reviewer role read access.
 fn create(ctx: &KnowledgeContext, ty: &str, tenant: Option<&str>, id: KOID) -> RememberRequest {
     let mut r = RememberRequest::create(ctx.clone(), meta(ty, tenant));
     r.koid = Some(id);
     r.origin = Origin::Reason;
+    r.security = Some(aikoql_kernel::SecurityDescriptor {
+        owner: ctx.subject.name.clone(),
+        acl: vec![aikoql_kernel::AclEntry {
+            principal: aikoql_kernel::knowledge::governance::REVIEWER_ROLE.into(),
+            action: aikoql_kernel::Action::Read,
+            effect: aikoql_kernel::Effect::Allow,
+        }],
+        classification: None,
+    });
     r
 }
 
@@ -223,14 +233,148 @@ pub(crate) fn record_run(
 
 /// Records the drift of the `tenant` scope's published mappings from its recorded schemas as
 /// change proposals, in one run; the published ontology itself is never touched.
-#[allow(dead_code)] // wired to discover next
 pub(crate) fn record_drift(
-    _k: &Kernel,
-    _ctx: &KnowledgeContext,
-    _tenant: Option<&str>,
+    k: &Kernel,
+    ctx: &KnowledgeContext,
+    tenant: Option<&str>,
 ) -> Result<crate::J, String> {
-    Err("drift is not recorded yet".into())
+    use aikoql_kernel::knowledge::proposal::{
+        run_id, Basis, CompatibilityImpact, EvidenceKind, ProposalKind,
+    };
+    let mut reply = serde_json::json!({
+        "proposals": 0, "written": 0, "already_recorded": false, "warnings": [],
+    });
+    // only a published (manual) ontology is held to its mappings; rediscovery refreshes its own
+    let Some((ko, "manual")) = crate::http::active_ontology_for(k, tenant) else {
+        return Ok(reply);
+    };
+    let def = aikoql_kernel::OntologyDef::from_ko(&ko).map_err(|e| e.to_string())?;
+    let drift = super::checks::drift(k, tenant, &def)?;
+    if drift.unknown {
+        reply["warnings"] = serde_json::json!(["ONT-MAP-003"]);
+    }
+    if drift.gone.is_empty() {
+        return Ok(reply);
+    }
+    // the run reads every recorded schema of the scope and the published version it checks
+    let mut snapshots: Vec<(super::SourceConfig, String)> = Vec::new();
+    for src in super::configured()
+        .into_iter()
+        .filter(|s| s.tenant.as_deref() == tenant)
+    {
+        if let Some(meta) = super::store::latest_snapshot(k, &src)? {
+            snapshots.push((src, meta.fingerprint()));
+        }
+    }
+    snapshots.sort_by(|a, b| a.0.name.cmp(&b.0.name));
+    let mut sources: Vec<SourceRef> = snapshots
+        .iter()
+        .map(|(s, f)| SourceRef {
+            source: s.name.clone(),
+            snapshot: Some(f.clone()),
+            ..Default::default()
+        })
+        .collect();
+    sources.push(SourceRef {
+        source: PUBLISHED.into(),
+        snapshot: Some(format!("{}@{}", ko.koid.to_hex(), ko.version)),
+        ..Default::default()
+    });
+    let policies = vec![DRIFT_POLICY.to_string()];
+    let run = run_id(tenant, &sources, &policies);
+    let created_at = k.clock_now();
+    let err = |e: KError| e.to_string();
+    let mut proposals = Vec::new();
+    for g in &drift.gone {
+        let mut candidate = BTreeMap::from([
+            (
+                "drift".to_string(),
+                Value::Text(
+                    if g.field.is_some() {
+                        "field_removed"
+                    } else {
+                        "container_removed"
+                    }
+                    .into(),
+                ),
+            ),
+            ("source".to_string(), Value::Text(g.source.clone())),
+            ("container".to_string(), Value::Text(g.container.clone())),
+            ("class".to_string(), Value::Text(g.class.clone())),
+        ]);
+        if let Some(f) = &g.field {
+            candidate.insert("field".to_string(), Value::Text(f.clone()));
+        }
+        // every source of the mapping's kind is where the container was looked for
+        let refs: Vec<SourceRef> = snapshots
+            .iter()
+            .filter(|(s, _)| s.kind.as_str() == g.source)
+            .map(|(s, f)| SourceRef {
+                source: s.name.clone(),
+                container: Some(g.container.clone()),
+                field: g.field.clone(),
+                snapshot: Some(f.clone()),
+                ..Default::default()
+            })
+            .collect();
+        let subject = match &g.field {
+            Some(f) => format!("{}.{f}", g.container),
+            None => g.container.clone(),
+        };
+        let evidence: Vec<EvidenceDef> = refs
+            .iter()
+            .map(|r| EvidenceDef {
+                subject: subject.clone(),
+                kind: EvidenceKind::DeclaredSchema,
+                source_ref: Some(r.clone()),
+                method: DRIFT_METHOD.into(),
+                method_version: "1".into(),
+                observed_at: created_at,
+                summary: BTreeMap::from([("absent".to_string(), Value::Text(subject.clone()))]),
+                ..Default::default()
+            })
+            .collect();
+        let evidence_refs = evidence
+            .iter()
+            .map(|e| e.id(tenant))
+            .collect::<Result<_, _>>()
+            .map_err(err)?;
+        let proposal = ProposalDef {
+            namespace: def.namespace.clone(),
+            kind: ProposalKind::Mapping,
+            candidate: Value::Map(candidate),
+            source_refs: refs,
+            evidence_refs,
+            method: DRIFT_METHOD.into(),
+            method_version: "1".into(),
+            basis: Basis::ObservedFact,
+            policy_version: DRIFT_POLICY.into(),
+            created_at,
+            run,
+            warnings: vec![g.code.to_string()],
+            impact: CompatibilityImpact::ConflictsWithPublished,
+            ..Default::default()
+        };
+        proposals.push(Proposed { proposal, evidence });
+    }
+    let input = RunInput {
+        tenant: tenant.map(String::from),
+        sources,
+        policies,
+        created_at,
+        proposals,
+    };
+    let r = record_run(k, ctx, &input)?;
+    reply["run"] = serde_json::json!(r.run.to_hex());
+    reply["proposals"] = serde_json::json!(r.proposals);
+    reply["written"] = serde_json::json!(r.written);
+    reply["already_recorded"] = serde_json::json!(r.already_recorded);
+    Ok(reply)
 }
+
+/// The policy that holds a published ontology's mappings to the recorded schemas.
+const DRIFT_POLICY: &str = "schema_drift/1";
+const DRIFT_METHOD: &str = "schema_drift";
 
 /// The policies one recorded run applies, in the order they propose; the term rule follows them, named
 /// with its dictionary version.

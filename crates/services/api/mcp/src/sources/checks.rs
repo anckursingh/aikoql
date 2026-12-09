@@ -168,37 +168,39 @@ impl Schemas {
         }
     }
 
+    /// What is missing from the container a mapping reads: the container itself, or each column
+    /// it names that no recorded copy has, or what cannot be known.
+    fn own_container<'m>(&self, m: &'m MappingEntry) -> Vec<Missing<'m>> {
+        match self.container(&m.source, &m.physical_type) {
+            Seen::Absent => vec![Missing::Container],
+            Seen::Unknown => vec![Missing::Unknown],
+            Seen::Found(found) => m
+                .property_map
+                .keys()
+                .chain(&m.identity)
+                .chain(m.asserts.iter().map(|a| &a.key_column))
+                .chain(m.asserts.iter().flat_map(|a| a.properties.keys()))
+                .chain(m.links.iter().map(|l| &l.column))
+                .filter_map(|c| match Self::has_field(&found, c) {
+                    Ok(true) => None,
+                    Ok(false) => Some(Missing::Column(c)),
+                    Err(()) => Some(Missing::Unknown),
+                })
+                .collect(),
+        }
+    }
+
     /// The codes one mapping earns, once each, in code order.
     fn mapping_codes(&self, def: &OntologyDef, m: &MappingEntry) -> BTreeSet<&'static str> {
-        let mut codes = BTreeSet::new();
-        match self.container(&m.source, &m.physical_type) {
-            Seen::Absent => {
-                codes.insert("ONT-MAP-001");
-            }
-            Seen::Unknown => {
-                codes.insert("ONT-MAP-003");
-            }
-            Seen::Found(found) => {
-                let columns = m
-                    .property_map
-                    .keys()
-                    .chain(&m.identity)
-                    .chain(m.asserts.iter().map(|a| &a.key_column))
-                    .chain(m.asserts.iter().flat_map(|a| a.properties.keys()))
-                    .chain(m.links.iter().map(|l| &l.column));
-                for c in columns {
-                    match Self::has_field(&found, c) {
-                        Ok(true) => {}
-                        Ok(false) => {
-                            codes.insert("ONT-MAP-002");
-                        }
-                        Err(()) => {
-                            codes.insert("ONT-MAP-003");
-                        }
-                    }
-                }
-            }
-        }
+        let mut codes: BTreeSet<&'static str> = self
+            .own_container(m)
+            .into_iter()
+            .map(|f| match f {
+                Missing::Container => "ONT-MAP-001",
+                Missing::Column(_) => "ONT-MAP-002",
+                Missing::Unknown => "ONT-MAP-003",
+            })
+            .collect();
         for l in &m.links {
             match self.container(&l.target_source, &l.target_type) {
                 Seen::Absent => {
@@ -230,7 +232,6 @@ impl Schemas {
 }
 
 /// A mapped container or column that the scope's recorded schemas no longer have.
-#[allow(dead_code)] // wired to discover next
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Gone {
     /// The class the mapping fills.
@@ -245,7 +246,6 @@ pub(crate) struct Gone {
 }
 
 /// How the published mappings stand against the recorded schemas.
-#[allow(dead_code)] // wired to discover next
 #[derive(Debug, Default)]
 pub(crate) struct Drift {
     pub gone: Vec<Gone>,
@@ -253,14 +253,42 @@ pub(crate) struct Drift {
     pub unknown: bool,
 }
 
-/// The mapped containers and columns the `tenant` scope's recorded schemas no longer have.
-#[allow(dead_code)] // wired to discover next
-pub(crate) fn drift(
-    _k: &Kernel,
-    _tenant: Option<&str>,
-    _def: &OntologyDef,
-) -> Result<Drift, String> {
-    Ok(Drift::default())
+/// The mapped containers and columns the `tenant` scope's recorded schemas no longer have: the
+/// same reading of each mapping a save's MAP-001 and MAP-002 findings come from.
+pub(crate) fn drift(k: &Kernel, tenant: Option<&str>, def: &OntologyDef) -> Result<Drift, String> {
+    let schemas = Schemas::load(k, tenant)?;
+    let mut gone = BTreeSet::new();
+    let mut unknown = false;
+    for m in def.mappings.iter().filter(|m| m.source != "native") {
+        for f in schemas.own_container(m) {
+            let (field, code) = match f {
+                Missing::Container => (None, "ONT-MAP-001"),
+                Missing::Column(c) => (Some(c.to_string()), "ONT-MAP-002"),
+                Missing::Unknown => {
+                    unknown = true;
+                    continue;
+                }
+            };
+            gone.insert(Gone {
+                class: m.class.clone(),
+                source: m.source.clone(),
+                container: m.physical_type.clone(),
+                field,
+                code,
+            });
+        }
+    }
+    Ok(Drift {
+        gone: gone.into_iter().collect(),
+        unknown,
+    })
+}
+
+/// What the recorded schemas say is missing from a mapping's own container.
+enum Missing<'m> {
+    Container,
+    Column(&'m str),
+    Unknown,
 }
 
 /// Whether the column is known to be unique in some recorded copy of the container. Where the

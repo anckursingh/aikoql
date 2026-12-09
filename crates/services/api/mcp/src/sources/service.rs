@@ -118,6 +118,10 @@ fn discover(k: &Kernel, args: &J) -> Result<J, String> {
         "version": meta.version,
         "warnings": warnings(src.kind, &meta),
     });
+    // checked on every discover, changed or not: a drift a crash kept from being recorded, or one
+    // that predates the published ontology, is recorded the next time
+    let ctx = aikoql_kernel::KnowledgeContext::new(crate::session::subject_of(args));
+    reply["drift"] = super::proposals::record_drift(k, &ctx, tenant.as_deref())?;
     let (mut rows, mut bytes) = (0u64, 0u64);
     if let Some(p) = &profiles {
         let written = store::record_profiles(k, &src, p)?;
