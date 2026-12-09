@@ -4919,6 +4919,41 @@ mod tests {
         }
     }
 
+    /// Round after round of timeouts fills the gate; once the stragglers come home it serves
+    /// calls again, and the count never drifts.
+    #[test]
+    fn gate_recovers_after_repeated_timeouts() {
+        let g = Gate::new(3);
+        for round in 0..5 {
+            let mut releases = Vec::new();
+            for _ in 0..3 {
+                let (tx, rx) = std::sync::mpsc::channel::<()>();
+                releases.push(tx);
+                let e = g
+                    .run(Duration::from_millis(20), move || {
+                        let _ = rx.recv();
+                        Ok(())
+                    })
+                    .unwrap_err();
+                assert!(e.contains("timed out"), "round {round}: {e}");
+            }
+            assert_eq!(g.stuck(), 3, "round {round}");
+            assert!(
+                g.run(Duration::from_secs(5), || Ok(())).is_err(),
+                "round {round}: full"
+            );
+            for tx in releases {
+                tx.send(()).unwrap();
+            }
+            let bound = Instant::now() + Duration::from_secs(30);
+            while g.stuck() != 0 && Instant::now() < bound {
+                std::thread::yield_now();
+            }
+            assert_eq!(g.stuck(), 0, "round {round}: every straggler uncounted");
+            assert_eq!(g.run(Duration::from_secs(5), move || Ok(round)), Ok(round));
+        }
+    }
+
     #[test]
     fn gate_survives_a_panicking_call() {
         let g = Gate::new(4);
