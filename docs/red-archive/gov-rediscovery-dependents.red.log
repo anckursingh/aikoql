@@ -1,0 +1,22 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.38s
+     Running unittests src/main.rs (target/debug/deps/aikoql-b437100c8b8cee05)
+
+running 1 test
+test tools::governance::tests::a_rediscovery_names_what_it_breaks ... FAILED
+
+failures:
+
+---- tools::governance::tests::a_rediscovery_names_what_it_breaks stdout ----
+
+thread 'tools::governance::tests::a_rediscovery_names_what_it_breaks' (32676021) panicked at crates/services/api/mcp/src/tools/governance.rs:233:56:
+called `Option::unwrap()` on a `None` value
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    tools::governance::tests::a_rediscovery_names_what_it_breaks
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 733 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

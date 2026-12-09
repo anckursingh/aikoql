@@ -363,7 +363,11 @@ mod tests {
             vec![(
                 "view".to_string(),
                 uses,
-                vec!["classes/Customer".to_string()]
+                // the class and the native mapping discovery wrote for it both went
+                vec![
+                    "classes/Customer".to_string(),
+                    "mappings/native as Customer".to_string()
+                ]
             )],
         );
     }

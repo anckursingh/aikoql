@@ -851,6 +851,14 @@ pub(crate) fn tool_discover_ontology(k: &Kernel, args: &J) -> Result<J, String> 
             ));
         }
     }
+    // what the change breaks outside the ontology, against the version it replaces
+    let changes = existing
+        .as_ref()
+        .and_then(|ko| aikoql_kernel::OntologyDef::from_property_map(&ko.properties).ok())
+        .map(|old| aikoql_kernel::knowledge::evolution::classify(&old, &def).changes)
+        .unwrap_or_default();
+    let (dependents, dependents_truncated) =
+        crate::tools::governance::dependents(k, &subject, &changes)?;
     let mut publication = aikoql_kernel::knowledge::governance::Publication::direct(
         subject.clone(),
         existing.as_ref().map(|ko| ko.koid),
@@ -871,12 +879,18 @@ pub(crate) fn tool_discover_ontology(k: &Kernel, args: &J) -> Result<J, String> 
     publication.note = Some("Auto-discovered from stored Knowledge Objects".into());
     publication.decision.kind = "rediscover".into();
     publication.decision.policy = "discovery".into();
+    publication.dependents = dependents;
+    publication.dependents_truncated = dependents_truncated;
     let r = k.publish_ontology(publication).map_err(|e| e.to_string())?;
     // S-8 (POC-4): republish the compile-time registries right away — the
     // query editor resolves the new classes without a server restart. A
     // tenant's ontology governs only that tenant's queries.
     crate::http::refresh_ontologies(k);
-    Ok(summary(true, Some(r.koid.to_hex()), Some(r.version), true))
+    let mut out = summary(true, Some(r.koid.to_hex()), Some(r.version), true);
+    out["semantic_version"] = json!(r.semantic_version);
+    out["impact"] = json!(r.impact.to_hex());
+    out["decision"] = json!(r.decision.to_hex());
+    Ok(out)
 }
 
 /// POST /api/v1/ontology/validate — check the scope's active ontology, or a draft `definition`,
