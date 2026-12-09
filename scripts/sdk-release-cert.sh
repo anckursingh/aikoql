@@ -53,7 +53,8 @@ say "3/8 python wheel + suite"
 ( cd crates/sdk/python
   rm -rf dist                      # stale wheels ride the install glob
   python3 -m venv /tmp/aikoql-cert-venv
-  /tmp/aikoql-cert-venv/bin/pip install -q "maturin==1.14.1" pytest hypothesis
+  /tmp/aikoql-cert-venv/bin/pip install -q "maturin==1.14.1" pytest hypothesis \
+    "llama-index-core==0.14.25" "openai-agents==0.24.0"  # AG-60 adapter gates; same pins as ci.yml
   /tmp/aikoql-cert-venv/bin/maturin build --release --out dist
   /tmp/aikoql-cert-venv/bin/pip install -q "dist/aikoql-"*.whl
   /tmp/aikoql-cert-venv/bin/python -c "import aikoql; print('aikoql', aikoql.__version__)"
