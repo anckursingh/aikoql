@@ -1,0 +1,9 @@
+{
+  "id": "rest-every-route-session",
+  "pre_fix_commit": "43e6ab29fc49446f7f09629a07ef62a7dbf4da56",
+  "command": "cargo test -p aikoql --bin aikoql every_route_but_the_public_ones_needs_a_session",
+  "captured_at": "2026-12-08T22:21:21Z",
+  "captured_head": "43e6ab29fc49446f7f09629a07ef62a7dbf4da56",
+  "exit_code": 101,
+  "note": "POST /api/v1/sources/proposals had no session check, and the outer role gate is skipped when there is no session, so a request with no token recorded proposals from the configured sources (and could call the configured type model). The test reads the route table from api_rest.rs so a route added later without a session check fails it too."
+}

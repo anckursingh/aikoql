@@ -196,6 +196,51 @@ pub(crate) fn prometheus_source_metrics() -> String {
     )
 }
 
+static ONTOLOGY_FINDINGS: [AtomicU64; 3] =
+    [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)];
+static ONTOLOGY_REFUSED: AtomicU64 = AtomicU64::new(0);
+
+/// The findings one ontology check or save reported.
+pub(crate) fn record_ontology_findings(
+    found: &[aikoql_kernel::knowledge::diagnostics::Diagnostic],
+) {
+    use aikoql_kernel::knowledge::diagnostics::Severity;
+    for d in found {
+        let i = match d.severity() {
+            Severity::Info => 0,
+            Severity::Warning => 1,
+            Severity::Error => 2,
+        };
+        ONTOLOGY_FINDINGS[i].fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// One ontology save refused for what it holds.
+pub(crate) fn record_ontology_refusal() {
+    ONTOLOGY_REFUSED.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Ontology findings by severity, and refused ontology saves. Every line renders from the start;
+/// no ontology content is a label.
+pub(crate) fn prometheus_ontology_metrics() -> String {
+    let mut out = String::from(
+        "# HELP aikoql_ontology_findings_total Findings ontology checks and saves reported, by severity.\n\
+         # TYPE aikoql_ontology_findings_total counter\n",
+    );
+    for (s, n) in ["info", "warning", "error"].iter().zip(&ONTOLOGY_FINDINGS) {
+        out.push_str(&format!(
+            "aikoql_ontology_findings_total{{severity=\"{s}\"}} {}\n",
+            n.load(Ordering::Relaxed)
+        ));
+    }
+    out + &format!(
+        "# HELP aikoql_ontology_saves_refused_total Ontology saves refused for what they hold.\n\
+         # TYPE aikoql_ontology_saves_refused_total counter\n\
+         aikoql_ontology_saves_refused_total {}\n",
+        ONTOLOGY_REFUSED.load(Ordering::Relaxed)
+    )
+}
+
 /// A persistent, size-rotated log file. Every line the server logs also lands here, so what
 /// happened is still on disk after a restart, a crash or a closed terminal.
 #[derive(Clone)]

@@ -32,14 +32,18 @@ pub mod statistics;
 pub mod knowledge {
     pub mod authority;
     pub mod codec;
+    pub mod definitions;
     pub mod diagnostics;
     pub mod evidence;
     pub mod kom;
+    pub mod metric;
+    pub(crate) mod metric_check;
     pub mod notify;
     pub mod ontology;
     pub mod proposal;
     pub mod scope;
     pub mod scoring;
+    pub mod validate;
 }
 
 pub mod storage;
@@ -83,6 +87,11 @@ pub use index::{
 };
 pub use jobs::{JobHandle, JobKind, JobRecord, JobScheduler, JobStatus, DEFAULT_MAX_RUNNING_JOBS};
 pub use knowledge::authority::{Authority, AuthorityRanking};
+pub use knowledge::definitions::{
+    Aggregation, ConstraintCheck, ConstraintDef, ConstraintSeverity, DefinitionStatus,
+    DimensionDef, DimensionLevel, MetricDef, OnEmpty, RuleDef, SemanticRef, TermAlias, TermDef,
+    TimeSemantics,
+};
 pub use knowledge::evidence::{Evidence, EvidenceMethod};
 pub use knowledge::kom::{
     fnv1a64,
@@ -153,6 +162,7 @@ pub use knowledge::kom::{
     SUPERSEDES,
     TESTED_BY,
 };
+pub use knowledge::metric::MetricExpr;
 pub use knowledge::ontology::{
     AssertDef, Cardinality, ClassDef, Extra, LinkDef, MappingEntry, OntologyDef, OntologyOrigin,
     OntologyRegistry, RelDef, RelKey,

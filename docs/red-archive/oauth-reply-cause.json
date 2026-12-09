@@ -1,0 +1,9 @@
+{
+  "id": "oauth-reply-cause",
+  "pre_fix_commit": "2a969f496a7f6960d3422fe8e11b6cccfddb04a4",
+  "command": "cargo test -p aikoql --test replication_failover a_reply_that_never_comes_names_its_cause",
+  "captured_at": "2026-12-08T16:12:18Z",
+  "captured_head": "2a969f496a7f6960d3422fe8e11b6cccfddb04a4",
+  "exit_code": 101,
+  "note": "The HA OAuth sign-in helper discarded its read error, so a Windows CI failure showed only an empty reply. The new test holds a connection open without answering: the old read returned an empty string instead of failing with the cause."
+}

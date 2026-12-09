@@ -50,6 +50,11 @@ pub const SECTIONS: &[&str] = &[
     "relationships",
     "property_defs",
     "mappings",
+    "terms",
+    "metrics",
+    "dimensions",
+    "rules",
+    "constraints",
 ];
 
 /// One row of the code table.
@@ -148,6 +153,223 @@ pub const DIAGNOSTIC_CODES: &[DiagnosticCode] = &[
         summary: "a proposal, evidence or discovery run record is not stored under its content id",
         remediation: "store each record under the id its content names, as discovery does",
     },
+    DiagnosticCode {
+        code: "ONT-STRUCT-003",
+        area: "STRUCT",
+        severity: Severity::Error,
+        summary: "a term, metric, dimension, rule or constraint does not decode",
+        remediation: "write each item with the keys and value kinds its section documents, and no others",
+    },
+    DiagnosticCode {
+        code: "ONT-STRUCT-004",
+        area: "STRUCT",
+        severity: Severity::Error,
+        summary: "a metric expression is nested too deeply or has too many nodes",
+        remediation: "split it into smaller metrics that refer to each other",
+    },
+    DiagnosticCode {
+        code: "ONT-STRUCT-005",
+        area: "STRUCT",
+        severity: Severity::Error,
+        summary: "an id is not a letter followed by up to 127 letters, digits, '_', '.', ':' or '-'",
+        remediation: "rename the item with an id of that form",
+    },
+    DiagnosticCode {
+        code: "ONT-STRUCT-006",
+        area: "STRUCT",
+        severity: Severity::Error,
+        summary: "two items of one section share an id",
+        remediation: "give each item of the section its own id",
+    },
+    DiagnosticCode {
+        code: "ONT-STRUCT-007",
+        area: "STRUCT",
+        severity: Severity::Error,
+        summary: "an item refers to a class, property, relationship, metric, dimension or constraint the ontology does not define",
+        remediation: "define what it refers to, or correct the reference",
+    },
+    DiagnosticCode {
+        code: "ONT-STRUCT-008",
+        area: "STRUCT",
+        severity: Severity::Error,
+        summary: "a name, label, statement, alias or list that must not be empty is empty",
+        remediation: "fill it in",
+    },
+    DiagnosticCode {
+        code: "ONT-METRIC-001",
+        area: "METRIC",
+        severity: Severity::Error,
+        summary: "a metric does not declare its aggregation class or what it returns when nothing contributes",
+        remediation: "set aggregation and on_empty",
+    },
+    DiagnosticCode {
+        code: "ONT-TYPE-001",
+        area: "TYPE",
+        severity: Severity::Error,
+        summary: "an operand's kind does not fit its operator, aggregate or function",
+        remediation: "use operands of a kind the operation takes, or cast one explicitly",
+    },
+    DiagnosticCode {
+        code: "ONT-TYPE-002",
+        area: "TYPE",
+        severity: Severity::Error,
+        summary: "values in two units are combined, or a metric's declared unit is not the unit it gives",
+        remediation: "convert to one unit first, or declare the unit the expression gives",
+    },
+    DiagnosticCode {
+        code: "ONT-TYPE-003",
+        area: "TYPE",
+        severity: Severity::Error,
+        summary: "amounts in two currencies are combined without a conversion",
+        remediation: "convert one with convert_currency first",
+    },
+    DiagnosticCode {
+        code: "ONT-TYPE-004",
+        area: "TYPE",
+        severity: Severity::Error,
+        summary: "a float meets another numeric kind without an explicit cast",
+        remediation: "cast one side so both are the same kind",
+    },
+    DiagnosticCode {
+        code: "ONT-TYPE-005",
+        area: "TYPE",
+        severity: Severity::Error,
+        summary: "a decimal's precision or scale is out of range, a product needs more than 38 decimal places, or an integer literal is beyond 2^53 either way",
+        remediation: "use a precision of 1 to 38 and a scale at most the precision; write a larger integer as a decimal",
+    },
+    DiagnosticCode {
+        code: "ONT-TYPE-006",
+        area: "TYPE",
+        severity: Severity::Error,
+        summary: "a function is not one of cast, time_bucket and convert_currency, or its arguments do not fit it",
+        remediation: "call an approved function with the arguments it takes",
+    },
+    DiagnosticCode {
+        code: "ONT-TYPE-007",
+        area: "TYPE",
+        severity: Severity::Error,
+        summary: "a currency conversion has no amount with a currency, no ISO 4217 target code or no declared rate table",
+        remediation: "convert an amount with a currency, to a three-letter code, through a class with from_currency, to_currency and rate",
+    },
+    DiagnosticCode {
+        code: "ONT-TYPE-008",
+        area: "TYPE",
+        severity: Severity::Error,
+        summary: "a time bucket or a metric's time property is not a timestamp, the grain is unknown or the time zone is missing or malformed",
+        remediation: "bucket a timestamp by hour, day, week, month, quarter or year, and declare the metric's time property and time zone",
+    },
+    DiagnosticCode {
+        code: "ONT-TYPE-009",
+        area: "TYPE",
+        severity: Severity::Error,
+        summary: "a condition or filter is not a boolean",
+        remediation: "compare values to get a boolean",
+    },
+    DiagnosticCode {
+        code: "ONT-TYPE-010",
+        area: "TYPE",
+        severity: Severity::Error,
+        summary: "an aggregate is nested in another or in a filter, or a row value escapes every aggregate",
+        remediation: "aggregate each row value once, and filter rows without aggregates",
+    },
+    DiagnosticCode {
+        code: "ONT-METRIC-002",
+        area: "METRIC",
+        severity: Severity::Warning,
+        summary: "a metric divides by a literal zero, which always gives null",
+        remediation: "divide by something that can be non-zero",
+    },
+    DiagnosticCode {
+        code: "ONT-GRAPH-001",
+        area: "GRAPH",
+        severity: Severity::Error,
+        summary: "a metric refers to itself through other metrics, or to a metric that does",
+        remediation: "break the cycle so every metric rests on properties",
+    },
+    DiagnosticCode {
+        code: "ONT-GRAPH-002",
+        area: "GRAPH",
+        severity: Severity::Error,
+        summary: "a dimension hierarchy repeats a level, names a parent level it does not have, or loops",
+        remediation: "give each level one name and a parent that rolls up to a top level",
+    },
+    DiagnosticCode {
+        code: "ONT-METRIC-003",
+        area: "METRIC",
+        severity: Severity::Error,
+        summary: "a metric's grain is empty, or names a metric, a relationship or a dimension the metric is not sliced by",
+        remediation: "make the grain the classes, properties or listed dimensions one value is about",
+    },
+    DiagnosticCode {
+        code: "ONT-METRIC-004",
+        area: "METRIC",
+        severity: Severity::Error,
+        summary: "a non-additive or derived metric is summed or averaged again",
+        remediation: "aggregate the rows it is built from instead, or take its minimum or maximum",
+    },
+    DiagnosticCode {
+        code: "ONT-METRIC-005",
+        area: "METRIC",
+        severity: Severity::Error,
+        summary: "a semi-additive metric is summed across a dimension it cannot sum over, or cannot be sliced by it",
+        remediation: "keep that dimension in the grain and in the metric's dimensions",
+    },
+    DiagnosticCode {
+        code: "ONT-METRIC-006",
+        area: "METRIC",
+        severity: Severity::Error,
+        summary: "a metric's aggregation class does not match its expression",
+        remediation: "declare additive only for sums and counts, and derived only for expressions over metrics",
+    },
+    DiagnosticCode {
+        code: "ONT-METRIC-007",
+        area: "METRIC",
+        severity: Severity::Error,
+        summary: "a derived metric combines metrics of different grains",
+        remediation: "combine metrics about the same thing, or restate one at the other's grain",
+    },
+    DiagnosticCode {
+        code: "ONT-MAP-001",
+        area: "MAP",
+        severity: Severity::Error,
+        summary: "a mapping names a container its source's recorded schema does not have",
+        remediation: "map a container the source has, or discover the source again if it was added since",
+    },
+    DiagnosticCode {
+        code: "ONT-MAP-002",
+        area: "MAP",
+        severity: Severity::Error,
+        summary: "a mapping names a column its container does not have in the recorded schema",
+        remediation: "name a column the container has, or discover the source again if it was added since",
+    },
+    DiagnosticCode {
+        code: "ONT-MAP-003",
+        area: "MAP",
+        severity: Severity::Warning,
+        summary: "a mapping could not be checked: its source's schema is not recorded or was cut short",
+        remediation: "configure and discover the source in this scope so its mappings can be checked",
+    },
+    DiagnosticCode {
+        code: "ONT-REL-004",
+        area: "REL",
+        severity: Severity::Error,
+        summary: "a link names a target container or column its source's recorded schema does not have",
+        remediation: "link to a container and column the target source has",
+    },
+    DiagnosticCode {
+        code: "ONT-REL-005",
+        area: "REL",
+        severity: Severity::Warning,
+        summary: "a one-to-one link's target column is not unique, so one row may link to several",
+        remediation: "link by a unique column of the target, or declare the relationship one-to-many",
+    },
+    DiagnosticCode {
+        code: "ONT-SEC-002",
+        area: "SEC",
+        severity: Severity::Warning,
+        summary: "a metric reads a property a rule hides from you, so you cannot compute it in full",
+        remediation: "ask an owner of the rule for access, or define the metric without that property",
+    },
 ];
 
 /// A diagnostic about one stored ontology, or one proposal, evidence or run record.
@@ -158,6 +380,8 @@ pub struct Diagnostic {
     section: &'static str,
     /// What the object is: "ontology", or "record".
     noun: &'static str,
+    /// The position of the item within its section, when it names one.
+    element: Option<usize>,
 }
 
 impl PartialEq for DiagnosticCode {
@@ -182,7 +406,18 @@ impl Diagnostic {
             object: object.copied(),
             section,
             noun: "ontology",
+            element: None,
         })
+    }
+
+    /// The same diagnostic, about item `i` of its section.
+    pub fn at(mut self, i: usize) -> Self {
+        self.element = Some(i);
+        self
+    }
+
+    pub fn element(&self) -> Option<usize> {
+        self.element
     }
 
     /// The same diagnostic, about a proposal, evidence or run record.
@@ -226,6 +461,9 @@ impl fmt::Display for Diagnostic {
         }
         if self.section != self.noun {
             write!(f, " {}", self.section)?;
+        }
+        if let Some(i) = self.element {
+            write!(f, " item {i}")?;
         }
         write!(f, ": {}; {}", self.code.summary, self.code.remediation)
     }

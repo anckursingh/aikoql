@@ -1129,7 +1129,7 @@ async function loadOntologyPanel(fill) {
       ontologyVersion = null; ontologySource = null;
       if (fill) editor.value = '';
       statusDiv.innerHTML = '<div class="empty-state">No ontology defined yet. Use the form below to create one.</div>';
-      classesDiv.innerHTML = ''; relsDiv.innerHTML = ''; mapsDiv.innerHTML = '';
+      classesDiv.innerHTML = ''; relsDiv.innerHTML = ''; mapsDiv.innerHTML = ''; document.getElementById('ontology-definitions').innerHTML = '';
       fillReconcileClasses([]);
       return;
     }
@@ -1190,11 +1190,62 @@ async function loadOntologyPanel(fill) {
       h += '</tbody></table>';
       mapsDiv.innerHTML = h;
     }
+    document.getElementById('ontology-definitions').innerHTML = renderDefinitions(props);
   } catch(e) {
     document.getElementById('ontology-status').innerHTML = '<div class="error-text">'+esc(e.message)+'</div>';
   }
 }
 
+// Terms, metrics, dimensions, rules and constraints, read only: they are edited in the raw
+// definition below, and Check reports what the validator finds in them.
+function renderDefinitions(props) {
+  const sections = [
+    ['terms', 'Terms', o => o.label],
+    ['metrics', 'Metrics', o => o.name],
+    ['dimensions', 'Dimensions', o => o.name],
+    ['rules', 'Rules', o => o.name],
+    ['constraints', 'Constraints', o => (o.check || {}).kind],
+  ];
+  let h = '';
+  sections.forEach(([key, title, label]) => {
+    const items = Array.isArray(props[key]) ? props[key] : [];
+    if (!items.length) return;
+    h += '<h3>'+esc(title)+' ('+esc(items.length)+')</h3><table><thead><tr><th>Id</th><th>Name</th><th>Status</th></tr></thead><tbody>';
+    items.forEach(x => {
+      const o = x && typeof x === 'object' ? x : {};
+      h += '<tr><td class="mono">'+esc(o.id || '?')+'</td><td>'+esc(label(o) || '')+'</td><td><span class="badge">'+esc(o.status || 'draft')+'</span></td></tr>';
+    });
+    h += '</tbody></table>';
+  });
+  return h;
+}
+// Validate the active ontology without saving: every finding, with what to do about it.
+async function checkOntology() {
+  const out = document.getElementById('ontology-check');
+  const tenant = document.getElementById('ontology-tenant').value;
+  out.innerHTML = '<span style="color:var(--muted);">Checking...</span>';
+  try {
+    const data = await apiPost('/api/v1/ontology/validate', tenant ? {tenant} : {});
+    const r = data.data || data;
+    if (r.active === null) { out.innerHTML = '<span style="color:var(--muted);">No ontology to check.</span>'; return; }
+    const ds = r.diagnostics || [];
+    const verdict = r.valid ? (ds.length ? 'Valid, with warnings' : 'Valid') : 'Not valid';
+    let h;
+    if (r.valid) h = '<div style="color:var(--green);">'+esc(verdict)+'</div>';
+    else h = '<div style="color:var(--red);">'+esc(verdict)+'</div>';
+    if (ds.length) {
+      h += '<table><thead><tr><th>Code</th><th>Severity</th><th>Where</th><th>What to do</th></tr></thead><tbody>';
+      ds.forEach(d => {
+        const where = d.section + (d.item === null || d.item === undefined ? '' : ' #' + (d.item + 1));
+        h += '<tr><td class="mono">'+esc(d.code)+'</td><td>'+esc(d.severity)+'</td><td>'+esc(where)+'</td><td style="font-size:10px;">'+esc(d.remediation)+'</td></tr>';
+      });
+      h += '</tbody></table>';
+    }
+    out.innerHTML = h;
+  } catch(e) {
+    out.innerHTML = '<span class="error-text">'+esc(e.message)+'</span>';
+  }
+}
 // The classes some mapping asserts properties of: the ones that can be reconciled.
 function fillReconcileClasses(mappings) {
   const sel = document.getElementById('reconcile-class');
@@ -2640,6 +2691,7 @@ const ACTIONS = Object.assign(Object.create(null), {
   loadOntologyPanel: el => loadOntologyPanel(true),
   discoverOntology: el => discoverOntology(),
   discoverOntologySave: el => discoverOntology(true),
+  checkOntology: el => checkOntology(),
   inspectorSearch: el => inspectorSearch(),
   profileRun: el => profileRun(),
   profileExplain: el => profileExplain(),

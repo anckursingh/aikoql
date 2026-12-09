@@ -132,7 +132,8 @@ impl Client {
     fn drain_updates(&mut self, n: usize, timeout: Duration) {
         let deadline = Instant::now() + timeout;
         while self.updates() < n && Instant::now() < deadline {
-            let frame = self.next_frame(Duration::from_millis(500));
+            // wait out the whole budget, not a fixed slice: a slow runner sends late, not never
+            let frame = self.next_frame(deadline.saturating_duration_since(Instant::now()));
             assert!(
                 frame.get("id").is_none(),
                 "unexpected response frame while draining: {frame}"

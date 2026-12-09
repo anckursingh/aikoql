@@ -187,6 +187,7 @@ fn route_inner(
             crate::sources::resolve::tool_sources_resolve(k, &args(), db_path)
         }
         ("POST", "/api/v1/sources/proposals") => {
+            need_auth()?;
             crate::sources::proposals::tool_sources_proposals(k, &args(), db_path)
         }
         ("POST", "/api/v1/sources/ontology") => {
@@ -212,6 +213,10 @@ fn route_inner(
         ("POST", "/api/v1/discover-ontology") => {
             need_auth()?;
             tool_discover_ontology(k, &args())
+        }
+        ("POST", "/api/v1/ontology/validate") => {
+            need_auth()?;
+            crate::tools::tool_validate_ontology(k, &args())
         }
 
         ("GET", p) if p.starts_with("/api/v1/schema") => {
@@ -1096,6 +1101,8 @@ mod tests {
     fn m3_a_stored_ontology_the_decoder_refuses_is_a_named_warning() {
         let _serial = crate::http::ontology_serial();
         let (k, db) = m3_kernel("refused");
+        // a store holding what this build refuses: written before the check, or restored
+        let k = k.with_unvalidated_ontology_writes(true);
         let def = |max: i64| {
             serde_json::json!({
                 "namespace": "ns", "version": "1.0",
@@ -1142,6 +1149,36 @@ mod tests {
             .expect_err("the save tool refuses an out-of-range limit");
         assert!(err.contains("max_count"), "{err}");
         m3_cleanup(k, db);
+    }
+
+    #[test]
+    fn validate_route_reports_without_writing() {
+        let _serial = crate::http::ontology_serial();
+        let (k, db) = m3_kernel("validate-route");
+        let before = k.journal_head().unwrap();
+        let mut def = m3_def("v", "Thing");
+        def["mappings"] = serde_json::json!([
+            {"source": "native", "physical_type": "Thing", "class": "Nope", "property_map": {}}
+        ]);
+        let (status, out) = m3_call(
+            &k,
+            &db,
+            "POST",
+            "/api/v1/ontology/validate",
+            serde_json::json!({"definition": m3_def("v", "Thing")}),
+        );
+        assert_eq!(status, "200 OK", "{out}");
+        assert_eq!(out["data"]["valid"], true, "{out}");
+        // a draft the decoder refuses is a bad request naming its code
+        let (status, out) = m3_call(
+            &k,
+            &db,
+            "POST",
+            "/api/v1/ontology/validate",
+            serde_json::json!({"definition": def}),
+        );
+        assert_eq!(status, "400 Bad Request", "{out}");
+        assert_eq!(k.journal_head().unwrap(), before, "nothing was written");
     }
 
     #[test]
@@ -2404,6 +2441,81 @@ mod tests {
         assert_eq!(again["status"], "processing", "{again}");
         assert_eq!(b_wait(&k, &db, &koid)["status"], "extracted");
         m3_cleanup(k, db);
+    }
+
+    /// Every `(method, path)` the router matches, read from this file so a new route is covered
+    /// without editing the test. A prefix route gets a sample path under its prefix.
+    fn every_route() -> Vec<(String, String)> {
+        let src = include_str!("api_rest.rs");
+        let body = &src[src.find("fn route_inner(").unwrap()..src.find("fn check_auth(").unwrap()];
+        let mut out = Vec::new();
+        for line in body.lines().map(str::trim) {
+            let Some(rest) = line.strip_prefix("(\"") else {
+                continue;
+            };
+            let Some((method, rest)) = rest.split_once("\", ") else {
+                continue;
+            };
+            let path = if let Some(p) = rest.strip_prefix('"') {
+                p.split('"').next().unwrap().to_string()
+            } else if let Some(i) = rest.find("starts_with(\"") {
+                let prefix = rest[i + 13..].split('"').next().unwrap();
+                let mut p = format!("{}{}", prefix, if prefix.ends_with('/') { "x" } else { "" });
+                if rest.contains("ends_with(\"/status\")") {
+                    p.push_str("/status");
+                }
+                p
+            } else {
+                continue;
+            };
+            if path.starts_with("/api/v1/") {
+                out.push((method.to_string(), path));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn every_route_but_the_public_ones_needs_a_session() {
+        let public = [
+            "/api/v1/openapi.json",
+            "/api/v1/abi-version",
+            "/api/v1/metrics-info",
+        ];
+        let routes = every_route();
+        assert!(
+            routes.len() > 90,
+            "the route table was not read: {routes:?}"
+        );
+        let (k, db) = m3_kernel("every-route-auth");
+        let sessions = Mutex::new(HashMap::new());
+        let rate = Mutex::new(crate::rate_limiter::RateLimiter::new(false, 1));
+        let mut open = Vec::new();
+        for (method, path) in routes {
+            if public.contains(&path.as_str()) {
+                continue;
+            }
+            let (status, _, out) = route_v1(
+                &method,
+                &path,
+                "{}",
+                &k,
+                &db.to_string_lossy(),
+                &sessions,
+                None,
+                &rate,
+                None,
+            );
+            if !status.starts_with("401") {
+                open.push(format!("{method} {path} -> {status} {out}"));
+            }
+        }
+        m3_cleanup(k, db);
+        assert!(
+            open.is_empty(),
+            "served without a session:\n{}",
+            open.join("\n")
+        );
     }
 
     // ---- source schema discovery routes ----

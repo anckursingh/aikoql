@@ -1,0 +1,22 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.38s
+     Running unittests src/main.rs (target/debug/deps/aikoql-b437100c8b8cee05)
+
+running 1 test
+test studio::tests::ontology_panel_lists_definitions_read_only_and_checks_them ... FAILED
+
+failures:
+
+---- studio::tests::ontology_panel_lists_definitions_read_only_and_checks_them stdout ----
+
+thread 'studio::tests::ontology_panel_lists_definitions_read_only_and_checks_them' (30499752) panicked at crates/services/api/mcp/src/studio.rs:1326:9:
+no definitions list
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    studio::tests::ontology_panel_lists_definitions_read_only_and_checks_them
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 702 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

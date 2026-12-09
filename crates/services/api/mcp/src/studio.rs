@@ -528,6 +528,9 @@ td a:hover { text-decoration: underline; }
           <div id="ontology-classes"></div>
           <div id="ontology-relationships"></div>
           <div id="ontology-mappings"></div>
+          <div id="ontology-definitions"></div>
+          <button class="btn btn-sm" data-click="checkOntology">Check</button>
+          <div id="ontology-check" role="status" aria-live="polite"></div>
         </div>
         <div class="card" id="ontology-reconcile">
           <h3>Reconcile sources</h3>
@@ -1316,6 +1319,42 @@ mod tests {
         assert!(body.contains("/api/v1/ontology"), "{body}");
         assert!(body.contains("expected_version"), "{body}");
         assert!(!body.contains("/api/v1/remember"), "{body}");
+    }
+
+    #[test]
+    fn ontology_panel_lists_definitions_read_only_and_checks_them() {
+        // terms, metrics, dimensions, rules and constraints are shown, not edited here; Check
+        // runs the validator on the active ontology and lists its findings
+        let page = page_for_tests();
+        assert!(
+            page.contains("id=\"ontology-definitions\""),
+            "no definitions list"
+        );
+        assert!(
+            page.contains("data-click=\"checkOntology\""),
+            "no Check button"
+        );
+        assert!(
+            page.contains("checkOntology: el => checkOntology()"),
+            "no handler"
+        );
+        let a = page
+            .find("function renderDefinitions(")
+            .expect("renderDefinitions");
+        let body = &page[a..a + 2500];
+        for section in ["terms", "metrics", "dimensions", "rules", "constraints"] {
+            assert!(body.contains(section), "{section}: {body}");
+        }
+        assert!(
+            !body.contains("contenteditable") && !body.contains("<input"),
+            "{body}"
+        );
+        let a = page
+            .find("async function checkOntology()")
+            .expect("checkOntology");
+        let body = &page[a..a + 1500];
+        assert!(body.contains("/api/v1/ontology/validate"), "{body}");
+        assert!(body.contains("remediation"), "{body}");
     }
 
     #[test]

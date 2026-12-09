@@ -1,0 +1,9 @@
+{
+  "id": "ontology-source-checks-admin",
+  "pre_fix_commit": "69de5ea3c63e7ddfc12bd6c972578b8df7d736df",
+  "command": "cargo test -p aikoql --bin aikoql only_an_admin",
+  "captured_at": "2026-12-08T17:34:45Z",
+  "captured_head": "69de5ea3c63e7ddfc12bd6c972578b8df7d736df",
+  "exit_code": 101,
+  "note": "A viewer's check of a mapping to an existing container comes back clean, while a missing one would give MAP-001: the difference reveals admin-only source schema. Found in the advisor's review."
+}

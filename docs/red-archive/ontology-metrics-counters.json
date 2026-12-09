@@ -1,0 +1,9 @@
+{
+  "id": "ontology-metrics-counters",
+  "pre_fix_commit": "bef5e271ef51ce7a68fd110734b3175dbcaf0e89",
+  "command": "cargo test -p aikoql --bin aikoql checks_and_refusals",
+  "captured_at": "2026-12-08T17:16:36Z",
+  "captured_head": "bef5e271ef51ce7a68fd110734b3175dbcaf0e89",
+  "exit_code": 101,
+  "note": "The metrics render nothing for ontologies yet, so the findings counter is missing."
+}

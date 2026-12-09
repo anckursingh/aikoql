@@ -1,0 +1,68 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.08s
+     Running tests/ontology_validation.rs (target/debug/deps/ontology_validation-1343bec2be0fc8e1)
+
+running 9 tests
+test an_inherited_property_resolves ... ok
+test ambiguous_metric_rejected ... FAILED
+test required_text_is_not_empty ... FAILED
+test diagnostic_never_echoes_a_literal_or_stored_value ... FAILED
+test diagnostics_come_in_a_fixed_order ... FAILED
+test references_resolve ... FAILED
+test ids_are_well_formed_and_unique ... FAILED
+test the_shop_is_clean ... ok
+test a_save_is_refused_on_an_error_and_names_its_code ... FAILED
+
+failures:
+
+---- ambiguous_metric_rejected stdout ----
+
+thread 'ambiguous_metric_rejected' (30337752) panicked at crates/kernel/tests/ontology_validation.rs:329:5:
+[]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- required_text_is_not_empty stdout ----
+
+thread 'required_text_is_not_empty' (30337758) panicked at crates/kernel/tests/ontology_validation.rs:317:9:
+case 0: []
+
+---- diagnostic_never_echoes_a_literal_or_stored_value stdout ----
+
+thread 'diagnostic_never_echoes_a_literal_or_stored_value' (30337754) panicked at crates/kernel/tests/ontology_validation.rs:371:5:
+[]
+
+---- diagnostics_come_in_a_fixed_order stdout ----
+
+thread 'diagnostics_come_in_a_fixed_order' (30337755) panicked at crates/kernel/tests/ontology_validation.rs:351:5:
+assertion `left == right` failed
+  left: []
+ right: ["terms", "metrics", "metrics", "rules"]
+
+---- references_resolve stdout ----
+
+thread 'references_resolve' (30337757) panicked at crates/kernel/tests/ontology_validation.rs:276:9:
+case 0: []
+
+---- ids_are_well_formed_and_unique stdout ----
+
+thread 'ids_are_well_formed_and_unique' (30337756) panicked at crates/kernel/tests/ontology_validation.rs:206:9:
+"": []
+
+---- a_save_is_refused_on_an_error_and_names_its_code stdout ----
+
+thread 'a_save_is_refused_on_an_error_and_names_its_code' (30337751) panicked at crates/kernel/tests/ontology_validation.rs:387:10:
+refused: OntologyDef { namespace: "shop", version: "1", schema_version: None, origin: None, origin_inferred: None, classes: {"Customer": ClassDef { name: "Customer", parent: None, description: None, properties: ["region"], extra: Extra({}) }, "Order": ClassDef { name: "Order", parent: None, description: None, properties: ["amount", "quantity", "status", "placed_at"], extra: Extra({}) }}, relationships: {("placed_by", Some("Order")): RelDef { name: "placed_by", domain: Some("Order"), range: Some("Customer"), cardinality: None, max_count: None, extra: Extra({}) }}, property_defs: {"amount": PropertyDef { name: "amount", value_type: "Float", required: false, nullable: true, unit: None, currency: Some("EUR"), decimal: Some((12, 2)), extra: Extra({}) }, "placed_at": PropertyDef { name: "placed_at", value_type: "DateTime", required: false, nullable: true, unit: None, currency: None, decimal: None, extra: Extra({}) }, "quantity": PropertyDef { name: "quantity", value_type: "Int", required: false, nullable: true, unit: None, currency: None, decimal: None, extra: Extra({}) }, "region": PropertyDef { name: "region", value_type: "Text", required: false, nullable: true, unit: None, currency: None, decimal: None, extra: Extra({}) }, "status": PropertyDef { name: "status", value_type: "Text", required: false, nullable: true, unit: None, currency: None, decimal: None, extra: Extra({}) }}, mappings: [], terms: [TermDef { id: "turnover", label: "Turnover", aliases: [TermAlias { text: "Umsatz", locale: Some("de"), preferred: false, source: None }], description: None, refers_to: Metric("revenue"), locale: Some("en"), domain: None, evidence_refs: [], status: Draft }], metrics: [MetricDef { id: "revenue", name: "revenue", aliases: [], description: None, expression: Agg { func: Sum, arg: Property { class: "Order", property: "amount" }, filter: None }, grain: [Class("Order")], dimensions: ["region"], filters: [], unit: None, aggregation: Some(Additive), time: None, on_empty: Some(Zero), evidence_refs: [], certification: None, status: Draft }, MetricDef { id: "order_count", name: "order_count", aliases: [], description: None, expression: Agg { func: Count, arg: Property { class: "Order", property: "status" }, filter: None }, grain: [Class("Order")], dimensions: ["region"], filters: [], unit: None, aggregation: Some(Additive), time: None, on_empty: Some(Zero), evidence_refs: [], certification: None, status: Draft }, MetricDef { id: "aov", name: "aov", aliases: [], description: None, expression: Arith { op: Div, left: Metric("revenue"), right: Metric("order_count") }, grain: [Class("Order")], dimensions: ["region"], filters: [], unit: None, aggregation: Some(Derived), time: None, on_empty: Some(Null), evidence_refs: [], certification: None, status: Draft }], dimensions: [DimensionDef { id: "region", name: "Region", aliases: [], description: None, property: Property { class: "Customer", property: "region" }, levels: [], unit: None, evidence_refs: [], status: Draft }], rules: [RuleDef { id: "order_lifecycle", name: "Order lifecycle", statement: "An order is open until it is paid.", applies_to: Class("Order"), constraints: ["nope"], status: Draft }], constraints: [ConstraintDef { id: "status_values", check: AllowedValues { property: Property { class: "Order", property: "status" }, values: ["open", "paid"] }, severity: Error, status: Draft }], extra: Extra({}) }
+
+
+failures:
+    a_save_is_refused_on_an_error_and_names_its_code
+    ambiguous_metric_rejected
+    diagnostic_never_echoes_a_literal_or_stored_value
+    diagnostics_come_in_a_fixed_order
+    ids_are_well_formed_and_unique
+    references_resolve
+    required_text_is_not_empty
+
+test result: FAILED. 2 passed; 7 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test ontology_validation`
+EXIT=101

@@ -780,7 +780,10 @@ pub(crate) fn tool_discover_ontology(k: &Kernel, args: &J) -> Result<J, String> 
         return Ok(summary(false, None, None, false));
     }
     crate::http::refuse_newer_ontology_in_scope(k, tenant.as_deref())?;
-    let props = def.to_property_map();
+    // nothing to discover: an ontology without classes is not an ontology
+    if def.classes.is_empty() {
+        return Ok(summary(false, None, None, false));
+    }
     // Re-discovery updates the scope's existing auto-discovered Ontology KO
     // in place (CAS on its version); identical content writes nothing.
     let existing = k
@@ -791,6 +794,39 @@ pub(crate) fn tool_discover_ontology(k: &Kernel, args: &J) -> Result<J, String> 
             ko.metadata.tags.iter().any(|t| t == "auto-discovered") && ko.metadata.tenant == tenant
         })
         .max_by_key(|ko| ko.commit_ts);
+    // definitions someone added to the discovered ontology stay while what they read still exists
+    let mut sections_dropped = false;
+    if let Some(head) = existing
+        .as_ref()
+        .and_then(|ko| aikoql_kernel::OntologyDef::decode(&ko.properties).ok())
+        .filter(|h| {
+            !(h.terms.is_empty()
+                && h.metrics.is_empty()
+                && h.dimensions.is_empty()
+                && h.rules.is_empty()
+                && h.constraints.is_empty())
+        })
+    {
+        def.terms = head.terms;
+        def.metrics = head.metrics;
+        def.dimensions = head.dimensions;
+        def.rules = head.rules;
+        def.constraints = head.constraints;
+        if def.validate().is_err() {
+            sections_dropped = true;
+            def.terms.clear();
+            def.metrics.clear();
+            def.dimensions.clear();
+            def.rules.clear();
+            def.constraints.clear();
+        }
+    }
+    let summary = |saved: bool, koid: Option<String>, version: Option<u64>, changed: bool| {
+        let mut j = summary(saved, koid, version, changed);
+        j["sections_dropped"] = json!(sections_dropped);
+        j
+    };
+    let props = def.to_property_map();
     if let Some(ko) = &existing {
         if ko.properties == props {
             return Ok(summary(
@@ -832,6 +868,96 @@ pub(crate) fn tool_discover_ontology(k: &Kernel, args: &J) -> Result<J, String> 
     // tenant's ontology governs only that tenant's queries.
     crate::http::refresh_ontologies(k);
     Ok(summary(true, Some(r.koid.to_hex()), Some(r.version), true))
+}
+
+/// POST /api/v1/ontology/validate — check the scope's active ontology, or a draft `definition`,
+/// without saving anything: its diagnostics (as the caller's property rules see it), every
+/// metric's type, and the lineage of one `metric` when asked.
+pub(crate) fn tool_validate_ontology(k: &Kernel, args: &J) -> Result<J, String> {
+    use aikoql_kernel::knowledge::diagnostics::Severity;
+    use aikoql_kernel::knowledge::metric::Kind;
+    let tenant = discovery_tenant(args)?;
+    let mut subject = subject_of(args);
+    subject.tenant = tenant.clone();
+    let props = match args.get("definition") {
+        Some(d) if d.is_object() => crate::helpers::parse_properties(&json!({ "properties": d }))?,
+        Some(_) => return Err("bad argument: definition must be an ontology object".into()),
+        None => match crate::http::active_ontology_for(k, tenant.as_deref()) {
+            Some((ko, _)) => ko.properties,
+            None => return Ok(json!({"active": null})),
+        },
+    };
+    let def =
+        aikoql_kernel::OntologyDef::decode(&props).map_err(|e| format!("invalid ontology: {e}"))?;
+    let mut diags = def.diagnostics();
+    // the structural checks that predate diagnostic codes refuse outright
+    if !diags.iter().any(|d| d.severity() == Severity::Error) {
+        def.validate()
+            .map_err(|e| format!("invalid ontology: {e}"))?;
+    }
+    diags.extend(crate::sources::checks::check(
+        k,
+        &subject,
+        tenant.as_deref(),
+        &def,
+    )?);
+    crate::observability::record_ontology_findings(&diags);
+    let diagnostics: Vec<J> = diags
+        .iter()
+        .map(|d| {
+            json!({
+                "code": d.code(),
+                "severity": d.severity().as_str(),
+                "section": d.section(),
+                "item": d.element(),
+                "message": d.to_string(),
+                "remediation": d.remediation(),
+            })
+        })
+        .collect();
+    let metric_types: serde_json::Map<String, J> = def
+        .metric_types()
+        .into_iter()
+        .map(|(id, t)| {
+            let (kind, shape) = match t.kind {
+                Kind::Int => ("int", None),
+                Kind::Decimal { precision, scale } => ("decimal", Some((precision, scale))),
+                Kind::Float => ("float", None),
+                Kind::Text => ("text", None),
+                Kind::Bool => ("bool", None),
+                Kind::Date => ("date", None),
+                Kind::Timestamp => ("timestamp", None),
+                Kind::Null => ("null", None),
+            };
+            let mut j = json!({
+                "kind": kind,
+                "unit": t.unit,
+                "currency": t.currency,
+                "nullable": t.nullable,
+            });
+            if let Some((p, s)) = shape {
+                j["precision"] = json!(p);
+                j["scale"] = json!(s);
+            }
+            (id, j)
+        })
+        .collect();
+    let mut out = json!({
+        "valid": !diags.iter().any(|d| d.severity() == Severity::Error),
+        "diagnostics": diagnostics,
+        "metric_types": metric_types,
+    });
+    if let Some(id) = args.get("metric").and_then(|m| m.as_str()) {
+        let l = def
+            .lineage(id)
+            .ok_or_else(|| format!("metric not found: {id}"))?;
+        out["lineage"] = json!({
+            "metric": id,
+            "properties": l.properties.iter().map(|(c, p)| json!([c, p])).collect::<Vec<_>>(),
+            "metrics": l.metrics,
+        });
+    }
+    Ok(out)
 }
 
 /// GET /api/v1/ontology — the active ontology, exactly as the compiler sees
@@ -919,8 +1045,10 @@ pub(crate) fn save_ontology(k: &Kernel, args: &J, op: SaveOp) -> Result<J, Strin
     // the server owns the origin: whatever the caller sent is replaced below
     props.remove("origin");
     props.remove("origin_inferred");
-    let def = aikoql_kernel::OntologyDef::from_property_map(&props)
-        .map_err(|e| format!("invalid ontology: {e}"))?;
+    let def = aikoql_kernel::OntologyDef::from_property_map(&props).map_err(|e| {
+        crate::observability::record_ontology_refusal();
+        format!("invalid ontology: {e}")
+    })?;
     // the read-then-create below must be atomic: unserialised, two first saves each see
     // "no manual ontology" and each create one, the later silently shadowing the earlier.
     // A process-local lock is enough: storage holds an exclusive file lock on the data
@@ -934,6 +1062,7 @@ pub(crate) fn save_ontology(k: &Kernel, args: &J, op: SaveOp) -> Result<J, Strin
     if inferred {
         props.insert("origin_inferred".into(), Value::Bool(true));
     }
+    let warnings = source_findings(k, &subject, tenant.as_deref(), &def, active.as_ref())?;
     let existing = active.filter(|(_, source)| *source == "manual");
     let metadata = Metadata {
         type_name: ONTOLOGY_TYPE.into(),
@@ -967,7 +1096,41 @@ pub(crate) fn save_ontology(k: &Kernel, args: &J, op: SaveOp) -> Result<J, Strin
         "source": "manual",
         "origin": origin.as_str(),
         "namespace": def.namespace,
+        "warnings": warnings,
     }))
+}
+
+/// The findings a save reports, or the refusal. A source or security finding is an error only for
+/// a mapping this save adds or changes: a source that drifted under an unchanged mapping is
+/// reported, but never blocks an unrelated edit.
+fn source_findings(
+    k: &Kernel,
+    subject: &aikoql_kernel::Subject,
+    tenant: Option<&str>,
+    def: &aikoql_kernel::OntologyDef,
+    active: Option<&(KnowledgeObject, &str)>,
+) -> Result<Vec<String>, String> {
+    use aikoql_kernel::knowledge::diagnostics::Severity;
+    let previous = active
+        .and_then(|(ko, _)| aikoql_kernel::OntologyDef::decode(&ko.properties).ok())
+        .map(|d| d.mappings)
+        .unwrap_or_default();
+    let mut found = def.diagnostics();
+    found.extend(crate::sources::checks::check(k, subject, tenant, def)?);
+    crate::observability::record_ontology_findings(&found);
+    let mut warnings = Vec::new();
+    for d in found {
+        let unchanged = d.section() == "mappings"
+            && d.element()
+                .and_then(|i| def.mappings.get(i))
+                .is_some_and(|m| previous.contains(m));
+        if d.severity() == Severity::Error && !unchanged {
+            crate::observability::record_ontology_refusal();
+            return Err(format!("invalid ontology: {d}"));
+        }
+        warnings.push(d.to_string());
+    }
+    Ok(warnings)
 }
 
 #[cfg(test)]

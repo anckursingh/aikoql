@@ -1,0 +1,9 @@
+{
+  "id": "ontology-sections-codec",
+  "pre_fix_commit": "7d6c61612d4eeae8bd7ae53e68b150d6ec5df6af",
+  "command": "cargo test -p aikoql-kernel --test ontology_definitions_codec",
+  "captured_at": "2026-12-08T16:18:44Z",
+  "captured_head": "7d6c61612d4eeae8bd7ae53e68b150d6ec5df6af",
+  "exit_code": 101,
+  "note": "Terms, metrics, dimensions, rules and constraints, and the unit, currency and decimal shape of a property, had types but no codec: the round trip lost them, nothing malformed was refused and no expression cap applied."
+}

@@ -1,0 +1,9 @@
+{
+  "id": "ontology-write-gate",
+  "pre_fix_commit": "0663815ce3e66c793806346aedd85c3c51e64e7b",
+  "command": "cargo test -p aikoql-kernel --test ontology_write_gate",
+  "captured_at": "2026-12-08T16:38:22Z",
+  "captured_head": "0663815ce3e66c793806346aedd85c3c51e64e7b",
+  "exit_code": 101,
+  "note": "The kernel write gate checked only the schema version and shared relationship names: an ontology with a mistyped metric, or an integer literal past 2^53 that Studio's JSON would round, was stored through remember and would break every later load of its scope."
+}

@@ -11,6 +11,7 @@
 //!
 //! This module is std-only and free of I/O (same policy as `kom`).
 
+use crate::knowledge::definitions::{ConstraintDef, DimensionDef, MetricDef, RuleDef, TermDef};
 use crate::knowledge::diagnostics::Diagnostic;
 use crate::knowledge::kom::*;
 use std::collections::{BTreeMap, HashMap};
@@ -160,6 +161,12 @@ pub struct PropertyDef {
     /// When `true`, a Null value is accepted for this property.
     /// When `false`, any write must provide a non-Null value of `value_type`.
     pub nullable: bool,
+    /// The unit a numeric value is measured in (`kg`, `ms`); values of two units never mix.
+    pub unit: Option<String>,
+    /// The ISO 4217 code of a money amount; amounts in two currencies never mix.
+    pub currency: Option<String>,
+    /// `(precision, scale)` when the value is a decimal of that exact shape.
+    pub decimal: Option<(u32, u32)>,
     /// Keys this server does not know, kept as stored so a save never drops them.
     pub extra: Extra,
 }
@@ -264,6 +271,11 @@ pub struct OntologyDef {
     pub relationships: BTreeMap<RelKey, RelDef>,
     pub property_defs: BTreeMap<String, PropertyDef>,
     pub mappings: Vec<MappingEntry>,
+    pub terms: Vec<TermDef>,
+    pub metrics: Vec<MetricDef>,
+    pub dimensions: Vec<DimensionDef>,
+    pub rules: Vec<RuleDef>,
+    pub constraints: Vec<ConstraintDef>,
     /// Keys this server does not know, kept as stored so a save never drops them.
     pub extra: Extra,
 }
@@ -327,10 +339,24 @@ const TOP_KEYS: &[&str] = &[
     "relationships",
     "property_defs",
     "mappings",
+    "terms",
+    "metrics",
+    "dimensions",
+    "rules",
+    "constraints",
 ];
 const CLASS_KEYS: &[&str] = &["name", "parent", "description", "properties"];
 const REL_KEYS: &[&str] = &["name", "domain", "range", "cardinality", "max_count"];
-const PROP_KEYS: &[&str] = &["name", "type", "required", "nullable"];
+const PROP_KEYS: &[&str] = &[
+    "name",
+    "type",
+    "required",
+    "nullable",
+    "unit",
+    "currency",
+    "precision",
+    "scale",
+];
 const MAPPING_KEYS: &[&str] = &[
     "source",
     "physical_type",
@@ -384,7 +410,11 @@ pub(crate) fn opt_text(
     }
 }
 
-fn opt_bool(m: &BTreeMap<String, Value>, key: &str, what: &str) -> KResult<Option<bool>> {
+pub(crate) fn opt_bool(
+    m: &BTreeMap<String, Value>,
+    key: &str,
+    what: &str,
+) -> KResult<Option<bool>> {
     match m.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(Value::Bool(b)) => Ok(Some(*b)),
@@ -393,7 +423,7 @@ fn opt_bool(m: &BTreeMap<String, Value>, key: &str, what: &str) -> KResult<Optio
 }
 
 /// Exactly an integer in `0..=u32::MAX`: never truncated, saturated or read as absent.
-fn opt_u32(m: &BTreeMap<String, Value>, key: &str, what: &str) -> KResult<Option<u32>> {
+pub(crate) fn opt_u32(m: &BTreeMap<String, Value>, key: &str, what: &str) -> KResult<Option<u32>> {
     match m.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(Value::Int(n)) => u32::try_from(*n).map(Some).map_err(|_| {
@@ -418,7 +448,11 @@ pub(crate) fn opt_list<'a>(
     }
 }
 
-fn item_map<'a>(v: &'a Value, list: &str, i: usize) -> KResult<&'a BTreeMap<String, Value>> {
+pub(crate) fn item_map<'a>(
+    v: &'a Value,
+    list: &str,
+    i: usize,
+) -> KResult<&'a BTreeMap<String, Value>> {
     match v {
         Value::Map(m) => Ok(m),
         other => Err(KError::InvalidObject(format!(
@@ -525,7 +559,8 @@ pub fn refuse_newer_ontology(ko: &KnowledgeObject, known: u32) -> KResult<()> {
 /// The write gate for one object, run on every kernel write before anything is stored.
 ///
 /// An incoming ontology must carry no `schema_version`, or one in `1..=known`, and unless
-/// `shared_relationship_names`, no relationship name on two domains. A stored head that is a newer
+/// `shared_relationship_names`, no relationship name on two domains; when `validate`, it must
+/// decode and validate. A stored head that is a newer
 /// ontology may only be written again with identical properties and its type unchanged, so nothing
 /// a newer server stored is lost.
 pub fn check_ontology_write(
@@ -533,6 +568,7 @@ pub fn check_ontology_write(
     head: Option<&KnowledgeObject>,
     known: u32,
     shared_relationship_names: bool,
+    validate: bool,
 ) -> KResult<()> {
     if let Some(h) = head {
         // the same stored content written again (a tag change, an evidence append) loses nothing
@@ -555,6 +591,11 @@ pub fn check_ontology_write(
                 Some(&incoming.koid),
                 "relationships",
             ));
+        }
+        // whichever tool writes it: an ontology that does not decode or validate would break
+        // every later load of its scope
+        if validate {
+            OntologyDef::from_property_map(&incoming.properties)?;
         }
     }
     Ok(())
@@ -656,6 +697,16 @@ impl OntologyDef {
             if pd.nullable {
                 pm.insert("nullable".into(), Value::Bool(true));
             }
+            if let Some(u) = &pd.unit {
+                pm.insert("unit".into(), Value::Text(u.clone()));
+            }
+            if let Some(c) = &pd.currency {
+                pm.insert("currency".into(), Value::Text(c.clone()));
+            }
+            if let Some((p, sc)) = pd.decimal {
+                pm.insert("precision".into(), Value::Int(i64::from(p)));
+                pm.insert("scale".into(), Value::Int(i64::from(sc)));
+            }
             props_list.push(Value::Map(pm));
         }
         m.insert("property_defs".into(), Value::List(props_list));
@@ -725,6 +776,14 @@ impl OntologyDef {
         }
         m.insert("mappings".into(), Value::List(map_list));
 
+        crate::knowledge::definitions::encode_sections(
+            &mut m,
+            &self.terms,
+            &self.metrics,
+            &self.dimensions,
+            &self.rules,
+            &self.constraints,
+        );
         m
     }
 
@@ -737,6 +796,13 @@ impl OntologyDef {
     /// one designed exception: a link or an assertion missing one of its
     /// fields is dropped whole, never half-applied.
     pub fn from_property_map(props: &PropertyMap) -> KResult<OntologyDef> {
+        let def = Self::decode(props)?;
+        def.validate()?;
+        Ok(def)
+    }
+
+    /// Decode exactly what is stored, without checking that its parts agree (see [`Self::validate`]).
+    pub fn decode(props: &PropertyMap) -> KResult<OntologyDef> {
         let namespace =
             opt_text(props, "namespace", "ontology")?.unwrap_or_else(|| "default".into());
         let version = opt_text(props, "version", "ontology")?.unwrap_or_else(|| "1.0".into());
@@ -820,6 +886,25 @@ impl OntologyDef {
             let required = opt_bool(pm, "required", &what)?.unwrap_or(false);
             // absent in ontologies stored before the field was encoded
             let nullable = opt_bool(pm, "nullable", &what)?.unwrap_or(false);
+            let unit = opt_text(pm, "unit", &what)?;
+            let currency = opt_text(pm, "currency", &what)?;
+            let decimal = match (
+                opt_u32(pm, "precision", &what)?,
+                opt_u32(pm, "scale", &what)?,
+            ) {
+                (None, None) => None,
+                (Some(p), Some(sc)) if (1..=38).contains(&p) && sc <= p => Some((p, sc)),
+                (Some(_), Some(_)) => {
+                    return Err(KError::InvalidObject(format!(
+                        "{what}: precision must be 1..=38 and scale at most the precision"
+                    )))
+                }
+                _ => {
+                    return Err(KError::InvalidObject(format!(
+                        "{what}: a decimal needs both precision and scale"
+                    )))
+                }
+            };
             property_defs.insert(
                 name.clone(),
                 PropertyDef {
@@ -827,6 +912,9 @@ impl OntologyDef {
                     value_type,
                     required,
                     nullable,
+                    unit,
+                    currency,
+                    decimal,
                     extra: Extra::unknown(pm, PROP_KEYS),
                 },
             );
@@ -910,7 +998,13 @@ impl OntologyDef {
             });
         }
 
+        let sections = crate::knowledge::definitions::decode_sections(props)?;
         let def = OntologyDef {
+            terms: sections.terms,
+            metrics: sections.metrics,
+            dimensions: sections.dimensions,
+            rules: sections.rules,
+            constraints: sections.constraints,
             namespace,
             version,
             classes,
@@ -922,7 +1016,6 @@ impl OntologyDef {
             origin_inferred,
             extra: Extra::unknown(props, TOP_KEYS),
         };
-        def.validate()?;
         Ok(def)
     }
 
@@ -935,6 +1028,21 @@ impl OntologyDef {
             )));
         }
         Self::from_property_map(&ko.properties)
+    }
+
+    /// Every finding about the terms, metrics, dimensions, rules and constraints, in a fixed order.
+    pub fn diagnostics(&self) -> Vec<Diagnostic> {
+        crate::knowledge::validate::diagnostics(self)
+    }
+
+    /// The result type of every metric that type-checks, by id.
+    pub fn metric_types(&self) -> BTreeMap<String, crate::knowledge::metric::SemType> {
+        crate::knowledge::metric_check::check(self).types
+    }
+
+    /// What each metric reads, down to properties, through every metric it refers to.
+    pub fn lineage(&self, metric: &str) -> Option<crate::knowledge::metric::Lineage> {
+        crate::knowledge::metric_check::lineage(self, metric)
     }
 
     /// Validate the ontology definition for internal consistency.
@@ -1025,7 +1133,7 @@ impl OntologyDef {
             }
         }
 
-        Ok(())
+        crate::knowledge::validate::refuse_errors(&self.diagnostics())
     }
 }
 

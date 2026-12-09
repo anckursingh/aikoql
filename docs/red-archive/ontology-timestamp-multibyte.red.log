@@ -1,0 +1,27 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.36s
+     Running tests/ontology_metric_fuzz.rs (target/debug/deps/ontology_metric_fuzz-2b93bc42a9411f94)
+
+running 1 test
+test a_stored_timestamp_with_a_multibyte_character_is_refused_not_a_panic ... FAILED
+
+failures:
+
+---- a_stored_timestamp_with_a_multibyte_character_is_refused_not_a_panic stdout ----
+
+thread 'a_stored_timestamp_with_a_multibyte_character_is_refused_not_a_panic' (30922102) panicked at /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library/core/src/str/mod.rs:862:21:
+end byte index 1 is not a char boundary; it is inside 'é' (bytes 0..2 of string)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+thread 'a_stored_timestamp_with_a_multibyte_character_is_refused_not_a_panic' (30922102) panicked at crates/kernel/tests/ontology_metric_fuzz.rs:251:9:
+assertion `left == right` failed: "2024-01-01Té12345" must be refused without a panic
+  left: None
+ right: Some(true)
+
+
+failures:
+    a_stored_timestamp_with_a_multibyte_character_is_refused_not_a_panic
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test ontology_metric_fuzz`
+EXIT=101

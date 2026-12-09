@@ -1,0 +1,9 @@
+{
+  "id": "ontology-metric-graph-grain",
+  "pre_fix_commit": "add72982f8a903a46d4d9591b1030c641951c426",
+  "command": "cargo test --no-fail-fast -p aikoql-kernel --test ontology_metric_graph --test ontology_metric_grain",
+  "captured_at": "2026-12-08T16:32:08Z",
+  "captured_head": "add72982f8a903a46d4d9591b1030c641951c426",
+  "exit_code": 101,
+  "note": "Metric reference cycles, looping or dangling dimension levels, empty or wrong grains, aggregation classes that contradicted their expressions, sums of non-additive metrics, sums of semi-additive metrics across their forbidden dimension and derived metrics mixing grains were all accepted, and no lineage was computed. The ten-thousand-metric chain already checked on a 256 KiB stack. After the RED, lineage became an on-demand call (lineage(id)) instead of a map of every metric's lineage, which grows with the square of a chain's length."
+}

@@ -1,0 +1,29 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.09s
+     Running tests/ontology_write_gate.rs (target/debug/deps/ontology_write_gate-c714a7063a6914a2)
+
+running 2 tests
+test an_integer_literal_past_what_studio_can_round_trip_is_refused ... FAILED
+test a_remembered_ontology_that_does_not_validate_is_refused ... FAILED
+
+failures:
+
+---- an_integer_literal_past_what_studio_can_round_trip_is_refused stdout ----
+
+thread 'an_integer_literal_past_what_studio_can_round_trip_is_refused' (30374209) panicked at crates/kernel/tests/ontology_write_gate.rs:85:45:
+refused: KOID(00000000271000000001000000c0ffee)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- a_remembered_ontology_that_does_not_validate_is_refused stdout ----
+
+thread 'a_remembered_ontology_that_does_not_validate_is_refused' (30374208) panicked at crates/kernel/tests/ontology_write_gate.rs:59:48:
+refused: KOID(00000000271000000001000000c0ffee)
+
+
+failures:
+    a_remembered_ontology_that_does_not_validate_is_refused
+    an_integer_literal_past_what_studio_can_round_trip_is_refused
+
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test ontology_write_gate`
+EXIT=101

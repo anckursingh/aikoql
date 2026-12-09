@@ -1,0 +1,9 @@
+{
+  "id": "ontology-validate-surface",
+  "pre_fix_commit": "85f0a9fe4e48bed5ae5f9e4fea05b2d98a8ea207",
+  "command": "cargo test -p aikoql --bin aikoql validate",
+  "captured_at": "2026-12-08T17:05:21Z",
+  "captured_head": "85f0a9fe4e48bed5ae5f9e4fea05b2d98a8ea207",
+  "exit_code": 101,
+  "note": "Four tests fail against a stub: the tool is not listed, the stub returns an error for the active ontology and for a draft, and the REST route is not found."
+}

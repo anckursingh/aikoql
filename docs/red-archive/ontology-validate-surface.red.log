@@ -1,0 +1,51 @@
+   Compiling aikoql v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-kb/crates/services/api/mcp)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.53s
+     Running unittests src/main.rs (target/debug/deps/aikoql-b437100c8b8cee05)
+
+running 9 tests
+test tools::ingestion::compile_bound_tests::the_text_limit_argument_is_validated ... ok
+test tools::ingestion::compile_bound_tests::the_limit_argument_is_validated ... ok
+test sources::config_tests::a_plain_entry_validates_and_defaults_are_the_documented_ones ... ok
+test sources::checks::tests::validate_is_a_registered_tool ... FAILED
+test sources::checks::tests::validate_reports_the_active_ontologys_findings_types_and_lineage ... FAILED
+test chat::tests::question_length_is_validated_before_anything_else ... ok
+test config::tests::sources_from_toml_parse_validate_and_reject_typos ... ok
+test sources::checks::tests::validate_checks_a_draft_without_saving_it ... FAILED
+test api_rest::tests::validate_route_reports_without_writing ... FAILED
+
+failures:
+
+---- sources::checks::tests::validate_is_a_registered_tool stdout ----
+
+thread 'sources::checks::tests::validate_is_a_registered_tool' (30463777) panicked at crates/services/api/mcp/src/sources/checks.rs:877:14:
+listed
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- sources::checks::tests::validate_reports_the_active_ontologys_findings_types_and_lineage stdout ----
+
+thread 'sources::checks::tests::validate_reports_the_active_ontologys_findings_types_and_lineage' (30463778) panicked at crates/services/api/mcp/src/sources/checks.rs:794:48:
+validated: "not implemented"
+
+---- sources::checks::tests::validate_checks_a_draft_without_saving_it stdout ----
+
+thread 'sources::checks::tests::validate_checks_a_draft_without_saving_it' (30463776) panicked at crates/services/api/mcp/src/sources/checks.rs:842:75:
+validated: "not implemented"
+
+---- api_rest::tests::validate_route_reports_without_writing stdout ----
+
+thread 'api_rest::tests::validate_route_reports_without_writing' (30463773) panicked at crates/services/api/mcp/src/api_rest.rs:1165:9:
+assertion `left == right` failed: {"error":"Not Found"}
+  left: "404 Not Found"
+ right: "200 OK"
+
+
+failures:
+    api_rest::tests::validate_route_reports_without_writing
+    sources::checks::tests::validate_checks_a_draft_without_saving_it
+    sources::checks::tests::validate_is_a_registered_tool
+    sources::checks::tests::validate_reports_the_active_ontologys_findings_types_and_lineage
+
+test result: FAILED. 5 passed; 4 failed; 0 ignored; 0 measured; 693 filtered out; finished in 0.07s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101
