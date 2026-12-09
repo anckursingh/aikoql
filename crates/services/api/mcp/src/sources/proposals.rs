@@ -1780,6 +1780,60 @@ mod tests {
         );
     }
 
+    /// A reviewer reads the discovery records of their own tenant, so they can decide on them; a
+    /// reviewer of another tenant, or a reader without the role, reads none of them.
+    #[test]
+    fn only_the_tenants_reviewers_read_its_discovery_records() {
+        use crate::sources::service::tool_sources_discover;
+        use crate::sources::testkit::{conn, crm_db, shop_db, sqlite_source};
+        use crate::sources::with_test_sources;
+        let (crm, shop) = (crm_db("rev-crm"), shop_db("rev-shop"));
+        let _serial = crate::http::ontology_serial();
+        with_test_sources(
+            vec![
+                sqlite_source("crm", Some("acme")),
+                sqlite_source("shop", Some("acme")),
+            ],
+            vec![("crm".into(), conn(&crm)), ("shop".into(), conn(&shop))],
+            || {
+                let k = kernel();
+                for s in ["crm", "shop"] {
+                    tool_sources_discover(
+                        &k,
+                        &serde_json::json!({"source": s, "tenant": "acme"}),
+                        "x",
+                    )
+                    .unwrap();
+                }
+                tool_sources_proposals(
+                    &k,
+                    &serde_json::json!({"sources": ["crm", "shop"], "tenant": "acme",
+                        "subject": "admin", "roles": ["admin"]}),
+                    "x",
+                )
+                .unwrap();
+                let ids: Vec<KOID> = [PROPOSAL_TYPE, EVIDENCE_TYPE, RUN_TYPE]
+                    .iter()
+                    .flat_map(|ty| stored(&k, Some("acme"), ty))
+                    .filter(|ko| ko.metadata.tenant.as_deref() == Some("acme"))
+                    .map(|ko| ko.koid)
+                    .collect();
+                assert!(ids.len() > 5, "{}", ids.len());
+                let reads = |s: crate::Subject| {
+                    ids.iter().filter(|id| k.get(s.clone(), id).is_ok()).count()
+                };
+                let as_ = |name: &str, roles: &[&str], tenant: &str| {
+                    crate::Subject::with_roles(name, roles).in_tenant(tenant)
+                };
+                assert_eq!(reads(as_("bob", &["ontology-reviewer"], "acme")), ids.len());
+                assert_eq!(reads(as_("eve", &["ontology-reviewer"], "globex")), 0);
+                assert_eq!(reads(as_("eve", &["admin"], "globex")), 0);
+                assert_eq!(reads(as_("carol", &["viewer"], "acme")), 0);
+                assert_eq!(reads(as_("dan", &["editor"], "acme")), 0);
+            },
+        );
+    }
+
     /// A model fake for the route: records every request, answers `enumeration` for the first column
     /// asked about, or blocks until the test releases it.
     struct FakeTypeModel {
