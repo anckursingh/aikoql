@@ -1184,3 +1184,29 @@ fn prepare_refuses_what_the_ontology_refuses() {
         "{grouped}"
     );
 }
+
+/// After a JOIN, ORDER BY and GROUP BY read the left row: a key only the joined class has would
+/// read null on every row, so it is refused (AIKOQL1037) rather than answered in scan order or as
+/// one null group. A key the left class has still runs.
+#[test]
+fn ordering_or_grouping_by_a_joined_class_field_is_refused() {
+    let _serial = crate::http::ontology_serial();
+    let k = two_source_store("join-right-key");
+    for q in [
+        "MATCH Order JOIN Customer ON customer_key == key ORDER BY name RETURN *",
+        "MATCH Order JOIN Customer ON customer_key == key ORDER BY full_name RETURN *",
+        "MATCH Order LEFT JOIN Customer ON customer_key == key GROUP BY email, COUNT(*) RETURN *",
+        "MATCH Order JOIN Customer ON customer_key == key GROUP BY customer_key, COUNT(name) RETURN *",
+    ] {
+        let reply = rest(&k, q, &admin(), Mode::Semantic);
+        let e = reply["error"].as_str().unwrap_or_else(|| panic!("{q}: {reply}"));
+        assert!(e.contains("AIKOQL1037"), "{q}: {e}");
+    }
+    let ok = rest(
+        &k,
+        "MATCH Order JOIN Customer ON customer_key == key ORDER BY number RETURN *",
+        &admin(),
+        Mode::Semantic,
+    );
+    assert!(ok["results"].is_array(), "{ok}");
+}
