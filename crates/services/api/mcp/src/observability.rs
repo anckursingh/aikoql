@@ -241,6 +241,12 @@ pub(crate) fn prometheus_ontology_metrics() -> String {
     )
 }
 
+/// Governance acts on the ontology, by act and outcome.
+#[allow(dead_code)] // scraped once counted
+pub(crate) fn prometheus_governance_metrics() -> String {
+    String::new()
+}
+
 /// A persistent, size-rotated log file. Every line the server logs also lands here, so what
 /// happened is still on disk after a restart, a crash or a closed terminal.
 #[derive(Clone)]

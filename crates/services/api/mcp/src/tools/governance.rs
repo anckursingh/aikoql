@@ -1434,4 +1434,66 @@ mod tests {
             },
         );
     }
+
+    /// Every governance act counts once, by act and outcome; the labels are fixed words, never
+    /// ontology content.
+    #[test]
+    fn governance_acts_are_counted() {
+        use super::{tool_certify_element, tool_review_proposal, tool_rollback_ontology};
+        let _serial = crate::http::ontology_serial();
+        let k = kernel();
+        let count = |text: &str, act: &str, outcome: &str| -> u64 {
+            let line =
+                format!("aikoql_ontology_governance_total{{act=\"{act}\",outcome=\"{outcome}\"}} ");
+            text.lines()
+                .find_map(|l| l.strip_prefix(&line))
+                .and_then(|v| v.trim().parse().ok())
+                .unwrap_or_else(|| panic!("no {line} in {text}"))
+        };
+        let before = crate::observability::prometheus_governance_metrics();
+        let v1 = save(&k, Some("acme"), &["A"], None);
+        save(&k, Some("acme"), &["A", "B"], v1["version"].as_u64());
+        tool_rollback_ontology(
+            &k,
+            &with(
+                &admin(Some("acme")),
+                json!({"to_version": 1, "expected_version": 2}),
+            ),
+        )
+        .unwrap();
+        let cert = json!({"section": "classes", "element": "A", "kind": "certify", "level": "gold", "valid_for_days": 1});
+        tool_certify_element(&k, &with(&admin(Some("acme")), cert.clone())).unwrap();
+        tool_certify_element(&k, &with(&admin(Some("acme")), cert)).expect_err("twice");
+        tool_review_proposal(
+            &k,
+            &with(
+                &admin(Some("acme")),
+                json!({"proposal": "00000000271000000099000000c0ffee", "kind": "approve"}),
+            ),
+        )
+        .expect_err("nothing there");
+        let after = crate::observability::prometheus_governance_metrics();
+        for (act, outcome, n) in [
+            ("publish", "ok", 2),
+            ("rollback", "ok", 1),
+            ("certify", "ok", 1),
+            ("certify", "refused", 1),
+            ("review", "refused", 1),
+        ] {
+            assert!(
+                count(&after, act, outcome) >= count(&before, act, outcome) + n,
+                "{act} {outcome}: {after}"
+            );
+        }
+        // every line renders from the start, and nothing else is a label
+        for act in ["publish", "rollback", "adopt", "review", "certify"] {
+            for outcome in ["ok", "refused"] {
+                count(&after, act, outcome);
+            }
+        }
+        assert!(
+            !after.contains("acme") && !after.contains("\"A\""),
+            "{after}"
+        );
+    }
 }
