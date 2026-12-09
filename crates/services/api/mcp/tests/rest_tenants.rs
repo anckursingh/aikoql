@@ -209,6 +209,9 @@ fn a_user_reaches_only_the_tenants_they_were_given() {
     );
     assert_eq!(r.status, 200, "{}", r.body);
     assert!(r.body.contains("ZqHiddenClass"), "{}", r.body);
+    // and is shown the per-type breakdown, which counts every tenant's types
+    let r = http(port, "GET", "/api/v1/metrics-info", &token, "");
+    assert!(r.body.contains("ZqHiddenNote"), "{}", r.body);
     // and is offered every tenant the data holds
     let r = http(port, "GET", "/api/v1/tenants", &token, "");
     assert_eq!(r.status, 200, "{}", r.body);

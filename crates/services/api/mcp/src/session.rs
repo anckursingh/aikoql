@@ -373,6 +373,13 @@ pub(crate) fn inject_for_session(args: &J, session: &McpSession) -> J {
     }
 }
 
+/// Is the caller the platform's own view: an admin, or the local operator (no roles, and not a
+/// network call: the server marks every one of those, and a user left with no roles is no one)?
+pub(crate) fn platform_caller(args: &J) -> bool {
+    let roles = subject_of(args).roles;
+    roles.iter().any(|r| r == "admin") || (roles.is_empty() && !crate::confine::is_confined(args))
+}
+
 pub(crate) fn subject_of(args: &J) -> Subject {
     let name = args
         .get("subject")

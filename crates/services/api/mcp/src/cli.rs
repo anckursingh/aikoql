@@ -917,7 +917,7 @@ pub(crate) fn dispatch(args: &[String], subcmd: Option<&str>, subcmd_idx: Option
             let db = arg_after.unwrap_or(DEFAULT_DB_PATH);
             run_verb(db, |k, _admin| {
                 let health = crate::tools::admin::tool_health(k)?;
-                let metrics = crate::tools::admin::tool_metrics(k)?;
+                let metrics = crate::tools::admin::tool_metrics(k, &json!({}))?;
                 let abi = crate::tools::admin::tool_abi_version(k)?;
                 Ok(json!({"health": health, "metrics": metrics, "abi_version": abi}))
             });

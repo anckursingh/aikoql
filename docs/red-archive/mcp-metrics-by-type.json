@@ -1,0 +1,9 @@
+{
+  "id": "mcp-metrics-by-type",
+  "pre_fix_commit": "dd4f8bb7cb75e24ad72e29f01a09fbbe44dcb962",
+  "command": "cargo test -p aikoql --bin aikoql the_metrics_type",
+  "captured_at": "2026-12-09T04:46:28Z",
+  "captured_head": "dd4f8bb7cb75e24ad72e29f01a09fbbe44dcb962",
+  "exit_code": 101,
+  "note": "The MCP metrics tool counted objects of every type across all tenants and returned the breakdown to any caller, so a viewer, or an admin confined to one tenant, learned other tenants' type names. REST and MCP now share one rule: only an admin naming no tenant, or the local operator, sees it."
+}

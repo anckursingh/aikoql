@@ -1,0 +1,36 @@
+   Compiling aikoql v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/rest-tenant/crates/services/api/mcp)
+warning: unused doc comment
+    --> crates/services/api/mcp/src/api_rest.rs:2682:5
+     |
+2682 | /     /// Every `(method, path)` the router matches, read from this file so a new route is covered
+2683 | |     /// without editing the test. A prefix route gets a sample path under its prefix.
+     | |_____--------------------------------------------------------------------------------^
+     |       |
+     |       rustdoc does not generate documentation for macro invocations
+     |
+     = help: to document an item produced by a macro, the macro must produce the documentation as part of its expansion
+     = note: `#[warn(unused_doc_comments)]` (part of `#[warn(unused)]`) on by default
+
+warning: `aikoql` (bin "aikoql" test) generated 1 warning
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.42s
+     Running unittests src/main.rs (target/debug/deps/aikoql-b437100c8b8cee05)
+
+running 1 test
+test tests::the_metrics_type_breakdown_is_only_for_the_platform_view ... FAILED
+
+failures:
+
+---- tests::the_metrics_type_breakdown_is_only_for_the_platform_view stdout ----
+
+thread 'tests::the_metrics_type_breakdown_is_only_for_the_platform_view' (32033617) panicked at crates/services/api/mcp/src/tests.rs:1500:5:
+a viewer
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    tests::the_metrics_type_breakdown_is_only_for_the_platform_view
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 716 filtered out; finished in 0.20s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

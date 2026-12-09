@@ -705,13 +705,6 @@ fn discovery_subject(tenant: &Option<String>) -> Subject {
     .internal()
 }
 
-/// Is the caller the platform's own view: an admin, or the local operator (no roles, and not a
-/// network call: the server marks every one of those, and a user left with no roles is no one)?
-fn platform_caller(args: &J) -> bool {
-    let roles = crate::session::subject_of(args).roles;
-    roles.iter().any(|r| r == "admin") || (roles.is_empty() && !crate::confine::is_confined(args))
-}
-
 /// May discovery read `ko`? A tenant scope is confined by the kernel; with no tenant named, only the
 /// platform view reads every tenant, and anyone else the untenanted rows.
 fn discovery_sees(args: &J, tenant: &Option<String>, ko: &KnowledgeObject) -> bool {

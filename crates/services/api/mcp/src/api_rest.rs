@@ -175,16 +175,8 @@ fn route_inner(
         // metrics, and login live in the root-level handler.
         ("GET", "/api/v1/openapi.json") => openapi_spec(),
         ("GET", "/api/v1/abi-version") => tool_abi_version(k),
-        ("GET", "/api/v1/metrics-info") => {
-            let mut m = tool_metrics(k)?;
-            // the type breakdown names every tenant's types: only an admin is shown it
-            let admin = crate::http::validate_token(token, sessions)
-                .is_some_and(|s| s.roles.iter().any(|r| r == "admin"));
-            if let (false, Some(o)) = (admin, m.as_object_mut()) {
-                o.remove("by_type");
-            }
-            Ok(m)
-        }
+        // the caller's live roles decide whether it sees the per-type breakdown
+        ("GET", "/api/v1/metrics-info") => tool_metrics(k, &args()),
         ("GET", "/api/v1/audit") => {
             need_auth()?;
             tool_audit_report(k)
@@ -2679,8 +2671,8 @@ mod tests {
         m3_cleanup(k, db);
     }
 
-    /// Every `(method, path)` the router matches, read from this file so a new route is covered
-    /// without editing the test. A prefix route gets a sample path under its prefix.
+    // every `(method, path)` the router matches, read from this file: a new route is covered
+    // without editing the test
     include!("../tests/common/routes.rs");
 
     /// A router in the shape rustfmt gives the real one.
