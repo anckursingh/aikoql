@@ -3180,6 +3180,55 @@ mod tests {
         );
     }
 
+    /// A source is named, never addressed: a host, URL, DSN or path in the name is a name no
+    /// source has, and a source of one tenant is not found under another.
+    #[test]
+    fn a_host_url_or_path_as_the_source_name_is_never_dialed() {
+        use crate::sources::testkit::*;
+        let (k, db) = m3_kernel("sources-ssrf");
+        let crm = crm_db("ssrf");
+        crate::sources::with_test_sources(
+            vec![sqlite_source("crm", Some("acme"))],
+            vec![("crm".into(), conn(&crm))],
+            || {
+                let path = crm.to_string_lossy().to_string();
+                for name in [
+                    "127.0.0.1:5432",
+                    "http://169.254.169.254/latest/meta-data",
+                    "postgres://aikoql@10.0.0.1/knowledge",
+                    "host=127.0.0.1 port=5433",
+                    "../../etc/passwd",
+                    path.as_str(),
+                    "crm/../crm",
+                ] {
+                    for route in ["/api/v1/sources/discover", "/api/v1/sources/import"] {
+                        let body = serde_json::json!({"source": name, "tenant": "acme", "containers": ["customers"]});
+                        let (st, out) = m3_call(&k, &db, "POST", route, body);
+                        assert!(
+                            st.starts_with("404") || st.starts_with("400"),
+                            "{route} {name}: {st} {out}"
+                        );
+                    }
+                }
+                // the configured source, under another tenant, does not exist
+                let (st, out) = m3_call(
+                    &k,
+                    &db,
+                    "POST",
+                    "/api/v1/sources/discover",
+                    serde_json::json!({"source": "crm", "tenant": "globex"}),
+                );
+                assert!(st.starts_with("404"), "{st} {out}");
+                assert!(
+                    crate::sources::store::latest_snapshot(&k, &sqlite_source("crm", Some("acme")))
+                        .unwrap()
+                        .is_none(),
+                    "nothing was read"
+                );
+            },
+        );
+    }
+
     #[test]
     fn sources_routes_map_errors_to_the_right_statuses() {
         use crate::sources::testkit::*;
