@@ -2698,6 +2698,19 @@ mod tests {
     }
 
     #[test]
+    fn the_route_reader_refuses_an_arm_of_alternatives() {
+        // read as its first route only, the others would go unchecked: refused on one line or wrapped
+        for arm in [
+            "        (\"GET\", \"/api/v1/a\") | (\"POST\", \"/api/v1/b\") => z(),\n",
+            "        (\"GET\", \"/api/v1/a\")\n        | (\"POST\", \"/api/v1/b\") => z(),\n",
+        ] {
+            let src = router(arm);
+            let read = std::panic::catch_unwind(|| every_route(&src));
+            assert!(read.is_err(), "{arm:?} was read as {read:?}");
+        }
+    }
+
+    #[test]
     #[should_panic(expected = "cannot read the route")]
     fn the_route_reader_refuses_an_arm_it_cannot_read() {
         // a path built at run time: the reader cannot know it, so it must not skip it
