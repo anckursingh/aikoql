@@ -354,7 +354,16 @@ pub(crate) fn seal(
     }
 
     // the change, from the head read under the write lock
-    let new = OntologyDef::from_property_map(batch[o].props)?;
+    let mut new = OntologyDef::from_property_map(batch[o].props)?;
+    // certification is recorded by a reviewer (`Kernel::certify`), never claimed in a definition
+    if new.metrics.iter().any(|m| m.certification.is_some()) {
+        for m in &mut new.metrics {
+            m.certification = None;
+        }
+        if let Some(metrics) = new.to_property_map().remove("metrics") {
+            batch[o].props.insert("metrics".into(), metrics);
+        }
+    }
     let head = batch[o].head;
     let previous = head.map(|h| {
         text(&h.properties, "semantic_version")
@@ -614,7 +623,10 @@ fn int(props: &PropertyMap, key: &str) -> Option<i64> {
 
 /// A digest of one element's definition, so a later version that changes it is noticed.
 fn element_digest(element: &PropertyMap) -> String {
-    let bytes = super::codec::encode_value(&Value::Map(element.clone()));
+    let mut element = element.clone();
+    // a certification text stored before claims were stripped says nothing about the definition
+    element.remove("certification");
+    let bytes = super::codec::encode_value(&Value::Map(element));
     Sha256::digest(bytes)
         .iter()
         .map(|b| format!("{b:02x}"))

@@ -1,0 +1,9 @@
+{
+  "id": "gov-certification-claim",
+  "pre_fix_commit": "393d42bc1433b6b8b2b1d20894e869b15f1ea768",
+  "command": "cargo test -p aikoql-kernel --test ontology_certification a_definition",
+  "captured_at": "2026-12-09T08:51:42Z",
+  "captured_head": "393d42bc1433b6b8b2b1d20894e869b15f1ea768",
+  "exit_code": 101,
+  "note": "A metric's certification text was stored as the caller sent it, so an editor could claim certification without a reviewer. RED: the claimed 'gold' was stored."
+}
