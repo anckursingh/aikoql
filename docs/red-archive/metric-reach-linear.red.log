@@ -1,0 +1,24 @@
+   Compiling aikoql-kernel v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/governance/crates/kernel)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.63s
+     Running tests/ontology_metric_graph.rs (target/debug/deps/ontology_metric_graph-aa6a9fba878fed0f)
+
+running 2 tests
+test metrics_reading_agrees_with_lineage ... ok
+test metrics_reading_asks_about_each_read_once ... FAILED
+
+failures:
+
+---- metrics_reading_asks_about_each_read_once stdout ----
+
+thread 'metrics_reading_asks_about_each_read_once' (32898706) panicked at crates/kernel/tests/ontology_metric_graph.rs:205:5:
+asked 2001000 times for 2000 direct reads
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    metrics_reading_asks_about_each_read_once
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 4 filtered out; finished in 10.80s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test ontology_metric_graph`
+EXIT=101

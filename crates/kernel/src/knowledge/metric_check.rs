@@ -710,24 +710,57 @@ impl Cx<'_> {
     }
 }
 
-/// The positions of the metrics whose lineage reads a property `hit` accepts.
+/// The positions of the metrics whose lineage reads a property `hit` accepts. Each metric's own
+/// reads are asked about once, and a hit spreads back along the references to it, so the cost is
+/// linear in the definitions however long the chains. A repeated id resolves to its first metric,
+/// as in [`lineage`].
 pub(crate) fn metrics_reading<E>(
     def: &OntologyDef,
     mut hit: impl FnMut(&str, &str) -> Result<bool, E>,
 ) -> Result<BTreeSet<usize>, E> {
-    let mut out = BTreeSet::new();
+    let mut first: BTreeMap<&str, usize> = BTreeMap::new();
     for (i, m) in def.metrics.iter().enumerate() {
-        let Some(l) = lineage(def, &m.id) else {
-            continue;
-        };
-        for (c, p) in &l.properties {
-            if hit(c, p)? {
-                out.insert(i);
-                break;
+        first.entry(m.id.as_str()).or_insert(i);
+    }
+    let mut referrers: Vec<Vec<usize>> = vec![Vec::new(); def.metrics.len()];
+    let mut reads = vec![false; def.metrics.len()];
+    let mut asked: BTreeSet<(&str, &str)> = BTreeSet::new();
+    let mut answers: BTreeSet<(&str, &str)> = BTreeSet::new();
+    for &i in first.values() {
+        let m = &def.metrics[i];
+        for n in std::iter::once(&m.expression)
+            .chain(m.filters.iter())
+            .flat_map(nodes)
+        {
+            match n {
+                MetricExpr::Property { class, property } => {
+                    let key = (class.as_str(), property.as_str());
+                    if asked.insert(key) && hit(class, property)? {
+                        answers.insert(key);
+                    }
+                    reads[i] |= answers.contains(&key);
+                }
+                MetricExpr::Metric(r) => {
+                    if let Some(&j) = first.get(r.as_str()) {
+                        referrers[j].push(i);
+                    }
+                }
+                _ => {}
             }
         }
     }
-    Ok(out)
+    let mut stack: Vec<usize> = (0..reads.len()).filter(|&i| reads[i]).collect();
+    while let Some(j) = stack.pop() {
+        for &i in &referrers[j] {
+            if !reads[i] {
+                reads[i] = true;
+                stack.push(i);
+            }
+        }
+    }
+    Ok((0..def.metrics.len())
+        .filter(|&i| reads[first[def.metrics[i].id.as_str()]])
+        .collect())
 }
 
 /// What metric `id` reads, through every metric it refers to; `None` if no metric has that id.

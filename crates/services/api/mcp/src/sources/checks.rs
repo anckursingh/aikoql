@@ -38,16 +38,10 @@ pub(crate) fn check(
         }
     }
     let mut masks: HashMap<String, PropertyMask> = HashMap::new();
-    for (i, m) in def.metrics.iter().enumerate() {
-        let Some(lineage) = def.lineage(&m.id) else {
-            continue;
-        };
-        for (class, prop) in &lineage.properties {
-            if hidden(k, subject, tenant, def, class, prop, &mut masks)? {
-                out.push(diagnostic("ONT-SEC-002", "metrics").at(i));
-                break;
-            }
-        }
+    let reading = def
+        .metrics_reading(|class, prop| hidden(k, subject, tenant, def, class, prop, &mut masks))?;
+    for i in reading {
+        out.push(diagnostic("ONT-SEC-002", "metrics").at(i));
     }
     Ok(out)
 }
