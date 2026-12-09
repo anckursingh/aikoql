@@ -648,4 +648,67 @@ mod tests {
         new.containers.retain(|c| c.name != "orders");
         assert_eq!(diff_metadata(&old, &new).removed_containers, ["orders"]);
     }
+
+    /// Two same-named tables in different schemas, as discovery names them (`orders` in public,
+    /// `archive:orders`): each changes, is added or is removed on its own; a table that moves schema
+    /// is one removed and one added; swapping their columns changes the fingerprint.
+    fn two_schemas() -> ConnectorMetadata {
+        let mut m = meta();
+        m.containers.clear();
+        m.references.clear();
+        for (name, schema, cols) in [
+            ("orders", "public", [("id", "int"), ("total", "numeric")]),
+            (
+                "archive:orders",
+                "archive",
+                [("ref", "text"), ("closed", "date")],
+            ),
+        ] {
+            m.containers.push(ContainerInfo {
+                name: name.into(),
+                schema: Some(schema.into()),
+                fields: cols.iter().map(|(n, t)| field(n, t)).collect(),
+                ..Default::default()
+            });
+        }
+        m
+    }
+
+    #[test]
+    fn same_named_tables_of_two_schemas_diff_apart() {
+        let old = two_schemas();
+        let mut new = two_schemas();
+        new.containers[1].fields[1].data_type = "timestamp".into();
+        let d = diff_metadata(&old, &new);
+        assert_eq!(d.changed.len(), 1, "{d:?}");
+        assert_eq!(d.changed[0].name, "archive:orders");
+        assert_eq!(
+            d.changed[0].type_changes,
+            [(
+                "closed".to_string(),
+                "date".to_string(),
+                "timestamp".to_string()
+            )]
+        );
+        // the public table moves to the archive schema: one removed, one added
+        let mut moved = two_schemas();
+        moved.containers.remove(1);
+        let mut moved_to = moved.clone();
+        moved_to.containers[0].name = "archive:orders".into();
+        moved_to.containers[0].schema = Some("archive".into());
+        let d = diff_metadata(&moved, &moved_to);
+        assert_eq!(
+            (d.removed_containers, d.added_containers),
+            (
+                vec!["orders".to_string()],
+                vec!["archive:orders".to_string()]
+            )
+        );
+        // the columns of the two tables swapped: the same multiset of fields, another schema
+        let mut swapped = two_schemas();
+        let (a, b) = swapped.containers.split_at_mut(1);
+        std::mem::swap(&mut a[0].fields, &mut b[0].fields);
+        assert_ne!(swapped.fingerprint(), old.fingerprint());
+        assert!(!diff_metadata(&old, &swapped).is_empty());
+    }
 }
