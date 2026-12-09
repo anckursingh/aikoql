@@ -432,6 +432,16 @@ impl RememberRequest {
     }
 }
 
+/// Which write path a batch came through: each may write only its own reserved types.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Writer {
+    Plain,
+    /// Discovery: proposal, evidence and discovery run records.
+    Discovery,
+    /// Publication: ontology versions with their impact reports and decisions.
+    Publication,
+}
+
 /// One operation inside a multi-object transaction.
 #[derive(Clone, Debug)]
 pub struct TransactionOp {
@@ -727,6 +737,8 @@ pub struct Kernel {
     shared_relationship_names: bool,
     /// Whether an ontology write is decoded and validated; see `with_unvalidated_ontology_writes`.
     validate_ontology_writes: bool,
+    /// False only in tests standing in for a store written before publication records existed.
+    govern_ontology_writes: bool,
     relationships: Arc<RelationshipManager>,
     objects: Arc<ObjectManager>,
     /// Optional 32-byte HMAC-SHA256 key for at-rest version signatures.
@@ -951,6 +963,7 @@ impl Kernel {
             shared_relationship_names:
                 crate::knowledge::ontology::SHARED_RELATIONSHIP_NAMES_WRITABLE,
             validate_ontology_writes: true,
+            govern_ontology_writes: true,
             relationships,
             objects,
             access_counts: Arc::new(Mutex::new(HashMap::new())),
@@ -1072,6 +1085,13 @@ impl Kernel {
     /// or replicated); the server never sets it.
     pub fn with_unvalidated_ontology_writes(mut self, on: bool) -> Self {
         self.validate_ontology_writes = !on;
+        self
+    }
+
+    /// Lets plain writes store ontologies without their publication records. Tests use it to stand
+    /// in for a store written before publication records existed; the server never sets it.
+    pub fn with_ungoverned_ontology_writes(mut self, on: bool) -> Self {
+        self.govern_ontology_writes = !on;
         self
     }
 
@@ -1401,6 +1421,7 @@ impl Kernel {
             known_record_schema: self.known_record_schema,
             shared_relationship_names: self.shared_relationship_names,
             validate_ontology_writes: self.validate_ontology_writes,
+            govern_ontology_writes: self.govern_ontology_writes,
             relationships: self.relationships.clone(),
             objects: self.objects.clone(),
             access_counts: self.access_counts.clone(),
@@ -2799,6 +2820,12 @@ impl Kernel {
             )?;
             // remember is never discovery's path: it writes through transact_records
             crate::knowledge::proposal::check_reserved_write(&ko, head.as_ref(), false)?;
+            // nor publication's: an ontology version is stored with its impact and decision
+            crate::knowledge::governance::check_governed_write(
+                &ko,
+                head.as_ref(),
+                !self.govern_ontology_writes,
+            )?;
             crate::knowledge::proposal::check_record_write(
                 &ko,
                 head.as_ref(),
@@ -3036,21 +3063,123 @@ impl Kernel {
             Self::refuse_managed_extensions(&op.request)?;
             self.refuse_hidden_request(&op.request)?;
         }
-        Ok(self.transact_inner(ops, None, None, false)?.0)
+        Ok(self.transact_inner(ops, None, None, Writer::Plain)?.0)
     }
 
     /// Publish one ontology version with its impact report and decision, in one batch.
+    ///
+    /// The ontology write goes through every check a write does (the ontology gate, the schema,
+    /// property rules); the kernel then fills in the semantic version, the impact report's account
+    /// of the change and the decision's actor and version from the head it reads under its write
+    /// lock. A stale `expected_version` refuses the whole batch.
     pub fn publish_ontology(
         &self,
-        _p: crate::knowledge::governance::Publication,
+        p: crate::knowledge::governance::Publication,
     ) -> KResult<crate::knowledge::governance::Published> {
-        Err(KError::UnsupportedOperation("publish_ontology".into()))
+        use crate::knowledge::governance::{DECISION_TYPE, IMPACT_TYPE};
+        let koid = p
+            .koid
+            .unwrap_or_else(|| self.idgen.lock().unwrap().next(self.clock.millis()));
+        let hex = Value::Text(koid.to_hex());
+        let record = |ty: &str, props: PropertyMap| {
+            let mut r = RememberRequest::create(
+                p.context.clone(),
+                Metadata {
+                    type_name: ty.into(),
+                    tenant: p.metadata.tenant.clone(),
+                    schema_version: 1,
+                    tags: vec![],
+                },
+            );
+            r.properties = props;
+            r.security = p.security.clone();
+            r
+        };
+        let mut ontology = RememberRequest::create(p.context.clone(), p.metadata.clone());
+        ontology.metadata.type_name = crate::knowledge::ontology::ONTOLOGY_TYPE.into();
+        ontology.koid = Some(koid);
+        ontology.expected_version = Some(p.expected_version);
+        ontology.properties = p.properties;
+        ontology.security = p.security.clone();
+        ontology.note = p.note;
+
+        let mut impact = PropertyMap::new();
+        impact.insert("ontology".into(), hex.clone());
+        let dependents = p
+            .dependents
+            .iter()
+            .map(|d| {
+                let mut m = PropertyMap::new();
+                m.insert("kind".into(), Value::Text(d.kind.clone()));
+                m.insert("koid".into(), Value::Text(d.koid.to_hex()));
+                m.insert(
+                    "uses".into(),
+                    Value::List(d.uses.iter().cloned().map(Value::Text).collect()),
+                );
+                Value::Map(m)
+            })
+            .collect();
+        impact.insert("dependents".into(), Value::List(dependents));
+        if let Some(v) = p.rolled_back_from {
+            impact.insert("rolled_back_from".into(), Value::Int(v as i64));
+        }
+
+        let mut decision = PropertyMap::new();
+        decision.insert("target".into(), hex);
+        decision.insert("kind".into(), Value::Text(p.decision.kind.clone()));
+        decision.insert("policy".into(), Value::Text(p.decision.policy.clone()));
+        decision.insert(
+            "policy_version".into(),
+            Value::Int(i64::from(p.decision.policy_version)),
+        );
+        if let Some(r) = &p.decision.rationale {
+            decision.insert("rationale".into(), Value::Text(r.clone()));
+        }
+        decision.insert(
+            "evidence".into(),
+            Value::List(
+                p.decision
+                    .evidence
+                    .iter()
+                    .map(|e| Value::Text(e.to_hex()))
+                    .collect(),
+            ),
+        );
+
+        let ops = vec![
+            TransactionOp::new(p.context.clone(), ontology),
+            TransactionOp::new(p.context.clone(), record(IMPACT_TYPE, impact)),
+            TransactionOp::new(p.context.clone(), record(DECISION_TYPE, decision)),
+        ];
+        for op in &ops {
+            Self::refuse_managed_extensions(&op.request)?;
+            self.refuse_hidden_request(&op.request)?;
+        }
+        let out = self.transact_inner(ops, None, None, Writer::Publication)?.0;
+        let semantic_version = match self
+            .head_object(&koid)?
+            .and_then(|h| h.properties.get("semantic_version").cloned())
+        {
+            Some(Value::Text(v)) => v,
+            _ => {
+                return Err(KError::Store(
+                    "a publication stored no semantic version".into(),
+                ))
+            }
+        };
+        Ok(crate::knowledge::governance::Published {
+            koid,
+            version: out[0].version,
+            semantic_version,
+            impact: out[1].koid,
+            decision: out[2].koid,
+        })
     }
 
     /// `transact` for discovery: the one path allowed to write proposal, evidence and discovery
     /// run records and the `EVIDENCES` edges between them. Every other check still applies.
     pub fn transact_records(&self, ops: Vec<TransactionOp>) -> KResult<Vec<Remembered>> {
-        Ok(self.transact_inner(ops, None, None, true)?.0)
+        Ok(self.transact_inner(ops, None, None, Writer::Discovery)?.0)
     }
 
     /// Internal: `transact` with an optional schema row folded into the same
@@ -3062,7 +3191,7 @@ impl Kernel {
         ops: Vec<TransactionOp>,
         schema_row: Option<&Schema>,
     ) -> KResult<Vec<Remembered>> {
-        Ok(self.transact_inner(ops, schema_row, None, false)?.0)
+        Ok(self.transact_inner(ops, schema_row, None, Writer::Plain)?.0)
     }
 
     /// P5-M10: commit a staged transaction. `txn_id` names the idempotency
@@ -3079,7 +3208,7 @@ impl Kernel {
             Self::refuse_managed_extensions(&op.request)?;
             self.refuse_hidden_request(&op.request)?;
         }
-        self.transact_inner(ops, None, Some(txn_id), false)
+        self.transact_inner(ops, None, Some(txn_id), Writer::Plain)
     }
 
     /// The shared commit pipeline. `txn_id.is_some()` arms the idempotent
@@ -3090,7 +3219,7 @@ impl Kernel {
         ops: Vec<TransactionOp>,
         schema_row: Option<&Schema>,
         txn_id: Option<&str>,
-        discovery: bool,
+        writer: Writer,
     ) -> KResult<(Vec<Remembered>, bool)> {
         if ops.is_empty() && txn_id.is_none() {
             let Some(schema) = schema_row else {
@@ -3197,6 +3326,22 @@ impl Kernel {
                     found: r.cur_v + 1,
                 });
             }
+        }
+
+        // A publication's records say what changed, from the heads read here under the lock.
+        if writer == Writer::Publication {
+            let mut batch: Vec<_> = resolved
+                .iter_mut()
+                .map(|r| crate::knowledge::governance::Sealing {
+                    type_name: &r.op.request.metadata.type_name,
+                    koid: r.koid,
+                    head: r.head.as_ref(),
+                    cur_v: r.cur_v,
+                    actor: &r.op.context.subject.name,
+                    props: &mut r.op.request.properties,
+                })
+                .collect();
+            crate::knowledge::governance::seal(&mut batch, self.clock.millis())?;
         }
 
         // Set of KOIDs that will exist after the batch (for referential checks).
@@ -3309,7 +3454,16 @@ impl Kernel {
                     self.shared_relationship_names,
                     self.validate_ontology_writes,
                 )?;
-                crate::knowledge::proposal::check_reserved_write(&ko, r.head.as_ref(), discovery)?;
+                crate::knowledge::proposal::check_reserved_write(
+                    &ko,
+                    r.head.as_ref(),
+                    writer == Writer::Discovery,
+                )?;
+                crate::knowledge::governance::check_governed_write(
+                    &ko,
+                    r.head.as_ref(),
+                    writer == Writer::Publication || !self.govern_ontology_writes,
+                )?;
                 crate::knowledge::proposal::check_record_write(
                     &ko,
                     r.head.as_ref(),
@@ -3694,6 +3848,7 @@ impl Kernel {
             .read()
             .unwrap()
             .authorize(&ctx.subject, &head, Action::Evolve)?;
+        crate::knowledge::governance::check_governed_head(&head)?;
         // a record's state is discovery's to change, like its content
         if crate::knowledge::proposal::is_record_type(&head.metadata.type_name) {
             return Err(crate::knowledge::ontology::diagnostic_at(
@@ -3817,6 +3972,7 @@ impl Kernel {
             .read()
             .unwrap()
             .authorize(&ctx.subject, &head, Action::Write)?;
+        crate::knowledge::governance::check_governed_head(&head)?;
         let from = head.epistemic_status();
         if !from.can_transition(to) {
             return Err(KError::InvalidEpistemic { from, to });
@@ -3998,6 +4154,8 @@ impl Kernel {
             .read()
             .unwrap()
             .authorize(&ctx.subject, &head, Action::Delete)?;
+        // a published version, its impact and its decision are the publication record
+        crate::knowledge::governance::check_governed_head(&head)?;
         let cur_v = head.version;
         let expected = expected_version.unwrap_or(cur_v);
         if expected != cur_v {

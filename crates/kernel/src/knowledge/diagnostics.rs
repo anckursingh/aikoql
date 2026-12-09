@@ -407,6 +407,13 @@ pub const DIAGNOSTIC_CODES: &[DiagnosticCode] = &[
         remediation: "read the element's current state and record a decision that follows from it",
     },
     DiagnosticCode {
+        code: "ONT-GOV-009",
+        area: "GOV",
+        severity: Severity::Error,
+        summary: "ontology versions, impact reports, decisions and certifications are written only by publication",
+        remediation: "save or publish the ontology, which records its decision and impact report with it",
+    },
+    DiagnosticCode {
         code: "ONT-COMPAT-001",
         area: "COMPAT",
         severity: Severity::Warning,

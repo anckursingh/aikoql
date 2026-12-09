@@ -1,0 +1,9 @@
+{
+  "id": "gov-governed-writes",
+  "pre_fix_commit": "e395545ee5819383837ff753536b1e4800082a41",
+  "command": "cargo test -q -p aikoql-kernel --test ontology_governed_writes",
+  "captured_at": "2026-12-09T08:16:01Z",
+  "captured_head": "e395545ee5819383837ff753536b1e4800082a41",
+  "exit_code": 101,
+  "note": "publish_ontology was a stub and plain remember/transact/forget/evolve of ontology, impact, decision and certification records still succeeded. The archived impact test removed a class a relationship still pointed at (an invalid fixture, fixed in the green commit by removing an unreferenced class)."
+}

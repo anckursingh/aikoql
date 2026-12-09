@@ -4,6 +4,7 @@
 //! A newer server is simulated by a kernel told it knows version 2. It writes to a store that is
 //! then reopened by a kernel with this binary's default.
 
+use aikoql_kernel::knowledge::governance::Publication;
 use aikoql_kernel::knowledge::ontology::{ONTOLOGY_TYPE, SCHEMA_VERSION};
 use aikoql_kernel::storage::store::MemoryEngine;
 use aikoql_kernel::*;
@@ -138,6 +139,22 @@ struct Seeded {
     current: KOID,
 }
 
+/// Publishes `props` as the next version of `koid`, or as a new ontology.
+fn publish(
+    k: &Kernel,
+    koid: Option<KOID>,
+    props: PropertyMap,
+) -> KResult<knowledge::governance::Published> {
+    let expected = koid.map_or(0, |id| k.get(ctx(), &id).map_or(0, |h| h.version));
+    k.publish_ontology(Publication::direct(
+        ctx(),
+        koid,
+        expected,
+        meta(ONTOLOGY_TYPE),
+        props,
+    ))
+}
+
 /// A store in which a newer server wrote one version-2 and one version-1 ontology.
 fn seeded() -> Seeded {
     let store = Arc::new(MemoryEngine::new());
@@ -145,12 +162,10 @@ fn seeded() -> Seeded {
     let k = Kernel::open(store.clone(), clock.clone(), 0xC0FFEE)
         .unwrap()
         .with_known_ontology_schema(2);
-    let mut r = RememberRequest::create(ctx(), meta(ONTOLOGY_TYPE));
-    r.properties = ontology(Some(Value::Int(2)), "Account");
-    let newer = k.remember(r).unwrap().koid;
-    let mut r = RememberRequest::create(ctx(), meta(ONTOLOGY_TYPE));
-    r.properties = ontology(None, "Device");
-    let current = k.remember(r).unwrap().koid;
+    let newer = publish(&k, None, ontology(Some(Value::Int(2)), "Account"))
+        .unwrap()
+        .koid;
+    let current = publish(&k, None, ontology(None, "Device")).unwrap().koid;
     drop(k);
     Seeded {
         store,
@@ -244,6 +259,18 @@ fn old_codec_refuses_newer_schema() {
             }),
         ),
         (
+            "publish: create a newer ontology",
+            Box::new(|| publish(&k, None, v2()).map(drop)),
+        ),
+        (
+            "publish: update a current ontology to a newer one",
+            Box::new(|| publish(&k, Some(s.current), v2()).map(drop)),
+        ),
+        (
+            "publish: overwrite a newer ontology",
+            Box::new(|| publish(&k, Some(s.newer), v1()).map(drop)),
+        ),
+        (
             "transact: create a newer ontology",
             Box::new(|| {
                 let mut r = RememberRequest::create(ctx(), meta(ONTOLOGY_TYPE));
@@ -302,15 +329,11 @@ fn old_codec_refuses_newer_schema() {
     );
 
     // The same store stays writable where nothing newer is involved.
-    let mut r = RememberRequest::update(ctx(), s.current, meta(ONTOLOGY_TYPE));
-    r.properties = ontology(Some(Value::Int(1)), "Device");
-    k.remember(r).expect("a current ontology is still writable");
-    // A newer ontology rewritten with identical properties loses nothing.
+    publish(&k, Some(s.current), ontology(Some(Value::Int(1)), "Device"))
+        .expect("a current ontology is still writable");
+    // A newer ontology published again with identical properties loses nothing.
     let head = k.get(ctx(), &s.newer).unwrap();
-    let mut r = RememberRequest::update(ctx(), s.newer, meta(ONTOLOGY_TYPE));
-    r.properties = head.properties.clone();
-    r.metadata.tags = vec!["reviewed".into()];
-    k.remember(r)
+    publish(&k, Some(s.newer), head.properties.clone())
         .expect("identical properties are not a rewrite");
 }
 

@@ -1313,7 +1313,9 @@ mod tests {
         let _serial = crate::http::ontology_serial();
         let (k, db) = m3_kernel("refused");
         // a store holding what this build refuses: written before the check, or restored
-        let k = k.with_unvalidated_ontology_writes(true);
+        let k = k
+            .with_unvalidated_ontology_writes(true)
+            .with_ungoverned_ontology_writes(true);
         let def = |max: i64| {
             serde_json::json!({
                 "namespace": "ns", "version": "1.0",
@@ -1398,7 +1400,10 @@ mod tests {
         let (k, db) = m3_kernel("newer-schema");
         let canary = "canary-9d2a-stored-text";
         // A newer server stores a version-2 discovered ontology: no save here targets that object.
-        let newer = k.clone_handle().with_known_ontology_schema(2);
+        let newer = k
+            .clone_handle()
+            .with_known_ontology_schema(2)
+            .with_ungoverned_ontology_writes(true);
         let mut def = m3_def("newer-ns", "NewerClass");
         def["schema_version"] = serde_json::json!(2);
         def["classes"][0]["description"] = serde_json::json!(canary);
@@ -1536,7 +1541,7 @@ mod tests {
             ("auto-ns", "AutoClass", vec!["auto-discovered"]), // newer, but manual wins
         ] {
             crate::tools::tool_remember(
-                &k,
+                &k.clone_handle().with_ungoverned_ontology_writes(true),
                 &serde_json::json!({
                     "subject": "admin", "roles": ["admin"], "type_name": "Ontology",
                     "tags": tags, "properties": m3_def(ns, class),
@@ -1570,7 +1575,11 @@ mod tests {
             if let Some(t) = tenant {
                 a["tenant"] = serde_json::json!(t);
             }
-            crate::tools::tool_remember(&k, &a).expect("remember ontology");
+            crate::tools::tool_remember(
+                &k.clone_handle().with_ungoverned_ontology_writes(true),
+                &a,
+            )
+            .expect("remember ontology");
         }
         let ns_of = |path: &str| {
             let (status, body) = m3_call(&k, &db, "GET", path, serde_json::json!({}));

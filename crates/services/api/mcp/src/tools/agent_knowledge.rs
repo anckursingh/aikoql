@@ -2,9 +2,8 @@
 //! No behavior changes.
 
 use crate::{
-    discover_ontology, json, Arc, ExtensionMap, HashMap, Kernel, KnowledgeContext, KnowledgeObject,
-    LifecycleState, Metadata, Mutex, Origin, ReferentialPolicy, RememberRequest,
-    SecurityDescriptor, Subject, Value, J, KOID, ONTOLOGY_TYPE,
+    discover_ontology, json, Arc, HashMap, Kernel, KnowledgeContext, KnowledgeObject,
+    LifecycleState, Metadata, Mutex, SecurityDescriptor, Subject, Value, J, KOID, ONTOLOGY_TYPE,
 };
 use std::sync::LazyLock;
 
@@ -840,7 +839,10 @@ pub(crate) fn tool_discover_ontology(k: &Kernel, args: &J) -> Result<J, String> 
     };
     let props = def.to_property_map();
     if let Some(ko) = &existing {
-        if ko.properties == props {
+        // the server's version number is not part of what discovery found
+        let mut stored = ko.properties.clone();
+        stored.remove("semantic_version");
+        if stored == props {
             return Ok(summary(
                 true,
                 Some(ko.koid.to_hex()),
@@ -849,32 +851,27 @@ pub(crate) fn tool_discover_ontology(k: &Kernel, args: &J) -> Result<J, String> 
             ));
         }
     }
-    let r = k
-        .remember(RememberRequest {
-            context: subject.clone().into(),
-            koid: existing.as_ref().map(|ko| ko.koid),
-            expected_version: Some(existing.as_ref().map_or(0, |ko| ko.version)),
-            idempotency_key: None,
-            metadata: Metadata {
-                type_name: ONTOLOGY_TYPE.into(),
-                tenant: tenant.clone(),
-                schema_version: 1,
-                tags: vec!["auto-discovered".into()],
-            },
-            properties: props,
-            semantic: None,
-            relationships: vec![],
-            security: Some(SecurityDescriptor {
-                owner: "system".into(),
-                acl: vec![],
-                classification: None,
-            }),
-            extensions: ExtensionMap::new(),
-            origin: Origin::System,
-            note: Some("Auto-discovered from stored Knowledge Objects".into()),
-            referential_policy: ReferentialPolicy::default(),
-        })
-        .map_err(|e| e.to_string())?;
+    let mut publication = aikoql_kernel::knowledge::governance::Publication::direct(
+        subject.clone(),
+        existing.as_ref().map(|ko| ko.koid),
+        existing.as_ref().map_or(0, |ko| ko.version),
+        Metadata {
+            type_name: ONTOLOGY_TYPE.into(),
+            tenant: tenant.clone(),
+            schema_version: 1,
+            tags: vec!["auto-discovered".into()],
+        },
+        props,
+    );
+    publication.security = Some(SecurityDescriptor {
+        owner: "system".into(),
+        acl: vec![],
+        classification: None,
+    });
+    publication.note = Some("Auto-discovered from stored Knowledge Objects".into());
+    publication.decision.kind = "rediscover".into();
+    publication.decision.policy = "discovery".into();
+    let r = k.publish_ontology(publication).map_err(|e| e.to_string())?;
     // S-8 (POC-4): republish the compile-time registries right away — the
     // query editor resolves the new classes without a server restart. A
     // tenant's ontology governs only that tenant's queries.
@@ -1082,7 +1079,7 @@ pub(crate) fn save_ontology(k: &Kernel, args: &J, op: SaveOp) -> Result<J, Strin
         schema_version: 1,
         tags: vec![],
     };
-    let mut req = match &existing {
+    let (koid, expected) = match &existing {
         Some((ko, _)) => {
             let expected = args
                 .get("expected_version")
@@ -1093,18 +1090,25 @@ pub(crate) fn save_ontology(k: &Kernel, args: &J, op: SaveOp) -> Result<J, Strin
                         ko.version
                     )
                 })?;
-            let mut r = RememberRequest::update(subject, ko.koid, metadata);
-            r.expected_version = Some(expected);
-            r
+            (Some(ko.koid), expected)
         }
-        None => RememberRequest::create(subject, metadata),
+        None => (None, 0),
     };
-    req.properties = props;
-    let r = k.remember(req).map_err(|e| e.to_string())?;
+    let mut publication = aikoql_kernel::knowledge::governance::Publication::direct(
+        subject, koid, expected, metadata, props,
+    );
+    publication.decision.rationale = args
+        .get("rationale")
+        .and_then(|r| r.as_str())
+        .map(str::to_string);
+    let r = k.publish_ontology(publication).map_err(|e| e.to_string())?;
     crate::http::refresh_ontologies(k);
     Ok(json!({
         "koid": r.koid.to_hex(),
         "version": r.version,
+        "semantic_version": r.semantic_version,
+        "impact": r.impact.to_hex(),
+        "decision": r.decision.to_hex(),
         "source": "manual",
         "origin": origin.as_str(),
         "namespace": def.namespace,

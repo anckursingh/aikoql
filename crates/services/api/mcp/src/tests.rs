@@ -1681,7 +1681,9 @@ fn tenant_with_broken_ontology_never_uses_global() {
     let _serial = crate::http::ontology_serial();
     let (k, db) = scope_store("scope-broken", &["broken", "plain"]);
     // a store holding what this build refuses: written before the check, or restored
-    let k = k.with_unvalidated_ontology_writes(true);
+    let k = k
+        .with_unvalidated_ontology_writes(true)
+        .with_ungoverned_ontology_writes(true);
     // a tenant ontology the decoder refuses (an out-of-range limit), stored through the generic path
     crate::tools::tool_remember(
         &k,

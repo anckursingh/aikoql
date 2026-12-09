@@ -1503,7 +1503,7 @@ mod tests {
         seed_object(k, "Legacy", "legacy-1");
         let remember = |props: J| {
             crate::tools::tool_remember(
-                k,
+                &k.clone_handle().with_ungoverned_ontology_writes(true),
                 &json!({"subject": "admin", "roles": ["admin"], "type_name": "Ontology", "properties": props}),
             )
             .expect("seed ontology");
@@ -1719,7 +1719,7 @@ mod tests {
                     vec![]
                 };
                 let r = crate::tools::tool_remember(
-                    &k,
+                    &k.clone_handle().with_ungoverned_ontology_writes(true),
                     &json!({"subject": "admin", "roles": ["admin"], "type_name": "Ontology", "tags": tags, "properties": d}),
                 )
                 .unwrap();
@@ -1748,7 +1748,10 @@ mod tests {
         let (k, crm, shop) = (kernel(), crm_db("newer"), shop_db("newer"));
         two_sources(&crm, &shop, || {
             // a newer server stored the active ontology with a schema version this build can't write
-            let newer = k.clone_handle().with_known_ontology_schema(2);
+            let newer = k
+                .clone_handle()
+                .with_known_ontology_schema(2)
+                .with_ungoverned_ontology_writes(true);
             crate::tools::tool_remember(
                 &newer,
                 &json!({
@@ -2074,10 +2077,14 @@ mod tests {
         let (ko, mut def) = discovered(&k);
         add_sections(&mut def, "Widget");
         let want = sections(&def);
-        let mut req =
-            aikoql_kernel::RememberRequest::update(admin.clone(), ko.koid, ko.metadata.clone());
-        req.properties = def.to_property_map();
-        k.remember(req).unwrap();
+        k.publish_ontology(aikoql_kernel::knowledge::governance::Publication::direct(
+            admin.clone(),
+            Some(ko.koid),
+            ko.version,
+            ko.metadata.clone(),
+            def.to_property_map(),
+        ))
+        .unwrap();
         // new objects: discovery writes a new definition, and keeps the sections
         seed_object(&k, "Gadget", "g-1");
         let out = crate::tools::tool_discover_ontology(&k, &json!({})).unwrap();

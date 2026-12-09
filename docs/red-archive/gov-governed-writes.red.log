@@ -1,0 +1,69 @@
+
+running 8 tests
+a_publication_that_does_not_validate_writes_nothing --- FAILED
+a_publication_stays_in_its_tenant --- FAILED
+the_decision_names_its_actor_policy_and_version --- FAILED
+a_stale_publication_writes_nothing --- FAILED
+the_impact_report_names_the_version_it_describes --- FAILED
+a_governed_record_is_never_forgotten_or_moved_through_its_lifecycle --- FAILED
+the_server_sets_the_semantic_version --- FAILED
+a_plain_write_of_a_governed_record_is_refused --- FAILED
+
+failures:
+
+---- a_publication_that_does_not_validate_writes_nothing stdout ----
+
+thread 'a_publication_that_does_not_validate_writes_nothing' (32483291) panicked at crates/kernel/tests/ontology_governed_writes.rs:288:5:
+UNSUPPORTED_OPERATION: publish_ontology
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- a_publication_stays_in_its_tenant stdout ----
+
+thread 'a_publication_stays_in_its_tenant' (32483290) panicked at crates/kernel/tests/ontology_governed_writes.rs:305:37:
+called `Result::unwrap()` on an `Err` value: UnsupportedOperation("publish_ontology")
+
+---- the_decision_names_its_actor_policy_and_version stdout ----
+
+thread 'the_decision_names_its_actor_policy_and_version' (32483293) panicked at crates/kernel/tests/ontology_governed_writes.rs:63:10:
+published: UnsupportedOperation("publish_ontology")
+
+---- a_stale_publication_writes_nothing stdout ----
+
+thread 'a_stale_publication_writes_nothing' (32483292) panicked at crates/kernel/tests/ontology_governed_writes.rs:63:10:
+published: UnsupportedOperation("publish_ontology")
+
+---- the_impact_report_names_the_version_it_describes stdout ----
+
+thread 'the_impact_report_names_the_version_it_describes' (32483294) panicked at crates/kernel/tests/ontology_governed_writes.rs:63:10:
+published: UnsupportedOperation("publish_ontology")
+
+---- a_governed_record_is_never_forgotten_or_moved_through_its_lifecycle stdout ----
+
+thread 'a_governed_record_is_never_forgotten_or_moved_through_its_lifecycle' (32483288) panicked at crates/kernel/tests/ontology_governed_writes.rs:63:10:
+published: UnsupportedOperation("publish_ontology")
+
+---- the_server_sets_the_semantic_version stdout ----
+
+thread 'the_server_sets_the_semantic_version' (32483295) panicked at crates/kernel/tests/ontology_governed_writes.rs:161:39:
+called `Result::unwrap()` on an `Err` value: UnsupportedOperation("publish_ontology")
+
+---- a_plain_write_of_a_governed_record_is_refused stdout ----
+
+thread 'a_plain_write_of_a_governed_record_is_refused' (32483289) panicked at crates/kernel/tests/ontology_governed_writes.rs:85:17:
+remember Ontology: Remembered { koid: KOID(00000000271000000001000000c0ffee), version: 1, commit_ts: 655360001, journal_seq: 2 }
+
+
+failures:
+    a_governed_record_is_never_forgotten_or_moved_through_its_lifecycle
+    a_plain_write_of_a_governed_record_is_refused
+    a_publication_stays_in_its_tenant
+    a_publication_that_does_not_validate_writes_nothing
+    a_stale_publication_writes_nothing
+    the_decision_names_its_actor_policy_and_version
+    the_impact_report_names_the_version_it_describes
+    the_server_sets_the_semantic_version
+
+test result: FAILED. 0 passed; 8 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test ontology_governed_writes`
+EXIT=101

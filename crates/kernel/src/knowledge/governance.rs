@@ -7,9 +7,14 @@
 //! it reads under its write lock, so no caller can claim them. Every other write of these types,
 //! including forgetting one, is refused with `ONT-GOV-009`.
 
+use super::evolution::{classify, ChangeKind, Level, SemanticVersion};
 use super::kom::KOID;
-use super::ontology::ONTOLOGY_TYPE;
-use crate::{KnowledgeContext, Metadata, PropertyMap, SecurityDescriptor};
+use super::ontology::{diagnostic_at, OntologyDef, ONTOLOGY_TYPE};
+use crate::{
+    KError, KResult, KnowledgeContext, KnowledgeObject, Metadata, PropertyMap, SecurityDescriptor,
+    Value,
+};
+use sha2::{Digest, Sha256};
 
 /// The impact report of one published ontology version.
 pub const IMPACT_TYPE: &str = "aikoql:ontology-impact";
@@ -67,6 +72,39 @@ pub struct Publication {
     pub rolled_back_from: Option<u64>,
 }
 
+impl Publication {
+    /// A direct publication: a person saving the ontology, under the `direct` policy.
+    pub fn direct(
+        context: impl Into<KnowledgeContext>,
+        koid: Option<KOID>,
+        expected_version: u64,
+        metadata: Metadata,
+        properties: PropertyMap,
+    ) -> Publication {
+        Publication {
+            context: context.into(),
+            koid,
+            expected_version,
+            metadata,
+            properties,
+            security: None,
+            note: None,
+            decision: DecisionInput {
+                kind: "publish".into(),
+                policy: DIRECT_POLICY.into(),
+                policy_version: 1,
+                rationale: None,
+                evidence: vec![],
+            },
+            dependents: vec![],
+            rolled_back_from: None,
+        }
+    }
+}
+
+/// The policy of a save that takes effect at once.
+pub const DIRECT_POLICY: &str = "direct";
+
 /// What a publication stored.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Published {
@@ -75,4 +113,196 @@ pub struct Published {
     pub semantic_version: String,
     pub impact: KOID,
     pub decision: KOID,
+}
+
+fn refusal(koid: &KOID) -> KError {
+    diagnostic_at("ONT-GOV-009", Some(koid), "record")
+}
+
+/// Refuses a write that creates, changes or retypes a governed record outside publication.
+pub fn check_governed_write(
+    incoming: &KnowledgeObject,
+    head: Option<&KnowledgeObject>,
+    publication: bool,
+) -> KResult<()> {
+    let touches = is_governed_type(&incoming.metadata.type_name)
+        || head.is_some_and(|h| is_governed_type(&h.metadata.type_name));
+    if touches && !publication {
+        return Err(refusal(&incoming.koid));
+    }
+    Ok(())
+}
+
+/// Refuses forgetting, erasing or moving a governed record through its lifecycle: its history is
+/// the publication record.
+pub fn check_governed_head(head: &KnowledgeObject) -> KResult<()> {
+    if is_governed_type(&head.metadata.type_name) {
+        return Err(refusal(&head.koid));
+    }
+    Ok(())
+}
+
+/// One write of a publication batch, as the kernel resolved it under its write lock.
+pub(crate) struct Sealing<'a> {
+    pub type_name: &'a str,
+    pub koid: KOID,
+    pub head: Option<&'a KnowledgeObject>,
+    pub cur_v: u64,
+    pub actor: &'a str,
+    pub props: &'a mut PropertyMap,
+}
+
+fn text(props: &PropertyMap, key: &str) -> Option<String> {
+    match props.get(key) {
+        Some(Value::Text(t)) => Some(t.clone()),
+        _ => None,
+    }
+}
+
+fn level_text(level: Option<Level>) -> &'static str {
+    match level {
+        None | Some(Level::None) => "none",
+        Some(Level::Patch) => "patch",
+        Some(Level::Minor) => "minor",
+        Some(Level::Major) => "major",
+    }
+}
+
+fn kind_text(kind: ChangeKind) -> &'static str {
+    match kind {
+        ChangeKind::Added => "added",
+        ChangeKind::Removed => "removed",
+        ChangeKind::Changed => "changed",
+    }
+}
+
+/// Checks a publication batch and fills in what its records say about the change: exactly one
+/// ontology version, one new impact report and one new decision, both naming that ontology. The
+/// semantic version, the change and the decision's version come from the head read under the
+/// write lock; whatever the request said about them is replaced.
+pub(crate) fn seal(batch: &mut [Sealing<'_>], now_millis: u64) -> KResult<()> {
+    let Some(first) = batch.first().map(|s| s.koid) else {
+        return Err(KError::InvalidObject("an empty publication".into()));
+    };
+    let one = |ty: &str| {
+        let mut it = batch.iter().enumerate().filter(|(_, s)| s.type_name == ty);
+        match (it.next(), it.next()) {
+            (Some((i, _)), None) => Ok(i),
+            _ => Err(refusal(&first)),
+        }
+    };
+    let (o, i, d) = (one(ONTOLOGY_TYPE)?, one(IMPACT_TYPE)?, one(DECISION_TYPE)?);
+    if batch.len() != 3 || batch[i].head.is_some() || batch[d].head.is_some() {
+        return Err(refusal(&first));
+    }
+    let (koid, cur_v, version) = (batch[o].koid, batch[o].cur_v, batch[o].cur_v + 1);
+    let hex = koid.to_hex();
+    if text(batch[i].props, "ontology").as_deref() != Some(&hex)
+        || text(batch[d].props, "target").as_deref() != Some(&hex)
+    {
+        return Err(refusal(&koid));
+    }
+
+    // the change, from the head read under the write lock
+    let new = OntologyDef::from_property_map(batch[o].props)?;
+    let head = batch[o].head;
+    let previous = head.map(|h| {
+        text(&h.properties, "semantic_version")
+            .and_then(|v| SemanticVersion::parse(&v))
+            // a version stored before semantic versions counts as the first
+            .unwrap_or(SemanticVersion::FIRST)
+    });
+    let evolution = head.map(|h| match OntologyDef::from_property_map(&h.properties) {
+        Ok(old) => classify(&old, &new),
+        // a head this server cannot read: nothing can be promised about the change
+        Err(_) => super::evolution::Evolution {
+            changes: vec![],
+            level: Some(Level::Major),
+        },
+    });
+    let semantic = match (previous, &evolution) {
+        (Some(prev), Some(e)) => prev.next(e.level.unwrap_or(Level::None)).ok_or_else(|| {
+            KError::InvalidObject("the semantic version cannot grow further".into())
+        })?,
+        _ => SemanticVersion::FIRST,
+    };
+    let semantic_text = Value::Text(semantic.to_string());
+    batch[o]
+        .props
+        .insert("semantic_version".into(), semantic_text.clone());
+
+    let impact = &mut *batch[i].props;
+    impact.insert("ontology_version".into(), Value::Int(version as i64));
+    impact.insert("previous_version".into(), Value::Int(cur_v as i64));
+    impact.insert("semantic_version".into(), semantic_text.clone());
+    impact.remove("previous_semantic_version");
+    if let Some(prev) = previous {
+        impact.insert(
+            "previous_semantic_version".into(),
+            Value::Text(prev.to_string()),
+        );
+    }
+    let level = match &evolution {
+        None => "initial",
+        Some(e) => level_text(e.level),
+    };
+    impact.insert("level".into(), Value::Text(level.into()));
+    let e = evolution.unwrap_or_default();
+    let changes = e
+        .changes
+        .iter()
+        .map(|c| {
+            let mut m = PropertyMap::new();
+            m.insert("section".into(), Value::Text(c.section.into()));
+            m.insert("element".into(), Value::Text(c.element.clone()));
+            m.insert("kind".into(), Value::Text(kind_text(c.kind).into()));
+            m.insert(
+                "level".into(),
+                Value::Text(level_text(Some(c.level)).into()),
+            );
+            m.insert(
+                "fields".into(),
+                Value::List(c.fields.iter().cloned().map(Value::Text).collect()),
+            );
+            Value::Map(m)
+        })
+        .collect();
+    impact.insert("changes".into(), Value::List(changes));
+    let codes = e
+        .diagnostics()
+        .iter()
+        .map(|d| Value::Text(d.code().into()))
+        .collect();
+    impact.insert("diagnostics".into(), Value::List(codes));
+
+    let actor = batch[d].actor.to_string();
+    let decision = &mut *batch[d].props;
+    decision.insert("actor".into(), Value::Text(actor));
+    decision.insert("target_version".into(), Value::Int(version as i64));
+    decision.insert("semantic_version".into(), semantic_text);
+    decision.insert("decided_at".into(), Value::Int(now_millis as i64));
+    let mut evidence: Vec<String> = match decision.get("evidence") {
+        None => vec![],
+        Some(Value::List(l)) => l
+            .iter()
+            .map(|v| match v {
+                Value::Text(t) if KOID::from_hex(t).is_ok() => Ok(t.clone()),
+                _ => Err(refusal(&koid)),
+            })
+            .collect::<KResult<_>>()?,
+        Some(_) => return Err(refusal(&koid)),
+    };
+    evidence.sort();
+    let mut h = Sha256::new();
+    for part in [hex.as_str(), &version.to_string(), &semantic.to_string()] {
+        h.update(part.as_bytes());
+        h.update([0]);
+    }
+    for id in &evidence {
+        h.update(id.as_bytes());
+        h.update([0]);
+    }
+    let digest: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    decision.insert("evidence_digest".into(), Value::Text(digest));
+    Ok(())
 }

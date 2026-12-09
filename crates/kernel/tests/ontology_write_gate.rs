@@ -2,6 +2,7 @@
 //! metric with a type error can never be stored and then break every later load of its scope.
 
 mod ontology_shop;
+use aikoql_kernel::knowledge::governance::Publication;
 use aikoql_kernel::knowledge::metric::{AggFunc, ArithOp, Literal};
 use aikoql_kernel::knowledge::ontology::ONTOLOGY_TYPE;
 use aikoql_kernel::*;
@@ -31,12 +32,15 @@ fn meta(tags: &[&str]) -> Metadata {
 }
 
 fn save(k: &Kernel, koid: Option<KOID>, def: &OntologyDef, tags: &[&str]) -> KResult<KOID> {
-    let mut r = match koid {
-        Some(id) => RememberRequest::update(ctx(), id, meta(tags)),
-        None => RememberRequest::create(ctx(), meta(tags)),
-    };
-    r.properties = def.to_property_map();
-    k.remember(r).map(|r| r.koid)
+    let expected = koid.map_or(0, |id| k.get(ctx(), &id).unwrap().version);
+    k.publish_ontology(Publication::direct(
+        ctx(),
+        koid,
+        expected,
+        meta(tags),
+        def.to_property_map(),
+    ))
+    .map(|p| p.koid)
 }
 
 fn mistyped() -> OntologyDef {

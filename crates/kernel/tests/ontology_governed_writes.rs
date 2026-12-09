@@ -182,7 +182,9 @@ fn the_server_sets_the_semantic_version() {
 #[test]
 fn the_impact_report_names_the_version_it_describes() {
     let k = kernel();
-    let first = publish(&k, None, 0, &shop());
+    let mut with_invoice = shop();
+    class(&mut with_invoice, "Invoice", &[]);
+    let first = publish(&k, None, 0, &with_invoice);
     let impact = get(&k, &first.impact);
     assert_eq!(impact.metadata.type_name, IMPACT_TYPE);
     assert_eq!(text(&impact, "ontology"), first.koid.to_hex());
@@ -190,9 +192,7 @@ fn the_impact_report_names_the_version_it_describes() {
     assert_eq!(int(&impact, "previous_version"), 0);
     assert_eq!(text(&impact, "semantic_version"), "1.0.0");
 
-    let mut removed = shop();
-    removed.classes.remove("Customer");
-    let next = publish(&k, Some(first.koid), first.version, &removed);
+    let next = publish(&k, Some(first.koid), first.version, &shop());
     let impact = get(&k, &next.impact);
     assert_eq!(int(&impact, "previous_version"), first.version as i64);
     assert_eq!(text(&impact, "previous_semantic_version"), "1.0.0");
@@ -205,7 +205,7 @@ fn the_impact_report_names_the_version_it_describes() {
         panic!("a change")
     };
     assert_eq!(c.get("section"), Some(&Value::Text("classes".into())));
-    assert_eq!(c.get("element"), Some(&Value::Text("Customer".into())));
+    assert_eq!(c.get("element"), Some(&Value::Text("Invoice".into())));
     assert_eq!(c.get("kind"), Some(&Value::Text("removed".into())));
     let Some(Value::List(codes)) = impact.properties.get("diagnostics") else {
         panic!("diagnostics")
