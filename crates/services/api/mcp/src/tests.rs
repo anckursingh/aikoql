@@ -1392,7 +1392,7 @@ fn s08_discover_ontology_hot_reloads_the_compile_registry() {
 // idempotency key made a second run replay the first result.
 // ---------------------------------------------------------------------------
 
-fn m2_kernel(tag: &str) -> crate::Kernel {
+pub(crate) fn m2_kernel(tag: &str) -> crate::Kernel {
     let db = tmp_db(tag);
     let _ = std::fs::remove_dir_all(&db);
     crate::Kernel::open(
