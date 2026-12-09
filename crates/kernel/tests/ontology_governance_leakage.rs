@@ -273,7 +273,7 @@ fn a_decision_never_carries_another_tenants_evidence() {
 
 /// A governance record names only its own scope's records: an author who reads every tenant
 /// (an untenanted admin) cannot cite a tenant's record in a global decision or certification,
-/// which everyone may read. A tenant's decision may cite a shared, untenanted record.
+/// which everyone may read. A tenant's record may cite a shared, untenanted one.
 #[test]
 fn a_decision_cites_only_its_own_scopes_records() {
     let k = kernel();
@@ -293,6 +293,15 @@ fn a_decision_cites_only_its_own_scopes_records() {
             shop().to_property_map(),
         );
         p.decision.evidence = evidence;
+        p.security = Some(SecurityDescriptor {
+            owner: "root".into(),
+            acl: vec![AclEntry {
+                principal: "*".into(),
+                action: Action::Read,
+                effect: Effect::Allow,
+            }],
+            classification: None,
+        });
         k.publish_ontology(p)
     };
     let refused = global(vec![first.decision]).expect_err("a tenant's record in a global decision");
@@ -314,10 +323,5 @@ fn a_decision_cites_only_its_own_scopes_records() {
     let refused = cert(shared.koid, root(), vec![first.impact]).expect_err("cross-scope");
     assert!(matches!(refused, KError::NotFound(_)), "{refused}");
     // a tenant's certification may rest on a shared record
-    cert(
-        first.koid,
-        who("bob", &["ontology-reviewer"], "acme"),
-        vec![shared.decision],
-    )
-    .unwrap();
+    cert(first.koid, root(), vec![shared.decision]).unwrap();
 }

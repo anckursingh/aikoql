@@ -80,13 +80,22 @@ fn field_text(props: &crate::PropertyMap, key: &str) -> Option<String> {
 }
 
 /// The saved views, reports, agents, programs, workflows, triggers and benchmarks `subject` can
-/// read that use an element `changes` removed or changed, and whether the list was cut. A name is
-/// matched as the query language reads it, ignoring case, so a use is reported rather than missed.
+/// read in the ontology's scope `tenant` (or shared, untenanted) that use an element `changes`
+/// removed or changed, and whether the list was cut. The impact report is readable throughout the
+/// scope, so it never names another scope's objects, whoever saves. A name is matched as the
+/// query language reads it, ignoring case, so a use is reported rather than missed.
 pub(crate) fn dependents(
     k: &Kernel,
     subject: &Subject,
+    tenant: Option<&str>,
     changes: &[Change],
 ) -> Result<(Vec<Dependent>, bool), String> {
+    let in_scope = |ko: &crate::KnowledgeObject| {
+        ko.metadata
+            .tenant
+            .as_deref()
+            .is_none_or(|t| Some(t) == tenant)
+    };
     let mut changed: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for c in changes.iter().filter(|c| c.kind != ChangeKind::Added) {
         if let Some(name) = element_name(c) {
@@ -117,6 +126,9 @@ pub(crate) fn dependents(
     };
     for (kind, ty, fields) in ARTEFACTS {
         for ko in k.scan_by_type(subject, ty).map_err(|e| e.to_string())? {
+            if !in_scope(&ko) {
+                continue;
+            }
             let mut names = BTreeSet::new();
             for f in *fields {
                 if let Some(t) = field_text(&ko.properties, f) {
@@ -128,6 +140,9 @@ pub(crate) fn dependents(
     }
     let (kind, ty, field) = TRIGGER;
     for ko in k.scan_by_type(subject, ty).map_err(|e| e.to_string())? {
+        if !in_scope(&ko) {
+            continue;
+        }
         if let Some(Value::Text(t)) = ko.properties.get(field) {
             record(kind, &ko, &BTreeSet::from([t.to_lowercase()]));
         }

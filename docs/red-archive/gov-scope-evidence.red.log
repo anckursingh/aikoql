@@ -1,0 +1,26 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.21s
+     Running tests/ontology_governance_leakage.rs (target/debug/deps/ontology_governance_leakage-77240c2406d1a9f8)
+
+running 5 tests
+test a_reader_without_access_reads_no_version ... ok
+test another_tenant_cannot_tell_a_record_exists ... ok
+test another_tenant_reads_no_version_of_the_history ... ok
+test a_decision_never_carries_another_tenants_evidence ... ok
+test a_decision_cites_only_its_own_scopes_records ... FAILED
+
+failures:
+
+---- a_decision_cites_only_its_own_scopes_records stdout ----
+
+thread 'a_decision_cites_only_its_own_scopes_records' (32824840) panicked at crates/kernel/tests/ontology_governance_leakage.rs:298:48:
+a tenant's record in a global decision: Published { koid: KOID(00000000271000000007000000c0ffee), version: 1, semantic_version: "1.0.0", impact: KOID(00000000271000000008000000c0ffee), decision: KOID(00000000271000000009000000c0ffee) }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    a_decision_cites_only_its_own_scopes_records
+
+test result: FAILED. 4 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test ontology_governance_leakage`
+EXIT=101

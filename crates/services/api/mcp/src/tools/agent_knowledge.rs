@@ -858,7 +858,7 @@ pub(crate) fn tool_discover_ontology(k: &Kernel, args: &J) -> Result<J, String> 
         .map(|old| aikoql_kernel::knowledge::evolution::classify(&old, &def).changes)
         .unwrap_or_default();
     let (dependents, dependents_truncated) =
-        crate::tools::governance::dependents(k, &subject, &changes)?;
+        crate::tools::governance::dependents(k, &subject, tenant.as_deref(), &changes)?;
     let mut publication = aikoql_kernel::knowledge::governance::Publication::direct(
         subject.clone(),
         existing.as_ref().map(|ko| ko.koid),
@@ -1097,11 +1097,11 @@ pub(crate) fn save_ontology(k: &Kernel, args: &J, op: SaveOp) -> Result<J, Strin
     let warnings = source_findings(k, &subject, tenant.as_deref(), &def, active.as_ref())?;
     let existing = active.filter(|(_, source)| *source == "manual");
     if matches!(op, SaveOp::Rollback(_)) && existing.is_none() {
-        return Err("no saved ontology in this scope to roll back".into());
+        return Err("not found: no saved ontology in this scope to roll back".into());
     }
     let metadata = Metadata {
         type_name: ONTOLOGY_TYPE.into(),
-        tenant,
+        tenant: tenant.clone(),
         schema_version: 1,
         tags: vec![],
     };
@@ -1127,7 +1127,7 @@ pub(crate) fn save_ontology(k: &Kernel, args: &J, op: SaveOp) -> Result<J, Strin
         .map(|old| aikoql_kernel::knowledge::evolution::classify(&old, &def).changes)
         .unwrap_or_default();
     let (dependents, dependents_truncated) =
-        crate::tools::governance::dependents(k, &subject, &changes)?;
+        crate::tools::governance::dependents(k, &subject, tenant.as_deref(), &changes)?;
     let owner = subject.name.clone();
     let mut publication = aikoql_kernel::knowledge::governance::Publication::direct(
         subject, koid, expected, metadata, props,
