@@ -138,6 +138,13 @@ pub(crate) fn dependents(
     Ok((found, cut))
 }
 
+/// POST /api/v1/ontology/rollback, MCP `rollback_ontology`: publish the content of an earlier
+/// version of the scope's ontology as its next version.
+#[allow(dead_code)] // routed with the REST and MCP surfaces
+pub(crate) fn tool_rollback_ontology(_k: &Kernel, _args: &crate::J) -> Result<crate::J, String> {
+    Err("not yet".into())
+}
+
 #[cfg(test)]
 mod tests {
     use crate::sources::testkit::kernel;
@@ -503,5 +510,113 @@ mod tests {
         assert_eq!(reopened, before, "history changed across a restart");
         drop(k);
         let _ = std::fs::remove_dir_all(&db);
+    }
+
+    fn classes_of(k: &Kernel, koid: &str) -> Vec<String> {
+        let ko = k
+            .get(
+                crate::Subject::with_roles("admin", &["admin"]),
+                &KOID::from_hex(koid).unwrap(),
+            )
+            .unwrap();
+        let def = aikoql_kernel::OntologyDef::from_property_map(&ko.properties).unwrap();
+        def.classes.keys().cloned().collect()
+    }
+
+    /// A rollback is a new version holding an earlier version's content, with its own semantic
+    /// version, impact report and decision; every earlier version stays as it was.
+    #[test]
+    fn rollback_is_new_version() {
+        use super::tool_rollback_ontology;
+        let _serial = crate::http::ontology_serial();
+        let k = kernel();
+        let v1 = save(&k, None, &["A"], None);
+        let v2 = save(&k, None, &["A", "B"], v1["version"].as_u64());
+        let v3 = save(&k, None, &["A", "B", "C"], v2["version"].as_u64());
+        assert_eq!(v3["semantic_version"], "1.2.0");
+        let koid = v1["koid"].as_str().unwrap().to_string();
+        let ids = |o: &serde_json::Value| KOID::from_hex(o["impact"].as_str().unwrap()).unwrap();
+        let records = [KOID::from_hex(&koid).unwrap(), ids(&v1), ids(&v2), ids(&v3)];
+        let before = versions(&k, &records);
+
+        let refused = |a: serde_json::Value, what: &str| {
+            let e = tool_rollback_ontology(&k, &with(&admin(None), a)).expect_err(what);
+            assert!(!e.is_empty(), "{what}");
+        };
+        refused(json!({"to_version": 1}), "names no expected version");
+        refused(
+            json!({"to_version": 1, "expected_version": 2}),
+            "a stale head",
+        );
+        refused(
+            json!({"to_version": 9, "expected_version": 3}),
+            "a version that does not exist",
+        );
+        refused(
+            json!({"to_version": 3, "expected_version": 3}),
+            "the head itself",
+        );
+        assert_eq!(versions(&k, &records), before, "a refused rollback wrote");
+
+        let out = tool_rollback_ontology(
+            &k,
+            &with(
+                &admin(None),
+                json!({"to_version": 1, "expected_version": 3, "rationale": "B and C were wrong"}),
+            ),
+        )
+        .unwrap();
+        assert_eq!(out["koid"], koid.as_str());
+        assert_eq!(out["version"], 4, "{out}");
+        assert_eq!(
+            out["semantic_version"], "2.0.0",
+            "removing B and C is major: {out}"
+        );
+        assert_eq!(classes_of(&k, &koid), vec!["A".to_string()]);
+        let admin_s = crate::Subject::with_roles("admin", &["admin"]);
+        let impact = k.get(admin_s.clone(), &ids(&out)).unwrap();
+        assert_eq!(
+            impact.properties.get("rolled_back_from"),
+            Some(&Value::Int(1))
+        );
+        let decision = k
+            .get(
+                admin_s,
+                &KOID::from_hex(out["decision"].as_str().unwrap()).unwrap(),
+            )
+            .unwrap();
+        assert_eq!(
+            decision.properties.get("kind"),
+            Some(&Value::Text("rollback".into()))
+        );
+        assert_eq!(
+            decision.properties.get("rationale"),
+            Some(&Value::Text("B and C were wrong".into()))
+        );
+        assert_eq!(
+            versions(&k, &records)[..before.len()],
+            before[..],
+            "a rollback changed history"
+        );
+    }
+
+    /// A rollback reaches only the caller's own tenant's ontology.
+    #[test]
+    fn a_rollback_stays_in_its_tenant() {
+        use super::tool_rollback_ontology;
+        let _serial = crate::http::ontology_serial();
+        let k = kernel();
+        let v1 = save(&k, Some("acme"), &["A"], None);
+        let _v2 = save(&k, Some("acme"), &["A", "B"], v1["version"].as_u64());
+        let e = tool_rollback_ontology(
+            &k,
+            &with(
+                &admin(Some("globex")),
+                json!({"to_version": 1, "expected_version": 2}),
+            ),
+        )
+        .expect_err("globex has no ontology to roll back");
+        assert!(!e.contains(v1["koid"].as_str().unwrap()), "{e}");
+        assert_eq!(classes_of(&k, v1["koid"].as_str().unwrap()), vec!["A", "B"]);
     }
 }
