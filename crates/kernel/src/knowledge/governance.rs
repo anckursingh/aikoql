@@ -271,11 +271,14 @@ pub(crate) fn seal(batch: &mut [Sealing<'_>], now_millis: u64) -> KResult<()> {
         })
         .collect();
     impact.insert("changes".into(), Value::List(changes));
-    let codes = e
+    let mut codes: Vec<Value> = e
         .diagnostics()
         .iter()
         .map(|d| Value::Text(d.code().into()))
         .collect();
+    if matches!(impact.get("dependents"), Some(Value::List(l)) if !l.is_empty()) {
+        codes.push(Value::Text("ONT-COMPAT-003".into()));
+    }
     impact.insert("diagnostics".into(), Value::List(codes));
 
     let actor = batch[d].actor.to_string();

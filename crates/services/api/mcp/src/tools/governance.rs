@@ -1,17 +1,141 @@
 //! Ontology governance in the server: what a change affects outside the ontology.
 
-use crate::{Kernel, Subject};
-use aikoql_kernel::knowledge::evolution::Change;
+use crate::{Kernel, Subject, Value};
+use aikoql_kernel::knowledge::evolution::{Change, ChangeKind};
 use aikoql_kernel::knowledge::governance::Dependent;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Saved artefacts by kind: the stored type and the fields holding query or prompt text.
+const ARTEFACTS: &[(&str, &str, &[&str])] = &[
+    ("view", "aikoql:view", &["query"]),
+    ("report", "aikoql:report", &["template", "parameters"]),
+    ("agent", "aikoql:agent", &["prompt", "skills", "tools"]),
+    ("program", "aikoql:program", &["body"]),
+    ("workflow", "aikoql:workflow", &["steps"]),
+    ("benchmark", "aikoql:benchmark", &["target_query"]),
+];
+
+/// A trigger names the one class it fires on.
+const TRIGGER: (&str, &str, &str) = ("trigger", "aikoql:trigger", "type_filter");
+
+/// The most dependents one impact report lists.
+pub(crate) const MAX_DEPENDENTS: usize = 500;
+/// The most characters of one field that are read for names.
+const MAX_TEXT: usize = 64 * 1024;
+
+/// The name a query would use for a changed element, if it is one a query can name.
+fn element_name(c: &Change) -> Option<String> {
+    let base = c.element.split(" #").next().unwrap_or(&c.element);
+    let name = match c.section {
+        "relationships" => base.split(" on ").next()?,
+        "mappings" => base.rsplit(" as ").next()?,
+        "classes" | "property_defs" | "terms" | "metrics" | "dimensions" | "rules"
+        | "constraints" => base,
+        _ => return None,
+    };
+    Some(name.to_lowercase())
+}
+
+/// The words of `text` as the query language reads them: identifiers and keywords, never the
+/// inside of a string or a comment. A field holding JSON is read string by string.
+fn words(text: &str, out: &mut BTreeSet<String>) {
+    use aikoql_compiler::parser::lexer::{Lexer, Token};
+    fn lex(s: &str, out: &mut BTreeSet<String>) {
+        let cut: String = s.chars().take(MAX_TEXT).collect();
+        let mut lx = Lexer::new(&cut);
+        // every token consumes at least one character, and an error token is skipped
+        for _ in 0..=cut.chars().count() {
+            match lx.next_token() {
+                Token::Eof => break,
+                _ => {
+                    if let Some(w) = lx.last_word.take() {
+                        out.insert(w.to_lowercase());
+                    }
+                }
+            }
+        }
+    }
+    fn strings(v: &serde_json::Value, out: &mut BTreeSet<String>) {
+        match v {
+            serde_json::Value::String(s) => lex(s, out),
+            serde_json::Value::Array(a) => a.iter().for_each(|x| strings(x, out)),
+            serde_json::Value::Object(o) => o.values().for_each(|x| strings(x, out)),
+            _ => {}
+        }
+    }
+    match serde_json::from_str::<serde_json::Value>(text) {
+        Ok(v @ (serde_json::Value::Array(_) | serde_json::Value::Object(_))) => strings(&v, out),
+        _ => lex(text, out),
+    }
+}
+
+fn field_text(props: &crate::PropertyMap, key: &str) -> Option<String> {
+    match props.get(key) {
+        Some(Value::Text(t)) => Some(t.clone()),
+        Some(v @ (Value::Map(_) | Value::List(_))) => {
+            Some(crate::helpers::value_to_json(v).to_string())
+        }
+        _ => None,
+    }
+}
 
 /// The saved views, reports, agents, programs, workflows, triggers and benchmarks `subject` can
-/// read that use an element `changes` removed or changed, and whether the list was cut.
+/// read that use an element `changes` removed or changed, and whether the list was cut. A name is
+/// matched as the query language reads it, ignoring case, so a use is reported rather than missed.
 pub(crate) fn dependents(
-    _k: &Kernel,
-    _subject: &Subject,
-    _changes: &[Change],
+    k: &Kernel,
+    subject: &Subject,
+    changes: &[Change],
 ) -> Result<(Vec<Dependent>, bool), String> {
-    Ok((vec![], false))
+    let mut changed: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for c in changes.iter().filter(|c| c.kind != ChangeKind::Added) {
+        if let Some(name) = element_name(c) {
+            changed
+                .entry(name)
+                .or_default()
+                .insert(format!("{}/{}", c.section, c.element));
+        }
+    }
+    if changed.is_empty() {
+        return Ok((vec![], false));
+    }
+    let mut found = Vec::new();
+    let mut record = |kind: &str, ko: &crate::KnowledgeObject, names: &BTreeSet<String>| {
+        let uses: BTreeSet<String> = names
+            .iter()
+            .filter_map(|n| changed.get(n))
+            .flatten()
+            .cloned()
+            .collect();
+        if !uses.is_empty() {
+            found.push(Dependent {
+                kind: kind.into(),
+                koid: ko.koid,
+                uses: uses.into_iter().collect(),
+            });
+        }
+    };
+    for (kind, ty, fields) in ARTEFACTS {
+        for ko in k.scan_by_type(subject, ty).map_err(|e| e.to_string())? {
+            let mut names = BTreeSet::new();
+            for f in *fields {
+                if let Some(t) = field_text(&ko.properties, f) {
+                    words(&t, &mut names);
+                }
+            }
+            record(kind, &ko, &names);
+        }
+    }
+    let (kind, ty, field) = TRIGGER;
+    for ko in k.scan_by_type(subject, ty).map_err(|e| e.to_string())? {
+        if let Some(Value::Text(t)) = ko.properties.get(field) {
+            record(kind, &ko, &BTreeSet::from([t.to_lowercase()]));
+        }
+    }
+    found.sort_by(|a, b| (&a.kind, a.koid).cmp(&(&b.kind, b.koid)));
+    let cut = found.len() > MAX_DEPENDENTS;
+    found.truncate(MAX_DEPENDENTS);
+    Ok((found, cut))
 }
 
 #[cfg(test)]
@@ -114,7 +238,7 @@ mod tests {
             &k,
             None,
             "quoted",
-            "MATCH Order WHERE note = 'Customer' RETURN *",
+            "MATCH Order WHERE note = \"Customer\" RETURN *",
         );
         let program = view(&k, None, "program", "MATCH Order RETURN *");
         let trigger = tool_deploy_trigger(
@@ -170,5 +294,48 @@ mod tests {
         let koids: Vec<_> = deps.iter().map(|(_, koid, _)| koid.clone()).collect();
         assert!(koids.contains(&own), "{deps:?}");
         assert!(!koids.contains(&other), "another tenant's view: {deps:?}");
+    }
+
+    /// Seeded fuzz: any text, JSON or not, with quotes, comments and any characters, is read without
+    /// a panic, and never reports a word that only appears inside a string.
+    #[test]
+    fn the_word_reader_takes_any_text() {
+        let alphabet: Vec<char> = "ab Zq_\"'{}[]:,-/*#\n\\é😀0".chars().collect();
+        // a seeded linear congruential generator: the same rounds every run
+        let mut state: u64 = 0x0060_7e44;
+        let mut next = |n: usize| {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 33) as usize % n
+        };
+        for round in 0..3000 {
+            let len = next(200);
+            let text: String = (0..len).map(|_| alphabet[next(alphabet.len())]).collect();
+            let mut out = std::collections::BTreeSet::new();
+            super::words(&text, &mut out);
+            let quoted = format!("MATCH a WHERE b = \"zqhidden{round}\" RETURN *");
+            let mut out = std::collections::BTreeSet::new();
+            super::words(&quoted, &mut out);
+            assert!(
+                !out.iter().any(|w| w.starts_with("zqhidden")),
+                "round {round}: {out:?}"
+            );
+        }
+    }
+
+    /// The list is bounded, and the report says it was cut.
+    #[test]
+    fn the_dependents_list_is_bounded() {
+        let _serial = crate::http::ontology_serial();
+        let k = kernel();
+        let first = save(&k, None, &["Customer", "Order"], None);
+        for i in 0..=super::MAX_DEPENDENTS {
+            view(&k, None, &format!("v{i}"), "MATCH Customer RETURN *");
+        }
+        let next = save(&k, None, &["Order"], first["version"].as_u64());
+        let (deps, cut) = reported(&k, &next);
+        assert_eq!(deps.len(), super::MAX_DEPENDENTS);
+        assert!(cut);
     }
 }
