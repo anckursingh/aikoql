@@ -323,3 +323,65 @@ fn the_compile_names_the_ontology_version() {
     );
     assert_eq!(compile("MATCH Customer RETURN *").unwrap().ontology, None);
 }
+
+fn limit_of(ops: &[IrOp]) -> Option<(usize, usize)> {
+    ops.iter().find_map(|op| match op {
+        IrOp::Limit { limit, offset } => Some((*limit, *offset)),
+        _ => None,
+    })
+}
+
+/// Over several sources, ORDER BY and LIMIT/OFFSET apply once to the merged rows: each source
+/// returns at most offset + limit rows in order, and the merge says what to apply after.
+#[test]
+fn several_sources_share_one_order_and_limit() {
+    let c = compile("MATCH Customer ORDER BY name DESC LIMIT 2 OFFSET 1 RETURN *").unwrap();
+    for plan in ops(&c) {
+        assert_eq!(limit_of(&plan), Some((3, 0)));
+    }
+    let merge = c.merge.expect("a merge over two sources");
+    assert_eq!(merge.offset, 1);
+    assert_eq!(merge.limit, Some(2));
+    let keys: Vec<(String, bool)> = merge
+        .order
+        .iter()
+        .map(|k| (k.field.clone(), k.desc))
+        .collect();
+    assert_eq!(keys, vec![("name".to_string(), true)], "canonical names");
+    // ORDER BY alone still merges in order; a plain scan of several sources needs no merge
+    let c = compile("MATCH Customer ORDER BY name RETURN *").unwrap();
+    assert!(c
+        .merge
+        .as_ref()
+        .is_some_and(|m| m.limit.is_none() && m.offset == 0));
+    assert!(compile("MATCH Customer RETURN *").unwrap().merge.is_none());
+}
+
+/// One source keeps its LIMIT as written, and needs no merge.
+#[test]
+fn one_source_keeps_its_limit() {
+    for q in [
+        "MATCH Order ORDER BY number LIMIT 2 OFFSET 1 RETURN *",
+        "MATCH crm_customers ORDER BY full_name LIMIT 2 OFFSET 1 RETURN *",
+    ] {
+        let c = compile(q).unwrap();
+        assert_eq!(limit_of(&ops(&c)[0]), Some((2, 1)), "{q}");
+        assert!(c.merge.is_none(), "{q}");
+    }
+}
+
+/// Grouping over several sources would give one group per source; it is refused until metrics
+/// are planned. Over one source it compiles.
+#[test]
+fn aggregates_over_several_sources_are_refused() {
+    for q in [
+        "MATCH Customer GROUP BY name, COUNT(*) RETURN *",
+        "MATCH Client GROUP BY COUNT(*) RETURN *",
+    ] {
+        let err = compile(q).unwrap_err();
+        assert!(err.starts_with("AIKOQL1036"), "{q}: {err}");
+        assert!(err.contains("Customer") && err.contains('2'), "{err}");
+    }
+    compile("MATCH Order GROUP BY COUNT(*) RETURN *").unwrap();
+    compile("MATCH crm_customers GROUP BY COUNT(*) RETURN *").unwrap();
+}

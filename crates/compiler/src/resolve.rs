@@ -3,7 +3,7 @@
 //! and explain the plan.
 
 use crate::parser::ast::Statement;
-use aikoql_kernel::ir::{IrOp, IrPlan, Predicate};
+use aikoql_kernel::ir::{IrOp, IrPlan, Predicate, SortKey};
 use aikoql_kernel::knowledge::ontology::{OntologyIdentity, OntologyRegistry};
 use aikoql_kernel::lifecycle::schema::SchemaRegistry;
 use std::collections::BTreeMap;
@@ -34,6 +34,14 @@ pub struct QueryWarning {
     pub message: String,
 }
 
+/// What applies to the rows of several plans once they are merged, in canonical names.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Merge {
+    pub order: Vec<SortKey>,
+    pub offset: usize,
+    pub limit: Option<usize>,
+}
+
 /// A compiled query: its plans, the class it named, warnings, and the ontology version.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SemanticCompile {
@@ -42,6 +50,8 @@ pub struct SemanticCompile {
     pub class: Option<String>,
     pub warnings: Vec<QueryWarning>,
     pub ontology: Option<OntologyIdentity>,
+    /// Set when several plans' rows must be ordered or limited together.
+    pub merge: Option<Merge>,
 }
 
 /// The warning for a class named through a term.
@@ -67,6 +77,7 @@ pub fn compile_semantic(
         class: None,
         warnings: vec![],
         ontology: ontology.identity().cloned(),
+        merge: None,
     };
     let Statement::Match(m) = &stmt else {
         out.plans.push(SemanticPlan {
