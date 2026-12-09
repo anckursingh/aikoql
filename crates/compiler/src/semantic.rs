@@ -97,13 +97,15 @@ impl<'a> SemanticAnalyzer<'a> {
         }
         // Validate TRAVERSE relationship against ontology.
         if let Some(ref trav) = m.traverse {
-            if let Some(ont) = self.ontology {
-                // Resolve the domain: if m.entity is a physical type, look up its ontology class.
-                let domain_class = ont
-                    .resolve_class_name(&m.entity)
+            // only what the ontology describes is checked: a class, a term naming one, or a
+            // mapped physical type; any other type traverses its edges as stored
+            let domain = self.ontology.and_then(|ont| {
+                ont.resolve_class_name(&m.entity)
                     .map(|c| c.class)
                     .or_else(|| ont.class_for_physical(&m.entity))
-                    .unwrap_or(&m.entity);
+                    .map(|class| (ont, class))
+            });
+            if let Some((ont, domain_class)) = domain {
                 if ont
                     .resolve_relationship(domain_class, &trav.relation)
                     .is_none()

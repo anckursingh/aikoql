@@ -1,0 +1,9 @@
+{
+  "id": "traverse-scope",
+  "pre_fix_commit": "44ae77f33809a1833afc4343fbde334a288b31de",
+  "command": "cargo test -p aikoql --bin aikoql traverse_is_checked",
+  "captured_at": "2026-12-09T17:26:54Z",
+  "captured_head": "44ae77f33809a1833afc4343fbde334a288b31de",
+  "exit_code": 101,
+  "note": "With an ontology loaded, MATCH aikoql:note TRAVERSE mentions was refused with AIKOQL1033 on REST (and MCP), although the ontology does not describe aikoql:note."
+}
