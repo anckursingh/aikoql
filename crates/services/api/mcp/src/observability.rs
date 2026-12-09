@@ -241,10 +241,41 @@ pub(crate) fn prometheus_ontology_metrics() -> String {
     )
 }
 
-/// Governance acts on the ontology, by act and outcome.
-#[allow(dead_code)] // scraped once counted
+/// The governance acts counted, in the order the counters hold them.
+const GOVERNANCE_ACTS: [&str; 6] = [
+    "publish",
+    "rediscover",
+    "rollback",
+    "adopt",
+    "review",
+    "certify",
+];
+/// `[act][refused]`
+static GOVERNANCE: [[AtomicU64; 2]; 6] = [const { [AtomicU64::new(0), AtomicU64::new(0)] }; 6];
+
+/// One governance act and whether it was carried out. An act not in the list is not counted.
+pub(crate) fn record_governance(act: &str, ok: bool) {
+    if let Some(i) = GOVERNANCE_ACTS.iter().position(|a| *a == act) {
+        GOVERNANCE[i][usize::from(!ok)].fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// Governance acts on the ontology, by act and outcome. Every line renders from the start; the
+/// labels are fixed words, never ontology content.
 pub(crate) fn prometheus_governance_metrics() -> String {
-    String::new()
+    let mut out = String::from(
+        "# HELP aikoql_ontology_governance_total Ontology governance acts, by act and outcome.\n\
+         # TYPE aikoql_ontology_governance_total counter\n",
+    );
+    for (act, n) in GOVERNANCE_ACTS.iter().zip(&GOVERNANCE) {
+        for (outcome, c) in ["ok", "refused"].iter().zip(n) {
+            out.push_str(&format!(
+                "aikoql_ontology_governance_total{{act=\"{act}\",outcome=\"{outcome}\"}} {}\n",
+                c.load(Ordering::Relaxed)
+            ));
+        }
+    }
+    out
 }
 
 /// A persistent, size-rotated log file. Every line the server logs also lands here, so what

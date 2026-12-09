@@ -427,6 +427,12 @@ pub(crate) fn tool_certification_status(k: &Kernel, args: &crate::J) -> Result<c
 /// POST /api/v1/ontology/certify, MCP `certify_element`: certify, renew or revoke one element of
 /// the scope's ontology. Certify and renew hold for `valid_for_days` (1 to 3650).
 pub(crate) fn tool_certify_element(k: &Kernel, args: &crate::J) -> Result<crate::J, String> {
+    let out = tool_certify_element_inner(k, args);
+    crate::observability::record_governance("certify", out.is_ok());
+    out
+}
+
+fn tool_certify_element_inner(k: &Kernel, args: &crate::J) -> Result<crate::J, String> {
     use aikoql_kernel::knowledge::governance::{Certification, CertificationKind};
     let (head, subject) = scope(k, args)?;
     let section = req_text(args, "section")?;
@@ -470,6 +476,12 @@ pub(crate) fn tool_certify_element(k: &Kernel, args: &crate::J) -> Result<crate:
 /// POST /api/v1/ontology/review, MCP `review_proposal`: ask for a proposal's review, approve it
 /// or reject it.
 pub(crate) fn tool_review_proposal(k: &Kernel, args: &crate::J) -> Result<crate::J, String> {
+    let out = tool_review_proposal_inner(k, args);
+    crate::observability::record_governance("review", out.is_ok());
+    out
+}
+
+fn tool_review_proposal_inner(k: &Kernel, args: &crate::J) -> Result<crate::J, String> {
     use aikoql_kernel::knowledge::governance::{Review, ReviewKind};
     crate::session::reject_empty_tenant(args)?;
     let target = koid_arg(args, "proposal")?;
@@ -495,6 +507,12 @@ pub(crate) fn tool_review_proposal(k: &Kernel, args: &crate::J) -> Result<crate:
 /// POST /api/v1/ontology/adopt, MCP `adopt_term`: put an approved term proposal into the scope's
 /// ontology as its next version, with the meaning `refers_to` gives it.
 pub(crate) fn tool_adopt_term(k: &Kernel, args: &crate::J) -> Result<crate::J, String> {
+    let out = tool_adopt_term_inner(k, args);
+    crate::observability::record_governance("adopt", out.is_ok());
+    out
+}
+
+fn tool_adopt_term_inner(k: &Kernel, args: &crate::J) -> Result<crate::J, String> {
     use aikoql_kernel::knowledge::definitions::SemanticRef;
     use aikoql_kernel::knowledge::governance::Adoption;
     let (head, subject) = scope(k, args)?;
@@ -1486,7 +1504,14 @@ mod tests {
             );
         }
         // every line renders from the start, and nothing else is a label
-        for act in ["publish", "rollback", "adopt", "review", "certify"] {
+        for act in [
+            "publish",
+            "rediscover",
+            "rollback",
+            "adopt",
+            "review",
+            "certify",
+        ] {
             for outcome in ["ok", "refused"] {
                 count(&after, act, outcome);
             }

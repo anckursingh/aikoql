@@ -871,9 +871,14 @@ pub(crate) fn tool_discover_ontology(k: &Kernel, args: &J) -> Result<J, String> 
         },
         props,
     );
+    // readable by everyone in the scope, like a saved ontology: reviewers certify it there
     publication.security = Some(SecurityDescriptor {
         owner: "system".into(),
-        acl: vec![],
+        acl: vec![aikoql_kernel::AclEntry {
+            principal: "*".into(),
+            action: aikoql_kernel::Action::Read,
+            effect: aikoql_kernel::Effect::Allow,
+        }],
         classification: None,
     });
     publication.note = Some("Auto-discovered from stored Knowledge Objects".into());
@@ -881,7 +886,9 @@ pub(crate) fn tool_discover_ontology(k: &Kernel, args: &J) -> Result<J, String> 
     publication.decision.policy = "discovery".into();
     publication.dependents = dependents;
     publication.dependents_truncated = dependents_truncated;
-    let r = k.publish_ontology(publication).map_err(|e| e.to_string())?;
+    let r = k.publish_ontology(publication);
+    crate::observability::record_governance("rediscover", r.is_ok());
+    let r = r.map_err(|e| e.to_string())?;
     // S-8 (POC-4): republish the compile-time registries right away — the
     // query editor resolves the new classes without a server restart. A
     // tenant's ontology governs only that tenant's queries.
@@ -1147,7 +1154,14 @@ pub(crate) fn save_ontology(k: &Kernel, args: &J, op: SaveOp) -> Result<J, Strin
         .get("rationale")
         .and_then(|r| r.as_str())
         .map(str::to_string);
-    let r = k.publish_ontology(publication).map_err(|e| e.to_string())?;
+    let act = if matches!(op, SaveOp::Rollback(_)) {
+        "rollback"
+    } else {
+        "publish"
+    };
+    let r = k.publish_ontology(publication);
+    crate::observability::record_governance(act, r.is_ok());
+    let r = r.map_err(|e| e.to_string())?;
     crate::http::refresh_ontologies(k);
     Ok(json!({
         "koid": r.koid.to_hex(),
