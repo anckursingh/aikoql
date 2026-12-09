@@ -3120,6 +3120,10 @@ impl Kernel {
             })
             .collect();
         impact.insert("dependents".into(), Value::List(dependents));
+        impact.insert(
+            "dependents_truncated".into(),
+            Value::Bool(p.dependents_truncated),
+        );
         if let Some(v) = p.rolled_back_from {
             impact.insert("rolled_back_from".into(), Value::Int(v as i64));
         }

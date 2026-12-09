@@ -68,6 +68,8 @@ pub struct Publication {
     pub note: Option<String>,
     pub decision: DecisionInput,
     pub dependents: Vec<Dependent>,
+    /// Whether `dependents` was cut at its bound.
+    pub dependents_truncated: bool,
     /// The version whose content a rollback reinstates.
     pub rolled_back_from: Option<u64>,
 }
@@ -97,6 +99,7 @@ impl Publication {
                 evidence: vec![],
             },
             dependents: vec![],
+            dependents_truncated: false,
             rolled_back_from: None,
         }
     }

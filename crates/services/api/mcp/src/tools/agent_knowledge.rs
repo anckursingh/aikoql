@@ -1094,9 +1094,19 @@ pub(crate) fn save_ontology(k: &Kernel, args: &J, op: SaveOp) -> Result<J, Strin
         }
         None => (None, 0),
     };
+    // what the change breaks outside the ontology, against the version it replaces
+    let changes = existing
+        .as_ref()
+        .and_then(|(ko, _)| aikoql_kernel::OntologyDef::from_property_map(&ko.properties).ok())
+        .map(|old| aikoql_kernel::knowledge::evolution::classify(&old, &def).changes)
+        .unwrap_or_default();
+    let (dependents, dependents_truncated) =
+        crate::tools::governance::dependents(k, &subject, &changes)?;
     let mut publication = aikoql_kernel::knowledge::governance::Publication::direct(
         subject, koid, expected, metadata, props,
     );
+    publication.dependents = dependents;
+    publication.dependents_truncated = dependents_truncated;
     publication.decision.rationale = args
         .get("rationale")
         .and_then(|r| r.as_str())

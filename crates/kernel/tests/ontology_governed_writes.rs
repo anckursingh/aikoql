@@ -54,6 +54,7 @@ fn publication(koid: Option<KOID>, expected: u64, def: &OntologyDef) -> Publicat
         note: None,
         decision: decision(),
         dependents: vec![],
+        dependents_truncated: false,
         rolled_back_from: None,
     }
 }
