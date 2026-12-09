@@ -54,8 +54,9 @@ pub fn route_v1(
     // LIVE roles (the user store is authoritative); in community mode it
     // passes, so v0.4.0 behavior is unchanged. Only the write set is
     // gated: read POSTs (aikoql MATCH, find-similar, traverse, list-*
-    // twins, ...) stay reachable for viewers.
-    if method == "POST" && (is_write_route(clean_path, &folded_body) || is_admin_route(clean_path))
+    // twins, ...) stay reachable for viewers. An admin route is gated whatever its method: the
+    // sources listing is a GET.
+    if (method == "POST" && is_write_route(clean_path, &folded_body)) || is_admin_route(clean_path)
     {
         if let Some(roles) = crate::http::live_roles(token.as_deref(), sessions) {
             if let Err(e) = crate::authz::check_rest(&roles, is_admin_route(clean_path)) {
