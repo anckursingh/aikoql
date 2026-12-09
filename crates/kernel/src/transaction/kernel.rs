@@ -3039,6 +3039,14 @@ impl Kernel {
         Ok(self.transact_inner(ops, None, None, false)?.0)
     }
 
+    /// Publish one ontology version with its impact report and decision, in one batch.
+    pub fn publish_ontology(
+        &self,
+        _p: crate::knowledge::governance::Publication,
+    ) -> KResult<crate::knowledge::governance::Published> {
+        Err(KError::UnsupportedOperation("publish_ontology".into()))
+    }
+
     /// `transact` for discovery: the one path allowed to write proposal, evidence and discovery
     /// run records and the `EVIDENCES` edges between them. Every other check still applies.
     pub fn transact_records(&self, ops: Vec<TransactionOp>) -> KResult<Vec<Remembered>> {
