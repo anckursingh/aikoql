@@ -357,7 +357,9 @@ async function explainQuery() {
     if (data.error) { resDiv.innerHTML = '<div class="error-text">'+esc(data.error)+'</div>'; return; }
     // what the ontology made of the query first: it is what a reader of a class query needs
     let html = semanticPlanHtml(data.semantic);
-    html += '<div class="card"><h3>Query Plan — '+esc(data.operator_count||0)+' operators</h3>';
+    // over a class this is the query as written; each source's own operators are in the plans above
+    const written = data.semantic && data.semantic.class ? 'Query Plan as written' : 'Query Plan';
+    html += '<div class="card"><h3>'+esc(written)+' — '+esc(data.operator_count||0)+' operators</h3>';
     html += '<div class="mono" style="color:var(--muted);margin-bottom:8px;">'+esc(data.query)+'</div>';
     html += '<table><thead><tr><th>#</th><th>Operator</th></tr></thead><tbody>';
     (data.operators||[]).forEach((op,i) => { html += '<tr><td style="color:var(--muted);">'+esc(i+1)+'</td><td class="mono">'+esc(op)+'</td></tr>'; });
@@ -378,6 +380,7 @@ function semanticPlanHtml(sem) {
   (sem.plans || []).forEach((p, i) => {
     html += '<div style="margin-top:8px;"><b>Plan '+esc(i+1)+'</b> <span class="mono">'+esc(p.description || '')+'</span></div>';
     if (p.physical_type) html += '<div class="mono">'+esc(p.source)+' · '+esc(p.physical_type)+' as '+esc(p.class)+': '+esc(names(p))+'</div>';
+    if (p.physical_type) (p.operators || []).forEach(op => { html += '<div class="mono" style="color:var(--muted);">'+esc(op)+'</div>'; });
     (p.joined || []).forEach(j => { html += '<div class="mono">joins '+esc(j.source)+' · '+esc(j.physical_type)+' as '+esc(j.class)+': '+esc(names(j))+'</div>'; });
   });
   if (sem.merge) html += '<div style="margin-top:8px;color:var(--muted);">Rows of every source are merged, then ordered and limited once.</div>';
