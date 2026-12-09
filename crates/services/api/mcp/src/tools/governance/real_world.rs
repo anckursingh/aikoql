@@ -73,9 +73,24 @@ fn race<T: Send>(n: usize, act: impl Fn(usize) -> T + Sync) -> Vec<T> {
 }
 
 /// What the governance reads answer, for comparing before and after a restart.
-fn reads(k: &Kernel) -> (J, J) {
+/// Every version listed, each old version's definition fetched by its number, and the
+/// certifications.
+fn reads(k: &Kernel) -> (J, Vec<J>, J) {
+    let history = tool_ontology_history(k, &with(&admin(), json!({"limit": 1000}))).unwrap();
+    let versions = history["versions"].as_array().unwrap();
+    assert!(!versions.is_empty());
+    let old = versions
+        .iter()
+        .map(|v| {
+            let one = with(&admin(), json!({"version": v["version"]}));
+            let got = tool_ontology_history(k, &one).unwrap();
+            assert!(got["versions"][0]["definition"].is_object(), "{got}");
+            got
+        })
+        .collect();
     (
-        tool_ontology_history(k, &with(&admin(), json!({"limit": 1000}))).unwrap(),
+        history,
+        old,
         tool_certification_status(k, &admin()).unwrap(),
     )
 }
