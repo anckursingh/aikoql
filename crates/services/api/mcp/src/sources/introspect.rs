@@ -3614,6 +3614,72 @@ mod tests {
         assert!(!format!("{:?}", pr.links).contains("zz_canary"));
     }
 
+    /// Same-named tables in different schemas are different containers, each read from its own
+    /// schema: its own columns, key, uniques, indexes and checks. A table outside `public` is named
+    /// `schema:table`, whatever its schema's case or characters; discovering again changes nothing.
+    #[test]
+    fn live_postgres_same_named_tables_in_two_schemas_are_two_containers() {
+        let Some(admin) = live("AIKOQL_TEST_PG_DSN") else {
+            return;
+        };
+        let mut c = postgres::Client::connect(&admin, postgres::NoTls).unwrap();
+        c.batch_execute("DROP DATABASE IF EXISTS src_schemas_pg WITH (FORCE)")
+            .unwrap();
+        c.batch_execute("CREATE DATABASE src_schemas_pg").unwrap();
+        let dsn = admin.replace("dbname=knowledge", "dbname=src_schemas_pg");
+        postgres::Client::connect(&dsn, postgres::NoTls)
+            .unwrap()
+            .batch_execute(
+                r#"CREATE TABLE orders (id INT PRIMARY KEY, total NUMERIC NOT NULL, CHECK (total >= 0));
+                 CREATE INDEX orders_total ON orders (total);
+                 CREATE SCHEMA archive;
+                 CREATE TABLE archive.orders (ref TEXT PRIMARY KEY, closed DATE, UNIQUE (closed));
+                 CREATE SCHEMA "Sa.le's";
+                 CREATE TABLE "Sa.le's".orders (k BIGINT PRIMARY KEY);
+                 ANALYZE;"#,
+            )
+            .unwrap();
+        let pg = src("pg", SourceKind::Postgres);
+        let meta = introspect_with(&pg, &dsn, Mode::Schema).unwrap();
+        let mut names: Vec<&str> = meta.containers.iter().map(|c| c.name.as_str()).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["Sa.le's:orders", "archive:orders", "orders"]);
+        let get = |n: &str| meta.containers.iter().find(|c| c.name == n).unwrap();
+        let fields = |n: &str| -> Vec<(String, bool)> {
+            let mut f: Vec<_> = get(n)
+                .fields
+                .iter()
+                .map(|f| (f.name.clone(), f.is_primary_key))
+                .collect();
+            f.sort();
+            f
+        };
+        let s = |x: &str, pk: bool| (x.to_string(), pk);
+        assert_eq!(fields("orders"), [s("id", true), s("total", false)]);
+        assert_eq!(
+            fields("archive:orders"),
+            [s("closed", false), s("ref", true)]
+        );
+        assert_eq!(fields("Sa.le's:orders"), [s("k", true)]);
+        assert_eq!(get("orders").schema.as_deref(), Some("public"));
+        assert_eq!(get("archive:orders").schema.as_deref(), Some("archive"));
+        assert_eq!(get("Sa.le's:orders").schema.as_deref(), Some("Sa.le's"));
+        assert_eq!(get("orders").checks.len(), 1);
+        assert_eq!(get("orders").indexes.len(), 1);
+        assert!(
+            get("archive:orders").checks.is_empty() && get("archive:orders").indexes.is_empty()
+        );
+        assert_eq!(
+            get("archive:orders").unique_groups,
+            [vec!["closed".to_string()]]
+        );
+        assert!(get("orders").unique_groups.is_empty());
+        let again = introspect_with(&pg, &dsn, Mode::Schema).unwrap();
+        assert_eq!(again.fingerprint(), meta.fingerprint());
+        c.batch_execute("DROP DATABASE IF EXISTS src_schemas_pg WITH (FORCE)")
+            .unwrap();
+    }
+
     #[test]
     fn live_postgres_a_profile_run_checks_its_links_by_the_engine() {
         let Some(admin) = live("AIKOQL_TEST_PG_DSN") else {
