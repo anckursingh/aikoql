@@ -1,0 +1,69 @@
+   Compiling aikoql-kernel v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/governance/crates/kernel)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.58s
+     Running tests/ontology_evolution.rs (target/debug/deps/ontology_evolution-392380e9127b939a)
+
+running 13 tests
+test identical_versions_have_no_change ... ok
+test a_relationship_is_keyed_by_name_and_domain ... ok
+test compatibility_stage_reports_a_breaking_change ... ok
+test dropping_the_rename_term_loses_the_old_name ... ok
+test a_rename_with_a_term_is_minor_and_still_names_the_old_class ... FAILED
+test renaming_an_unmapped_class_is_major ... FAILED
+test a_change_names_its_section_element_and_kind ... ok
+test semantic_versions_parse_strictly_and_step_by_level ... ok
+test a_rename_onto_its_own_term_is_minor ... FAILED
+test an_unknown_key_change_is_major ... ok
+test diff_classification_table ... FAILED
+test seeded_fuzz_rename_grades ... FAILED
+test seeded_fuzz_classification_invariants ... ok
+
+failures:
+
+---- a_rename_with_a_term_is_minor_and_still_names_the_old_class stdout ----
+
+thread 'a_rename_with_a_term_is_minor_and_still_names_the_old_class' (33694654) panicked at crates/kernel/tests/ontology_evolution.rs:724:5:
+assertion `left == right` failed: Evolution { changes: [Change { section: "classes", element: "Client", kind: Added, level: Minor, fields: [], alias_removed: false }, Change { section: "classes", element: "Customer", kind: Removed, level: Minor, fields: [], alias_removed: false }, Change { section: "relationships", element: "placed_by on Order", kind: Changed, level: Minor, fields: ["range"], alias_removed: false }, Change { section: "mappings", element: "crm.customers as Client", kind: Changed, level: Major, fields: ["asserts"], alias_removed: false }, Change { section: "mappings", element: "crm.customers as Customer", kind: Removed, level: Minor, fields: [], alias_removed: false }, Change { section: "terms", element: "customer", kind: Added, level: Minor, fields: [], alias_removed: false }, Change { section: "dimensions", element: "region", kind: Changed, level: Minor, fields: ["property"], alias_removed: false }], level: Some(Major) }
+  left: Some(Major)
+ right: Some(Minor)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- renaming_an_unmapped_class_is_major stdout ----
+
+thread 'renaming_an_unmapped_class_is_major' (33694660) panicked at crates/kernel/tests/ontology_evolution.rs:869:5:
+assertion `left == right` failed: Evolution { changes: [Change { section: "classes", element: "Client", kind: Added, level: Minor, fields: [], alias_removed: false }, Change { section: "classes", element: "Customer", kind: Removed, level: Minor, fields: [], alias_removed: false }, Change { section: "relationships", element: "placed_by on Order", kind: Changed, level: Minor, fields: ["range"], alias_removed: false }, Change { section: "terms", element: "customer", kind: Added, level: Minor, fields: [], alias_removed: false }, Change { section: "dimensions", element: "region", kind: Changed, level: Minor, fields: ["property"], alias_removed: false }], level: Some(Minor) }
+  left: Some(Minor)
+ right: Some(Major)
+
+---- a_rename_onto_its_own_term_is_minor stdout ----
+
+thread 'a_rename_onto_its_own_term_is_minor' (33694653) panicked at crates/kernel/tests/ontology_evolution.rs:851:5:
+assertion `left == right` failed: Evolution { changes: [Change { section: "classes", element: "Client", kind: Added, level: Minor, fields: [], alias_removed: false }, Change { section: "classes", element: "Customer", kind: Removed, level: Minor, fields: [], alias_removed: false }, Change { section: "relationships", element: "placed_by on Order", kind: Changed, level: Minor, fields: ["range"], alias_removed: false }, Change { section: "mappings", element: "crm.customers as Client", kind: Changed, level: Major, fields: ["asserts"], alias_removed: false }, Change { section: "mappings", element: "crm.customers as Customer", kind: Removed, level: Minor, fields: [], alias_removed: false }, Change { section: "terms", element: "client", kind: Removed, level: Minor, fields: [], alias_removed: false }, Change { section: "terms", element: "customer", kind: Added, level: Minor, fields: [], alias_removed: false }, Change { section: "dimensions", element: "region", kind: Changed, level: Minor, fields: ["property"], alias_removed: false }], level: Some(Major) }
+  left: Some(Major)
+ right: Some(Minor)
+
+---- diff_classification_table stdout ----
+
+thread 'diff_classification_table' (33694657) panicked at crates/kernel/tests/ontology_evolution.rs:329:9:
+assertion `left == right` failed: class renamed, the old name kept as a term
+  left: Some(Major)
+ right: Some(Minor)
+
+---- seeded_fuzz_rename_grades stdout ----
+
+thread 'seeded_fuzz_rename_grades' (33694662) panicked at crates/kernel/tests/ontology_evolution.rs:810:9:
+assertion `left == right` failed: round 22: Rename { term: Label, drop_property: false, gain_property: false, parent: false, deprecated: true, left_on_old: None }: Evolution { changes: [Change { section: "classes", element: "Client", kind: Added, level: Minor, fields: [], alias_removed: false }, Change { section: "classes", element: "Customer", kind: Removed, level: Minor, fields: [], alias_removed: false }, Change { section: "classes", element: "Invoice", kind: Added, level: Minor, fields: [], alias_removed: false }, Change { section: "relationships", element: "placed_by on Order", kind: Changed, level: Minor, fields: ["range"], alias_removed: false }, Change { section: "mappings", element: "crm.customers as Client", kind: Changed, level: Major, fields: ["asserts"], alias_removed: false }, Change { section: "mappings", element: "crm.customers as Customer", kind: Removed, level: Minor, fields: [], alias_removed: false }, Change { section: "terms", element: "customer", kind: Added, level: Minor, fields: [], alias_removed: false }, Change { section: "dimensions", element: "region", kind: Changed, level: Minor, fields: ["property"], alias_removed: false }], level: Some(Major) }
+  left: Some(Major)
+ right: Some(Minor)
+
+
+failures:
+    a_rename_onto_its_own_term_is_minor
+    a_rename_with_a_term_is_minor_and_still_names_the_old_class
+    diff_classification_table
+    renaming_an_unmapped_class_is_major
+    seeded_fuzz_rename_grades
+
+test result: FAILED. 8 passed; 5 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.84s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test ontology_evolution`
+EXIT=101

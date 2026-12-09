@@ -11,7 +11,7 @@
 use super::definitions::{ConstraintCheck, SemanticRef};
 use super::diagnostics::Diagnostic;
 use super::metric::MetricExpr;
-use super::ontology::OntologyDef;
+use super::ontology::{class_terms, OntologyDef};
 use crate::{PropertyMap, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -127,6 +127,11 @@ pub fn classify(old: &OntologyDef, new: &OntologyDef) -> Evolution {
 /// A removed class term every text of which still names the same class in `new` (as that class's
 /// own name or another term's) breaks no query: graded minor.
 fn still_named(mut e: Evolution, old: &OntologyDef, new: &OntologyDef) -> Evolution {
+    let terms = class_terms(new);
+    let class_named = |text: &str| match new.classes.get_key_value(text) {
+        Some((name, _)) => Some(name.as_str()),
+        None => terms.get(text).map(|(class, _)| class.as_str()),
+    };
     let mut changed = false;
     for c in &mut e.changes {
         if c.section != "terms" || c.kind != ChangeKind::Removed {
@@ -140,7 +145,7 @@ fn still_named(mut e: Evolution, old: &OntologyDef, new: &OntologyDef) -> Evolut
             continue;
         };
         let mut texts = std::iter::once(&t.label).chain(t.aliases.iter().map(|a| &a.text));
-        if texts.all(|x| class_named(new, x) == Some(class.as_str())) {
+        if texts.all(|x| class_named(x) == Some(class.as_str())) {
             c.level = Level::Minor;
             c.alias_removed = false;
             changed = true;
@@ -152,21 +157,8 @@ fn still_named(mut e: Evolution, old: &OntologyDef, new: &OntologyDef) -> Evolut
     e
 }
 
-/// The class `text` names in `d`: a class's own name, or the first class term carrying it.
-fn class_named<'a>(d: &'a OntologyDef, text: &str) -> Option<&'a str> {
-    if let Some((name, _)) = d.classes.get_key_value(text) {
-        return Some(name);
-    }
-    d.terms.iter().find_map(|t| match &t.refers_to {
-        SemanticRef::Class(c) if t.label == text || t.aliases.iter().any(|a| a.text == text) => {
-            Some(c.as_str())
-        }
-        _ => None,
-    })
-}
-
-/// `(old name, new name)` of every class renamed with a term keeping its old name. A class folded
-/// into one that already existed, or two folded into one, is no rename.
+/// `(old name, new name)` of every mapped class renamed with a term keeping its old name. A class
+/// folded into one that already existed, or two folded into one, is no rename.
 fn renames(old: &OntologyDef, new: &OntologyDef) -> Vec<(String, String)> {
     let mut found: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     for t in &new.terms {
@@ -175,7 +167,10 @@ fn renames(old: &OntologyDef, new: &OntologyDef) -> Vec<(String, String)> {
         };
         let texts = std::iter::once(&t.label).chain(t.aliases.iter().map(|a| &a.text));
         for from in texts {
-            if old.classes.contains_key(from) && !new.classes.contains_key(from) {
+            // a class no source is mapped to keeps its objects under its own name: renamed, the
+            // old name would resolve to a type holding none of them
+            let mapped = old.mappings.iter().any(|m| m.class == *from);
+            if mapped && old.classes.contains_key(from) && !new.classes.contains_key(from) {
                 found.entry(from).or_default().insert(to);
             }
         }
@@ -225,6 +220,7 @@ fn rename_class(d: &mut OntologyDef, from: &str, to: &str) {
         .collect();
     for m in &mut d.mappings {
         fix(&mut m.class);
+        m.asserts.iter_mut().for_each(|a| fix(&mut a.class));
     }
     let fix_ref = |r: &mut SemanticRef| match r {
         SemanticRef::Class(c) | SemanticRef::Property { class: c, .. } => fix(c),

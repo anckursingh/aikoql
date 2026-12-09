@@ -1160,7 +1160,7 @@ pub(crate) fn class_term(t: &TermDef) -> Option<(&str, impl Iterator<Item = &str
 /// Every text a class term is known by that is not itself a class name, with the class and the
 /// first term (in definition order) that means it. Validation refuses a text naming two classes,
 /// so the first term's class is the class.
-fn class_terms(def: &OntologyDef) -> HashMap<String, (String, String)> {
+pub(crate) fn class_terms(def: &OntologyDef) -> HashMap<String, (String, String)> {
     let mut out = HashMap::new();
     for t in &def.terms {
         let Some((class, texts)) = class_term(t) else {

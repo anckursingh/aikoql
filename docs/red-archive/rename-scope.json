@@ -1,0 +1,9 @@
+{
+  "id": "rename-scope",
+  "pre_fix_commit": "6b475266f019af252a61116e0a03c636c00de4b5",
+  "command": "cargo test -p aikoql-kernel --test ontology_evolution",
+  "captured_at": "2026-12-09T18:11:27Z",
+  "captured_head": "6b475266f019af252a61116e0a03c636c00de4b5",
+  "exit_code": 101,
+  "note": "Renaming a class no source is mapped to graded minor although its objects stay under the old type name, and a rename whose mapping asserts moved to the new name graded major. GREEN: only a mapped class's rename counts, and asserts move with the class."
+}

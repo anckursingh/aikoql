@@ -137,8 +137,7 @@ pub fn compile_semantic(
     if let Some(j) = &m.join {
         if let Some(named) = ontology.resolve_class_name(&j.right_type) {
             warn_term(&mut out, ontology, &j.right_type, named);
-            joined = ontology
-                .mappings_for_class(named.class)
+            joined = sources(ontology, named.class)
                 .into_iter()
                 .map(used)
                 .collect();
@@ -155,7 +154,7 @@ pub fn compile_semantic(
     };
     warn_term(&mut out, ontology, &m.entity, named);
     out.class = Some(named.class.to_string());
-    let mappings = ontology.mappings_for_class(named.class);
+    let mappings = sources(ontology, named.class);
     if mappings.is_empty() {
         set_scan_type(&mut plan, named.class);
         out.plans.push(SemanticPlan {
@@ -220,6 +219,18 @@ pub fn compile_semantic(
         });
     }
     Ok(out)
+}
+
+/// The mappings `class` is read through: one per physical type, the first in definition order. A
+/// type holds one source's rows (an import never writes another source's type), so a second
+/// mapping of it would read the same rows again.
+fn sources<'a>(ontology: &'a OntologyRegistry, class: &str) -> Vec<&'a MappingEntry> {
+    let mut seen = std::collections::BTreeSet::new();
+    ontology
+        .mappings_for_class(class)
+        .into_iter()
+        .filter(|m| seen.insert(m.physical_type.as_str()))
+        .collect()
 }
 
 /// A mapping as a plan reports it.

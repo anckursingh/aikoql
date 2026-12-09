@@ -1,0 +1,24 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.08s
+     Running tests/semantic_resolution.rs (target/debug/deps/semantic_resolution-18887b0d11fb2c28)
+
+running 1 test
+test a_physical_type_mapped_twice_is_read_once ... FAILED
+
+failures:
+
+---- a_physical_type_mapped_twice_is_read_once stdout ----
+
+thread 'a_physical_type_mapped_twice_is_read_once' (33694702) panicked at crates/compiler/tests/semantic_resolution.rs:594:5:
+assertion `left == right` failed
+  left: [("crm_customers", "kernel"), ("shop_clients", "kernel"), ("shop_clients", "replica")]
+ right: [("crm_customers", "kernel"), ("shop_clients", "kernel")]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    a_physical_type_mapped_twice_is_read_once
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 18 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql-compiler --test semantic_resolution`
+EXIT=101
