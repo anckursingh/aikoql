@@ -221,7 +221,17 @@ fn projected_names_are_physical() {
 
 #[test]
 fn grouped_names_are_physical() {
-    let c = compile("MATCH Customer GROUP BY name, COUNT(email) RETURN *").unwrap();
+    // grouping needs one source: each of crm and shop alone
+    let one = |keep: &str| {
+        let mut def = ontology();
+        def.mappings
+            .retain(|m| m.class != "Customer" || m.physical_type == keep);
+        let ont = OntologyRegistry::new(def).unwrap();
+        compile_with("MATCH Customer GROUP BY name, COUNT(email) RETURN *", &ont).unwrap()
+    };
+    let (crm, shop) = (one("crm_customers"), one("shop_clients"));
+    let mut c = crm.clone();
+    c.plans.extend(shop.plans);
     let got = names_in(&c, |op| match op {
         IrOp::Aggregate { keys, aggs } => Some(
             keys.iter()

@@ -223,18 +223,7 @@
     ]
   },
   "MATCH Customer GROUP BY COUNT(*) RETURN *": {
-    "results": [
-      {
-        "properties": {
-          "count": 3
-        }
-      },
-      {
-        "properties": {
-          "count": 2
-        }
-      }
-    ]
+    "error": "AIKOQL1036: GROUP BY or an aggregate over class 'Customer' reads 2 sources and would give one group per source; query one source's type, or each source separately"
   },
   "MATCH crm_orders JOIN crm_customers ON buyer == cust_id RETURN *": {
     "results": [

@@ -113,7 +113,22 @@ pub fn compile_semantic(
         });
         return Ok(out);
     }
-    for me in mappings {
+    if mappings.len() > 1 {
+        if plan
+            .operators
+            .iter()
+            .any(|op| matches!(op, IrOp::Aggregate { .. }))
+        {
+            return Err(format!(
+                "AIKOQL1036: GROUP BY or an aggregate over class '{}' reads {} sources and would \
+                 give one group per source; query one source's type, or each source separately",
+                named.class,
+                mappings.len()
+            ));
+        }
+        out.merge = merge_of(&plan);
+    }
+    for me in &mappings {
         let mut physical_of: BTreeMap<String, String> = BTreeMap::new();
         for (physical, canonical) in &me.property_map {
             // property_map iterates in key order, so the first column per name is the
@@ -141,6 +156,11 @@ pub fn compile_semantic(
                         .for_each(to);
                 }
                 IrOp::Join { on_left, .. } => to(on_left),
+                // each source returns the first offset + limit rows; the merge pages them
+                IrOp::Limit { limit, offset } if out.merge.is_some() => {
+                    *limit = limit.saturating_add(*offset);
+                    *offset = 0;
+                }
                 _ => {}
             }
         }
@@ -159,6 +179,26 @@ pub fn compile_semantic(
         });
     }
     Ok(out)
+}
+
+/// The ORDER BY and LIMIT of `plan` (in the names the query used), when it has either.
+fn merge_of(plan: &IrPlan) -> Option<Merge> {
+    let mut merge = Merge {
+        order: vec![],
+        offset: 0,
+        limit: None,
+    };
+    for op in &plan.operators {
+        match op {
+            IrOp::Sort { keys } => merge.order.clone_from(keys),
+            IrOp::Limit { limit, offset } => {
+                merge.limit = Some(*limit);
+                merge.offset = *offset;
+            }
+            _ => {}
+        }
+    }
+    (!merge.order.is_empty() || merge.limit.is_some()).then_some(merge)
 }
 
 /// The first Scan reads `type_name`.
