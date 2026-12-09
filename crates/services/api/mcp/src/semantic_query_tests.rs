@@ -586,3 +586,94 @@ fn explain_never_names_another_tenants_ontology() {
         );
     }
 }
+
+/// A class renamed with its old name kept as a deprecated term: a query on the old name still
+/// answers, from the same sources, as the new class, and says the name is deprecated; the save
+/// grades the rename minor and its impact report still names what read the old name.
+#[test]
+fn rename_keeps_old_name_resolving() {
+    let _serial = crate::http::ontology_serial();
+    let k = two_source_store("rename");
+    let view = crate::tools::deployment::tool_deploy_view(
+        &k,
+        &json!({"subject": "admin", "roles": ["admin"], "name": "customers",
+                "query": "MATCH Customer RETURN *"}),
+    )
+    .unwrap()["koid"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let before = rest(&k, "MATCH Customer RETURN *", &admin(), Mode::Semantic);
+    let (_, version) = active_global(&k);
+    let saved = crate::tools::tool_save_ontology(
+        &k,
+        &json!({"subject": "admin", "roles": ["admin"], "expected_version": version,
+            "definition": {
+            "namespace": "global", "version": "2",
+            "classes": [
+                {"name": "Client", "properties": ["key", "email", "name"]},
+                {"name": "Order", "properties": ["number", "customer_key"]},
+            ],
+            "property_defs": [
+                {"name": "key", "type": "Text"},
+                {"name": "email", "type": "Text"},
+                {"name": "name", "type": "Text"},
+                {"name": "number", "type": "Text"},
+                {"name": "customer_key", "type": "Text"},
+            ],
+            "terms": [
+                {"id": "customer", "label": "Customer", "refers_to": {"kind": "class", "class": "Client"},
+                 "status": "deprecated"},
+            ],
+            "mappings": [
+                {"source": "kernel", "physical_type": "crm_customers", "class": "Client",
+                 "property_map": {"cust_id": "key", "email_address": "email", "full_name": "name"}},
+                {"source": "kernel", "physical_type": "shop_clients", "class": "Client",
+                 "property_map": {"client_no": "key", "mail": "email", "name": "name"}},
+                {"source": "kernel", "physical_type": "crm_orders", "class": "Order",
+                 "property_map": {"order_no": "number", "buyer": "customer_key"}},
+            ],
+        }}),
+    )
+    .expect("rename");
+    assert!(
+        saved["semantic_version"]
+            .as_str()
+            .is_some_and(|v| v.starts_with("1.")),
+        "a rename that keeps the old name is not breaking: {saved}"
+    );
+    let impact = aikoql_kernel::KOID::from_hex(saved["impact"].as_str().unwrap()).unwrap();
+    let impact = k.get(admin(), &impact).unwrap();
+    let dependents = format!("{:?}", impact.properties.get("dependents"));
+    assert!(dependents.contains(&view), "{dependents}");
+
+    let after = rest(&k, "MATCH Customer RETURN *", &admin(), Mode::Semantic);
+    let strip = |reply: &J| -> Vec<J> {
+        reply["results"]
+            .as_array()
+            .unwrap_or_else(|| panic!("no results: {reply}"))
+            .iter()
+            .map(|r| json!([r["type_name"], r["source"], r["properties"]]))
+            .collect()
+    };
+    assert_eq!(strip(&after), strip(&before));
+    assert!(
+        after["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["class"] == "Client"),
+        "{after}"
+    );
+    let warning = &after["warnings"][0];
+    assert_eq!(warning["code"], "AIKOQL1052", "{after}");
+    let message = warning["message"].as_str().unwrap();
+    assert!(
+        message.contains("deprecated") && message.contains("Client"),
+        "{message}"
+    );
+    let (_, now) = active_global(&k);
+    let explained = explain_rest(&k, "MATCH Customer RETURN *", &admin());
+    assert_eq!(explained["semantic"]["ontology"]["version"], now);
+    assert_eq!(explained["semantic"]["class"], "Client");
+}

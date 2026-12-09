@@ -743,8 +743,8 @@ mod tests {
         );
     }
 
-    /// A rename keeps the old name as an alias, but queries do not resolve aliases yet: the view
-    /// that reads the old name is still reported as broken.
+    /// A rename keeps the old name resolving through a term, so it is not breaking; the view that
+    /// reads the old name is still named, for its owner to move to the new one.
     #[test]
     fn a_rename_still_names_the_readers_of_the_old_name() {
         let _serial = crate::http::ontology_serial();
@@ -763,7 +763,7 @@ mod tests {
         assert!(
             next["semantic_version"]
                 .as_str()
-                .is_some_and(|v| v.starts_with("2.")),
+                .is_some_and(|v| v.starts_with("1.")),
             "{next}"
         );
         let (deps, _) = reported(&k, &next);
