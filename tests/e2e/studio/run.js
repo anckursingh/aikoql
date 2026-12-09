@@ -390,6 +390,7 @@ async function main() {
     await tryClick('[data-click="explainQuery"]'); await page.waitForTimeout(800);
     const plan = await page.innerText('#query-results').catch(() => '');
     ok('explain names the ontology version, the class and each mapping it reads', /Ontology v\d+/.test(plan) && /Class: Customer/.test(plan) && /customers/.test(plan) && /clients/.test(plan), plan.slice(0, 400));
+    ok('explain shows the operators each source runs, and labels the plan as written', /as written/.test(plan) && /Scan[^\n]*clients/.test(plan) && /Scan[^\n]*customers/.test(plan), plan.slice(0, 800));
     // ---- Ontology panel: the class cards show keys and authority; Resolve reconciles ----
     await tryClick('button[data-panel="ontology"]'); await page.waitForTimeout(700);
     const ontoText = await page.innerText('#ontology-mappings').catch(() => '');
