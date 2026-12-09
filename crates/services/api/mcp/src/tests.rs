@@ -1479,6 +1479,35 @@ fn m2_a_non_admin_without_a_tenant_discovers_only_untenanted_types() {
 }
 
 #[test]
+fn the_metrics_type_breakdown_is_only_for_the_platform_view() {
+    // it counts every tenant's types: an admin of no one tenant, or the local operator, sees it
+    let k = m2_kernel("metrics-by-type");
+    m2_put(&k, "zq_hidden_doc", Some("tenant-a"));
+    let txns: crate::tools::txn::TxnRegistry = Default::default();
+    let shown = |args: serde_json::Value| {
+        let mut session = crate::session::McpSession::default();
+        let out =
+            crate::tool_registry::call_tool(&k, "metrics", &args, "", &mut session, None, &txns)
+                .unwrap_or_else(|e| panic!("{args}: {e:?}"));
+        serde_json::to_string(&out)
+            .unwrap()
+            .contains("zq_hidden_doc")
+    };
+    let network =
+        |roles: serde_json::Value| serde_json::json!({"roles": roles, "confine_paths": true});
+    assert!(shown(serde_json::json!({})), "the local operator");
+    assert!(shown(network(serde_json::json!(["admin"]))), "an admin");
+    assert!(!shown(network(serde_json::json!(["viewer"]))), "a viewer");
+    assert!(
+        !shown(network(serde_json::json!([]))),
+        "a network caller with no roles"
+    );
+    let mut scoped = network(serde_json::json!(["admin"]));
+    scoped["tenant"] = serde_json::json!("tenant-b");
+    assert!(!shown(scoped), "an admin confined to another tenant");
+}
+
+#[test]
 fn m2_preview_returns_a_proposal_and_persists_nothing() {
     let k = m2_kernel("m2c");
     m2_put(&k, "shared_doc", None);
