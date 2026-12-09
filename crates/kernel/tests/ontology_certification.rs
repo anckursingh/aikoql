@@ -502,3 +502,30 @@ fn certification_matches_a_model_under_random_acts() {
         assert_eq!((ko.version, &ko.properties), (1, props));
     }
 }
+
+/// Certification is recorded by a reviewer, never claimed in a definition: a publication that
+/// sets an element's certification text stores the element without it, and a certification
+/// already recorded is unaffected.
+#[test]
+fn a_definition_cannot_claim_certification() {
+    let (k, _) = kernel();
+    let mut claimed = shop();
+    for m in &mut claimed.metrics {
+        m.certification = Some("gold".into());
+    }
+    let o = publish(&k, None, None, 0, &claimed);
+    let head =
+        OntologyDef::from_property_map(&k.get(admin(), &o.koid).unwrap().properties).unwrap();
+    assert!(
+        head.metrics.iter().all(|m| m.certification.is_none()),
+        "a claimed certification was stored"
+    );
+    assert_eq!(state(&k, o.koid, REVENUE), "uncertified");
+    act(&k, reviewer(), o.koid, REVENUE, CertificationKind::Certify).unwrap();
+    let again = publish(&k, None, Some(o.koid), o.version, &claimed);
+    assert_eq!(
+        again.semantic_version, "1.0.0",
+        "a stripped claim is no change"
+    );
+    assert_eq!(state(&k, o.koid, REVENUE), "certified");
+}
