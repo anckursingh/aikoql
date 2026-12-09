@@ -11,7 +11,14 @@ use crate::knowledge::ontology::OntologyDef;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The sections in their reporting order.
-const ORDER: [&str; 5] = ["terms", "metrics", "dimensions", "rules", "constraints"];
+const ORDER: [&str; 6] = [
+    "mappings",
+    "terms",
+    "metrics",
+    "dimensions",
+    "rules",
+    "constraints",
+];
 
 /// Collects findings, one per (code, section, item).
 struct Findings(BTreeSet<(usize, usize, &'static str)>);
@@ -30,6 +37,7 @@ impl Findings {
 pub(crate) fn diagnostics(def: &OntologyDef) -> Vec<Diagnostic> {
     let mut f = Findings(BTreeSet::new());
     let idx = Index::of(def);
+    mappings(def, &mut f);
     structure(def, &idx, &mut f);
     let checked = crate::knowledge::metric_check::check(def);
     for (i, code) in checked.codes {
@@ -203,6 +211,26 @@ fn ids<'a>(f: &mut Findings, section: &str, ids: impl Iterator<Item = &'a str>) 
         }
         if !seen.insert(id) {
             f.add("ONT-STRUCT-006", section, i);
+        }
+    }
+}
+
+/// A physical type holds one set of rows (an import never writes another source's type), so a
+/// class reads it one way: a later mapping of the same class and physical type must equal the
+/// first apart from its source.
+fn mappings(def: &OntologyDef, f: &mut Findings) {
+    let mut first: std::collections::BTreeMap<(&str, &str), &crate::MappingEntry> =
+        std::collections::BTreeMap::new();
+    for (i, m) in def.mappings.iter().enumerate() {
+        let seen = *first
+            .entry((m.class.as_str(), m.physical_type.as_str()))
+            .or_insert(m);
+        let same = crate::MappingEntry {
+            source: m.source.clone(),
+            ..seen.clone()
+        };
+        if same != *m {
+            f.add("ONT-MAP-004", "mappings", i);
         }
     }
 }

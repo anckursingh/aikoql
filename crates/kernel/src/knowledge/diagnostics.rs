@@ -351,6 +351,13 @@ pub const DIAGNOSTIC_CODES: &[DiagnosticCode] = &[
         remediation: "name a column the container has, or discover the source again if it was added since",
     },
     DiagnosticCode {
+        code: "ONT-MAP-004",
+        area: "MAP",
+        severity: Severity::Error,
+        summary: "two mappings of one class read one physical type differently",
+        remediation: "map the physical type to the class once, or make its mappings equal apart from their source",
+    },
+    DiagnosticCode {
         code: "ONT-MAP-003",
         area: "MAP",
         severity: Severity::Warning,

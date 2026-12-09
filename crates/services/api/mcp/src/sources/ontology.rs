@@ -1090,6 +1090,48 @@ mod tests {
         });
     }
 
+    /// Two sources with a container of one name: the import writes only one of them into that
+    /// type, so the ontology must not map it to one class two ways. Publishing both either maps
+    /// them alike or is refused with a client error naming ONT-MAP-004, never a server error.
+    #[test]
+    fn two_sources_with_one_container_name_never_map_it_two_ways() {
+        let (k, crm, shop) = (kernel(), crm_db("p3dup"), tmp_db("p3dup-shop"));
+        make(
+            &shop,
+            "CREATE TABLE customers (id INTEGER PRIMARY KEY, mail TEXT NOT NULL);
+             INSERT INTO customers VALUES (7, 'b@y.test');",
+        );
+        two_sources(&crm, &shop, || {
+            discover(&k, "crm");
+            discover(&k, "shop");
+            let p = tool_sources_ontology(
+                &k,
+                &json!({"sources": ["crm", "shop"], "preview": true}),
+                "x",
+            )
+            .unwrap();
+            let mut args = apply_args(&p, json!({}));
+            args["sources"] = json!(["crm", "shop"]);
+            match tool_sources_ontology(&k, &args, "x") {
+                Ok(r) => {
+                    assert_eq!(r["saved"], true, "{r}");
+                    let (_, def) = manual(&k).unwrap();
+                    let mut seen = std::collections::BTreeMap::new();
+                    for m in &def.mappings {
+                        let first = seen
+                            .entry((m.class.clone(), m.physical_type.clone()))
+                            .or_insert_with(|| m.clone());
+                        assert_eq!(first.property_map, m.property_map, "{:?}", def.mappings);
+                    }
+                }
+                Err(e) => {
+                    assert!(e.contains("ONT-MAP-004"), "{e}");
+                    assert_eq!(crate::sources::status_for(&e), Some(400), "{e}");
+                }
+            }
+        });
+    }
+
     #[test]
     fn publishing_never_touches_what_a_human_wrote() {
         let (k, crm, shop) = (kernel(), crm_db("p4"), shop_db("p4"));

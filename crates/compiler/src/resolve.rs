@@ -232,9 +232,9 @@ pub fn compile_semantic(
     Ok(out)
 }
 
-/// The mappings `class` is read through: one per physical type, the first in definition order. A
-/// type holds one source's rows (an import never writes another source's type), so a second
-/// mapping of it would read the same rows again.
+/// The mappings `class` is read through: one per physical type. A type holds one source's rows
+/// (an import never writes another source's type), and the save refuses two mappings of one class
+/// and type that differ in more than their source (ONT-MAP-004), so the first stands for all.
 fn sources<'a>(ontology: &'a OntologyRegistry, class: &str) -> Vec<&'a MappingEntry> {
     let mut seen = std::collections::BTreeSet::new();
     ontology
