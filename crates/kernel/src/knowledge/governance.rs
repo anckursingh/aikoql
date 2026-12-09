@@ -192,7 +192,23 @@ pub struct Adoption {
 /// The definition id of a discovered term: lower case, every run of other characters one `_`,
 /// starting with a letter.
 pub fn term_id(term: &str) -> String {
-    term.to_string()
+    let mut id = String::new();
+    for c in term.chars() {
+        if c.is_ascii_alphanumeric() || matches!(c, '.' | ':' | '-') {
+            id.push(c.to_ascii_lowercase());
+        } else if !id.is_empty() && !id.ends_with('_') {
+            id.push('_');
+        }
+    }
+    let id = id.trim_end_matches('_');
+    let mut id = if id.starts_with(|c: char| c.is_ascii_alphabetic()) {
+        id.to_string()
+    } else {
+        format!("t_{id}")
+    };
+    // ids are at most 128 ASCII characters
+    id.truncate(128);
+    id
 }
 
 /// The edge from a certification record to the ontology whose element it certifies.
@@ -300,6 +316,7 @@ pub(crate) struct Sealing<'a> {
     pub koid: KOID,
     pub head: Option<&'a KnowledgeObject>,
     pub cur_v: u64,
+    pub tenant: Option<&'a str>,
     pub actor: &'a str,
     pub roles: &'a [String],
     pub props: &'a mut PropertyMap,
@@ -403,6 +420,7 @@ pub(crate) fn seal(
             level: Some(Level::Major),
         },
     });
+    check_adoption(batch, (o, d), &new, evolution.as_ref(), reads)?;
     let semantic = match (previous, &evolution) {
         (Some(prev), Some(e)) => prev.next(e.level.unwrap_or(Level::None)).ok_or_else(|| {
             KError::InvalidObject("the semantic version cannot grow further".into())
@@ -525,15 +543,24 @@ fn evidence_ids(props: &PropertyMap, koid: &KOID) -> KResult<Vec<String>> {
 
 /// A proposal's review state and, while a review is pending, who asked for it: from its newest
 /// review decision.
-pub(crate) fn review_state(
-    reads: &dyn SealReads,
-    target: &KOID,
-) -> KResult<(String, Option<String>)> {
+pub(crate) fn review_state(reads: &dyn SealReads, target: &KOID) -> KResult<ReviewState> {
     let mut newest: Option<(i64, KOID, String, String)> = None;
     for d in reads.referrers(target, DECIDES)? {
         let Some(ko) = reads.head(&d)? else { continue };
-        if ko.metadata.type_name != DECISION_TYPE
-            || text(&ko.properties, "policy").as_deref() != Some(REVIEW_POLICY)
+        if ko.metadata.type_name != DECISION_TYPE {
+            continue;
+        }
+        // an adopted proposal is in the ontology: nothing follows from it
+        if text(&ko.properties, "kind").as_deref() == Some(ADOPT)
+            && text(&ko.properties, "proposal").as_deref() == Some(&target.to_hex())
+        {
+            return Ok(ReviewState {
+                state: "adopted".into(),
+                requester: None,
+                decision: Some(d),
+            });
+        }
+        if text(&ko.properties, "policy").as_deref() != Some(REVIEW_POLICY)
             || text(&ko.properties, "target").as_deref() != Some(&target.to_hex())
         {
             continue;
@@ -551,16 +578,78 @@ pub(crate) fn review_state(
             newest = Some((at, d, kind, actor));
         }
     }
-    Ok(match newest {
-        None => ("proposed".into(), None),
-        Some((_, _, kind, actor)) => match ReviewKind::from_text(&kind) {
-            Some(ReviewKind::RequestReview) => ("review_required".into(), Some(actor)),
-            Some(ReviewKind::Approve) => ("approved".into(), None),
-            Some(ReviewKind::Reject) => ("rejected".into(), None),
-            // a decision kind this server does not know: nothing may follow from it
-            None => (kind, None),
-        },
+    let Some((_, d, kind, actor)) = newest else {
+        return Ok(ReviewState {
+            state: "proposed".into(),
+            requester: None,
+            decision: None,
+        });
+    };
+    let (state, requester) = match ReviewKind::from_text(&kind) {
+        Some(ReviewKind::RequestReview) => ("review_required".into(), Some(actor)),
+        Some(ReviewKind::Approve) => ("approved".into(), None),
+        Some(ReviewKind::Reject) => ("rejected".into(), None),
+        // a decision kind this server does not know: nothing may follow from it
+        None => (kind, None),
+    };
+    Ok(ReviewState {
+        state,
+        requester,
+        decision: Some(d),
     })
+}
+
+/// Checks a publication that adopts a term proposal, and that only an adoption names one: the
+/// proposal is an approved term of the ontology's tenant and namespace, and the version adds
+/// exactly that term to an existing ontology.
+fn check_adoption(
+    batch: &[Sealing<'_>],
+    (o, d): (usize, usize),
+    new: &OntologyDef,
+    evolution: Option<&super::evolution::Evolution>,
+    reads: &dyn SealReads,
+) -> KResult<()> {
+    let gov = || diagnostic_at("ONT-GOV-008", Some(&batch[o].koid), "record");
+    let adopts = text(batch[d].props, "kind").as_deref() == Some(ADOPT);
+    let proposal = match (adopts, batch[d].props.get("proposal")) {
+        (false, None) => return Ok(()),
+        (true, Some(Value::Text(t))) => KOID::from_hex(t).map_err(|_| gov())?,
+        _ => return Err(gov()),
+    };
+    let head = reads
+        .head(&proposal)?
+        .filter(|h| h.metadata.type_name == super::proposal::PROPOSAL_TYPE)
+        .ok_or_else(gov)?;
+    let def = super::proposal::ProposalDef::from_property_map(&head.properties)?;
+    let term = match (&def.kind, &def.candidate) {
+        (super::proposal::ProposalKind::Term, Value::Map(m)) => match m.get("term") {
+            Some(Value::Text(t)) => t.clone(),
+            _ => return Err(gov()),
+        },
+        _ => return Err(gov()),
+    };
+    if head.metadata.tenant.as_deref() != batch[o].tenant
+        || def.namespace != new.namespace
+        || review_state(reads, &proposal)?.state != "approved"
+    {
+        return Err(gov());
+    }
+    let id = term_id(&term);
+    let only_the_term = evolution.is_some_and(|e| {
+        matches!(e.changes.as_slice(), [c]
+            if c.section == "terms" && c.element == id && c.kind == ChangeKind::Added)
+    });
+    if !only_the_term {
+        return Err(gov());
+    }
+    Ok(())
+}
+
+/// A proposal's review state, who asked for a pending review, and the decision that set it.
+pub(crate) struct ReviewState {
+    pub state: String,
+    pub requester: Option<String>,
+    pub decision: Option<KOID>,
 }
 
 /// The state a review decision leads to.
@@ -586,7 +675,9 @@ fn seal_review(d: &mut Sealing<'_>, now_millis: u64, reads: &dyn SealReads) -> K
     let kind = text(d.props, "kind")
         .and_then(|k| ReviewKind::from_text(&k))
         .ok_or_else(|| gov("ONT-GOV-008"))?;
-    let (state, requester) = review_state(reads, &target)?;
+    let ReviewState {
+        state, requester, ..
+    } = review_state(reads, &target)?;
     let follows = matches!(
         (state.as_str(), kind),
         ("proposed", _)

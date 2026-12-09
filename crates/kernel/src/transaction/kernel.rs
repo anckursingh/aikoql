@@ -3231,11 +3231,100 @@ impl Kernel {
     }
 
     /// Adopt an approved term proposal: publish the ontology's next version with the term added.
+    ///
+    /// The kernel builds the term from the proposal (its label, spellings and evidence) and the
+    /// meaning the caller gives it, and publishes against the head it read; under its write lock it
+    /// checks the proposal is still approved, of the ontology's tenant and namespace, and that the
+    /// version adds only that term. The proposal is adopted once and never changes.
     pub fn adopt_term(
         &self,
-        _a: crate::knowledge::governance::Adoption,
+        a: crate::knowledge::governance::Adoption,
     ) -> KResult<crate::knowledge::governance::Published> {
-        Err(KError::UnsupportedOperation("adopt_term".into()))
+        use crate::knowledge::definitions::{DefinitionStatus, TermAlias, TermDef};
+        use crate::knowledge::governance::{
+            review_state, term_id, DecisionInput, Publication, ADOPT, REVIEW_POLICY,
+        };
+        use crate::knowledge::proposal::{ProposalDef, ProposalKind, PROPOSAL_TYPE};
+        let gov = |koid: &KOID| {
+            crate::knowledge::ontology::diagnostic_at("ONT-GOV-008", Some(koid), "record")
+        };
+        let auth = |koid: &KOID| -> KResult<KnowledgeObject> {
+            let head = self.head_object(koid)?.ok_or(KError::NotFound(*koid))?;
+            self.auth
+                .read()
+                .unwrap()
+                .authorize(&a.context.subject, &head, Action::Read)?;
+            Ok(head)
+        };
+        let ontology = auth(&a.ontology)?;
+        let proposal = auth(&a.proposal)?;
+        if ontology.metadata.type_name != crate::knowledge::ontology::ONTOLOGY_TYPE
+            || proposal.metadata.type_name != PROPOSAL_TYPE
+        {
+            return Err(gov(&a.proposal));
+        }
+        let p = ProposalDef::from_property_map(&proposal.properties)?;
+        let Value::Map(candidate) = &p.candidate else {
+            return Err(gov(&a.proposal));
+        };
+        let (ProposalKind::Term, Some(Value::Text(term))) = (&p.kind, candidate.get("term")) else {
+            return Err(gov(&a.proposal));
+        };
+        let state = review_state(&SealView(self), &a.proposal)?;
+        let approval = match (state.state.as_str(), state.decision) {
+            ("approved", Some(d)) => d,
+            _ => return Err(gov(&a.proposal)),
+        };
+        let mut def =
+            crate::knowledge::ontology::OntologyDef::from_property_map(&ontology.properties)?;
+        let id = term_id(term);
+        if def.terms.iter().any(|t| t.id == id) {
+            return Err(gov(&a.proposal));
+        }
+        let aliases = match candidate.get("spellings") {
+            Some(Value::List(l)) => l
+                .iter()
+                .filter_map(|v| match v {
+                    Value::Text(t) if t != term && !t.trim().is_empty() => Some(TermAlias {
+                        text: t.clone(),
+                        locale: None,
+                        preferred: false,
+                        source: None,
+                    }),
+                    _ => None,
+                })
+                .collect(),
+            _ => vec![],
+        };
+        let mut evidence_refs: Vec<String> = p.evidence_refs.iter().map(KOID::to_hex).collect();
+        evidence_refs.push(a.proposal.to_hex());
+        def.terms.push(TermDef {
+            id,
+            label: term.clone(),
+            aliases,
+            description: a.description,
+            refers_to: a.refers_to,
+            locale: None,
+            domain: None,
+            evidence_refs,
+            status: DefinitionStatus::Approved,
+        });
+        let mut publication = Publication::direct(
+            a.context,
+            Some(a.ontology),
+            ontology.version,
+            ontology.metadata.clone(),
+            def.to_property_map(),
+        );
+        publication.decision = DecisionInput {
+            kind: ADOPT.into(),
+            policy: REVIEW_POLICY.into(),
+            policy_version: 1,
+            rationale: a.rationale,
+            evidence: vec![a.proposal, approval],
+            proposal: Some(a.proposal),
+        };
+        self.publish_ontology(publication)
     }
 
     /// An element's certification as `subject` reads it, against the kernel clock and the
@@ -3270,7 +3359,7 @@ impl Kernel {
             .read()
             .unwrap()
             .authorize(subject, &head, Action::Read)?;
-        crate::knowledge::governance::review_state(&SealView(self), target).map(|(s, _)| s)
+        crate::knowledge::governance::review_state(&SealView(self), target).map(|r| r.state)
     }
 
     /// Publish one ontology version with its impact report and decision, in one batch.
@@ -3357,12 +3446,18 @@ impl Kernel {
             ),
         );
 
+        if let Some(proposal) = p.decision.proposal {
+            decision.insert("proposal".into(), Value::Text(proposal.to_hex()));
+        }
         let mut decision = record(DECISION_TYPE, decision);
-        decision.relationships = vec![RelationshipRef {
-            rel_type: crate::knowledge::governance::DECIDES.into(),
-            target: koid,
-            direction: Direction::Outbound,
-        }];
+        decision.relationships = std::iter::once(koid)
+            .chain(p.decision.proposal)
+            .map(|target| RelationshipRef {
+                rel_type: crate::knowledge::governance::DECIDES.into(),
+                target,
+                direction: Direction::Outbound,
+            })
+            .collect();
         let ops = vec![
             TransactionOp::new(p.context.clone(), ontology),
             TransactionOp::new(p.context.clone(), record(IMPACT_TYPE, impact)),
@@ -3554,6 +3649,7 @@ impl Kernel {
                     koid: r.koid,
                     head: r.head.as_ref(),
                     cur_v: r.cur_v,
+                    tenant: r.op.request.metadata.tenant.as_deref(),
                     actor: &r.op.context.subject.name,
                     roles: &r.op.context.subject.roles,
                     props: &mut r.op.request.properties,
