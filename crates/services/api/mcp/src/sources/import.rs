@@ -905,6 +905,82 @@ mod tests {
             .unwrap();
     }
 
+    /// A label, relationship type and property name that each try to leave their identifier:
+    /// the import reads them as names, writes the nodes and the edge, and runs nothing else.
+    #[test]
+    fn live_neo4j_hostile_labels_types_and_properties_import_as_names() {
+        let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+        let (Some(uri), Some(user), Some(pass)) = (
+            env("AIKOQL_TEST_NEO4J_URI"),
+            env("AIKOQL_TEST_NEO4J_USER"),
+            env("AIKOQL_TEST_NEO4J_PASSWORD"),
+        ) else {
+            return;
+        };
+        let auth = format!(
+            "Basic {}",
+            aikoql_neo4j::base64_encode(&format!("{user}:{pass}"))
+        );
+        let cypher = |stmts: Vec<J>| -> J {
+            ureq::post(&format!("{}/db/neo4j/tx/commit", uri.trim_end_matches('/')))
+                .set("Authorization", &auth)
+                .send_json(json!({ "statements": stmts }))
+                .unwrap()
+                .into_json()
+                .unwrap()
+        };
+        let (label, rel, prop) = (
+            "Ho`stile) DETACH DELETE (z //",
+            "R`]-() DETACH DELETE (z //",
+            "we`ird} DETACH DELETE (z //",
+        );
+        let q = |s: &str| s.replace('`', "``");
+        let clean = || {
+            cypher(vec![
+                json!({"statement": format!("MATCH (n:`{}`) DETACH DELETE n", q(label))}),
+                json!({"statement": "MATCH (n:ZzImportCanary) DETACH DELETE n"}),
+            ])
+        };
+        clean();
+        let made = cypher(vec![
+            json!({"statement": "CREATE (:ZzImportCanary {id: 1})"}),
+            json!({"statement": format!(
+                "CREATE (a:`{l}` {{id: 1, `{p}`: 'x'}})-[:`{r}` {{w: 2}}]->(b:`{l}` {{id: 2}})",
+                l = q(label), p = q(prop), r = q(rel))}),
+        ]);
+        assert_eq!(made["errors"], json!([]), "{made}");
+        let k = kernel();
+        let mut s = sqlite_source("g", None);
+        s.kind = crate::sources::SourceKind::Neo4j;
+        let conn = uri.replacen("://", &format!("://{user}:{pass}@"), 1);
+        with_test_sources(vec![s], vec![("g".into(), conn)], || {
+            tool_sources_discover(&k, &json!({"source": "g"}), "x").unwrap();
+            let r = tool_sources_import(&k, &json!({"source": "g", "containers": [label]}), "x")
+                .unwrap();
+            assert_eq!(r["imported"][label], 2, "{r}");
+            let kos = live(&k, &format!("g:{label}"), None);
+            assert_eq!(kos.len(), 2);
+            assert!(
+                kos.iter()
+                    .any(|ko| ko.properties.get(prop) == Some(&Value::Text("x".into()))),
+                "the hostile property is a name: {kos:?}"
+            );
+            assert!(
+                kos.iter()
+                    .any(|ko| ko.properties.contains_key(&format!("rel:{rel}"))),
+                "the hostile type is a name: {kos:?}"
+            );
+        });
+        let left = cypher(vec![
+            json!({"statement": "MATCH (n:ZzImportCanary) RETURN count(n)"}),
+        ]);
+        assert_eq!(
+            left["results"][0]["data"][0]["row"][0], 1,
+            "nothing else ran: {left}"
+        );
+        clean();
+    }
+
     // ---- declared identity keys (docs/ONTOLOGY-IN-PRACTICE.md, Phase A) ----
 
     fn publish_with_identity(k: &Kernel, key: &str, cols: &[&str]) {
