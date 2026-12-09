@@ -320,6 +320,54 @@ mod tests {
         );
     }
 
+    /// Rediscovery reports what its change breaks too: a class gone from the store takes it out of
+    /// the discovered ontology, and the view that reads it is named in the impact report.
+    #[test]
+    fn a_rediscovery_names_what_it_breaks() {
+        use crate::tools::tool_discover_ontology;
+        let _serial = crate::http::ontology_serial();
+        let k = kernel();
+        let root = crate::Subject::with_roles("admin", &["admin"]);
+        let store = |ty: &str| {
+            let mut r = crate::RememberRequest::create(
+                root.clone(),
+                crate::Metadata {
+                    type_name: ty.into(),
+                    tenant: None,
+                    schema_version: 1,
+                    tags: vec![],
+                },
+            );
+            r.properties
+                .insert("name".into(), Value::Text(format!("a {ty}")));
+            k.remember(r).unwrap().koid
+        };
+        let customer = store("Customer");
+        store("Order");
+        let first = tool_discover_ontology(&k, &admin(None)).unwrap();
+        assert_eq!(first["saved"], true, "{first}");
+        let uses = view(&k, None, "big_customers", "MATCH Customer RETURN *");
+        k.forget(
+            root.clone(),
+            &customer,
+            crate::ForgetMode::Tombstone,
+            None,
+            None,
+        )
+        .unwrap();
+        let next = tool_discover_ontology(&k, &admin(None)).unwrap();
+        assert_eq!(next["changed"], true, "{next}");
+        let (deps, _) = reported(&k, &next);
+        assert_eq!(
+            deps,
+            vec![(
+                "view".to_string(),
+                uses,
+                vec!["classes/Customer".to_string()]
+            )],
+        );
+    }
+
     /// A tenant's impact report never names another tenant's views.
     #[test]
     fn the_impact_never_names_another_tenants_views() {
