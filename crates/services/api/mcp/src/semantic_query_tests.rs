@@ -567,10 +567,21 @@ fn explain_never_names_another_tenants_ontology() {
     let (acme, _) = crate::http::active_ontology_for(&k, Some("acme")).unwrap();
     let globex = crate::Subject::scoped("eve".into(), vec!["admin".into()], Some("globex".into()));
     for q in ["MATCH Patron RETURN *", "MATCH acme_people RETURN *"] {
-        let body = explain_rest(&k, q, &globex).to_string();
+        let explained = explain_rest(&k, q, &globex);
+        let body = explained.to_string();
+        let sem = &explained["semantic"];
         assert!(!body.contains(&acme.koid.to_hex()), "{q}: {body}");
+        assert!(!body.contains("mail"), "{q}: {body}");
         assert!(
-            !body.contains("mail") && !body.contains("Patron\","),
+            sem["class"].is_null() && sem["ontology"].is_null(),
+            "{q}: {body}"
+        );
+        assert!(
+            sem["plans"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|p| p.get("source").is_none() && p.get("names").is_none()),
             "{q}: {body}"
         );
     }

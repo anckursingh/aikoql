@@ -1206,6 +1206,20 @@ pub struct OntologyIdentity {
     pub semantic_version: Option<String>,
 }
 
+impl OntologyIdentity {
+    /// The stored ontology version `ko` is.
+    pub fn of(ko: &KnowledgeObject) -> Self {
+        OntologyIdentity {
+            koid: ko.koid,
+            version: ko.version,
+            semantic_version: match ko.properties.get("semantic_version") {
+                Some(Value::Text(t)) => Some(t.clone()),
+                _ => None,
+            },
+        }
+    }
+}
+
 /// A class a query named, and the term it was named through (None: by its own name).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClassName<'a> {
@@ -1420,7 +1434,8 @@ impl OntologyRegistry {
     pub fn register_from_ko(&mut self, ko: &KnowledgeObject) -> KResult<&OntologyDef> {
         let new_def = OntologyDef::from_ko(ko)?;
         *self = OntologyRegistry::new(new_def)
-            .map_err(|e| KError::InvalidObject(format!("ontology reload failed: {}", e)))?;
+            .map_err(|e| KError::InvalidObject(format!("ontology reload failed: {}", e)))?
+            .with_identity(OntologyIdentity::of(ko));
         Ok(&self.def)
     }
 }

@@ -1,0 +1,9 @@
+{
+  "id": "semantic-explain",
+  "pre_fix_commit": "d36a183af842fca5e72a4b4815429a12d7eb3f08",
+  "command": "cargo test -p aikoql --bin aikoql explain_n",
+  "captured_at": "2026-12-09T17:28:49Z",
+  "captured_head": "d36a183af842fca5e72a4b4815429a12d7eb3f08",
+  "exit_code": 101,
+  "note": "Explain names the ontology version (koid, version, semantic_version) and, per plan, the source, physical type, class and canonical-to-physical names it reads; another tenant's caller sees no ontology, class or mapping."
+}

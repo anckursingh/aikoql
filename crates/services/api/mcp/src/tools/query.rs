@@ -60,6 +60,15 @@ pub(crate) fn tool_aikoql(k: &Kernel, args: &J) -> Result<J, String> {
     let mode = crate::semantic_query::Mode::parse(args.get("mode").and_then(|m| m.as_str()))?;
     let mut caller = caller;
     caller.name = subject.to_string();
+    if args.get("explain").and_then(|e| e.as_bool()) == Some(true) {
+        let compiled = crate::semantic_query::compile(
+            source,
+            &caller,
+            None,
+            &crate::OntologyRegistry::empty(),
+        )?;
+        return Ok(json!({"query": source, "semantic": crate::semantic_query::explain(&compiled)}));
+    }
     Ok(semantic_answer(k, source, &caller, mode)?.to_json())
 }
 

@@ -64,7 +64,7 @@ fn decode_registry(ko: &KnowledgeObject, tenant: &str) -> Option<Arc<OntologyReg
     OntologyRegistry::new(def)
         .inspect_err(|e| warn!(tenant = %tenant, error = %e, "tenant ontology registry failed to initialize"))
         .ok()
-        .map(Arc::new)
+        .map(|r| Arc::new(r.with_identity(aikoql_kernel::knowledge::ontology::OntologyIdentity::of(ko))))
 }
 
 /// Republish every compile registry from the stored Ontology KOs: the global
@@ -196,7 +196,9 @@ pub(crate) fn load_ontology_registry(k: &Kernel) -> Arc<OntologyRegistry> {
                   source = source,
                   "ontology loaded");
             match OntologyRegistry::new(def) {
-                Ok(r) => Arc::new(r),
+                Ok(r) => Arc::new(r.with_identity(
+                    aikoql_kernel::knowledge::ontology::OntologyIdentity::of(&candidate),
+                )),
                 Err(e) => {
                     warn!(error = %e, "ontology registry failed to initialize — using empty registry");
                     Arc::new(OntologyRegistry::empty())
@@ -1349,11 +1351,12 @@ pub(crate) fn schema_endpoint(k: &Kernel, subject: &Subject) -> Result<String, S
 pub(crate) fn explain_endpoint(
     query: &str,
     k: &Kernel,
-    _subject: &Subject,
-    _tenant: Option<&str>,
-    _ontology: &OntologyRegistry,
+    subject: &Subject,
+    tenant: Option<&str>,
+    ontology: &OntologyRegistry,
     with_cost: bool,
 ) -> Result<String, String> {
+    let compiled = crate::semantic_query::compile(query, subject, tenant, ontology)?;
     // P5-M3: EXPLAIN shows the logical pipeline plus each operator's
     // physical strategy (qm002) — one line per op via PhysicalPlan::summary.
     let plan = aikoql_compiler::parser::compile_physical(query).map_err(|e| e.to_string())?;
@@ -1363,6 +1366,7 @@ pub(crate) fn explain_endpoint(
         "query": query,
         "operators": plan.summary(),
         "operator_count": plan.operators.len(),
+        "semantic": crate::semantic_query::explain(&compiled),
     });
     if with_cost {
         out["cost"] =

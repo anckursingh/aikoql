@@ -255,3 +255,48 @@ fn object_row(
     }
     (J::Object(row), canonical, hidden)
 }
+
+fn mapping_json(m: &MappingUsed) -> J {
+    json!({
+        "source": m.source,
+        "physical_type": m.physical_type,
+        "class": m.class,
+        "names": m.physical_of,
+    })
+}
+
+/// What a compile resolved, for explain: the ontology version, the class, each plan's source
+/// and operators, the sources a JOIN reads, the merge and the warnings.
+pub(crate) fn explain(c: &SemanticCompile) -> J {
+    let plans: Vec<J> = c
+        .plans
+        .iter()
+        .map(|p| {
+            let optimized = aikoql_compiler::planner::Planner::optimize(&p.plan);
+            let mut j = p.mapping.as_ref().map_or_else(|| json!({}), mapping_json);
+            j["description"] = json!(p.plan.description);
+            j["operators"] = json!(aikoql_compiler::planner::Planner::physicalize(&optimized)
+                .operators
+                .iter()
+                .map(|po| format!("{:?}", po.op))
+                .collect::<Vec<_>>());
+            j["joined"] = p.joined.iter().map(mapping_json).collect();
+            j
+        })
+        .collect();
+    json!({
+        "ontology": c.ontology.as_ref().map(|o| json!({
+            "koid": o.koid.to_hex(),
+            "version": o.version,
+            "semantic_version": o.semantic_version,
+        })),
+        "class": c.class,
+        "plans": plans,
+        "merge": c.merge.as_ref().map(|m| json!({
+            "order": m.order.iter().map(|k| json!({"field": k.field, "desc": k.desc})).collect::<Vec<_>>(),
+            "offset": m.offset,
+            "limit": m.limit,
+        })),
+        "warnings": c.warnings.iter().map(|w| json!({"code": w.code, "message": w.message})).collect::<Vec<_>>(),
+    })
+}
