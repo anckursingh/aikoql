@@ -14,6 +14,7 @@ use serde::Deserialize;
 
 pub mod parser;
 pub mod planner;
+pub mod resolve;
 pub mod semantic;
 
 // ---------------------------------------------------------------------------

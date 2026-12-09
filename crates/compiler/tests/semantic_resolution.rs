@@ -1,0 +1,325 @@
+//! A query over an ontology class: each mapped source gets a plan in its own physical names,
+//! wherever a name appears, and a class may be named through a term.
+
+use aikoql_compiler::resolve::{compile_semantic, MappingUsed, SemanticCompile};
+use aikoql_kernel::ir::{IrOp, Predicate};
+use aikoql_kernel::knowledge::definitions::{DefinitionStatus, SemanticRef, TermAlias, TermDef};
+use aikoql_kernel::knowledge::ontology::{
+    ClassDef, MappingEntry, OntologyDef, OntologyIdentity, OntologyRegistry, PropertyDef,
+};
+use aikoql_kernel::lifecycle::schema::SchemaRegistry;
+use aikoql_kernel::KOID;
+use std::collections::BTreeMap;
+
+fn mapping(physical_type: &str, map: &[(&str, &str)]) -> MappingEntry {
+    MappingEntry {
+        source: "kernel".into(),
+        physical_type: physical_type.into(),
+        class: "Customer".into(),
+        property_map: map
+            .iter()
+            .map(|(p, c)| (p.to_string(), c.to_string()))
+            .collect(),
+        ..Default::default()
+    }
+}
+
+/// Customer in two sources (crm and shop) with different column names; crm has two columns
+/// that both claim `email`. "Client" is a term for Customer.
+fn ontology() -> OntologyDef {
+    let mut def = OntologyDef {
+        namespace: "test".into(),
+        version: "1".into(),
+        ..Default::default()
+    };
+    let props = ["key", "email", "name"];
+    def.classes.insert(
+        "Customer".into(),
+        ClassDef {
+            name: "Customer".into(),
+            properties: props.iter().map(|p| p.to_string()).collect(),
+            ..Default::default()
+        },
+    );
+    def.classes.insert(
+        "Order".into(),
+        ClassDef {
+            name: "Order".into(),
+            ..Default::default()
+        },
+    );
+    def.classes.insert(
+        "Unmapped".into(),
+        ClassDef {
+            name: "Unmapped".into(),
+            ..Default::default()
+        },
+    );
+    for p in props {
+        def.property_defs.insert(
+            p.into(),
+            PropertyDef {
+                name: p.into(),
+                value_type: "Text".into(),
+                nullable: true,
+                ..Default::default()
+            },
+        );
+    }
+    def.mappings = vec![
+        mapping(
+            "crm_customers",
+            &[
+                ("cust_id", "key"),
+                ("email_address", "email"),
+                ("email_old", "email"),
+                ("full_name", "name"),
+            ],
+        ),
+        mapping(
+            "shop_clients",
+            &[("client_no", "key"), ("mail", "email"), ("name", "name")],
+        ),
+        MappingEntry {
+            class: "Order".into(),
+            ..mapping("crm_orders", &[])
+        },
+    ];
+    def.terms.push(TermDef {
+        id: "client".into(),
+        label: "Client".into(),
+        aliases: vec![TermAlias {
+            text: "Kunde".into(),
+            ..Default::default()
+        }],
+        description: None,
+        refers_to: SemanticRef::Class("Customer".into()),
+        locale: None,
+        domain: None,
+        evidence_refs: vec![],
+        status: DefinitionStatus::Approved,
+    });
+    def
+}
+
+fn compile(query: &str) -> Result<SemanticCompile, String> {
+    compile_with(query, &OntologyRegistry::new(ontology()).unwrap())
+}
+
+fn compile_with(query: &str, ont: &OntologyRegistry) -> Result<SemanticCompile, String> {
+    compile_semantic(
+        query,
+        "alice",
+        &["viewer".to_string()],
+        Some("acme"),
+        &SchemaRegistry::new(),
+        ont,
+    )
+}
+
+/// The ops of each plan, in mapping order.
+fn ops(c: &SemanticCompile) -> Vec<Vec<IrOp>> {
+    c.plans.iter().map(|p| p.plan.operators.clone()).collect()
+}
+
+fn filter_names(op: &IrOp) -> Vec<String> {
+    fn walk(p: &Predicate, out: &mut Vec<String>) {
+        match p {
+            Predicate::Cmp { property, .. } => out.push(property.clone()),
+            Predicate::And(a, b) | Predicate::Or(a, b) => {
+                walk(a, out);
+                walk(b, out);
+            }
+        }
+    }
+    let mut out = vec![];
+    if let IrOp::Filter { predicates } = op {
+        predicates.iter().for_each(|p| walk(p, &mut out));
+    }
+    out
+}
+
+/// Every op of kind `pick` in each plan, mapped to the names it carries.
+fn names_in(c: &SemanticCompile, pick: fn(&IrOp) -> Option<Vec<String>>) -> Vec<Vec<String>> {
+    ops(c)
+        .iter()
+        .map(|plan| plan.iter().filter_map(pick).flatten().collect())
+        .collect()
+}
+
+#[test]
+fn each_plan_reports_the_mapping_it_reads() {
+    let c = compile("MATCH Customer RETURN *").unwrap();
+    assert_eq!(c.class.as_deref(), Some("Customer"));
+    let used: Vec<&MappingUsed> = c
+        .plans
+        .iter()
+        .map(|p| p.mapping.as_ref().unwrap())
+        .collect();
+    assert_eq!(used[0].physical_type, "crm_customers");
+    assert_eq!(used[1].physical_type, "shop_clients");
+    assert!(used
+        .iter()
+        .all(|m| m.class == "Customer" && m.source == "kernel"));
+    // two columns claim `email` in crm: the lexicographically first is read
+    let crm: BTreeMap<&str, &str> = used[0]
+        .physical_of
+        .iter()
+        .map(|(c, p)| (c.as_str(), p.as_str()))
+        .collect();
+    assert_eq!(
+        crm,
+        BTreeMap::from([
+            ("email", "email_address"),
+            ("key", "cust_id"),
+            ("name", "full_name")
+        ])
+    );
+}
+
+#[test]
+fn filter_names_are_physical() {
+    let c = compile("MATCH Customer WHERE email == \"a\" AND name == \"b\" RETURN *").unwrap();
+    let got = names_in(&c, |op| Some(filter_names(op)).filter(|v| !v.is_empty()));
+    assert_eq!(
+        got,
+        vec![
+            vec!["email_address".to_string(), "full_name".into()],
+            vec!["mail".into(), "name".into()]
+        ]
+    );
+}
+
+#[test]
+fn sort_names_are_physical() {
+    let c = compile("MATCH Customer ORDER BY name DESC LIMIT 2 RETURN *").unwrap();
+    let got = names_in(&c, |op| match op {
+        IrOp::Sort { keys } => Some(keys.iter().map(|k| k.field.clone()).collect()),
+        _ => None,
+    });
+    assert_eq!(
+        got,
+        vec![vec!["full_name".to_string()], vec!["name".into()]]
+    );
+}
+
+#[test]
+fn projected_names_are_physical() {
+    let c = compile("MATCH Customer RETURN email, name").unwrap();
+    let got = names_in(&c, |op| match op {
+        IrOp::Project { fields } => Some(fields.clone()),
+        _ => None,
+    });
+    assert_eq!(
+        got,
+        vec![
+            vec!["email_address".to_string(), "full_name".into()],
+            vec!["mail".into(), "name".into()]
+        ]
+    );
+}
+
+#[test]
+fn grouped_names_are_physical() {
+    let c = compile("MATCH Customer GROUP BY name, COUNT(email) RETURN *").unwrap();
+    let got = names_in(&c, |op| match op {
+        IrOp::Aggregate { keys, aggs } => Some(
+            keys.iter()
+                .cloned()
+                .chain(aggs.iter().filter_map(|a| a.field.clone()))
+                .collect(),
+        ),
+        _ => None,
+    });
+    assert_eq!(
+        got,
+        vec![
+            vec!["full_name".to_string(), "email_address".into()],
+            vec!["name".into(), "mail".into()]
+        ]
+    );
+}
+
+#[test]
+fn the_left_join_key_is_physical() {
+    let c = compile("MATCH Customer JOIN crm_orders ON key == buyer RETURN *").unwrap();
+    let got = names_in(&c, |op| match op {
+        IrOp::Join { on_left, .. } => Some(vec![on_left.clone()]),
+        _ => None,
+    });
+    assert_eq!(
+        got,
+        vec![vec!["cust_id".to_string()], vec!["client_no".into()]]
+    );
+}
+
+/// A name the mapping does not know passes through as written.
+#[test]
+fn an_unmapped_name_passes_through() {
+    let c = compile("MATCH Customer WHERE region == \"eu\" RETURN *").unwrap();
+    let got = names_in(&c, |op| Some(filter_names(op)).filter(|v| !v.is_empty()));
+    assert_eq!(got, vec![vec!["region".to_string()], vec!["region".into()]]);
+}
+
+/// A term's label or alias compiles exactly as the class, and says which class it meant.
+#[test]
+fn a_term_compiles_like_its_class() {
+    let direct = compile("MATCH Customer WHERE email == \"a\" RETURN *").unwrap();
+    for name in ["Client", "Kunde"] {
+        let via = compile(&format!("MATCH {name} WHERE email == \"a\" RETURN *")).unwrap();
+        assert_eq!(ops(&via), ops(&direct), "{name}");
+        assert_eq!(via.class.as_deref(), Some("Customer"));
+        assert_eq!(via.warnings.len(), 1, "{name}");
+        let w = &via.warnings[0];
+        assert_eq!(w.code, "AIKOQL1050");
+        assert!(
+            w.message.contains(name) && w.message.contains("Customer"),
+            "{}",
+            w.message
+        );
+    }
+    assert!(direct.warnings.is_empty());
+    // a name no class or term carries is still unknown
+    let err = compile("MATCH Klient RETURN *").unwrap_err();
+    assert!(err.starts_with("AIKOQL1030"), "{err}");
+}
+
+/// A physical type, or a class with no mappings, compiles exactly as written.
+#[test]
+fn a_physical_type_compiles_as_written() {
+    for q in [
+        "MATCH crm_customers WHERE email == \"a\" RETURN *",
+        "MATCH Unmapped RETURN *",
+    ] {
+        let c = compile(q).unwrap();
+        assert_eq!(c.plans.len(), 1, "{q}");
+        assert!(c.plans[0].mapping.is_none(), "{q}");
+        let plain = aikoql_compiler::parser::compile_scoped(
+            q,
+            "alice",
+            &["viewer".to_string()],
+            Some("acme"),
+        )
+        .unwrap();
+        assert_eq!(c.plans[0].plan.operators, plain.operators, "{q}");
+    }
+}
+
+#[test]
+fn the_compile_names_the_ontology_version() {
+    let id = OntologyIdentity {
+        koid: KOID::from_hex("00000000271000000099000000c0ffee").unwrap(),
+        version: 7,
+        semantic_version: Some("2.1.0".into()),
+    };
+    let ont = OntologyRegistry::new(ontology())
+        .unwrap()
+        .with_identity(id.clone());
+    assert_eq!(
+        compile_with("MATCH Customer RETURN *", &ont)
+            .unwrap()
+            .ontology,
+        Some(id)
+    );
+    assert_eq!(compile("MATCH Customer RETURN *").unwrap().ontology, None);
+}
