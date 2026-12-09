@@ -285,3 +285,28 @@ fn a_review_stays_in_its_tenant() {
     assert!(k.get(other.clone(), &d).is_err());
     assert!(k.review_state(&other, &p).is_err());
 }
+
+/// A decision rests only on evidence its reviewer can read: another tenant's record, or an id
+/// nothing was stored under, is refused the same way.
+#[test]
+fn a_review_rests_only_on_evidence_its_reviewer_reads() {
+    let k = kernel();
+    let p = proposal(&k, Some("acme"), "turnover");
+    let theirs = proposal(&k, Some("globex"), "umsatz");
+    let missing = KOID::from_hex("00000000271000000099000000c0ffee").unwrap();
+    for evidence in [theirs, missing] {
+        let r = k.review(Review {
+            context: who("alice", &["editor"], Some("acme")).into(),
+            target: p,
+            kind: ReviewKind::RequestReview,
+            rationale: None,
+            evidence: vec![evidence],
+        });
+        assert!(matches!(r, Err(KError::NotFound(_))), "{r:?}");
+    }
+    assert_eq!(
+        k.review_state(&who("admin", &["admin"], Some("acme")), &p)
+            .unwrap(),
+        "proposed"
+    );
+}
