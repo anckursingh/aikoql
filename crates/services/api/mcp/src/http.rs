@@ -1346,7 +1346,14 @@ pub(crate) fn schema_endpoint(k: &Kernel, subject: &Subject) -> Result<String, S
 // ---------------------------------------------------------------------------
 
 /// `with_cost`: the cost lines, from statistics over every tenant, which only an admin is shown.
-pub(crate) fn explain_endpoint(query: &str, k: &Kernel, with_cost: bool) -> Result<String, String> {
+pub(crate) fn explain_endpoint(
+    query: &str,
+    k: &Kernel,
+    _subject: &Subject,
+    _tenant: Option<&str>,
+    _ontology: &OntologyRegistry,
+    with_cost: bool,
+) -> Result<String, String> {
     // P5-M3: EXPLAIN shows the logical pipeline plus each operator's
     // physical strategy (qm002) — one line per op via PhysicalPlan::summary.
     let plan = aikoql_compiler::parser::compile_physical(query).map_err(|e| e.to_string())?;
@@ -1780,25 +1787,28 @@ pub(crate) fn handle_http(
                 ),
             }
         }
-        _p if route.starts_with("/api/explain") => match validate_token(token.as_deref(), sessions)
-        {
-            Some(s) => {
-                let query = parse_query_param(path, "query");
-                match explain_endpoint(&query, k, s.roles.iter().any(|r| r == "admin")) {
-                    Ok(b) => ("200 OK", "application/json", b),
-                    Err(e) => (
-                        "400 Bad Request",
-                        "application/json",
-                        json!({"error": e, "code": "PARSE_ERROR"}).to_string(),
-                    ),
+        _p if route.starts_with("/api/explain") => {
+            match scoped(validate_token(token.as_deref(), sessions)) {
+                Some(s) => {
+                    let query = parse_query_param(path, "query");
+                    let tenant_deref = legacy_tenant.as_ref().ok().and_then(|t| t.as_deref());
+                    let with_cost = s.roles.iter().any(|r| r == "admin");
+                    match explain_endpoint(&query, k, &s, tenant_deref, ontology, with_cost) {
+                        Ok(b) => ("200 OK", "application/json", b),
+                        Err(e) => (
+                            "400 Bad Request",
+                            "application/json",
+                            json!({"error": e, "code": "PARSE_ERROR"}).to_string(),
+                        ),
+                    }
                 }
+                None => (
+                    "401 Unauthorized",
+                    "application/json",
+                    json!({"error": "login required"}).to_string(),
+                ),
             }
-            None => (
-                "401 Unauthorized",
-                "application/json",
-                json!({"error": "login required"}).to_string(),
-            ),
-        },
+        }
         _p if route.starts_with("/api/aikoql") => {
             // R9: the REST subject is scoped to the checked tenant — the kernel confines every
             // read/write to that tenant's objects

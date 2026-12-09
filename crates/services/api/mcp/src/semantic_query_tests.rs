@@ -453,3 +453,125 @@ fn traverse_is_checked_only_over_what_the_ontology_describes() {
         assert!(err.starts_with("AIKOQL1033"), "{q}: {err}");
     }
 }
+
+/// The ontology KO a fresh save left active in the global scope: (koid, version).
+fn active_global(k: &crate::Kernel) -> (String, u64) {
+    let (ko, _) = crate::http::active_ontology_for(k, None).expect("an active ontology");
+    (ko.koid.to_hex(), ko.version)
+}
+
+fn explain_rest(k: &crate::Kernel, query: &str, subject: &crate::Subject) -> J {
+    let body = crate::http::explain_endpoint(
+        query,
+        k,
+        subject,
+        None,
+        &crate::OntologyRegistry::empty(),
+        false,
+    )
+    .unwrap();
+    serde_json::from_str(&body).unwrap()
+}
+
+/// Explain names the ontology version a query compiled against, the mapping each plan reads
+/// (with the physical column for each canonical name), the sources a JOIN reads, the merge,
+/// and the term the query used. REST and the MCP tool's explain agree.
+#[test]
+fn explain_names_the_ontology_version_and_mappings() {
+    let _serial = crate::http::ontology_serial();
+    let k = two_source_store("explain");
+    let (koid, version) = active_global(&k);
+    let q = "MATCH Client WHERE email == \"ann@crm.io\" ORDER BY name LIMIT 2 RETURN *";
+    let rest = explain_rest(&k, q, &admin());
+    let s = &rest["semantic"];
+    assert_eq!(s["ontology"]["koid"], koid, "{rest}");
+    assert_eq!(s["ontology"]["version"], version);
+    assert_eq!(s["class"], "Customer");
+    let plans = s["plans"].as_array().unwrap();
+    assert_eq!(plans.len(), 2);
+    assert_eq!(plans[0]["physical_type"], "crm_customers");
+    assert_eq!(plans[0]["source"], "kernel");
+    assert_eq!(
+        plans[0]["names"],
+        json!({"email": "email_address", "key": "cust_id", "name": "full_name"})
+    );
+    assert_eq!(plans[1]["physical_type"], "shop_clients");
+    // each plan's operators read its own source's names
+    let ops = plans[0]["operators"].to_string();
+    assert!(
+        ops.contains("crm_customers") && ops.contains("email_address"),
+        "{ops}"
+    );
+    assert_eq!(
+        s["merge"],
+        json!({"order": [{"field": "name", "desc": false}], "offset": 0, "limit": 2})
+    );
+    assert_eq!(s["warnings"][0]["code"], "AIKOQL1050");
+    let mcp = crate::tools::query::tool_aikoql(
+        &k,
+        &json!({"query": q, "subject": "admin", "roles": ["admin"], "explain": true}),
+    )
+    .unwrap();
+    assert_eq!(mcp["semantic"], rest["semantic"]);
+    assert!(mcp.get("results").is_none(), "explain runs nothing: {mcp}");
+    // a join names the sources its right-hand class reads
+    let j = explain_rest(
+        &k,
+        "MATCH Order JOIN Customer ON customer_key == key RETURN *",
+        &admin(),
+    );
+    let joined: Vec<&str> = j["semantic"]["plans"][0]["joined"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["physical_type"].as_str().unwrap())
+        .collect();
+    assert_eq!(joined, vec!["crm_customers", "shop_clients"]);
+    // a new version is what the next explain names
+    crate::tools::tool_save_ontology(
+        &k,
+        &json!({"subject": "admin", "roles": ["admin"], "expected_version": version,
+                "definition": {"namespace": "global", "version": "2",
+                    "classes": [{"name": "Customer", "properties": ["email"]}],
+                    "property_defs": [{"name": "email", "type": "Text"}],
+                    "mappings": [{"source": "kernel", "physical_type": "crm_customers",
+                        "class": "Customer", "property_map": {"email_address": "email"}}]}}),
+    )
+    .expect("second version");
+    let (_, next) = active_global(&k);
+    assert!(next > version);
+    let again = explain_rest(&k, "MATCH Customer RETURN *", &admin());
+    assert_eq!(again["semantic"]["ontology"]["version"], next);
+    assert!(
+        again["semantic"]["ontology"]["semantic_version"].is_string(),
+        "{again}"
+    );
+}
+
+/// Explain for another tenant names none of a tenant's ontology: its id, mappings or terms.
+#[test]
+fn explain_never_names_another_tenants_ontology() {
+    let _serial = crate::http::ontology_serial();
+    let k = crate::tests::m2_kernel("explain-tenant");
+    crate::tools::tool_save_ontology(
+        &k,
+        &json!({"subject": "admin", "roles": ["admin"], "tenant": "acme", "definition": {
+            "namespace": "acme", "version": "1",
+            "classes": [{"name": "Patron", "properties": ["email"]}],
+            "property_defs": [{"name": "email", "type": "Text"}],
+            "mappings": [{"source": "kernel", "physical_type": "acme_people", "class": "Patron",
+                          "property_map": {"mail": "email"}}],
+        }}),
+    )
+    .expect("acme ontology");
+    let (acme, _) = crate::http::active_ontology_for(&k, Some("acme")).unwrap();
+    let globex = crate::Subject::scoped("eve".into(), vec!["admin".into()], Some("globex".into()));
+    for q in ["MATCH Patron RETURN *", "MATCH acme_people RETURN *"] {
+        let body = explain_rest(&k, q, &globex).to_string();
+        assert!(!body.contains(&acme.koid.to_hex()), "{q}: {body}");
+        assert!(
+            !body.contains("mail") && !body.contains("Patron\","),
+            "{q}: {body}"
+        );
+    }
+}
