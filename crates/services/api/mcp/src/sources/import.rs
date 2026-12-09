@@ -8,6 +8,7 @@ use super::{
 use crate::derived_ids::{identity_koid, live_koid};
 use crate::imports::{fresh_run_id, ImportSink};
 use crate::{json, Kernel, Subject, J};
+use aikoql_ingestion::physical_type;
 use aikoql_kernel::{Direction, KnowledgeObject, LinkDef, RelationshipRef, Value, KOID};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -135,18 +136,18 @@ fn declared_keys(
     active_mappings(k, src)
         .into_iter()
         .filter(|m| !m.identity.is_empty())
-        .filter(|m| {
+        .filter_map(|m| {
             snapshot
                 .containers
                 .iter()
-                .find(|c| c.name == m.physical_type)
-                .is_some_and(|c| aikoql_ingestion::declared_identity(c) != m.identity)
+                .find(|c| physical_type(&src.name, &c.name) == m.physical_type)
+                .filter(|c| aikoql_ingestion::declared_identity(c) != m.identity)
+                .map(|c| (c.name.clone(), m.identity))
         })
-        .map(|m| (m.physical_type, m.identity))
         .collect()
 }
 
-/// The mappings of the active ontology that belong to this source's kind.
+/// The mappings of the active ontology that read this source (by its configured name).
 fn active_mappings(k: &Kernel, src: &super::SourceConfig) -> Vec<aikoql_kernel::MappingEntry> {
     let Some((ko, _)) = crate::http::active_ontology_for(k, src.tenant.as_deref()) else {
         return Vec::new();
@@ -156,7 +157,7 @@ fn active_mappings(k: &Kernel, src: &super::SourceConfig) -> Vec<aikoql_kernel::
     };
     def.mappings
         .into_iter()
-        .filter(|m| m.source == src.kind.as_str())
+        .filter(|m| m.source == src.name)
         .collect()
 }
 
@@ -231,6 +232,36 @@ pub(super) fn key_text(v: &Value) -> String {
         Value::Float(f) => f.to_string(),
         Value::Bool(b) => b.to_string(),
         other => format!("{other:?}"),
+    }
+}
+
+/// Rows of `source`'s `container` as that source's own objects: typed `<source>:<container>`, and
+/// with ids scoped to the source, so a same-named container of another source (same table name,
+/// same keys) is other objects. The scoping is a function of the id alone, so the edges and
+/// `rel:*` targets a graph import set between this batch's objects move with them.
+fn own(objects: &mut [KnowledgeObject], source: &str, container: &str) {
+    let scoped = |id: KOID| identity_koid("source", source, &[id.to_hex()]);
+    let ty = physical_type(source, container);
+    for ko in objects.iter_mut() {
+        ko.metadata.type_name.clone_from(&ty);
+        ko.koid = scoped(ko.koid);
+        for r in &mut ko.relationships {
+            r.target = scoped(r.target);
+        }
+        for (key, v) in &mut ko.properties {
+            let (true, Value::List(list)) = (key.starts_with("rel:"), v) else {
+                continue;
+            };
+            for item in list.iter_mut() {
+                if let Value::Map(m) = item {
+                    if let Some(Value::Text(t)) = m.get_mut("target") {
+                        if let Ok(id) = KOID::from_hex(t) {
+                            *t = scoped(id).to_hex();
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -360,8 +391,12 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
     let keys = declared_keys(k, &src, &snapshot);
     let mut links: BTreeMap<String, Vec<LinkDef>> = BTreeMap::new();
     for m in active_mappings(k, &src) {
-        if !m.links.is_empty() {
-            links.insert(m.physical_type, m.links);
+        let container = m
+            .physical_type
+            .strip_prefix(&format!("{}:", src.name))
+            .map(str::to_string);
+        if let (Some(c), false) = (container, m.links.is_empty()) {
+            links.insert(c, m.links);
         }
     }
     let mut link_report: BTreeMap<String, BTreeMap<String, J>> = BTreeMap::new();
@@ -382,7 +417,7 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
     let mut active: Vec<&String> = Vec::new();
     for c in &containers {
         let foreign = k
-            .scan_by_type(&subject, c)
+            .scan_by_type(&subject, &physical_type(&src.name, c))
             .map_err(|e| e.to_string())?
             .iter()
             .any(|ko| {
@@ -453,6 +488,7 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
                 continue;
             }
         };
+        own(&mut objects, &src.name, c);
         // an identity key the owner declared decides what "the same row" means
         let keyed = keys.get(c.as_str());
         if let Some(cols) = keyed {
@@ -494,7 +530,7 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
         // what is no longer there is retired (this also retires the content-keyed
         // twins an earlier import left behind)
         if keyed.is_some() && !cut {
-            match sink.prune_missing(c, &present) {
+            match sink.prune_missing(&physical_type(&src.name, c), &present) {
                 Ok(n) => {
                     pruned.insert(c.clone(), n);
                 }
@@ -645,7 +681,7 @@ mod tests {
             let r = import(&k, &["customers"]).unwrap();
             assert_eq!(r["imported"]["customers"], 1);
             assert_eq!(r["truncated"], json!([]));
-            let kos = live(&k, "customers", None);
+            let kos = live(&k, "crm:customers", None);
             assert_eq!(kos.len(), 1);
             assert_eq!(
                 kos[0].properties.get("email"),
@@ -670,9 +706,9 @@ mod tests {
                 "x",
             )
             .unwrap();
-            assert_eq!(live(&k, "customers", Some("acme")).len(), 1);
-            assert!(live(&k, "customers", None).is_empty());
-            assert!(live(&k, "customers", Some("globex")).is_empty());
+            assert_eq!(live(&k, "crm:customers", Some("acme")).len(), 1);
+            assert!(live(&k, "crm:customers", None).is_empty());
+            assert!(live(&k, "crm:customers", Some("globex")).is_empty());
         });
     }
 
@@ -696,7 +732,7 @@ mod tests {
                 assert_eq!(crate::sources::status_for(&e), Some(400), "{bad} -> {e}");
             }
             assert!(
-                live(&k, "customers", None).is_empty(),
+                live(&k, "crm:customers", None).is_empty(),
                 "nothing was written"
             );
         });
@@ -712,7 +748,7 @@ mod tests {
             let r = import(&k, &["items"]).unwrap();
             assert_eq!(r["imported"]["items"], 2);
             assert_eq!(r["truncated"], json!(["items"]));
-            assert_eq!(live(&k, "items", None).len(), 2);
+            assert_eq!(live(&k, "crm:items", None).len(), 2);
         });
     }
 
@@ -731,7 +767,7 @@ mod tests {
                 before,
                 "an identical re-import must not move the journal"
             );
-            assert_eq!(live(&k, "items", None).len(), 4);
+            assert_eq!(live(&k, "crm:items", None).len(), 4);
             make(&db, "UPDATE items SET label = 'renamed' WHERE id = 2;");
             let r = import(&k, &["items"]).unwrap();
             assert_eq!(
@@ -741,7 +777,7 @@ mod tests {
                 ),
                 (json!(1), json!(3))
             );
-            let ko = live(&k, "items", None)
+            let ko = live(&k, "crm:items", None)
                 .into_iter()
                 .find(|ko| ko.properties.get("id") == Some(&Value::Int(2)))
                 .unwrap();
@@ -761,27 +797,27 @@ mod tests {
         let k = kernel();
         let (a, b) = (crm_db("imp6a"), crm_db("imp6b"));
         with_test_sources(
-            vec![sqlite_source("crm", None), sqlite_source("other", None)],
-            vec![("crm".into(), conn(&a)), ("other".into(), conn(&b))],
+            vec![sqlite_source("crm", None), sqlite_source("crm-prod", None)],
+            vec![("crm".into(), conn(&a)), ("crm-prod".into(), conn(&b))],
             || {
                 let into = |n: &str| {
                     tool_sources_discover(&k, &json!({"source": n}), "x").unwrap();
                     tool_sources_import(&k, &json!({"source": n, "containers": ["customers"]}), "x")
                         .unwrap()
                 };
-                for n in ["crm", "other"] {
+                for n in ["crm", "crm-prod"] {
                     let r = into(n);
                     assert_eq!(r["imported"]["customers"], 1, "{n}: {r}");
                     assert_eq!(r["skipped"], json!([]), "{n}: {r}");
                 }
                 let (crm, other) = (
                     live(&k, "crm:customers", None),
-                    live(&k, "other:customers", None),
+                    live(&k, "crm-prod:customers", None),
                 );
                 assert_eq!((crm.len(), other.len()), (1, 1));
                 assert_ne!(crm[0].koid, other[0].koid);
                 assert!(crm[0].metadata.tags.iter().any(|t| t == "src:crm"));
-                assert!(other[0].metadata.tags.iter().any(|t| t == "src:other"));
+                assert!(other[0].metadata.tags.iter().any(|t| t == "src:crm-prod"));
                 assert!(live(&k, "customers", None).is_empty());
                 let again = into("crm");
                 assert_eq!(
@@ -793,6 +829,23 @@ mod tests {
                     "{again}"
                 );
                 assert_eq!(live(&k, "crm:customers", None)[0].koid, crm[0].koid);
+                // a query names each source's type, the hyphenated one too
+                let empty = crate::OntologyRegistry::empty();
+                for ty in ["crm:customers", "crm-prod:customers"] {
+                    let q = format!("MATCH {ty} RETURN *");
+                    let admin = crate::Subject::with_roles("admin", &["admin"]);
+                    let body = crate::http::aikoql_endpoint(
+                        &k,
+                        &q,
+                        &admin,
+                        None,
+                        &empty,
+                        crate::semantic_query::Mode::Semantic,
+                    )
+                    .unwrap_or_else(|e| panic!("{q}: {e}"));
+                    let r: J = serde_json::from_str(&body).unwrap();
+                    assert_eq!(r["results"].as_array().map(Vec::len), Some(1), "{q}: {r}");
+                }
             },
         );
     }
@@ -817,7 +870,7 @@ mod tests {
     }
 
     fn visits_of(k: &Kernel, who: &str) -> Option<(i64, u64)> {
-        live(k, "activity", None)
+        live(k, "crm:activity", None)
             .into_iter()
             .find(|ko| ko.properties.get("visitor") == Some(&Value::Text(who.into())))
             .and_then(|ko| match ko.properties.get("visits") {
@@ -840,7 +893,11 @@ mod tests {
             publish_with_identity(&k, "crm.activity", &["visitor"]);
             let r = import(&k, &["activity"]).unwrap();
             assert_eq!(r["imported"]["activity"], 2, "{r}");
-            assert_eq!(live(&k, "activity", None).len(), 2, "two rows, two objects");
+            assert_eq!(
+                live(&k, "crm:activity", None).len(),
+                2,
+                "two rows, two objects"
+            );
 
             // the source changes one row: the SAME object gets a second version
             make(&db, "UPDATE activity SET visits = 5 WHERE visitor = 'a';");
@@ -853,7 +910,11 @@ mod tests {
                 (json!(1), json!(1)),
                 "{r}"
             );
-            assert_eq!(live(&k, "activity", None).len(), 2, "no duplicate object");
+            assert_eq!(
+                live(&k, "crm:activity", None).len(),
+                2,
+                "no duplicate object"
+            );
             assert_eq!(
                 visits_of(&k, "a"),
                 Some((5, 2)),
@@ -918,7 +979,7 @@ mod tests {
             make(&db, "UPDATE activity SET visits = 5 WHERE visitor = 'a';");
             import(&k, &["activity"]).unwrap();
             assert_eq!(
-                live(&k, "activity", None).len(),
+                live(&k, "crm:activity", None).len(),
                 3,
                 "the old way: a change makes a twin"
             );
@@ -943,7 +1004,7 @@ mod tests {
                 "every content-keyed object is retired and replaced: {r}"
             );
             assert_eq!(
-                live(&k, "activity", None).len(),
+                live(&k, "crm:activity", None).len(),
                 2,
                 "one object per visitor"
             );
@@ -969,7 +1030,7 @@ mod tests {
     }
 
     fn edges_of(k: &Kernel, order_id: i64) -> Vec<(String, aikoql_kernel::KOID)> {
-        live(k, "orders", None)
+        live(k, "crm:orders", None)
             .into_iter()
             .find(|ko| ko.properties.get("id") == Some(&Value::Int(order_id)))
             .map(|ko| {
@@ -1008,7 +1069,7 @@ mod tests {
                 (json!(2), json!(1), json!(1)),
                 "{r}"
             );
-            let ann = live(&k, "customers", None)
+            let ann = live(&k, "crm:customers", None)
                 .into_iter()
                 .find(|c| c.properties.get("id") == Some(&Value::Text("c1".into())))
                 .unwrap();
@@ -1090,7 +1151,7 @@ mod tests {
             make(&db, "DELETE FROM activity WHERE visitor = 'b';");
             let r = import(&k, &["activity"]).unwrap();
             assert_eq!(r["pruned"]["activity"], 1, "{r}");
-            assert_eq!(live(&k, "activity", None).len(), 1);
+            assert_eq!(live(&k, "crm:activity", None).len(), 1);
             // 'b' returns: its id was tombstoned, and the kernel never revives a tombstone
             make(&db, "INSERT INTO activity VALUES ('b', 9);");
             import(&k, &["activity"]).unwrap();
@@ -1099,11 +1160,11 @@ mod tests {
                 Some(9),
                 "the returning row must be visible"
             );
-            assert_eq!(live(&k, "activity", None).len(), 2);
+            assert_eq!(live(&k, "crm:activity", None).len(), 2);
             // and a quiet re-import changes nothing
             let r = import(&k, &["activity"]).unwrap();
             assert_eq!(r["imported"]["activity"], 0, "{r}");
-            assert_eq!(live(&k, "activity", None).len(), 2);
+            assert_eq!(live(&k, "crm:activity", None).len(), 2);
         });
     }
 
@@ -1128,7 +1189,7 @@ mod tests {
             assert_eq!(r["imported"]["we\"ird name"], 1);
             assert_eq!(r["imported"]["order"], 1);
             assert_eq!(
-                live(&k, "we\"ird name", None)[0].properties.get("it's"),
+                live(&k, "crm:we\"ird name", None)[0].properties.get("it's"),
                 Some(&Value::Text("x".into()))
             );
         });
@@ -1186,7 +1247,7 @@ mod tests {
                     .unwrap_or_else(|e| panic!("seed {seed}: {e}"));
                 let r1 = import(&k, &["f"]).unwrap_or_else(|e| panic!("seed {seed}: {e}"));
                 assert_eq!(r1["imported"]["f"], rows, "seed {seed}");
-                assert_eq!(live(&k, "f", None).len() as u64, rows, "seed {seed}");
+                assert_eq!(live(&k, "crm:f", None).len() as u64, rows, "seed {seed}");
                 let before = head(&k);
                 let r2 = import(&k, &["f"]).unwrap();
                 assert_eq!(
@@ -1277,8 +1338,8 @@ mod tests {
             import(&k, &["customers"]).unwrap();
             import(&k, &["orders"]).unwrap();
             assert_eq!(edges_of(&k, 1).len(), 1);
-            hide_from_everyone(&k, Some("customers"), Some(&["id"]));
-            hide_from_everyone(&k, Some("orders"), Some(&["customer_ref"]));
+            hide_from_everyone(&k, Some("crm:customers"), Some(&["id"]));
+            hide_from_everyone(&k, Some("crm:orders"), Some(&["customer_ref"]));
             let before = head(&k);
             let a = import(&k, &["customers"]).unwrap();
             let b = import(&k, &["orders"]).unwrap();
@@ -1299,7 +1360,7 @@ mod tests {
                 edges_of(&k, 1),
                 "order 2 now points at Ann"
             );
-            let o2 = live(&k, "orders", None)
+            let o2 = live(&k, "crm:orders", None)
                 .into_iter()
                 .find(|ko| ko.properties.get("id") == Some(&Value::Int(2)))
                 .unwrap();

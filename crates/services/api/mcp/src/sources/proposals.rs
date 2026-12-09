@@ -305,10 +305,11 @@ pub(crate) fn record_drift(
         if let Some(f) = &g.field {
             candidate.insert("field".to_string(), Value::Text(f.clone()));
         }
-        // every source of the mapping's kind is where the container was looked for
+        // the source the mapping names is where the container was looked for (every source of
+        // the kind, for a mapping that names a kind)
         let refs: Vec<SourceRef> = snapshots
             .iter()
-            .filter(|(s, _)| s.kind.as_str() == g.source)
+            .filter(|(s, _)| s.name == g.source || s.kind.as_str() == g.source)
             .map(|(s, f)| SourceRef {
                 source: s.name.clone(),
                 container: Some(g.container.clone()),
@@ -1784,7 +1785,7 @@ mod tests {
                 let (version, changes) = publish(serde_json::json!(["crm"]), pins.clone());
                 assert_eq!(
                     changes,
-                    vec![change("mappings", "sqlite as Customer", "major")],
+                    vec![change("mappings", "crm as Customer", "major")],
                     "publishing a conflicting key"
                 );
                 assert!(version.is_u64(), "{version}");
@@ -1793,7 +1794,7 @@ mod tests {
                 pins[&new] = new_columns;
                 let (_, added) = publish(serde_json::json!(["crm", "shop"]), pins);
                 assert!(
-                    added.contains(&change("mappings", "sqlite as Client", "minor")),
+                    added.contains(&change("mappings", "shop as Client", "minor")),
                     "publishing a new key adds its mapping as a minor change: {added:?}"
                 );
                 assert!(

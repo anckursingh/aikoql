@@ -1188,7 +1188,7 @@ async function loadOntologyPanel(fill) {
         const mine = (props.mappings || []).filter(m => m && m.class === cm.name);
         h += '<div class="card" style="padding:8px 12px;"><span style="color:var(--accent);font-weight:600;">'+ esc(cm.name||'?') +'</span>';
         mine.forEach(m => {
-          h += '<div style="font-size:10px;margin-top:3px;"><span class="mono">'+esc(m.source)+'.'+esc(m.physical_type)+'</span> ';
+          h += '<div style="font-size:10px;margin-top:3px;"><span class="mono">'+esc(String(m.physical_type||'').startsWith(m.source+':') ? m.physical_type : m.source+'.'+m.physical_type)+'</span> ';
           if ((m.identity || []).length) h += '<span class="badge badge-green">key: '+esc(m.identity.join(', '))+'</span>';
           else h += '<span class="badge badge-orange">no key</span>';
           h += '</div>';

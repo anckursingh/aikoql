@@ -298,8 +298,8 @@ pub use type_model::{
 mod ontology_draft;
 pub use ontology_draft::{
     declared_identity, definition_from_sources, definition_from_sources_all,
-    definition_from_sources_keyed, definition_from_sources_with, AssertSpec, ClassMerge,
-    ClassStatus, DefinitionDraft, DraftClass, LinkSpec, SourceInput,
+    definition_from_sources_keyed, definition_from_sources_with, physical_type, AssertSpec,
+    ClassMerge, ClassStatus, DefinitionDraft, DraftClass, LinkSpec, SourceInput,
 };
 mod link_candidates;
 pub use link_candidates::{

@@ -48,10 +48,10 @@ fn definition(class: &str, terms: J) -> J {
         ],
         "terms": terms,
         "mappings": [
-            {"source": "crm", "physical_type": "customers", "class": class,
+            {"source": "crm", "physical_type": "crm:customers", "class": class,
              "property_map": {"id": "key", "email_address": "email", "full_name": "name"}},
             // `email` is an old column the shop no longer fills; `mail` carries the address
-            {"source": "shop", "physical_type": "clients", "class": class,
+            {"source": "shop", "physical_type": "shop:clients", "class": class,
              "property_map": {"client_no": "key", "mail": "email", "name": "name"}},
         ],
     })

@@ -25,6 +25,7 @@ pub(crate) fn check(
     } else {
         Schemas {
             by_kind: BTreeMap::new(),
+            by_source: BTreeMap::new(),
         }
     };
     let mut out = Vec::new();
@@ -92,6 +93,8 @@ fn hidden(
 /// The recorded schemas of the scope's sources, by source kind.
 struct Schemas {
     by_kind: BTreeMap<&'static str, Kind>,
+    /// Each configured source's own recorded schema, by its name.
+    by_source: BTreeMap<String, Kind>,
 }
 
 #[derive(Default)]
@@ -112,6 +115,7 @@ impl Schemas {
     /// Only the scope's own sources: another tenant's schema must never decide a finding.
     fn load(k: &Kernel, tenant: Option<&str>) -> Result<Self, String> {
         let mut by_kind: BTreeMap<&'static str, Kind> = BTreeMap::new();
+        let mut by_source: BTreeMap<String, Kind> = BTreeMap::new();
         for src in super::configured()
             .iter()
             .filter(|s| s.tenant.as_deref() == tenant)
@@ -120,20 +124,43 @@ impl Schemas {
                 complete: true,
                 recorded: Vec::new(),
             });
+            let mut own = Kind {
+                complete: true,
+                recorded: Vec::new(),
+            };
             match super::store::latest_snapshot(k, src)? {
                 Some(meta) => {
                     kind.complete &= !meta.truncated;
-                    kind.recorded.push(meta);
+                    own.complete = !meta.truncated;
+                    kind.recorded.push(meta.clone());
+                    own.recorded.push(meta);
                 }
-                None => kind.complete = false,
+                None => {
+                    kind.complete = false;
+                    own.complete = false;
+                }
             }
+            by_source.insert(src.name.clone(), own);
         }
-        Ok(Schemas { by_kind })
+        Ok(Schemas { by_kind, by_source })
     }
 
-    fn container(&self, kind: &str, name: &str) -> Seen<'_> {
-        let Some(k) = self.by_kind.get(kind) else {
-            return Seen::Unknown;
+    /// The container a mapping reads: in the schema of the source it names, its physical type
+    /// being `<source>:<container>`; a mapping naming a source kind instead is looked up across
+    /// every source of that kind.
+    fn container(&self, source: &str, physical: &str) -> Seen<'_> {
+        let (k, name) = match self.by_source.get(source) {
+            Some(own) => match physical
+                .strip_prefix(source)
+                .and_then(|r| r.strip_prefix(':'))
+            {
+                Some(container) => (own, container),
+                None => return Seen::Absent,
+            },
+            None => match self.by_kind.get(source) {
+                Some(k) => (k, physical),
+                None => return Seen::Unknown,
+            },
         };
         let found: Vec<&ContainerInfo> = k
             .recorded
@@ -266,7 +293,7 @@ pub(crate) fn drift(k: &Kernel, tenant: Option<&str>, def: &OntologyDef) -> Resu
             gone.insert(Gone {
                 class: m.class.clone(),
                 source: m.source.clone(),
-                container: m.physical_type.clone(),
+                container: super::container_of(&m.source, &m.physical_type).to_string(),
                 field,
                 code,
             });

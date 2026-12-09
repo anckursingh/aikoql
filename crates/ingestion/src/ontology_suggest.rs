@@ -665,20 +665,26 @@ pub fn published_view(existing: Option<&Value>, inputs: &[SourceInput]) -> Value
     let mappings = existing
         .and_then(|o| o["mappings"].as_array())
         .unwrap_or(&empty);
-    let key_of = |kind: &str, ty: &str| {
+    let key_of = |source: &str, ty: &str| {
         inputs
             .iter()
-            .find(|s| s.kind == kind && s.meta.containers.iter().any(|c| c.name == ty))
-            .map(|s| format!("{}.{}", s.name, ty))
+            .find(|s| s.name == source)
+            .and_then(|s| {
+                s.meta
+                    .containers
+                    .iter()
+                    .find(|c| crate::physical_type(s.name, &c.name) == ty)
+            })
+            .map(|c| format!("{source}.{}", c.name))
     };
     let (mut identities, mut links, mut assertions) =
         (serde_json::Map::new(), Vec::new(), Vec::new());
     for s in inputs {
         for c in &s.meta.containers {
-            let Some(m) = mappings
-                .iter()
-                .find(|m| m["source"] == s.kind && m["physical_type"] == c.name.as_str())
-            else {
+            let Some(m) = mappings.iter().find(|m| {
+                m["source"] == s.name
+                    && m["physical_type"] == crate::physical_type(s.name, &c.name).as_str()
+            }) else {
                 continue;
             };
             let here = format!("{}.{}", s.name, c.name);

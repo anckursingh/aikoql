@@ -155,7 +155,11 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
                 })
                 .collect();
             per_key.entry(key.clone()).or_default().push(Claim {
-                label: format!("{}.{}", m.source, m.physical_type),
+                label: format!(
+                    "{}.{}",
+                    m.source,
+                    super::container_of(&m.source, &m.physical_type)
+                ),
                 kind: m.source.clone(),
                 container: m.physical_type.clone(),
                 object: ko.koid,
@@ -513,7 +517,7 @@ mod tests {
                 ("acct_77", "status", "Account")
             );
             assert_eq!(text(c, "status"), "resolved");
-            assert_eq!(text(c, "winner"), "sqlite.accounts", "the lower rank wins");
+            assert_eq!(text(c, "winner"), "crm.accounts", "the lower rank wins");
             assert!(text(c, "rule").contains("rank"), "{}", text(c, "rule"));
             let Some(Value::List(values)) = c.properties.get("values") else {
                 panic!("values")
@@ -533,8 +537,8 @@ mod tests {
             assert_eq!(
                 seen,
                 [
-                    ("sqlite.account_risk".into(), "block".into()),
-                    ("sqlite.accounts".into(), "active".into())
+                    ("crm.account_risk".into(), "block".into()),
+                    ("crm.accounts".into(), "active".into())
                 ]
             );
 
@@ -877,7 +881,7 @@ mod tests {
                     );
                     assert_eq!(live(&k, "aikoql:contradiction", Some(t)).len(), 1, "{t}");
                     assert_eq!(
-                        live(&k, "accounts", Some(t)).len(),
+                        live(&k, "crm:accounts", Some(t)).len(),
                         3,
                         "{t} keeps its own imported rows"
                     );

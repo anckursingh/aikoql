@@ -54,10 +54,22 @@ pub struct DefinitionDraft {
 /// One physical container of one source, on its way to a class.
 struct Entry<'a> {
     source: &'a str,
-    kind: &'a str,
     container: &'a ContainerInfo,
     key: String,
     base: String,
+}
+
+impl Entry<'_> {
+    /// The type its import writes: `<source>:<container>`, so two sources' same-named containers
+    /// are two types.
+    fn physical(&self) -> String {
+        physical_type(self.source, &self.container.name)
+    }
+}
+
+/// The type a source's import writes a container's rows as: `<source>:<container>`.
+pub fn physical_type(source: &str, container: &str) -> String {
+    format!("{source}:{container}")
 }
 
 fn pascal(s: &str) -> String {
@@ -289,7 +301,6 @@ pub fn definition_from_sources_all(
         .flat_map(|s| {
             s.meta.containers.iter().map(move |c| Entry {
                 source: s.name,
-                kind: s.kind,
                 container: c,
                 key: format!("{}.{}", s.name, c.name),
                 base: class_name_for_container(&c.name),
@@ -414,7 +425,6 @@ pub fn definition_from_sources_all(
     let mut class_props: Vec<BTreeSet<String>> = vec![BTreeSet::new(); groups.len()];
     let mut mappings: Vec<Value> = Vec::new();
     let mut seen_physical: BTreeMap<(String, String), String> = BTreeMap::new();
-    let mut class_read: BTreeMap<(String, String), Value> = BTreeMap::new();
     for (i, e) in entries.iter().enumerate() {
         let gi = groups.iter().position(|(_, m)| m.contains(&i)).unwrap_or(0);
         let mut property_map = serde_json::Map::new();
@@ -456,16 +466,16 @@ pub fn definition_from_sources_all(
                 class_props.insert(canon.clone());
             }
         };
-        if let Some(other) = seen_physical.get(&(e.kind.to_string(), e.container.name.clone())) {
+        if let Some(other) = seen_physical.get(&(e.source.to_string(), e.container.name.clone())) {
             count(&mut props, &mut class_props[gi], &final_name[gi]);
             warnings.push(format!(
-                "physical type {} ({}) is already mapped by source {other}; the mapping from {} was skipped",
-                e.container.name, e.kind, e.source
+                "physical type {} is already mapped by source {other}; the mapping from {} was skipped",
+                e.physical(), e.source
             ));
             continue;
         }
         let mut mapping = json!({
-            "physical_type": e.container.name,
+            "physical_type": e.physical(),
             "class": class_of_entry(i),
             "property_map": property_map,
         });
@@ -484,23 +494,12 @@ pub fn definition_from_sources_all(
         if !identity.is_empty() {
             mapping["identity"] = json!(identity);
         }
-        // one class reads a physical type one way: the kernel refuses two mappings of it that
-        // differ apart from their source (ONT-MAP-004)
-        let read_as = (class_of_entry(i).clone(), e.container.name.clone());
-        if class_read.get(&read_as).is_some_and(|m| m != &mapping) {
-            warnings.push(format!(
-                "physical type {} is already mapped to class {} another way; the mapping from {} was skipped",
-                e.container.name, class_of_entry(i), e.source
-            ));
-            continue;
-        }
         count(&mut props, &mut class_props[gi], &final_name[gi]);
         seen_physical.insert(
-            (e.kind.to_string(), e.container.name.clone()),
+            (e.source.to_string(), e.container.name.clone()),
             e.source.to_string(),
         );
-        class_read.entry(read_as).or_insert_with(|| mapping.clone());
-        mapping["source"] = json!(e.kind);
+        mapping["source"] = json!(e.source);
         mappings.push(mapping);
     }
     for key in identities.keys() {
@@ -646,9 +645,10 @@ pub fn definition_from_sources_all(
             continue;
         }
         let (from, to) = (&entries[fi], &entries[ti]);
-        let Some(m) = mappings.iter_mut().find(|m| {
-            m["source"] == from.kind && m["physical_type"] == from.container.name.as_str()
-        }) else {
+        let Some(m) = mappings
+            .iter_mut()
+            .find(|m| m["source"] == from.source && m["physical_type"] == from.physical().as_str())
+        else {
             ignore(format!("{}: {from_key} is not mapped (its physical type is already mapped by another source)", l.name), &mut warnings);
             continue;
         };
@@ -662,8 +662,8 @@ pub fn definition_from_sources_all(
             );
             continue;
         }
-        let entry = json!({"name": l.name, "column": from_col, "target_source": to.kind,
-                           "target_type": to.container.name, "target_column": to_col});
+        let entry = json!({"name": l.name, "column": from_col, "target_source": to.source,
+                           "target_type": to.physical(), "target_column": to_col});
         match m["links"].as_array_mut() {
             Some(a) => a.push(entry),
             None => m["links"] = json!([entry]),
@@ -736,7 +736,7 @@ pub fn definition_from_sources_all(
         let e = &entries[ei];
         let Some(m) = mappings
             .iter_mut()
-            .find(|m| m["source"] == e.kind && m["physical_type"] == e.container.name.as_str())
+            .find(|m| m["source"] == e.source && m["physical_type"] == e.physical().as_str())
         else {
             ignore(format!("{}: {key} is not mapped", a.class), &mut warnings);
             continue;
@@ -825,6 +825,14 @@ mod tests {
 
     const ID: Col = ("id", "integer", true, false, true);
 
+    /// A mapping's container: its physical type without the `<source>:` it is qualified by.
+    fn bare(m: &Value) -> &str {
+        m["physical_type"]
+            .as_str()
+            .and_then(|p| p.split_once(':'))
+            .map_or("", |(_, c)| c)
+    }
+
     fn names(d: &DefinitionDraft) -> Vec<String> {
         let mut n: Vec<String> = d.classes.iter().map(|c| c.name.clone()).collect();
         n.sort();
@@ -859,8 +867,8 @@ mod tests {
         );
         assert_eq!(names(&d), ["Customer", "Order", "Product"]);
         let mappings = list(&d, "mappings");
-        assert!(mappings.iter().any(|m| m["source"] == "postgres"
-            && m["physical_type"] == "customers"
+        assert!(mappings.iter().any(|m| m["source"] == "shop"
+            && m["physical_type"] == "shop:customers"
             && m["class"] == "Customer"));
         let customer = list(&d, "classes")
             .iter()
@@ -978,19 +986,15 @@ mod tests {
             .filter(|m| m["class"] == "Customer")
             .collect();
         assert_eq!(maps.len(), 2, "{}", d.definition);
-        let shop = maps
-            .iter()
-            .find(|m| m["physical_type"] == "clients")
-            .unwrap();
+        let shop = maps.iter().find(|m| bare(m) == "clients").unwrap();
         assert_eq!(shop["property_map"]["email_address"], "email_address");
         assert!(d.classes[0].sources.contains(&"shop.clients".to_string()));
     }
 
-    /// Two sources of different kinds with a container of one name, merged into one class: the
-    /// name is one physical type, so it is mapped to the class once (the kernel refuses a type a
-    /// class reads two ways) and the other mapping is skipped with a warning.
+    /// Two sources with a container of one name, merged into one class: each source's container
+    /// is its own physical type, so both mappings stand, each reading its own columns and key.
     #[test]
-    fn a_merged_class_maps_a_physical_type_once() {
+    fn a_merged_class_maps_each_sources_container() {
         let a = meta(
             "postgres",
             "crm",
@@ -1003,55 +1007,8 @@ mod tests {
             &[("customers", &[ID, ("mail", "text", false, false, false)])],
             &[],
         );
-        let d = definition_from_sources(
-            &[
-                SourceInput {
-                    name: "crm",
-                    kind: "postgres",
-                    meta: &a,
-                },
-                SourceInput {
-                    name: "shop",
-                    kind: "mongodb",
-                    meta: &b,
-                },
-            ],
-            &[ClassMerge {
-                a: "crm.customers".into(),
-                b: "shop.customers".into(),
-                properties: Vec::new(),
-            }],
-        );
-        let maps: Vec<&Value> = list(&d, "mappings")
-            .iter()
-            .filter(|m| m["physical_type"] == "customers")
-            .collect();
-        assert_eq!(maps.len(), 1, "{}", d.definition);
-        assert_eq!(maps[0]["source"], "postgres");
-        assert!(
-            d.warnings
-                .iter()
-                .any(|w| w.contains("shop") && w.contains("skipped")),
-            "{:?}",
-            d.warnings
-        );
-        // the skipped mapping's columns are not the class's properties: nothing would supply them
-        assert_eq!(
-            list(&d, "classes")[0]["properties"],
-            json!(["email", "id"]),
-            "{}",
-            d.definition
-        );
-    }
-
-    /// Equal columns read with different identity keys are two readings too: mapped once.
-    #[test]
-    fn a_merged_class_maps_a_physical_type_once_whatever_its_identity() {
-        let cols: &[Col] = &[ID, ("email", "text", false, false, false)];
-        let a = meta("postgres", "crm", &[("customers", cols)], &[]);
-        let b = meta("mongodb", "shop", &[("customers", cols)], &[]);
         let identities: BTreeMap<String, Vec<String>> =
-            [("shop.customers".to_string(), vec!["email".to_string()])].into();
+            [("shop.customers".to_string(), vec!["mail".to_string()])].into();
         let d = definition_from_sources_with(
             &[
                 SourceInput {
@@ -1073,12 +1030,27 @@ mod tests {
             &identities,
             &[],
         );
-        let maps: Vec<&Value> = list(&d, "mappings")
+        let maps: Vec<(&str, &Value)> = list(&d, "mappings")
             .iter()
-            .filter(|m| m["physical_type"] == "customers")
+            .map(|m| (m["physical_type"].as_str().unwrap(), m))
             .collect();
-        assert_eq!(maps.len(), 1, "{}", d.definition);
-        assert_eq!(maps[0]["identity"], json!(["id"]));
+        assert_eq!(
+            maps.iter().map(|(p, _)| *p).collect::<Vec<_>>(),
+            ["crm:customers", "shop:customers"],
+            "{}",
+            d.definition
+        );
+        assert_eq!(maps[0].1["identity"], json!(["id"]));
+        assert_eq!(maps[1].1["identity"], json!(["mail"]));
+        assert!(
+            !d.warnings.iter().any(|w| w.contains("skipped")),
+            "{:?}",
+            d.warnings
+        );
+        assert_eq!(
+            list(&d, "classes")[0]["properties"],
+            json!(["email", "id", "mail"])
+        );
     }
 
     /// Two configured sources of one kind with a table of one name: each is mapped, to the
@@ -1199,7 +1171,7 @@ mod tests {
             "folded into email: {class_props:?}"
         );
         let maps = list(&d, "mappings");
-        let of = |t: &str| maps.iter().find(|m| m["physical_type"] == t).unwrap();
+        let of = |t: &str| maps.iter().find(|m| bare(m) == t).unwrap();
         assert_eq!(of("customers")["property_map"]["email"], "email");
         assert_eq!(of("clients")["property_map"]["email_address"], "email");
         assert!(!list(&d, "property_defs")
@@ -1236,10 +1208,7 @@ mod tests {
         );
         // nothing was folded: both source properties survive
         let maps = list(&d, "mappings");
-        let shop = maps
-            .iter()
-            .find(|m| m["physical_type"] == "clients")
-            .unwrap();
+        let shop = maps.iter().find(|m| bare(m) == "clients").unwrap();
         assert_eq!(shop["property_map"]["email_address"], "email_address");
     }
 
@@ -1253,10 +1222,7 @@ mod tests {
             d.warnings
         );
         let maps = list(&d, "mappings");
-        let shop = maps
-            .iter()
-            .find(|m| m["physical_type"] == "clients")
-            .unwrap();
+        let shop = maps.iter().find(|m| bare(m) == "clients").unwrap();
         assert_eq!(shop["property_map"]["email_address"], "email");
         assert_eq!(
             shop["property_map"]["tier"], "tier",
@@ -1607,7 +1573,7 @@ mod tests {
     fn identity_of(d: &DefinitionDraft, physical: &str) -> Vec<String> {
         list(d, "mappings")
             .iter()
-            .find(|m| m["physical_type"] == physical)
+            .find(|m| bare(m) == physical)
             .and_then(|m| m["identity"].as_array())
             .map(|a| a.iter().map(|v| v.as_str().unwrap().to_string()).collect())
             .unwrap_or_default()
@@ -1782,7 +1748,7 @@ mod tests {
         ]);
         let m = list(&d, "mappings")
             .iter()
-            .find(|m| m["physical_type"] == "device_accounts")
+            .find(|m| bare(m) == "device_accounts")
             .unwrap();
         let links = m["links"]
             .as_array()
@@ -1797,14 +1763,14 @@ mod tests {
             ),
             (
                 Some("account_id"),
-                Some("postgres"),
-                Some("accounts"),
+                Some("crm"),
+                Some("crm:accounts"),
                 Some("id")
             ),
-            "the target is named by its source KIND and physical type"
+            "the target is named by its source and physical type"
         );
         let dev = links.iter().find(|l| l["name"] == "for_device").unwrap();
-        assert_eq!(dev["target_source"], "clickhouse");
+        assert_eq!(dev["target_source"], "olap");
         // the class model says the same thing
         let rels = list(&d, "relationships");
         let r = rels.iter().find(|r| r["name"] == "for_account").unwrap();
@@ -1821,7 +1787,7 @@ mod tests {
         // a container with no link writes none
         let plain = list(&d, "mappings")
             .iter()
-            .find(|m| m["physical_type"] == "accounts")
+            .find(|m| bare(m) == "accounts")
             .unwrap();
         assert!(plain.get("links").is_none());
     }
@@ -1875,7 +1841,7 @@ mod tests {
         ]);
         let m = list(&d, "mappings")
             .iter()
-            .find(|m| m["physical_type"] == "accounts")
+            .find(|m| bare(m) == "accounts")
             .unwrap();
         let a = &m["asserts"][0];
         assert_eq!(
@@ -1890,7 +1856,7 @@ mod tests {
         assert_eq!(a["properties"]["email"], "email");
         let m = list(&d, "mappings")
             .iter()
-            .find(|m| m["physical_type"] == "device_accounts")
+            .find(|m| bare(m) == "device_accounts")
             .unwrap();
         assert_eq!(m["asserts"][0]["rank"], 20);
         assert!(
@@ -1901,7 +1867,7 @@ mod tests {
         // untouched containers write nothing
         let m = list(&d, "mappings")
             .iter()
-            .find(|m| m["physical_type"] == "devices")
+            .find(|m| bare(m) == "devices")
             .unwrap();
         assert!(m.get("asserts").is_none());
     }
@@ -1960,7 +1926,7 @@ mod tests {
         ]);
         let m = list(&d, "mappings")
             .iter()
-            .find(|m| m["physical_type"] == "accounts")
+            .find(|m| bare(m) == "accounts")
             .unwrap();
         assert_eq!(m["asserts"].as_array().unwrap().len(), 1);
         assert!(
@@ -2030,7 +1996,7 @@ mod tests {
         ]);
         let m = list(&d, "mappings")
             .iter()
-            .find(|m| m["physical_type"] == "device_accounts")
+            .find(|m| bare(m) == "device_accounts")
             .unwrap();
         assert_eq!(m["links"].as_array().unwrap().len(), 1);
         assert!(
@@ -2196,34 +2162,6 @@ mod tests {
         assert!(list(&d, "relationships")
             .iter()
             .any(|r| r["name"] == "b_a_fk"));
-    }
-
-    #[test]
-    fn same_physical_type_in_two_sources_of_one_kind_warns() {
-        let a = meta("postgres", "a", &[("customers", &[ID])], &[]);
-        let b = meta("postgres", "b", &[("customers", &[ID])], &[]);
-        let d = definition_from_sources(
-            &[
-                SourceInput {
-                    name: "a",
-                    kind: "postgres",
-                    meta: &a,
-                },
-                SourceInput {
-                    name: "b",
-                    kind: "postgres",
-                    meta: &b,
-                },
-            ],
-            &[],
-        );
-        assert!(
-            d.warnings
-                .iter()
-                .any(|w| w.contains("customers") && w.contains("already")),
-            "{:?}",
-            d.warnings
-        );
     }
 
     #[test]

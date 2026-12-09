@@ -366,7 +366,7 @@ async function main() {
     const onto = ((await (await fetch(BASE + '/api/v1/ontology', { headers: H })).json()).data || {}).properties || {};
     const classNames = (onto.classes || []).map(c => c.name);
     ok('the published ontology has Customer (not Client) mapped to both tables', classNames.includes('Customer') && !classNames.includes('Client') && (onto.mappings || []).filter(m => m.class === 'Customer').length === 2, JSON.stringify(classNames));
-    ok('the published mapping carries the key and the authority', (onto.mappings || []).some(m => m.physical_type === 'customers' && (m.identity || []).join() === 'id' && (m.asserts || []).some(a => a.class === 'Customer' && a.rank === 10)), JSON.stringify(onto.mappings));
+    ok('the published mapping carries the key and the authority', (onto.mappings || []).some(m => m.physical_type === 'crm:customers' && (m.identity || []).join() === 'id' && (m.asserts || []).some(a => a.class === 'Customer' && a.rank === 10)), JSON.stringify(onto.mappings));
     await page.locator('.imp-pick[data-source="crm"][data-name="customers"]').check({ timeout: 2000 }).catch(() => {});
     await tryClick('[data-click="importSource"][data-name="crm"]');
     await page.locator('.imp-pick[data-source="shop"][data-name="clients"]').check({ timeout: 2000 }).catch(() => {});

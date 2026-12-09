@@ -38,10 +38,11 @@ fn written_by_discovery(class: &J, mappings: &[J]) -> bool {
     };
     let name = name_of(class);
     keys.split(", ").all(|key| {
-        key.split_once('.').is_some_and(|(_, container)| {
+        key.split_once('.').is_some_and(|(source, container)| {
+            let physical = aikoql_ingestion::physical_type(source, container);
             mappings
                 .iter()
-                .any(|m| m["physical_type"] == container && m["class"] == name.as_str())
+                .any(|m| m["physical_type"] == physical.as_str() && m["class"] == name.as_str())
         })
     })
 }
@@ -814,7 +815,7 @@ mod tests {
 
     fn onto(class_desc: &str, identity: Option<Vec<&str>>) -> J {
         let mut m =
-            json!({"source": "clickhouse", "physical_type": "t", "class": "T", "property_map": {}});
+            json!({"source": "s", "physical_type": "s:t", "class": "T", "property_map": {}});
         if let Some(cols) = identity {
             m["identity"] = json!(cols);
         }
@@ -1042,7 +1043,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|m| m["physical_type"] == "customers" && m["class"] == "Customer"));
+                .any(|m| m["physical_type"] == "crm:customers" && m["class"] == "Customer"));
             assert!(p["active_version"].is_null());
         });
     }
@@ -1080,8 +1081,8 @@ mod tests {
             let (_, def) = manual(&k).expect("a manual ontology exists");
             assert!(def.classes.contains_key("Customer") && def.classes.contains_key("Order"));
             assert!(def.mappings.iter().any(|m| m.class == "Customer"
-                && m.physical_type == "customers"
-                && m.source == "sqlite"));
+                && m.physical_type == "crm:customers"
+                && m.source == "crm"));
             assert!(def
                 .relationships
                 .values()
@@ -1280,9 +1281,9 @@ mod tests {
             tool_sources_ontology(&k, &apply_args(&p, json!({})), "x").unwrap();
             let (ko, def) = manual(&k).unwrap();
             assert!(
-                def.mappings
-                    .iter()
-                    .any(|m| m.physical_type == "orders" && m.property_map.contains_key("total")),
+                def.mappings.iter().any(
+                    |m| m.physical_type == "crm:orders" && m.property_map.contains_key("total")
+                ),
                 "{:?}",
                 def.mappings
             );
@@ -1326,7 +1327,7 @@ mod tests {
                 .map(|m| m.physical_type.as_str())
                 .collect();
             assert_eq!(maps.len(), 2, "{maps:?}");
-            assert!(maps.contains(&"customers") && maps.contains(&"clients"));
+            assert!(maps.contains(&"crm:customers") && maps.contains(&"shop:clients"));
         });
     }
 
@@ -1921,13 +1922,13 @@ mod tests {
             "relationships": [], "property_defs": [], "mappings": [],
         });
         if with_mapping {
-            existing["mappings"] = json!([{"source": "sqlite", "physical_type": "customers", "class": "Customer", "property_map": {}}]);
+            existing["mappings"] = json!([{"source": "crm", "physical_type": "crm:customers", "class": "Customer", "property_map": {}}]);
         }
         let draft = json!({
             "namespace": "n", "version": "1",
             "classes": [class("Discovered from crm.customers", json!(["email"]))],
             "relationships": [], "property_defs": [],
-            "mappings": [{"source": "sqlite", "physical_type": "customers", "class": "Customer", "property_map": {}}],
+            "mappings": [{"source": "crm", "physical_type": "crm:customers", "class": "Customer", "property_map": {}}],
         });
         (existing, draft)
     }

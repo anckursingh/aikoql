@@ -54,6 +54,15 @@ fn d_profile_bytes() -> u64 {
     1 << 20
 }
 
+/// The container a source mapping's physical type names: `<source>:<container>` without its
+/// source (a type not qualified by `source` is returned whole).
+pub(crate) fn container_of<'a>(source: &str, physical: &'a str) -> &'a str {
+    physical
+        .strip_prefix(source)
+        .and_then(|rest| rest.strip_prefix(':'))
+        .unwrap_or(physical)
+}
+
 /// One `[[sources]]` entry. The connection string is never in the file: `url_env`
 /// NAMES the environment variable that holds it (a path for SQLite).
 #[derive(Clone, Debug, PartialEq, Deserialize)]
