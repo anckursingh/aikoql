@@ -7,7 +7,7 @@ use aikoql_kernel::knowledge::metric::AggFunc;
 use aikoql_kernel::knowledge::ontology::PropertyDef;
 use aikoql_kernel::{
     ClassDef, ConstraintCheck, DefinitionStatus, MappingEntry, MetricExpr, OntologyDef,
-    OntologyOrigin, RelDef, SemanticRef, TermAlias, Value,
+    OntologyOrigin, RelDef, SemanticRef, TermAlias, TermDef, Value,
 };
 use ontology_shop::*;
 
@@ -56,6 +56,27 @@ fn diff_classification_table() {
             "class removed",
             |d| {
                 d.classes.remove("Customer");
+            },
+            Level::Major,
+        ),
+        (
+            // grades minor only once queries resolve the old name through the alias; until then a
+            // query on the old name finds no class, so a rename breaks its readers
+            "class renamed, the old name kept as an alias",
+            |d| {
+                d.classes.remove("Customer");
+                class(d, "Client", &[]);
+                d.terms.push(TermDef {
+                    id: "customer".into(),
+                    label: "Customer".into(),
+                    aliases: vec![],
+                    description: None,
+                    refers_to: SemanticRef::Class("Client".into()),
+                    locale: None,
+                    domain: None,
+                    evidence_refs: vec![],
+                    status: DefinitionStatus::Deprecated,
+                });
             },
             Level::Major,
         ),

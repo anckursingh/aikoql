@@ -372,6 +372,37 @@ mod tests {
         );
     }
 
+    /// A rename keeps the old name as an alias, but queries do not resolve aliases yet: the view
+    /// that reads the old name is still reported as broken.
+    #[test]
+    fn a_rename_still_names_the_readers_of_the_old_name() {
+        let _serial = crate::http::ontology_serial();
+        let k = kernel();
+        let first = save(&k, None, &["Customer", "Order"], None);
+        let uses = view(&k, None, "big_customers", "MATCH Customer RETURN *");
+        let a = with(
+            &admin(None),
+            json!({"expected_version": first["version"], "definition": {
+                "namespace": "shop", "version": "1",
+                "classes": [{"name": "Client"}, {"name": "Order"}],
+                "terms": [{"id": "customer", "label": "Customer", "refers_to": {"kind": "class", "class": "Client"},
+                           "status": "deprecated"}]}}),
+        );
+        let next = tool_save_ontology(&k, &a).unwrap();
+        assert!(
+            next["semantic_version"]
+                .as_str()
+                .is_some_and(|v| v.starts_with("2.")),
+            "{next}"
+        );
+        let (deps, _) = reported(&k, &next);
+        assert!(
+            deps.iter()
+                .any(|(kind, koid, _)| kind == "view" && *koid == uses),
+            "{deps:?}"
+        );
+    }
+
     /// A tenant's impact report never names another tenant's views.
     #[test]
     fn the_impact_never_names_another_tenants_views() {
