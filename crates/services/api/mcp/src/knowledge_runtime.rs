@@ -71,8 +71,11 @@ fn stamp_scan_identity(plan: &mut IrPlan, subject: &Subject) {
 // Program Cache — LRU of compiled IrPlans keyed by KOID
 // ---------------------------------------------------------------------------
 
+/// A compiled program, the program version it was compiled from, and the ontology it read.
+type Compiled = aikoql_compiler::resolve::SemanticCompile;
+
 pub struct ProgramCache {
-    cache: Mutex<HashMap<KOID, (aikoql_kernel::ir::IrPlan, u64)>>,
+    cache: Mutex<HashMap<KOID, (Compiled, u64)>>,
     hits: Mutex<u64>,
 }
 
@@ -84,18 +87,25 @@ impl ProgramCache {
         }
     }
 
-    pub fn get(&self, koid: &KOID, expected_version: u64) -> Option<aikoql_kernel::ir::IrPlan> {
+    /// The program compiled from `expected_version` against the ontology `current` names (None:
+    /// no ontology); a compile against any other ontology version is stale.
+    pub fn get(
+        &self,
+        koid: &KOID,
+        expected_version: u64,
+        current: Option<&aikoql_kernel::knowledge::ontology::OntologyIdentity>,
+    ) -> Option<Compiled> {
         let guard = self.cache.lock().unwrap(); // justified: Mutex poison is unrecoverable
-        if let Some((plan, ver)) = guard.get(koid) {
-            if *ver == expected_version {
+        if let Some((compiled, ver)) = guard.get(koid) {
+            if *ver == expected_version && compiled.ontology.as_ref() == current {
                 *self.hits.lock().unwrap() += 1; // justified: Mutex poison is unrecoverable
-                return Some(plan.clone());
+                return Some(compiled.clone());
             }
         }
         None
     }
 
-    pub fn put(&self, koid: KOID, version: u64, plan: aikoql_kernel::ir::IrPlan) {
+    pub fn put(&self, koid: KOID, version: u64, plan: Compiled) {
         // justified: Mutex poison is unrecoverable
         let mut guard = self.cache.lock().unwrap();
         // ponytail: simple LRU — if >100 entries, clear half.
@@ -111,6 +121,51 @@ impl ProgramCache {
     pub fn stats(&self) -> u64 {
         *self.hits.lock().unwrap() // justified: Mutex poison is unrecoverable
     }
+}
+
+/// `body` compiled for `subject` through its tenant's ontology, from `cache` when the program
+/// version and the ontology version both match; the flag says it came from the cache.
+fn compile_skill(
+    cache: Option<&ProgramCache>,
+    koid: &KOID,
+    version: u64,
+    body: &str,
+    subject: &Subject,
+) -> Result<(Compiled, bool), String> {
+    let current =
+        crate::http::registry_for(subject.tenant.as_deref()).and_then(|r| r.identity().cloned());
+    let (mut compiled, hit) = match cache.and_then(|c| c.get(koid, version, current.as_ref())) {
+        Some(c) => (c, true),
+        None => {
+            let c = crate::semantic_query::compile(
+                body,
+                subject,
+                None,
+                &crate::OntologyRegistry::empty(),
+            )
+            .map_err(|e| format!("compile: {e}"))?;
+            if let Some(cache) = cache {
+                cache.put(*koid, version, c.clone());
+            }
+            (c, false)
+        }
+    };
+    // R9: a cached compile is a template — the executing caller's identity goes on every Scan
+    for p in &mut compiled.plans {
+        stamp_scan_identity(&mut p.plan, subject);
+    }
+    Ok((compiled, hit))
+}
+
+/// The number of rows `compiled` answers.
+fn run_skill(kernel: &Kernel, compiled: &Compiled) -> Result<u64, String> {
+    let answer = crate::semantic_query::run(
+        kernel,
+        compiled,
+        crate::semantic_query::Mode::Semantic,
+        crate::semantic_query::Shape { extensions: false },
+    )?;
+    Ok(answer.rows.len() as u64)
 }
 
 // ---------------------------------------------------------------------------
@@ -195,41 +250,15 @@ pub fn execute_workflow(
             }
         };
 
-        // Check program cache.
-        let (mut plan, cache_hit) = if let Some(c) = cache {
-            if let Some(cached) = c.get(&prog.koid, cur_ver) {
-                (cached, true)
-            } else {
-                let plan = aikoql_compiler::parser::compile_with_subject(&body, &subject.name)
-                    .map_err(|e| format!("compile: {}", e))?;
-                c.put(prog.koid, cur_ver, plan.clone());
-                (plan, false)
-            }
-        } else {
-            (
-                aikoql_compiler::parser::compile_with_subject(&body, &subject.name)
-                    .map_err(|e| format!("compile: {}", e))?,
-                false,
-            )
-        };
-
+        let (compiled, cache_hit) = compile_skill(cache, &prog.koid, cur_ver, &body, subject)?;
         if cache_hit {
             logs.push("    (cache hit)".to_string());
         }
 
-        // R9: cached plans are identity-free templates — stamp the executing
-        // caller's identity onto the Scan before optimize/execute.
-        stamp_scan_identity(&mut plan, subject);
-
         let start = Instant::now();
-        let optimized = aikoql_compiler::planner::Planner::optimize(&plan);
-        match aikoql_runtime::Interpreter::execute(kernel, &optimized) {
-            Ok(rows) => {
+        match run_skill(kernel, &compiled) {
+            Ok(count) => {
                 let elapsed = start.elapsed().as_millis() as u64;
-                let count = match &rows {
-                    aikoql_runtime::RowSet::Objects(objs) => objs.len() as u64,
-                    _ => 0,
-                };
                 ok_steps += 1;
                 record_execution(count, elapsed, cache_hit);
                 logs.push(format!("    OK: {} results in {}ms", count, elapsed));
@@ -546,41 +575,15 @@ pub fn execute_agent(
             }
         };
 
-        // Check program cache.
-        let (mut plan, cache_hit) = if let Some(c) = cache {
-            if let Some(cached) = c.get(&prog.koid, cur_ver) {
-                (cached, true)
-            } else {
-                let plan = aikoql_compiler::parser::compile_with_subject(&body, &subject.name)
-                    .map_err(|e| format!("compile: {}", e))?;
-                c.put(prog.koid, cur_ver, plan.clone());
-                (plan, false)
-            }
-        } else {
-            (
-                aikoql_compiler::parser::compile_with_subject(&body, &subject.name)
-                    .map_err(|e| format!("compile: {}", e))?,
-                false,
-            )
-        };
-
+        let (compiled, cache_hit) = compile_skill(cache, &prog.koid, cur_ver, &body, subject)?;
         if cache_hit {
             logs.push("    (cache hit)".into());
         }
 
-        // R9: cached plans are identity-free templates — stamp the executing
-        // caller's identity onto the Scan before optimize/execute.
-        stamp_scan_identity(&mut plan, subject);
-
         let start = std::time::Instant::now();
-        let optimized = aikoql_compiler::planner::Planner::optimize(&plan);
-        match aikoql_runtime::Interpreter::execute(kernel, &optimized) {
-            Ok(rows) => {
+        match run_skill(kernel, &compiled) {
+            Ok(count) => {
                 let elapsed = start.elapsed().as_millis() as u64;
-                let count = match &rows {
-                    aikoql_runtime::RowSet::Objects(objs) => objs.len() as u64,
-                    _ => 0,
-                };
                 total_rows += count;
                 total_ms += elapsed;
                 record_execution(count, elapsed, cache_hit);

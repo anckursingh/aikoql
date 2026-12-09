@@ -680,9 +680,12 @@ pub(crate) fn run_native_listener(
     );
 }
 
-/// PREPARE: validation only — `query` compiled for the session, never executed.
+/// PREPARE: validation only — `query` compiled for the session as QUERY compiles it (through
+/// the session's ontology), never executed.
 pub(crate) fn prepare(query: &str, agent: &str, roles: &[String], tenant: Option<&str>) -> J {
-    match aikoql_compiler::parser::compile_scoped(query, agent, roles, tenant) {
+    let subject = crate::Subject::scoped(agent.into(), roles.to_vec(), tenant.map(String::from));
+    match crate::semantic_query::compile(query, &subject, tenant, &crate::OntologyRegistry::empty())
+    {
         Ok(_) => json!({"prepared": true}),
         Err(e) => json!({"prepared": false, "error": e.to_string()}),
     }
