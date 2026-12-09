@@ -220,6 +220,24 @@ fn structure(def: &OntologyDef, idx: &Index, f: &mut Findings) {
             f.add("ONT-STRUCT-007", "terms", i);
         }
     }
+    // a text means one class: the class of that name, or the one every class term using it means
+    let mut named: std::collections::BTreeMap<&str, &str> = std::collections::BTreeMap::new();
+    for (i, t) in def.terms.iter().enumerate() {
+        let Some((class, texts)) = crate::knowledge::ontology::class_term(t) else {
+            continue;
+        };
+        let mut clash = false;
+        for text in texts {
+            let means = match def.classes.get_key_value(text) {
+                Some((own, _)) => own.as_str(),
+                None => named.entry(text).or_insert(class),
+            };
+            clash |= means != class;
+        }
+        if clash {
+            f.add("ONT-STRUCT-009", "terms", i);
+        }
+    }
 
     ids(f, "metrics", def.metrics.iter().map(|m| m.id.as_str()));
     for (i, m) in def.metrics.iter().enumerate() {

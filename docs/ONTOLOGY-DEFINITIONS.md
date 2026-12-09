@@ -182,6 +182,7 @@ work.
 | `ONT-STRUCT-006` | error | two items of one section share an id |
 | `ONT-STRUCT-007` | error | an item refers to a class, property, relationship, metric, dimension or constraint the ontology does not define |
 | `ONT-STRUCT-008` | error | a name, label, statement, alias or list that must not be empty is empty |
+| `ONT-STRUCT-009` | error | a term's label or alias names a different class than the class of that name, or than another term with the same text |
 | `ONT-METRIC-001` | error | a metric does not declare its aggregation class or what it returns when nothing contributes |
 | `ONT-METRIC-002` | warning | a metric divides by a literal zero, which always gives null |
 | `ONT-METRIC-003` | error | a metric's grain is empty, or names a metric, a relationship or a dimension the metric is not sliced by |

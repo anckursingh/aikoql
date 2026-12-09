@@ -61,35 +61,35 @@ fn a_term_names_its_class() {
 }
 
 /// A class's own name always means that class. A term may repeat its own class's name, but a
-/// term whose text is another class's name is refused at save.
+/// term whose text is another class's name is refused, at save and by the registry.
 #[test]
 fn a_class_name_always_wins_over_a_term() {
     let mut def = shop();
     def.terms.push(term("self", "Customer", &[], "Customer"));
+    assert!(struct_009(&def).is_empty());
+    let r = registry(def.clone());
+    assert_eq!(resolved(&r, "Customer"), Some(("Customer".into(), None)));
     def.terms.push(term("odd", "Order", &[], "Customer"));
     assert_eq!(struct_009(&def), vec![Some(2)]);
-    let r = registry(def);
-    assert_eq!(resolved(&r, "Order"), Some(("Order".into(), None)));
+    let err = OntologyRegistry::new(def).expect_err("refused");
+    assert!(err.contains("ONT-STRUCT-009"), "{err}");
 }
 
-/// One text naming two classes is ambiguous: refused at save, and it resolves to nothing.
+/// One text naming two classes is ambiguous: refused at save and by the registry. Two terms
+/// naming one class by one text are fine; the first one is the term reported.
 #[test]
 fn one_text_naming_two_classes_is_refused() {
     let mut def = shop();
     def.terms.push(term("a", "Account", &["Kunde"], "Customer"));
-    def.terms.push(term("b", "Purchase", &["Account"], "Order"));
     def.terms.push(term("c", "Patron", &["Kunde"], "Customer"));
-    assert_eq!(struct_009(&def), vec![Some(2)]);
-    let r = registry(def);
-    assert_eq!(resolved(&r, "Account"), None);
+    let r = registry(def.clone());
     assert_eq!(
         resolved(&r, "Kunde"),
         Some(("Customer".into(), Some("a".into())))
     );
-    assert_eq!(
-        resolved(&r, "Purchase"),
-        Some(("Order".into(), Some("b".into())))
-    );
+    def.terms.push(term("b", "Purchase", &["Account"], "Order"));
+    assert_eq!(struct_009(&def), vec![Some(3)]);
+    assert!(OntologyRegistry::new(def).is_err());
 }
 
 #[test]
@@ -117,6 +117,7 @@ fn class_resolution_matches_the_oracle() {
         seed ^= seed << 17;
         (seed % n as u64) as usize
     };
+    let mut accepted = 0;
     for round in 0..2_000 {
         let mut def = shop();
         let n = next(5);
@@ -161,6 +162,11 @@ fn class_resolution_matches_the_oracle() {
             clash,
             "round {round}: {terms:?}"
         );
+        if clash {
+            assert!(OntologyRegistry::new(def).is_err(), "round {round}");
+            continue;
+        }
+        accepted += 1;
         let r = registry(def.clone());
         let mut reversed = def.clone();
         reversed.terms.reverse();
@@ -177,4 +183,8 @@ fn class_resolution_matches_the_oracle() {
             );
         }
     }
+    assert!(
+        accepted >= 400,
+        "only {accepted} accepted definitions were resolved"
+    );
 }

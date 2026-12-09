@@ -1145,6 +1145,35 @@ impl OntologyDef {
     }
 }
 
+/// The class a term means, when it means one, and the texts it is known by: its label, then its
+/// aliases.
+pub(crate) fn class_term(t: &TermDef) -> Option<(&str, impl Iterator<Item = &str>)> {
+    match &t.refers_to {
+        crate::knowledge::definitions::SemanticRef::Class(c) => Some((
+            c.as_str(),
+            std::iter::once(t.label.as_str()).chain(t.aliases.iter().map(|a| a.text.as_str())),
+        )),
+        _ => None,
+    }
+}
+
+/// Every text a class term is known by that is not itself a class name, with the class and the
+/// first term (in definition order) that means it. Validation refuses a text naming two classes,
+/// so the first term's class is the class.
+fn class_terms(def: &OntologyDef) -> HashMap<String, (String, String)> {
+    let mut out = HashMap::new();
+    for t in &def.terms {
+        let Some((class, texts)) = class_term(t) else {
+            continue;
+        };
+        for text in texts.filter(|x| !def.classes.contains_key(*x)) {
+            out.entry(text.to_string())
+                .or_insert_with(|| (class.to_string(), t.id.clone()));
+        }
+    }
+    out
+}
+
 // ---------------------------------------------------------------------------
 // OntologyRegistry — in-memory, mirrors SchemaRegistry
 // ---------------------------------------------------------------------------
@@ -1164,6 +1193,8 @@ pub struct OntologyRegistry {
     /// The stored ontology version this registry was built from; None for one built from a bare
     /// definition.
     identity: Option<OntologyIdentity>,
+    /// A term's label or alias → (class, term id).
+    class_terms: HashMap<String, (String, String)>,
 }
 
 /// Which stored ontology version a registry was built from: what a query plan names.
@@ -1200,6 +1231,7 @@ impl OntologyRegistry {
             by_physical_type: HashMap::new(),
             probes: Arc::new(AtomicU64::new(0)),
             identity: None,
+            class_terms: HashMap::new(),
         }
     }
 
@@ -1216,8 +1248,14 @@ impl OntologyRegistry {
     /// The class `name` means: the class of that name, else the class a term names by that
     /// label or alias.
     pub fn resolve_class_name(&self, name: &str) -> Option<ClassName<'_>> {
-        let (class, _) = self.def.classes.get_key_value(name)?;
-        Some(ClassName { class, term: None })
+        if let Some((class, _)) = self.def.classes.get_key_value(name) {
+            return Some(ClassName { class, term: None });
+        }
+        let (class, term) = self.class_terms.get(name)?;
+        Some(ClassName {
+            class,
+            term: Some(term),
+        })
     }
 
     pub fn new(def: OntologyDef) -> Result<Self, String> {
@@ -1231,6 +1269,7 @@ impl OntologyRegistry {
                 .or_insert(i); // first mapping wins, matching the pre-index scan
         }
         Ok(OntologyRegistry {
+            class_terms: class_terms(&def),
             def,
             by_physical,
             by_physical_type,
