@@ -847,6 +847,33 @@ pub(crate) fn certification_status(
     status_of(newest.as_ref(), current.as_ref(), now_millis)
 }
 
+/// Every element of the ontology `head` that has a certification record, with its status as of
+/// `now_millis`, ordered by section and element.
+#[allow(dead_code)] // listed by the kernel once it reads each record once
+pub(crate) fn certification_statuses(
+    reads: &dyn SealReads,
+    head: &KnowledgeObject,
+    now_millis: u64,
+) -> KResult<Vec<(String, String, CertificationStatus)>> {
+    let mut keys = std::collections::BTreeSet::new();
+    for id in reads.referrers(&head.koid, CERTIFIES)? {
+        if let Some(ko) = reads.head(&id)? {
+            if let (Some(s), Some(e)) = (
+                text(&ko.properties, "section"),
+                text(&ko.properties, "element"),
+            ) {
+                keys.insert((s, e));
+            }
+        }
+    }
+    keys.into_iter()
+        .map(|(s, e)| {
+            let st = certification_status(reads, head, &s, &e, now_millis)?;
+            Ok((s, e, st))
+        })
+        .collect()
+}
+
 /// Checks one certification act against the certifier, the element in the ontology's current
 /// version and the element's certification, and fills in its actor, the version it certified, its
 /// order, its time, its expiry and its digests.
@@ -926,4 +953,119 @@ fn seal_certification(c: &mut Sealing<'_>, now_millis: u64, reads: &dyn SealRead
     props.insert("certified_at".into(), Value::Int(now_millis as i64));
     props.insert("evidence_digest".into(), Value::Text(sum));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Metadata, SecurityDescriptor};
+    use std::cell::Cell;
+    use std::collections::HashMap;
+
+    /// Reads from a map, counting every head read.
+    struct Counting {
+        objects: HashMap<KOID, KnowledgeObject>,
+        refs: Vec<KOID>,
+        heads: Cell<usize>,
+    }
+
+    impl SealReads for Counting {
+        fn head(&self, koid: &KOID) -> KResult<Option<KnowledgeObject>> {
+            self.heads.set(self.heads.get() + 1);
+            Ok(self.objects.get(koid).cloned())
+        }
+        fn referrers(&self, _: &KOID, _: &str) -> KResult<Vec<KOID>> {
+            Ok(self.refs.clone())
+        }
+    }
+
+    fn ko(koid: KOID, ty: &str, props: PropertyMap) -> KnowledgeObject {
+        let mut ko = KnowledgeObject::new(
+            koid,
+            Metadata {
+                type_name: ty.into(),
+                tenant: None,
+                schema_version: 1,
+                tags: vec![],
+            },
+            SecurityDescriptor {
+                owner: "system".into(),
+                acl: vec![],
+                classification: None,
+            },
+        );
+        ko.properties = props;
+        ko
+    }
+
+    /// Listing every certification of an ontology reads each record once, however many
+    /// elements are certified: not once per element.
+    #[test]
+    fn listing_certifications_reads_each_record_once() {
+        const N: usize = 200;
+        let ontology = KOID::from_bytes([1; 16]);
+        let mut def = OntologyDef {
+            namespace: "shop".into(),
+            version: "1".into(),
+            ..Default::default()
+        };
+        for i in 0..N {
+            def.classes.insert(
+                format!("C{i}"),
+                super::super::ontology::ClassDef {
+                    name: format!("C{i}"),
+                    ..Default::default()
+                },
+            );
+        }
+        let head = ko(ontology, ONTOLOGY_TYPE, def.to_property_map());
+        let mut objects = HashMap::new();
+        let mut refs = vec![];
+        for i in 0..N {
+            let id = KOID::from_bytes([
+                2,
+                (i / 256) as u8,
+                (i % 256) as u8,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                3,
+            ]);
+            let el =
+                super::super::evolution::element(&head.properties, "classes", &format!("C{i}"))
+                    .unwrap();
+            let mut p = PropertyMap::new();
+            p.insert("ontology".into(), Value::Text(ontology.to_hex()));
+            p.insert("section".into(), Value::Text("classes".into()));
+            p.insert("element".into(), Value::Text(format!("C{i}")));
+            p.insert("kind".into(), Value::Text("certify".into()));
+            p.insert("sequence".into(), Value::Int(i as i64 + 1));
+            p.insert("expires_at".into(), Value::Int(10_000));
+            p.insert("element_digest".into(), Value::Text(element_digest(&el)));
+            objects.insert(id, ko(id, CERTIFICATION_TYPE, p));
+            refs.push(id);
+        }
+        let reads = Counting {
+            objects,
+            refs,
+            heads: Cell::new(0),
+        };
+        let listed = certification_statuses(&reads, &head, 1_000).unwrap();
+        assert_eq!(listed.len(), N);
+        assert!(listed.iter().all(|(_, _, s)| s.state == "certified"));
+        assert!(
+            reads.heads.get() <= N + 1,
+            "{} head reads for {N} records",
+            reads.heads.get()
+        );
+    }
 }
