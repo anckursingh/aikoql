@@ -338,4 +338,170 @@ mod tests {
         assert_eq!(deps.len(), super::MAX_DEPENDENTS);
         assert!(cut);
     }
+
+    /// Every stored version of `koids`, as it reads back: what no later operation may change.
+    type Versions = Vec<(String, u64, u64, crate::PropertyMap, crate::Metadata)>;
+
+    fn versions(k: &Kernel, koids: &[KOID]) -> Versions {
+        let admin = crate::Subject::with_roles("admin", &["admin"]);
+        let mut out = Vec::new();
+        for koid in koids {
+            for (ts, ko) in k.history(admin.clone(), koid).unwrap() {
+                let at = k
+                    .get_at(admin.clone(), koid, ts)
+                    .expect("readable at its time");
+                assert_eq!(at.properties, ko.properties, "get_at and history agree");
+                out.push((koid.to_hex(), ts, ko.version, ko.properties, ko.metadata));
+            }
+        }
+        out
+    }
+
+    /// A published version, its impact report and its decision read back the same after every
+    /// other write path is tried on them, after purge, compaction and a checkpoint, after a later
+    /// publication and after a restart.
+    #[test]
+    fn published_version_never_mutates() {
+        use aikoql_kernel::{
+            Evidence, EvidenceMethod, ForgetMode, LifecycleState, MergeRequest, Origin,
+            SupersedeRequest,
+        };
+        let _serial = crate::http::ontology_serial();
+        let db = std::env::temp_dir().join(format!("aikoql-gov-immutable-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&db);
+        let open = || {
+            let engine = std::sync::Arc::new(
+                aikoql_storage_v2::AikoqlStorageEngineV2::open(&db).expect("open store"),
+            );
+            let k = Kernel::open(engine.clone(), std::sync::Arc::new(crate::SystemClock), 0)
+                .expect("open kernel");
+            (k, engine)
+        };
+        let (k, engine) = open();
+        let mut out = save(&k, None, &["A"], None);
+        let koid = KOID::from_hex(out["koid"].as_str().unwrap()).unwrap();
+        let mut records = vec![koid];
+        for classes in [vec!["A", "B"], vec!["A", "B", "C"], vec!["A", "C"]] {
+            records.push(KOID::from_hex(out["impact"].as_str().unwrap()).unwrap());
+            records.push(KOID::from_hex(out["decision"].as_str().unwrap()).unwrap());
+            out = save(&k, None, &classes, out["version"].as_u64());
+        }
+        let before = versions(&k, &records);
+        assert_eq!(before.iter().filter(|v| v.0 == koid.to_hex()).count(), 4);
+
+        let admin = crate::Subject::with_roles("admin", &["admin"]);
+        let ev = || Evidence::new("doc/review.md", EvidenceMethod::DocExtraction);
+        for target in &records {
+            let head = k.get(admin.clone(), target).unwrap();
+            let mut r = aikoql_kernel::RememberRequest::update(
+                admin.clone(),
+                *target,
+                head.metadata.clone(),
+            );
+            r.properties = head.properties.clone();
+            r.properties
+                .insert("namespace".into(), Value::Text("changed".into()));
+            r.expected_version = Some(head.version);
+            let attempts: Vec<(&str, Result<(), String>)> = vec![
+                (
+                    "remember",
+                    k.remember(r.clone()).map(drop).map_err(|e| e.to_string()),
+                ),
+                (
+                    "transact",
+                    k.transact(vec![aikoql_kernel::TransactionOp::new(admin.clone(), r)])
+                        .map(drop)
+                        .map_err(|e| e.to_string()),
+                ),
+                (
+                    "tombstone",
+                    k.forget(admin.clone(), target, ForgetMode::Tombstone, None, None)
+                        .map(drop)
+                        .map_err(|e| e.to_string()),
+                ),
+                (
+                    "erase",
+                    k.forget(admin.clone(), target, ForgetMode::Erase, None, None)
+                        .map(drop)
+                        .map_err(|e| e.to_string()),
+                ),
+                (
+                    "erase_many",
+                    k.erase_many(admin.clone(), &[*target])
+                        .pop()
+                        .unwrap()
+                        .1
+                        .map(drop)
+                        .map_err(|e| e.to_string()),
+                ),
+                ("supersede", {
+                    let mut sup = SupersedeRequest::new(
+                        admin.clone(),
+                        *target,
+                        head.metadata.type_name.clone(),
+                    );
+                    sup.properties = head.properties.clone();
+                    sup.evidence = vec![ev()];
+                    k.supersede(sup).map(drop).map_err(|e| e.to_string())
+                }),
+                ("merge", {
+                    let mut m = MergeRequest::new(
+                        admin.clone(),
+                        head.metadata.type_name.clone(),
+                        records[..2].to_vec(),
+                    );
+                    m.properties = Some(head.properties.clone());
+                    m.evidence = vec![ev()];
+                    k.merge(m).map(drop).map_err(|e| e.to_string())
+                }),
+                (
+                    "evolve",
+                    k.evolve(
+                        admin.clone(),
+                        target,
+                        LifecycleState::Active,
+                        Origin::System,
+                        None,
+                        None,
+                    )
+                    .map(drop)
+                    .map_err(|e| e.to_string()),
+                ),
+            ];
+            for (what, r) in attempts {
+                assert!(
+                    r.is_err(),
+                    "{what} on {} went through",
+                    head.metadata.type_name
+                );
+            }
+        }
+        use aikoql_storage_v2::engine::StorageAdminApi;
+        engine.storage_purge().expect("purge");
+        engine.storage_compact().expect("compact");
+        engine.storage_checkpoint().expect("checkpoint");
+        assert_eq!(
+            versions(&k, &records),
+            before,
+            "a write path or compaction changed history"
+        );
+
+        let later = save(&k, None, &["A"], out["version"].as_u64());
+        assert_eq!(later["semantic_version"], "3.0.0", "{later}");
+        let mut after = versions(&k, &records);
+        after.retain(|v| !(v.0 == koid.to_hex() && v.2 == 5));
+        assert_eq!(
+            after, before,
+            "a later publication changed an earlier version"
+        );
+
+        drop(k);
+        drop(engine);
+        let (k, _engine) = open();
+        let mut reopened = versions(&k, &records);
+        reopened.retain(|v| !(v.0 == koid.to_hex() && v.2 == 5));
+        assert_eq!(reopened, before, "history changed across a restart");
+        drop(k);
+        let _ = std::fs::remove_dir_all(&db);
+    }
 }
