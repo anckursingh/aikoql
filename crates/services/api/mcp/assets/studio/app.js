@@ -19,7 +19,7 @@ function colorFor(type) { if(!typeColors[type]) typeColors[type]=COLORS[colorIdx
 // Theme: follow the system, or be told. Stored globally (it applies before sign-in).
 // ═══════════════════════════════════════════
 const THEME_KEY = 'aikoql.studio.theme';
-const THEME_LABELS = {auto: '◐ Auto', light: '☀ Light', dark: '☾ Dark'};
+const THEME_LABELS = {auto: 'Auto', light: 'Light', dark: 'Dark'};
 function savedTheme() {
   try { const t = localStorage.getItem(THEME_KEY); return t === 'light' || t === 'dark' ? t : 'auto'; } catch (_) { return 'auto'; }
 }
@@ -1377,7 +1377,7 @@ async function loadAdminPanel() {
     if (compliance) {
       const cs = compliance.field_crypto_summary || {};
       html += '<div class="card"><h3>Encryption</h3>';
-      html += '<div class="kv-row"><span class="kv-key">Enabled</span><span class="kv-val">'+esc(compliance.encryption_enabled?'✅ Yes':'⬜ No')+'</span></div>';
+      html += '<div class="kv-row"><span class="kv-key">Enabled</span><span class="kv-val">'+esc(compliance.encryption_enabled?'Yes':'No')+'</span></div>';
       html += '<div class="kv-row"><span class="kv-key">Policies</span><span class="kv-val">'+esc(compliance.policies_registered||0)+'</span></div>';
       html += '<div class="kv-row"><span class="kv-key">Tenant Keys</span><span class="kv-val">'+esc(cs.tenant_keys||0)+'</span></div>';
       html += '<div style="font-size:10px;color:var(--muted);margin-top:4px;">Policy types: '+esc((compliance.policy_types||[]).join(', ')||'none')+'</div>';
@@ -1386,7 +1386,7 @@ async function loadAdminPanel() {
     // Backups card (upgraded: actions + correct columns)
     html += '<div class="card"><h3>Backups & Recovery</h3>';
     html += '<div style="display:flex;gap:8px;margin-bottom:10px;">';
-    html += '<button class="btn btn-pri btn-sm" data-click="adminCreateBackup">📦 Create Backup</button>';
+    html += '<button class="btn btn-pri btn-sm" data-click="adminCreateBackup">Create Backup</button>';
     html += '</div>';
     html += '<div id="admin-backup-result" style="margin-bottom:8px;"></div>';
     const blist = backups.backups || [];
@@ -1525,7 +1525,7 @@ async function adminVerifyBackup(name) {
   try {
     const data = await apiPost('/api/v1/verify-backup', {backup: name});
     const d = data.data || data;
-    adminMsg('<span style="color:'+esc(d.verified?'var(--green)':'var(--red)')+';">Backup '+esc(name)+': '+esc(d.verified?'✅ Verified':'❌ Invalid')+' (seq '+esc(d.expected_journal_seq)+')</span>');
+    adminMsg('<span style="color:'+esc(d.verified?'var(--green)':'var(--red)')+';">Backup '+esc(name)+': '+esc(d.verified?'Verified':'Invalid')+' (seq '+esc(d.expected_journal_seq)+')</span>');
   } catch(e) { adminMsg('<span style="color:var(--red);">'+esc(e.message)+'</span>'); }
 }
 async function adminRestoreBackup(name) {
@@ -1634,7 +1634,7 @@ async function verifyProvenance() {
     const ok = data.chain_valid;
     const col = ok ? 'var(--green)' : 'var(--red)';
     div.innerHTML = '<div class="card" style="border-left:3px solid ' + esc(col) + ';padding:12px;">' +
-      '<div style="font-size:14px;font-weight:600;color:' + esc(col) + ';">' + esc(ok ? '✅ Audit Chain Verified' : '❌ Audit Chain Broken') + '</div>' +
+      '<div style="font-size:14px;font-weight:600;color:' + esc(col) + ';">' + esc(ok ? 'Audit Chain Verified' : 'Audit Chain Broken') + '</div>' +
       '<div style="font-size:11px;color:var(--muted);margin-top:4px;">Chain valid: ' + esc(ok ? 'yes' : 'no') + '</div>' +
       '<div style="font-size:10px;font-family:var(--font-mono);color:var(--muted);margin-top:4px;">Claim: ' + esc(data.claim || '?') + '</div>' +
       '<div style="font-size:10px;font-family:var(--font-mono);color:var(--muted);margin-top:4px;">Head: ' + esc(headHex.substring(0, 32)) + '...</div>' +
@@ -2088,7 +2088,7 @@ function renderBatches(el, d) {
   const pct = total ? Math.round(100 * done / total) : 0;
   const failed = (d.batches || []).filter(b => b.status === 'failed').length;
   let h;
-  if (d.status === 'processing') h = '<h4>⏳ Large document — processing in batches</h4><div>'+esc(d.message || '')+'</div><div style="margin-top:4px;color:var(--orange);">Please keep this page open and wait until it finishes. Compile becomes available when every batch is done.</div>';
+  if (d.status === 'processing') h = '<h4>Large document — processing in batches</h4><div>'+esc(d.message || '')+'</div><div style="margin-top:4px;color:var(--orange);">Please keep this page open and wait until it finishes. Compile becomes available when every batch is done.</div>';
   else if (d.status === 'partial') h = '<h4 style="color:var(--orange);">Finished — '+esc(failed)+' of '+esc(total)+' batches failed</h4><div>'+esc(d.message || '')+'</div>';
   else if (d.status === 'interrupted') h = '<h4 style="color:var(--red);">Processing was interrupted</h4><div>'+esc(d.message || '')+'</div>';
   else h = '<h4 style="color:var(--green);">✓ Done — all '+esc(total)+' batches processed</h4><div>'+esc(d.filename || 'The document')+' is ready ('+esc(d.char_count || 0)+' characters from '+esc(d.page_count || 0)+' pages). You can compile it now.</div>';
@@ -2165,7 +2165,7 @@ async function compileDocument(koid) {
       return '<span class="badge">'+esc(kind)+'</span>';
     };
 
-    let html = '<div class="card" style="margin-bottom:12px;"><h4>🔬 Compilation Results</h4>';
+    let html = '<div class="card" style="margin-bottom:12px;"><h4>Compilation Results</h4>';
     // Compile is a dry run: nothing is stored until the document is saved
     html += '<div style="margin-bottom:8px;padding:8px;border:1px solid var(--border);border-radius:6px;font-size:12px;"><b>Preview — nothing is stored.</b> To make this document part of the knowledge base (and its graph), save it: every page, chunk, entity and relation is stored and verified. '
       + '<button class="btn btn-pri btn-sm" data-click="saveDocument" data-koid="'+esc(koid)+'">Save to knowledge base</button></div>';
@@ -2227,7 +2227,7 @@ async function compileDocument(koid) {
       html += '<div style="margin-top:6px;font-size:11px;color:var(--green);">✓ Matched: '+esc(r.resolution.matched.map(m=>m.entity_name+' → '+m.matched_koid).join(', '))+'</div>';
     }
     if (r.resolution.ambiguous.length) {
-      html += '<div style="margin-top:4px;font-size:11px;color:var(--orange);">⚠ Ambiguous: '+esc(r.resolution.ambiguous.map(m=>m.entity_name).join(', '))+'</div>';
+      html += '<div style="margin-top:4px;font-size:11px;color:var(--orange);">Ambiguous: '+esc(r.resolution.ambiguous.map(m=>m.entity_name).join(', '))+'</div>';
     }
     if (r.resolution.unmatched.length) {
       html += '<div style="margin-top:4px;font-size:11px;color:var(--red);">✗ Unmatched: '+esc(r.resolution.unmatched.map(m=>m.entity_name).join(', '))+'</div>';
@@ -2365,7 +2365,7 @@ async function loadSourcesPanel() {
 function sourceWarnings(list) {
   if (!list || !list.length) return '';
   return '<div class="src-warnings" role="status" style="font-size:11px;color:var(--orange);margin:4px 0;">'
-    + list.map(w => '<div>⚠ '+esc(w)+'</div>').join('') + '</div>';
+    + list.map(w => '<div>'+esc(w)+'</div>').join('') + '</div>';
 }
 const UNKNOWN_WHY = {unsupported: 'not measurable here', budget: 'budget ran out', excluded: 'excluded', not_permitted: 'not permitted', privacy: 'private'};
 // A statistic that was not measured: "unknown" and the reason, never a number.

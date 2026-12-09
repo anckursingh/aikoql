@@ -1,0 +1,67 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.62s
+     Running unittests src/main.rs (target/debug/deps/aikoql-b437100c8b8cee05)
+
+running 1 test
+test studio::tests::studio_shows_no_emoji ... FAILED
+
+failures:
+
+---- studio::tests::studio_shows_no_emoji stdout ----
+
+thread 'studio::tests::studio_shows_no_emoji' (32200397) panicked at crates/services/api/mcp/src/studio.rs:911:13:
+emoji in Studio:
+page:377 🧠
+page:381 ⌨
+page:384 🕸
+page:387 📁
+page:390 🏷
+page:393 🔬
+page:396 🦉
+page:399 🗄️
+page:402 📄
+page:405 💬
+page:409 ⏳
+page:412 🔗
+page:415 ⚙
+page:419 🐛
+page:422 ⏱
+page:425 📊
+page:428 🔌
+page:437 ☰
+page:457 🔍
+page:458 📄
+page:556 🔍
+page:577 📊
+page:584 🔍
+page:594 🔌
+page:612 📄
+page:631 🗄️
+page:647 💬
+page:665 👥
+page:682 ⏳
+page:695 🔗
+page:700 🔐
+page:709 🐛
+page:724 ⏱
+page:727 🔄
+page:779 ☀☾
+page:2137 ✅⬜
+page:2146 📦
+page:2285 ✅❌
+page:2394 ✅❌
+page:2848 ⏳
+page:2925 🔬
+page:2987 ⚠
+page:3125 ⚠
+page:3551 🧾
+page:3553 ⬇
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    studio::tests::studio_shows_no_emoji
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 718 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101
