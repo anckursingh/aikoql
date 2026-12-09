@@ -110,38 +110,7 @@ fn login(port: u16, user: &str, password: &str) -> String {
         .to_string()
 }
 
-/// Every `(method, path)` the REST router matches, read from its source, as the router's own
-/// session test reads it. A prefix route gets a sample path under its prefix.
-fn every_route() -> Vec<(String, String)> {
-    let src = include_str!("../src/api_rest.rs");
-    let body = &src[src.find("fn route_inner(").unwrap()..src.find("fn check_auth(").unwrap()];
-    let mut out = Vec::new();
-    for line in body.lines().map(str::trim) {
-        let Some(rest) = line.strip_prefix("(\"") else {
-            continue;
-        };
-        let Some((method, rest)) = rest.split_once("\", ") else {
-            continue;
-        };
-        let path = if let Some(p) = rest.strip_prefix('"') {
-            p.split('"').next().unwrap().to_string()
-        } else if let Some(i) = rest.find("starts_with(\"") {
-            let prefix = rest[i + 13..].split('"').next().unwrap();
-            let mut p = format!("{}{}", prefix, if prefix.ends_with('/') { "x" } else { "" });
-            if rest.contains("ends_with(\"/status\")") {
-                p.push_str("/status");
-            }
-            p
-        } else {
-            continue;
-        };
-        if path.starts_with("/api/v1/") {
-            out.push((method.to_string(), path));
-        }
-    }
-    assert!(out.len() > 90, "the route table was not read");
-    out
-}
+include!("common/routes.rs");
 
 /// One call naming `tenant` (or none) the way its method carries arguments. A read gets real
 /// arguments: the query, text and object it names reach the canaries, and carry no mark.
@@ -378,7 +347,9 @@ fn a_user_reaches_only_the_tenants_they_were_given() {
     let mut open = Vec::new();
     let mut leaks = Vec::new();
     let mut reached_own = Vec::new();
-    for (method, path) in every_route() {
+    let routes = every_route(include_str!("../src/api_rest.rs"));
+    assert!(routes.len() > 90, "the route table was not read");
+    for (method, path) in routes {
         // every route refuses the hidden tenant, and says nothing else
         let r = call(
             port,

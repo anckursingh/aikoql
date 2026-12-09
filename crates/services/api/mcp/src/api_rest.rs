@@ -2681,34 +2681,37 @@ mod tests {
 
     /// Every `(method, path)` the router matches, read from this file so a new route is covered
     /// without editing the test. A prefix route gets a sample path under its prefix.
-    fn every_route() -> Vec<(String, String)> {
-        let src = include_str!("api_rest.rs");
-        let body = &src[src.find("fn route_inner(").unwrap()..src.find("fn check_auth(").unwrap()];
-        let mut out = Vec::new();
-        for line in body.lines().map(str::trim) {
-            let Some(rest) = line.strip_prefix("(\"") else {
-                continue;
-            };
-            let Some((method, rest)) = rest.split_once("\", ") else {
-                continue;
-            };
-            let path = if let Some(p) = rest.strip_prefix('"') {
-                p.split('"').next().unwrap().to_string()
-            } else if let Some(i) = rest.find("starts_with(\"") {
-                let prefix = rest[i + 13..].split('"').next().unwrap();
-                let mut p = format!("{}{}", prefix, if prefix.ends_with('/') { "x" } else { "" });
-                if rest.contains("ends_with(\"/status\")") {
-                    p.push_str("/status");
-                }
-                p
-            } else {
-                continue;
-            };
-            if path.starts_with("/api/v1/") {
-                out.push((method.to_string(), path));
-            }
-        }
-        out
+    include!("../tests/common/routes.rs");
+
+    /// A router in the shape rustfmt gives the real one.
+    fn router(arms: &str) -> String {
+        format!(
+            "fn route_inner() {{\n    match (method, path) {{\n{arms}        _ => Err(\"Not Found\".into()),\n    }}\n}}\nfn check_auth() {{}}\n"
+        )
+    }
+
+    #[test]
+    fn the_route_reader_reads_an_arm_rustfmt_wraps() {
+        // a guard wrapped onto its own line, and a pattern split across lines
+        let src = router(
+            "        (\"GET\", p)\n            if p.starts_with(\"/api/v1/wrapped/\") =>\n        {\n            x()\n        }\n        (\n            \"POST\",\n            \"/api/v1/split\",\n        ) => y(),\n",
+        );
+        assert_eq!(
+            every_route(&src),
+            vec![
+                ("GET".to_string(), "/api/v1/wrapped/x".to_string()),
+                ("POST".to_string(), "/api/v1/split".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "cannot read the route")]
+    fn the_route_reader_refuses_an_arm_it_cannot_read() {
+        // a path built at run time: the reader cannot know it, so it must not skip it
+        every_route(&router(
+            "        (\"GET\", p) if p == dynamic_path() => z(),\n",
+        ));
     }
 
     #[test]
@@ -2718,7 +2721,7 @@ mod tests {
             "/api/v1/abi-version",
             "/api/v1/metrics-info",
         ];
-        let routes = every_route();
+        let routes = every_route(include_str!("api_rest.rs"));
         assert!(
             routes.len() > 90,
             "the route table was not read: {routes:?}"
