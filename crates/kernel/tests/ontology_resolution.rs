@@ -188,3 +188,66 @@ fn class_resolution_matches_the_oracle() {
         "only {accepted} accepted definitions were resolved"
     );
 }
+
+fn customers(source: &str, map: &[(&str, &str)]) -> MappingEntry {
+    MappingEntry {
+        source: source.into(),
+        physical_type: "customers".into(),
+        class: "Customer".into(),
+        property_map: map
+            .iter()
+            .map(|(p, c)| (p.to_string(), c.to_string()))
+            .collect(),
+        ..Default::default()
+    }
+}
+
+fn map_004(def: &OntologyDef) -> Vec<Option<usize>> {
+    found(def)
+        .into_iter()
+        .filter(|(code, section, _)| code == "ONT-MAP-004" && section == "mappings")
+        .map(|(_, _, i)| i)
+        .collect()
+}
+
+/// A physical type holds one set of rows, read through one mapping per class. Two mappings of one
+/// class to one physical type must say the same thing (they may name different sources); ones
+/// that translate it differently are refused, at save and by the registry, rather than one being
+/// silently ignored. One physical type mapped to two classes is not a conflict.
+#[test]
+fn a_physical_type_is_mapped_to_a_class_one_way() {
+    let mut same = shop();
+    same.mappings
+        .push(customers("crm", &[("region_code", "region")]));
+    same.mappings
+        .push(customers("shop", &[("region_code", "region")]));
+    assert!(map_004(&same).is_empty(), "{:?}", found(&same));
+    assert!(OntologyRegistry::new(same).is_ok());
+
+    let mut conflicting = shop();
+    conflicting
+        .mappings
+        .push(customers("crm", &[("region_code", "region")]));
+    conflicting
+        .mappings
+        .push(customers("shop", &[("area", "region")]));
+    assert_eq!(map_004(&conflicting), vec![Some(1)]);
+    let err = OntologyRegistry::new(conflicting).expect_err("refused");
+    assert!(err.contains("ONT-MAP-004"), "{err}");
+
+    let mut keyed = shop();
+    keyed.mappings.push(customers("crm", &[]));
+    keyed.mappings.push(MappingEntry {
+        identity: vec!["id".into()],
+        ..customers("shop", &[])
+    });
+    assert_eq!(map_004(&keyed), vec![Some(1)], "identity differs");
+
+    let mut two_classes = shop();
+    two_classes.mappings.push(customers("crm", &[]));
+    two_classes.mappings.push(MappingEntry {
+        class: "Order".into(),
+        ..customers("crm", &[("total", "amount")])
+    });
+    assert!(map_004(&two_classes).is_empty());
+}
