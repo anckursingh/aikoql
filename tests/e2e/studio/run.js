@@ -401,7 +401,7 @@ async function main() {
     const rec = await page.innerText('#reconcile-result').catch(() => '');
     ok('Resolve reports entities and claims', /2 entities from 3 claims/.test(rec) && /1 disagreements settled by authority, 0 open/.test(rec), rec.slice(0, 300));
     const row = page.locator('#reconcile-result tbody tr');
-    ok('the disagreement is a row naming both values, the winner and the rule', await row.count() === 1 && /a@x\.test/.test(await row.innerText()) && /changed@y\.test/.test(await row.innerText()) && /resolved/.test(await row.innerText()) && /sqlite\.customers/.test(await row.innerText()) && /rank/.test(await row.innerText()), await row.first().innerText().catch(() => 'no row'));
+    ok('the disagreement is a row naming both values, the winner and the rule', await row.count() === 1 && /a@x\.test/.test(await row.innerText()) && /changed@y\.test/.test(await row.innerText()) && /resolved/.test(await row.innerText()) && /crm\.customers/.test(await row.innerText()) && /rank/.test(await row.innerText()), await row.first().innerText().catch(() => 'no row'));
     await tryClick('#reconcile-result [data-click="openInInspector"]'); await page.waitForTimeout(800);
     ok('Inspect opens the contradiction in the Inspector', /aikoql:contradiction/.test(await page.innerText('#inspector-detail').catch(() => '')) || /KOID/.test(await page.innerText('#inspector-detail').catch(() => '')), (await page.innerText('#inspector-detail').catch(() => '')).slice(0, 200));
     ok('a reload of the preview reports published keys and authority as published, with no Remove', await (async () => {
