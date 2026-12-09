@@ -3066,6 +3066,20 @@ impl Kernel {
         Ok(self.transact_inner(ops, None, None, Writer::Plain)?.0)
     }
 
+    /// Record a review decision on a proposal. The proposal itself never changes: its state is
+    /// its newest decision.
+    pub fn review(
+        &self,
+        _r: crate::knowledge::governance::Review,
+    ) -> KResult<crate::knowledge::governance::Reviewed> {
+        Err(KError::UnsupportedOperation("review".into()))
+    }
+
+    /// A proposal's review state as `subject` reads it: `proposed` until a decision is recorded.
+    pub fn review_state(&self, _subject: &Subject, _target: &KOID) -> KResult<String> {
+        Err(KError::UnsupportedOperation("review_state".into()))
+    }
+
     /// Publish one ontology version with its impact report and decision, in one batch.
     ///
     /// The ontology write goes through every check a write does (the ontology gate, the schema,

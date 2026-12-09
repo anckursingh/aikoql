@@ -118,6 +118,59 @@ pub struct Published {
     pub decision: KOID,
 }
 
+/// The edge from a decision or a certification to the object it is about.
+pub const DECIDES: &str = "DECIDES";
+/// The policy of a review decision on a proposal.
+pub const REVIEW_POLICY: &str = "review";
+/// The role that may approve or reject a proposal, besides `admin`.
+pub const REVIEWER_ROLE: &str = "ontology-reviewer";
+
+/// What a reviewer decided about a proposal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReviewKind {
+    RequestReview,
+    Approve,
+    Reject,
+}
+
+impl ReviewKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ReviewKind::RequestReview => "request_review",
+            ReviewKind::Approve => "approve",
+            ReviewKind::Reject => "reject",
+        }
+    }
+
+    pub fn from_text(s: &str) -> Option<ReviewKind> {
+        [
+            ReviewKind::RequestReview,
+            ReviewKind::Approve,
+            ReviewKind::Reject,
+        ]
+        .into_iter()
+        .find(|k| k.as_str() == s)
+    }
+}
+
+/// A review decision on one proposal.
+#[derive(Clone, Debug)]
+pub struct Review {
+    pub context: KnowledgeContext,
+    pub target: KOID,
+    pub kind: ReviewKind,
+    pub rationale: Option<String>,
+    pub evidence: Vec<KOID>,
+}
+
+/// What a review stored.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reviewed {
+    pub decision: KOID,
+    /// The proposal's state after it: `review_required`, `approved` or `rejected`.
+    pub state: String,
+}
+
 fn refusal(koid: &KOID) -> KError {
     diagnostic_at("ONT-GOV-009", Some(koid), "record")
 }
