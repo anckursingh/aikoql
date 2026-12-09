@@ -412,21 +412,17 @@ pub fn definition_from_sources_all(
     let mut class_props: Vec<BTreeSet<String>> = vec![BTreeSet::new(); groups.len()];
     let mut mappings: Vec<Value> = Vec::new();
     let mut seen_physical: BTreeMap<(String, String), String> = BTreeMap::new();
-    let mut class_read: BTreeMap<(String, String), serde_json::Map<String, Value>> =
-        BTreeMap::new();
+    let mut class_read: BTreeMap<(String, String), Value> = BTreeMap::new();
     for (i, e) in entries.iter().enumerate() {
         let gi = groups.iter().position(|(_, m)| m.contains(&i)).unwrap_or(0);
         let mut property_map = serde_json::Map::new();
+        // (canonical name, value type, required) per column, counted once the mapping stands
+        let mut columns = Vec::new();
         for f in &e.container.fields {
             let canon = aligned
                 .get(&(e.key.clone(), f.name.clone()))
                 .cloned()
                 .unwrap_or_else(|| canonical_property(&f.name));
-            let required = f.is_primary_key || !f.nullable;
-            let p = props.entry(canon.clone()).or_insert(Prop {
-                types: BTreeSet::new(),
-                required_everywhere: true,
-            });
             let (value_type, mixed) = field_value_type(f);
             if let Some(types) = mixed {
                 warnings.push(format!(
@@ -437,49 +433,66 @@ pub fn definition_from_sources_all(
                     types.join(", ")
                 ));
             }
-            p.types.insert(value_type);
-            p.required_everywhere &= required;
-            class_props[gi].insert(canon.clone());
+            columns.push((canon.clone(), value_type, f.is_primary_key || !f.nullable));
             property_map.insert(f.name.clone(), json!(canon));
         }
-        // one class reads a physical type one way (the kernel refuses two readings, ONT-MAP-004)
-        let read_as = (class_of_entry(i).clone(), e.container.name.clone());
-        let class_reads = class_read.get(&read_as).filter(|&m| m != &property_map);
-        match seen_physical.get(&(e.kind.to_string(), e.container.name.clone())) {
-            Some(other) => warnings.push(format!(
+        let count = |props: &mut BTreeMap<String, Prop>, class_props: &mut BTreeSet<String>| {
+            for (canon, value_type, required) in &columns {
+                let p = props.entry(canon.clone()).or_insert(Prop {
+                    types: BTreeSet::new(),
+                    required_everywhere: true,
+                });
+                p.types.insert(value_type);
+                p.required_everywhere &= *required;
+                class_props.insert(canon.clone());
+            }
+        };
+        if let Some(other) = seen_physical.get(&(e.kind.to_string(), e.container.name.clone())) {
+            count(&mut props, &mut class_props[gi]);
+            warnings.push(format!(
                 "physical type {} ({}) is already mapped by source {other}; the mapping from {} was skipped",
                 e.container.name, e.kind, e.source
-            )),
-            None if class_reads.is_some() => warnings.push(format!(
-                "physical type {} is already mapped to class {} with other columns; the mapping from {} was skipped",
-                e.container.name, class_of_entry(i), e.source
-            )),
-            None => {
-                seen_physical.insert(
-                    (e.kind.to_string(), e.container.name.clone()),
-                    e.source.to_string(),
-                );
-                class_read.entry(read_as).or_insert_with(|| property_map.clone());
-                let mut mapping = json!({
-                    "source": e.kind,
-                    "physical_type": e.container.name,
-                    "class": class_of_entry(i),
-                    "property_map": property_map,
-                });
-                let declared = identities.get(&e.key).filter(|cols| {
-                    let missing = cols.iter().find(|c| !e.container.fields.iter().any(|f| &&f.name == c));
-                    if let Some(c) = missing {
-                        warnings.push(format!("identity ignored: {} has no column {c}", e.key));
-                    }
-                    missing.is_none() && !cols.is_empty()
-                });
-                let identity = declared.cloned().unwrap_or_else(|| declared_identity(e.container));
-                if !identity.is_empty() {
-                    mapping["identity"] = json!(identity);
-                }
-                mappings.push(mapping);
-            }
+            ));
+            continue;
         }
+        let mut mapping = json!({
+            "physical_type": e.container.name,
+            "class": class_of_entry(i),
+            "property_map": property_map,
+        });
+        let declared = identities.get(&e.key).filter(|cols| {
+            let missing = cols
+                .iter()
+                .find(|c| !e.container.fields.iter().any(|f| &&f.name == c));
+            if let Some(c) = missing {
+                warnings.push(format!("identity ignored: {} has no column {c}", e.key));
+            }
+            missing.is_none() && !cols.is_empty()
+        });
+        let identity = declared
+            .cloned()
+            .unwrap_or_else(|| declared_identity(e.container));
+        if !identity.is_empty() {
+            mapping["identity"] = json!(identity);
+        }
+        // one class reads a physical type one way: the kernel refuses two mappings of it that
+        // differ apart from their source (ONT-MAP-004)
+        let read_as = (class_of_entry(i).clone(), e.container.name.clone());
+        if class_read.get(&read_as).is_some_and(|m| m != &mapping) {
+            warnings.push(format!(
+                "physical type {} is already mapped to class {} another way; the mapping from {} was skipped",
+                e.container.name, class_of_entry(i), e.source
+            ));
+            continue;
+        }
+        count(&mut props, &mut class_props[gi]);
+        seen_physical.insert(
+            (e.kind.to_string(), e.container.name.clone()),
+            e.source.to_string(),
+        );
+        class_read.entry(read_as).or_insert_with(|| mapping.clone());
+        mapping["source"] = json!(e.kind);
+        mappings.push(mapping);
     }
     for key in identities.keys() {
         if !entries.iter().any(|e| &e.key == key) {
