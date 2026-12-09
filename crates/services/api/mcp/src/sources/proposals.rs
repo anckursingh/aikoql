@@ -1732,11 +1732,20 @@ mod tests {
                     let mut h = admin();
                     h["limit"] = serde_json::json!(1);
                     let h = tool_ontology_history(&k, &h).unwrap();
-                    h["versions"][0]["impact"]["level"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .to_string()
+                    // the newest version, and each of its changes as (section, element, level)
+                    let changes = h["versions"][0]["impact"]["changes"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|c| {
+                            let t = |f: &str| c[f].as_str().unwrap_or_default().to_string();
+                            (t("section"), t("element"), t("level"))
+                        })
+                        .collect::<Vec<_>>();
+                    (h["versions"][0]["version"].clone(), changes)
                 };
+                let change =
+                    |s: &str, e: &str, l: &str| (s.to_string(), e.to_string(), l.to_string());
                 // publish one source, with a key the sources will not propose
                 publish(
                     serde_json::json!(["crm"]),
@@ -1771,16 +1780,25 @@ mod tests {
                 assert!(new.starts_with("shop."), "{keys:?}");
                 let mut pins = serde_json::json!({});
                 pins[&conflict] = columns;
+                // the conflicting key is the only change, and it is major
+                let (version, changes) = publish(serde_json::json!(["crm"]), pins.clone());
                 assert_eq!(
-                    publish(serde_json::json!(["crm"]), pins.clone()),
-                    "major",
+                    changes,
+                    vec![change("mappings", "sqlite as Customer", "major")],
                     "publishing a conflicting key"
                 );
+                assert!(version.is_u64(), "{version}");
+                // a key already published writes no new version
+                assert_eq!(publish(serde_json::json!(["crm"]), pins.clone()).0, version);
                 pins[&new] = new_columns;
-                assert_eq!(
-                    publish(serde_json::json!(["crm", "shop"]), pins),
-                    "minor",
-                    "publishing a new key"
+                let (_, added) = publish(serde_json::json!(["crm", "shop"]), pins);
+                assert!(
+                    added.contains(&change("mappings", "sqlite as Client", "minor")),
+                    "publishing a new key adds its mapping as a minor change: {added:?}"
+                );
+                assert!(
+                    added.iter().all(|(_, _, l)| l == "minor"),
+                    "nothing published changes: {added:?}"
                 );
             },
         );
