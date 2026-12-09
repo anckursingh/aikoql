@@ -1652,6 +1652,8 @@ fn remote_http_requires_auth(allow_remote: bool, auth_configured: bool) -> Resul
 #[cfg(test)]
 mod property_sweep;
 #[cfg(test)]
+mod semantic_query_real_world;
+#[cfg(test)]
 mod semantic_query_tests;
 #[cfg(test)]
 mod tests;
