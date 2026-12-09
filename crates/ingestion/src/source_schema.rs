@@ -711,4 +711,77 @@ mod tests {
         assert_ne!(swapped.fingerprint(), old.fingerprint());
         assert!(!diff_metadata(&old, &swapped).is_empty());
     }
+
+    /// Every change the fingerprint sees is one the diff explains: each case changes one thing a
+    /// downstream reader depends on, and both the fingerprint and the diff move.
+    #[test]
+    fn every_fingerprinted_change_is_in_the_diff() {
+        type Change = fn(&mut ConnectorMetadata);
+        let cases: Vec<(&str, Change)> = vec![
+            ("field added", |m| {
+                m.containers[0].fields.push(field("phone", "text"))
+            }),
+            ("type", |m| {
+                m.containers[0].fields[1].data_type = "varchar".into()
+            }),
+            ("nullability", |m| m.containers[0].fields[1].nullable = true),
+            ("primary key", |m| {
+                m.containers[0].fields[1].is_primary_key = true
+            }),
+            ("unique", |m| m.containers[0].fields[1].is_unique = true),
+            ("provenance", |m| {
+                m.containers[0].fields[1].provenance = Provenance::Observed
+            }),
+            ("observed types", |m| {
+                m.containers[0].fields[1].profile = Some(FieldProfile {
+                    types: vec!["string".into(), "int".into()],
+                    ..Default::default()
+                })
+            }),
+            ("unique group", |m| {
+                m.containers[0].unique_groups = vec![vec!["email".into()]]
+            }),
+            ("index", |m| {
+                m.containers[0].indexes.push(IndexInfo {
+                    name: "c_email".into(),
+                    columns: vec!["email".into()],
+                    ..Default::default()
+                })
+            }),
+            ("check", |m| {
+                m.containers[0].checks.push(CheckInfo {
+                    name: "c_ok".into(),
+                    expression: "id > 0".into(),
+                })
+            }),
+            ("kind", |m| m.containers[0].kind = Some("view".into())),
+            ("property", |m| {
+                m.containers[0]
+                    .properties
+                    .insert("engine".into(), "MergeTree".into());
+            }),
+            ("fields cut", |m| m.containers[0].fields_truncated = true),
+            ("indexes unknown", |m| {
+                m.containers[0].indexes_unknown = Some("no privilege".into())
+            }),
+            ("reference removed", |m| m.references.clear()),
+            ("reference redefined", |m| {
+                m.references[0].to_fields = vec!["email".into()]
+            }),
+            ("container list cut", |m| m.truncated = true),
+        ];
+        let base = meta();
+        for (what, change) in cases {
+            let mut m = meta();
+            change(&mut m);
+            assert_ne!(m.fingerprint(), base.fingerprint(), "{what}: fingerprint");
+            let d = diff_metadata(&base, &m);
+            assert!(!d.is_empty(), "{what}: the diff explains nothing");
+            let back = diff_metadata(&m, &base);
+            assert!(
+                !back.is_empty(),
+                "{what}: the reverse diff explains nothing"
+            );
+        }
+    }
 }
