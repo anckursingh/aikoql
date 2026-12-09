@@ -878,6 +878,40 @@ mod tests {
     use crate::license::{FeatureSet, LicenseState};
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+    /// A pictograph: the colour emoji ranges, the misc-symbol and dingbat blocks (except the plain
+    /// marks a UI uses as text: check, cross, close), and the emoji presentation selector.
+    fn is_emoji(c: char) -> bool {
+        let u = c as u32;
+        (0x1F000..=0x1FAFF).contains(&u)
+            || ((0x2600..=0x27BF).contains(&u) && !matches!(c, '✓' | '✗' | '✕'))
+            || (0x2B00..=0x2BFF).contains(&u)
+            || matches!(
+                u,
+                0x231A | 0x231B | 0x2328 | 0x23CF | 0x23E9..=0x23FA | 0xFE0F
+            )
+    }
+
+    #[test]
+    fn studio_shows_no_emoji() {
+        for (name, text) in [
+            ("page", page_for_tests()),
+            ("app.js", APP_JS),
+            ("graph page", crate::graph_ui::GRAPH_UI_HTML),
+        ] {
+            let found: Vec<String> = text
+                .lines()
+                .enumerate()
+                // a line that says what must not be shown is a test, not the UI
+                .filter(|(_, l)| !l.contains("contains(\""))
+                .filter_map(|(i, l)| {
+                    let e: String = l.chars().filter(|c| is_emoji(*c)).collect();
+                    (!e.is_empty()).then(|| format!("{name}:{} {e}", i + 1))
+                })
+                .collect();
+            assert!(found.is_empty(), "emoji in Studio:\n{}", found.join("\n"));
+        }
+    }
+
     fn license(flags: &[&str], expires: Option<SystemTime>) -> LicenseState {
         LicenseState {
             org: "acme-corp".into(),
