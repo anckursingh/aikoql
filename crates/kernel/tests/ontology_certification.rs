@@ -71,6 +71,7 @@ fn publish(
             policy_version: 1,
             rationale: None,
             evidence: vec![],
+            proposal: None,
         },
         dependents: vec![],
         dependents_truncated: false,

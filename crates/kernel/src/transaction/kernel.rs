@@ -3230,6 +3230,14 @@ impl Kernel {
         })
     }
 
+    /// Adopt an approved term proposal: publish the ontology's next version with the term added.
+    pub fn adopt_term(
+        &self,
+        _a: crate::knowledge::governance::Adoption,
+    ) -> KResult<crate::knowledge::governance::Published> {
+        Err(KError::UnsupportedOperation("adopt_term".into()))
+    }
+
     /// An element's certification as `subject` reads it, against the kernel clock and the
     /// element as the ontology's current version defines it.
     pub fn certification(

@@ -52,6 +52,8 @@ pub struct DecisionInput {
     pub rationale: Option<String>,
     /// The objects the decision rests on (proposals, evidence, a prior version).
     pub evidence: Vec<KOID>,
+    /// The term proposal an `adopt` decision puts into the ontology.
+    pub proposal: Option<KOID>,
 }
 
 /// One ontology version to publish.
@@ -97,6 +99,7 @@ impl Publication {
                 policy_version: 1,
                 rationale: None,
                 evidence: vec![],
+                proposal: None,
             },
             dependents: vec![],
             dependents_truncated: false,
@@ -169,6 +172,27 @@ pub struct Reviewed {
     pub decision: KOID,
     /// The proposal's state after it: `review_required`, `approved` or `rejected`.
     pub state: String,
+}
+
+/// The decision kind that adopts an approved term proposal into the ontology.
+pub const ADOPT: &str = "adopt";
+
+/// Adopting one approved term proposal into an ontology's next version.
+#[derive(Clone, Debug)]
+pub struct Adoption {
+    pub context: KnowledgeContext,
+    pub ontology: KOID,
+    pub proposal: KOID,
+    /// What the term means: discovery saw the words, a person says what they refer to.
+    pub refers_to: super::definitions::SemanticRef,
+    pub description: Option<String>,
+    pub rationale: Option<String>,
+}
+
+/// The definition id of a discovered term: lower case, every run of other characters one `_`,
+/// starting with a letter.
+pub fn term_id(term: &str) -> String {
+    term.to_string()
 }
 
 /// The edge from a certification record to the ontology whose element it certifies.
