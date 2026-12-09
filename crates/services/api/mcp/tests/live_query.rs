@@ -186,11 +186,12 @@ fn ag40_subscribe_emits_changes_and_resumes_durably() {
         );
     }
 
-    // Unsubscribe stops the stream, then drain the frames the worker had
-    // already evaluated: exactly one update per change, in commit order.
+    // The worker sends updates on its own time: wait for all three before unsubscribing, which
+    // stops the stream (unsubscribing first dropped any change a slow runner had not evaluated
+    // yet). Exactly one update per change, in commit order.
+    c.drain_updates(3, Duration::from_secs(30));
     let un = c.call("koql/unsubscribe", json!({"sub_id": "ag40"}));
     assert!(un["result"].is_object(), "unsubscribe answers: {un}");
-    c.drain_updates(3, Duration::from_secs(10));
 
     let updates: Vec<&J> = c
         .notes
