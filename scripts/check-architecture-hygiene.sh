@@ -806,6 +806,15 @@ if ! grep -q 'export VIRTUAL_ENV=/tmp/aikoql-cert-venv' scripts/sdk-release-cert
   echo "ARCH: sdk-release-cert.sh lost the VIRTUAL_ENV export before maturin develop (v0.2.3 release failure)" >&2
   fail=1
 fi
+# the Python cert leg must install the same AG-60 adapter-framework pins
+# ci.yml's SDK job does, or test_adapters_ag60.py dies on import
+# (v0.5.2 release run 48298279914: ModuleNotFoundError llama_index)
+for pin in 'llama-index-core==0.14.25' 'openai-agents==0.24.0'; do
+  if ! grep -q "$pin" scripts/sdk-release-cert.sh; then
+    echo "ARCH: sdk-release-cert.sh must pip-install $pin for the AG-60 adapter tests (v0.5.2 release failure)" >&2
+    fail=1
+  fi
+done
 
 # workflow test 25 — test_ts_sdk_job (D-19, SDK plan §28): the TypeScript
 # SDK's real-server suite must run on every PR or a TS regression ships
