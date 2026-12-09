@@ -355,12 +355,13 @@ async function explainQuery() {
   try {
     const data = await api(queryUrl('/api/explain', query));
     if (data.error) { resDiv.innerHTML = '<div class="error-text">'+esc(data.error)+'</div>'; return; }
-    let html = '<div class="card"><h3>Query Plan — '+esc(data.operator_count||0)+' operators</h3>';
+    // what the ontology made of the query first: it is what a reader of a class query needs
+    let html = semanticPlanHtml(data.semantic);
+    html += '<div class="card"><h3>Query Plan — '+esc(data.operator_count||0)+' operators</h3>';
     html += '<div class="mono" style="color:var(--muted);margin-bottom:8px;">'+esc(data.query)+'</div>';
     html += '<table><thead><tr><th>#</th><th>Operator</th></tr></thead><tbody>';
     (data.operators||[]).forEach((op,i) => { html += '<tr><td style="color:var(--muted);">'+esc(i+1)+'</td><td class="mono">'+esc(op)+'</td></tr>'; });
     html += '</tbody></table></div>';
-    html += semanticPlanHtml(data.semantic);
     resDiv.innerHTML = html;
   } catch(e) { resDiv.innerHTML = '<div class="error-text">'+esc(e.message)+'</div>'; }
 }
@@ -369,13 +370,13 @@ function semanticPlanHtml(sem) {
   if (!sem) return '';
   const o = sem.ontology;
   const title = o ? 'Ontology v' + o.version + (o.semantic_version ? ' (' + o.semantic_version + ')' : '') : 'No ontology';
-  let html = '<div class="card"><h3>'+esc(title)+'</h3>';
+  let html = '<div class="card" style="font-size:12px;"><h3>'+esc(title)+'</h3>';
   if (o) html += '<div class="mono" style="color:var(--muted);">'+esc(o.koid)+'</div>';
-  html += '<div>Class: '+esc(sem.class || 'none (a physical type)')+'</div>';
+  html += '<div style="margin-top:4px;">Class: <b>'+esc(sem.class || 'none (a physical type)')+'</b></div>';
   html += warningsHtml(sem.warnings);
   const names = m => Object.entries(m.names || {}).map(([c, p]) => c + ' ← ' + p).join(', ');
   (sem.plans || []).forEach((p, i) => {
-    html += '<div style="margin-top:8px;"><b>Plan '+esc(i+1)+'</b> '+esc(p.description || '')+'</div>';
+    html += '<div style="margin-top:8px;"><b>Plan '+esc(i+1)+'</b> <span class="mono">'+esc(p.description || '')+'</span></div>';
     if (p.physical_type) html += '<div class="mono">'+esc(p.source)+' · '+esc(p.physical_type)+' as '+esc(p.class)+': '+esc(names(p))+'</div>';
     (p.joined || []).forEach(j => { html += '<div class="mono">joins '+esc(j.source)+' · '+esc(j.physical_type)+' as '+esc(j.class)+': '+esc(names(j))+'</div>'; });
   });
