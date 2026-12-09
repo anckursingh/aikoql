@@ -1262,6 +1262,12 @@ mod tests {
             "{:?}",
             d.warnings
         );
+        // property types are one namespace: the warning says which classes gave which type
+        let w = d.warnings.iter().find(|w| w.contains("code")).unwrap();
+        for c in names(&d) {
+            assert!(w.contains(&c), "{w} names {c}");
+        }
+        assert!(w.contains("Int") && w.contains("Text"), "{w}");
     }
 
     #[test]
