@@ -3157,6 +3157,25 @@ impl Kernel {
         Ok(crate::knowledge::governance::Reviewed { decision, state })
     }
 
+    /// Record one certification act on an element of an ontology's current version.
+    pub fn certify(
+        &self,
+        _c: crate::knowledge::governance::Certification,
+    ) -> KResult<crate::knowledge::governance::Certified> {
+        Err(KError::UnsupportedOperation("certify".into()))
+    }
+
+    /// An element's certification as `subject` reads it, against the kernel clock.
+    pub fn certification(
+        &self,
+        _subject: &Subject,
+        _ontology: &KOID,
+        _section: &str,
+        _element: &str,
+    ) -> KResult<crate::knowledge::governance::CertificationStatus> {
+        Err(KError::UnsupportedOperation("certification".into()))
+    }
+
     /// A proposal's review state as `subject` reads it: `proposed` until a decision is recorded.
     pub fn review_state(&self, subject: &Subject, target: &KOID) -> KResult<String> {
         let head = self.head_object(target)?.ok_or(KError::NotFound(*target))?;

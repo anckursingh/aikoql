@@ -171,6 +171,78 @@ pub struct Reviewed {
     pub state: String,
 }
 
+/// The edge from a certification record to the ontology whose element it certifies.
+pub const CERTIFIES: &str = "CERTIFIES";
+
+/// What a certification record does to an element's certification.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CertificationKind {
+    /// Certify an element that is not certified (or whose certification was revoked).
+    Certify,
+    /// Certify again an element that is certified, expired or stale.
+    Renew,
+    /// Withdraw a certification.
+    Revoke,
+}
+
+impl CertificationKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CertificationKind::Certify => "certify",
+            CertificationKind::Renew => "renew",
+            CertificationKind::Revoke => "revoke",
+        }
+    }
+
+    pub fn from_text(s: &str) -> Option<CertificationKind> {
+        [
+            CertificationKind::Certify,
+            CertificationKind::Renew,
+            CertificationKind::Revoke,
+        ]
+        .into_iter()
+        .find(|k| k.as_str() == s)
+    }
+}
+
+/// One certification act on one element of an ontology's current version.
+#[derive(Clone, Debug)]
+pub struct Certification {
+    pub context: KnowledgeContext,
+    pub ontology: KOID,
+    /// The element's section and identity, as the impact report names them.
+    pub section: String,
+    pub element: String,
+    pub kind: CertificationKind,
+    /// The certification level, such as "gold"; required to certify or renew.
+    pub level: String,
+    pub rationale: Option<String>,
+    pub evidence: Vec<KOID>,
+    /// How long a certify or renew holds, from the kernel clock.
+    pub valid_for_millis: u64,
+}
+
+/// What a certification act stored.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Certified {
+    pub record: KOID,
+}
+
+/// An element's certification as of now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CertificationStatus {
+    /// `uncertified`, `certified`, `expired`, `stale` (the element changed or went away since) or
+    /// `revoked`.
+    pub state: String,
+    /// The newest record, if any.
+    pub record: Option<KOID>,
+    /// The ontology version the newest record certified.
+    pub ontology_version: Option<u64>,
+    pub expires_at: Option<u64>,
+    /// Codes that apply: `ONT-GOV-006` once expired.
+    pub diagnostics: Vec<String>,
+}
+
 fn refusal(koid: &KOID) -> KError {
     diagnostic_at("ONT-GOV-009", Some(koid), "record")
 }
