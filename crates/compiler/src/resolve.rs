@@ -155,6 +155,11 @@ pub fn compile_semantic(
             set_join(&mut plan, named.class, &joined);
         }
     }
+    if let (Some(j), Some(left)) = (&m.join, ontology.resolve_class_name(&m.entity)) {
+        if let Some(right) = ontology.resolve_class_name(&j.right_type) {
+            joined_key_check(&plan, ontology, left.class, right.class)?;
+        }
+    }
     let Some(named) = ontology.resolve_class_name(&m.entity) else {
         out.plans.push(SemanticPlan {
             plan,
@@ -321,6 +326,57 @@ fn set_join(plan: &mut IrPlan, class: &str, sources: &[MappingUsed]) {
                 None => *right_type = class.to_string(),
             }
         }
+    }
+}
+
+/// The canonical and physical field names `class` reads.
+fn fields_of<'a>(
+    ontology: &'a OntologyRegistry,
+    class: &str,
+) -> std::collections::BTreeSet<&'a str> {
+    let mut out: std::collections::BTreeSet<&str> = ontology
+        .class_properties(class)
+        .into_iter()
+        .map(|p| p.name.as_str())
+        .collect();
+    for m in ontology.mappings_for_class(class) {
+        for (physical, canonical) in &m.property_map {
+            out.insert(physical);
+            out.insert(canonical);
+        }
+    }
+    out
+}
+
+/// After a JOIN, sorting and grouping read the left row: a key (or aggregate field) only the
+/// joined class has would read null on every row, so it is refused.
+fn joined_key_check(
+    plan: &IrPlan,
+    ontology: &OntologyRegistry,
+    left: &str,
+    right: &str,
+) -> Result<(), String> {
+    let (mine, theirs) = (fields_of(ontology, left), fields_of(ontology, right));
+    let mut keys: Vec<&str> = vec![];
+    for op in &plan.operators {
+        match op {
+            IrOp::Sort { keys: k } => keys.extend(k.iter().map(|k| k.field.as_str())),
+            IrOp::Aggregate { keys: k, aggs } => {
+                keys.extend(k.iter().map(String::as_str));
+                keys.extend(aggs.iter().filter_map(|a| a.field.as_deref()));
+            }
+            _ => {}
+        }
+    }
+    match keys
+        .into_iter()
+        .find(|k| !mine.contains(k) && theirs.contains(k))
+    {
+        Some(k) => Err(format!(
+            "AIKOQL1037: '{k}' is a field of the joined class '{right}', not of '{left}'; after a \
+             JOIN, ORDER BY and GROUP BY read the left row's fields"
+        )),
+        None => Ok(()),
     }
 }
 
