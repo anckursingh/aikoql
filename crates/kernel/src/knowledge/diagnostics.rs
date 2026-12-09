@@ -43,6 +43,7 @@ pub const AREAS: &[&str] = &[
 pub const SECTIONS: &[&str] = &[
     "record",
     "schema_version",
+    "semantic_version",
     "namespace",
     "version",
     "origin",

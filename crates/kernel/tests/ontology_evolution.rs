@@ -446,7 +446,7 @@ fn semantic_versions_parse_strictly_and_step_by_level() {
 #[test]
 fn seeded_fuzz_classification_invariants() {
     use rand::{rngs::StdRng, Rng, SeedableRng};
-    let mut rng = StdRng::seed_from_u64(0x0e70_1u64);
+    let mut rng = StdRng::seed_from_u64(0x000e_7001_u64);
     for round in 0..2000 {
         let base = shop();
         let mut new = base.clone();
