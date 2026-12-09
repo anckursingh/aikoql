@@ -1855,11 +1855,16 @@ impl Kernel {
                     right_type,
                     on_left,
                     on_right,
+                    also,
                     ..
                 } => {
                     types.push(right_type);
                     names.push(on_left.clone());
                     names.push(on_right.clone());
+                    for side in also {
+                        types.push(&side.right_type);
+                        names.push(side.on_right.clone());
+                    }
                 }
                 _ => {}
             }

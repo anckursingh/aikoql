@@ -1,0 +1,9 @@
+{
+  "id": "class-join",
+  "pre_fix_commit": "eb375fb415252dd9af814bc325d7ba1baf46dcd9",
+  "command": "bash -c cargo test -p aikoql-runtime --test semantic_join; a=$?; cargo test -p aikoql-compiler --test semantic_resolution; b=$?; exit $((a|b))",
+  "captured_at": "2026-12-09T17:09:58Z",
+  "captured_head": "eb375fb415252dd9af814bc325d7ba1baf46dcd9",
+  "exit_code": 101,
+  "note": "The runtime ignored the extra right sources (o2 matched only shop yet got a null row), the masked-property check skipped them, and a class on the right was scanned by its own name with no mapped sources."
+}

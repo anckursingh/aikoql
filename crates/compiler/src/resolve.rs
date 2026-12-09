@@ -3,8 +3,10 @@
 //! and explain the plan.
 
 use crate::parser::ast::Statement;
-use aikoql_kernel::ir::{IrOp, IrPlan, Predicate, SortKey};
-use aikoql_kernel::knowledge::ontology::{OntologyIdentity, OntologyRegistry};
+use aikoql_kernel::ir::{IrOp, IrPlan, JoinSide, Predicate, SortKey};
+use aikoql_kernel::knowledge::ontology::{
+    ClassName, MappingEntry, OntologyIdentity, OntologyRegistry,
+};
 use aikoql_kernel::lifecycle::schema::SchemaRegistry;
 use aikoql_kernel::PropertyMap;
 use std::collections::BTreeMap;
@@ -110,7 +112,7 @@ pub fn compile_semantic(
         .with_ontology(ontology)
         .analyze(&stmt)
         .map_err(|e| e.to_string())?;
-    let plan = crate::parser::ast_to_ir_scoped(&stmt, subject, roles, tenant)?;
+    let mut plan = crate::parser::ast_to_ir_scoped(&stmt, subject, roles, tenant)?;
     let mut out = SemanticCompile {
         plans: vec![],
         class: None,
@@ -126,32 +128,36 @@ pub fn compile_semantic(
         });
         return Ok(out);
     };
+    // the JOIN's right side: a class (or term) reads every source mapped to it
+    let mut joined = vec![];
+    if let Some(j) = &m.join {
+        if let Some(named) = ontology.resolve_class_name(&j.right_type) {
+            warn_term(&mut out, &j.right_type, named);
+            joined = ontology
+                .mappings_for_class(named.class)
+                .into_iter()
+                .map(used)
+                .collect();
+            set_join(&mut plan, named.class, &joined);
+        }
+    }
     let Some(named) = ontology.resolve_class_name(&m.entity) else {
         out.plans.push(SemanticPlan {
             plan,
             mapping: None,
-            joined: vec![],
+            joined,
         });
         return Ok(out);
     };
-    if named.term.is_some() {
-        out.warnings.push(QueryWarning {
-            code: CLASS_TERM,
-            message: format!(
-                "'{}' is a term for class '{}'; the query reads {}",
-                m.entity, named.class, named.class
-            ),
-        });
-    }
+    warn_term(&mut out, &m.entity, named);
     out.class = Some(named.class.to_string());
     let mappings = ontology.mappings_for_class(named.class);
     if mappings.is_empty() {
-        let mut plan = plan;
         set_scan_type(&mut plan, named.class);
         out.plans.push(SemanticPlan {
             plan,
             mapping: None,
-            joined: vec![],
+            joined,
         });
         return Ok(out);
     }
@@ -170,19 +176,12 @@ pub fn compile_semantic(
         }
         out.merge = merge_of(&plan);
     }
-    for me in &mappings {
-        let mut physical_of: BTreeMap<String, String> = BTreeMap::new();
-        for (physical, canonical) in &me.property_map {
-            // property_map iterates in key order, so the first column per name is the
-            // lexicographically first
-            physical_of
-                .entry(canonical.clone())
-                .or_insert_with(|| physical.clone());
-        }
+    for me in mappings {
+        let mapping = used(me);
         let mut plan = plan.clone();
         set_scan_type(&mut plan, &me.physical_type);
         let to = |name: &mut String| {
-            if let Some(physical) = physical_of.get(name.as_str()) {
+            if let Some(physical) = mapping.physical_of.get(name.as_str()) {
                 name.clone_from(physical);
             }
         };
@@ -212,16 +211,73 @@ pub fn compile_semantic(
         ));
         out.plans.push(SemanticPlan {
             plan,
-            joined: vec![],
-            mapping: Some(MappingUsed {
-                source: me.source.clone(),
-                physical_type: me.physical_type.clone(),
-                class: me.class.clone(),
-                physical_of,
-            }),
+            mapping: Some(mapping),
+            joined: joined.clone(),
         });
     }
     Ok(out)
+}
+
+/// A mapping as a plan reports it.
+fn used(me: &MappingEntry) -> MappingUsed {
+    let mut physical_of: BTreeMap<String, String> = BTreeMap::new();
+    for (physical, canonical) in &me.property_map {
+        // property_map iterates in key order, so the first column per name is the
+        // lexicographically first
+        physical_of
+            .entry(canonical.clone())
+            .or_insert_with(|| physical.clone());
+    }
+    MappingUsed {
+        source: me.source.clone(),
+        physical_type: me.physical_type.clone(),
+        class: me.class.clone(),
+        physical_of,
+    }
+}
+
+fn warn_term(out: &mut SemanticCompile, written: &str, named: ClassName<'_>) {
+    if named.term.is_some() {
+        out.warnings.push(QueryWarning {
+            code: CLASS_TERM,
+            message: format!(
+                "'{written}' is a term for class '{}'; the query reads {}",
+                named.class, named.class
+            ),
+        });
+    }
+}
+
+/// The JOIN reads `class`'s sources, each on its own column (the class itself when it has
+/// none).
+fn set_join(plan: &mut IrPlan, class: &str, sources: &[MappingUsed]) {
+    for op in &mut plan.operators {
+        if let IrOp::Join {
+            right_type,
+            on_right,
+            also,
+            ..
+        } = op
+        {
+            let side = |m: &MappingUsed| JoinSide {
+                right_type: m.physical_type.clone(),
+                on_right: m
+                    .physical_of
+                    .get(on_right.as_str())
+                    .unwrap_or(on_right)
+                    .clone(),
+            };
+            let mut sides = sources.iter().map(side);
+            match sides.next() {
+                Some(first) => {
+                    *also = sides.collect();
+                    *right_type = first.right_type;
+                    *on_right = first.on_right;
+                }
+                None => *right_type = class.to_string(),
+            }
+        }
+    }
 }
 
 /// The ORDER BY and LIMIT of `plan` (in the names the query used), when it has either.

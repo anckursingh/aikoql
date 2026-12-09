@@ -1026,7 +1026,7 @@ impl Interpreter {
                 on_left,
                 on_right,
                 kind,
-                ..
+                also,
             } => {
                 let left = match input {
                     RowSet::Objects(kos) => kos,
@@ -1036,20 +1036,29 @@ impl Interpreter {
                     .cached_subject
                     .clone()
                     .ok_or_else(|| KError::InvalidQuery("Join requires a Scan subject".into()))?;
-                let mut right = kernel.scan_by_type(&subj, right_type)?;
-                if !self.temporal_mode {
-                    let now = kernel.clock_now();
-                    right.retain(|ko| ko.valid_at(now));
+                // every right-hand source, each with the column its rows match on
+                let mut sides = Vec::with_capacity(1 + also.len());
+                for (ty, on) in std::iter::once((right_type, on_right))
+                    .chain(also.iter().map(|s| (&s.right_type, &s.on_right)))
+                {
+                    let mut rows = kernel.scan_by_type(&subj, ty)?;
+                    if !self.temporal_mode {
+                        let now = kernel.clock_now();
+                        rows.retain(|ko| ko.valid_at(now));
+                    }
+                    sides.push((on, rows));
                 }
                 let mut out = Vec::new();
                 for l in &left {
                     let mut matched = false;
-                    for r in &right {
-                        let lk = l.properties.get(on_left);
-                        let rk = r.properties.get(on_right);
-                        if lk.is_some() && rk.is_some() && lk == rk {
-                            out.push((l.clone(), Some(r.clone())));
-                            matched = true;
+                    let lk = l.properties.get(on_left);
+                    for (on, right) in &sides {
+                        for r in right {
+                            let rk = r.properties.get(*on);
+                            if lk.is_some() && rk.is_some() && lk == rk {
+                                out.push((l.clone(), Some(r.clone())));
+                                matched = true;
+                            }
                         }
                     }
                     if !matched && *kind == JoinKind::Left {

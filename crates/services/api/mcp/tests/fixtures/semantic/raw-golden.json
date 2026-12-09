@@ -292,6 +292,45 @@
     ]
   },
   "MATCH Order JOIN Customer ON customer_key == key RETURN *": {
-    "results": []
+    "results": [
+      {
+        "koid": "k5",
+        "type_name": "crm_orders",
+        "version": 1,
+        "properties": {
+          "buyer": "c1",
+          "order_no": "o1"
+        },
+        "joined": {
+          "koid": "k0",
+          "type_name": "crm_customers",
+          "version": 1,
+          "properties": {
+            "cust_id": "c1",
+            "email_address": "ann@crm.io",
+            "full_name": "Ann"
+          }
+        }
+      },
+      {
+        "koid": "k6",
+        "type_name": "crm_orders",
+        "version": 1,
+        "properties": {
+          "buyer": "s2",
+          "order_no": "o2"
+        },
+        "joined": {
+          "koid": "k4",
+          "type_name": "shop_clients",
+          "version": 1,
+          "properties": {
+            "client_no": "s2",
+            "mail": "di@shop.io",
+            "name": "Di"
+          }
+        }
+      }
+    ]
   }
 }
