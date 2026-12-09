@@ -1374,7 +1374,14 @@ fn s08_discover_ontology_hot_reloads_the_compile_registry() {
         hot.resolve_class("p4d_fact").is_some(),
         "discover must republish the registry so p4d_fact resolves"
     );
-    let after = crate::http::aikoql_endpoint(&k, "MATCH p4d_fact RETURN *", &subject, None, &empty);
+    let after = crate::http::aikoql_endpoint(
+        &k,
+        "MATCH p4d_fact RETURN *",
+        &subject,
+        None,
+        &empty,
+        crate::semantic_query::Mode::Semantic,
+    );
     assert!(
         after.is_ok(),
         "the query must succeed after discovery without a restart: {after:?}"
@@ -1678,9 +1685,15 @@ fn reopen(db: &str) -> crate::Kernel {
 fn canary_rows(k: &crate::Kernel, tenant: &str) -> usize {
     let subject = crate::Subject::scoped("admin".into(), vec!["admin".into()], Some(tenant.into()));
     let empty = crate::OntologyRegistry::empty();
-    let out =
-        crate::http::aikoql_endpoint(k, "MATCH GlobalCanary RETURN *", &subject, None, &empty)
-            .unwrap_or_else(|e| format!("{{\"error\": {:?}}}", e));
+    let out = crate::http::aikoql_endpoint(
+        k,
+        "MATCH GlobalCanary RETURN *",
+        &subject,
+        None,
+        &empty,
+        crate::semantic_query::Mode::Semantic,
+    )
+    .unwrap_or_else(|e| format!("{{\"error\": {:?}}}", e));
     out.matches("tenant_rows").count()
 }
 
@@ -1868,7 +1881,14 @@ fn s07_rest_query_aligns_with_mcp_for_stored_unregistered_types() {
     // The studio path must agree with MCP on the same KB and query.
     let subject = crate::Subject::scoped("admin".into(), vec!["admin".into()], None);
     let empty = crate::OntologyRegistry::empty();
-    let rest = crate::http::aikoql_endpoint(&k, "MATCH s7_thing RETURN *", &subject, None, &empty);
+    let rest = crate::http::aikoql_endpoint(
+        &k,
+        "MATCH s7_thing RETURN *",
+        &subject,
+        None,
+        &empty,
+        crate::semantic_query::Mode::Semantic,
+    );
     assert!(
         rest.is_ok(),
         "the studio must agree with MCP on a stored type: {rest:?}"

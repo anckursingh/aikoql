@@ -1,5 +1,6 @@
 //! Queries over ontology classes: canonical names, raw mode, aliases and joins across sources.
 
+use crate::semantic_query::Mode;
 use serde_json::{json, Value as J};
 
 /// Two sources that name a customer differently, plus orders that point at one of them.
@@ -19,6 +20,9 @@ pub(crate) fn two_source_store(tag: &str) -> crate::Kernel {
                 {"name": "name", "type": "Text"},
                 {"name": "number", "type": "Text"},
                 {"name": "customer_key", "type": "Text"},
+            ],
+            "terms": [
+                {"id": "client", "label": "Client", "refers_to": {"kind": "class", "class": "Customer"}, "status": "approved"},
             ],
             "mappings": [
                 {"source": "kernel", "physical_type": "crm_customers", "class": "Customer",
@@ -108,7 +112,8 @@ fn rest_answers(k: &crate::Kernel) -> J {
     let mut ids = Vec::new();
     let mut out = serde_json::Map::new();
     for q in GOLDEN_QUERIES {
-        let mut reply = match crate::http::aikoql_endpoint(k, q, &subject, None, &empty) {
+        let mut reply = match crate::http::aikoql_endpoint(k, q, &subject, None, &empty, Mode::Raw)
+        {
             Ok(body) => serde_json::from_str(&body).expect("json reply"),
             Err(e) => json!({"error": e}),
         };
@@ -138,4 +143,280 @@ fn raw_mode_unchanged() {
         assert_eq!(got[q], want[q], "{q}");
     }
     assert_eq!(got, want);
+}
+
+/// Every result row of `query` over REST for `subject`, in `mode`.
+fn rest(k: &crate::Kernel, query: &str, subject: &crate::Subject, mode: Mode) -> J {
+    let empty = crate::OntologyRegistry::empty();
+    match crate::http::aikoql_endpoint(k, query, subject, None, &empty, mode) {
+        Ok(body) => serde_json::from_str(&body).unwrap(),
+        Err(e) => json!({"error": e}),
+    }
+}
+
+fn admin() -> crate::Subject {
+    crate::Subject::with_roles("admin", &["admin"])
+}
+
+/// (type, properties) of each row, in order.
+fn rows(reply: &J) -> Vec<(String, J)> {
+    reply["results"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no results: {reply}"))
+        .iter()
+        .map(|r| {
+            (
+                r["type_name"].as_str().unwrap().to_string(),
+                r["properties"].clone(),
+            )
+        })
+        .collect()
+}
+
+/// Over a class, every row carries the class's property names whichever source it came from,
+/// and says which class and source it is.
+#[test]
+fn semantic_mode_returns_canonical_names() {
+    let _serial = crate::http::ontology_serial();
+    let k = two_source_store("semantic-names");
+    let reply = rest(&k, "MATCH Customer RETURN *", &admin(), Mode::Semantic);
+    let got = rows(&reply);
+    assert_eq!(got.len(), 5);
+    assert_eq!(
+        got[0],
+        (
+            "crm_customers".to_string(),
+            json!({"key": "c1", "email": "ann@crm.io", "name": "Ann"})
+        )
+    );
+    assert_eq!(
+        got[3],
+        (
+            "shop_clients".to_string(),
+            json!({"key": "s1", "email": "ann@shop.io", "name": "Ann S"})
+        )
+    );
+    for r in reply["results"].as_array().unwrap() {
+        assert_eq!(r["class"], "Customer");
+        assert_eq!(r["source"], "kernel");
+    }
+    // filters, projection and joins speak the same names
+    let one = rest(
+        &k,
+        "MATCH Customer WHERE email == \"di@shop.io\" RETURN name",
+        &admin(),
+        Mode::Semantic,
+    );
+    assert_eq!(
+        rows(&one),
+        vec![("shop_clients".to_string(), json!({"name": "Di"}))]
+    );
+    let joined = rest(
+        &k,
+        "MATCH Order JOIN Customer ON customer_key == key RETURN *",
+        &admin(),
+        Mode::Semantic,
+    );
+    let pairs: Vec<(J, J)> = joined["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| (r["properties"].clone(), r["joined"]["properties"].clone()))
+        .collect();
+    assert_eq!(
+        pairs,
+        vec![
+            (
+                json!({"number": "o1", "customer_key": "c1"}),
+                json!({"key": "c1", "email": "ann@crm.io", "name": "Ann"})
+            ),
+            (
+                json!({"number": "o2", "customer_key": "s2"}),
+                json!({"key": "s2", "email": "di@shop.io", "name": "Di"})
+            ),
+        ]
+    );
+    assert_eq!(joined["results"][1]["joined"]["class"], "Customer");
+}
+
+/// A physical type answers identically in both modes.
+#[test]
+fn a_physical_type_answers_alike_in_both_modes() {
+    let _serial = crate::http::ontology_serial();
+    let k = two_source_store("physical-modes");
+    for q in [
+        "MATCH crm_customers RETURN *",
+        "MATCH crm_orders LEFT JOIN crm_customers ON buyer == cust_id RETURN *",
+    ] {
+        assert_eq!(
+            rest(&k, q, &admin(), Mode::Semantic),
+            rest(&k, q, &admin(), Mode::Raw),
+            "{q}"
+        );
+    }
+}
+
+/// ORDER BY and LIMIT apply once to the rows of every source, in canonical names.
+#[test]
+fn one_order_and_limit_over_every_source() {
+    let _serial = crate::http::ontology_serial();
+    let k = two_source_store("merged-limit");
+    for mode in [Mode::Semantic, Mode::Raw] {
+        let reply = rest(
+            &k,
+            "MATCH Customer ORDER BY name DESC LIMIT 2 OFFSET 1 RETURN *",
+            &admin(),
+            mode,
+        );
+        let keys: Vec<&str> = reply["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| {
+                let p = &r["properties"];
+                p.get("key")
+                    .or_else(|| p.get("cust_id"))
+                    .or_else(|| p.get("client_no"))
+                    .and_then(|v| v.as_str())
+                    .unwrap()
+            })
+            .collect();
+        // by name descending: Di, Cy, Bob, Ann S, Ann; skip one, take two
+        assert_eq!(keys, vec!["c3", "c2"], "{mode:?}");
+    }
+}
+
+/// A term answers exactly as its class, says so, and never falls back to a literal type scan.
+#[test]
+fn a_term_answers_as_its_class() {
+    let _serial = crate::http::ontology_serial();
+    let k = two_source_store("term-query");
+    let direct = rest(&k, "MATCH Customer RETURN *", &admin(), Mode::Semantic);
+    let via = rest(&k, "MATCH Client RETURN *", &admin(), Mode::Semantic);
+    assert_eq!(via["results"], direct["results"]);
+    assert_eq!(via["warnings"][0]["code"], "AIKOQL1050", "{via}");
+    assert!(direct.get("warnings").is_none(), "{direct}");
+}
+
+/// MCP, its stream and REST answer a class query with the same rows.
+#[test]
+fn every_surface_answers_alike() {
+    let _serial = crate::http::ontology_serial();
+    let k = two_source_store("surfaces");
+    for q in [
+        "MATCH Customer RETURN *",
+        "MATCH Client WHERE email == \"ann@crm.io\" RETURN *",
+        "MATCH Customer ORDER BY name LIMIT 3 RETURN *",
+        "MATCH Order JOIN Customer ON customer_key == key RETURN *",
+    ] {
+        let rest_rows = rest(&k, q, &admin(), Mode::Semantic)["results"].clone();
+        let mcp = crate::tools::query::tool_aikoql(
+            &k,
+            &json!({"query": q, "subject": "admin", "roles": ["admin"]}),
+        )
+        .unwrap();
+        let (chunks, _) = crate::tools::query::execute_stream_query(
+            &k,
+            q,
+            "admin",
+            &["admin".into()],
+            None,
+            Mode::Semantic,
+        )
+        .unwrap();
+        let streamed: Vec<J> = chunks
+            .iter()
+            .flat_map(|c| c.as_array().unwrap().clone())
+            .collect();
+        let strip = |rows: &J| -> J {
+            J::Array(
+                rows.as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|r| {
+                        let mut r = r.clone();
+                        r.as_object_mut().unwrap().remove("extensions");
+                        r
+                    })
+                    .collect(),
+            )
+        };
+        assert_eq!(strip(&mcp["results"]), rest_rows, "mcp: {q}");
+        assert_eq!(strip(&J::Array(streamed)), rest_rows, "stream: {q}");
+    }
+}
+
+/// Another tenant's ontology is never used: its terms and classes mean nothing to a caller in
+/// another tenant, which sees none of the tenant's rows.
+#[test]
+fn another_tenants_terms_and_mappings_are_never_used() {
+    let _serial = crate::http::ontology_serial();
+    let k = crate::tests::m2_kernel("tenant-terms");
+    crate::tools::tool_save_ontology(
+        &k,
+        &json!({"subject": "admin", "roles": ["admin"], "tenant": "acme", "definition": {
+            "namespace": "acme", "version": "1",
+            "classes": [{"name": "Patron", "properties": ["email"]}],
+            "property_defs": [{"name": "email", "type": "Text"}],
+            "terms": [{"id": "guest", "label": "Guest", "refers_to": {"kind": "class", "class": "Patron"}, "status": "approved"}],
+            "mappings": [{"source": "kernel", "physical_type": "acme_people", "class": "Patron",
+                          "property_map": {"mail": "email"}}],
+        }}),
+    )
+    .expect("acme ontology");
+    crate::tools::tool_remember(
+        &k,
+        &json!({"subject": "admin", "roles": ["admin"], "tenant": "acme",
+                "type_name": "acme_people", "properties": {"mail": "x@acme.io"}}),
+    )
+    .unwrap();
+    let acme = crate::Subject::scoped("ann".into(), vec!["admin".into()], Some("acme".into()));
+    let globex = crate::Subject::scoped("eve".into(), vec!["admin".into()], Some("globex".into()));
+    let own = rest(&k, "MATCH Guest RETURN *", &acme, Mode::Semantic);
+    assert_eq!(
+        rows(&own),
+        vec![("acme_people".to_string(), json!({"email": "x@acme.io"}))]
+    );
+    for q in [
+        "MATCH Guest RETURN *",
+        "MATCH Patron RETURN *",
+        "MATCH acme_people RETURN *",
+    ] {
+        let theirs = rest(&k, q, &globex, Mode::Semantic);
+        let body = theirs.to_string();
+        assert!(
+            !body.contains("x@acme.io") && !body.contains("Patron\""),
+            "{q}: {body}"
+        );
+        assert!(theirs.get("warnings").is_none(), "{q}: {body}");
+    }
+}
+
+/// A property hidden from a reader stays hidden under its canonical name: it is absent from
+/// the rows, and a filter or sort on the canonical name is refused as on the physical one.
+#[test]
+fn a_hidden_column_stays_hidden_under_its_canonical_name() {
+    let _serial = crate::http::ontology_serial();
+    let k = two_source_store("hidden-canonical");
+    crate::tools::tool_remember(
+        &k,
+        &json!({"subject": "admin", "roles": ["admin"], "type_name": "aikoql:policy", "properties": {
+            "name": "hide-crm-email", "effect": "deny", "principal": "bob", "action": "read",
+            "resource_type": "crm_customers", "properties": ["email_address"]}}),
+    )
+    .unwrap();
+    let bob = crate::Subject::with_roles("bob", &["admin"]);
+    let reply = rest(&k, "MATCH Customer RETURN *", &bob, Mode::Semantic);
+    let body = reply.to_string();
+    assert!(!body.contains("@crm.io"), "{body}");
+    assert!(body.contains("ann@shop.io"), "{body}");
+    for q in [
+        "MATCH Customer WHERE email == \"ann@crm.io\" RETURN *",
+        "MATCH Customer ORDER BY email RETURN *",
+        "MATCH Client RETURN email",
+    ] {
+        let refused = rest(&k, q, &bob, Mode::Semantic);
+        assert!(refused.get("error").is_some(), "{q}: {refused}");
+        assert!(!refused.to_string().contains("@crm.io"), "{q}");
+    }
 }

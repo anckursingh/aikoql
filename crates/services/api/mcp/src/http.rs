@@ -1169,6 +1169,7 @@ pub(crate) fn aikoql_endpoint(
     subject: &Subject,
     tenant: Option<&str>,
     ontology: &OntologyRegistry,
+    _mode: crate::semantic_query::Mode,
 ) -> Result<String, String> {
     if query.trim().is_empty() {
         return Err("empty query".into());
@@ -1888,7 +1889,10 @@ pub(crate) fn handle_http(
             if let Some(session) = session {
                 let query = parse_query_param(path, "query");
                 let tenant_deref = legacy_tenant.as_ref().ok().and_then(|t| t.as_deref());
-                match aikoql_endpoint(k, &query, &session, tenant_deref, ontology) {
+                let mode = parse_query_param(path, "mode");
+                match crate::semantic_query::Mode::parse(Some(&mode)).and_then(|mode| {
+                    aikoql_endpoint(k, &query, &session, tenant_deref, ontology, mode)
+                }) {
                     Ok(b) => ("200 OK", "application/json", b),
                     Err(e) => (
                         "400 Bad Request",

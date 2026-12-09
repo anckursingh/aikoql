@@ -140,6 +140,7 @@ pub(crate) fn execute_stream_query(
     subject: &str,
     roles: &[String],
     tenant: Option<&str>,
+    _mode: crate::semantic_query::Mode,
 ) -> Result<(Vec<J>, String), String> {
     // R9: compile scoped — the Scan carries the caller's roles + tenant.
     let raw = aikoql_compiler::parser::compile_scoped(query, subject, roles, tenant)
@@ -1283,7 +1284,15 @@ mod tests {
 
         let q = "MATCH Scratch GROUP BY dept, COUNT(*) RETURN *";
         // Streaming tool path (MRFC-0040 #5).
-        let (chunks, _sid) = execute_stream_query(&k, q, "alice", &[], None).unwrap();
+        let (chunks, _sid) = execute_stream_query(
+            &k,
+            q,
+            "alice",
+            &[],
+            None,
+            crate::semantic_query::Mode::Semantic,
+        )
+        .unwrap();
         let rows: Vec<J> = chunks
             .into_iter()
             .flat_map(|c| c.as_array().cloned().unwrap_or_default())

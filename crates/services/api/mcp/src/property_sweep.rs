@@ -474,6 +474,7 @@ fn rest_and_studio_routes_hide_a_hidden_edge_and_value() {
         &bob,
         None,
         &crate::OntologyRegistry::empty(),
+        crate::semantic_query::Mode::Semantic,
     );
     let q = format!("{q:?}");
     assert!(q.contains("Ann") && !q.contains(CANARY), "{q}");

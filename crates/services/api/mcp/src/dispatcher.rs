@@ -205,7 +205,17 @@ pub(crate) fn handle_message(
                 .unwrap_or("stream-user");
             let caller = subject_of(&params);
             let result =
-                execute_stream_query(k, query, subject, &caller.roles, caller.tenant.as_deref());
+                crate::semantic_query::Mode::parse(params.get("mode").and_then(|m| m.as_str()))
+                    .and_then(|mode| {
+                        execute_stream_query(
+                            k,
+                            query,
+                            subject,
+                            &caller.roles,
+                            caller.tenant.as_deref(),
+                            mode,
+                        )
+                    });
             let mut out = stdout.lock().unwrap(); // justified: Mutex poison is unrecoverable
             match result {
                 Ok((chunks, stream_id)) => {

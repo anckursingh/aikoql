@@ -456,6 +456,8 @@ pub(crate) fn handle_native_client(
                     .to_string();
                 let roles: Vec<String> = session.roles.clone();
                 let tenant = session.tenant.clone();
+                let mode =
+                    crate::semantic_query::Mode::parse(args.get("mode").and_then(|m| m.as_str()));
                 cancel.store(false, Ordering::Relaxed);
                 let k = kernel.clone();
                 let request_id = header.request_id;
@@ -463,12 +465,14 @@ pub(crate) fn handle_native_client(
                 // koql/query path (the synchronous interpreter cannot be
                 // force-killed — see run_with_timeout).
                 let result = run_with_timeout(request_timeout_secs, move |_token| {
+                    let mode = mode.map_err(|e| (-32602, e))?;
                     crate::tools::query::execute_stream_query(
                         &k,
                         &query,
                         &subject,
                         &roles,
                         tenant.as_deref(),
+                        mode,
                     )
                     .map_err(|e| (-32603, e))
                 });

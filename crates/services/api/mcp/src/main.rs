@@ -50,6 +50,7 @@ mod replication;
 mod resources;
 mod s3;
 mod sampling;
+mod semantic_query;
 mod session;
 mod shell;
 mod shutdown;
