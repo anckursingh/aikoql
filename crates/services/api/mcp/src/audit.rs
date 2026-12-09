@@ -48,7 +48,8 @@ pub(crate) fn audit_log(db_path: &str, agent_id: &str, tool: &str, outcome: &str
         "agent": agent_id,
         "tool": tool,
         "outcome": outcome,
-        "detail": if detail.len() > 200 { &detail[..200] } else { detail },
+        // at most 200 bytes, cut on a character boundary
+        "detail": &detail[..(0..=detail.len().min(200)).rev().find(|i| detail.is_char_boundary(*i)).unwrap_or(0)],
     });
     let mut guard = AUDIT
         .get_or_init(|| std::sync::Mutex::new(None))

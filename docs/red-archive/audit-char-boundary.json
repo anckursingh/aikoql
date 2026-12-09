@@ -1,0 +1,9 @@
+{
+  "id": "audit-char-boundary",
+  "pre_fix_commit": "f30eea50ef6ddfa9e57776c454ef7047407859eb",
+  "command": "cargo test -p aikoql --bin aikoql a_long_detail",
+  "captured_at": "2026-12-09T09:56:48Z",
+  "captured_head": "f30eea50ef6ddfa9e57776c454ef7047407859eb",
+  "exit_code": 101,
+  "note": "The audit line cut its detail at byte 200 with a slice, which panics when byte 200 falls inside a multi-byte character."
+}
