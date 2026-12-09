@@ -201,6 +201,13 @@ fn elements(m: &PropertyMap, section: &str, id_keys: &[&str]) -> BTreeMap<String
     out
 }
 
+/// One element of an ontology's property map, by its section and identity as the impact report
+/// names them; `None` for an unknown section or an absent element.
+pub(crate) fn element(m: &PropertyMap, section: &str, id: &str) -> Option<PropertyMap> {
+    let (_, id_keys) = SECTIONS.iter().find(|(s, _)| *s == section)?;
+    elements(m, section, id_keys).remove(id)
+}
+
 fn has_aliases(fields: &PropertyMap) -> bool {
     matches!(fields.get("aliases"), Some(Value::List(l)) if !l.is_empty())
 }

@@ -3158,22 +3158,101 @@ impl Kernel {
     }
 
     /// Record one certification act on an element of an ontology's current version.
+    ///
+    /// Each act is a new record that never changes: the element's certification is its newest
+    /// record. The record lives in the ontology's tenant and carries its security; the caller must
+    /// be able to read the ontology. The kernel checks the certifier, the element and the order of
+    /// acts, and sets the expiry from its own clock, under its write lock.
     pub fn certify(
         &self,
-        _c: crate::knowledge::governance::Certification,
+        c: crate::knowledge::governance::Certification,
     ) -> KResult<crate::knowledge::governance::Certified> {
-        Err(KError::UnsupportedOperation("certify".into()))
+        use crate::knowledge::governance::{CERTIFICATION_TYPE, CERTIFIES};
+        let target = self
+            .head_object(&c.ontology)?
+            .ok_or(KError::NotFound(c.ontology))?;
+        self.auth
+            .read()
+            .unwrap()
+            .authorize(&c.context.subject, &target, Action::Read)?;
+        let valid_for = i64::try_from(c.valid_for_millis)
+            .map_err(|_| KError::InvalidObject("the validity is too long".into()))?;
+        let mut props = PropertyMap::new();
+        props.insert("ontology".into(), Value::Text(c.ontology.to_hex()));
+        props.insert("section".into(), Value::Text(c.section));
+        props.insert("element".into(), Value::Text(c.element));
+        props.insert("kind".into(), Value::Text(c.kind.as_str().into()));
+        props.insert("level".into(), Value::Text(c.level));
+        props.insert("valid_for".into(), Value::Int(valid_for));
+        if let Some(why) = c.rationale {
+            props.insert("rationale".into(), Value::Text(why));
+        }
+        props.insert(
+            "evidence".into(),
+            Value::List(c.evidence.iter().map(|e| Value::Text(e.to_hex())).collect()),
+        );
+        let mut req = RememberRequest::create(
+            c.context.clone(),
+            Metadata {
+                type_name: CERTIFICATION_TYPE.into(),
+                tenant: target.metadata.tenant.clone(),
+                schema_version: 1,
+                tags: vec![],
+            },
+        );
+        req.properties = props;
+        // whoever reads the ontology reads its certifications; the certifier owns the record,
+        // which no one may change or forget
+        let mut acl = target.security.acl.clone();
+        acl.push(AclEntry {
+            principal: target.security.owner.clone(),
+            action: Action::Read,
+            effect: Effect::Allow,
+        });
+        req.security = Some(SecurityDescriptor {
+            owner: c.context.subject.name.clone(),
+            acl,
+            classification: target.security.classification.clone(),
+        });
+        req.relationships = vec![RelationshipRef {
+            rel_type: CERTIFIES.into(),
+            target: c.ontology,
+            direction: Direction::Outbound,
+        }];
+        let op = TransactionOp::new(c.context, req);
+        Self::refuse_managed_extensions(&op.request)?;
+        self.refuse_hidden_request(&op.request)?;
+        let out = self
+            .transact_inner(vec![op], None, None, Writer::Publication)?
+            .0;
+        Ok(crate::knowledge::governance::Certified {
+            record: out[0].koid,
+        })
     }
 
-    /// An element's certification as `subject` reads it, against the kernel clock.
+    /// An element's certification as `subject` reads it, against the kernel clock and the
+    /// element as the ontology's current version defines it.
     pub fn certification(
         &self,
-        _subject: &Subject,
-        _ontology: &KOID,
-        _section: &str,
-        _element: &str,
+        subject: &Subject,
+        ontology: &KOID,
+        section: &str,
+        element: &str,
     ) -> KResult<crate::knowledge::governance::CertificationStatus> {
-        Err(KError::UnsupportedOperation("certification".into()))
+        let head = self
+            .head_object(ontology)?
+            .ok_or(KError::NotFound(*ontology))?;
+        self.auth
+            .read()
+            .unwrap()
+            .authorize(subject, &head, Action::Read)?;
+        crate::knowledge::governance::certification_status(
+            &SealView(self),
+            &head,
+            section,
+            element,
+            self.clock.millis(),
+        )
     }
 
     /// A proposal's review state as `subject` reads it: `proposed` until a decision is recorded.

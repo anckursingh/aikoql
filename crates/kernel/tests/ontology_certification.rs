@@ -115,22 +115,22 @@ fn records(k: &Kernel) -> Vec<KnowledgeObject> {
     k.scan_by_type(&admin(), CERTIFICATION_TYPE).unwrap()
 }
 
-const TURNOVER: (&str, &str) = ("metrics", "turnover");
+const REVENUE: (&str, &str) = ("metrics", "revenue");
 
 #[test]
 fn certification_history_is_append_only() {
     let (k, clock) = kernel();
     let o = publish(&k, None, None, 0, &shop());
-    assert_eq!(state(&k, o.koid, TURNOVER), "uncertified");
+    assert_eq!(state(&k, o.koid, REVENUE), "uncertified");
 
-    let first = act(&k, reviewer(), o.koid, TURNOVER, CertificationKind::Certify).unwrap();
+    let first = act(&k, reviewer(), o.koid, REVENUE, CertificationKind::Certify).unwrap();
     let stored = k.get(admin(), &first).unwrap();
-    assert_eq!(state(&k, o.koid, TURNOVER), "certified");
+    assert_eq!(state(&k, o.koid, REVENUE), "certified");
     clock.tick(DAY);
-    let renewed = act(&k, reviewer(), o.koid, TURNOVER, CertificationKind::Renew).unwrap();
+    let renewed = act(&k, reviewer(), o.koid, REVENUE, CertificationKind::Renew).unwrap();
     clock.tick(DAY);
-    let revoked = act(&k, reviewer(), o.koid, TURNOVER, CertificationKind::Revoke).unwrap();
-    assert_eq!(state(&k, o.koid, TURNOVER), "revoked");
+    let revoked = act(&k, reviewer(), o.koid, REVENUE, CertificationKind::Revoke).unwrap();
+    assert_eq!(state(&k, o.koid, REVENUE), "revoked");
 
     let ids = [first, renewed, revoked];
     assert_eq!(
@@ -155,7 +155,7 @@ fn certification_history_is_append_only() {
         );
         assert_eq!(
             r.properties.get("element"),
-            Some(&Value::Text("turnover".into()))
+            Some(&Value::Text("revenue".into()))
         );
         assert_eq!(r.properties.get("actor"), Some(&Value::Text("bob".into())));
         assert_eq!(
@@ -224,23 +224,23 @@ fn certification_history_is_append_only() {
 fn a_certification_expires_on_the_kernel_clock() {
     let (k, clock) = kernel();
     let o = publish(&k, None, None, 0, &shop());
-    act(&k, reviewer(), o.koid, TURNOVER, CertificationKind::Certify).unwrap();
+    act(&k, reviewer(), o.koid, REVENUE, CertificationKind::Certify).unwrap();
     clock.tick(30 * DAY - 1);
-    assert_eq!(state(&k, o.koid, TURNOVER), "certified");
+    assert_eq!(state(&k, o.koid, REVENUE), "certified");
     clock.tick(1);
     let status = k
-        .certification(&admin(), &o.koid, "metrics", "turnover")
+        .certification(&admin(), &o.koid, "metrics", "revenue")
         .unwrap();
     assert_eq!(status.state, "expired");
     assert_eq!(status.diagnostics, vec!["ONT-GOV-006".to_string()]);
     // an expired certification is renewed, not certified again
     refused(
-        act(&k, reviewer(), o.koid, TURNOVER, CertificationKind::Certify),
+        act(&k, reviewer(), o.koid, REVENUE, CertificationKind::Certify),
         "ONT-GOV-008",
     );
-    act(&k, reviewer(), o.koid, TURNOVER, CertificationKind::Renew).unwrap();
+    act(&k, reviewer(), o.koid, REVENUE, CertificationKind::Renew).unwrap();
     let status = k
-        .certification(&admin(), &o.koid, "metrics", "turnover")
+        .certification(&admin(), &o.koid, "metrics", "revenue")
         .unwrap();
     assert_eq!(status.state, "certified");
     assert_eq!(status.expires_at, Some(10_000 + 60 * DAY));
@@ -257,7 +257,7 @@ fn only_a_qualified_person_certifies() {
             &k,
             who("carol", &["editor"], None),
             o.koid,
-            TURNOVER,
+            REVENUE,
             CertificationKind::Certify,
         ),
         "ONT-GOV-004",
@@ -267,21 +267,18 @@ fn only_a_qualified_person_certifies() {
             &k,
             who("bot", &["agent", "ontology-reviewer"], None),
             o.koid,
-            TURNOVER,
+            REVENUE,
             CertificationKind::Certify,
         ),
         "ONT-GOV-007",
     );
     assert!(records(&k).is_empty());
-    act(&k, reviewer(), o.koid, TURNOVER, CertificationKind::Certify).unwrap();
+    act(&k, reviewer(), o.koid, REVENUE, CertificationKind::Certify).unwrap();
     for (s, code) in [
         (who("carol", &["editor"], None), "ONT-GOV-004"),
         (who("bot", &["agent", "admin"], None), "ONT-GOV-007"),
     ] {
-        refused(
-            act(&k, s, o.koid, TURNOVER, CertificationKind::Revoke),
-            code,
-        );
+        refused(act(&k, s, o.koid, REVENUE, CertificationKind::Revoke), code);
     }
     assert_eq!(records(&k).len(), 1);
 }
@@ -293,8 +290,8 @@ fn a_certification_names_an_element_that_exists() {
     let o = publish(&k, None, None, 0, &shop());
     for element in [
         ("metrics", "no_such_metric"),
-        ("classes", "turnover"),
-        ("no_such_section", "turnover"),
+        ("classes", "revenue"),
+        ("no_such_section", "revenue"),
         ("metrics", ""),
     ] {
         refused(
@@ -308,31 +305,31 @@ fn a_certification_names_an_element_that_exists() {
             &k,
             reviewer(),
             o.impact,
-            TURNOVER,
+            REVENUE,
             CertificationKind::Certify,
         ),
         "ONT-GOV-008",
     );
     // nothing to renew or revoke yet
     for kind in [CertificationKind::Renew, CertificationKind::Revoke] {
-        refused(act(&k, reviewer(), o.koid, TURNOVER, kind), "ONT-GOV-008");
+        refused(act(&k, reviewer(), o.koid, REVENUE, kind), "ONT-GOV-008");
     }
-    act(&k, reviewer(), o.koid, TURNOVER, CertificationKind::Certify).unwrap();
+    act(&k, reviewer(), o.koid, REVENUE, CertificationKind::Certify).unwrap();
     // certified already: renew it instead
     refused(
-        act(&k, reviewer(), o.koid, TURNOVER, CertificationKind::Certify),
+        act(&k, reviewer(), o.koid, REVENUE, CertificationKind::Certify),
         "ONT-GOV-008",
     );
-    act(&k, reviewer(), o.koid, TURNOVER, CertificationKind::Revoke).unwrap();
+    act(&k, reviewer(), o.koid, REVENUE, CertificationKind::Revoke).unwrap();
     refused(
-        act(&k, reviewer(), o.koid, TURNOVER, CertificationKind::Revoke),
+        act(&k, reviewer(), o.koid, REVENUE, CertificationKind::Revoke),
         "ONT-GOV-008",
     );
     refused(
-        act(&k, reviewer(), o.koid, TURNOVER, CertificationKind::Renew),
+        act(&k, reviewer(), o.koid, REVENUE, CertificationKind::Renew),
         "ONT-GOV-008",
     );
-    act(&k, reviewer(), o.koid, TURNOVER, CertificationKind::Certify).unwrap();
+    act(&k, reviewer(), o.koid, REVENUE, CertificationKind::Certify).unwrap();
     assert_eq!(records(&k).len(), 3);
 }
 
@@ -342,16 +339,12 @@ fn a_certification_names_an_element_that_exists() {
 fn a_changed_element_needs_renewal() {
     let (k, _) = kernel();
     let o = publish(&k, None, None, 0, &shop());
-    act(&k, reviewer(), o.koid, TURNOVER, CertificationKind::Certify).unwrap();
+    act(&k, reviewer(), o.koid, REVENUE, CertificationKind::Certify).unwrap();
 
     let mut other = shop();
     class(&mut other, "Invoice", &[]);
     let v2 = publish(&k, None, Some(o.koid), o.version, &other);
-    assert_eq!(
-        state(&k, o.koid, TURNOVER),
-        "certified",
-        "turnover untouched"
-    );
+    assert_eq!(state(&k, o.koid, REVENUE), "certified", "revenue untouched");
     let invoice = ("classes", "Invoice");
     act(&k, reviewer(), o.koid, invoice, CertificationKind::Certify).unwrap();
 
@@ -359,18 +352,18 @@ fn a_changed_element_needs_renewal() {
     changed
         .metrics
         .iter_mut()
-        .find(|m| m.id == "turnover")
+        .find(|m| m.id == "revenue")
         .unwrap()
         .description = Some("revenue net of refunds".into());
     let v3 = publish(&k, None, Some(o.koid), v2.version, &changed);
     let status = k
-        .certification(&admin(), &o.koid, "metrics", "turnover")
+        .certification(&admin(), &o.koid, "metrics", "revenue")
         .unwrap();
     assert_eq!(status.state, "stale");
     assert_eq!(status.ontology_version, Some(o.version));
-    act(&k, reviewer(), o.koid, TURNOVER, CertificationKind::Renew).unwrap();
+    act(&k, reviewer(), o.koid, REVENUE, CertificationKind::Renew).unwrap();
     let status = k
-        .certification(&admin(), &o.koid, "metrics", "turnover")
+        .certification(&admin(), &o.koid, "metrics", "revenue")
         .unwrap();
     assert_eq!(status.state, "certified");
     assert_eq!(status.ontology_version, Some(v3.version));
@@ -393,7 +386,7 @@ fn a_certification_stays_in_its_tenant() {
         &k,
         acme.clone(),
         o.koid,
-        TURNOVER,
+        REVENUE,
         CertificationKind::Certify,
     )
     .unwrap();
@@ -404,13 +397,13 @@ fn a_certification_stays_in_its_tenant() {
         "another tenant read it"
     );
     assert!(
-        k.certification(&globex, &o.koid, "metrics", "turnover")
+        k.certification(&globex, &o.koid, "metrics", "revenue")
             .is_err(),
         "another tenant read the status"
     );
-    assert!(act(&k, globex, o.koid, TURNOVER, CertificationKind::Revoke).is_err());
+    assert!(act(&k, globex, o.koid, REVENUE, CertificationKind::Revoke).is_err());
     assert_eq!(
-        k.certification(&acme, &o.koid, "metrics", "turnover")
+        k.certification(&acme, &o.koid, "metrics", "revenue")
             .unwrap()
             .state,
         "certified"
@@ -444,7 +437,7 @@ fn certification_matches_a_model_under_random_acts() {
             Some((false, exp, false)) if now >= exp => "expired",
             Some(_) => "certified",
         };
-        assert_eq!(state(&k, o.koid, TURNOVER), expected, "round {round}");
+        assert_eq!(state(&k, o.koid, REVENUE), expected, "round {round}");
         match next(5) {
             0 => {
                 let d = next(40 * DAY);
@@ -452,10 +445,10 @@ fn certification_matches_a_model_under_random_acts() {
                 now += d;
             }
             1 => {
-                // a new version that changes turnover's description, or leaves it alone
+                // a new version that changes revenue's description, or leaves it alone
                 let touch = next(2) == 0;
                 if touch {
-                    let m = def.metrics.iter_mut().find(|m| m.id == "turnover").unwrap();
+                    let m = def.metrics.iter_mut().find(|m| m.id == "revenue").unwrap();
                     m.description = Some(format!("round {round}"));
                 } else {
                     class(&mut def, &format!("C{round}"), &[]);
@@ -480,7 +473,7 @@ fn certification_matches_a_model_under_random_acts() {
                     }
                     _ => live,
                 };
-                let r = act(&k, reviewer(), o.koid, TURNOVER, kind);
+                let r = act(&k, reviewer(), o.koid, REVENUE, kind);
                 assert_eq!(
                     r.is_ok(),
                     ok,

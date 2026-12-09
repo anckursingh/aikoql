@@ -329,6 +329,9 @@ pub(crate) fn seal(
         if one.type_name == DECISION_TYPE && one.head.is_none() {
             return seal_review(one, now_millis, reads);
         }
+        if one.type_name == CERTIFICATION_TYPE && one.head.is_none() {
+            return seal_certification(one, now_millis, reads);
+        }
         return Err(refusal(&first));
     }
     let one = |ty: &str| {
@@ -584,6 +587,214 @@ fn seal_review(d: &mut Sealing<'_>, now_millis: u64, reads: &dyn SealReads) -> K
     props.insert("target_version".into(), Value::Int(proposal.version as i64));
     props.insert("state".into(), Value::Text(state_after(kind).into()));
     props.insert("decided_at".into(), Value::Int(now_millis as i64));
+    props.insert("evidence_digest".into(), Value::Text(sum));
+    Ok(())
+}
+
+/// The certification policy every certification record names.
+const CERTIFICATION_POLICY: &str = "certification";
+
+/// The newest certification record of one element.
+struct NewestCertification {
+    koid: KOID,
+    kind: Option<CertificationKind>,
+    kind_text: String,
+    sequence: i64,
+    ontology_version: Option<u64>,
+    expires_at: Option<u64>,
+    element_digest: Option<String>,
+}
+
+fn int(props: &PropertyMap, key: &str) -> Option<i64> {
+    match props.get(key) {
+        Some(Value::Int(i)) => Some(*i),
+        _ => None,
+    }
+}
+
+/// A digest of one element's definition, so a later version that changes it is noticed.
+fn element_digest(element: &PropertyMap) -> String {
+    let bytes = super::codec::encode_value(&Value::Map(element.clone()));
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// The newest record certifying `section`/`element` of `ontology`, by the sequence the kernel
+/// gave each record under its write lock.
+fn newest_certification(
+    reads: &dyn SealReads,
+    ontology: &KOID,
+    section: &str,
+    element: &str,
+) -> KResult<Option<NewestCertification>> {
+    let hex = ontology.to_hex();
+    let mut newest: Option<NewestCertification> = None;
+    for id in reads.referrers(ontology, CERTIFIES)? {
+        let Some(ko) = reads.head(&id)? else { continue };
+        let p = &ko.properties;
+        if ko.metadata.type_name != CERTIFICATION_TYPE
+            || text(p, "ontology").as_deref() != Some(&hex)
+            || text(p, "section").as_deref() != Some(section)
+            || text(p, "element").as_deref() != Some(element)
+        {
+            continue;
+        }
+        let Some(sequence) = int(p, "sequence") else {
+            continue;
+        };
+        if newest.as_ref().is_some_and(|n| n.sequence >= sequence) {
+            continue;
+        }
+        let kind_text = text(p, "kind").unwrap_or_default();
+        newest = Some(NewestCertification {
+            koid: id,
+            kind: CertificationKind::from_text(&kind_text),
+            kind_text,
+            sequence,
+            ontology_version: int(p, "ontology_version").map(|v| v as u64),
+            expires_at: int(p, "expires_at").map(|v| v as u64),
+            element_digest: text(p, "element_digest"),
+        });
+    }
+    Ok(newest)
+}
+
+/// An element's certification as of `now_millis`, against the element as `head` defines it.
+fn status_of(
+    newest: Option<&NewestCertification>,
+    current: Option<&PropertyMap>,
+    now_millis: u64,
+) -> KResult<CertificationStatus> {
+    let Some(n) = newest else {
+        return Ok(CertificationStatus {
+            state: "uncertified".into(),
+            record: None,
+            ontology_version: None,
+            expires_at: None,
+            diagnostics: vec![],
+        });
+    };
+    let mut diagnostics = vec![];
+    let state = match n.kind {
+        Some(CertificationKind::Revoke) => "revoked".to_string(),
+        Some(_) => {
+            let same = match current {
+                Some(el) => n.element_digest.as_deref() == Some(element_digest(el).as_str()),
+                None => false,
+            };
+            if !same {
+                "stale".into()
+            } else if n.expires_at.is_none_or(|t| now_millis >= t) {
+                diagnostics.push("ONT-GOV-006".to_string());
+                "expired".into()
+            } else {
+                "certified".into()
+            }
+        }
+        // a kind this server does not know: nothing may follow from it
+        None => n.kind_text.clone(),
+    };
+    Ok(CertificationStatus {
+        state,
+        record: Some(n.koid),
+        ontology_version: n.ontology_version,
+        expires_at: n.expires_at,
+        diagnostics,
+    })
+}
+
+/// The certification of `section`/`element` of the ontology `head` as of `now_millis`.
+pub(crate) fn certification_status(
+    reads: &dyn SealReads,
+    head: &KnowledgeObject,
+    section: &str,
+    element: &str,
+    now_millis: u64,
+) -> KResult<CertificationStatus> {
+    let newest = newest_certification(reads, &head.koid, section, element)?;
+    let current = super::evolution::element(&head.properties, section, element);
+    status_of(newest.as_ref(), current.as_ref(), now_millis)
+}
+
+/// Checks one certification act against the certifier, the element in the ontology's current
+/// version and the element's certification, and fills in its actor, the version it certified, its
+/// order, its time, its expiry and its digests.
+fn seal_certification(c: &mut Sealing<'_>, now_millis: u64, reads: &dyn SealReads) -> KResult<()> {
+    let gov = |code: &str| diagnostic_at(code, Some(&c.koid), "record");
+    let has = |r: &str| c.roles.iter().any(|x| x == r);
+    if has("agent") {
+        return Err(gov("ONT-GOV-007"));
+    }
+    if !(has("admin") || has(REVIEWER_ROLE)) {
+        return Err(gov("ONT-GOV-004"));
+    }
+    let ontology = text(c.props, "ontology")
+        .and_then(|t| KOID::from_hex(&t).ok())
+        .ok_or_else(|| refusal(&c.koid))?;
+    let (section, element) = match (text(c.props, "section"), text(c.props, "element")) {
+        (Some(s), Some(e)) => (s, e),
+        _ => return Err(refusal(&c.koid)),
+    };
+    let kind = text(c.props, "kind")
+        .and_then(|k| CertificationKind::from_text(&k))
+        .ok_or_else(|| gov("ONT-GOV-008"))?;
+    let head = reads
+        .head(&ontology)?
+        .filter(|h| h.metadata.type_name == ONTOLOGY_TYPE)
+        .ok_or_else(|| gov("ONT-GOV-008"))?;
+    let current = super::evolution::element(&head.properties, &section, &element);
+    let newest = newest_certification(reads, &ontology, &section, &element)?;
+    let state = status_of(newest.as_ref(), current.as_ref(), now_millis)?.state;
+    let follows = match kind {
+        CertificationKind::Certify => matches!(state.as_str(), "uncertified" | "revoked"),
+        CertificationKind::Renew | CertificationKind::Revoke => {
+            matches!(state.as_str(), "certified" | "expired" | "stale")
+        }
+    };
+    if !follows {
+        return Err(gov("ONT-GOV-008"));
+    }
+    let props = &mut *c.props;
+    props.remove("expires_at");
+    props.remove("element_digest");
+    if kind != CertificationKind::Revoke {
+        // only an element of the current version is certified
+        let el = current.ok_or_else(|| gov("ONT-GOV-008"))?;
+        if text(props, "level").is_none_or(|l| l.trim().is_empty()) {
+            return Err(KError::InvalidObject(
+                "a certification needs a level".into(),
+            ));
+        }
+        let expires = int(props, "valid_for")
+            .filter(|v| *v > 0)
+            .and_then(|v| (now_millis as i64).checked_add(v))
+            .ok_or_else(|| {
+                KError::InvalidObject("a certification needs a positive validity".into())
+            })?;
+        props.insert("expires_at".into(), Value::Int(expires));
+        props.insert("element_digest".into(), Value::Text(element_digest(&el)));
+    }
+    let evidence = evidence_ids(props, &c.koid)?;
+    let sequence = newest.map_or(1, |n| n.sequence + 1);
+    let version = head.version.to_string();
+    let sum = digest(
+        &[
+            &ontology.to_hex(),
+            &version,
+            &section,
+            &element,
+            kind.as_str(),
+        ],
+        &evidence,
+    );
+    props.insert("actor".into(), Value::Text(c.actor.to_string()));
+    props.insert("policy".into(), Value::Text(CERTIFICATION_POLICY.into()));
+    props.insert("policy_version".into(), Value::Int(1));
+    props.insert("ontology_version".into(), Value::Int(head.version as i64));
+    props.insert("sequence".into(), Value::Int(sequence));
+    props.insert("certified_at".into(), Value::Int(now_millis as i64));
     props.insert("evidence_digest".into(), Value::Text(sum));
     Ok(())
 }
