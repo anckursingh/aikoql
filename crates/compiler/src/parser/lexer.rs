@@ -364,6 +364,20 @@ mod tests {
     }
 
     #[test]
+    fn a_hyphen_before_the_namespace_joins_the_name_too() {
+        // a source may be named crm-prod; its imported types are crm-prod:<table>
+        let ts = tokens("MATCH crm-prod:customers RETURN *");
+        assert_eq!(ts[1], Token::Ident("crm-prod:customers".into()), "{ts:?}");
+        let ts = tokens("MATCH a-b-c:t-1 RETURN *");
+        assert_eq!(ts[1], Token::Ident("a-b-c:t-1".into()), "{ts:?}");
+        // no ':' ahead in the word: still an operator error
+        let ts = tokens("MATCH a-b RETURN x:y");
+        assert_eq!(ts[1], Token::Ident("a".into()), "{ts:?}");
+        let ts = tokens("MATCH a-:t RETURN *");
+        assert_eq!(ts[1], Token::Ident("a".into()), "{ts:?}");
+    }
+
+    #[test]
     fn lex_similar_traverse() {
         let ts = tokens("MATCH Person SIMILAR TO \"John\" TRAVERSE managed_by RETURN explain");
         assert_eq!(ts[0], Token::Match);
