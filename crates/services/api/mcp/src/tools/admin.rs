@@ -76,7 +76,9 @@ pub(crate) fn tool_storage_checkpoint(
     Ok(json!({"generation": c.generation}))
 }
 
-pub(crate) fn tool_metrics(k: &Kernel) -> Result<J, String> {
+/// `args` are the call's: the per-type breakdown counts every tenant's types, so it is given only to
+/// an admin confined to no tenant, or the local operator.
+pub(crate) fn tool_metrics(k: &Kernel, args: &J) -> Result<J, String> {
     let (seq, _audit) = k.journal_head().map_err(|e| e.to_string())?;
     let heads = k.scan_heads().map_err(|e| e.to_string())?;
     let active = heads
@@ -106,7 +108,12 @@ pub(crate) fn tool_metrics(k: &Kernel) -> Result<J, String> {
         }
     }
     // Type-level breakdown (ponytail: O(n) scan; add type index if slow).
-    let types = k.list_types().map_err(|e| e.to_string())?;
+    let platform = crate::session::platform_caller(args) && args.get("tenant").is_none();
+    let types = if platform {
+        k.list_types().map_err(|e| e.to_string())?
+    } else {
+        Vec::new()
+    };
     let system = Subject::with_roles("system", &["admin"]);
     let mut by_type = serde_json::Map::new();
     for t in &types {
@@ -118,7 +125,7 @@ pub(crate) fn tool_metrics(k: &Kernel) -> Result<J, String> {
         .get()
         .map(|start| start.elapsed().as_secs_f64())
         .unwrap_or(0.0);
-    Ok(json!({
+    let mut out = json!({
         "journal_seq": seq,
         "total_objects": heads.len(),
         "active_objects": active,
@@ -132,7 +139,11 @@ pub(crate) fn tool_metrics(k: &Kernel) -> Result<J, String> {
         },
         "by_type": by_type,
         "masked_objects_served": k.masked_objects_served(),
-    }))
+    });
+    if !platform {
+        out.as_object_mut().map(|o| o.remove("by_type"));
+    }
+    Ok(out)
 }
 
 // ---------------------------------------------------------------------------

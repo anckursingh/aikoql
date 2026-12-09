@@ -1,0 +1,23 @@
+   Compiling aikoql v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/rest-tenant/crates/services/api/mcp)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.37s
+     Running tests/rest_tenants.rs (target/debug/deps/rest_tenants-18a89333418f2300)
+
+running 1 test
+test a_user_reaches_only_the_tenants_they_were_given ... FAILED
+
+failures:
+
+---- a_user_reaches_only_the_tenants_they_were_given stdout ----
+
+thread 'a_user_reaches_only_the_tenants_they_were_given' (31373566) panicked at crates/services/api/mcp/tests/rest_tenants.rs:345:5:
+{"query":"MATCH Canary RETURN *","operators":[" 0: Scan                   [FullScan]"],"operator_count":1,"cost":[" 0: Scan [FullScan] rows=? cpu=?","statistics: none"]}
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    a_user_reaches_only_the_tenants_they_were_given
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.24s
+
+error: test failed, to rerun pass `-p aikoql --test rest_tenants`
+EXIT=101

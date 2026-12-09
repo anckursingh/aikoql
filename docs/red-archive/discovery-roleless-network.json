@@ -1,0 +1,9 @@
+{
+  "id": "discovery-roleless-network",
+  "pre_fix_commit": "eabe9400baaeb7b37a5138358c14506630ecb061",
+  "command": "cargo test -p aikoql --bin aikoql m2_a_non_admin",
+  "captured_at": "2026-12-08T23:32:25Z",
+  "captured_head": "eabe9400baaeb7b37a5138358c14506630ecb061",
+  "exit_code": 101,
+  "note": "Discovery treated any caller with no roles as the local stdio operator. Over REST an admin can set a user's roles to none; only the route's role gate kept that user from discovering every tenant. A network call (the server marks it confine_paths) with no roles now sees only untenanted objects."
+}

@@ -64,6 +64,12 @@ pub fn route_v1(
         }
     }
 
+    // the tenant a call names is checked against the signed-in user before any route runs
+    let tenant = match tenant_gate(method, path, &folded_body, token.as_deref(), sessions) {
+        Ok(t) => t,
+        Err((code, body)) => return json_response(code, &body),
+    };
+
     let result: Result<J, String> = route_inner(
         method,
         path,
@@ -72,6 +78,7 @@ pub fn route_v1(
         db_path,
         sessions,
         token.as_deref(),
+        tenant.as_deref(),
         admin,
     );
 
@@ -140,6 +147,7 @@ fn route_inner(
     db_path: &str,
     sessions: &Mutex<HashMap<String, crate::HttpSession>>,
     token: Option<&str>,
+    tenant: Option<&str>,
     admin: Option<&dyn aikoql_storage_v2::engine::StorageAdminApi>,
 ) -> Result<J, String> {
     let need_auth = || check_auth(token, sessions);
@@ -148,7 +156,17 @@ fn route_inner(
             serde_json::from_str(body).unwrap_or(J::Null),
             token,
             sessions,
+            tenant,
         )
+    };
+    // the session's subject, confined to the checked tenant
+    let scoped = || {
+        crate::http::validate_token(token, sessions)
+            .map(|s| match tenant {
+                Some(t) => s.in_tenant(t),
+                None => s,
+            })
+            .ok_or("login required")
     };
 
     // routes match on the path alone; the graph route reads the query string itself
@@ -157,7 +175,8 @@ fn route_inner(
         // metrics, and login live in the root-level handler.
         ("GET", "/api/v1/openapi.json") => openapi_spec(),
         ("GET", "/api/v1/abi-version") => tool_abi_version(k),
-        ("GET", "/api/v1/metrics-info") => tool_metrics(k),
+        // the caller's live roles decide whether it sees the per-type breakdown
+        ("GET", "/api/v1/metrics-info") => tool_metrics(k, &args()),
         ("GET", "/api/v1/audit") => {
             need_auth()?;
             tool_audit_report(k)
@@ -202,6 +221,16 @@ fn route_inner(
             need_auth()?;
             Ok(crate::chat::chat_status())
         }
+        ("GET", "/api/v1/tenants") => {
+            need_auth()?;
+            // what the console offers in its tenant picker: an admin every tenant the data
+            // holds, anyone else the tenants they were given
+            let tenants = match tenant_access(token, sessions) {
+                Some(TenantAccess::Only(ts)) => ts,
+                _ => tenants_in_data(k)?,
+            };
+            Ok(json!({ "tenants": tenants }))
+        }
         ("GET", "/api/v1/ontology") => {
             need_auth()?;
             tool_get_ontology(k, &args())
@@ -221,13 +250,13 @@ fn route_inner(
 
         ("GET", p) if p.starts_with("/api/v1/schema") => {
             need_auth()?;
-            schema_endpoint(k).and_then(|s| serde_json::from_str(&s).map_err(|e| e.to_string()))
+            schema_endpoint(k, &scoped()?)
+                .and_then(|s| serde_json::from_str(&s).map_err(|e| e.to_string()))
         }
         ("GET", p) if p.starts_with("/api/v1/graph") => {
             need_auth()?;
-            // P3-M1 (auth006): graph executes as the session principal.
-            let subj = crate::http::validate_token(token, sessions).ok_or("login required")?;
-            graph_api(k, path, &subj)
+            // P3-M1 (auth006): graph executes as the session principal, in the checked tenant.
+            graph_api(k, path, &scoped()?)
                 .and_then(|s| serde_json::from_str(&s).map_err(|e| e.to_string()))
         }
 
@@ -273,17 +302,26 @@ fn route_inner(
         ("GET", p) if p.starts_with("/api/v1/explain/") => {
             need_auth()?;
             let hex = p.strip_prefix("/api/v1/explain/").unwrap_or("");
-            tool_explain(k, &with_principal(json!({"koid": hex}), token, sessions))
+            tool_explain(
+                k,
+                &with_principal(json!({"koid": hex}), token, sessions, tenant),
+            )
         }
         ("GET", p) if p.starts_with("/api/v1/get/") => {
             need_auth()?;
             let hex = p.strip_prefix("/api/v1/get/").unwrap_or("");
-            tool_get(k, &with_principal(json!({"koid": hex}), token, sessions))
+            tool_get(
+                k,
+                &with_principal(json!({"koid": hex}), token, sessions, tenant),
+            )
         }
         ("GET", p) if p.starts_with("/api/v1/trace/") => {
             need_auth()?;
             let hex = p.strip_prefix("/api/v1/trace/").unwrap_or("");
-            tool_trace(k, &with_principal(json!({"koid": hex}), token, sessions))
+            tool_trace(
+                k,
+                &with_principal(json!({"koid": hex}), token, sessions, tenant),
+            )
         }
 
         ("POST", "/api/v1/remember") => {
@@ -454,7 +492,7 @@ fn route_inner(
                 .unwrap_or("");
             tool_document_status(
                 k,
-                &with_principal(json!({"koid": koid_hex}), token, sessions),
+                &with_principal(json!({"koid": koid_hex}), token, sessions, tenant),
                 db_path,
             )
         }
@@ -609,6 +647,7 @@ pub fn route_admin(
                         "sub": u.sub,
                         "name": u.name,
                         "roles": u.roles,
+                        "tenants": u.tenants,
                         "created_at": u.created_at,
                     })
                 })
@@ -650,8 +689,25 @@ pub fn route_admin(
             if roles.is_empty() {
                 roles = vec!["viewer".to_string()];
             }
-            match with_store(|s| s.upsert_oidc_user(sub, name, &roles)) {
-                Ok(()) => json_response(200, &json!({"data": {"sub": sub, "roles": roles}})),
+            // checked before anything is written, so a refused create leaves no row
+            let tenants = match j.get("tenants") {
+                None => None,
+                Some(t) => match tenants_of_json(t) {
+                    Ok(t) => Some(t),
+                    Err(r) => return r,
+                },
+            };
+            match with_store(|s| {
+                s.upsert_oidc_user(sub, name, &roles)?;
+                if let Some(t) = &tenants {
+                    s.set_tenants(sub, t)?;
+                }
+                s.tenants_of(sub)
+            }) {
+                Ok(t) => json_response(
+                    200,
+                    &json!({"data": {"sub": sub, "roles": roles, "tenants": t.unwrap_or_default()}}),
+                ),
                 Err(r) => r,
             }
         }
@@ -693,8 +749,54 @@ pub fn route_admin(
                 Err(r) => r,
             }
         }
+        ("PUT", p) if p.starts_with("/api/users/") && p.ends_with("/tenants") => {
+            if let Err(r) = admin_only(token, sessions) {
+                return r;
+            }
+            let sub = p
+                .trim_start_matches("/api/users/")
+                .trim_end_matches("/tenants");
+            let j: J = match serde_json::from_str(body) {
+                Ok(j) => j,
+                Err(e) => return err(400, format!("bad JSON: {e}")),
+            };
+            let tenants = match j.get("tenants").map(tenants_of_json) {
+                Some(Ok(t)) => t,
+                Some(Err(r)) => return r,
+                None => return err(400, "missing tenants".into()),
+            };
+            match with_store(|s| {
+                Ok(if s.set_tenants(sub, &tenants)? {
+                    s.tenants_of(sub)?
+                } else {
+                    None
+                })
+            }) {
+                Ok(Some(t)) => json_response(200, &json!({"data": {"sub": sub, "tenants": t}})),
+                Ok(None) => json_response(404, &json!({"error": "user not found"})),
+                Err(r) => r,
+            }
+        }
         _ => json_response(404, &json!({"error": "Not Found"})),
     }
+}
+
+/// A wire `tenants` value: a list of valid tenant names, or a 400 that says what a name may be.
+fn tenants_of_json(v: &J) -> Result<Vec<String>, (String, String, String)> {
+    let bad = || {
+        json_response(
+            400,
+            &json!({"error": "tenants must be a list of names of 1 to 128 characters, with no control characters or surrounding spaces, outside aikoql:"}),
+        )
+    };
+    v.as_array()
+        .ok_or_else(bad)?
+        .iter()
+        .map(|t| match t.as_str() {
+            Some(t) if crate::users::valid_tenant(t) => Ok(t.to_string()),
+            _ => Err(bad()),
+        })
+        .collect()
 }
 
 /// Task 8: the wire `roles` array of a user-route body — strings only.
@@ -933,27 +1035,135 @@ fn with_principal(
     mut a: J,
     token: Option<&str>,
     sessions: &Mutex<HashMap<String, crate::HttpSession>>,
+    tenant: Option<&str>,
 ) -> J {
     // REST is a network surface: the server, not the body, decides this
     if !a.is_object() {
         a = json!({});
     }
     a["confine_paths"] = json!(true);
-    if let Some(tok) = token {
-        let sessions = sessions.lock().unwrap(); // justified: Mutex poison is unrecoverable
-        if let Some(s) = sessions.get(tok) {
-            let obj = match a.as_object_mut() {
-                Some(o) => o,
-                None => {
-                    a = json!({});
-                    a.as_object_mut().expect("fresh json object") // justified: literal json! object — as_object_mut cannot fail
-                }
-            };
-            obj.insert("subject".into(), json!(s.username.clone()));
-            obj.insert("roles".into(), json!(s.roles.clone()));
+    let Some(o) = a.as_object_mut() else {
+        unreachable!("made an object above")
+    };
+    // the roles the user store holds now, not those of sign-in: a demotion reaches every tool
+    // and without a live session the body names no one: the identity is never the caller's to write
+    match crate::http::validate_token(token, sessions) {
+        Some(s) => {
+            o.insert("subject".into(), json!(s.name));
+            o.insert("roles".into(), json!(s.roles));
+        }
+        None => {
+            o.remove("subject");
+            o.remove("roles");
         }
     }
+    // the tenant the gate checked, and no other: a tool reads exactly what was allowed
+    match tenant {
+        Some(t) => o.insert("tenant".into(), json!(t)),
+        None => o.remove("tenant"),
+    };
     a
+}
+
+/// Every tenant a live object belongs to, sorted.
+fn tenants_in_data(k: &Kernel) -> Result<Vec<String>, String> {
+    let ctx = crate::KnowledgeContext::from(crate::Subject::with_roles("tenant-list", &["admin"]));
+    let mut out = std::collections::BTreeSet::new();
+    for (koid, _, _, state) in k.scan_heads().map_err(|e| e.to_string())? {
+        if state == crate::LifecycleState::Deleted {
+            continue;
+        }
+        if let Ok(ko) = k.get(ctx.clone(), &koid) {
+            // the server's own namespace (its catalog) is not a tenant anyone picks
+            if let Some(t) = ko.metadata.tenant.filter(|t| !t.starts_with("aikoql:")) {
+                out.insert(t);
+            }
+        }
+    }
+    Ok(out.into_iter().collect())
+}
+
+/// What tenants a session may name: any (an admin, by live roles) or only those an admin gave
+/// the user. Both are read on every call, so a change applies to the next request. A user the
+/// store does not hold, or a store that cannot be read, has none.
+enum TenantAccess {
+    Any,
+    Only(Vec<String>),
+}
+
+fn tenant_access(
+    token: Option<&str>,
+    sessions: &Mutex<HashMap<String, crate::HttpSession>>,
+) -> Option<TenantAccess> {
+    let roles = crate::http::live_roles(token, sessions)?;
+    if roles.iter().any(|r| r == "admin") {
+        return Some(TenantAccess::Any);
+    }
+    // justified: Mutex poison is unrecoverable
+    let user = sessions.lock().unwrap().get(token?)?.username.clone();
+    let tenants = crate::session::users()
+        // justified: Mutex poison is unrecoverable
+        .and_then(|s| s.lock().unwrap().tenants_of(&user).ok().flatten())
+        .unwrap_or_default();
+    Some(TenantAccess::Only(tenants))
+}
+
+/// The tenant a call names. A GET names it in its query string, once; anything else in its JSON
+/// body, as a non-empty string (null is none). An empty query value is none, as the console
+/// sends it.
+pub(crate) fn requested_tenant(
+    method: &str,
+    path: &str,
+    body: &J,
+) -> Result<Option<String>, &'static str> {
+    let in_query: Vec<String> = path
+        .split_once('?')
+        .map(|(_, q)| q)
+        .unwrap_or("")
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .filter(|(k, _)| *k == "tenant")
+        .map(|(_, v)| crate::http::url_decode(v))
+        .collect();
+    if method == "GET" {
+        return match in_query.as_slice() {
+            [] => Ok(None),
+            [t] if t.is_empty() => Ok(None),
+            [t] => Ok(Some(t.clone())),
+            _ => Err("invalid tenant: name one tenant"),
+        };
+    }
+    if !in_query.is_empty() {
+        return Err("invalid tenant: name the tenant in the request body");
+    }
+    match body.get("tenant") {
+        None | Some(J::Null) => Ok(None),
+        Some(J::String(t)) if !t.is_empty() => Ok(Some(t.clone())),
+        Some(_) => Err("invalid tenant: must be a non-empty string when provided"),
+    }
+}
+
+/// The REST tenant check: the tenant a call names (see [`requested_tenant`]), if the signed-in
+/// user may use it. A call with no session passes through, to be refused by its route.
+pub(crate) fn tenant_gate(
+    method: &str,
+    path: &str,
+    body: &str,
+    token: Option<&str>,
+    sessions: &Mutex<HashMap<String, crate::HttpSession>>,
+) -> Result<Option<String>, (u16, J)> {
+    let body: J = serde_json::from_str(body).unwrap_or(J::Null);
+    let tenant = requested_tenant(method, path, &body).map_err(|e| (400, json!({ "error": e })))?;
+    if let (Some(t), Some(access)) = (&tenant, tenant_access(token, sessions)) {
+        let allowed = match access {
+            TenantAccess::Any => true,
+            TenantAccess::Only(ts) => ts.contains(t),
+        };
+        if !allowed {
+            return Err((403, json!({"error": "tenant not allowed"})));
+        }
+    }
+    Ok(tenant)
 }
 
 fn openapi_spec() -> Result<J, String> {
@@ -974,6 +1184,7 @@ fn openapi_spec() -> Result<J, String> {
             "/backup": {"post": {"summary": "Create backup"}},
             "/restore": {"post": {"summary": "PITR restore"}},
             "/schema": {"get": {"summary": "Schema discovery"}},
+            "/tenants": {"get": {"summary": "Tenants the caller may name"}},
             "/graph": {"get": {"summary": "Graph data"}},
             "/openapi.json": {"get": {"summary": "This spec"}},
         }
@@ -2085,15 +2296,32 @@ mod tests {
             json!({"koid": "x", "subject": "hacker", "roles": ["hacker"]}),
             Some("tok"),
             &sessions,
+            None,
         );
         assert_eq!(a["subject"], "admin");
         assert_eq!(a["roles"], json!(["admin"]));
-        // No token → body untouched.
-        let a = with_principal(json!({"subject": "hacker"}), None, &sessions);
-        assert_eq!(a["subject"], "hacker");
-        // Unknown token → body untouched.
-        let a = with_principal(json!({"subject": "hacker"}), Some("bogus"), &sessions);
-        assert_eq!(a["subject"], "hacker");
+        // No session (no token, an unknown one, an expired one) → the body names no one either.
+        sessions.lock().unwrap().insert(
+            "old".into(),
+            crate::HttpSession {
+                username: "admin".into(),
+                roles: vec!["admin".into()],
+                created: std::time::Instant::now(),
+                ttl_secs: 0,
+            },
+        );
+        for tok in [None, Some("bogus"), Some("old")] {
+            let a = with_principal(
+                json!({"subject": "admin", "roles": ["admin"]}),
+                tok,
+                &sessions,
+                None,
+            );
+            assert!(
+                a.get("subject").is_none() && a.get("roles").is_none(),
+                "{tok:?}: {a}"
+            );
+        }
     }
 
     #[test]
@@ -2105,9 +2333,9 @@ mod tests {
             json!({"memory_dir": "/etc"}),
         ] {
             // with no token, an unknown token: the flag is set by the server regardless
-            let a = with_principal(body.clone(), None, &sessions);
+            let a = with_principal(body.clone(), None, &sessions, None);
             assert_eq!(a["confine_paths"], json!(true), "{body}");
-            let a = with_principal(body, Some("bogus"), &sessions);
+            let a = with_principal(body, Some("bogus"), &sessions, None);
             assert_eq!(a["confine_paths"], json!(true));
         }
     }
@@ -2443,36 +2671,52 @@ mod tests {
         m3_cleanup(k, db);
     }
 
-    /// Every `(method, path)` the router matches, read from this file so a new route is covered
-    /// without editing the test. A prefix route gets a sample path under its prefix.
-    fn every_route() -> Vec<(String, String)> {
-        let src = include_str!("api_rest.rs");
-        let body = &src[src.find("fn route_inner(").unwrap()..src.find("fn check_auth(").unwrap()];
-        let mut out = Vec::new();
-        for line in body.lines().map(str::trim) {
-            let Some(rest) = line.strip_prefix("(\"") else {
-                continue;
-            };
-            let Some((method, rest)) = rest.split_once("\", ") else {
-                continue;
-            };
-            let path = if let Some(p) = rest.strip_prefix('"') {
-                p.split('"').next().unwrap().to_string()
-            } else if let Some(i) = rest.find("starts_with(\"") {
-                let prefix = rest[i + 13..].split('"').next().unwrap();
-                let mut p = format!("{}{}", prefix, if prefix.ends_with('/') { "x" } else { "" });
-                if rest.contains("ends_with(\"/status\")") {
-                    p.push_str("/status");
-                }
-                p
-            } else {
-                continue;
-            };
-            if path.starts_with("/api/v1/") {
-                out.push((method.to_string(), path));
-            }
+    // every `(method, path)` the router matches, read from this file: a new route is covered
+    // without editing the test
+    include!("../tests/common/routes.rs");
+
+    /// A router in the shape rustfmt gives the real one.
+    fn router(arms: &str) -> String {
+        format!(
+            "fn route_inner() {{\n    match (method, path) {{\n{arms}        _ => Err(\"Not Found\".into()),\n    }}\n}}\nfn check_auth() {{}}\n"
+        )
+    }
+
+    #[test]
+    fn the_route_reader_reads_an_arm_rustfmt_wraps() {
+        // a guard wrapped onto its own line, and a pattern split across lines
+        let src = router(
+            "        (\"GET\", p)\n            if p.starts_with(\"/api/v1/wrapped/\") =>\n        {\n            x()\n        }\n        (\n            \"POST\",\n            \"/api/v1/split\",\n        ) => y(),\n",
+        );
+        assert_eq!(
+            every_route(&src),
+            vec![
+                ("GET".to_string(), "/api/v1/wrapped/x".to_string()),
+                ("POST".to_string(), "/api/v1/split".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_route_reader_refuses_an_arm_of_alternatives() {
+        // read as its first route only, the others would go unchecked: refused on one line or wrapped
+        for arm in [
+            "        (\"GET\", \"/api/v1/a\") | (\"POST\", \"/api/v1/b\") => z(),\n",
+            "        (\"GET\", \"/api/v1/a\")\n        | (\"POST\", \"/api/v1/b\") => z(),\n",
+        ] {
+            let src = router(arm);
+            let read = std::panic::catch_unwind(|| every_route(&src));
+            assert!(read.is_err(), "{arm:?} was read as {read:?}");
         }
-        out
+    }
+
+    #[test]
+    #[should_panic(expected = "cannot read the route")]
+    fn the_route_reader_refuses_an_arm_it_cannot_read() {
+        // a path built at run time: the reader cannot know it, so it must not skip it
+        every_route(&router(
+            "        (\"GET\", p) if p == dynamic_path() => z(),\n",
+        ));
     }
 
     #[test]
@@ -2482,7 +2726,7 @@ mod tests {
             "/api/v1/abi-version",
             "/api/v1/metrics-info",
         ];
-        let routes = every_route();
+        let routes = every_route(include_str!("api_rest.rs"));
         assert!(
             routes.len() > 90,
             "the route table was not read: {routes:?}"
@@ -2516,6 +2760,161 @@ mod tests {
             "served without a session:\n{}",
             open.join("\n")
         );
+    }
+
+    // ---- the tenant gate under fuzzed requests ----
+
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 >> 12;
+            self.0 ^= self.0 << 25;
+            self.0 ^= self.0 >> 27;
+            self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
+        }
+        fn below(&mut self, n: usize) -> usize {
+            (self.next() % n as u64) as usize
+        }
+    }
+
+    const NAMES: &[&str] = &[
+        "acme",
+        "ACME",
+        " acme",
+        "acme ",
+        "zq-hidden",
+        "a b",
+        "a+b",
+        "é",
+        "\u{0}",
+        "",
+        "aikoql:catalog",
+        "%",
+        "%zz",
+        "%e9",
+        "%FF",
+        "&",
+        "=",
+        "tenant",
+        "\u{202e}acme",
+    ];
+
+    fn encode(r: &mut Rng, v: &str) -> String {
+        match r.below(3) {
+            0 => v.to_string(),
+            1 => v.bytes().map(|b| format!("%{b:02X}")).collect(),
+            _ => v.replace(' ', "+"),
+        }
+    }
+
+    /// The reference reading of a GET's tenant: the values of the pairs whose key is exactly
+    /// `tenant`; two or more is a refusal, an empty one is none.
+    fn oracle_get(path: &str) -> Result<Option<String>, u16> {
+        let vals: Vec<String> = path
+            .split_once('?')
+            .map_or("", |(_, q)| q)
+            .split('&')
+            .filter_map(|p| p.split_once('='))
+            .filter(|(k, _)| *k == "tenant")
+            .map(|(_, v)| crate::http::url_decode(v))
+            .collect();
+        match vals.as_slice() {
+            [] => Ok(None),
+            [v] if v.is_empty() => Ok(None),
+            [v] => Ok(Some(v.clone())),
+            _ => Err(400),
+        }
+    }
+
+    #[test]
+    fn the_tenant_gate_reads_every_request_one_way_and_tools_get_what_it_checked() {
+        let sessions = Mutex::new(HashMap::new());
+        for (tok, role) in [("adm", "admin"), ("vw", "viewer")] {
+            sessions.lock().unwrap().insert(
+                tok.into(),
+                crate::HttpSession {
+                    username: tok.into(),
+                    roles: vec![role.into()],
+                    created: std::time::Instant::now(),
+                    ttl_secs: 86_400,
+                },
+            );
+        }
+        for seed in 0..2000u64 {
+            let mut r = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+            let name = |r: &mut Rng| NAMES[r.below(NAMES.len())].to_string();
+            // a query string of tenant pairs, look-alike keys and noise, in any order
+            let mut pairs = Vec::new();
+            for _ in 0..r.below(5) {
+                let v = name(&mut r);
+                pairs.push(match r.below(7) {
+                    0..=2 => format!("tenant={}", encode(&mut r, &v)),
+                    3 => format!("Tenant={}", encode(&mut r, &v)),
+                    4 => "tenant".to_string(),
+                    5 => format!("token=x&query={}", encode(&mut r, &v)),
+                    _ => format!("tenant%3D{v}"),
+                });
+            }
+            let path = format!("/api/v1/ontology?{}", pairs.join("&"));
+            // a body whose tenant is any JSON value, sometimes named twice
+            let value = match r.below(6) {
+                0 => json!(name(&mut r)),
+                1 => J::Null,
+                2 => json!(r.below(10)),
+                3 => json!([name(&mut r)]),
+                4 => json!({"t": name(&mut r)}),
+                _ => json!(true),
+            };
+            let body = if r.below(4) == 0 {
+                format!(r#"{{"tenant":"acme","tenant":{value}}}"#)
+            } else {
+                json!({ "tenant": value, "koid": "x" }).to_string()
+            };
+            for (tok, admin) in [("adm", true), ("vw", false)] {
+                let decide = |want: Result<Option<String>, u16>| match want {
+                    Ok(Some(_)) if !admin => Err(403),
+                    w => w,
+                };
+                // GET: the query string, read exactly as the reference reads it
+                let got = tenant_gate("GET", &path, "", Some(tok), &sessions).map_err(|e| e.0);
+                assert_eq!(
+                    got,
+                    decide(oracle_get(&path)),
+                    "seed {seed} {tok} GET {path:?}"
+                );
+                // POST: the body's last `tenant`; one in the query string is refused
+                let parsed: J = serde_json::from_str(&body).unwrap();
+                let want = match parsed.get("tenant") {
+                    None | Some(J::Null) => Ok(None),
+                    Some(J::String(t)) if !t.is_empty() => Ok(Some(t.clone())),
+                    Some(_) => Err(400),
+                };
+                let got = tenant_gate(
+                    "POST",
+                    "/api/v1/ontology/validate",
+                    &body,
+                    Some(tok),
+                    &sessions,
+                )
+                .map_err(|e| e.0);
+                assert_eq!(got, decide(want), "seed {seed} {tok} POST {body}");
+                if oracle_get(&path) != Ok(None) {
+                    let got =
+                        tenant_gate("POST", &path, &body, Some(tok), &sessions).map_err(|e| e.0);
+                    assert_eq!(got, Err(400), "seed {seed} {tok} POST with a query tenant");
+                }
+                // whatever passed is exactly what the tool reads
+                if let Ok(checked) = got {
+                    let args =
+                        with_principal(parsed.clone(), Some(tok), &sessions, checked.as_deref());
+                    assert_eq!(
+                        args.get("tenant").and_then(|t| t.as_str()),
+                        checked.as_deref(),
+                        "seed {seed} {tok}: {body}"
+                    );
+                }
+            }
+        }
     }
 
     // ---- source schema discovery routes ----

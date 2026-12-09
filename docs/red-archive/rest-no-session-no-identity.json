@@ -1,0 +1,9 @@
+{
+  "id": "rest-no-session-no-identity",
+  "pre_fix_commit": "7f7411d62ca5b9138519318c81997f90661a7ecc",
+  "command": "cargo test -p aikoql --bin aikoql with_principal_token_overrides_body",
+  "captured_at": "2026-12-08T23:21:30Z",
+  "captured_head": "7f7411d62ca5b9138519318c81997f90661a7ecc",
+  "exit_code": 101,
+  "note": "Without a live session (no token, an unknown or an expired one) the REST helper left the subject and roles the request body supplied, so any route that ran without its own session check would have run as whoever the body named."
+}

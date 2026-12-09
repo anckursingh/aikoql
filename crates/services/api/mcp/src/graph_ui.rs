@@ -124,7 +124,7 @@ body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; b
     <div id="query-panel">
       <textarea id="query-text" placeholder="MATCH Person RETURN *&#10;CREATE Note body == &quot;hello&quot;&#10;MATCH note WHERE body == &quot;hello&quot; RETURN *">MATCH Person RETURN *</textarea>
       <button id="query-run-btn" onclick="runQuery()">▶ Run Query</button>
-      <button style="margin-top:4px;padding:6px;background:#44475a;color:#e0e0e0;border:none;border-radius:4px;cursor:pointer;font-size:11px;width:100%;" onclick="explainQuery()">🔍 Explain Plan</button>
+      <button style="margin-top:4px;padding:6px;background:#44475a;color:#e0e0e0;border:none;border-radius:4px;cursor:pointer;font-size:11px;width:100%;" onclick="explainQuery()">Explain Plan</button>
       <div id="query-results"></div>
     </div>
   </div>

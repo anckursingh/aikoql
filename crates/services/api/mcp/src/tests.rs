@@ -1450,6 +1450,64 @@ fn m2_unscoped_admin_discovery_still_sees_every_tenant() {
 }
 
 #[test]
+fn m2_a_non_admin_without_a_tenant_discovers_only_untenanted_types() {
+    // an editor may discover, but naming no tenant is the global scope, not every tenant's
+    let k = m2_kernel("m2nonadmin");
+    m2_put(&k, "alpha_doc", Some("tenant-a"));
+    m2_put(&k, "shared_doc", None);
+    let editor = serde_json::json!({"subject": "bob", "roles": ["editor"], "preview": true});
+    let got = m2_types(&crate::tools::tool_discover_ontology(&k, &editor).expect("discover"));
+    assert_eq!(got, vec!["shared_doc".to_string()], "ontology: {got:?}");
+    let schema = crate::tools::tool_discover_schema(&k, &editor).expect("schema");
+    assert_eq!(
+        schema["types"],
+        serde_json::json!(["shared_doc"]),
+        "schema: {schema}"
+    );
+    // no roles over REST (which confines paths) is no one, not the operator
+    let rest = serde_json::json!({"roles": [], "confine_paths": true, "preview": true});
+    let got = m2_types(&crate::tools::tool_discover_ontology(&k, &rest).expect("discover"));
+    assert_eq!(
+        got,
+        vec!["shared_doc".to_string()],
+        "roleless REST: {got:?}"
+    );
+    // the local operator (no roles, over stdio) keeps the platform view
+    let operator = serde_json::json!({"preview": true});
+    let got = m2_types(&crate::tools::tool_discover_ontology(&k, &operator).expect("discover"));
+    assert!(got.contains(&"alpha_doc".to_string()), "{got:?}");
+}
+
+#[test]
+fn the_metrics_type_breakdown_is_only_for_the_platform_view() {
+    // it counts every tenant's types: an admin of no one tenant, or the local operator, sees it
+    let k = m2_kernel("metrics-by-type");
+    m2_put(&k, "zq_hidden_doc", Some("tenant-a"));
+    let txns: crate::tools::txn::TxnRegistry = Default::default();
+    let shown = |args: serde_json::Value| {
+        let mut session = crate::session::McpSession::default();
+        let out =
+            crate::tool_registry::call_tool(&k, "metrics", &args, "", &mut session, None, &txns)
+                .unwrap_or_else(|e| panic!("{args}: {e:?}"));
+        serde_json::to_string(&out)
+            .unwrap()
+            .contains("zq_hidden_doc")
+    };
+    let network =
+        |roles: serde_json::Value| serde_json::json!({"roles": roles, "confine_paths": true});
+    assert!(shown(serde_json::json!({})), "the local operator");
+    assert!(shown(network(serde_json::json!(["admin"]))), "an admin");
+    assert!(!shown(network(serde_json::json!(["viewer"]))), "a viewer");
+    assert!(
+        !shown(network(serde_json::json!([]))),
+        "a network caller with no roles"
+    );
+    let mut scoped = network(serde_json::json!(["admin"]));
+    scoped["tenant"] = serde_json::json!("tenant-b");
+    assert!(!shown(scoped), "an admin confined to another tenant");
+}
+
+#[test]
 fn m2_preview_returns_a_proposal_and_persists_nothing() {
     let k = m2_kernel("m2c");
     m2_put(&k, "shared_doc", None);

@@ -1,0 +1,9 @@
+{
+  "id": "users-tenants-store",
+  "pre_fix_commit": "b14e32c777a9fe0955132c8e01512d6847e687db",
+  "command": "cargo test -p aikoql --bin aikoql users::tests",
+  "captured_at": "2026-12-08T20:58:26Z",
+  "captured_head": "b14e32c777a9fe0955132c8e01512d6847e687db",
+  "exit_code": 101,
+  "note": "User rows had no tenants. Rows now store a sorted, unique tenants list (absent reads as none; a malformed one is refused as not a users record), names are validated (1-128 bytes, no control characters, no surrounding spaces), and changing roles or an OIDC re-login keeps them. (The log was captured at 98f8313a, the same test before the branch was rebased; that commit is now b14e32c7.)"
+}

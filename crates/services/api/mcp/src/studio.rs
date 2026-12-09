@@ -144,6 +144,7 @@ body { font-family: var(--font); background: var(--bg); color: var(--text); heig
 #sidebar nav button:hover { background: rgba(var(--accent-rgb),0.08); color: var(--text); }
 #sidebar nav button.active { background: rgba(var(--accent-rgb),0.14); color: var(--accent); }
 #sidebar nav button .ico { font-size: 16px; width: 24px; text-align: center; flex-shrink: 0; }
+#sidebar nav button .ico svg { display: block; margin: auto; }
 #sidebar nav button .lbl { margin-left: 10px; opacity: 0; transition: opacity 0.12s; }
 #sidebar:hover nav button .lbl, #sidebar:has(:focus-visible) nav button .lbl { opacity: 1; }
 #sidebar .nav-group { display: none; font-size: 11px; font-weight: 600; letter-spacing: 0.6px; text-transform: uppercase; color: var(--muted); padding: 10px 12px 2px; white-space: nowrap; }
@@ -384,58 +385,58 @@ td a:hover { text-decoration: underline; }
 <!-- ── App ── -->
 <div id="app">
   <div id="sidebar">
-    <div class="logo">🧠<span class="logo-text">aikoql</span></div>
+    <div class="logo"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color:var(--accent);vertical-align:middle"><circle cx="6" cy="7" r="2.5"/><circle cx="18" cy="7" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M8.5 7h7M7.3 9.2l3.4 6.6M16.7 9.2l-3.4 6.6"/></svg><span class="logo-text">aikoql</span></div>
     <nav aria-label="Main" role="navigation">
       <div class="nav-group" role="presentation">Work</div>
       <button class="active" data-panel="query" title="Query Editor">
-        <span class="ico">⌨</span><span class="lbl">Query Editor</span>
+        <span class="ico"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M13 15h4"/></svg></span><span class="lbl">Query Editor</span>
       </button>
       <button data-panel="graph" title="Knowledge Graph">
-        <span class="ico">🕸</span><span class="lbl">Knowledge Graph</span>
+        <span class="ico"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="6" r="2"/><circle cx="18" cy="8" r="2"/><circle cx="9" cy="18" r="2"/><path d="M8 6.4l8 1.2M6.4 8l2.2 8M16.7 9.5l-6.4 7"/></svg></span><span class="lbl">Knowledge Graph</span>
       </button>
       <button data-panel="explorer" title="Knowledge Explorer">
-        <span class="ico">📁</span><span class="lbl">Explorer</span>
+        <span class="ico"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></span><span class="lbl">Explorer</span>
       </button>
       <button data-panel="schema" title="Schema Explorer">
-        <span class="ico">🏷</span><span class="lbl">Schema</span>
+        <span class="ico"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M9 10v10"/></svg></span><span class="lbl">Schema</span>
       </button>
       <button data-panel="inspector" title="KO Inspector">
-        <span class="ico">🔬</span><span class="lbl">Inspector</span>
+        <span class="ico"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg></span><span class="lbl">Inspector</span>
       </button>
       <button data-panel="ontology" title="Ontology">
-        <span class="ico">🦉</span><span class="lbl">Ontology</span>
+        <span class="ico"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="5" rx="1"/><rect x="3" y="16" width="6" height="5" rx="1"/><rect x="15" y="16" width="6" height="5" rx="1"/><path d="M12 8v4M6 16v-4h12v4"/></svg></span><span class="lbl">Ontology</span>
       </button>
       <button data-panel="sources" title="Data Sources — discover external schemas">
-        <span class="ico">🗄️</span><span class="lbl">Data Sources</span>
+        <span class="ico"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v12c0 1.7 3.1 3 7 3s7-1.3 7-3V6M5 12c0 1.7 3.1 3 7 3s7-1.3 7-3"/></svg></span><span class="lbl">Data Sources</span>
       </button>
       <button data-panel="documents" title="Document Explorer">
-        <span class="ico">📄</span><span class="lbl">Documents</span>
+        <span class="ico"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4M9 12h6M9 16h6"/></svg></span><span class="lbl">Documents</span>
       </button>
       <button data-panel="ask" title="Ask — grounded answers from your knowledge">
-        <span class="ico">💬</span><span class="lbl">Ask</span>
+        <span class="ico"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"/></svg></span><span class="lbl">Ask</span>
       </button>
       <div class="nav-group" role="presentation">Govern</div>
       <button data-panel="timeline" title="Timeline — MVCC time travel">
-        <span class="ico">⏳</span><span class="lbl">Timeline</span>
+        <span class="ico"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/></svg></span><span class="lbl">Timeline</span>
       </button>
       <button data-panel="provenance" title="Provenance — cryptographic audit chain">
-        <span class="ico">🔗</span><span class="lbl">Provenance</span>
+        <span class="ico"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg></span><span class="lbl">Provenance</span>
       </button>
       <button data-panel="admin" title="Administration">
-        <span class="ico">⚙</span><span class="lbl">Admin</span>
+        <span class="ico"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg></span><span class="lbl">Admin</span>
       </button>
       <div class="nav-group" role="presentation">Tune</div>
       <button data-panel="debugger" title="Program Debugger">
-        <span class="ico">🐛</span><span class="lbl">Debugger</span>
+        <span class="ico"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 3v4M12 17v4M3 12h4M17 12h4"/></svg></span><span class="lbl">Debugger</span>
       </button>
       <button data-panel="benchmarks" title="Benchmark Center">
-        <span class="ico">⏱</span><span class="lbl">Benchmarks</span>
+        <span class="ico"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 17a8 8 0 1 1 16 0"/><path d="M12 17l4-5"/></svg></span><span class="lbl">Benchmarks</span>
       </button>
       <button data-panel="profiler" title="Query Profiler">
-        <span class="ico">📊</span><span class="lbl">Profiler</span>
+        <span class="ico"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20h16M7 20v-7M12 20V6M17 20v-10"/></svg></span><span class="lbl">Profiler</span>
       </button>
       <button data-panel="providers" title="Provider Manager">
-        <span class="ico">🔌</span><span class="lbl">Providers</span>
+        <span class="ico"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3v5M15 3v5M7 8h10v3a5 5 0 0 1-10 0zM12 16v5"/></svg></span><span class="lbl">Providers</span>
       </button>
     </nav>
     <div class="user-area">
@@ -464,8 +465,8 @@ td a:hover { text-decoration: underline; }
           <div id="query-editor"></div>
           <div class="query-toolbar">
             <button class="btn btn-pri" data-click="runQuery">▶ Run</button>
-            <button class="btn btn-sec" data-click="explainQuery">🔍 Explain Plan</button>
-            <button class="btn btn-sec btn-sm" data-click="streamQuery" title="Runs the query, then shows the rows in chunks of 100 — paged in the browser (client-side), not a server stream">📄 Chunked</button>
+            <button class="btn btn-sec" data-click="explainQuery">Explain Plan</button>
+            <button class="btn btn-sec btn-sm" data-click="streamQuery" title="Runs the query, then shows the rows in chunks of 100 — paged in the browser (client-side), not a server stream">Chunked</button>
             <select id="query-tenant" style="padding:5px 8px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:5px;font-size:11px;font-family:var(--font);">
               <option value="">Default tenant</option>
             </select>
@@ -563,7 +564,7 @@ td a:hover { text-decoration: underline; }
   ]
 }'></textarea>
           <button class="btn btn-pri" data-click="saveOntology" style="margin-top:8px;">Save Ontology</button>
-          <button class="btn btn-sec" data-click="discoverOntology" style="margin-top:8px;margin-left:4px;">🔍 Auto-Discover</button>
+          <button class="btn btn-sec" data-click="discoverOntology" style="margin-top:8px;margin-left:4px;">Auto-Discover</button>
           <span id="ontology-save-msg" style="margin-left:12px;font-size:11px;"></span>
         </details>
       </div>
@@ -584,14 +585,14 @@ td a:hover { text-decoration: underline; }
       <!-- ── Query Profiler ── -->
       <div class="panel" id="panel-profiler">
         <div class="card">
-          <h3>📊 Query Profiler</h3>
+          <h3>Query Profiler</h3>
           <p style="font-size:11px;color:var(--muted);margin-bottom:12px;">Run aikoql queries and examine execution plans. Measure, compare, optimize.</p>
           <div style="margin-bottom:12px;">
             <textarea id="profiler-query" style="width:100%;height:80px;padding:10px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:5px;font-size:12px;font-family:var(--font-mono);resize:vertical;" placeholder="MATCH Employee RETURN name, salary"></textarea>
           </div>
           <div style="display:flex;gap:8px;margin-bottom:12px;">
             <button class="btn btn-pri" data-click="profileRun">▶ Profile</button>
-            <button class="btn btn-sec btn-sm" data-click="profileExplain">🔍 Explain KO</button>
+            <button class="btn btn-sec btn-sm" data-click="profileExplain">Explain KO</button>
             <input type="text" id="profiler-koid-input" placeholder="KOID for EXPLAIN..." style="flex:1;padding:6px 8px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:5px;font-size:11px;font-family:var(--font-mono);" />
           </div>
         </div>
@@ -601,7 +602,7 @@ td a:hover { text-decoration: underline; }
       <!-- ── Provider Manager ── -->
       <div class="panel" id="panel-providers">
         <div class="card" style="margin-bottom:12px;">
-          <h3>🔌 Provider Manager</h3>
+          <h3>Provider Manager</h3>
           <p style="font-size:11px;color:var(--muted);">Connectors bridge aikoql to external data systems. Deploy, monitor, and sync.</p>
         </div>
         <div id="providers-list"><div class="loading">Loading connectors...</div></div>
@@ -619,7 +620,7 @@ td a:hover { text-decoration: underline; }
       <!-- ── Document Explorer ── -->
       <div class="panel" id="panel-documents">
         <div class="card" style="margin-bottom:12px;">
-          <h3>📄 Document Explorer</h3>
+          <h3>Document Explorer</h3>
           <p style="font-size:11px;color:var(--muted);">Ingest documents → Knowledge Objects. Upload a PDF, DOCX, XLSX, PPTX, CSV, TSV, HTML, Markdown or TXT file, or an image (PNG, JPEG, TIFF, BMP, GIF, WebP), to create queryable knowledge. Spreadsheet sheets, slide tables and tables found in PDFs and scans become structured tables. Text in images is read by OCR when Tesseract is installed on the server; PDF table detection uses poppler's pdftotext when installed.</p>
         </div>
         <div class="card" style="margin-bottom:12px;">
@@ -638,7 +639,7 @@ td a:hover { text-decoration: underline; }
       <!-- ── Data Sources ── -->
       <div class="panel" id="panel-sources">
         <div class="card" style="margin-bottom:12px;">
-          <h3>🗄️ Data Sources</h3>
+          <h3>Data Sources</h3>
           <p style="font-size:11px;color:var(--muted);">External databases the operator configured in <code>aikoql.toml</code>. <b>Discover</b> reads the schema only (no rows) and records it as knowledge. <b>Profile</b> also reads a bounded sample of each stored table and keeps counts and masked patterns, never raw values unless revealed; what it could not measure shows as unknown. <b>Preview</b> proposes one ontology class per table; merging and <b>Publish</b> are explicit, and what you wrote by hand is never changed. <b>Import</b> copies chosen tables as objects.</p>
           <label style="font-size:11px;color:var(--muted);">Tenant <select id="sources-tenant" data-change="loadSourcesPanel"><option value="">Global</option></select></label>
         </div>
@@ -654,7 +655,7 @@ td a:hover { text-decoration: underline; }
       <!-- ── Ask ── -->
       <div class="panel" id="panel-ask">
         <div class="card" style="margin-bottom:12px;">
-          <h3>💬 Ask</h3>
+          <h3>Ask</h3>
           <p style="font-size:11px;color:var(--muted);">Ask a question about your knowledge. The answer is written by the configured model from facts the server retrieves for the selected tenant, and is refused when those facts do not support it.</p>
           <div id="ask-disabled" style="display:none;font-size:12px;color:var(--orange);">No model configured — see docs/CHAT.md</div>
           <div id="ask-model" style="font-size:11px;color:var(--muted);"></div>
@@ -672,12 +673,13 @@ td a:hover { text-decoration: underline; }
         <div class="admin-grid" id="admin-grid"><div class="loading">Loading dashboard...</div></div>
         <!-- AUDIT_EXPORT -->
         <div class="card" id="users-panel" data-users-panel style="display:none;">
-          <h3>👥 Users</h3>
+          <h3>Users</h3>
           <p style="font-size:11px;color:var(--muted);margin-bottom:12px;">Pre-provision an IdP subject, or edit roles for an existing user. Roles: admin, viewer.</p>
           <div style="display:flex;gap:8px;margin-bottom:8px;">
             <input type="text" id="user-sub" placeholder="sub (IdP subject)" style="flex:1;padding:8px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:5px;font-size:12px;font-family:var(--font-mono);" />
             <input type="text" id="user-name" placeholder="Name" style="flex:1;padding:8px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:5px;font-size:12px;font-family:var(--font-mono);" />
             <input type="text" id="user-roles" placeholder="roles (comma separated)" style="flex:1;padding:8px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:5px;font-size:12px;font-family:var(--font-mono);" />
+            <input type="text" id="user-tenants" placeholder="tenants (comma separated)" style="flex:1;padding:8px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:5px;font-size:12px;font-family:var(--font-mono);" />
             <button class="btn btn-pri" data-click="createUser">Pre-provision</button>
           </div>
           <div id="users-msg"></div>
@@ -688,7 +690,7 @@ td a:hover { text-decoration: underline; }
       <!-- ── Timeline — MVCC Time Travel ── -->
       <div class="panel" id="panel-timeline">
         <div class="card">
-          <h3>⏳ Timeline — MVCC Time Travel</h3>
+          <h3>Timeline — MVCC Time Travel</h3>
           <p style="font-size:11px;color:var(--muted);margin-bottom:12px;">Every mutation is a versioned KnowledgeEvent. Enter a KOID to see its full version history.</p>
           <div style="display:flex;gap:8px;margin-bottom:12px;">
             <input type="text" id="timeline-koid-input" placeholder="KOID hex..." style="flex:1;padding:8px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:5px;font-size:12px;font-family:var(--font-mono);" />
@@ -701,12 +703,12 @@ td a:hover { text-decoration: underline; }
       <!-- ── Provenance — Cryptographic Audit Chain ── -->
       <div class="panel" id="panel-provenance">
         <div class="card">
-          <h3>🔗 Provenance — Cryptographic Audit Chain</h3>
+          <h3>Provenance — Cryptographic Audit Chain</h3>
           <p style="font-size:11px;color:var(--muted);margin-bottom:12px;">git log for knowledge. Every version is SHA-256 chained. Independently verifiable.</p>
           <div style="display:flex;gap:8px;margin-bottom:12px;">
             <input type="text" id="provenance-koid-input" placeholder="KOID hex..." style="flex:1;padding:8px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:5px;font-size:12px;font-family:var(--font-mono);" />
             <button class="btn btn-pri" data-click="loadProvenance">Trace Provenance</button>
-            <button class="btn btn-sec" data-click="verifyProvenance">🔐 Prove Integrity</button>
+            <button class="btn btn-sec" data-click="verifyProvenance">Prove Integrity</button>
           </div>
           <div id="provenance-result"><div class="empty-state">Enter a KOID to trace its provenance chain.</div></div>
         </div>
@@ -715,7 +717,7 @@ td a:hover { text-decoration: underline; }
       <!-- ── Program Debugger ── -->
       <div class="panel" id="panel-debugger">
         <div class="card">
-          <h3>🐛 Program Debugger</h3>
+          <h3>Program Debugger</h3>
           <p style="font-size:11px;color:var(--muted);margin-bottom:12px;">Inspect aikoql programs: source code, compiled plan, execution stats, dependency graph.</p>
           <div style="display:flex;gap:8px;margin-bottom:12px;">
             <select id="debugger-program-select" style="flex:1;padding:8px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:5px;font-size:12px;font-family:var(--font);">
@@ -730,10 +732,10 @@ td a:hover { text-decoration: underline; }
       <!-- ── Benchmark Center ── -->
       <div class="panel" id="panel-benchmarks">
         <div class="card">
-          <h3>⏱ Benchmark Center</h3>
+          <h3>Benchmark Center</h3>
           <p style="font-size:11px;color:var(--muted);margin-bottom:12px;">Versioned, replayable performance benchmarks as Knowledge Objects.</p>
           <div style="display:flex;gap:8px;margin-bottom:12px;">
-            <button class="btn btn-pri" data-click="loadBenchmarks">🔄 Refresh</button>
+            <button class="btn btn-pri" data-click="loadBenchmarks">Refresh</button>
             <button class="btn btn-sec btn-sm" data-click="showBenchmarkDeployForm">+ esc(New Benchmark</button>)
           </div>
           <div id="benchmark-deploy-form" style="display:none;margin-bottom:12px;">
@@ -850,9 +852,9 @@ pub(crate) fn studio_html(sso: bool, license: Option<&crate::license::LicenseSta
 /// Injected only under the audit-export flag: the admin-panel download card
 /// (the download is a header-authenticated fetch + Blob, see app.js).
 const AUDIT_EXPORT_HTML: &str = r#"<div class="card" data-audit-export>
-  <h3>🧾 Audit Export</h3>
+  <h3>Audit Export</h3>
   <p style="font-size:11px;color:var(--muted);margin-bottom:12px;">Download the retention-trimmed audit log as JSONL.</p>
-  <button class="btn btn-sec" data-click="downloadAuditExport">⬇ Download audit log</button>
+  <button class="btn btn-sec" data-click="downloadAuditExport">Download audit log</button>
 </div>"#;
 
 /// Injected only with SSO active: the IdP button. The callback hand-off (a
@@ -876,6 +878,40 @@ mod tests {
     use super::*;
     use crate::license::{FeatureSet, LicenseState};
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    /// A pictograph: the colour emoji ranges, the misc-symbol and dingbat blocks (except the plain
+    /// marks a UI uses as text: check, cross, close, menu), and the emoji presentation selector.
+    fn is_emoji(c: char) -> bool {
+        let u = c as u32;
+        (0x1F000..=0x1FAFF).contains(&u)
+            || ((0x2600..=0x27BF).contains(&u) && !matches!(c, '✓' | '✗' | '✕' | '☰'))
+            || (0x2B00..=0x2BFF).contains(&u)
+            || matches!(
+                u,
+                0x231A | 0x231B | 0x2328 | 0x23CF | 0x23E9..=0x23FA | 0xFE0F
+            )
+    }
+
+    #[test]
+    fn studio_shows_no_emoji() {
+        for (name, text) in [
+            ("page", page_for_tests()),
+            ("app.js", APP_JS),
+            ("graph page", crate::graph_ui::GRAPH_UI_HTML),
+        ] {
+            let found: Vec<String> = text
+                .lines()
+                .enumerate()
+                // a line that says what must not be shown is a test, not the UI
+                .filter(|(_, l)| !l.contains("contains(\""))
+                .filter_map(|(i, l)| {
+                    let e: String = l.chars().filter(|c| is_emoji(*c)).collect();
+                    (!e.is_empty()).then(|| format!("{name}:{} {e}", i + 1))
+                })
+                .collect();
+            assert!(found.is_empty(), "emoji in Studio:\n{}", found.join("\n"));
+        }
+    }
 
     fn license(flags: &[&str], expires: Option<SystemTime>) -> LicenseState {
         LicenseState {
@@ -1406,6 +1442,40 @@ mod tests {
         let users = body.find("/api/users").expect("no users call");
         assert!(lic < users, "{body}");
         assert!(body.contains("multi-user"), "{body}");
+    }
+
+    #[test]
+    fn the_tenant_picker_offers_what_the_user_may_use_and_admins_set_tenants() {
+        let page = page_for_tests();
+        // the picker lists the tenants the server lets this user name, not every tenant the
+        // schema has seen
+        assert!(page.contains("api('/api/v1/tenants')"), "picker source");
+        assert!(
+            page.contains("const tenants = new Set((tl && tl.data && tl.data.tenants) || []);"),
+            "the picker is built from that list"
+        );
+        // the users panel shows and sets each user's tenants
+        assert!(page.contains("id=\"user-tenants\""), "tenants input");
+        assert!(page.contains("<th>tenants</th>"), "tenants column");
+        assert!(
+            page.contains("data-click=\"setUserTenants\""),
+            "Set tenants button"
+        );
+        assert!(page.contains("setUserTenants: el => setUserTenants(el.dataset.sub)"));
+        let a = page
+            .find("async function setUserTenants(")
+            .expect("setUserTenants");
+        assert!(
+            page[a..a + 600].contains("'/tenants'"),
+            "PUTs the tenants route"
+        );
+        let c = page
+            .find("async function createUser()")
+            .expect("createUser");
+        assert!(
+            page[c..c + 900].contains("body.tenants"),
+            "create sends tenants"
+        );
     }
 
     #[test]
@@ -2289,7 +2359,7 @@ mod tests {
         assert!(html.contains("function esc("), "esc helper missing");
         assert!(
             html.contains(
-                "const sub = esc(u.sub), name = esc(u.name), roles = esc((u.roles||[]).join(', '));"
+                "const sub = esc(u.sub), name = esc(u.name), roles = esc((u.roles||[]).join(', ')), tenants = esc((u.tenants||[]).join(', '));"
             ),
             "the row builder must escape every user field"
         );

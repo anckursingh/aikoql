@@ -475,7 +475,7 @@ pub(crate) fn call_tool(
         "verify_backup" => tool_verify_backup(args, db_path),
         "restore" => tool_restore(k, args, admin, db_path),
         "list_backups" => tool_list_backups(db_path),
-        "metrics" => tool_metrics(k),
+        "metrics" => tool_metrics(k, args),
         "audit_report" => tool_audit_report(k),
         "compliance_report" => tool_compliance_report(k),
         "evidence_pack" => tool_evidence_pack(k, args),

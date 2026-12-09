@@ -1,0 +1,9 @@
+{
+  "id": "studio-no-emoji",
+  "pre_fix_commit": "bdd5f853ada9e3a282402dad307487d8efdd161b",
+  "command": "cargo test -p aikoql --bin aikoql studio_shows_no_emoji",
+  "captured_at": "2026-12-09T05:58:54Z",
+  "captured_head": "bdd5f853ada9e3a282402dad307487d8efdd161b",
+  "exit_code": 101,
+  "note": "Studio's navigation, headings, buttons and status lines used colour emoji (for example the brain logo, folder, magnifier and check-mark icons). They are now single-colour line icons drawn in the text colour, or plain words; the test fails on any pictograph in the page, app.js or the graph page."
+}

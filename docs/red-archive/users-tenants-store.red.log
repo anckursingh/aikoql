@@ -1,0 +1,57 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.24s
+     Running unittests src/main.rs (target/debug/deps/aikoql-b437100c8b8cee05)
+
+running 8 tests
+test users::tests::a_row_written_before_tenants_existed_has_none ... FAILED
+test users::tests::an_unknown_user_gets_no_tenants_and_no_row ... FAILED
+test users::tests::a_users_tenants_are_stored_sorted_and_unique ... FAILED
+test users::tests::a_tenant_name_that_is_not_plain_text_is_refused ... FAILED
+test users::tests::changing_roles_or_signing_in_again_keeps_tenants ... FAILED
+test users::tests::upsert_refuses_the_reserved_admin_sub ... ok
+test users::tests::seed_after_demotion_upserts_the_admin_row ... ok
+test users::tests::a_legacy_sqlite_store_is_imported_once_and_set_aside ... ok
+
+failures:
+
+---- users::tests::a_row_written_before_tenants_existed_has_none stdout ----
+
+thread 'users::tests::a_row_written_before_tenants_existed_has_none' (31280444) panicked at crates/services/api/mcp/src/users.rs:476:9:
+assertion failed: store.tenants_of("odd").is_err()
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- users::tests::an_unknown_user_gets_no_tenants_and_no_row stdout ----
+
+thread 'users::tests::an_unknown_user_gets_no_tenants_and_no_row' (31280447) panicked at crates/services/api/mcp/src/users.rs:454:9:
+assertion failed: !store.set_tenants("ghost", &v(&["acme"])).unwrap()
+
+---- users::tests::a_users_tenants_are_stored_sorted_and_unique stdout ----
+
+thread 'users::tests::a_users_tenants_are_stored_sorted_and_unique' (31280446) panicked at crates/services/api/mcp/src/users.rs:441:9:
+assertion `left == right` failed
+  left: Some([])
+ right: Some(["acme", "beta"])
+
+---- users::tests::a_tenant_name_that_is_not_plain_text_is_refused stdout ----
+
+thread 'users::tests::a_tenant_name_that_is_not_plain_text_is_refused' (31280445) panicked at crates/services/api/mcp/src/users.rs:505:13:
+"" must be refused
+
+---- users::tests::changing_roles_or_signing_in_again_keeps_tenants stdout ----
+
+thread 'users::tests::changing_roles_or_signing_in_again_keeps_tenants' (31280448) panicked at crates/services/api/mcp/src/users.rs:490:9:
+assertion `left == right` failed
+  left: Some([])
+ right: Some(["acme"])
+
+
+failures:
+    users::tests::a_row_written_before_tenants_existed_has_none
+    users::tests::a_tenant_name_that_is_not_plain_text_is_refused
+    users::tests::a_users_tenants_are_stored_sorted_and_unique
+    users::tests::an_unknown_user_gets_no_tenants_and_no_row
+    users::tests::changing_roles_or_signing_in_again_keeps_tenants
+
+test result: FAILED. 3 passed; 5 failed; 0 ignored; 0 measured; 703 filtered out; finished in 2.44s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

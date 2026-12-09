@@ -1,0 +1,9 @@
+{
+  "id": "studio-user-tenants",
+  "pre_fix_commit": "c92411e72df0d07d43c0ac3da91a919279d5d3d1",
+  "command": "cargo test -p aikoql --bin aikoql the_tenant_picker_offers",
+  "captured_at": "2026-12-08T21:21:36Z",
+  "captured_head": "c92411e72df0d07d43c0ac3da91a919279d5d3d1",
+  "exit_code": 101,
+  "note": "Studio built its tenant picker from every tenant the schema had seen, which a user may not be allowed to name, and its users panel had no way to show or set tenants. The picker now uses GET /api/v1/tenants, and the users panel shows each user's tenants, sends them on create and sets them with PUT /api/users/<sub>/tenants. (The log was captured at 2aa5cee1, the same test before the branch was rebased; that commit is now c92411e7.)"
+}

@@ -3493,6 +3493,33 @@ fn t32_scoped_subjects_cannot_read_untenanted_rows() {
     assert_eq!(k.scan_by_type(&acme(), "fact").unwrap().len(), 0);
 }
 
+// Admin is a role, never a name: a viewer whose name is "admin" (the bootstrap account, demoted)
+// reads neither another tenant's rows nor rows its ACL does not grant it.
+#[test]
+fn a_subject_named_admin_without_the_role_is_not_an_admin() {
+    let k = mk().0;
+    let mut r = RememberRequest::create(alice(), meta_tenant("fact", "acme"));
+    r.properties
+        .insert("who".into(), Value::Text("scoped".into()));
+    let scoped = k.remember(r).unwrap().koid;
+    let shared = k
+        .remember(RememberRequest::create(alice(), meta("fact")))
+        .unwrap()
+        .koid;
+    let named = || KnowledgeContext::from(Subject::with_roles("admin", &["viewer"]));
+    assert!(k.get(named(), &scoped).is_err(), "another tenant's row");
+    assert!(k.get(named(), &shared).is_err(), "a row it was not granted");
+    assert_eq!(
+        k.scan_by_type(&Subject::with_roles("admin", &["viewer"]), "fact")
+            .unwrap()
+            .len(),
+        0
+    );
+    // the role, under any name, still is
+    let root = || KnowledgeContext::from(Subject::with_roles("ops", &["admin"]));
+    assert!(k.get(root(), &scoped).is_ok() && k.get(root(), &shared).is_ok());
+}
+
 // T-55 (POC-3 P3-009 MEDIUM): a tenant-less subject's READ fails open —
 // the R9 check only fired when BOTH sides carry a tenant, so an unscoped
 // subject read every tenant's rows. Tenant-less reads are confined to

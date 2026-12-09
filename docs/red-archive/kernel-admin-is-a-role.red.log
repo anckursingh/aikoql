@@ -1,0 +1,22 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.59s
+     Running tests/conformance.rs (target/debug/deps/conformance-2280a7454dcf5072)
+
+running 1 test
+test a_subject_named_admin_without_the_role_is_not_an_admin ... FAILED
+
+failures:
+
+---- a_subject_named_admin_without_the_role_is_not_an_admin stdout ----
+
+thread 'a_subject_named_admin_without_the_role_is_not_an_admin' (31528820) panicked at crates/kernel/tests/conformance.rs:3510:5:
+another tenant's row
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    a_subject_named_admin_without_the_role_is_not_an_admin
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 124 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test conformance`
+EXIT=101

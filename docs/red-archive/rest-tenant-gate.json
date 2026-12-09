@@ -1,0 +1,9 @@
+{
+  "id": "rest-tenant-gate",
+  "pre_fix_commit": "ad715ac412895089ce0d4713ba4f44c059ce9bdc",
+  "command": "cargo test -p aikoql --test rest_tenants",
+  "captured_at": "2026-12-08T21:10:13Z",
+  "captured_head": "ad715ac412895089ce0d4713ba4f44c059ce9bdc",
+  "exit_code": 101,
+  "note": "REST took the tenant from the request with no check, so any signed-in user could name another tenant (the ontology routes, /api/aikoql, which scoped the subject to whatever tenant was named, and the rest). Now every /api/v1 route and the console's older read routes check the named tenant against the user's live roles and stored tenants (403 otherwise), refuse a query that names two tenants (400), and pass tools exactly the checked tenant; /api/schema and /api/v1/schema read as the caller; GET /api/v1/tenants lists what the caller may pick. Captured with the test written for a config-file user whose roles and tenants come from the store; its first failure here is the missing tenants route. (The log was captured at 28a384b1, the same test before the branch was rebased; that commit is now ad715ac4.)"
+}

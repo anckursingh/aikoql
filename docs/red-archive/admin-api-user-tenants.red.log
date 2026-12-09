@@ -1,0 +1,24 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.25s
+     Running tests/admin_api.rs (target/debug/deps/admin_api-58e34e126c2ce214)
+
+running 1 test
+test an_admin_sets_a_users_tenants ... FAILED
+
+failures:
+
+---- an_admin_sets_a_users_tenants stdout ----
+
+thread 'an_admin_sets_a_users_tenants' (31282662) panicked at crates/services/api/mcp/tests/admin_api.rs:546:5:
+assertion `left == right` failed: {"data":{"sub":"bob","roles":["viewer"]}}
+  left: Null
+ right: Array [String("acme"), String("beta")]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    an_admin_sets_a_users_tenants
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 12 filtered out; finished in 7.77s
+
+error: test failed, to rerun pass `-p aikoql --test admin_api`
+EXIT=101

@@ -387,7 +387,7 @@ fn real_world_agent_workflow() {
 
     // Create employee objects.
     let alice = c.call("remember", &json!({
-        "subject": "admin", "type_name": "Employee", "tenant": "acme",
+        "subject": "admin", "roles": ["admin"], "type_name": "Employee", "tenant": "acme",
         "properties": {"name": "Alice Chen", "dept": "Engineering", "salary": 165000, "level": "L6"},
         "tags": ["engineering", "senior"]
     }));
@@ -395,28 +395,31 @@ fn real_world_agent_workflow() {
     assert_eq!(alice["version"], 1);
 
     let bob = c.call("remember", &json!({
-        "subject": "admin", "type_name": "Employee", "tenant": "acme",
+        "subject": "admin", "roles": ["admin"], "type_name": "Employee", "tenant": "acme",
         "properties": {"name": "Bob Martinez", "dept": "Design", "salary": 130000, "level": "L5"},
         "tags": ["design"]
     }));
     let bob_koid = bob["koid"].as_str().unwrap().to_string();
 
     let carol = c.call("remember", &json!({
-        "subject": "admin", "type_name": "Employee", "tenant": "beta",
+        "subject": "admin", "roles": ["admin"], "type_name": "Employee", "tenant": "beta",
         "properties": {"name": "Carol Wu", "dept": "Engineering", "salary": 175000, "level": "L6"},
         "tags": ["engineering", "lead"]
     }));
     let carol_koid = carol["koid"].as_str().unwrap().to_string();
 
     let proj = c.call("remember", &json!({
-        "subject": "admin", "type_name": "Project", "tenant": "acme",
+        "subject": "admin", "roles": ["admin"], "type_name": "Project", "tenant": "acme",
         "properties": {"title": "Aikoql Core", "status": "active", "priority": 1, "budget": 500000.0}
     }));
     let _proj_koid = proj["koid"].as_str().unwrap().to_string();
 
     // ── Phase 2: Read + Verify ──────────────────────────────────────────
 
-    let fetched = c.call("get", &json!({"koid": &alice_koid, "subject": "admin"}));
+    let fetched = c.call(
+        "get",
+        &json!({"koid": &alice_koid, "subject": "admin", "roles": ["admin"]}),
+    );
     assert_eq!(fetched["type_name"], "Employee");
     assert_eq!(fetched["properties"]["name"], "Alice Chen");
 
@@ -425,7 +428,7 @@ fn real_world_agent_workflow() {
     let rel1 = c.call(
         "relate",
         &json!({
-            "subject": "admin", "from": &alice_koid, "to": &bob_koid, "rel_type": "knows"
+            "subject": "admin", "roles": ["admin"], "from": &alice_koid, "to": &bob_koid, "rel_type": "knows"
         }),
     );
     assert!(rel1["koid"].as_str().is_some());
@@ -433,7 +436,7 @@ fn real_world_agent_workflow() {
     c.call(
         "relate",
         &json!({
-            "subject": "admin", "from": &alice_koid, "to": &carol_koid, "rel_type": "collaborates"
+            "subject": "admin", "roles": ["admin"], "from": &alice_koid, "to": &carol_koid, "rel_type": "collaborates"
         }),
     );
 
@@ -441,7 +444,7 @@ fn real_world_agent_workflow() {
     let hits = c.call(
         "traverse",
         &json!({
-            "subject": "admin", "koid": &alice_koid, "depth": 1, "direction": "outbound"
+            "subject": "admin", "roles": ["admin"], "koid": &alice_koid, "depth": 1, "direction": "outbound"
         }),
     );
     // Should find both Bob and Carol.
@@ -452,7 +455,7 @@ fn real_world_agent_workflow() {
     let found = c.call(
         "find_similar",
         &json!({
-            "subject": "admin", "type_name": "Employee", "text": "engineering lead", "k": 5
+            "subject": "admin", "roles": ["admin"], "type_name": "Employee", "text": "engineering lead", "k": 5
         }),
     );
     assert!(!found["results"].as_array().unwrap().is_empty());
@@ -460,7 +463,10 @@ fn real_world_agent_workflow() {
     // ── Phase 5: Aikoql Query ────────────────────────────────────────────
 
     let query = "MATCH Employee WHERE dept == \"Engineering\" RETURN *".to_string();
-    let results = c.call("aikoql", &json!({"query": query, "subject": "admin"}));
+    let results = c.call(
+        "aikoql",
+        &json!({"query": query, "subject": "admin", "roles": ["admin"]}),
+    );
     assert!(results["results"].as_array().unwrap().len() >= 2);
 
     // ── Phase 6: Programs-as-KOs ─────────────────────────────────────────
@@ -468,7 +474,7 @@ fn real_world_agent_workflow() {
     let prog = c.call(
         "deploy_program",
         &json!({
-            "subject": "admin", "name": "FindEngineers",
+            "subject": "admin", "roles": ["admin"], "name": "FindEngineers",
             "body": "MATCH Employee WHERE dept == \"Engineering\" RETURN *",
             "language": "aikoql"
         }),
@@ -484,7 +490,10 @@ fn real_world_agent_workflow() {
     assert!(exec["count"].as_u64().unwrap() >= 2);
 
     // List programs.
-    let programs = c.call("list_programs", &json!({"subject": "admin"}));
+    let programs = c.call(
+        "list_programs",
+        &json!({"subject": "admin", "roles": ["admin"]}),
+    );
     assert!(!programs["programs"].as_array().unwrap().is_empty());
 
     // ── Phase 7: Policy-as-KO ────────────────────────────────────────────
@@ -492,20 +501,20 @@ fn real_world_agent_workflow() {
     c.call(
         "deploy_policy",
         &json!({
-            "subject": "admin", "name": "HRReadEmployee", "effect": "Allow",
+            "subject": "admin", "roles": ["admin"], "name": "HRReadEmployee", "effect": "Allow",
             "principal": "hr-team", "action": "Read", "resource_type": "Employee"
         }),
     );
 
     let eval = c.call("evaluate_policies", &json!({
-        "subject": "admin", "principal": "hr-team", "action": "Read", "resource_type": "Employee"
+        "subject": "admin", "roles": ["admin"], "principal": "hr-team", "action": "Read", "resource_type": "Employee"
     }));
     assert_eq!(eval["allowed"], true);
 
     let deny_eval = c.call(
         "evaluate_policies",
         &json!({
-            "subject": "admin", "principal": "intern", "action": "Read", "resource_type": "Employee"
+            "subject": "admin", "roles": ["admin"], "principal": "intern", "action": "Read", "resource_type": "Employee"
         }),
     );
     // intern has no policy — should not be allowed.
@@ -516,7 +525,7 @@ fn real_world_agent_workflow() {
     let wf = c.call(
         "deploy_workflow",
         &json!({
-            "subject": "admin", "name": "TeamReport",
+            "subject": "admin", "roles": ["admin"], "name": "TeamReport",
             "steps": [{"order": 1, "program": "FindEngineers"}]
         }),
     );
@@ -525,14 +534,16 @@ fn real_world_agent_workflow() {
     let wf_exec = c.call(
         "execute_workflow",
         &json!({
-            "subject": "admin", "koid": &wf_koid
+            "subject": "admin", "roles": ["admin"], "koid": &wf_koid
         }),
     );
     assert_eq!(wf_exec["executed"], true);
 
     // ── Phase 9: Backup + Audit ──────────────────────────────────────────
 
-    let backup = c.call_raw("backup", &json!({"subject": "admin"})).clone();
+    let backup = c
+        .call_raw("backup", &json!({"subject": "admin", "roles": ["admin"]}))
+        .clone();
     // Result may have been successful even if backup dir exists.
     assert!(backup["result"].is_object());
 
@@ -1495,7 +1506,7 @@ fn mcp_idempotency_guarantee() {
     let r1 = c.call(
         "remember",
         &json!({
-            "subject": "admin", "type_name": "Note",
+            "subject": "admin", "roles": ["admin"], "type_name": "Note",
             "properties": {"body": "idempotent test"},
             "idempotency_key": "agent-retry-001"
         }),
@@ -1506,7 +1517,7 @@ fn mcp_idempotency_guarantee() {
     let r2 = c.call(
         "remember",
         &json!({
-            "subject": "admin", "type_name": "Note",
+            "subject": "admin", "roles": ["admin"], "type_name": "Note",
             "properties": {"body": "idempotent test"},
             "idempotency_key": "agent-retry-001"
         }),
@@ -1529,7 +1540,7 @@ fn mvp_rec_002_backup_destroy_restore_round_trip() {
     let note = c.call(
         "remember",
         &json!({
-            "subject": "admin", "type_name": "note", "tenant": "acme",
+            "subject": "admin", "roles": ["admin"], "type_name": "note", "tenant": "acme",
             "properties": {"body": "quarterly revenue reached 42M", "memo": "rec002"}
         }),
     );
@@ -1541,7 +1552,7 @@ fn mvp_rec_002_backup_destroy_restore_round_trip() {
     let asserted = c.call(
         "assert_knowledge",
         &json!({
-            "subject": "admin", "type_name": "Policy",
+            "subject": "admin", "roles": ["admin"], "type_name": "Policy",
             "properties": {"text": "retention is 30 days"},
             "authority": "architecture_decision",
             "evidence": [{"source_artifact": "runbook.md", "method": "doc_extraction"}],
@@ -1553,7 +1564,7 @@ fn mvp_rec_002_backup_destroy_restore_round_trip() {
     let rel = c.call(
         "relate",
         &json!({
-            "subject": "admin", "from": &koid, "to": &asserted_koid,
+            "subject": "admin", "roles": ["admin"], "from": &koid, "to": &asserted_koid,
             "rel_type": "derived_from"
         }),
     );
@@ -1562,7 +1573,7 @@ fn mvp_rec_002_backup_destroy_restore_round_trip() {
     let successor = c.call(
         "remember",
         &json!({
-            "subject": "admin", "type_name": "note", "tenant": "acme",
+            "subject": "admin", "roles": ["admin"], "type_name": "note", "tenant": "acme",
             "properties": {"body": "quarterly revenue reached 45M", "memo": "rec002-v2"}
         }),
     );
@@ -1570,7 +1581,7 @@ fn mvp_rec_002_backup_destroy_restore_round_trip() {
     let sup = c.call(
         "supersede",
         &json!({
-            "subject": "admin",
+            "subject": "admin", "roles": ["admin"],
             "old": &koid,
             "superseded_by": &successor_koid,
             "reason": "correction: 45M",
@@ -1580,11 +1591,14 @@ fn mvp_rec_002_backup_destroy_restore_round_trip() {
     assert_eq!(sup["new"], successor_koid);
 
     // Phase 2: verified backup + it must be listable.
-    let backup = c.call("backup", &json!({"subject": "admin"}));
+    let backup = c.call("backup", &json!({"subject": "admin", "roles": ["admin"]}));
     assert_eq!(backup["verified"], true, "backup must verify: {backup}");
     let backup_dir = backup["backup"].as_str().unwrap().to_string();
 
-    let list = c.call("list_backups", &json!({"subject": "admin"}));
+    let list = c.call(
+        "list_backups",
+        &json!({"subject": "admin", "roles": ["admin"]}),
+    );
     let names: Vec<&str> = list["backups"]
         .as_array()
         .unwrap()
@@ -1613,7 +1627,7 @@ fn mvp_rec_002_backup_destroy_restore_round_trip() {
     let mut c = McpClient::start(&db);
     let restored = c.call(
         "restore",
-        &json!({"subject": "admin", "backup": &backup_dir}),
+        &json!({"subject": "admin", "roles": ["admin"], "backup": &backup_dir}),
     );
     assert_eq!(
         restored["restored"], true,
@@ -1625,7 +1639,10 @@ fn mvp_rec_002_backup_destroy_restore_round_trip() {
     let mut c = McpClient::start(&db);
 
     // Phase 6: equivalent knowledge — same KOID, same content.
-    let fetched = c.call("get", &json!({"koid": &koid, "subject": "admin"}));
+    let fetched = c.call(
+        "get",
+        &json!({"koid": &koid, "subject": "admin", "roles": ["admin"]}),
+    );
     assert_eq!(fetched["type_name"], "note");
     assert_eq!(
         fetched["properties"]["body"],
@@ -1647,7 +1664,10 @@ fn mvp_rec_002_backup_destroy_restore_round_trip() {
     );
 
     // Provenance survives: evidence list + assertion instant on the asserted KO.
-    let restored_asserted = c.call("get", &json!({"koid": &asserted_koid, "subject": "admin"}));
+    let restored_asserted = c.call(
+        "get",
+        &json!({"koid": &asserted_koid, "subject": "admin", "roles": ["admin"]}),
+    );
     let evidence = restored_asserted["extensions"]["evidence"]
         .as_array()
         .unwrap();
@@ -1672,13 +1692,13 @@ fn p3m3_bkp005_backup_restore_route_by_backend() {
     let note = c.call(
         "remember",
         &json!({
-            "subject": "admin", "type_name": "note",
+            "subject": "admin", "roles": ["admin"], "type_name": "note",
             "properties": {"body": "bkp005 native snapshot", "memo": "bkp005"}
         }),
     );
     let koid = note["koid"].as_str().unwrap().to_string();
 
-    let backup = c.call("backup", &json!({"subject": "admin"}));
+    let backup = c.call("backup", &json!({"subject": "admin", "roles": ["admin"]}));
     assert_eq!(backup["verified"], true, "v2 backup must verify: {backup}");
     assert_eq!(
         backup["engine"], "aikoql-v2",
@@ -1706,7 +1726,7 @@ fn p3m3_bkp005_backup_restore_route_by_backend() {
     // verify_backup verifies the snapshot marker.
     let v = c.call(
         "verify_backup",
-        &json!({"subject": "admin", "backup": backup_dir.to_str().unwrap()}),
+        &json!({"subject": "admin", "roles": ["admin"], "backup": backup_dir.to_str().unwrap()}),
     );
     assert_eq!(
         v["verified"], true,
@@ -1728,7 +1748,7 @@ fn p3m3_bkp005_backup_restore_route_by_backend() {
     let mut c = McpClient::start(&db);
     let restored = c.call(
         "restore",
-        &json!({"subject": "admin", "backup": backup_dir.to_str().unwrap()}),
+        &json!({"subject": "admin", "roles": ["admin"], "backup": backup_dir.to_str().unwrap()}),
     );
     assert_eq!(restored["restored"], true, "v2 native restore: {restored}");
     assert_eq!(
@@ -1741,7 +1761,10 @@ fn p3m3_bkp005_backup_restore_route_by_backend() {
     );
     drop(c);
     let mut c = McpClient::start(&db);
-    let fetched = c.call("get", &json!({"koid": &koid, "subject": "admin"}));
+    let fetched = c.call(
+        "get",
+        &json!({"koid": &koid, "subject": "admin", "roles": ["admin"]}),
+    );
     assert_eq!(
         fetched["properties"]["body"], "bkp005 native snapshot",
         "restored knowledge must read back: {fetched}"
@@ -1762,18 +1785,21 @@ fn p3_006_backup_tools_accept_list_backups_name() {
     let note = c.call(
         "remember",
         &json!({
-            "subject": "admin", "type_name": "note", "tenant": "acme",
+            "subject": "admin", "roles": ["admin"], "type_name": "note", "tenant": "acme",
             "properties": {"body": "p3-006 name dialect", "memo": "p3-006"}
         }),
     );
     let koid = note["koid"].as_str().unwrap().to_string();
 
-    let backup = c.call("backup", &json!({"subject": "admin"}));
+    let backup = c.call("backup", &json!({"subject": "admin", "roles": ["admin"]}));
     assert_eq!(backup["verified"], true, "backup must verify: {backup}");
     let backup_dir = backup["backup"].as_str().unwrap().to_string();
 
     // The listed NAME, not the path — the POC's exact failing dialect.
-    let list = c.call("list_backups", &json!({"subject": "admin"}));
+    let list = c.call(
+        "list_backups",
+        &json!({"subject": "admin", "roles": ["admin"]}),
+    );
     let name = list["backups"]
         .as_array()
         .unwrap()
@@ -1785,7 +1811,7 @@ fn p3_006_backup_tools_accept_list_backups_name() {
 
     let v = c.call(
         "verify_backup",
-        &json!({"subject": "admin", "backup": &name}),
+        &json!({"subject": "admin", "roles": ["admin"], "backup": &name}),
     );
     assert_eq!(
         v["verified"], true,
@@ -1805,14 +1831,20 @@ fn p3_006_backup_tools_accept_list_backups_name() {
     assert!(removed, "destroy: db dir must be removable");
 
     let mut c = McpClient::start(&db);
-    let restored = c.call("restore", &json!({"subject": "admin", "backup": &name}));
+    let restored = c.call(
+        "restore",
+        &json!({"subject": "admin", "roles": ["admin"], "backup": &name}),
+    );
     assert_eq!(
         restored["restored"], true,
         "restore must accept the listed name: {restored}"
     );
     drop(c);
     let mut c = McpClient::start(&db);
-    let fetched = c.call("get", &json!({"koid": &koid, "subject": "admin"}));
+    let fetched = c.call(
+        "get",
+        &json!({"koid": &koid, "subject": "admin", "roles": ["admin"]}),
+    );
     assert_eq!(
         fetched["properties"]["body"], "p3-006 name dialect",
         "restored knowledge must read back: {fetched}"
@@ -2660,7 +2692,7 @@ fn query_group_by_count_aggregate_surfaces_through_tool() {
         let _ = c.call(
             "remember",
             &json!({
-                "subject": "admin", "type_name": "Employee", "tenant": "acme",
+                "subject": "admin", "roles": ["admin"], "type_name": "Employee", "tenant": "acme",
                 "properties": {"name": name, "dept": dept, "salary": salary}
             }),
         );
@@ -2720,7 +2752,7 @@ fn tool_boundary_emits_plain_epoch_millis_commit_ts() {
     let res = c.call(
         "remember",
         &json!({
-            "subject": "admin", "type_name": "Device", "tenant": "acme",
+            "subject": "admin", "roles": ["admin"], "type_name": "Device", "tenant": "acme",
             "properties": {"mac": "aa:bb:cc:dd:ee:ff"}
         }),
     );
@@ -2980,7 +3012,7 @@ fn supersede_honors_extensions_valid_from() {
     let note = c.call(
         "remember",
         &json!({
-            "subject": "admin", "type_name": "note",
+            "subject": "admin", "roles": ["admin"], "type_name": "note",
             "properties": {"body": "v1"}
         }),
     );
@@ -2989,7 +3021,7 @@ fn supersede_honors_extensions_valid_from() {
     let sup = c.call(
         "supersede",
         &json!({
-            "subject": "admin", "old": &old, "type_name": "note",
+            "subject": "admin", "roles": ["admin"], "old": &old, "type_name": "note",
             "properties": {"body": "v2"},
             "extensions": {"valid_from": 1_700_000_000_000u64},
             "evidence": [{"source_artifact": "probe", "method": "runtime_observation"}]
@@ -2997,7 +3029,10 @@ fn supersede_honors_extensions_valid_from() {
     );
     let new = sup["new"].as_str().unwrap().to_string();
 
-    let got = c.call("get", &json!({"koid": &new, "subject": "admin"}));
+    let got = c.call(
+        "get",
+        &json!({"koid": &new, "subject": "admin", "roles": ["admin"]}),
+    );
     assert_eq!(
         got["extensions"]["valid_from"], 1_700_000_000_000u64,
         "successor valid_from must honor extensions.valid_from, got: {got}"
@@ -3019,7 +3054,7 @@ fn supersede_successor_inherits_tenant() {
     let note = c.call(
         "remember",
         &json!({
-            "subject": "admin", "type_name": "device", "tenant": "tenant_a",
+            "subject": "admin", "roles": ["admin"], "type_name": "device", "tenant": "tenant_a",
             "properties": {"key": "d1", "value": "v1"}
         }),
     );
@@ -3028,7 +3063,7 @@ fn supersede_successor_inherits_tenant() {
     let sup = c.call(
         "supersede",
         &json!({
-            "subject": "admin", "old": &old, "type_name": "device",
+            "subject": "admin", "roles": ["admin"], "old": &old, "type_name": "device",
             "properties": {"key": "d1", "value": "v2"},
             "evidence": [{"source_artifact": "probe", "method": "runtime_observation"}]
         }),
@@ -3040,7 +3075,7 @@ fn supersede_successor_inherits_tenant() {
     let leak = c.call(
         "aikoql",
         &json!({
-            "subject": "admin", "tenant": "tenant_b",
+            "subject": "admin", "roles": ["admin"], "tenant": "tenant_b",
             "query": "MATCH device RETURN *"
         }),
     );
@@ -3066,7 +3101,7 @@ fn idempotency_key_is_tenant_scoped() {
     let a = c.call(
         "remember",
         &json!({
-            "subject": "admin", "type_name": "device", "tenant": "tenant_a",
+            "subject": "admin", "roles": ["admin"], "type_name": "device", "tenant": "tenant_a",
             "idempotency_key": "p9-twin",
             "properties": {"key": "d1", "value": "v1"}
         }),
@@ -3076,7 +3111,7 @@ fn idempotency_key_is_tenant_scoped() {
     let b = c.call(
         "remember",
         &json!({
-            "subject": "admin", "type_name": "device", "tenant": "tenant_b",
+            "subject": "admin", "roles": ["admin"], "type_name": "device", "tenant": "tenant_b",
             "idempotency_key": "p9-twin",
             "properties": {"key": "d1", "value": "v2"}
         }),
@@ -3091,7 +3126,7 @@ fn idempotency_key_is_tenant_scoped() {
     let match_b = c.call(
         "aikoql",
         &json!({
-            "subject": "admin", "tenant": "tenant_b",
+            "subject": "admin", "roles": ["admin"], "tenant": "tenant_b",
             "query": "MATCH device RETURN *"
         }),
     );
@@ -3103,7 +3138,7 @@ fn idempotency_key_is_tenant_scoped() {
     let a2 = c.call(
         "remember",
         &json!({
-            "subject": "admin", "type_name": "device", "tenant": "tenant_a",
+            "subject": "admin", "roles": ["admin"], "type_name": "device", "tenant": "tenant_a",
             "idempotency_key": "p9-twin",
             "properties": {"key": "d1", "value": "v1"}
         }),
@@ -3126,7 +3161,7 @@ fn supersede_retract_leaves_no_shell_successor() {
     let note = c.call(
         "remember",
         &json!({
-            "subject": "admin", "type_name": "device",
+            "subject": "admin", "roles": ["admin"], "type_name": "device",
             "properties": {"key": "d1", "value": "v1"}
         }),
     );
@@ -3135,7 +3170,7 @@ fn supersede_retract_leaves_no_shell_successor() {
     let r = c.call(
         "supersede",
         &json!({
-            "subject": "admin", "old": &old, "type_name": "device",
+            "subject": "admin", "roles": ["admin"], "old": &old, "type_name": "device",
             "retract": true,
             "evidence": [{"source_artifact": "probe", "method": "runtime_observation"}]
         }),
@@ -3149,7 +3184,7 @@ fn supersede_retract_leaves_no_shell_successor() {
     let m = c.call(
         "aikoql",
         &json!({
-            "subject": "admin",
+            "subject": "admin", "roles": ["admin"],
             "query": "MATCH device RETURN *"
         }),
     );
@@ -3175,7 +3210,7 @@ fn superseded_generations_stay_out_of_plain_match() {
     let mut old = c.call(
         "remember",
         &json!({
-            "subject": "admin", "type_name": "device", "tenant": "tenant_a",
+            "subject": "admin", "roles": ["admin"], "type_name": "device", "tenant": "tenant_a",
             "properties": {"key": "dev_053", "value": "v1"}
         }),
     )["koid"]
@@ -3190,14 +3225,17 @@ fn superseded_generations_stay_out_of_plain_match() {
         let sup = c.call(
             "supersede",
             &json!({
-                "subject": "admin", "old": &old, "type_name": "device",
+                "subject": "admin", "roles": ["admin"], "old": &old, "type_name": "device",
                 "properties": {"key": "dev_053", "value": format!("v{gen}")},
                 "evidence": [{"source_artifact": "probe", "method": "runtime_observation"}]
             }),
         );
         old = sup["new"].as_str().unwrap().to_string();
         if gen == 3 {
-            let got = c.call("get", &json!({"subject": "admin", "koid": &old}));
+            let got = c.call(
+                "get",
+                &json!({"subject": "admin", "roles": ["admin"], "koid": &old}),
+            );
             mid_ts = got["commit_ts"].as_u64().unwrap();
         }
     }
@@ -3207,7 +3245,7 @@ fn superseded_generations_stay_out_of_plain_match() {
     let m = c.call(
         "aikoql",
         &json!({
-            "subject": "admin", "tenant": "tenant_a",
+            "subject": "admin", "roles": ["admin"], "tenant": "tenant_a",
             "query": "MATCH device WHERE key == \"dev_053\" RETURN *"
         }),
     );
@@ -3223,7 +3261,7 @@ fn superseded_generations_stay_out_of_plain_match() {
     let head = c.call(
         "aikoql",
         &json!({
-            "subject": "admin", "tenant": "tenant_a",
+            "subject": "admin", "roles": ["admin"], "tenant": "tenant_a",
             "query": "MATCH device WHERE key == \"dev_053\" AS_OF 4102444800000 RETURN *"
         }),
     );
@@ -3240,7 +3278,7 @@ fn superseded_generations_stay_out_of_plain_match() {
     let hist = c.call(
         "aikoql",
         &json!({
-            "subject": "admin", "tenant": "tenant_a",
+            "subject": "admin", "roles": ["admin"], "tenant": "tenant_a",
             "query": format!("MATCH device WHERE key == \"dev_053\" AS_OF {mid_ts} RETURN *")
         }),
     );
@@ -3270,7 +3308,7 @@ fn between_windows_retire_superseded_generations() {
     let first = c.call(
         "remember",
         &json!({
-            "subject": "admin", "type_name": "device", "tenant": "tenant_a",
+            "subject": "admin", "roles": ["admin"], "type_name": "device", "tenant": "tenant_a",
             "extensions": {"valid_from": 5000u64},
             "properties": {"key": "dev_b2", "value": "old"}
         }),
@@ -3281,7 +3319,7 @@ fn between_windows_retire_superseded_generations() {
     let sup = c.call(
         "supersede",
         &json!({
-            "subject": "admin", "old": &old, "type_name": "device",
+            "subject": "admin", "roles": ["admin"], "old": &old, "type_name": "device",
             "extensions": {"valid_from": 5050u64},
             "properties": {"key": "dev_b2", "value": "new"},
             "evidence": [{"source_artifact": "probe", "method": "runtime_observation"}]
@@ -3294,7 +3332,7 @@ fn between_windows_retire_superseded_generations() {
     let after = c.call(
         "aikoql",
         &json!({
-            "subject": "admin", "tenant": "tenant_a",
+            "subject": "admin", "roles": ["admin"], "tenant": "tenant_a",
             "query": "MATCH device WHERE key == \"dev_b2\" BETWEEN 6000 AND 9000 RETURN *"
         }),
     );
@@ -3310,7 +3348,7 @@ fn between_windows_retire_superseded_generations() {
     let before = c.call(
         "aikoql",
         &json!({
-            "subject": "admin", "tenant": "tenant_a",
+            "subject": "admin", "roles": ["admin"], "tenant": "tenant_a",
             "query": "MATCH device WHERE key == \"dev_b2\" BETWEEN 0 AND 4000 RETURN *"
         }),
     );
@@ -3325,7 +3363,7 @@ fn between_windows_retire_superseded_generations() {
     let past = c.call(
         "aikoql",
         &json!({
-            "subject": "admin", "tenant": "tenant_a",
+            "subject": "admin", "roles": ["admin"], "tenant": "tenant_a",
             "query": format!("MATCH device WHERE key == \"dev_b2\" AS_OF {gen1_ts} RETURN *")
         }),
     );
@@ -3356,7 +3394,7 @@ fn between_enumerates_asserted_closed_generations() {
     let first = c.call(
         "remember",
         &json!({
-            "subject": "admin", "type_name": "device", "tenant": "tenant_a",
+            "subject": "admin", "roles": ["admin"], "type_name": "device", "tenant": "tenant_a",
             "extensions": {"valid_from": 5000u64},
             "properties": {"key": "dev_b3", "value": "old"}
         }),
@@ -3367,7 +3405,7 @@ fn between_enumerates_asserted_closed_generations() {
     let sup = c.call(
         "supersede",
         &json!({
-            "subject": "admin", "old": &old, "type_name": "device",
+            "subject": "admin", "roles": ["admin"], "old": &old, "type_name": "device",
             "extensions": {"valid_from": 5050u64, "valid_to": 5700u64},
             "properties": {"key": "dev_b3", "value": "new"},
             "evidence": [{"source_artifact": "probe", "method": "runtime_observation"}]
@@ -3381,7 +3419,7 @@ fn between_enumerates_asserted_closed_generations() {
     let straddle = c.call(
         "aikoql",
         &json!({
-            "subject": "admin", "tenant": "tenant_a",
+            "subject": "admin", "roles": ["admin"], "tenant": "tenant_a",
             "query": "MATCH device WHERE key == \"dev_b3\" BETWEEN 5000 AND 5400 RETURN *"
         }),
     );
@@ -3402,7 +3440,7 @@ fn between_enumerates_asserted_closed_generations() {
     let after = c.call(
         "aikoql",
         &json!({
-            "subject": "admin", "tenant": "tenant_a",
+            "subject": "admin", "roles": ["admin"], "tenant": "tenant_a",
             "query": "MATCH device WHERE key == \"dev_b3\" BETWEEN 6000 AND 9000 RETURN *"
         }),
     );
@@ -3420,7 +3458,7 @@ fn between_enumerates_asserted_closed_generations() {
     let past = c.call(
         "aikoql",
         &json!({
-            "subject": "admin", "tenant": "tenant_a",
+            "subject": "admin", "roles": ["admin"], "tenant": "tenant_a",
             "query": format!("MATCH device WHERE key == \"dev_b3\" AS_OF {gen1_ts} RETURN *")
         }),
     );
@@ -3458,7 +3496,7 @@ fn p3_004_shape8_native_changeset() {
     let r_a = c.call(
         "remember",
         &json!({
-            "subject": "admin", "type_name": "device", "tenant": "tenant_a",
+            "subject": "admin", "roles": ["admin"], "type_name": "device", "tenant": "tenant_a",
             "properties": {"key": "dev_a", "value": "v1"},
             "idempotency_key": "g001-a-0"
         }),
@@ -3478,7 +3516,7 @@ fn p3_004_shape8_native_changeset() {
     let r_c = c.call(
         "supersede",
         &json!({
-            "subject": "admin", "old": &koid_a, "type_name": "device",
+            "subject": "admin", "roles": ["admin"], "old": &koid_a, "type_name": "device",
             "tenant": "tenant_a",
             "properties": {"key": "dev_a", "value": "v1b"},
             "evidence": ev,
@@ -3492,7 +3530,7 @@ fn p3_004_shape8_native_changeset() {
     let r_b = c.call(
         "remember",
         &json!({
-            "subject": "admin", "type_name": "device", "tenant": "tenant_b",
+            "subject": "admin", "roles": ["admin"], "type_name": "device", "tenant": "tenant_b",
             "properties": {"key": "dev_a", "value": "v2"},
             "idempotency_key": "g001-b-0"
         }),
@@ -3502,7 +3540,7 @@ fn p3_004_shape8_native_changeset() {
     let r_r = c.call(
         "supersede",
         &json!({
-            "subject": "admin", "old": &koid_b, "type_name": "device",
+            "subject": "admin", "roles": ["admin"], "old": &koid_b, "type_name": "device",
             "tenant": "tenant_b", "retract": true,
             "evidence": ev, "idempotency_key": "g001-b-1",
             "reason": "corpus retraction g001-b-1"
@@ -3514,7 +3552,7 @@ fn p3_004_shape8_native_changeset() {
     let r_dup = c.call(
         "remember",
         &json!({
-            "subject": "admin", "type_name": "device", "tenant": "tenant_a",
+            "subject": "admin", "roles": ["admin"], "type_name": "device", "tenant": "tenant_a",
             "properties": {"key": "dev_a", "value": "v1"},
             "idempotency_key": "g001-a-0"
         }),
@@ -3537,7 +3575,7 @@ fn p3_004_shape8_native_changeset() {
     let q = c.call(
         "aikoql",
         &json!({
-            "subject": "admin",
+            "subject": "admin", "roles": ["admin"],
             "query": format!(
                 "MATCH device CHANGESET BETWEEN {wall_a} AND {wall_b} RETURN *"
             )
@@ -3569,7 +3607,7 @@ fn p3_004_shape8_native_changeset() {
     let qa = c.call(
         "aikoql",
         &json!({
-            "subject": "admin", "tenant": "tenant_a",
+            "subject": "admin", "roles": ["admin"], "tenant": "tenant_a",
             "query": format!(
                 "MATCH device CHANGESET BETWEEN {wall_a} AND {wall_b} RETURN *"
             )
@@ -3610,21 +3648,21 @@ fn t69_changeset_rows_carry_tenant() {
     let _r_a = c.call(
         "remember",
         &json!({
-            "subject": "admin", "type_name": "device", "tenant": "tenant_a",
+            "subject": "admin", "roles": ["admin"], "type_name": "device", "tenant": "tenant_a",
             "properties": {"key": "dev_x", "value": "v1"}
         }),
     );
     let _r_b = c.call(
         "remember",
         &json!({
-            "subject": "admin", "type_name": "device", "tenant": "tenant_b",
+            "subject": "admin", "roles": ["admin"], "type_name": "device", "tenant": "tenant_b",
             "properties": {"key": "dev_y", "value": "v2"}
         }),
     );
     let r_z = c.call(
         "remember",
         &json!({
-            "subject": "admin", "type_name": "device",
+            "subject": "admin", "roles": ["admin"], "type_name": "device",
             "properties": {"key": "dev_z", "value": "v3"}
         }),
     );
@@ -3637,7 +3675,7 @@ fn t69_changeset_rows_carry_tenant() {
     let q = c.call(
         "aikoql",
         &json!({
-            "subject": "admin",
+            "subject": "admin", "roles": ["admin"],
             "query": format!("MATCH device CHANGESET BETWEEN 0 AND {wall_b} RETURN *")
         }),
     );
@@ -3671,7 +3709,7 @@ fn t69_changeset_rows_carry_tenant() {
     let qa = c.call(
         "aikoql",
         &json!({
-            "subject": "admin", "tenant": "tenant_a",
+            "subject": "admin", "roles": ["admin"], "tenant": "tenant_a",
             "query": format!("MATCH device CHANGESET BETWEEN 0 AND {wall_b} RETURN *")
         }),
     );
@@ -3688,7 +3726,7 @@ fn t69_changeset_rows_carry_tenant() {
     let m = c.call(
         "aikoql",
         &json!({
-            "subject": "admin", "tenant": "tenant_a",
+            "subject": "admin", "roles": ["admin"], "tenant": "tenant_a",
             "query": "MATCH device RETURN *"
         }),
     );
@@ -3792,7 +3830,7 @@ fn remember_rejects_empty_tenant() {
     let r = c.call(
         "remember",
         &json!({
-            "subject": "admin", "type_name": "device", "tenant": "",
+            "subject": "admin", "roles": ["admin"], "type_name": "device", "tenant": "",
             "properties": {"key": "d1", "value": "v1"}
         }),
     );
@@ -3923,13 +3961,16 @@ fn t60_remember_accepts_top_level_valid_from() {
     let r = c.call(
         "remember",
         &json!({
-            "subject": "admin", "type_name": "device",
+            "subject": "admin", "roles": ["admin"], "type_name": "device",
             "properties": {"device_id": "t60_top", "v": "top"},
             "valid_from": t0,
         }),
     );
     let koid = r["koid"].as_str().unwrap().to_string();
-    let got = c.call("get", &json!({"koid": koid, "subject": "admin"}));
+    let got = c.call(
+        "get",
+        &json!({"koid": koid, "subject": "admin", "roles": ["admin"]}),
+    );
     assert_eq!(
         got["extensions"]["valid_from"], t0,
         "top-level valid_from must land in the row's valid-time extension: {got}"
@@ -3939,14 +3980,17 @@ fn t60_remember_accepts_top_level_valid_from() {
     let r2 = c.call(
         "remember",
         &json!({
-            "subject": "admin", "type_name": "device",
+            "subject": "admin", "roles": ["admin"], "type_name": "device",
             "properties": {"device_id": "t60_both", "v": "both"},
             "valid_from": t0,
             "extensions": {"valid_from": t0 + 5_000},
         }),
     );
     let koid2 = r2["koid"].as_str().unwrap().to_string();
-    let got2 = c.call("get", &json!({"koid": koid2, "subject": "admin"}));
+    let got2 = c.call(
+        "get",
+        &json!({"koid": koid2, "subject": "admin", "roles": ["admin"]}),
+    );
     assert_eq!(
         got2["extensions"]["valid_from"],
         t0 + 5_000,
@@ -3976,7 +4020,7 @@ fn abrupt_close_respawn_serves_committed_rows() {
         let r = c.call(
             "remember",
             &json!({
-                "subject": "admin", "type_name": "device", "tenant": "tenant_a",
+                "subject": "admin", "roles": ["admin"], "type_name": "device", "tenant": "tenant_a",
                 "properties": {"key": format!("dev_{i}"), "value": format!("v{i}")}
             }),
         );
@@ -3989,7 +4033,7 @@ fn abrupt_close_respawn_serves_committed_rows() {
         let sup = c.call(
             "supersede",
             &json!({
-                "subject": "admin", "old": old, "type_name": "device",
+                "subject": "admin", "roles": ["admin"], "old": old, "type_name": "device",
                 "properties": {"key": "dev_000", "value": format!("v{gen}")},
                 "evidence": [{"source_artifact": "pin", "method": "runtime_observation"}]
             }),
@@ -4004,7 +4048,7 @@ fn abrupt_close_respawn_serves_committed_rows() {
     let m = c2.call(
         "aikoql",
         &json!({
-            "subject": "admin", "tenant": "tenant_a",
+            "subject": "admin", "roles": ["admin"], "tenant": "tenant_a",
             "query": "MATCH device RETURN *"
         }),
     );
@@ -4041,7 +4085,7 @@ fn tombstoned_rows_stay_asof_and_historical_reconstructable() {
     let r = c.call(
         "remember",
         &json!({
-            "subject": "admin", "type_name": "device", "tenant": "tenant_a",
+            "subject": "admin", "roles": ["admin"], "type_name": "device", "tenant": "tenant_a",
             "properties": {"key": "dev_tomb", "value": "v1"}
         }),
     );
@@ -4049,7 +4093,7 @@ fn tombstoned_rows_stay_asof_and_historical_reconstructable() {
     let _ = c.call(
         "remember",
         &json!({
-            "subject": "admin", "koid": tomb, "type_name": "device", "tenant": "tenant_a",
+            "subject": "admin", "roles": ["admin"], "koid": tomb, "type_name": "device", "tenant": "tenant_a",
             "properties": {"key": "dev_tomb", "value": "v2"}
         }),
     );
@@ -4060,7 +4104,7 @@ fn tombstoned_rows_stay_asof_and_historical_reconstructable() {
     let _ = c.call(
         "remember",
         &json!({
-            "subject": "admin", "type_name": "device", "tenant": "tenant_a",
+            "subject": "admin", "roles": ["admin"], "type_name": "device", "tenant": "tenant_a",
             "properties": {"key": "dev_live", "value": "v1"}
         }),
     );
@@ -4069,7 +4113,7 @@ fn tombstoned_rows_stay_asof_and_historical_reconstructable() {
         .unwrap();
     let f = c.call(
         "forget",
-        &json!({"subject": "admin", "koid": tomb, "mode": "tombstone"}),
+        &json!({"subject": "admin", "roles": ["admin"], "koid": tomb, "mode": "tombstone"}),
     );
     assert!(f.get("koid").is_some(), "tombstone must succeed: {f}");
     let n4 = c.call("health", &json!({}))["journal_seq"]
@@ -4097,7 +4141,7 @@ fn tombstoned_rows_stay_asof_and_historical_reconstructable() {
     let at_n2 = c.call(
         "aikoql",
         &json!({
-            "subject": "admin", "tenant": "tenant_a",
+            "subject": "admin", "roles": ["admin"], "tenant": "tenant_a",
             "query": format!("MATCH device AS_OF JOURNAL {n2} RETURN *")
         }),
     );
@@ -4111,7 +4155,7 @@ fn tombstoned_rows_stay_asof_and_historical_reconstructable() {
     let hist = c.call(
         "aikoql",
         &json!({
-            "subject": "admin", "tenant": "tenant_a",
+            "subject": "admin", "roles": ["admin"], "tenant": "tenant_a",
             "query": "MATCH device HISTORICAL RETURN *"
         }),
     );
@@ -4129,7 +4173,7 @@ fn tombstoned_rows_stay_asof_and_historical_reconstructable() {
     let plain = c.call(
         "aikoql",
         &json!({
-            "subject": "admin", "tenant": "tenant_a",
+            "subject": "admin", "roles": ["admin"], "tenant": "tenant_a",
             "query": "MATCH device RETURN *"
         }),
     );
@@ -4142,7 +4186,7 @@ fn tombstoned_rows_stay_asof_and_historical_reconstructable() {
     let at_n4 = c.call(
         "aikoql",
         &json!({
-            "subject": "admin", "tenant": "tenant_a",
+            "subject": "admin", "roles": ["admin"], "tenant": "tenant_a",
             "query": format!("MATCH device AS_OF JOURNAL {n4} RETURN *")
         }),
     );
@@ -4155,7 +4199,7 @@ fn tombstoned_rows_stay_asof_and_historical_reconstructable() {
     let bet = c.call(
         "aikoql",
         &json!({
-            "subject": "admin", "tenant": "tenant_a",
+            "subject": "admin", "roles": ["admin"], "tenant": "tenant_a",
             "query": "MATCH device BETWEEN 0 AND 4102444800000 RETURN *"
         }),
     );
@@ -4277,7 +4321,7 @@ fn t71_where_or_returns_the_union() {
         let r = c.call(
             "remember",
             &json!({
-                "subject": "admin", "type_name": "p4d_fact",
+                "subject": "admin", "roles": ["admin"], "type_name": "p4d_fact",
                 "properties": {"subject": subj, "device": dev}
             }),
         );
@@ -4303,7 +4347,7 @@ fn t71_where_or_returns_the_union() {
     let q = c.call(
         "aikoql",
         &json!({
-            "subject": "admin",
+            "subject": "admin", "roles": ["admin"],
             "query": "MATCH p4d_fact WHERE subject == \"s1\" OR device == \"d-1\" RETURN *"
         }),
     );
@@ -4323,7 +4367,7 @@ fn t71_where_or_returns_the_union() {
     let qa = c.call(
         "aikoql",
         &json!({
-            "subject": "admin",
+            "subject": "admin", "roles": ["admin"],
             "query": "MATCH p4d_fact WHERE subject == \"s1\" AND device == \"d-0\" RETURN *"
         }),
     );
@@ -4337,7 +4381,7 @@ fn t71_where_or_returns_the_union() {
     let qo = c.call(
         "aikoql",
         &json!({
-            "subject": "admin",
+            "subject": "admin", "roles": ["admin"],
             "query": "MATCH p4d_fact WHERE subject == \"nope\" OR device == \"d-2\" RETURN *"
         }),
     );
