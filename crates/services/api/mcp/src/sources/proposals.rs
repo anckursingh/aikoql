@@ -221,6 +221,17 @@ pub(crate) fn record_run(
     Ok(plan.report)
 }
 
+/// Records the drift of the `tenant` scope's published mappings from its recorded schemas as
+/// change proposals, in one run; the published ontology itself is never touched.
+#[allow(dead_code)] // wired to discover next
+pub(crate) fn record_drift(
+    _k: &Kernel,
+    _ctx: &KnowledgeContext,
+    _tenant: Option<&str>,
+) -> Result<crate::J, String> {
+    Err("drift is not recorded yet".into())
+}
+
 /// The policies one recorded run applies, in the order they propose; the term rule follows them, named
 /// with its dictionary version.
 const POLICIES: [&str; 4] = [

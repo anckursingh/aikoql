@@ -1226,6 +1226,39 @@ mod tests {
         });
     }
 
+    /// A column the published mapping reads leaves the source: discovering it records a change
+    /// proposal and leaves the published ontology as it was.
+    #[test]
+    fn discovering_drift_records_a_change_proposal() {
+        let (k, crm, shop) = (kernel(), crm_db("p6d"), shop_db("p6d"));
+        two_sources(&crm, &shop, || {
+            discover(&k, "crm");
+            let p = tool_sources_ontology(&k, &json!({"sources": ["crm"], "preview": true}), "x")
+                .unwrap();
+            tool_sources_ontology(&k, &apply_args(&p, json!({})), "x").unwrap();
+            let (ko, def) = manual(&k).unwrap();
+            assert!(
+                def.mappings
+                    .iter()
+                    .any(|m| m.physical_type == "orders" && m.property_map.contains_key("total")),
+                "{:?}",
+                def.mappings
+            );
+            let quiet = discover(&k, "crm");
+            assert_eq!(quiet["drift"]["proposals"], 0, "{quiet}");
+            make(&crm, "ALTER TABLE orders DROP COLUMN total;");
+            let d = discover(&k, "crm");
+            assert_eq!(d["drift"]["proposals"], 1, "{d}");
+            let (after, _) = manual(&k).unwrap();
+            assert_eq!(
+                after.version, ko.version,
+                "drift never rewrites the ontology"
+            );
+            let again = discover(&k, "crm");
+            assert_eq!(again["drift"]["written"], 0, "{again}");
+        });
+    }
+
     #[test]
     fn an_explicit_merge_makes_one_class_with_two_mappings() {
         let (k, crm, shop) = (kernel(), crm_db("p7"), shop_db("p7"));
