@@ -1,0 +1,9 @@
+HARNESS ERROR: page.innerText: Timeout 30000ms exceeded.
+Call log:
+  - waiting for locator('#ontology-history')
+
+    at main (/Users/pukku/coding/aikoql/.claude/worktrees/governance/tests/e2e/studio/run.js:245:85) {
+  log: [ "  - waiting for locator('#ontology-history')" ],
+  name: 'TimeoutError'
+}
+EXIT=1

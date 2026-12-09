@@ -118,6 +118,8 @@ pub const STUDIO_HTML: &str = r##"<!DOCTYPE html>
 /* theme:end */
 * { margin: 0; padding: 0; box-sizing: border-box; }
 select { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 5px; padding: 5px 8px; font: 12px var(--font); }
+#ontology-governance input { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 5px; padding: 5px 8px; font: 12px var(--font); }
+#ontology-history-detail h3 { margin-top: 14px; }
 body { font-family: var(--font); background: var(--bg); color: var(--text); height: 100vh; display: flex; overflow: hidden; }
 
 /* ── Login ── */
@@ -532,6 +534,22 @@ td a:hover { text-decoration: underline; }
           <div id="ontology-definitions"></div>
           <button class="btn btn-sm" data-click="checkOntology">Check</button>
           <div id="ontology-check" role="status" aria-live="polite"></div>
+        </div>
+        <div class="card" id="ontology-governance">
+          <h3>History</h3>
+          <p style="font-size:11px;color:var(--muted);margin-bottom:8px;">Every save is a new revision, published with an impact report (what changed, how much, and which views, reports and agents it breaks) and the decision that made it. <b>Roll back</b> publishes an earlier revision's content as the next revision; no earlier revision changes.</p>
+          <div id="ontology-history" role="region" aria-label="Ontology history"></div>
+          <div id="ontology-history-detail" role="status" aria-live="polite"></div>
+          <h3>Certification</h3>
+          <p style="font-size:11px;color:var(--muted);margin-bottom:8px;">A reviewer (the admin or ontology-reviewer role, and a person, not an agent) certifies an element for a number of days. Any later change to the element makes its certification stale until it is renewed.</p>
+          <label style="font-size:11px;color:var(--muted);">Section <select id="cert-section" data-change="certSectionChanged"><option value="classes">classes</option><option value="relationships">relationships</option><option value="metrics">metrics</option><option value="dimensions">dimensions</option><option value="terms">terms</option></select></label>
+          <label style="font-size:11px;color:var(--muted);">Element <select id="cert-element" aria-label="Element to certify"></select></label>
+          <label style="font-size:11px;color:var(--muted);">Act <select id="cert-kind"><option value="certify">certify</option><option value="renew">renew</option><option value="revoke">revoke</option></select></label>
+          <label style="font-size:11px;color:var(--muted);">Level <input id="cert-level" value="gold" size="8"></label>
+          <label style="font-size:11px;color:var(--muted);">Days <input id="cert-days" type="number" min="1" max="3650" value="90" style="width:64px;"></label>
+          <button class="btn btn-pri btn-sm" data-click="certifyElement">Record</button>
+          <span id="cert-msg" role="status" aria-live="polite" style="margin-left:8px;font-size:11px;"></span>
+          <div id="ontology-certifications"></div>
         </div>
         <div class="card" id="ontology-reconcile">
           <h3>Reconcile sources</h3>

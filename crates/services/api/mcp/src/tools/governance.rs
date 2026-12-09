@@ -361,15 +361,24 @@ pub(crate) fn tool_ontology_history(k: &Kernel, args: &crate::J) -> Result<crate
     }))
 }
 
+/// An element's certification, with the level its newest record gave it.
 fn status_json(
+    k: &Kernel,
+    subject: &Subject,
     section: &str,
     element: &str,
     s: &aikoql_kernel::knowledge::governance::CertificationStatus,
 ) -> crate::J {
+    let level = s
+        .record
+        .and_then(|r| k.get(subject.clone(), &r).ok())
+        .and_then(|ko| text(&ko, "level"))
+        .filter(|l| !l.is_empty());
     serde_json::json!({
         "section": section,
         "element": element,
         "state": s.state,
+        "level": level,
         "record": s.record.map(|r| r.to_hex()),
         "ontology_version": s.ontology_version,
         "expires_at": s.expires_at,
@@ -385,7 +394,7 @@ pub(crate) fn tool_certification_status(k: &Kernel, args: &crate::J) -> Result<c
     let (head, subject) = scope(k, args)?;
     let status = |section: &str, element: &str| {
         k.certification(&subject, &head.koid, section, element)
-            .map(|s| status_json(section, element, &s))
+            .map(|s| status_json(k, &subject, section, element, &s))
             .map_err(|e| e.to_string())
     };
     match (opt_text(args, "section"), opt_text(args, "element")) {
@@ -469,7 +478,7 @@ fn tool_certify_element_inner(k: &Kernel, args: &crate::J) -> Result<crate::J, S
         .map_err(|e| e.to_string())?;
     Ok(serde_json::json!({
         "record": out.record.to_hex(),
-        "status": status_json(&section, &element, &status),
+        "status": status_json(k, &subject, &section, &element, &status),
     }))
 }
 
@@ -1227,6 +1236,7 @@ mod tests {
         let s = status("A");
         assert_eq!(s["state"], "certified");
         assert_eq!(s["record"], out["record"]);
+        assert_eq!(s["level"], "gold");
         assert_eq!(s["ontology_version"], 1);
         assert!(s["expires_at"].as_u64().is_some(), "{s}");
         // the list names every element with a record, and only those

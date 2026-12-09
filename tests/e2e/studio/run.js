@@ -271,11 +271,15 @@ async function main() {
     ok('tenant save loads its own definition back', /acme-ns/.test(await page.inputValue('#ontology-yaml-input')), await page.inputValue('#ontology-yaml-input'));
     await page.selectOption('#ontology-tenant', ''); await page.waitForTimeout(700);
     ok('switching back to Global shows the global ontology', /e2e-ns/.test(await page.inputValue('#ontology-yaml-input')), await page.inputValue('#ontology-yaml-input'));
-    // an origin is stored text (a newer server may write a value this one doesn't know): never markup
-    await rem({ type_name: 'Ontology', tenant: 'evil', properties: { namespace: 'evil-ns', version: '1', classes: [{ name: 'X' }], origin: HOSTILE } });
+    // an ontology is written only by publication: a direct write of one is refused
+    const direct = await rem({ type_name: 'Ontology', tenant: 'evil', properties: { namespace: 'evil-ns', version: '1', classes: [{ name: 'X' }], origin: HOSTILE } });
+    ok('an ontology written directly is refused', /ONT-GOV-009/.test(JSON.stringify(direct)), JSON.stringify(direct));
+    // what a saved ontology holds is stored text: never markup
+    const evil = await fetch(BASE + '/api/v1/ontology', { method: 'POST', headers: H, body: JSON.stringify({ tenant: 'evil', definition: { namespace: 'evil-ns', version: '1', classes: [{ name: 'X', description: HOSTILE }], relationships: [], mappings: [] } }) });
+    ok('a hostile description saves', evil.status === 200, evil.status);
     await page.evaluate(() => { const s = document.getElementById('ontology-tenant'); s.add(new Option('evil', 'evil')); });
     await page.selectOption('#ontology-tenant', 'evil'); await page.waitForTimeout(700);
-    ok('a hostile stored origin renders as text', /<img src=x onerror/.test(await originText()) && await page.evaluate(() => document.querySelectorAll('#ontology-status img, #ontology-status [onerror]').length === 0 && !window.__pwned), await originText());
+    ok('a hostile stored description renders as text', /<img src=x onerror/.test(await page.innerText('#ontology-classes')) && await page.evaluate(() => document.querySelectorAll('#panel-ontology img, #panel-ontology [onerror]').length === 0 && !window.__pwned), await page.innerText('#ontology-classes'));
     await page.selectOption('#ontology-tenant', ''); await page.waitForTimeout(700);
 
     // ---- Data Sources: discover, preview, merge, publish, import, query ------

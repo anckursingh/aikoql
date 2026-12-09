@@ -1,0 +1,9 @@
+{
+  "id": "gov-studio",
+  "pre_fix_commit": "3763bd1ec9ee0f68fe19d0b3f649fe7b755eb015",
+  "command": "node tests/e2e/studio/run.js",
+  "captured_at": "2026-12-09T10:49:36Z",
+  "captured_head": "3763bd1ec9ee0f68fe19d0b3f649fe7b755eb015",
+  "exit_code": 1,
+  "note": "The ontology panel had no history, impact, certification or rollback controls; the e2e timed out waiting for #ontology-history."
+}

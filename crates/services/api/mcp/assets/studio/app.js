@@ -1132,6 +1132,8 @@ async function loadOntologyPanel(fill) {
       statusDiv.innerHTML = '<div class="empty-state">No ontology defined yet. Use the form below to create one.</div>';
       classesDiv.innerHTML = ''; relsDiv.innerHTML = ''; mapsDiv.innerHTML = ''; document.getElementById('ontology-definitions').innerHTML = '';
       fillReconcileClasses([]);
+      ontologyProps = {};
+      loadGovernance();
       return;
     }
     const ko = data.results[0];
@@ -1192,9 +1194,137 @@ async function loadOntologyPanel(fill) {
       mapsDiv.innerHTML = h;
     }
     document.getElementById('ontology-definitions').innerHTML = renderDefinitions(props);
+    ontologyProps = props;
+    loadGovernance();
   } catch(e) {
     document.getElementById('ontology-status').innerHTML = '<div class="error-text">'+esc(e.message)+'</div>';
   }
+}
+
+// ---- history, impact, certification, rollback ----
+let ontologyProps = {}, ontologyHistory = [];
+// an element's identity, as the server's impact reports and certifications name it
+const CERT_KEYS = {classes: ['name'], relationships: ['name', 'domain'], metrics: ['id'], dimensions: ['id'], terms: ['id']};
+function elementIds(props, section) {
+  const keys = CERT_KEYS[section] || [], seen = new Set(), out = [];
+  (Array.isArray(props[section]) ? props[section] : []).forEach(x => {
+    if (!x || typeof x !== 'object') return;
+    const base = keys.map(k => x[k]).filter(v => typeof v === 'string').join(section === 'relationships' ? ' on ' : ' as ');
+    let id = base, n = 1;
+    while (seen.has(id)) { n++; id = base + ' #' + n; }
+    seen.add(id); out.push(id);
+  });
+  return out;
+}
+function certSectionChanged() {
+  const ids = elementIds(ontologyProps, document.getElementById('cert-section').value);
+  document.getElementById('cert-element').innerHTML = ids.map(i => '<option value="'+esc(i)+'">'+esc(i)+'</option>').join('');
+}
+// the request body for the scope the panel shows
+function ontologyScope(extra) {
+  const tenant = document.getElementById('ontology-tenant').value;
+  const b = Object.assign({}, extra);
+  if (tenant) b.tenant = tenant;
+  return b;
+}
+async function loadGovernance() {
+  const hist = document.getElementById('ontology-history');
+  certSectionChanged();
+  if (ontologyVersion === null) {
+    ontologyHistory = [];
+    hist.innerHTML = '<div class="empty-state">No revisions yet.</div>';
+    document.getElementById('ontology-certifications').innerHTML = '';
+    return;
+  }
+  try {
+    const h = (await apiPost('/api/v1/ontology/history', ontologyScope({limit: 50}))).data;
+    ontologyHistory = h.versions || [];
+    let t = '<table><thead><tr><th>Revision</th><th>Version</th><th>Change</th><th>Decision</th><th>By</th><th>When</th><th>Breaks</th><th></th></tr></thead><tbody>';
+    ontologyHistory.forEach(v => {
+      const im = v.impact || {}, d = v.decision || {};
+      const deps = Array.isArray(im.dependents) ? im.dependents.length : 0;
+      t += '<tr data-version="'+esc(v.version)+'"><td>'+esc(v.version)+'</td><td class="mono">'+esc(v.semantic_version || '')+'</td>'
+        + '<td><span class="badge">'+esc(im.level || '?')+'</span></td><td>'+esc(d.kind || '?')+'</td><td>'+esc(d.actor || '')+'</td>'
+        + '<td style="font-size:10px;">'+esc(d.decided_at ? new Date(d.decided_at).toLocaleString() : '')+'</td>'
+        + '<td>'+esc(deps)+esc(im.dependents_truncated ? '+' : '')+'</td>'
+        + '<td><button class="btn btn-sec btn-sm" data-click="ontologyHistoryDetail" data-version="'+esc(v.version)+'">Impact</button>';
+      if (v.version !== ontologyVersion && ontologySource === 'manual') t += ' <button class="btn btn-sec btn-sm" data-click="rollbackOntology" data-version="'+esc(v.version)+'">Roll back to this</button>';
+      t += '</td></tr>';
+    });
+    t += '</tbody></table>';
+    if (h.more) t += '<div style="font-size:10px;color:var(--muted);">Showing the newest 50 revisions.</div>';
+    hist.innerHTML = t;
+  } catch (e) { hist.innerHTML = '<div class="error-text">'+esc(e.message)+'</div>'; }
+  loadCertifications();
+}
+async function loadCertifications() {
+  const out = document.getElementById('ontology-certifications');
+  try {
+    const list = ((await apiPost('/api/v1/ontology/certification', ontologyScope({}))).data || {}).certifications || [];
+    if (!list.length) { out.innerHTML = '<div class="empty-state">No element is certified yet.</div>'; return; }
+    let t = '<table><thead><tr><th>Section</th><th>Element</th><th>State</th><th>Level</th><th>Certified at revision</th><th>Expires</th></tr></thead><tbody>';
+    list.forEach(c => {
+      const good = c.state === 'certified';
+      t += '<tr><td>'+esc(c.section)+'</td><td>'+esc(c.element)+'</td><td><span class="badge '+esc(good ? 'badge-green' : 'badge-orange')+'">'+esc(c.state)+'</span></td>'
+        + '<td>'+esc(c.level || '')+'</td><td>'+esc(c.ontology_version || '')+'</td>'
+        + '<td style="font-size:10px;">'+esc(c.expires_at ? new Date(c.expires_at).toLocaleString() : '')+'</td></tr>';
+    });
+    t += '</tbody></table>';
+    out.innerHTML = t;
+  } catch (e) { out.innerHTML = '<div class="error-text">'+esc(e.message)+'</div>'; }
+}
+// one revision's impact report: what changed, at what level, and what it breaks
+function ontologyHistoryDetail(el) {
+  const out = document.getElementById('ontology-history-detail');
+  const v = ontologyHistory.find(x => String(x.version) === el.dataset.version);
+  if (!v) return;
+  const im = v.impact || {}, d = v.decision || {};
+  let h = '<h3>Impact of revision '+esc(v.version)+'</h3><div style="font-size:11px;">'
+    + esc(im.previous_semantic_version ? im.previous_semantic_version + ' to ' : '')+esc(v.semantic_version || '')+' ('+esc(im.level || '?')+')'
+    + esc(im.rolled_back_from ? ', the content of revision ' + im.rolled_back_from : '')+'</div>';
+  if (d.rationale) h += '<div style="font-size:11px;">Why: '+esc(d.rationale)+'</div>';
+  const changes = Array.isArray(im.changes) ? im.changes : [];
+  if (changes.length) {
+    h += '<table><thead><tr><th>Section</th><th>Element</th><th>Change</th><th>Level</th><th>Fields</th></tr></thead><tbody>';
+    changes.forEach(c => { h += '<tr><td>'+esc(c.section)+'</td><td>'+esc(c.element)+'</td><td>'+esc(c.kind)+'</td><td>'+esc(c.level)+'</td><td class="mono" style="font-size:10px;">'+esc((c.fields || []).join(', '))+'</td></tr>'; });
+    h += '</tbody></table>';
+  } else {
+    h += '<div class="empty-state">No element changed.</div>';
+  }
+  if ((im.diagnostics || []).length) h += '<div style="font-size:11px;">Findings: <span class="mono">'+esc(im.diagnostics.join(', '))+'</span></div>';
+  const deps = Array.isArray(im.dependents) ? im.dependents : [];
+  if (deps.length) {
+    h += '<table><thead><tr><th>Breaks</th><th>Uses</th><th></th></tr></thead><tbody>';
+    deps.forEach(x => { h += '<tr><td>'+esc(x.kind)+'</td><td class="mono" style="font-size:10px;">'+esc((x.uses || []).join(', '))+'</td><td><button class="btn btn-sec btn-sm" data-click="openInInspector" data-koid="'+esc(x.koid)+'">Inspect</button></td></tr>'; });
+    h += '</tbody></table>';
+    if (im.dependents_truncated) h += '<div style="font-size:10px;color:var(--muted);">More objects use the changed elements than are listed.</div>';
+  }
+  out.innerHTML = h;
+}
+async function rollbackOntology(el) {
+  const to = Number(el.dataset.version);
+  if (!window.confirm('Publish the content of revision '+to+' as the next revision?\n\nEvery earlier revision stays as it is.')) return;
+  const out = document.getElementById('ontology-history-detail');
+  try {
+    const r = (await apiPost('/api/v1/ontology/rollback', ontologyScope({to_version: to, expected_version: ontologyVersion}))).data;
+    out.innerHTML = '<span style="color:var(--green);">Revision '+esc(r.version)+' published ('+esc(r.semantic_version)+').</span>';
+    await loadOntologyPanel(true);
+  } catch (e) { out.innerHTML = '<span class="error-text">'+esc(e.message)+'</span>'; }
+}
+async function certifyElement() {
+  const msg = document.getElementById('cert-msg');
+  const kind = document.getElementById('cert-kind').value;
+  const body = ontologyScope({section: document.getElementById('cert-section').value, element: document.getElementById('cert-element').value, kind});
+  if (kind !== 'revoke') {
+    body.level = document.getElementById('cert-level').value;
+    body.valid_for_days = Number(document.getElementById('cert-days').value);
+  }
+  msg.innerHTML = '<span style="color:var(--muted);">Recording...</span>';
+  try {
+    const r = (await apiPost('/api/v1/ontology/certify', body)).data;
+    msg.innerHTML = '<span style="color:var(--green);">'+esc(r.status.element)+': '+esc(r.status.state)+'</span>';
+  } catch (e) { msg.innerHTML = '<span class="error-text">'+esc(e.message)+'</span>'; }
+  loadCertifications();
 }
 
 // Terms, metrics, dimensions, rules and constraints, read only: they are edited in the raw
@@ -2705,6 +2835,10 @@ const ACTIONS = Object.assign(Object.create(null), {
   discoverOntology: el => discoverOntology(),
   discoverOntologySave: el => discoverOntology(true),
   checkOntology: el => checkOntology(),
+  ontologyHistoryDetail: el => ontologyHistoryDetail(el),
+  rollbackOntology: el => rollbackOntology(el),
+  certifyElement: el => certifyElement(),
+  certSectionChanged: el => certSectionChanged(),
   inspectorSearch: el => inspectorSearch(),
   profileRun: el => profileRun(),
   profileExplain: el => profileExplain(),
