@@ -2,7 +2,8 @@
 //! written in that source's physical names, plus what a caller needs to show canonical names
 //! and explain the plan.
 
-use aikoql_kernel::ir::IrPlan;
+use crate::parser::ast::Statement;
+use aikoql_kernel::ir::{IrOp, IrPlan, Predicate};
 use aikoql_kernel::knowledge::ontology::{OntologyIdentity, OntologyRegistry};
 use aikoql_kernel::lifecycle::schema::SchemaRegistry;
 use std::collections::BTreeMap;
@@ -43,6 +44,9 @@ pub struct SemanticCompile {
     pub ontology: Option<OntologyIdentity>,
 }
 
+/// The warning for a class named through a term.
+pub const CLASS_TERM: &str = "AIKOQL1050";
+
 /// Compile `source` against `ontology` for the caller, resolving classes and their terms.
 pub fn compile_semantic(
     source: &str,
@@ -52,24 +56,117 @@ pub fn compile_semantic(
     registry: &SchemaRegistry,
     ontology: &OntologyRegistry,
 ) -> Result<SemanticCompile, String> {
-    let plans = crate::parser::compile_with_ontology_scoped(
-        source,
-        subject,
-        roles,
-        tenant,
-        registry,
-        Some(ontology),
-    )?;
-    Ok(SemanticCompile {
-        plans: plans
-            .into_iter()
-            .map(|plan| SemanticPlan {
-                plan,
-                mapping: None,
-            })
-            .collect(),
+    let stmt = crate::parser::parse(source)?;
+    crate::semantic::SemanticAnalyzer::new(registry)
+        .with_ontology(ontology)
+        .analyze(&stmt)
+        .map_err(|e| e.to_string())?;
+    let plan = crate::parser::ast_to_ir_scoped(&stmt, subject, roles, tenant)?;
+    let mut out = SemanticCompile {
+        plans: vec![],
         class: None,
         warnings: vec![],
-        ontology: None,
-    })
+        ontology: ontology.identity().cloned(),
+    };
+    let Statement::Match(m) = &stmt else {
+        out.plans.push(SemanticPlan {
+            plan,
+            mapping: None,
+        });
+        return Ok(out);
+    };
+    let Some(named) = ontology.resolve_class_name(&m.entity) else {
+        out.plans.push(SemanticPlan {
+            plan,
+            mapping: None,
+        });
+        return Ok(out);
+    };
+    if named.term.is_some() {
+        out.warnings.push(QueryWarning {
+            code: CLASS_TERM,
+            message: format!(
+                "'{}' is a term for class '{}'; the query reads {}",
+                m.entity, named.class, named.class
+            ),
+        });
+    }
+    out.class = Some(named.class.to_string());
+    let mappings = ontology.mappings_for_class(named.class);
+    if mappings.is_empty() {
+        let mut plan = plan;
+        set_scan_type(&mut plan, named.class);
+        out.plans.push(SemanticPlan {
+            plan,
+            mapping: None,
+        });
+        return Ok(out);
+    }
+    for me in mappings {
+        let mut physical_of: BTreeMap<String, String> = BTreeMap::new();
+        for (physical, canonical) in &me.property_map {
+            // property_map iterates in key order, so the first column per name is the
+            // lexicographically first
+            physical_of
+                .entry(canonical.clone())
+                .or_insert_with(|| physical.clone());
+        }
+        let mut plan = plan.clone();
+        set_scan_type(&mut plan, &me.physical_type);
+        let to = |name: &mut String| {
+            if let Some(physical) = physical_of.get(name.as_str()) {
+                name.clone_from(physical);
+            }
+        };
+        for op in &mut plan.operators {
+            match op {
+                IrOp::Filter { predicates } => predicates.iter_mut().for_each(|p| rename(p, &to)),
+                IrOp::Sort { keys } => keys.iter_mut().for_each(|k| to(&mut k.field)),
+                IrOp::Project { fields } => fields.iter_mut().for_each(to),
+                IrOp::Aggregate { keys, aggs } => {
+                    keys.iter_mut().for_each(to);
+                    aggs.iter_mut()
+                        .filter_map(|a| a.field.as_mut())
+                        .for_each(to);
+                }
+                IrOp::Join { on_left, .. } => to(on_left),
+                _ => {}
+            }
+        }
+        plan.description = Some(format!(
+            "MATCH {} (mapped to {})",
+            m.entity, me.physical_type
+        ));
+        out.plans.push(SemanticPlan {
+            plan,
+            mapping: Some(MappingUsed {
+                source: me.source.clone(),
+                physical_type: me.physical_type.clone(),
+                class: me.class.clone(),
+                physical_of,
+            }),
+        });
+    }
+    Ok(out)
+}
+
+/// The first Scan reads `type_name`.
+fn set_scan_type(plan: &mut IrPlan, to: &str) {
+    if let Some(IrOp::Scan { type_name, .. }) = plan
+        .operators
+        .iter_mut()
+        .find(|op| matches!(op, IrOp::Scan { .. }))
+    {
+        *type_name = to.to_string();
+    }
+}
+
+fn rename(p: &mut Predicate, to: &impl Fn(&mut String)) {
+    match p {
+        Predicate::Cmp { property, .. } => to(property),
+        Predicate::And(a, b) | Predicate::Or(a, b) => {
+            rename(a, to);
+            rename(b, to);
+        }
+    }
 }

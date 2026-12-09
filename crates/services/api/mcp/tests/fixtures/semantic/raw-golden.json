@@ -180,21 +180,27 @@
         "type_name": "crm_customers",
         "version": 1,
         "tenant": null,
-        "properties": {}
+        "properties": {
+          "full_name": "Ann"
+        }
       },
       {
         "koid": "k1",
         "type_name": "crm_customers",
         "version": 1,
         "tenant": null,
-        "properties": {}
+        "properties": {
+          "full_name": "Bob"
+        }
       },
       {
         "koid": "k2",
         "type_name": "crm_customers",
         "version": 1,
         "tenant": null,
-        "properties": {}
+        "properties": {
+          "full_name": "Cy"
+        }
       },
       {
         "koid": "k3",

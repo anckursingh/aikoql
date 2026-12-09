@@ -145,86 +145,30 @@ pub fn compile_with_ontology_scoped(
     registry: &SchemaRegistry,
     ontology: Option<&OntologyRegistry>,
 ) -> Result<Vec<IrPlan>, String> {
-    let mut p = Parser::new(source);
-    let stmt = p.parse_statement().map_err(|e| e.to_string())?;
-    crate::semantic::SemanticAnalyzer::new(registry)
-        .with_ontology(ontology.unwrap_or(&OntologyRegistry::empty()))
-        .analyze(&stmt)
-        .map_err(|e| e.to_string())?;
+    let empty = OntologyRegistry::empty();
+    crate::resolve::compile_semantic(
+        source,
+        subject,
+        roles,
+        tenant,
+        registry,
+        ontology.unwrap_or(&empty),
+    )
+    .map(|c| c.plans.into_iter().map(|p| p.plan).collect())
+}
 
+pub(crate) fn ast_to_ir_scoped(
+    stmt: &ast::Statement,
+    subject: &str,
+    roles: &[String],
+    tenant: Option<&str>,
+) -> Result<IrPlan, String> {
     let subj = ScanSubject {
         name: subject.into(),
         roles: roles.to_vec(),
         tenant: tenant.map(String::from),
     };
-    let plan = ast_to_ir(&stmt, &subj)?;
-
-    // Ontology expansion: if the Scan entity is an ontology class with
-    // physical mappings, clone one plan per mapping, substituting the
-    // physical type_name for the Scan operator.
-    match (&stmt, ontology) {
-        (ast::Statement::Match(m), Some(ont)) => {
-            let mappings = ont.mappings_for_class(&m.entity);
-            if mappings.is_empty() {
-                Ok(vec![plan])
-            } else {
-                mappings
-                    .into_iter()
-                    .map(|me| {
-                        let mut plan = plan.clone();
-                        // canonical property -> this source's physical column; when
-                        // several columns claim one canonical name the first
-                        // (lexicographic) wins, deterministically
-                        let mut physical_of: std::collections::BTreeMap<&str, &str> =
-                            std::collections::BTreeMap::new();
-                        for (physical, canonical) in &me.property_map {
-                            physical_of
-                                .entry(canonical.as_str())
-                                .or_insert(physical.as_str());
-                        }
-                        let mut scan_seen = false;
-                        for op in &mut plan.operators {
-                            match op {
-                                // Replace the Scan's type_name with the physical type.
-                                IrOp::Scan { type_name, .. } if !scan_seen => {
-                                    *type_name = me.physical_type.clone();
-                                    scan_seen = true;
-                                }
-                                IrOp::Filter { predicates } => {
-                                    predicates
-                                        .iter_mut()
-                                        .for_each(|p| rename_properties(p, &physical_of));
-                                }
-                                _ => {}
-                            }
-                        }
-                        plan.description = Some(format!(
-                            "MATCH {} (mapped to {})",
-                            m.entity, me.physical_type
-                        ));
-                        Ok(plan)
-                    })
-                    .collect()
-            }
-        }
-        _ => Ok(vec![plan]),
-    }
-}
-
-/// Rewrite canonical property names in a predicate to a source's physical
-/// column names; names with no mapping pass through unchanged.
-fn rename_properties(p: &mut Predicate, physical_of: &std::collections::BTreeMap<&str, &str>) {
-    match p {
-        Predicate::Cmp { property, .. } => {
-            if let Some(physical) = physical_of.get(property.as_str()) {
-                *property = (*physical).to_string();
-            }
-        }
-        Predicate::And(a, b) | Predicate::Or(a, b) => {
-            rename_properties(a, physical_of);
-            rename_properties(b, physical_of);
-        }
-    }
+    ast_to_ir(stmt, &subj)
 }
 
 fn ast_to_ir(stmt: &ast::Statement, subject: &ScanSubject) -> Result<IrPlan, String> {

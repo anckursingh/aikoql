@@ -99,7 +99,11 @@ impl<'a> SemanticAnalyzer<'a> {
         if let Some(ref trav) = m.traverse {
             if let Some(ont) = self.ontology {
                 // Resolve the domain: if m.entity is a physical type, look up its ontology class.
-                let domain_class = ont.class_for_physical(&m.entity).unwrap_or(&m.entity);
+                let domain_class = ont
+                    .resolve_class_name(&m.entity)
+                    .map(|c| c.class)
+                    .or_else(|| ont.class_for_physical(&m.entity))
+                    .unwrap_or(&m.entity);
                 if ont
                     .resolve_relationship(domain_class, &trav.relation)
                     .is_none()
@@ -151,7 +155,8 @@ impl<'a> SemanticAnalyzer<'a> {
         }
         // Ontology class or physical mapping takes priority.
         if let Some(ont) = self.ontology {
-            if ont.resolve_class(name).is_some() {
+            // a class, or a term that names one
+            if ont.resolve_class_name(name).is_some() {
                 return Ok(None);
             }
             // Also accept any physical type that appears in an ontology mapping.

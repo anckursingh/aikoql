@@ -1,0 +1,80 @@
+   Compiling aikoql-compiler v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/governance/crates/compiler)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.55s
+     Running tests/semantic_resolution.rs (target/debug/deps/semantic_resolution-18887b0d11fb2c28)
+
+running 10 tests
+test filter_names_are_physical ... ok
+test a_physical_type_compiles_as_written ... ok
+test an_unmapped_name_passes_through ... ok
+test a_term_compiles_like_its_class ... FAILED
+test projected_names_are_physical ... FAILED
+test grouped_names_are_physical ... FAILED
+test the_left_join_key_is_physical ... FAILED
+test each_plan_reports_the_mapping_it_reads ... FAILED
+test the_compile_names_the_ontology_version ... FAILED
+test sort_names_are_physical ... FAILED
+
+failures:
+
+---- a_term_compiles_like_its_class stdout ----
+
+thread 'a_term_compiles_like_its_class' (33514818) panicked at crates/compiler/tests/semantic_resolution.rs:269:83:
+called `Result::unwrap()` on an `Err` value: "AIKOQL1030: unknown type 'Client' at line 0, column 0. Hint: register the type via SchemaRegistry or an Ontology KO (Studio: Ontology → Auto-Discover)"
+
+---- projected_names_are_physical stdout ----
+
+thread 'projected_names_are_physical' (33514823) panicked at crates/compiler/tests/semantic_resolution.rs:213:5:
+assertion `left == right` failed
+  left: [["email", "name"], ["email", "name"]]
+ right: [["email_address", "full_name"], ["mail", "name"]]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- grouped_names_are_physical stdout ----
+
+thread 'grouped_names_are_physical' (33514822) panicked at crates/compiler/tests/semantic_resolution.rs:234:5:
+assertion `left == right` failed
+  left: [["name", "email"], ["name", "email"]]
+ right: [["full_name", "email_address"], ["name", "mail"]]
+
+---- the_left_join_key_is_physical stdout ----
+
+thread 'the_left_join_key_is_physical' (33514826) panicked at crates/compiler/tests/semantic_resolution.rs:250:5:
+assertion `left == right` failed
+  left: [["key"], ["key"]]
+ right: [["cust_id"], ["client_no"]]
+
+---- each_plan_reports_the_mapping_it_reads stdout ----
+
+thread 'each_plan_reports_the_mapping_it_reads' (33514820) panicked at crates/compiler/tests/semantic_resolution.rs:153:5:
+assertion `left == right` failed
+  left: None
+ right: Some("Customer")
+
+---- the_compile_names_the_ontology_version stdout ----
+
+thread 'the_compile_names_the_ontology_version' (33514825) panicked at crates/compiler/tests/semantic_resolution.rs:318:5:
+assertion `left == right` failed
+  left: None
+ right: Some(OntologyIdentity { koid: KOID(00000000271000000099000000c0ffee), version: 7, semantic_version: Some("2.1.0") })
+
+---- sort_names_are_physical stdout ----
+
+thread 'sort_names_are_physical' (33514824) panicked at crates/compiler/tests/semantic_resolution.rs:200:5:
+assertion `left == right` failed
+  left: [["name"], ["name"]]
+ right: [["full_name"], ["name"]]
+
+
+failures:
+    a_term_compiles_like_its_class
+    each_plan_reports_the_mapping_it_reads
+    grouped_names_are_physical
+    projected_names_are_physical
+    sort_names_are_physical
+    the_compile_names_the_ontology_version
+    the_left_join_key_is_physical
+
+test result: FAILED. 3 passed; 7 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql-compiler --test semantic_resolution`
+EXIT=101
