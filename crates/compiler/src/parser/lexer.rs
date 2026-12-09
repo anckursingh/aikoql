@@ -155,20 +155,28 @@ impl Lexer {
         }
     }
 
+    /// The rest of the word, read over letters, digits, '_' and '-', ends at a ':'.
+    fn colon_ahead(&self) -> bool {
+        self.chars[self.pos..]
+            .iter()
+            .find(|c| !(c.is_alphanumeric() || **c == '_' || **c == '-'))
+            == Some(&':')
+    }
+
     fn read_word(&mut self, first: char) -> Token {
         let mut s = String::new();
         s.push(first);
         while let Some(c) = self.peek() {
             // ':' joins ident segments — namespaced types like aikoql:document
             // (P3-M4 follow-up). It appears nowhere else in the grammar.
-            // '-' joins segments of a NAMESPACED name only (aikoql:source-table,
-            // the schema KO types): in plain words it stays an operator error.
+            // '-' joins segments of a NAMESPACED name only (aikoql:source-table, the schema KO
+            // types, crm-prod:customers): in plain words it stays an operator error.
             let hyphen_in_namespace = c == '-'
-                && s.contains(':')
                 && self
                     .chars
                     .get(self.pos + 1)
-                    .is_some_and(|n| n.is_alphanumeric() || *n == '_');
+                    .is_some_and(|n| n.is_alphanumeric() || *n == '_')
+                && (s.contains(':') || self.colon_ahead());
             if c.is_alphanumeric() || c == '_' || c == ':' || hyphen_in_namespace {
                 s.push(c);
                 self.advance();
