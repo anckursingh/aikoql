@@ -572,14 +572,21 @@ fn a_class_on_both_sides() {
     }
 }
 
-/// One physical type mapped to a class twice (two sources naming it) holds one set of rows: it is
-/// read once, through its first mapping, on either side of a JOIN.
+/// One physical type mapped to a class twice (two sources naming it, equal otherwise, the only
+/// duplicate a save accepts) holds one set of rows: it is read once, through its first mapping, on
+/// either side of a JOIN.
 #[test]
 fn a_physical_type_mapped_twice_is_read_once() {
     let mut def = ontology();
+    let twin = def
+        .mappings
+        .iter()
+        .find(|m| m.physical_type == "shop_clients")
+        .unwrap()
+        .clone();
     def.mappings.push(MappingEntry {
         source: "replica".into(),
-        ..mapping("shop_clients", &[("client_no", "key")])
+        ..twin
     });
     let ont = OntologyRegistry::new(def).unwrap();
     let c = compile_with("MATCH Customer RETURN *", &ont).unwrap();
