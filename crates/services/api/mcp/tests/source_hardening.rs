@@ -483,7 +483,7 @@ fn tenants_see_only_their_own_sources_on_every_route() {
     let q = |t: &str| {
         r.call(
             "GET",
-            &format!("/api/aikoql?query=MATCH%20acme_src_t%20RETURN%20*&tenant={t}"),
+            &format!("/api/aikoql?query=MATCH%20acme_src%3Aacme_src_t%20RETURN%20*&tenant={t}"),
             json!({}),
         )
         .body
@@ -499,7 +499,7 @@ fn tenants_see_only_their_own_sources_on_every_route() {
 }
 
 #[test]
-fn a_viewer_cannot_discover_publish_or_import_but_can_list() {
+fn a_viewer_cannot_list_discover_publish_or_import() {
     let r = rig("viewer", &[one("crm")], true, "", crm_like);
     assert_eq!(
         r.call("POST", "/api/v1/sources/discover", json!({"source": "crm"}))
@@ -538,10 +538,11 @@ fn a_viewer_cannot_discover_publish_or_import_but_can_list() {
             x.status, x.body
         );
     }
+    // every sources route is admin-only, the listing included: a REST session names its tenant
     assert_eq!(
         r.call("GET", "/api/v1/sources", json!({})).status,
-        200,
-        "a viewer may list the sources"
+        403,
+        "a viewer may not list the sources"
     );
 }
 
@@ -612,7 +613,7 @@ fn killing_the_server_mid_import_leaves_a_consistent_store_and_a_resumable_impor
         let q = http(
             srv2.port,
             "GET",
-            "/api/aikoql?query=MATCH%20items%20RETURN%20*",
+            "/api/aikoql?query=MATCH%20crm%3Aitems%20RETURN%20*",
             Some(&token),
             "",
         );
