@@ -395,3 +395,110 @@ fn aggregates_over_several_sources_are_refused() {
     compile("MATCH Order GROUP BY COUNT(*) RETURN *").unwrap();
     compile("MATCH crm_customers GROUP BY COUNT(*) RETURN *").unwrap();
 }
+
+fn row(cols: &[(&str, &str)]) -> aikoql_kernel::PropertyMap {
+    cols.iter()
+        .map(|(k, v)| (k.to_string(), aikoql_kernel::Value::Text(v.to_string())))
+        .collect()
+}
+
+fn crm() -> MappingUsed {
+    compile("MATCH Customer RETURN *").unwrap().plans[0]
+        .mapping
+        .clone()
+        .unwrap()
+}
+
+/// A source row in canonical names: each mapped column under its class property; a column that
+/// lost the canonical name to another, or that no mapping names, keeps its physical name.
+#[test]
+fn a_row_reads_in_canonical_names() {
+    let p = crm().project(&row(&[
+        ("cust_id", "c1"),
+        ("email_address", "ann@crm.io"),
+        ("email_old", "ann@old.io"),
+        ("full_name", "Ann"),
+        ("region", "eu"),
+    ]));
+    assert_eq!(
+        p.properties,
+        row(&[
+            ("key", "c1"),
+            ("email", "ann@crm.io"),
+            ("email_old", "ann@old.io"),
+            ("name", "Ann"),
+            ("region", "eu"),
+        ])
+    );
+    assert!(p.shadowed.is_empty());
+}
+
+/// A physical column named like a canonical property another column carries is never dropped:
+/// it is kept apart, under its own name, in every row of that source.
+#[test]
+fn a_column_a_canonical_name_shadows_is_kept_apart() {
+    let p = crm().project(&row(&[
+        ("full_name", "Ann"),
+        ("name", "legacy"),
+        ("key", "k-raw"),
+    ]));
+    assert_eq!(p.properties, row(&[("name", "Ann")]));
+    assert_eq!(p.shadowed, row(&[("key", "k-raw"), ("name", "legacy")]));
+    // a column that IS its own canonical name is not shadowed
+    let shop = compile("MATCH Customer RETURN *").unwrap().plans[1]
+        .mapping
+        .clone()
+        .unwrap();
+    let p = shop.project(&row(&[("name", "Di"), ("mail", "di@shop.io")]));
+    assert_eq!(
+        p.properties,
+        row(&[("email", "di@shop.io"), ("name", "Di")])
+    );
+    assert!(p.shadowed.is_empty());
+}
+
+/// Seeded fuzz: projection never loses or invents a value. Every input value appears exactly
+/// once across the two maps, and no name appears in both.
+#[test]
+fn projection_keeps_every_value() {
+    let names = [
+        "cust_id",
+        "email_address",
+        "email_old",
+        "full_name",
+        "name",
+        "key",
+        "email",
+        "region",
+    ];
+    let m = crm();
+    let mut seed: u64 = 0x5EED_0904;
+    for round in 0..2_000 {
+        let mut input = aikoql_kernel::PropertyMap::new();
+        for (i, n) in names.iter().enumerate() {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            if seed.is_multiple_of(2) {
+                input.insert(n.to_string(), aikoql_kernel::Value::Int(i as i64));
+            }
+        }
+        let p = m.project(&input);
+        let mut got: Vec<&aikoql_kernel::Value> =
+            p.properties.values().chain(p.shadowed.values()).collect();
+        let mut want: Vec<&aikoql_kernel::Value> = input.values().collect();
+        got.sort_by_key(|v| format!("{v:?}"));
+        want.sort_by_key(|v| format!("{v:?}"));
+        assert_eq!(got, want, "round {round}: {input:?}");
+        // a name means one thing per source: a column named like a canonical property it does
+        // not carry is always kept apart, whether or not that property is in the row
+        for k in input.keys() {
+            let canonical_elsewhere = m.physical_of.get(k).is_some_and(|p| p != k);
+            assert_eq!(
+                p.shadowed.contains_key(k),
+                canonical_elsewhere,
+                "round {round}: {k}"
+            );
+        }
+    }
+}

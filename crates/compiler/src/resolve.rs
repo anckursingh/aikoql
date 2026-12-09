@@ -6,6 +6,7 @@ use crate::parser::ast::Statement;
 use aikoql_kernel::ir::{IrOp, IrPlan, Predicate, SortKey};
 use aikoql_kernel::knowledge::ontology::{OntologyIdentity, OntologyRegistry};
 use aikoql_kernel::lifecycle::schema::SchemaRegistry;
+use aikoql_kernel::PropertyMap;
 use std::collections::BTreeMap;
 
 /// The source a plan reads and how its names relate to the class's.
@@ -17,6 +18,24 @@ pub struct MappingUsed {
     /// Canonical property → this source's physical column. When several columns claim one
     /// canonical name, the lexicographically first is the one the plan reads.
     pub physical_of: BTreeMap<String, String>,
+}
+
+/// A source row in canonical names, and the physical columns whose names those took.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Projected {
+    pub properties: PropertyMap,
+    /// Physical columns whose own name a canonical name took, under their physical names.
+    pub shadowed: PropertyMap,
+}
+
+impl MappingUsed {
+    /// `row` (this source's physical columns) in canonical names.
+    pub fn project(&self, row: &PropertyMap) -> Projected {
+        Projected {
+            properties: row.clone(),
+            shadowed: PropertyMap::new(),
+        }
+    }
 }
 
 /// One plan to run, and the mapping it reads through (None: the query named a physical type
