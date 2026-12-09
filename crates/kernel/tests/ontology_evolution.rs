@@ -869,3 +869,125 @@ fn renaming_an_unmapped_class_is_major() {
     assert_eq!(e.level, Some(Level::Major), "{e:?}");
     assert!(e.diagnostics().iter().any(|d| d.code() == "ONT-COMPAT-001"));
 }
+
+/// A small ontology of mapped classes with no other references, for evolution cases.
+fn mapped(classes: &[&str]) -> OntologyDef {
+    let mut d = OntologyDef {
+        namespace: "evo".into(),
+        version: "1".into(),
+        ..Default::default()
+    };
+    for c in classes {
+        class(&mut d, c, &[("code", "Text")]);
+        let mut m = mapping(&format!("src_{}", c.to_lowercase()), c);
+        m.physical_type = format!("t_{}", c.to_lowercase());
+        m.property_map.insert("c".into(), "code".into());
+        d.mappings.push(m);
+    }
+    d
+}
+
+fn rename_term(id: &str, from: &str, to: &str, status: DefinitionStatus) -> TermDef {
+    TermDef {
+        id: id.into(),
+        label: from.into(),
+        aliases: vec![],
+        description: None,
+        refers_to: SemanticRef::Class(to.into()),
+        locale: None,
+        domain: None,
+        evidence_refs: vec![],
+        status,
+    }
+}
+
+/// `d` with mapped class `from` renamed to `to` and a deprecated term keeping `from`.
+fn rename_mapped(d: &mut OntologyDef, from: &str, to: &str) {
+    let c = d.classes.remove(from).unwrap();
+    d.classes.insert(
+        to.into(),
+        ClassDef {
+            name: to.into(),
+            ..c
+        },
+    );
+    for m in &mut d.mappings {
+        if m.class == from {
+            m.class = to.into();
+        }
+    }
+    d.terms.push(rename_term(
+        &from.to_lowercase(),
+        from,
+        to,
+        DefinitionStatus::Deprecated,
+    ));
+}
+
+/// Several renames in one version, and what follows one, each graded by what a reader of the old
+/// version would notice.
+#[test]
+fn rename_evolution_cases() {
+    let base = mapped(&["Alpha", "Beta", "Gamma"]);
+    // two classes renamed at once: both old names still resolve
+    let mut both = base.clone();
+    rename_mapped(&mut both, "Alpha", "Ant");
+    rename_mapped(&mut both, "Beta", "Bee");
+    assert_eq!(level(&base, &both), Some(Level::Minor));
+
+    // two old classes onto one new class: neither is a rename (rows of two types merge)
+    let mut onto_one = base.clone();
+    onto_one.classes.remove("Alpha");
+    onto_one.classes.remove("Beta");
+    class(&mut onto_one, "Merged", &[("code", "Text")]);
+    for m in &mut onto_one.mappings {
+        if m.class == "Alpha" || m.class == "Beta" {
+            m.class = "Merged".into();
+        }
+    }
+    onto_one.terms.push(rename_term(
+        "a",
+        "Alpha",
+        "Merged",
+        DefinitionStatus::Deprecated,
+    ));
+    onto_one.terms.push(rename_term(
+        "b",
+        "Beta",
+        "Merged",
+        DefinitionStatus::Deprecated,
+    ));
+    assert_eq!(level(&base, &onto_one), Some(Level::Major));
+
+    // a rename that also changes how the source is read: the mapping change is major
+    let mut remapped = base.clone();
+    rename_mapped(&mut remapped, "Alpha", "Ant");
+    remapped.mappings[0]
+        .property_map
+        .insert("c2".into(), "code".into());
+    assert_eq!(level(&base, &remapped), Some(Level::Major));
+
+    // after a rename: the deprecated term approved again changes nothing a reader sees
+    let mut renamed_once = base.clone();
+    rename_mapped(&mut renamed_once, "Alpha", "Ant");
+    let mut approved = renamed_once.clone();
+    approved.terms[0].status = DefinitionStatus::Approved;
+    assert_eq!(level(&renamed_once, &approved), Some(Level::Patch));
+    // and dropping it loses the old name
+    let mut dropped = renamed_once.clone();
+    dropped.terms.clear();
+    assert_eq!(level(&renamed_once, &dropped), Some(Level::Major));
+}
+
+/// A canonical name read from a different column is a change in what a reader gets: adding a
+/// column that sorts before the one a canonical name was read from (it would take the name) is
+/// major, as is any property_map change.
+#[test]
+fn a_column_taking_a_canonical_name_is_major() {
+    let base = mapped(&["Alpha"]);
+    let mut earlier = base.clone();
+    earlier.mappings[0]
+        .property_map
+        .insert("a_code".into(), "code".into());
+    assert_eq!(level(&base, &earlier), Some(Level::Major));
+}

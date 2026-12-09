@@ -390,6 +390,27 @@ fn another_tenants_terms_and_mappings_are_never_used() {
         );
         assert!(theirs.get("warnings").is_none(), "{q}: {body}");
     }
+    // a JOIN onto another tenant's class name reads none of its sources
+    crate::tools::tool_remember(
+        &k,
+        &json!({"subject": "admin", "roles": ["admin"], "tenant": "globex",
+                "type_name": "globex_orders", "properties": {"who": "x@acme.io"}}),
+    )
+    .unwrap();
+    for q in [
+        "MATCH globex_orders JOIN Patron ON who == email RETURN *",
+        "MATCH globex_orders LEFT JOIN Guest ON who == email RETURN *",
+    ] {
+        let theirs = rest(&k, q, &globex, Mode::Semantic);
+        let body = theirs.to_string();
+        assert!(
+            !body.contains("acme_people") && !body.contains("Patron\""),
+            "{q}: {body}"
+        );
+        if let Some(rs) = theirs["results"].as_array() {
+            assert!(rs.iter().all(|r| r["joined"].is_null()), "{q}: {body}");
+        }
+    }
 }
 
 /// A property hidden from a reader stays hidden under its canonical name: it is absent from
@@ -749,4 +770,204 @@ fn aggregates_are_named_in_canonical_names() {
         both["c1"],
         json!({"customer": "c1", "sum(amount)": 15.0, "sum(transaction_amount)": 15.0})
     );
+}
+
+/// Orders in two sources joined to customers in two sources, every key named differently: each
+/// left row pairs with every matching right row of every source (union all, no deduplication); a
+/// LEFT JOIN row with no match in any source gets one null; a match in one source yields no null.
+#[test]
+fn class_joins_across_several_sources_on_both_sides() {
+    let _serial = crate::http::ontology_serial();
+    let k = two_source_store("join-many");
+    let (_, version) = active_global(&k);
+    crate::tools::tool_save_ontology(
+        &k,
+        &json!({"subject": "admin", "roles": ["admin"], "expected_version": version, "definition": {
+            "namespace": "global", "version": "2",
+            "classes": [
+                {"name": "Customer", "properties": ["key", "email", "name"]},
+                {"name": "Order", "properties": ["number", "customer_key"]},
+            ],
+            "property_defs": [
+                {"name": "key", "type": "Text"},
+                {"name": "email", "type": "Text"},
+                {"name": "name", "type": "Text"},
+                {"name": "number", "type": "Text"},
+                {"name": "customer_key", "type": "Text"},
+            ],
+            "mappings": [
+                {"source": "kernel", "physical_type": "crm_customers", "class": "Customer",
+                 "property_map": {"cust_id": "key", "email_address": "email", "full_name": "name"}},
+                {"source": "kernel", "physical_type": "shop_clients", "class": "Customer",
+                 "property_map": {"client_no": "key", "mail": "email", "name": "name"}},
+                {"source": "kernel", "physical_type": "crm_orders", "class": "Order",
+                 "property_map": {"order_no": "number", "buyer": "customer_key"}},
+                {"source": "kernel", "physical_type": "shop_orders", "class": "Order",
+                 "property_map": {"ref": "number", "client": "customer_key"}},
+            ],
+        }}),
+    )
+    .expect("orders in two sources");
+    let put = |ty: &str, props: J| {
+        crate::tools::tool_remember(
+            &k,
+            &json!({"subject": "admin", "roles": ["admin"], "type_name": ty, "properties": props}),
+        )
+        .expect("remember");
+    };
+    // c3 is a key in both customer sources: an order for c3 matches twice
+    put(
+        "shop_clients",
+        json!({"client_no": "c3", "mail": "cy@shop.io", "name": "Cy S"}),
+    );
+    for (r, client) in [("r1", "c2"), ("r2", "s1"), ("r3", "zz"), ("r4", "c3")] {
+        put("shop_orders", json!({"ref": r, "client": client}));
+    }
+    let pairs = |q: &str| -> Vec<(String, Option<String>)> {
+        let reply = rest(&k, q, &admin(), Mode::Semantic);
+        let mut v: Vec<(String, Option<String>)> = reply["results"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{q}: {reply}"))
+            .iter()
+            .map(|r| {
+                assert_eq!(r["class"], "Order", "{r}");
+                let right = &r["joined"];
+                if !right.is_null() {
+                    assert_eq!(right["class"], "Customer", "{r}");
+                }
+                (
+                    r["properties"]["number"].as_str().unwrap().to_string(),
+                    right["properties"]["key"]
+                        .as_str()
+                        .map(|s| format!("{}:{s}", right["type_name"].as_str().unwrap())),
+                )
+            })
+            .collect();
+        v.sort();
+        v
+    };
+    let s = |n: &str, r: Option<&str>| (n.to_string(), r.map(String::from));
+    let left = pairs("MATCH Order LEFT JOIN Customer ON customer_key == key RETURN *");
+    assert_eq!(
+        left,
+        vec![
+            s("o1", Some("crm_customers:c1")),
+            s("o2", Some("shop_clients:s2")),
+            s("o3", None),
+            s("r1", Some("crm_customers:c2")),
+            s("r2", Some("shop_clients:s1")),
+            s("r3", None),
+            s("r4", Some("crm_customers:c3")),
+            s("r4", Some("shop_clients:c3")),
+        ]
+    );
+    let inner = pairs("MATCH Order JOIN Customer ON customer_key == key RETURN *");
+    let want: Vec<_> = left.into_iter().filter(|(_, r)| r.is_some()).collect();
+    assert_eq!(inner, want);
+}
+
+/// ORDER BY or GROUP BY after a JOIN is refused with an error, on a class exactly as on a
+/// physical type (the language has no ordering or grouping over joined rows yet).
+#[test]
+fn ordering_or_grouping_joined_rows_is_refused_alike() {
+    let _serial = crate::http::ontology_serial();
+    let k = two_source_store("join-order");
+    for q in [
+        "MATCH crm_orders JOIN crm_customers ON buyer == cust_id ORDER BY order_no RETURN *",
+        "MATCH Order JOIN Customer ON customer_key == key ORDER BY number RETURN *",
+        "MATCH crm_orders JOIN crm_customers ON buyer == cust_id GROUP BY buyer, COUNT(*) RETURN *",
+        "MATCH Order JOIN Customer ON customer_key == key GROUP BY customer_key, COUNT(*) RETURN *",
+    ] {
+        let reply = rest(&k, q, &admin(), Mode::Semantic);
+        assert!(reply["error"].is_string(), "{q}: {reply}");
+    }
+}
+
+/// Two columns claiming one canonical name, and a column whose own name a canonical name takes:
+/// the lexicographically first column carries the canonical name, the other keeps its own name,
+/// the displaced column is kept under `shadowed`; every stored value appears once.
+#[test]
+fn colliding_columns_lose_no_value() {
+    let _serial = crate::http::ontology_serial();
+    let k = crate::tests::m2_kernel("collide");
+    crate::tools::tool_save_ontology(
+        &k,
+        &json!({"subject": "admin", "roles": ["admin"], "definition": {
+            "namespace": "global", "version": "1",
+            "classes": [{"name": "Person", "properties": ["email", "name"]}],
+            "property_defs": [{"name": "email", "type": "Text"}, {"name": "name", "type": "Text"}],
+            "mappings": [{"source": "kernel", "physical_type": "people", "class": "Person",
+                "property_map": {"mail_primary": "email", "mail_secondary": "email", "nick": "name"}}],
+        }}),
+    )
+    .unwrap();
+    crate::tools::tool_remember(
+        &k,
+        &json!({"subject": "admin", "roles": ["admin"], "type_name": "people", "properties": {
+            "mail_primary": "a@one.io", "mail_secondary": "a@two.io", "nick": "Al", "name": "Albert"}}),
+    )
+    .unwrap();
+    let semantic = rest(&k, "MATCH Person RETURN *", &admin(), Mode::Semantic);
+    let row = &semantic["results"][0];
+    assert_eq!(
+        row["properties"],
+        json!({"email": "a@one.io", "mail_secondary": "a@two.io", "name": "Al"})
+    );
+    assert_eq!(row["shadowed"], json!({"name": "Albert"}));
+    let raw = rest(&k, "MATCH Person RETURN *", &admin(), Mode::Raw);
+    let mut got: Vec<String> = ["properties", "shadowed"]
+        .iter()
+        .flat_map(|k| row[*k].as_object().unwrap().values().map(J::to_string))
+        .collect();
+    let mut want: Vec<String> = raw["results"][0]["properties"]
+        .as_object()
+        .unwrap()
+        .values()
+        .map(J::to_string)
+        .collect();
+    got.sort();
+    want.sort();
+    assert_eq!(got, want);
+}
+
+/// A query compiled against one ontology version runs against that version's mappings even when a
+/// newer version is published before it runs: one query never mixes two versions.
+#[test]
+fn a_compiled_query_keeps_its_ontology_version() {
+    let _serial = crate::http::ontology_serial();
+    let k = transactions_store("pinned");
+    let subject = admin();
+    let empty = crate::OntologyRegistry::empty();
+    let compiled =
+        crate::semantic_query::compile("MATCH Transaction RETURN *", &subject, None, &empty)
+            .unwrap();
+    let (_, before) = active_global(&k);
+    assert_eq!(compiled.ontology.as_ref().unwrap().version, before);
+    // the next version reads `amount` from another column
+    crate::tools::tool_save_ontology(
+        &k,
+        &json!({"subject": "admin", "roles": ["admin"], "expected_version": before, "definition": {
+            "namespace": "global", "version": "2",
+            "classes": [{"name": "Transaction", "properties": ["customer", "amount"]}],
+            "property_defs": [{"name": "customer", "type": "Text"}, {"name": "amount", "type": "Float"}],
+            "mappings": [{"source": "kernel", "physical_type": "ledger", "class": "Transaction",
+                          "property_map": {"cust": "amount"}}],
+        }}),
+    )
+    .unwrap();
+    let answer = crate::semantic_query::run(
+        &k,
+        &compiled,
+        Mode::Semantic,
+        crate::semantic_query::Shape { extensions: false },
+    )
+    .unwrap()
+    .to_json();
+    for r in answer["results"].as_array().unwrap() {
+        assert!(r["properties"]["amount"].is_number(), "{r}");
+        assert!(r["properties"]["customer"].is_string(), "{r}");
+    }
+    let next = crate::semantic_query::compile("MATCH Transaction RETURN *", &subject, None, &empty)
+        .unwrap();
+    assert!(next.ontology.unwrap().version > before);
 }
