@@ -981,6 +981,69 @@ mod tests {
         clean();
     }
 
+    /// A source that refuses the connection, and one that works: neither the replies nor the
+    /// audit lines carry the connection string or its password.
+    #[test]
+    fn no_reply_or_audit_line_carries_the_connection_secret() {
+        let dir = std::env::temp_dir().join(format!("aikoql-scrub-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("store").to_string_lossy().to_string();
+        let (secret, user) = ("zzSecretPw-41", "zzuser");
+        // nothing listens on port 1: the driver's error names the target it tried
+        let dead = format!(
+            "host=127.0.0.1 port=1 user={user} password={secret} dbname=nope connect_timeout=2"
+        );
+        let mut pg = sqlite_source("pg", None);
+        pg.kind = crate::sources::SourceKind::Postgres;
+        let k = kernel();
+        let crm = crm_db("scrub");
+        with_test_sources(
+            vec![pg, sqlite_source("crm", None)],
+            vec![("pg".into(), dead.clone()), ("crm".into(), conn(&crm))],
+            || {
+                let mut replies = vec![];
+                for args in [
+                    json!({"source": "pg"}),
+                    json!({"source": "pg", "mode": "profile"}),
+                ] {
+                    replies.push(format!("{:?}", tool_sources_discover(&k, &args, &db_path)));
+                }
+                replies.push(format!(
+                    "{:?}",
+                    tool_sources_import(
+                        &k,
+                        &json!({"source": "pg", "containers": ["t"]}),
+                        &db_path
+                    )
+                ));
+                replies.push(format!(
+                    "{:?}",
+                    tool_sources_discover(&k, &json!({"source": "crm"}), &db_path)
+                ));
+                replies.push(format!(
+                    "{:?}",
+                    tool_sources_import(
+                        &k,
+                        &json!({"source": "crm", "containers": ["customers"]}),
+                        &db_path
+                    )
+                ));
+                let audit = std::fs::read_to_string(crate::audit::audit_log_path(&db_path))
+                    .unwrap_or_default();
+                assert!(audit.lines().count() >= 4, "every call is audited: {audit}");
+                for text in replies.iter().chain([&audit]) {
+                    assert!(!text.contains(secret), "secret leaked: {text}");
+                    assert!(!text.contains(&dead), "conn string leaked: {text}");
+                    assert!(
+                        !text.contains(&crm.to_string_lossy().to_string()),
+                        "path leaked: {text}"
+                    );
+                }
+            },
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     // ---- declared identity keys (docs/ONTOLOGY-IN-PRACTICE.md, Phase A) ----
 
     fn publish_with_identity(k: &Kernel, key: &str, cols: &[&str]) {
