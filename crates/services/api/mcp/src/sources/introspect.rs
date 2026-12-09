@@ -350,7 +350,7 @@ fn clickhouse_lineage(tables: &[aikoql_clickhouse::TableSchema]) -> Vec<Referenc
 
 fn map_postgres(t: &aikoql_postgres::TableSchema) -> ContainerInfo {
     ContainerInfo {
-        name: t.name.clone(),
+        name: pg_container(&t.schema, &t.name),
         fields: t
             .columns
             .iter()
@@ -392,20 +392,47 @@ fn map_postgres(t: &aikoql_postgres::TableSchema) -> ContainerInfo {
     }
 }
 
+/// A Postgres table's container name: the table in `public` (or an unknown schema), else
+/// `schema:table`, so same-named tables of different schemas never share a name.
+pub(crate) fn pg_container(schema: &str, table: &str) -> String {
+    if schema.is_empty() || schema == "public" {
+        table.to_string()
+    } else {
+        format!("{schema}:{table}")
+    }
+}
+
+/// The Postgres table a container names (its name without the `schema:` it was given).
+pub(crate) fn pg_table(c: &ContainerInfo) -> &str {
+    c.schema
+        .as_deref()
+        .filter(|s| *s != "public")
+        .and_then(|s| c.name.strip_prefix(s))
+        .and_then(|rest| rest.strip_prefix(':'))
+        .unwrap_or(&c.name)
+}
+
 fn map_pg_fks(
     fks: &[aikoql_postgres::ForeignKeyInfo],
     included: &HashSet<String>,
 ) -> Vec<ReferenceInfo> {
     fks.iter()
-        .filter(|f| included.contains(&f.child_table) && included.contains(&f.parent_table))
-        .map(|f| ReferenceInfo {
-            from_container: f.child_table.clone(),
+        .map(|f| {
+            (
+                f,
+                pg_container(&f.child_schema, &f.child_table),
+                pg_container(&f.parent_schema, &f.parent_table),
+            )
+        })
+        .filter(|(_, child, parent)| included.contains(child) && included.contains(parent))
+        .map(|(f, child, parent)| ReferenceInfo {
+            from_container: child,
             from_fields: if f.child_columns.is_empty() {
                 vec![f.child_column.clone()]
             } else {
                 f.child_columns.clone()
             },
-            to_container: f.parent_table.clone(),
+            to_container: parent,
             to_fields: if f.parent_columns.is_empty() {
                 vec![f.parent_column.clone()]
             } else {
@@ -769,7 +796,8 @@ fn probed(r: Result<Option<u64>, String>) -> aikoql_ingestion::Probed {
 /// Asks Postgres itself whether a parent's key holds the child's values.
 struct PostgresProbe<'a> {
     c: &'a mut aikoql_postgres::PostgresConnector,
-    schemas: BTreeMap<String, Option<String>>,
+    /// container -> (schema, table)
+    schemas: BTreeMap<String, (Option<String>, String)>,
 }
 
 impl aikoql_ingestion::KeyProbe for PostgresProbe<'_> {
@@ -781,10 +809,14 @@ impl aikoql_ingestion::KeyProbe for PostgresProbe<'_> {
         ms: u64,
     ) -> aikoql_ingestion::Probed {
         let key: Vec<&str> = key.iter().map(String::as_str).collect();
-        let schema = self.schemas.get(parent).cloned().flatten();
+        let (schema, table) = self
+            .schemas
+            .get(parent)
+            .cloned()
+            .unwrap_or_else(|| (None, parent.to_string()));
         probed(
             self.c
-                .count_present(schema.as_deref(), parent, &key, tuples, ms)
+                .count_present(schema.as_deref(), &table, &key, tuples, ms)
                 .map(|p| p.found),
         )
     }
@@ -1210,13 +1242,19 @@ fn postgres_meta(
     if !c.is_read_only()? {
         return Err("could not make the session read-only".into());
     }
-    let (names, truncated) = cap(c.list_tables()?, max);
+    let tables: BTreeMap<String, (String, String)> = c
+        .list_qualified_tables()?
+        .into_iter()
+        .map(|(schema, table)| (pg_container(&schema, &table), (schema, table)))
+        .collect();
+    let (names, truncated) = cap(tables.keys().cloned().collect(), max);
     let included: HashSet<String> = names.iter().cloned().collect();
     let mut containers = Vec::with_capacity(names.len());
     let mut keys = BTreeMap::new();
     for n in &names {
-        let t = c.introspect_table_with(n, false)?;
-        keys.insert(t.name.clone(), t.primary_keys.clone());
+        let (schema, table) = &tables[n];
+        let t = c.introspect_in(schema, table, false)?;
+        keys.insert(n.clone(), t.primary_keys.clone());
         containers.push(map_postgres(&t));
     }
     let references = map_pg_fks(&c.introspect_foreign_keys()?, &included);
@@ -1231,7 +1269,7 @@ fn postgres_meta(
                 |t, cols, order, ms| {
                     c.sample_rows(
                         t.schema.as_deref(),
-                        &t.name,
+                        pg_table(t),
                         cols,
                         order,
                         a.budget.rows,
@@ -1253,7 +1291,7 @@ fn postgres_meta(
     if let Some(a) = profile {
         let schemas = containers
             .iter()
-            .map(|t| (t.name.clone(), t.schema.clone()))
+            .map(|t| (t.name.clone(), (t.schema.clone(), pg_table(t).to_string())))
             .collect();
         let mut probe = PostgresProbe { c: &mut c, schemas };
         verify_source(&containers, &mut profiles, a, |x, y| x == y, &mut probe);
@@ -3499,6 +3537,8 @@ mod tests {
                 parent_column: "a".into(),
                 child_columns: vec!["pa".into(), "pb".into()],
                 parent_columns: vec!["a".into(), "b".into()],
+                child_schema: "public".into(),
+                parent_schema: "public".into(),
             },
             aikoql_postgres::ForeignKeyInfo {
                 constraint_name: "to_elsewhere".into(),
@@ -3508,6 +3548,8 @@ mod tests {
                 parent_column: "id".into(),
                 child_columns: vec!["z".into()],
                 parent_columns: vec!["id".into()],
+                child_schema: "public".into(),
+                parent_schema: "public".into(),
             },
         ];
         let included: HashSet<String> = ["child", "parent"].iter().map(|s| s.to_string()).collect();
@@ -3665,10 +3707,11 @@ mod tests {
         assert_eq!(get("archive:orders").schema.as_deref(), Some("archive"));
         assert_eq!(get("Sa.le's:orders").schema.as_deref(), Some("Sa.le's"));
         assert_eq!(get("orders").checks.len(), 1);
-        assert_eq!(get("orders").indexes.len(), 1);
-        assert!(
-            get("archive:orders").checks.is_empty() && get("archive:orders").indexes.is_empty()
-        );
+        let indexes =
+            |n: &str| -> Vec<&str> { get(n).indexes.iter().map(|i| i.name.as_str()).collect() };
+        assert_eq!(indexes("orders"), ["orders_total"]);
+        assert_eq!(indexes("archive:orders"), ["orders_closed_key"]);
+        assert!(get("archive:orders").checks.is_empty());
         assert_eq!(
             get("archive:orders").unique_groups,
             [vec!["closed".to_string()]]
@@ -3822,7 +3865,7 @@ mod tests {
                GRANT REFERENCES ("SSN") ON hr.staff TO {role};"#,
         );
         let mut s = src("pg", SourceKind::Postgres);
-        s.exclude = BTreeMap::from([("staff".into(), vec!["SSN".into()])]);
+        s.exclude = BTreeMap::from([("hr:staff".into(), vec!["SSN".into()])]);
         let (meta, pr) = profile_with(&s, &reader).unwrap();
         assert!(
             meta.containers[0].fields.iter().any(|f| f.name == "SSN"),
@@ -3833,7 +3876,7 @@ mod tests {
             serde_json::to_string(&introspect_with(&s, &reader, Mode::Sample).unwrap()).unwrap()
         );
         // a denied read would surface only as an unprofiled table, so the read itself must have happened
-        let staff = &pr.containers["staff"];
+        let staff = &pr.containers["hr:staff"];
         assert_eq!(
             (staff.profile.method.as_str(), staff.profile.rows_read),
             ("key_order", 100)
@@ -3846,7 +3889,7 @@ mod tests {
         // without the exclusion the same role is refused: the grant is what proves the column was not read
         s.exclude.clear();
         let (_, open) = profile_with(&s, &reader).unwrap();
-        let staff = &open.containers["staff"].profile;
+        let staff = &open.containers["hr:staff"].profile;
         assert_eq!((staff.method.as_str(), staff.rows_read), ("none", 0));
         assert_eq!(
             staff.unprofiled.get("name"),
@@ -3934,7 +3977,7 @@ mod tests {
              GRANT SELECT ON hr.pairs TO {role};",
         );
         let mut s = src("pg", SourceKind::Postgres);
-        s.reveal = BTreeMap::from([("pairs".into(), vec!["a".into()])]);
+        s.reveal = BTreeMap::from([("hr:pairs".into(), vec!["a".into()])]);
         let (meta, pr) = profile_with(&s, &dsn).unwrap();
         let keys: Vec<&str> = meta.containers[0]
             .fields
@@ -3943,7 +3986,7 @@ mod tests {
             .map(|f| f.name.as_str())
             .collect();
         assert_eq!(keys, ["b", "a"], "both key columns, in column order");
-        let pairs = &pr.containers["pairs"];
+        let pairs = &pr.containers["hr:pairs"];
         assert_eq!(pairs.profile.method, "key_order");
         // key order (a, b): a = 1..=100
         assert_eq!(pairs.fields["a"].max.as_deref(), Some("100"));
@@ -4069,9 +4112,9 @@ mod tests {
             .unwrap();
         let mut s = src("pg", SourceKind::Postgres);
         // quoted Postgres names keep their case: "ssn" is not the column "SSN"
-        s.exclude = BTreeMap::from([("staff".into(), vec!["SSN".into(), "ssn".into()])]);
+        s.exclude = BTreeMap::from([("hr:staff".into(), vec!["SSN".into(), "ssn".into()])]);
         s.reveal = BTreeMap::from([
-            ("staff".into(), vec!["name".into()]),
+            ("hr:staff".into(), vec!["name".into()]),
             ("pairs".into(), vec!["a".into()]),
         ]);
         let (meta, pr) = profile_with(&s, &private).unwrap();
@@ -4084,7 +4127,7 @@ mod tests {
             serde_json::to_string(&meta).unwrap(),
             serde_json::to_string(&introspect_with(&s, &private, Mode::Sample).unwrap()).unwrap()
         );
-        let staff = &pr.containers["staff"];
+        let staff = &pr.containers["hr:staff"];
         assert_eq!(
             (
                 staff.profile.method.as_str(),
@@ -4102,7 +4145,7 @@ mod tests {
         assert!(staff.fields["name"].top_k.is_some(), "revealed");
         assert_eq!(
             pr.unmatched_exclude,
-            vec![("staff".to_string(), "ssn".to_string())]
+            vec![("hr:staff".to_string(), "ssn".to_string())]
         );
         let notes = &pr.containers["notes"].profile;
         assert_eq!((notes.method.as_str(), notes.rows_read), ("first_rows", 2));
@@ -4154,7 +4197,7 @@ mod tests {
         assert_eq!(
             m.containers
                 .iter()
-                .find(|c| c.name == "staff")
+                .find(|c| c.name == "hr:staff")
                 .unwrap()
                 .schema
                 .as_deref(),

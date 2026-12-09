@@ -83,6 +83,9 @@ pub struct ForeignKeyInfo {
     /// Every column pair of the constraint, in key order.
     pub child_columns: Vec<String>,
     pub parent_columns: Vec<String>,
+    /// The schemas the child and parent tables live in.
+    pub child_schema: String,
+    pub parent_schema: String,
 }
 
 /// A bounded sample of a few columns, every value as its Postgres text form (`None` is NULL).
@@ -446,6 +449,21 @@ impl PostgresConnector {
         Ok(rows.iter().map(|r| r.get(0)).collect())
     }
 
+    /// Every user table and view as (schema, name), by schema then name: tables of one name in
+    /// different schemas are different tables.
+    pub fn list_qualified_tables(&mut self) -> Result<Vec<(String, String)>, String> {
+        let rows = self
+            .client
+            .query(
+                "SELECT table_schema::text, table_name::text FROM information_schema.tables
+                 WHERE table_schema NOT IN ('pg_catalog', 'information_schema')
+                 ORDER BY table_schema, table_name",
+                &[],
+            )
+            .map_err(|e| format!("list tables: {}", e))?;
+        Ok(rows.iter().map(|r| (r.get(0), r.get(1))).collect())
+    }
+
     /// Make this session read-only (`transaction_read_only = on`): the server
     /// then refuses every write, whatever a later bug tries.
     pub fn read_only_session(&mut self) -> Result<(), String> {
@@ -475,6 +493,19 @@ impl PostgresConnector {
         table_name: &str,
         exact_count: bool,
     ) -> Result<TableSchema, String> {
+        let schema = self.table_schema_name(table_name)?;
+        self.introspect_in(&schema, table_name, exact_count)
+    }
+
+    /// Introspect `schema`.`table_name`: every catalog read names the schema, so a table of the
+    /// same name in another schema is never read in its place.
+    pub fn introspect_in(
+        &mut self,
+        schema: &str,
+        table_name: &str,
+        exact_count: bool,
+    ) -> Result<TableSchema, String> {
+        let relation = qualified(schema, table_name);
         // Discover columns. format_type adds the typmod so pgvector columns
         // report as "vector(3)" (dims) instead of the bare USER-DEFINED
         // data_type — and numeric/varchar keep their precision.
@@ -485,17 +516,16 @@ impl PostgresConnector {
                         COALESCE(format_type(a.atttypid, a.atttypmod), c.data_type) AS pg_type
                  FROM information_schema.columns c
                  LEFT JOIN pg_catalog.pg_attribute a
-                   ON a.attrelid = to_regclass(c.table_schema || '.' || c.table_name)
+                   ON a.attrelid = to_regclass(format('%I.%I', c.table_schema, c.table_name))
                   AND a.attname = c.column_name
-                 WHERE c.table_name = $1
+                 WHERE c.table_name = $1 AND c.table_schema = $2
                  ORDER BY c.ordinal_position",
-                &[&table_name],
+                &[&table_name, &schema],
             )
             .map_err(|e| format!("introspect columns for {}: {}", table_name, e))?;
 
         // The primary key in key order, from the catalog: information_schema.table_constraints hides a
         // constraint from a role that may only SELECT, the usual discovery role.
-        let schema = self.table_schema_name(table_name)?;
         let pk_rows = self
             .client
             .query(
@@ -529,24 +559,21 @@ impl PostgresConnector {
         // Row count: exact (a scan) or the planner's estimate (no scan).
         let count: i64 = if exact_count {
             self.client
-                .query_one(
-                    &format!("SELECT COUNT(*) FROM {}", quote_ident(table_name)),
-                    &[],
-                )
+                .query_one(&format!("SELECT COUNT(*) FROM {relation}"), &[])
                 .map(|r| r.get(0))
                 .unwrap_or(-1)
         } else {
             self.client
                 .query_one(
                     "SELECT reltuples::bigint FROM pg_class WHERE oid = to_regclass($1)",
-                    &[&quote_ident(table_name)],
+                    &[&relation],
                 )
                 .map(|r| r.get(0))
                 .unwrap_or(-1)
         };
 
-        let indexes = self.indexes(table_name)?;
-        let mut unique_groups = self.unique_groups(table_name)?;
+        let indexes = self.indexes(&relation)?;
+        let mut unique_groups = self.unique_groups(schema, table_name)?;
         // a unique index is a guarantee too (CREATE UNIQUE INDEX makes no
         // constraint) - but only a full one on plain columns
         for i in indexes
@@ -562,10 +589,10 @@ impl PostgresConnector {
             columns,
             primary_keys: pks,
             row_count_estimate: count,
-            schema,
+            schema: schema.to_string(),
             unique_groups,
             indexes,
-            checks: self.checks(table_name)?,
+            checks: self.checks(&relation)?,
         })
     }
 
@@ -575,7 +602,7 @@ impl PostgresConnector {
             .client
             .query(
                 "SELECT n.nspname::text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-                 WHERE c.relname = $1 AND c.relkind IN ('r', 'p')
+                 WHERE c.relname = $1 AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
                    AND n.nspname NOT IN ('pg_catalog', 'information_schema')
                  ORDER BY (n.nspname = 'public') DESC, n.nspname LIMIT 1",
                 &[&table],
@@ -585,7 +612,7 @@ impl PostgresConnector {
     }
 
     /// UNIQUE constraints of a table: columns in key order.
-    fn unique_groups(&mut self, table: &str) -> Result<Vec<Vec<String>>, String> {
+    fn unique_groups(&mut self, schema: &str, table: &str) -> Result<Vec<Vec<String>>, String> {
         let rows = self
             .client
             .query(
@@ -595,10 +622,9 @@ impl PostgresConnector {
                  FROM pg_constraint con
                  JOIN pg_class cl ON cl.oid = con.conrelid
                  JOIN pg_namespace n ON n.oid = cl.relnamespace
-                 WHERE con.contype = 'u' AND cl.relname = $1
-                   AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+                 WHERE con.contype = 'u' AND cl.relname = $1 AND n.nspname = $2
                  ORDER BY con.conname",
-                &[&table],
+                &[&table, &schema],
             )
             .map_err(|e| format!("unique constraints of {table}: {e}"))?;
         Ok(rows
@@ -607,8 +633,8 @@ impl PostgresConnector {
             .collect())
     }
 
-    /// Valid secondary indexes (not the primary key's), by name.
-    fn indexes(&mut self, table: &str) -> Result<Vec<IndexDef>, String> {
+    /// Valid secondary indexes (not the primary key's) of `relation` (quoted, schema-qualified), by name.
+    fn indexes(&mut self, relation: &str) -> Result<Vec<IndexDef>, String> {
         let rows = self
             .client
             .query(
@@ -623,9 +649,9 @@ impl PostgresConnector {
                  JOIN pg_am am ON am.oid = i.relam
                  WHERE ix.indrelid = to_regclass($1) AND NOT ix.indisprimary AND ix.indisvalid
                  ORDER BY i.relname",
-                &[&quote_ident(table)],
+                &[&relation],
             )
-            .map_err(|e| format!("indexes of {table}: {e}"))?;
+            .map_err(|e| format!("indexes of {relation}: {e}"))?;
         Ok(rows
             .iter()
             .map(|r| IndexDef {
@@ -639,8 +665,8 @@ impl PostgresConnector {
             .collect())
     }
 
-    /// CHECK constraints of a table, by name.
-    fn checks(&mut self, table: &str) -> Result<Vec<CheckDef>, String> {
+    /// CHECK constraints of `relation` (quoted, schema-qualified), by name.
+    fn checks(&mut self, relation: &str) -> Result<Vec<CheckDef>, String> {
         let rows = self
             .client
             .query(
@@ -648,9 +674,9 @@ impl PostgresConnector {
                  FROM pg_constraint con
                  WHERE con.conrelid = to_regclass($1) AND con.contype = 'c'
                  ORDER BY con.conname",
-                &[&quote_ident(table)],
+                &[&relation],
             )
-            .map_err(|e| format!("check constraints of {table}: {e}"))?;
+            .map_err(|e| format!("check constraints of {relation}: {e}"))?;
         Ok(rows
             .iter()
             .map(|r| CheckDef {
@@ -739,7 +765,7 @@ impl PostgresConnector {
         let query = format!(
             "SELECT {} FROM {} LIMIT {limit}",
             col_list.join(", "),
-            quote_ident(&schema.name)
+            qualified(&schema.schema, &schema.name)
         );
         let rows = self
             .client
@@ -799,7 +825,8 @@ impl PostgresConnector {
         let rows = self
             .client
             .query(
-                "SELECT con.conname::text, cl.relname::text, pcl.relname::text,
+                "SELECT con.conname::text, cl.relname::text, pcl.relname::text, ns.nspname::text,
+                        pns.nspname::text,
                         (SELECT array_agg(a.attname::text ORDER BY k.ord)
                            FROM unnest(con.conkey) WITH ORDINALITY AS k(attnum, ord)
                            JOIN pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = k.attnum),
@@ -810,6 +837,7 @@ impl PostgresConnector {
                  JOIN pg_class cl ON cl.oid = con.conrelid
                  JOIN pg_namespace ns ON ns.oid = cl.relnamespace
                  JOIN pg_class pcl ON pcl.oid = con.confrelid
+                 JOIN pg_namespace pns ON pns.oid = pcl.relnamespace
                  WHERE con.contype = 'f'
                    AND ns.nspname NOT IN ('pg_catalog', 'information_schema')
                  ORDER BY cl.relname, con.conname",
@@ -819,9 +847,9 @@ impl PostgresConnector {
         let mut seen = HashSet::new();
         let mut fks = Vec::new();
         for r in &rows {
-            let child_columns: Vec<String> = r.get::<_, Option<Vec<String>>>(3).unwrap_or_default();
+            let child_columns: Vec<String> = r.get::<_, Option<Vec<String>>>(5).unwrap_or_default();
             let parent_columns: Vec<String> =
-                r.get::<_, Option<Vec<String>>>(4).unwrap_or_default();
+                r.get::<_, Option<Vec<String>>>(6).unwrap_or_default();
             let fk = ForeignKeyInfo {
                 constraint_name: r.get(0),
                 child_table: r.get(1),
@@ -830,8 +858,14 @@ impl PostgresConnector {
                 parent_column: parent_columns.first().cloned().unwrap_or_default(),
                 child_columns,
                 parent_columns,
+                child_schema: r.get(3),
+                parent_schema: r.get(4),
             };
-            if seen.insert((fk.child_table.clone(), fk.constraint_name.clone())) {
+            if seen.insert((
+                fk.child_schema.clone(),
+                fk.child_table.clone(),
+                fk.constraint_name.clone(),
+            )) {
                 fks.push(fk);
             }
         }
@@ -1066,6 +1100,15 @@ fn check_condition(def: &str) -> String {
 
 fn quote_ident(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+/// `schema`.`table`, each quoted; the bare quoted table when the schema is unknown (empty).
+fn qualified(schema: &str, table: &str) -> String {
+    if schema.is_empty() {
+        quote_ident(table)
+    } else {
+        format!("{}.{}", quote_ident(schema), quote_ident(table))
+    }
 }
 
 fn value_to_string(v: &Value) -> String {
