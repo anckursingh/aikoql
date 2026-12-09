@@ -7,6 +7,10 @@ at v0.1.19 (the last pre-launch tag); older history lives in the git tags
 
 ## [0.5.2] - 2026-11-18
 
+### Java SDK: results are readable by consumers
+
+`Json.Value` and `Json.parse`/`dotGet`/`jsonStr`/`stringify` are now public. Before, an app outside `com.aikoql.client` could call `remember()` but could not read the `koid` it returned. Pinned by `PublicJsonApiTest`.
+
 ### Known gap: `forget` with `mode: "erase"` is a logical removal
 
 An erased object is unreachable in the live store and in a restore, and the audit chain records the erasure, but its original bytes stay in the storage engine's write-ahead log, and so in every archive snapshot, until the log

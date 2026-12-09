@@ -8,12 +8,12 @@ import java.util.Map;
 // Minimal JSON value + parser + emitter — the JDK ships no JSON and the SDK
 // must stay zero-dependency. The wire layer parses every frame with it and
 // the canonical API hands back these values.
-final class Json {
+public final class Json {
     private Json() {}
 
     // — Values —
 
-    sealed interface Value {}
+    public sealed interface Value {}
     enum Null implements Value { NULL }
     record Bool(boolean v) implements Value {}
     record Num(double v) implements Value {}
@@ -52,7 +52,7 @@ final class Json {
 
     /** The dotted-path access the wire layer and the conformance checks
      * share: object keys and numeric array indexes; null on any miss. */
-    static Value dotGet(Value root, String path) {
+    public static Value dotGet(Value root, String path) {
         Value cur = root;
         for (String part : path.split("\\.")) {
             if (cur instanceof Obj o) {
@@ -76,7 +76,7 @@ final class Json {
 
     /** String form of a Str or integral Num (error codes arrive as both);
      * "" otherwise. */
-    static String jsonStr(Value v) {
+    public static String jsonStr(Value v) {
         if (v instanceof Str s) return s.v();
         if (v instanceof Num n) {
             double d = n.v();
@@ -115,7 +115,7 @@ final class Json {
 
     // — Parsing —
 
-    static Value parse(String text) throws AikoqlException {
+    public static Value parse(String text) throws AikoqlException {
         Parser p = new Parser(text);
         Value v = p.value();
         p.skipWs();
@@ -277,7 +277,7 @@ final class Json {
 
     // — Emitting —
 
-    static String stringify(Value v) {
+    public static String stringify(Value v) {
         StringBuilder sb = new StringBuilder();
         write(sb, v);
         return sb.toString();
