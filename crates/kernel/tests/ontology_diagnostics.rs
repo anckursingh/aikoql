@@ -92,3 +92,34 @@ fn a_diagnostic_never_carries_a_stored_value() {
         .iter()
         .all(|s| s.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')));
 }
+
+/// The validation contract has nine stages; each has its own area, and every area has codes.
+/// Governance (stage 7) and compatibility (stage 9) name the decisions a review or a publication
+/// refuses or reports.
+#[test]
+fn every_validation_stage_has_codes() {
+    let stages = [
+        "STRUCT", "TYPE", "GRAPH", "MAP", "REL", "METRIC", "GOV", "SEC", "COMPAT",
+    ];
+    for area in stages {
+        assert!(AREAS.contains(&area), "{area} is an area");
+        assert!(
+            DIAGNOSTIC_CODES.iter().any(|c| c.area == area),
+            "stage {area} has no code"
+        );
+    }
+    let expect = [
+        ("ONT-GOV-004", Severity::Error),
+        ("ONT-GOV-005", Severity::Error),
+        ("ONT-GOV-006", Severity::Warning),
+        ("ONT-GOV-007", Severity::Error),
+        ("ONT-GOV-008", Severity::Error),
+        ("ONT-COMPAT-001", Severity::Warning),
+        ("ONT-COMPAT-002", Severity::Warning),
+        ("ONT-COMPAT-003", Severity::Warning),
+    ];
+    for (code, severity) in expect {
+        let row = Diagnostic::lookup(code).unwrap_or_else(|| panic!("{code} is in the table"));
+        assert_eq!(row.severity, severity, "{code}");
+    }
+}
