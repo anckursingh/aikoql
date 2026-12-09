@@ -3,7 +3,7 @@
 //! and explain the plan.
 
 use crate::parser::ast::Statement;
-use aikoql_kernel::ir::{IrOp, IrPlan, JoinSide, Predicate, SortKey};
+use aikoql_kernel::ir::{AggCall, IrOp, IrPlan, JoinSide, Predicate, SortKey};
 use aikoql_kernel::knowledge::ontology::{
     ClassName, MappingEntry, OntologyIdentity, OntologyRegistry,
 };
@@ -94,6 +94,9 @@ pub struct SemanticCompile {
     pub ontology: Option<OntologyIdentity>,
     /// Set when several plans' rows must be ordered or limited together.
     pub merge: Option<Merge>,
+    /// The GROUP BY's aggregate calls as the query wrote them, in order: each plan's Aggregate
+    /// holds the same calls in its source's names, position for position.
+    pub aggregates: Vec<AggCall>,
 }
 
 /// The warning for a class named through a term.
@@ -123,6 +126,14 @@ pub fn compile_semantic(
         warnings: vec![],
         ontology: ontology.identity().cloned(),
         merge: None,
+        aggregates: plan
+            .operators
+            .iter()
+            .find_map(|op| match op {
+                IrOp::Aggregate { aggs, .. } => Some(aggs.clone()),
+                _ => None,
+            })
+            .unwrap_or_default(),
     };
     let Statement::Match(m) = &stmt else {
         out.plans.push(SemanticPlan {

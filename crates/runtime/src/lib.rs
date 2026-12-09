@@ -120,7 +120,7 @@ fn row_matches_one(ko: &KnowledgeObject, p: &Predicate) -> bool {
 
 /// The aggregate-call name in a group row: `count` for COUNT(*), `func(field)`
 /// otherwise (e.g. `sum(age)`).
-fn agg_name(func: &AggFunc, field: &Option<String>) -> String {
+pub fn agg_name(func: &AggFunc, field: &Option<String>) -> String {
     let f = match func {
         AggFunc::Count => "count",
         AggFunc::Sum => "sum",

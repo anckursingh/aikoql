@@ -100,6 +100,8 @@ pub(crate) fn compile(
                 warnings: vec![],
                 ontology: None,
                 merge: None,
+                // no mapping: group rows are returned as the runtime names them
+                aggregates: vec![],
             })
         }
         Err(e) => Err(e),
@@ -164,7 +166,7 @@ pub(crate) fn run(
             aikoql_runtime::RowSet::Grouped(groups) => {
                 for g in groups {
                     let props = match (mode, p.mapping.as_ref()) {
-                        (Mode::Semantic, Some(m)) => m.project(&g).properties,
+                        (Mode::Semantic, Some(m)) => canonical_group(&g, m, &p.plan, &c.aggregates),
                         _ => g,
                     };
                     rows.push((json!({ "properties": props_json(&props) }), props));
@@ -254,6 +256,38 @@ fn object_row(
         row.insert("extensions".into(), props_json(&ko.extensions));
     }
     (J::Object(row), canonical, hidden)
+}
+
+/// A group row in the query's names: its keys through the mapping, and each aggregate under the
+/// name of the call the query wrote at that position (its physical twin is what the runtime
+/// computed, under the physical name).
+fn canonical_group(
+    g: &PropertyMap,
+    m: &MappingUsed,
+    plan: &aikoql_kernel::ir::IrPlan,
+    written: &[aikoql_kernel::ir::AggCall],
+) -> PropertyMap {
+    let Some(aikoql_kernel::ir::IrOp::Aggregate { keys, aggs }) = plan
+        .operators
+        .iter()
+        .find(|op| matches!(op, aikoql_kernel::ir::IrOp::Aggregate { .. }))
+    else {
+        return m.project(g).properties;
+    };
+    let key_values: PropertyMap = keys
+        .iter()
+        .filter_map(|k| g.get(k).map(|v| (k.clone(), v.clone())))
+        .collect();
+    let mut out = m.project(&key_values).properties;
+    for (physical, canonical) in aggs.iter().zip(written) {
+        if let Some(v) = g.get(&aikoql_runtime::agg_name(&physical.func, &physical.field)) {
+            out.insert(
+                aikoql_runtime::agg_name(&canonical.func, &canonical.field),
+                v.clone(),
+            );
+        }
+    }
+    out
 }
 
 fn mapping_json(m: &MappingUsed) -> J {
