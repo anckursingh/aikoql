@@ -1161,6 +1161,25 @@ pub struct OntologyRegistry {
     /// K lookups must cost K probes, never a mapping-vector scan.
     /// Arc so the registry stays Clone (clones share the audit lineage).
     probes: Arc<AtomicU64>,
+    /// The stored ontology version this registry was built from; None for one built from a bare
+    /// definition.
+    identity: Option<OntologyIdentity>,
+}
+
+/// Which stored ontology version a registry was built from: what a query plan names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OntologyIdentity {
+    pub koid: KOID,
+    pub version: u64,
+    /// The server-computed `MAJOR.MINOR.PATCH`, when the version was published with one.
+    pub semantic_version: Option<String>,
+}
+
+/// A class a query named, and the term it was named through (None: by its own name).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClassName<'a> {
+    pub class: &'a str,
+    pub term: Option<&'a str>,
 }
 
 impl OntologyRegistry {
@@ -1180,7 +1199,25 @@ impl OntologyRegistry {
             by_physical: HashMap::new(),
             by_physical_type: HashMap::new(),
             probes: Arc::new(AtomicU64::new(0)),
+            identity: None,
         }
+    }
+
+    /// The same registry, naming the stored version it was built from.
+    pub fn with_identity(mut self, identity: OntologyIdentity) -> Self {
+        self.identity = Some(identity);
+        self
+    }
+
+    pub fn identity(&self) -> Option<&OntologyIdentity> {
+        self.identity.as_ref()
+    }
+
+    /// The class `name` means: the class of that name, else the class a term names by that
+    /// label or alias.
+    pub fn resolve_class_name(&self, name: &str) -> Option<ClassName<'_>> {
+        let (class, _) = self.def.classes.get_key_value(name)?;
+        Some(ClassName { class, term: None })
     }
 
     pub fn new(def: OntologyDef) -> Result<Self, String> {
@@ -1198,6 +1235,7 @@ impl OntologyRegistry {
             by_physical,
             by_physical_type,
             probes: Arc::new(AtomicU64::new(0)),
+            identity: None,
         })
     }
 

@@ -1,0 +1,180 @@
+//! A query names a class by its name or by a term that means it; the registry says which
+//! published ontology version it resolves against.
+
+mod ontology_shop;
+use aikoql_kernel::knowledge::ontology::{ClassName, OntologyIdentity};
+use aikoql_kernel::*;
+use ontology_shop::*;
+
+fn term(id: &str, label: &str, aliases: &[&str], class: &str) -> TermDef {
+    TermDef {
+        id: id.into(),
+        label: label.into(),
+        aliases: aliases
+            .iter()
+            .map(|a| TermAlias {
+                text: (*a).into(),
+                ..Default::default()
+            })
+            .collect(),
+        description: None,
+        refers_to: SemanticRef::Class(class.into()),
+        locale: None,
+        domain: None,
+        evidence_refs: vec![],
+        status: DefinitionStatus::Draft,
+    }
+}
+
+fn registry(def: OntologyDef) -> OntologyRegistry {
+    OntologyRegistry::new(def).unwrap()
+}
+
+fn resolved(r: &OntologyRegistry, name: &str) -> Option<(String, Option<String>)> {
+    r.resolve_class_name(name)
+        .map(|c| (c.class.to_string(), c.term.map(String::from)))
+}
+
+fn struct_009(def: &OntologyDef) -> Vec<Option<usize>> {
+    found(def)
+        .into_iter()
+        .filter(|(code, section, _)| code == "ONT-STRUCT-009" && section == "terms")
+        .map(|(_, _, i)| i)
+        .collect()
+}
+
+#[test]
+fn a_term_names_its_class() {
+    let mut def = shop();
+    def.terms
+        .push(term("client", "Client", &["Kunde"], "Customer"));
+    assert!(struct_009(&def).is_empty(), "{:?}", found(&def));
+    let r = registry(def);
+    let via = Some(("Customer".to_string(), Some("client".to_string())));
+    assert_eq!(resolved(&r, "Client"), via);
+    assert_eq!(resolved(&r, "Kunde"), via);
+    assert_eq!(resolved(&r, "Customer"), Some(("Customer".into(), None)));
+    // exact text only, and a term for a metric never names a class
+    assert_eq!(resolved(&r, "client"), None);
+    assert_eq!(resolved(&r, "Turnover"), None);
+    assert_eq!(resolved(&r, "Nope"), None);
+}
+
+/// A class's own name always means that class. A term may repeat its own class's name, but a
+/// term whose text is another class's name is refused at save.
+#[test]
+fn a_class_name_always_wins_over_a_term() {
+    let mut def = shop();
+    def.terms.push(term("self", "Customer", &[], "Customer"));
+    def.terms.push(term("odd", "Order", &[], "Customer"));
+    assert_eq!(struct_009(&def), vec![Some(2)]);
+    let r = registry(def);
+    assert_eq!(resolved(&r, "Order"), Some(("Order".into(), None)));
+}
+
+/// One text naming two classes is ambiguous: refused at save, and it resolves to nothing.
+#[test]
+fn one_text_naming_two_classes_is_refused() {
+    let mut def = shop();
+    def.terms.push(term("a", "Account", &["Kunde"], "Customer"));
+    def.terms.push(term("b", "Purchase", &["Account"], "Order"));
+    def.terms.push(term("c", "Patron", &["Kunde"], "Customer"));
+    assert_eq!(struct_009(&def), vec![Some(2)]);
+    let r = registry(def);
+    assert_eq!(resolved(&r, "Account"), None);
+    assert_eq!(
+        resolved(&r, "Kunde"),
+        Some(("Customer".into(), Some("a".into())))
+    );
+    assert_eq!(
+        resolved(&r, "Purchase"),
+        Some(("Order".into(), Some("b".into())))
+    );
+}
+
+#[test]
+fn the_registry_names_the_version_it_was_built_from() {
+    assert!(OntologyRegistry::empty().identity().is_none());
+    let id = OntologyIdentity {
+        koid: KOID::from_hex("00000000271000000099000000c0ffee").unwrap(),
+        version: 3,
+        semantic_version: Some("1.2.0".into()),
+    };
+    let r = registry(shop()).with_identity(id.clone());
+    assert_eq!(r.identity(), Some(&id));
+}
+
+/// Seeded fuzz: resolution matches a brute-force oracle, never depends on the order of the
+/// terms, and the save refuses exactly the definitions with an ambiguous or clashing text.
+#[test]
+fn class_resolution_matches_the_oracle() {
+    let classes = ["Customer", "Order"];
+    let texts = ["Customer", "Order", "Client", "Buyer", "Account", "Sale"];
+    let mut seed: u64 = 0x5EED_0909;
+    let mut next = |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % n as u64) as usize
+    };
+    for round in 0..2_000 {
+        let mut def = shop();
+        let n = next(5);
+        let mut terms = Vec::new();
+        for i in 0..n {
+            let label = texts[next(texts.len())];
+            let aliases: Vec<&str> = (0..next(3)).map(|_| texts[next(texts.len())]).collect();
+            terms.push(term(&format!("t{i}"), label, &aliases, classes[next(2)]));
+        }
+        def.terms.extend(terms.iter().cloned());
+        // the oracle: a text names class C when it is C, or when it is no class and every
+        // class term carrying it means C
+        let oracle = |name: &str| -> Option<String> {
+            if classes.contains(&name) {
+                return Some(name.into());
+            }
+            let mut targets: Vec<&str> = terms
+                .iter()
+                .filter(|t| t.label == name || t.aliases.iter().any(|a| a.text == name))
+                .map(|t| match &t.refers_to {
+                    SemanticRef::Class(c) => c.as_str(),
+                    _ => unreachable!(),
+                })
+                .collect();
+            targets.sort();
+            targets.dedup();
+            (targets.len() == 1).then(|| targets[0].to_string())
+        };
+        let clash = texts.iter().any(|x| {
+            let targets: std::collections::BTreeSet<&str> = terms
+                .iter()
+                .filter(|t| t.label == *x || t.aliases.iter().any(|a| a.text == *x))
+                .map(|t| match &t.refers_to {
+                    SemanticRef::Class(c) => c.as_str(),
+                    _ => unreachable!(),
+                })
+                .collect();
+            targets.len() > 1 || (classes.contains(x) && targets.iter().any(|c| c != x))
+        });
+        assert_eq!(
+            !struct_009(&def).is_empty(),
+            clash,
+            "round {round}: {terms:?}"
+        );
+        let r = registry(def.clone());
+        let mut reversed = def.clone();
+        reversed.terms.reverse();
+        let r2 = registry(reversed);
+        for x in texts.iter().chain(["Nope"].iter()) {
+            let got = r
+                .resolve_class_name(x)
+                .map(|c: ClassName| c.class.to_string());
+            assert_eq!(got, oracle(x), "round {round}: {x} in {terms:?}");
+            assert_eq!(
+                got,
+                r2.resolve_class_name(x).map(|c| c.class.to_string()),
+                "round {round}: order matters for {x}"
+            );
+        }
+    }
+}

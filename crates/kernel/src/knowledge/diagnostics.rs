@@ -197,6 +197,13 @@ pub const DIAGNOSTIC_CODES: &[DiagnosticCode] = &[
         remediation: "fill it in",
     },
     DiagnosticCode {
+        code: "ONT-STRUCT-009",
+        area: "STRUCT",
+        severity: Severity::Error,
+        summary: "a term's label or alias names a different class than the class of that name, or than another term with the same text",
+        remediation: "give the term a text no other class or class term uses",
+    },
+    DiagnosticCode {
         code: "ONT-METRIC-001",
         area: "METRIC",
         severity: Severity::Error,
