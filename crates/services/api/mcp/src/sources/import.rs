@@ -850,6 +850,61 @@ mod tests {
         );
     }
 
+    /// A view that never answers in time: the source's own timeout ends the statement on the
+    /// server, so the import comes back at its deadline (1s of a 30s sleep), writes nothing and
+    /// leaves no statement running.
+    #[test]
+    fn live_postgres_an_import_past_the_timeout_is_cancelled_by_the_server() {
+        let Ok(admin) = std::env::var("AIKOQL_TEST_PG_DSN") else {
+            return;
+        };
+        let mut c = postgres::Client::connect(&admin, postgres::NoTls).unwrap();
+        c.batch_execute("DROP DATABASE IF EXISTS src_slow_pg WITH (FORCE)")
+            .unwrap();
+        c.batch_execute("CREATE DATABASE src_slow_pg").unwrap();
+        let dsn = admin.replace("dbname=knowledge", "dbname=src_slow_pg");
+        postgres::Client::connect(&dsn, postgres::NoTls)
+            .unwrap()
+            .batch_execute(
+                "CREATE TABLE t (id INT PRIMARY KEY); INSERT INTO t VALUES (1);
+                 CREATE VIEW slow AS SELECT id, pg_sleep(30)::text AS x FROM t;",
+            )
+            .unwrap();
+        let k = kernel();
+        let mut s = sqlite_source("pg", None);
+        s.kind = crate::sources::SourceKind::Postgres;
+        s.timeout_secs = 1;
+        with_test_sources(vec![s], vec![("pg".into(), dsn.clone())], || {
+            tool_sources_discover(&k, &json!({"source": "pg"}), "x").unwrap();
+            let started = std::time::Instant::now();
+            let out =
+                tool_sources_import(&k, &json!({"source": "pg", "containers": ["slow"]}), "x");
+            let took = started.elapsed();
+            // a structural bound, not a timing pin: far inside the 30s the view would take
+            assert!(
+                took < std::time::Duration::from_secs(15),
+                "{took:?}: {out:?}"
+            );
+            let text = format!("{out:?}");
+            assert!(
+                out.as_ref().is_err() || out.as_ref().unwrap()["imported"]["slow"] != 1,
+                "{text}"
+            );
+            assert!(!text.contains("aikoql-dev-only"), "{text}");
+            assert!(live(&k, "pg:slow", None).is_empty(), "{text}");
+        });
+        let busy: i64 = c
+            .query_one(
+                "SELECT count(*) FROM pg_stat_activity WHERE datname = 'src_slow_pg' AND state = 'active'",
+                &[],
+            )
+            .unwrap()
+            .get(0);
+        assert_eq!(busy, 0, "the server stopped the statement");
+        c.batch_execute("DROP DATABASE IF EXISTS src_slow_pg WITH (FORCE)")
+            .unwrap();
+    }
+
     // ---- declared identity keys (docs/ONTOLOGY-IN-PRACTICE.md, Phase A) ----
 
     fn publish_with_identity(k: &Kernel, key: &str, cols: &[&str]) {
