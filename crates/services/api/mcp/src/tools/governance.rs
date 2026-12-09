@@ -177,6 +177,37 @@ pub(crate) fn tool_rollback_ontology(k: &Kernel, args: &crate::J) -> Result<crat
     crate::tools::save_ontology(k, &save, crate::tools::SaveOp::Rollback(to))
 }
 
+/// POST /api/v1/ontology/history, MCP `ontology_history`: the scope's ontology versions, newest
+/// first, each with its impact report and decision.
+#[allow(dead_code)] // routed with the surfaces
+pub(crate) fn tool_ontology_history(_k: &Kernel, _args: &crate::J) -> Result<crate::J, String> {
+    Err("not implemented".into())
+}
+
+/// POST /api/v1/ontology/certification, MCP `certification_status`.
+#[allow(dead_code)] // routed with the surfaces
+pub(crate) fn tool_certification_status(_k: &Kernel, _args: &crate::J) -> Result<crate::J, String> {
+    Err("not implemented".into())
+}
+
+/// POST /api/v1/ontology/certify, MCP `certify_element`.
+#[allow(dead_code)] // routed with the surfaces
+pub(crate) fn tool_certify_element(_k: &Kernel, _args: &crate::J) -> Result<crate::J, String> {
+    Err("not implemented".into())
+}
+
+/// POST /api/v1/ontology/review, MCP `review_proposal`.
+#[allow(dead_code)] // routed with the surfaces
+pub(crate) fn tool_review_proposal(_k: &Kernel, _args: &crate::J) -> Result<crate::J, String> {
+    Err("not implemented".into())
+}
+
+/// POST /api/v1/ontology/adopt, MCP `adopt_term`.
+#[allow(dead_code)] // routed with the surfaces
+pub(crate) fn tool_adopt_term(_k: &Kernel, _args: &crate::J) -> Result<crate::J, String> {
+    Err("not implemented".into())
+}
+
 #[cfg(test)]
 mod tests {
     use crate::sources::testkit::kernel;
@@ -731,5 +762,358 @@ mod tests {
         .expect_err("globex has no ontology to roll back");
         assert!(!e.contains(v1["koid"].as_str().unwrap()), "{e}");
         assert_eq!(classes_of(&k, v1["koid"].as_str().unwrap()), vec!["A", "B"]);
+    }
+
+    fn as_who(name: &str, roles: &[&str], tenant: Option<&str>) -> serde_json::Value {
+        let mut a = json!({"subject": name, "roles": roles});
+        if let Some(t) = tenant {
+            a["tenant"] = json!(t);
+        }
+        a
+    }
+
+    /// History lists the scope's versions newest first, each with the impact report and the
+    /// decision that published it, in pages; one version also carries its definition.
+    #[test]
+    fn history_names_each_version_with_its_impact_and_decision() {
+        use super::{tool_ontology_history, tool_rollback_ontology};
+        let _serial = crate::http::ontology_serial();
+        let k = kernel();
+        let v1 = save(&k, Some("acme"), &["A"], None);
+        let v2 = save(&k, Some("acme"), &["A", "B"], v1["version"].as_u64());
+        let v3 = tool_rollback_ontology(
+            &k,
+            &with(
+                &admin(Some("acme")),
+                json!({"to_version": 1, "expected_version": 2, "rationale": "B was wrong"}),
+            ),
+        )
+        .unwrap();
+        let h = tool_ontology_history(&k, &admin(Some("acme"))).unwrap();
+        assert_eq!(h["koid"], v1["koid"], "{h}");
+        let versions = h["versions"].as_array().unwrap();
+        let numbers: Vec<_> = versions.iter().map(|v| v["version"].clone()).collect();
+        assert_eq!(numbers, vec![json!(3), json!(2), json!(1)], "{h}");
+        assert_eq!(h["more"], false);
+        let (newest, middle, first) = (&versions[0], &versions[1], &versions[2]);
+        assert_eq!(newest["semantic_version"], v3["semantic_version"]);
+        assert_eq!(newest["impact"]["koid"], v3["impact"]);
+        assert_eq!(newest["impact"]["level"], "major");
+        assert_eq!(newest["impact"]["rolled_back_from"], 1);
+        assert_eq!(newest["decision"]["koid"], v3["decision"]);
+        assert_eq!(newest["decision"]["kind"], "rollback");
+        assert_eq!(newest["decision"]["rationale"], "B was wrong");
+        assert_eq!(newest["decision"]["actor"], "admin");
+        assert_eq!(middle["impact"]["koid"], v2["impact"]);
+        assert_eq!(middle["impact"]["level"], "minor");
+        assert_eq!(
+            middle["impact"]["changes"],
+            json!([{"section": "classes", "element": "B", "kind": "added", "level": "minor", "fields": []}]),
+            "{middle}"
+        );
+        assert_eq!(first["impact"]["level"], "initial");
+        assert_eq!(first["decision"]["kind"], "publish");
+        assert!(
+            versions.iter().all(|v| v.get("definition").is_none()),
+            "a page carries no definitions"
+        );
+        // pages: the newest `limit`, then those before a version
+        let page =
+            tool_ontology_history(&k, &with(&admin(Some("acme")), json!({"limit": 1}))).unwrap();
+        assert_eq!(page["versions"].as_array().unwrap().len(), 1);
+        assert_eq!(page["versions"][0]["version"], 3);
+        assert_eq!(page["more"], true);
+        let page =
+            tool_ontology_history(&k, &with(&admin(Some("acme")), json!({"before": 3}))).unwrap();
+        let numbers: Vec<_> = page["versions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v["version"].clone())
+            .collect();
+        assert_eq!(numbers, vec![json!(2), json!(1)]);
+        // one version, with its definition
+        let one =
+            tool_ontology_history(&k, &with(&admin(Some("acme")), json!({"version": 2}))).unwrap();
+        assert_eq!(one["versions"].as_array().unwrap().len(), 1);
+        let classes: Vec<_> = one["versions"][0]["definition"]["classes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["name"].clone())
+            .collect();
+        assert_eq!(classes, vec![json!("A"), json!("B")]);
+        // bad pages are refused
+        for bad in [
+            json!({"limit": 0}),
+            json!({"limit": 1001}),
+            json!({"limit": "ten"}),
+            json!({"before": 0}),
+            json!({"version": 9}),
+        ] {
+            assert!(
+                tool_ontology_history(&k, &with(&admin(Some("acme")), bad.clone())).is_err(),
+                "{bad}"
+            );
+        }
+        // another tenant has no history here, and is told nothing of acme's
+        let e = tool_ontology_history(&k, &admin(Some("globex"))).expect_err("no ontology");
+        assert!(!e.contains(v1["koid"].as_str().unwrap()), "{e}");
+    }
+
+    /// A reviewer certifies an element through the tool; the status reads it back, then reads
+    /// stale once the element changes, and revoked once withdrawn.
+    #[test]
+    fn certification_through_the_tools() {
+        use super::{tool_certification_status, tool_certify_element};
+        let _serial = crate::http::ontology_serial();
+        let k = kernel();
+        let v1 = save(&k, Some("acme"), &["A", "B"], None);
+        let bob = as_who("bob", &["ontology-reviewer"], Some("acme"));
+        let status = |el: &str| {
+            tool_certification_status(
+                &k,
+                &with(&bob, json!({"section": "classes", "element": el})),
+            )
+            .unwrap()
+        };
+        assert_eq!(status("A")["state"], "uncertified");
+        let out = tool_certify_element(
+            &k,
+            &with(
+                &bob,
+                json!({"section": "classes", "element": "A", "kind": "certify", "level": "gold",
+                       "valid_for_days": 30, "rationale": "checked against the ledger"}),
+            ),
+        )
+        .unwrap();
+        assert!(out["record"].as_str().is_some(), "{out}");
+        assert_eq!(out["status"]["state"], "certified", "{out}");
+        let s = status("A");
+        assert_eq!(s["state"], "certified");
+        assert_eq!(s["record"], out["record"]);
+        assert_eq!(s["ontology_version"], 1);
+        assert!(s["expires_at"].as_u64().is_some(), "{s}");
+        // the list names every element with a record, and only those
+        let all = tool_certification_status(&k, &bob).unwrap();
+        let listed: Vec<_> = all["certifications"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| {
+                (
+                    c["section"].clone(),
+                    c["element"].clone(),
+                    c["state"].clone(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            listed,
+            vec![(json!("classes"), json!("A"), json!("certified"))]
+        );
+        // refusals a caller can act on
+        let refused = |a: serde_json::Value, code: &str| {
+            let e = tool_certify_element(&k, &a).expect_err(code);
+            assert!(e.contains(code), "{code}: {e}");
+        };
+        let act = |extra: serde_json::Value| with(&bob, extra);
+        refused(
+            act(
+                json!({"section": "classes", "element": "A", "kind": "certify", "level": "gold", "valid_for_days": 30}),
+            ),
+            "ONT-GOV-008",
+        );
+        refused(
+            act(
+                json!({"section": "classes", "element": "Nope", "kind": "certify", "level": "gold", "valid_for_days": 30}),
+            ),
+            "ONT-GOV-008",
+        );
+        refused(
+            with(
+                &as_who("eve", &["editor"], Some("acme")),
+                json!({"section": "classes", "element": "B", "kind": "certify", "level": "gold", "valid_for_days": 30}),
+            ),
+            "ONT-GOV-004",
+        );
+        refused(
+            with(
+                &as_who("bot", &["agent", "ontology-reviewer"], Some("acme")),
+                json!({"section": "classes", "element": "B", "kind": "certify", "level": "gold", "valid_for_days": 30}),
+            ),
+            "ONT-GOV-007",
+        );
+        for bad in [
+            json!({"section": "classes", "element": "B", "kind": "bless", "level": "gold", "valid_for_days": 30}),
+            json!({"section": "classes", "element": "B", "kind": "certify", "level": "gold"}),
+            json!({"section": "classes", "element": "B", "kind": "certify", "level": "gold", "valid_for_days": 0}),
+            json!({"section": "classes", "element": "B", "kind": "certify", "level": "gold", "valid_for_days": 3651}),
+            json!({"element": "B", "kind": "certify", "level": "gold", "valid_for_days": 30}),
+            json!({"section": "classes", "element": "B", "kind": "certify", "level": "gold", "valid_for_days": 30, "evidence": ["zz"]}),
+        ] {
+            assert!(
+                tool_certify_element(&k, &act(bad.clone())).is_err(),
+                "{bad}"
+            );
+        }
+        assert!(
+            tool_certification_status(&k, &with(&bob, json!({"section": "classes"}))).is_err(),
+            "a section without an element"
+        );
+        // the element changes: the certification is stale until renewed
+        let mut changed = with(
+            &admin(Some("acme")),
+            json!({"definition": {"namespace": "shop", "version": "1",
+                "classes": [{"name": "A", "description": "now different"}, {"name": "B"}]},
+                "expected_version": v1["version"]}),
+        );
+        changed["expected_version"] = v1["version"].clone();
+        crate::tools::tool_save_ontology(&k, &changed).unwrap();
+        assert_eq!(status("A")["state"], "stale");
+        tool_certify_element(
+            &k,
+            &act(json!({"section": "classes", "element": "A", "kind": "revoke"})),
+        )
+        .unwrap();
+        assert_eq!(status("A")["state"], "revoked");
+        // another tenant reads nothing and certifies nothing here
+        let eve = as_who("eve", &["admin", "ontology-reviewer"], Some("globex"));
+        assert!(tool_certification_status(&k, &eve).is_err());
+        assert!(tool_certify_element(
+            &k,
+            &with(
+                &eve,
+                json!({"section": "classes", "element": "B", "kind": "certify", "level": "gold", "valid_for_days": 30})
+            )
+        )
+        .is_err());
+        assert_eq!(status("B")["state"], "uncertified");
+    }
+
+    /// Discovery proposes a term; one person asks for its review, another approves it, and the
+    /// term is adopted into the ontology's next version, which the history names.
+    #[test]
+    fn a_discovered_term_is_reviewed_and_adopted_through_the_tools() {
+        use super::{tool_adopt_term, tool_ontology_history, tool_review_proposal};
+        use crate::sources::proposals::tool_sources_proposals;
+        use crate::sources::service::tool_sources_discover;
+        use crate::sources::testkit::{conn, crm_db, make, sqlite_source, tmp_db};
+        use crate::sources::with_test_sources;
+        use aikoql_kernel::knowledge::proposal::{ProposalDef, ProposalKind, PROPOSAL_TYPE};
+        let crm = crm_db("adopt-crm");
+        let shop = tmp_db("adopt-shop");
+        make(
+            &shop,
+            "CREATE TABLE Orders (OrderID INTEGER PRIMARY KEY, cust_id INTEGER, total REAL);",
+        );
+        let _serial = crate::http::ontology_serial();
+        with_test_sources(
+            vec![sqlite_source("crm", None), sqlite_source("shop", None)],
+            vec![("crm".into(), conn(&crm)), ("shop".into(), conn(&shop))],
+            || {
+                let k = kernel();
+                for s in ["crm", "shop"] {
+                    tool_sources_discover(&k, &json!({"source": s}), "x").unwrap();
+                }
+                tool_sources_proposals(
+                    &k,
+                    &json!({"sources": ["crm", "shop"], "subject": "admin", "roles": ["admin"]}),
+                    "x",
+                )
+                .unwrap();
+                let admin_s = crate::Subject::with_roles("admin", &["admin"]);
+                let term = k
+                    .scan_by_type(&admin_s, PROPOSAL_TYPE)
+                    .unwrap()
+                    .into_iter()
+                    .find(|ko| {
+                        let p = ProposalDef::from_property_map(&ko.properties).unwrap();
+                        p.kind == ProposalKind::Term
+                            && format!("{:?}", p.candidate).contains("\"customer id\"")
+                    })
+                    .expect("a term proposal")
+                    .koid
+                    .to_hex();
+                let out = tool_save_ontology(
+                    &k,
+                    &with(
+                        &admin(None),
+                        json!({"definition": {"namespace": "sources", "version": "1",
+                            "classes": [{"name": "Customer"}]}}),
+                    ),
+                )
+                .unwrap();
+                let alice = as_who("alice", &["editor", "ontology-reviewer"], None);
+                let bob = as_who("bob", &["ontology-reviewer"], None);
+                let review = |who: &serde_json::Value, kind: &str| {
+                    tool_review_proposal(
+                        &k,
+                        &with(
+                            who,
+                            json!({"proposal": term, "kind": kind, "rationale": "seen in both"}),
+                        ),
+                    )
+                };
+                // an unapproved proposal is not adopted
+                let adopt = |who: &serde_json::Value| {
+                    tool_adopt_term(
+                        &k,
+                        &with(
+                            who,
+                            json!({"proposal": term, "refers_to": {"kind": "class", "class": "Customer"},
+                                   "description": "who buys", "rationale": "both sources say so"}),
+                        ),
+                    )
+                };
+                assert!(adopt(&admin(None)).is_err());
+                let asked = review(&alice, "request_review").unwrap();
+                assert_eq!(asked["state"], "review_required", "{asked}");
+                assert!(asked["decision"].as_str().is_some());
+                // the one who asked may not approve
+                let e = review(&alice, "approve").expect_err("self-approval");
+                assert!(e.contains("ONT-GOV-005"), "{e}");
+                let e = review(&as_who("carl", &["editor"], None), "approve").expect_err("no role");
+                assert!(e.contains("ONT-GOV-004"), "{e}");
+                assert!(review(&bob, "bless").is_err(), "an unknown kind");
+                let approved = review(&bob, "approve").unwrap();
+                assert_eq!(approved["state"], "approved");
+                // a meaning the codec cannot read is refused, naming no stored value
+                let e = tool_adopt_term(
+                    &k,
+                    &with(
+                        &admin(None),
+                        json!({"proposal": term, "refers_to": {"kind": "nothing"}}),
+                    ),
+                )
+                .expect_err("a bad meaning");
+                assert!(e.contains("refers_to"), "{e}");
+                let adopted = adopt(&admin(None)).unwrap();
+                assert_eq!(adopted["koid"], out["koid"]);
+                assert_eq!(adopted["version"], 2, "{adopted}");
+                // adopted once
+                assert!(adopt(&admin(None)).is_err());
+                let h = tool_ontology_history(&k, &admin(None)).unwrap();
+                let newest = &h["versions"][0];
+                assert_eq!(newest["decision"]["kind"], "adopt", "{newest}");
+                assert_eq!(newest["decision"]["proposal"], term.as_str());
+                assert_eq!(newest["decision"]["policy"], "review");
+                assert_eq!(
+                    newest["impact"]["changes"][0]["section"], "terms",
+                    "{newest}"
+                );
+                let one =
+                    tool_ontology_history(&k, &with(&admin(None), json!({"version": 2}))).unwrap();
+                let terms = &one["versions"][0]["definition"]["terms"];
+                assert_eq!(terms[0]["id"], "customer_id", "{terms}");
+                assert_eq!(terms[0]["description"], "who buys", "{terms}");
+                // a bad proposal id is refused as one
+                assert!(tool_review_proposal(
+                    &k,
+                    &with(&bob, json!({"proposal": "not-hex", "kind": "approve"}))
+                )
+                .is_err());
+            },
+        );
     }
 }
