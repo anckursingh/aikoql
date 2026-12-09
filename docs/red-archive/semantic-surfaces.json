@@ -1,0 +1,9 @@
+{
+  "id": "semantic-surfaces",
+  "pre_fix_commit": "ece378bfd5356843909b9b0465c0ccb653e48866",
+  "command": "cargo test -p aikoql --bin aikoql semantic_query_tests",
+  "captured_at": "2026-12-09T17:15:16Z",
+  "captured_head": "ece378bfd5356843909b9b0465c0ccb653e48866",
+  "exit_code": 101,
+  "note": "The mode was accepted but unused: class rows kept physical names, LIMIT applied per source, a term gave no warning, MCP and its stream compiled without the ontology (no rows for a class), and a tenant's mapping was never projected."
+}

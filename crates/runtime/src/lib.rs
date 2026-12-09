@@ -26,6 +26,22 @@ pub mod streaming;
 
 /// Compare two `Value`s for range predicates. Returns `None` for
 /// incomparable types (e.g., Text vs Int).
+/// The ORDER BY order of two rows: by each key in turn, a missing value first, DESC reversed.
+pub fn compare_by_keys(keys: &[SortKey], x: &PropertyMap, y: &PropertyMap) -> Ordering {
+    for k in keys {
+        let o = match (x.get(&k.field), y.get(&k.field)) {
+            (Some(a), Some(b)) => compare_values(Some(a), Some(b)).unwrap_or(Ordering::Equal),
+            (None, None) => Ordering::Equal,
+            (None, Some(_)) => Ordering::Less,
+            (Some(_), None) => Ordering::Greater,
+        };
+        if o != Ordering::Equal {
+            return if k.desc { o.reverse() } else { o };
+        }
+    }
+    Ordering::Equal
+}
+
 fn compare_values(a: Option<&Value>, b: Option<&Value>) -> Option<Ordering> {
     let (a, b) = match (a, b) {
         (Some(a), Some(b)) => (a, b),
@@ -915,49 +931,21 @@ impl Interpreter {
             // P5-M5 (ND-05): stable multi-key sort over Objects or Grouped.
             // Missing field = Null-first on ASC; incomparable values compare
             // equal (the stable sort keeps their scan order — ag005).
-            IrOp::Sort { keys } => {
-                let cmp = |x: Option<&Value>, y: Option<&Value>| -> Ordering {
-                    match (x, y) {
-                        (Some(a), Some(b)) => {
-                            compare_values(Some(a), Some(b)).unwrap_or(Ordering::Equal)
-                        }
-                        (None, None) => Ordering::Equal,
-                        (None, Some(_)) => Ordering::Less,
-                        (Some(_), None) => Ordering::Greater,
-                    }
-                };
-                Ok(match input {
-                    RowSet::Objects(mut kos) => {
-                        kos.sort_by(|x, y| {
-                            for k in keys {
-                                let o = cmp(x.properties.get(&k.field), y.properties.get(&k.field));
-                                if o != Ordering::Equal {
-                                    return if k.desc { o.reverse() } else { o };
-                                }
-                            }
-                            Ordering::Equal
-                        });
-                        RowSet::Objects(kos)
-                    }
-                    RowSet::Grouped(mut g) => {
-                        g.sort_by(|x, y| {
-                            for k in keys {
-                                let o = cmp(x.get(&k.field), y.get(&k.field));
-                                if o != Ordering::Equal {
-                                    return if k.desc { o.reverse() } else { o };
-                                }
-                            }
-                            Ordering::Equal
-                        });
-                        RowSet::Grouped(g)
-                    }
-                    _ => {
-                        return Err(KError::InvalidQuery(
-                            "Sort requires Object or Grouped input".into(),
-                        ))
-                    }
-                })
-            }
+            IrOp::Sort { keys } => Ok(match input {
+                RowSet::Objects(mut kos) => {
+                    kos.sort_by(|x, y| compare_by_keys(keys, &x.properties, &y.properties));
+                    RowSet::Objects(kos)
+                }
+                RowSet::Grouped(mut g) => {
+                    g.sort_by(|x, y| compare_by_keys(keys, x, y));
+                    RowSet::Grouped(g)
+                }
+                _ => {
+                    return Err(KError::InvalidQuery(
+                        "Sort requires Object or Grouped input".into(),
+                    ))
+                }
+            }),
             // P5-M5 (ND-05): filter-then-aggregate — grouping only ever sees
             // rows that survived Filter (and thus authorization; ag008).
             // Groups keep first-encounter order; a row missing a group key

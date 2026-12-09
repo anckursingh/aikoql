@@ -4,9 +4,9 @@
 use crate::helpers::*;
 use crate::session::*;
 use crate::{
-    info_span, json, ExtensionMap, FuseMode, IndexStatusKind, IrOp, IrPlan, KError, Kernel,
-    Metadata, Ordering, Origin, PropertyMap, ReferentialPolicy, RememberRequest, SimilarityQuery,
-    Value, J, STREAM_ID,
+    json, ExtensionMap, FuseMode, IndexStatusKind, IrOp, IrPlan, KError, Kernel, Metadata,
+    Ordering, Origin, PropertyMap, ReferentialPolicy, RememberRequest, SimilarityQuery, Value, J,
+    STREAM_ID,
 };
 use std::time::Duration;
 pub(crate) fn tool_aikoql(k: &Kernel, args: &J) -> Result<J, String> {
@@ -57,9 +57,27 @@ pub(crate) fn tool_aikoql(k: &Kernel, args: &J) -> Result<J, String> {
         );
     }
 
-    // R9: compile scoped — the Scan carries the caller's roles + tenant.
-    let results = execute_readonly(k, source, subject, &caller.roles, caller.tenant.as_deref())?;
-    Ok(json!({ "results": results }))
+    let mode = crate::semantic_query::Mode::parse(args.get("mode").and_then(|m| m.as_str()))?;
+    let mut caller = caller;
+    caller.name = subject.to_string();
+    Ok(semantic_answer(k, source, &caller, mode)?.to_json())
+}
+
+/// `source` answered for `caller` through its tenant's ontology, as MCP shapes rows.
+fn semantic_answer(
+    k: &Kernel,
+    source: &str,
+    caller: &crate::Subject,
+    mode: crate::semantic_query::Mode,
+) -> Result<crate::semantic_query::Answer, String> {
+    let compiled =
+        crate::semantic_query::compile(source, caller, None, &crate::OntologyRegistry::empty())?;
+    crate::semantic_query::run(
+        k,
+        &compiled,
+        mode,
+        crate::semantic_query::Shape { extensions: true },
+    )
 }
 
 /// Compile + execute a read statement and return the results JSON array
@@ -72,63 +90,9 @@ pub(crate) fn execute_readonly(
     roles: &[String],
     tenant: Option<&str>,
 ) -> Result<J, String> {
-    let raw = aikoql_compiler::parser::compile_scoped(source, subject, roles, tenant)
-        .map_err(|e| e.to_string())?;
-    let plan = aikoql_compiler::planner::Planner::optimize(&raw);
-    // AG-50: the kernel op as a child span of the tool_call span.
-    let result = {
-        let _span = info_span!("aikoql.execute").entered();
-        aikoql_runtime::Interpreter::execute(k, &plan).map_err(|e| e.to_string())?
-    };
-    Ok(rowset_to_results(result))
-}
-
-pub(crate) fn rowset_to_results(result: aikoql_runtime::RowSet) -> J {
-    match result {
-        aikoql_runtime::RowSet::Objects(kos) => kos.iter().map(|ko| json!({
-            "koid": ko.koid.to_hex(),
-            "type_name": ko.metadata.type_name,
-            "version": ko.version,
-            // T-69 (POC T-67 follow-up): every row carries its tenant
-            // (null for a tenantless row) so one unscoped call assembles
-            // tenant-prefixed results without per-tenant scoped calls.
-            "tenant": ko.metadata.tenant,
-            "properties": ko.properties.iter().map(|(k, v)| (k.clone(), value_to_json(v))).collect::<serde_json::Map<_,_>>(),
-            // v0.3 K1: epistemic metadata must survive the QL query
-            // boundary too — no silent drops.
-            "extensions": ko.extensions.iter().map(|(k, v)| (k.clone(), value_to_json(v))).collect::<serde_json::Map<_,_>>()
-        })).collect::<Vec<_>>().into(),
-        aikoql_runtime::RowSet::Scored(scored) => scored.iter().map(|(koid, score, tn, ver)| json!({
-            "koid": koid.to_hex(),
-            "score": score,
-            "type_name": tn,
-            "version": ver
-        })).collect::<Vec<_>>().into(),
-        aikoql_runtime::RowSet::Traversal(hits) => hits.iter().map(|(koid, rt, depth)| json!({
-            "koid": koid.to_hex(),
-            "rel_type": rt,
-            "depth": depth
-        })).collect::<Vec<_>>().into(),
-        // T-32: group rows carry properties only (no KO identity) — the tool
-        // must surface them, not empty out.
-        aikoql_runtime::RowSet::Grouped(groups) => groups.iter().map(|g| json!({
-            "properties": g.iter().map(|(k, v)| (k.clone(), value_to_json(v))).collect::<serde_json::Map<_,_>>()
-        })).collect::<Vec<_>>().into(),
-        // T-32: one row per join pair — left object plus the right match
-        // (or null on an unmatched LEFT row).
-        aikoql_runtime::RowSet::Joined(pairs) => pairs.iter().map(|(l, r)| json!({
-            "koid": l.koid.to_hex(),
-            "type_name": l.metadata.type_name,
-            "version": l.version,
-            "properties": l.properties.iter().map(|(k, v)| (k.clone(), value_to_json(v))).collect::<serde_json::Map<_,_>>(),
-            "joined": r.as_ref().map(|ro| json!({
-                "koid": ro.koid.to_hex(),
-                "type_name": ro.metadata.type_name,
-                "version": ro.version,
-                "properties": ro.properties.iter().map(|(k, v)| (k.clone(), value_to_json(v))).collect::<serde_json::Map<_,_>>()
-            }))
-        })).collect::<Vec<_>>().into(),
-    }
+    let caller = crate::Subject::scoped(subject.into(), roles.to_vec(), tenant.map(String::from));
+    let answer = semantic_answer(k, source, &caller, crate::semantic_query::Mode::Semantic)?;
+    Ok(answer.rows.into())
 }
 
 /// Execute an aikoql query and chunk the results for streaming (MRFC-0040 #5).
@@ -140,59 +104,11 @@ pub(crate) fn execute_stream_query(
     subject: &str,
     roles: &[String],
     tenant: Option<&str>,
-    _mode: crate::semantic_query::Mode,
+    mode: crate::semantic_query::Mode,
 ) -> Result<(Vec<J>, String), String> {
-    // R9: compile scoped — the Scan carries the caller's roles + tenant.
-    let raw = aikoql_compiler::parser::compile_scoped(query, subject, roles, tenant)
-        .map_err(|e| e.to_string())?;
-    let plan = aikoql_compiler::planner::Planner::optimize(&raw);
-    let result = aikoql_runtime::Interpreter::execute(k, &plan).map_err(|e| e.to_string())?;
-
-    let rows: Vec<J> = match result {
-        aikoql_runtime::RowSet::Objects(kos) => kos.iter().map(|ko| json!({
-            "koid": ko.koid.to_hex(),
-            "type_name": ko.metadata.type_name,
-            "version": ko.version,
-            // T-69: the row's tenant — null for a tenantless row (see the
-            // non-stream serializer).
-            "tenant": ko.metadata.tenant,
-            "properties": ko.properties.iter().map(|(k, v)| (k.clone(), value_to_json(v))).collect::<serde_json::Map<_,_>>(),
-            // v0.3 K1: epistemic metadata must survive the QL query
-            // boundary too — no silent drops.
-            "extensions": ko.extensions.iter().map(|(k, v)| (k.clone(), value_to_json(v))).collect::<serde_json::Map<_,_>>()
-        })).collect(),
-        aikoql_runtime::RowSet::Scored(scored) => scored.iter().map(|(koid, score, tn, ver)| json!({
-            "koid": koid.to_hex(),
-            "score": score,
-            "type_name": tn,
-            "version": ver
-        })).collect(),
-        aikoql_runtime::RowSet::Traversal(hits) => hits.iter().map(|(koid, rt, depth)| json!({
-            "koid": koid.to_hex(),
-            "rel_type": rt,
-            "depth": depth
-        })).collect(),
-        // T-32 (DI-006 re-verification): group rows carry properties only
-        // (no KO identity) — the tool must surface them, not empty out.
-        aikoql_runtime::RowSet::Grouped(groups) => groups.iter().map(|g| json!({
-            "properties": g.iter().map(|(k, v)| (k.clone(), value_to_json(v))).collect::<serde_json::Map<_,_>>()
-        })).collect(),
-        // T-32: one row per join pair — left object plus the right match
-        // (or null on an unmatched LEFT row).
-        aikoql_runtime::RowSet::Joined(pairs) => pairs.iter().map(|(l, r)| json!({
-            "koid": l.koid.to_hex(),
-            "type_name": l.metadata.type_name,
-            "version": l.version,
-            "properties": l.properties.iter().map(|(k, v)| (k.clone(), value_to_json(v))).collect::<serde_json::Map<_,_>>(),
-            "joined": r.as_ref().map(|ro| json!({
-                "koid": ro.koid.to_hex(),
-                "type_name": ro.metadata.type_name,
-                "version": ro.version,
-                "properties": ro.properties.iter().map(|(k, v)| (k.clone(), value_to_json(v))).collect::<serde_json::Map<_,_>>()
-            }))
-        })).collect(),
-    };
-
+    // R9: the plan carries the caller's roles and tenant
+    let caller = crate::Subject::scoped(subject.into(), roles.to_vec(), tenant.map(String::from));
+    let rows = semantic_answer(k, query, &caller, mode)?.rows;
     const CHUNK_SIZE: usize = 100;
     let chunks: Vec<J> = rows.chunks(CHUNK_SIZE).map(|c| json!(c)).collect();
     let stream_id = format!("stream-{}", STREAM_ID.fetch_add(1, Ordering::Relaxed));

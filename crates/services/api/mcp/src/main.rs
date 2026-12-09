@@ -85,7 +85,6 @@ pub(crate) use aikoql_kernel::ir::*;
 pub(crate) use aikoql_kernel::knowledge::ontology::{
     discover_ontology, OntologyDef, OntologyRegistry, ONTOLOGY_TYPE,
 };
-pub(crate) use aikoql_kernel::lifecycle::schema::SchemaRegistry;
 pub(crate) use aikoql_kernel::*;
 pub(crate) use aikoql_scheduler::Scheduler;
 #[cfg(feature = "embedding-openai")]

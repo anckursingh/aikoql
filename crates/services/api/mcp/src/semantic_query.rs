@@ -24,3 +24,234 @@ impl Mode {
         }
     }
 }
+
+use crate::helpers::value_to_json;
+use aikoql_compiler::resolve::{MappingUsed, QueryWarning, SemanticCompile, SemanticPlan};
+use aikoql_kernel::{Kernel, KnowledgeObject, OntologyRegistry, PropertyMap, Subject};
+use serde_json::{json, Map, Value as J};
+
+/// The warning for source columns kept apart because a canonical name took theirs.
+const SHADOWED: &str = "AIKOQL1051";
+
+/// What a surface's rows carry beyond the shared fields.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Shape {
+    /// The epistemic extensions of each object row (MCP and its stream).
+    pub extensions: bool,
+}
+
+/// A query's rows and what its author should know.
+#[derive(Debug, Default)]
+pub(crate) struct Answer {
+    pub rows: Vec<J>,
+    pub warnings: Vec<QueryWarning>,
+}
+
+impl Answer {
+    /// `{"results": rows}`, plus `"warnings"` when there are any.
+    pub(crate) fn to_json(&self) -> J {
+        let mut out = json!({ "results": self.rows });
+        if !self.warnings.is_empty() {
+            out["warnings"] = self
+                .warnings
+                .iter()
+                .map(|w| json!({"code": w.code, "message": w.message}))
+                .collect();
+        }
+        out
+    }
+}
+
+/// `query` compiled for `subject` against its tenant's ontology (`fallback` when the server
+/// holds none). A type no ontology or schema knows compiles as written, as before ontologies.
+pub(crate) fn compile(
+    query: &str,
+    subject: &Subject,
+    tenant: Option<&str>,
+    fallback: &OntologyRegistry,
+) -> Result<SemanticCompile, String> {
+    let hot = crate::http::registry_for(subject.tenant.as_deref().or(tenant));
+    let ont = hot.as_deref().unwrap_or(fallback);
+    match aikoql_compiler::resolve::compile_semantic(
+        query,
+        &subject.name,
+        &subject.roles,
+        subject.tenant.as_deref(),
+        &aikoql_kernel::lifecycle::schema::SchemaRegistry::new(),
+        ont,
+    ) {
+        Ok(c) => Ok(c),
+        // a stored type nothing registers (AIKOQL1030) is still queryable by its name; a name
+        // a class or term carries never reaches here
+        Err(e) if e.starts_with("AIKOQL1030") => {
+            let plan = aikoql_compiler::parser::compile_scoped(
+                query,
+                &subject.name,
+                &subject.roles,
+                subject.tenant.as_deref(),
+            )?;
+            Ok(SemanticCompile {
+                plans: vec![SemanticPlan {
+                    plan,
+                    mapping: None,
+                    joined: vec![],
+                }],
+                class: None,
+                warnings: vec![],
+                ontology: None,
+                merge: None,
+            })
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Runs every plan of `c` and answers its rows: in canonical names in semantic mode, ordered
+/// and limited once across sources when the query asks for it.
+pub(crate) fn run(
+    k: &Kernel,
+    c: &SemanticCompile,
+    mode: Mode,
+    shape: Shape,
+) -> Result<Answer, String> {
+    let mut answer = Answer {
+        rows: vec![],
+        warnings: c.warnings.clone(),
+    };
+    // (row, its values in canonical names for the merge)
+    let mut rows: Vec<(J, PropertyMap)> = vec![];
+    let mut shadowed: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
+        Default::default();
+    for p in &c.plans {
+        let plan = aikoql_compiler::planner::Planner::optimize(&p.plan);
+        let result = {
+            let _span = tracing::info_span!("aikoql.execute").entered();
+            aikoql_runtime::Interpreter::execute(k, &plan).map_err(|e| e.to_string())?
+        };
+        let mut object = |ko: &KnowledgeObject, mapping: Option<&MappingUsed>, tenant: bool| {
+            let (row, key, hidden) = object_row(ko, mapping, mode, shape, tenant);
+            if let (Some(m), false) = (mapping, hidden.is_empty()) {
+                shadowed
+                    .entry(m.physical_type.clone())
+                    .or_default()
+                    .extend(hidden);
+            }
+            (row, key)
+        };
+        match result {
+            aikoql_runtime::RowSet::Objects(kos) => {
+                for ko in &kos {
+                    rows.push(object(ko, p.mapping.as_ref(), true));
+                }
+            }
+            aikoql_runtime::RowSet::Joined(pairs) => {
+                for (l, r) in &pairs {
+                    let (mut row, key) = object(l, p.mapping.as_ref(), false);
+                    row.as_object_mut().unwrap().remove("extensions");
+                    let right = r.as_ref().map(|ro| {
+                        let m = p
+                            .joined
+                            .iter()
+                            .find(|m| m.physical_type == ro.metadata.type_name);
+                        let (mut j, _) = object(ro, m, false);
+                        j.as_object_mut().unwrap().remove("extensions");
+                        j
+                    });
+                    row["joined"] = right.unwrap_or(J::Null);
+                    rows.push((row, key));
+                }
+            }
+            aikoql_runtime::RowSet::Grouped(groups) => {
+                for g in groups {
+                    let props = match (mode, p.mapping.as_ref()) {
+                        (Mode::Semantic, Some(m)) => m.project(&g).properties,
+                        _ => g,
+                    };
+                    rows.push((json!({ "properties": props_json(&props) }), props));
+                }
+            }
+            aikoql_runtime::RowSet::Scored(scored) => {
+                for (koid, score, tn, ver) in scored {
+                    rows.push((
+                        json!({"koid": koid.to_hex(), "score": score, "type_name": tn, "version": ver}),
+                        PropertyMap::new(),
+                    ));
+                }
+            }
+            aikoql_runtime::RowSet::Traversal(hits) => {
+                for (koid, rt, depth) in hits {
+                    rows.push((
+                        json!({"koid": koid.to_hex(), "rel_type": rt, "depth": depth}),
+                        PropertyMap::new(),
+                    ));
+                }
+            }
+        }
+    }
+    if let Some(m) = &c.merge {
+        // stable: rows equal on every key keep their source order
+        rows.sort_by(|(_, a), (_, b)| aikoql_runtime::compare_by_keys(&m.order, a, b));
+        let end = m.limit.map_or(rows.len(), |l| m.offset.saturating_add(l));
+        rows = rows.into_iter().take(end).skip(m.offset).collect();
+    }
+    for (source, columns) in shadowed {
+        answer.warnings.push(QueryWarning {
+            code: SHADOWED,
+            message: format!(
+                "{source}'s columns {} are canonical property names another of its columns \
+                 carries; they are under \"shadowed\" with their own names",
+                columns.into_iter().collect::<Vec<_>>().join(", ")
+            ),
+        });
+    }
+    answer.rows = rows.into_iter().map(|(row, _)| row).collect();
+    Ok(answer)
+}
+
+fn props_json(p: &PropertyMap) -> J {
+    J::Object(
+        p.iter()
+            .map(|(k, v)| (k.clone(), value_to_json(v)))
+            .collect::<Map<_, _>>(),
+    )
+}
+
+/// One object row: its JSON, its values in canonical names, and the columns kept apart.
+fn object_row(
+    ko: &KnowledgeObject,
+    mapping: Option<&MappingUsed>,
+    mode: Mode,
+    shape: Shape,
+    tenant: bool,
+) -> (J, PropertyMap, Vec<String>) {
+    let projected = mapping.map(|m| m.project(&ko.properties));
+    let canonical = projected
+        .as_ref()
+        .map_or_else(|| ko.properties.clone(), |p| p.properties.clone());
+    let mut row = Map::new();
+    row.insert("koid".into(), json!(ko.koid.to_hex()));
+    row.insert("type_name".into(), json!(ko.metadata.type_name));
+    row.insert("version".into(), json!(ko.version));
+    if tenant {
+        row.insert("tenant".into(), json!(ko.metadata.tenant));
+    }
+    let mut hidden = vec![];
+    match (mode, mapping, &projected) {
+        (Mode::Semantic, Some(m), Some(p)) => {
+            row.insert("class".into(), json!(m.class));
+            row.insert("source".into(), json!(m.source));
+            row.insert("properties".into(), props_json(&p.properties));
+            if !p.shadowed.is_empty() {
+                row.insert("shadowed".into(), props_json(&p.shadowed));
+                hidden = p.shadowed.keys().cloned().collect();
+            }
+        }
+        _ => {
+            row.insert("properties".into(), props_json(&ko.properties));
+        }
+    }
+    if shape.extensions {
+        row.insert("extensions".into(), props_json(&ko.extensions));
+    }
+    (J::Object(row), canonical, hidden)
+}

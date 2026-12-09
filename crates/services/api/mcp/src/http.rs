@@ -8,8 +8,8 @@ use crate::{
     api_rest, error, graph_ui, info, json, studio, thread, warn, Arc, Direction, ExtensionMap,
     GraphEngineApi, HashMap, HashSet, HttpSession, Instant, Kernel, KnowledgeContext,
     KnowledgeObject, LifecycleState, Metadata, Mutex, OnceLock, OntologyDef, OntologyRegistry,
-    Origin, PropertyMap, Read, ReferentialPolicy, RememberRequest, SchemaRegistry, Subject,
-    TcpListener, TcpStream, TraverseQuery, Value, Write, J, KOID, ONTOLOGY_TYPE, SERVER_START,
+    Origin, PropertyMap, Read, ReferentialPolicy, RememberRequest, Subject, TcpListener, TcpStream,
+    TraverseQuery, Value, Write, J, KOID, ONTOLOGY_TYPE, SERVER_START,
 };
 use std::net::IpAddr;
 use std::path::PathBuf;
@@ -1169,7 +1169,7 @@ pub(crate) fn aikoql_endpoint(
     subject: &Subject,
     tenant: Option<&str>,
     ontology: &OntologyRegistry,
-    _mode: crate::semantic_query::Mode,
+    mode: crate::semantic_query::Mode,
 ) -> Result<String, String> {
     if query.trim().is_empty() {
         return Err("empty query".into());
@@ -1214,99 +1214,16 @@ pub(crate) fn aikoql_endpoint(
         );
     }
 
-    // Query: MATCH, TRAVERSE, etc. — ontology-aware compilation.
-    // R9: compile scoped so the plan carries the caller's roles + tenant.
-    let schema = SchemaRegistry::new(); // ponytail: empty registry; ontology handles resolution
-                                        // S-8 (POC-4): prefer the hot-reloaded registry (published by
-                                        // Auto-Discover / REST Ontology remembers) over the startup snapshot.
-                                        // Per-tenant: the caller's tenant (its session scope, else the requested
-                                        // one) compiles against its own ontology, falling back to the global.
-    let hot = registry_for(subject.tenant.as_deref().or(tenant));
-    let ont = hot.as_deref().unwrap_or(ontology);
-    let plans = match aikoql_compiler::parser::compile_with_ontology_scoped(
-        query,
-        &subject.name,
-        &subject.roles,
-        subject.tenant.as_deref(),
-        &schema,
-        Some(ont),
-    ) {
-        Ok(plans) => plans,
-        // S-7 (POC-4): the strict compile rejects a stored-but-unregistered
-        // type with AIKOQL1030 (stable code, MRFC-0010 §10) while the MCP
-        // tool compiles without schema validation — the studio must agree
-        // with MCP on the same KB. Any other error stays fail-closed.
-        Err(e) if e.starts_with("AIKOQL1030") => {
-            vec![aikoql_compiler::parser::compile_scoped(
-                query,
-                &subject.name,
-                &subject.roles,
-                subject.tenant.as_deref(),
-            )
-            .map_err(|e| e.to_string())?]
-        }
-        Err(e) => return Err(e),
-    };
-    // Execute all plans and merge results.
-    let mut all_kos: Vec<serde_json::Value> = Vec::new();
-    for plan in &plans {
-        match aikoql_runtime::Interpreter::execute(k, plan).map_err(|e| e.to_string())? {
-            aikoql_runtime::RowSet::Objects(kos) => {
-                for ko in kos {
-                    all_kos.push(json!({
-                        "koid": ko.koid.to_hex(),
-                        "type_name": ko.metadata.type_name,
-                        "version": ko.version,
-                        // T-69: the row's tenant (null for tenantless) — the
-                        // REST query surface mirrors the MCP tool.
-                        "tenant": ko.metadata.tenant,
-                        "properties": ko.properties.iter().map(|(k, v)| (k.clone(), value_to_json(v))).collect::<serde_json::Map<_,_>>()
-                    }));
-                }
-            }
-            aikoql_runtime::RowSet::Scored(scored) => {
-                for (koid, score, tn, ver) in scored {
-                    all_kos.push(json!({
-                        "koid": koid.to_hex(), "score": score, "type_name": tn, "version": ver
-                    }));
-                }
-            }
-            aikoql_runtime::RowSet::Traversal(hits) => {
-                for (koid, rt, depth) in hits {
-                    all_kos.push(json!({
-                        "koid": koid.to_hex(), "rel_type": rt, "depth": depth
-                    }));
-                }
-            }
-            // P5-M5: group rows carry properties only (no KO identity).
-            aikoql_runtime::RowSet::Grouped(groups) => {
-                for g in groups {
-                    all_kos.push(json!({
-                        "properties": g.iter().map(|(k, v)| (k.clone(), value_to_json(v))).collect::<serde_json::Map<_,_>>()
-                    }));
-                }
-            }
-            // P5-M6: one row per pair — left object plus the right match
-            // (or null on an unmatched LEFT row).
-            aikoql_runtime::RowSet::Joined(pairs) => {
-                for (l, r) in pairs {
-                    all_kos.push(json!({
-                        "koid": l.koid.to_hex(),
-                        "type_name": l.metadata.type_name,
-                        "version": l.version,
-                        "properties": l.properties.iter().map(|(k, v)| (k.clone(), value_to_json(v))).collect::<serde_json::Map<_,_>>(),
-                        "joined": r.map(|ro| json!({
-                            "koid": ro.koid.to_hex(),
-                            "type_name": ro.metadata.type_name,
-                            "version": ro.version,
-                            "properties": ro.properties.iter().map(|(k, v)| (k.clone(), value_to_json(v))).collect::<serde_json::Map<_,_>>()
-                        }))
-                    }));
-                }
-            }
-        }
-    }
-    Ok(json!({"results": all_kos}).to_string())
+    // Query: MATCH, TRAVERSE, etc. — compiled against the caller's tenant's ontology (R9: the
+    // plan carries the caller's roles and tenant), answered in canonical names unless raw.
+    let compiled = crate::semantic_query::compile(query, subject, tenant, ontology)?;
+    let answer = crate::semantic_query::run(
+        k,
+        &compiled,
+        mode,
+        crate::semantic_query::Shape { extensions: false },
+    )?;
+    Ok(answer.to_json().to_string())
 }
 
 pub(crate) fn parse_query_param(path: &str, key: &str) -> String {

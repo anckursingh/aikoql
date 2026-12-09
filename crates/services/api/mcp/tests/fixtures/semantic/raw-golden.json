@@ -139,17 +139,6 @@
         }
       },
       {
-        "koid": "k1",
-        "type_name": "crm_customers",
-        "version": 1,
-        "tenant": null,
-        "properties": {
-          "cust_id": "c2",
-          "email_address": "bob@crm.io",
-          "full_name": "Bob"
-        }
-      },
-      {
         "koid": "k3",
         "type_name": "shop_clients",
         "version": 1,
@@ -158,17 +147,6 @@
           "client_no": "s1",
           "mail": "ann@shop.io",
           "name": "Ann S"
-        }
-      },
-      {
-        "koid": "k4",
-        "type_name": "shop_clients",
-        "version": 1,
-        "tenant": null,
-        "properties": {
-          "client_no": "s2",
-          "mail": "di@shop.io",
-          "name": "Di"
         }
       }
     ]
