@@ -420,3 +420,36 @@ fn a_hidden_column_stays_hidden_under_its_canonical_name() {
         assert!(!refused.to_string().contains("@crm.io"), "{q}");
     }
 }
+
+/// The ontology checks TRAVERSE only over what it describes: a class (or term, or mapped type)
+/// with an undeclared relationship is refused, while any other type traverses its edges as it
+/// did before ontologies, on every surface.
+#[test]
+fn traverse_is_checked_only_over_what_the_ontology_describes() {
+    let _serial = crate::http::ontology_serial();
+    let k = two_source_store("traverse-scope");
+    for q in [
+        "MATCH aikoql:note TRAVERSE mentions DEPTH 1 RETURN *",
+        "MATCH loose_rows TRAVERSE linked_to DEPTH 1 RETURN *",
+    ] {
+        let reply = rest(&k, q, &admin(), Mode::Semantic);
+        assert!(reply.get("error").is_none(), "rest {q}: {reply}");
+        crate::tools::query::tool_aikoql(
+            &k,
+            &json!({"query": q, "subject": "admin", "roles": ["admin"]}),
+        )
+        .unwrap_or_else(|e| panic!("mcp {q}: {e}"));
+    }
+    for q in [
+        "MATCH Customer TRAVERSE bogus DEPTH 1 RETURN *",
+        "MATCH Client TRAVERSE bogus DEPTH 1 RETURN *",
+        "MATCH crm_customers TRAVERSE bogus DEPTH 1 RETURN *",
+    ] {
+        let err = crate::tools::query::tool_aikoql(
+            &k,
+            &json!({"query": q, "subject": "admin", "roles": ["admin"]}),
+        )
+        .unwrap_err();
+        assert!(err.starts_with("AIKOQL1033"), "{q}: {err}");
+    }
+}
