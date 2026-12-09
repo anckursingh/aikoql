@@ -945,6 +945,57 @@ mod tests {
         assert!(d.classes[0].sources.contains(&"shop.clients".to_string()));
     }
 
+    /// Two sources of different kinds with a container of one name, merged into one class: the
+    /// name is one physical type, so it is mapped to the class once (the kernel refuses a type a
+    /// class reads two ways) and the other mapping is skipped with a warning.
+    #[test]
+    fn a_merged_class_maps_a_physical_type_once() {
+        let a = meta(
+            "postgres",
+            "crm",
+            &[("customers", &[ID, ("email", "text", false, false, false)])],
+            &[],
+        );
+        let b = meta(
+            "mongodb",
+            "shop",
+            &[("customers", &[ID, ("mail", "text", false, false, false)])],
+            &[],
+        );
+        let d = definition_from_sources(
+            &[
+                SourceInput {
+                    name: "crm",
+                    kind: "postgres",
+                    meta: &a,
+                },
+                SourceInput {
+                    name: "shop",
+                    kind: "mongodb",
+                    meta: &b,
+                },
+            ],
+            &[ClassMerge {
+                a: "crm.customers".into(),
+                b: "shop.customers".into(),
+                properties: Vec::new(),
+            }],
+        );
+        let maps: Vec<&Value> = list(&d, "mappings")
+            .iter()
+            .filter(|m| m["physical_type"] == "customers")
+            .collect();
+        assert_eq!(maps.len(), 1, "{}", d.definition);
+        assert_eq!(maps[0]["source"], "postgres");
+        assert!(
+            d.warnings
+                .iter()
+                .any(|w| w.contains("shop") && w.contains("skipped")),
+            "{:?}",
+            d.warnings
+        );
+    }
+
     fn crm_and_shop() -> (ConnectorMetadata, ConnectorMetadata) {
         (
             meta(
