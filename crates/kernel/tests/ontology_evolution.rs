@@ -4,6 +4,7 @@
 mod ontology_shop;
 use aikoql_kernel::knowledge::evolution::{classify, ChangeKind, Level, SemanticVersion};
 use aikoql_kernel::knowledge::metric::AggFunc;
+use aikoql_kernel::knowledge::ontology::AssertDef;
 use aikoql_kernel::knowledge::ontology::PropertyDef;
 use aikoql_kernel::{
     ClassDef, ConstraintCheck, DefinitionStatus, MappingEntry, MetricExpr, OntologyDef,
@@ -320,7 +321,8 @@ fn diff_classification_table() {
             Level::Patch,
         ),
     ];
-    let base = shop();
+    // a source is mapped to Customer: a rename moves where queries find its data
+    let base = mapped_shop();
     for (name, edit, want) in rows {
         let mut new = base.clone();
         edit(&mut new);
@@ -612,6 +614,7 @@ enum Left {
     Relationship,
     Dimension,
     Mapping,
+    Assert,
 }
 
 #[derive(Clone, Copy, Default, Debug)]
@@ -665,6 +668,11 @@ fn renamed(d: &mut OntologyDef, r: Rename) {
         if m.class == "Customer" {
             m.class = left(Left::Mapping).into();
         }
+        for a in &mut m.asserts {
+            if a.class == "Customer" {
+                a.class = left(Left::Assert).into();
+            }
+        }
     }
     let (label, aliases) = match r.term {
         Term::Alias => ("Patron", vec![alias("Customer")]),
@@ -694,6 +702,13 @@ fn mapped_shop() -> OntologyDef {
     let mut d = shop();
     let mut m = mapping("crm.customers", "Customer");
     m.property_map.insert("cust_region".into(), "region".into());
+    m.asserts.push(AssertDef {
+        class: "Customer".into(),
+        key_column: "id".into(),
+        properties: [("cust_region".to_string(), "region".to_string())].into(),
+        rank: 10,
+        ..Default::default()
+    });
     d.mappings.push(m);
     d
 }
@@ -841,4 +856,16 @@ fn a_rename_onto_its_own_term_is_minor() {
     kept.refers_to = SemanticRef::Class("Client".into());
     both.terms.push(kept);
     assert_eq!(level(&base, &both), Some(Level::Minor));
+}
+
+/// A class no source is mapped to stores its objects under its own name: renamed, its old name
+/// would resolve to a type that holds none of them, so the rename stays major.
+#[test]
+fn renaming_an_unmapped_class_is_major() {
+    let base = shop();
+    let mut new = base.clone();
+    renamed(&mut new, Rename::default());
+    let e = classify(&base, &new);
+    assert_eq!(e.level, Some(Level::Major), "{e:?}");
+    assert!(e.diagnostics().iter().any(|d| d.code() == "ONT-COMPAT-001"));
 }

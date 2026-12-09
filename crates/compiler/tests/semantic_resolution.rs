@@ -571,3 +571,35 @@ fn a_class_on_both_sides() {
         assert_eq!(p.joined.len(), 2);
     }
 }
+
+/// One physical type mapped to a class twice (two sources naming it) holds one set of rows: it is
+/// read once, through its first mapping, on either side of a JOIN.
+#[test]
+fn a_physical_type_mapped_twice_is_read_once() {
+    let mut def = ontology();
+    def.mappings.push(MappingEntry {
+        source: "replica".into(),
+        ..mapping("shop_clients", &[("client_no", "key")])
+    });
+    let ont = OntologyRegistry::new(def).unwrap();
+    let c = compile_with("MATCH Customer RETURN *", &ont).unwrap();
+    let read: Vec<(&str, &str)> = c
+        .plans
+        .iter()
+        .map(|p| {
+            let m = p.mapping.as_ref().unwrap();
+            (m.physical_type.as_str(), m.source.as_str())
+        })
+        .collect();
+    assert_eq!(
+        read,
+        [("crm_customers", "kernel"), ("shop_clients", "kernel")]
+    );
+    let j = compile_with("MATCH Order JOIN Customer ON number == key RETURN *", &ont).unwrap();
+    let joined: Vec<&str> = j.plans[0]
+        .joined
+        .iter()
+        .map(|m| m.physical_type.as_str())
+        .collect();
+    assert_eq!(joined, ["crm_customers", "shop_clients"]);
+}

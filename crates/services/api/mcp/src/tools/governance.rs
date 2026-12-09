@@ -743,35 +743,54 @@ mod tests {
         );
     }
 
-    /// A rename keeps the old name resolving through a term, so it is not breaking; the view that
-    /// reads the old name is still named, for its owner to move to the new one.
+    /// A rename of a mapped class keeps the old name resolving through a term, so it is not
+    /// breaking; the view that reads the old name is still named, for its owner to move to the new
+    /// one. A class no source is mapped to stores its objects under its own name, so renaming it
+    /// breaks its readers.
     #[test]
     fn a_rename_still_names_the_readers_of_the_old_name() {
         let _serial = crate::http::ontology_serial();
-        let k = kernel();
-        let first = save(&k, None, &["Customer", "Order"], None);
-        let uses = view(&k, None, "big_customers", "MATCH Customer RETURN *");
-        let a = with(
-            &admin(None),
-            json!({"expected_version": first["version"], "definition": {
-                "namespace": "shop", "version": "1",
-                "classes": [{"name": "Client"}, {"name": "Order"}],
-                "terms": [{"id": "customer", "label": "Customer", "refers_to": {"kind": "class", "class": "Client"},
-                           "status": "deprecated"}]}}),
-        );
-        let next = tool_save_ontology(&k, &a).unwrap();
-        assert!(
-            next["semantic_version"]
-                .as_str()
-                .is_some_and(|v| v.starts_with("1.")),
-            "{next}"
-        );
-        let (deps, _) = reported(&k, &next);
-        assert!(
-            deps.iter()
-                .any(|(kind, koid, _)| kind == "view" && *koid == uses),
-            "{deps:?}"
-        );
+        for (mapped, want) in [(true, "1."), (false, "2.")] {
+            let k = kernel();
+            let def = |class: &str, terms: serde_json::Value| {
+                let mappings = if mapped {
+                    json!([{"source": "kernel", "physical_type": "crm_customers", "class": class}])
+                } else {
+                    json!([])
+                };
+                json!({"namespace": "shop", "version": "1",
+                       "classes": [{"name": class}, {"name": "Order"}],
+                       "terms": terms, "mappings": mappings})
+            };
+            let first = tool_save_ontology(
+                &k,
+                &with(
+                    &admin(None),
+                    json!({"definition": def("Customer", json!([]))}),
+                ),
+            )
+            .unwrap();
+            let uses = view(&k, None, "big_customers", "MATCH Customer RETURN *");
+            let a = with(
+                &admin(None),
+                json!({"expected_version": first["version"], "definition": def("Client", json!([
+                    {"id": "customer", "label": "Customer",
+                     "refers_to": {"kind": "class", "class": "Client"}, "status": "deprecated"}]))}),
+            );
+            let next = tool_save_ontology(&k, &a).unwrap();
+            assert!(
+                next["semantic_version"]
+                    .as_str()
+                    .is_some_and(|v| v.starts_with(want)),
+                "mapped {mapped}: {next}"
+            );
+            let (deps, _) = reported(&k, &next);
+            assert!(
+                deps.iter()
+                    .any(|(kind, koid, _)| kind == "view" && *koid == uses),
+                "mapped {mapped}: {deps:?}"
+            );
+        }
     }
 
     /// A tenant's impact report never names another tenant's views.
