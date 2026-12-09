@@ -3394,6 +3394,34 @@ impl Kernel {
         )
     }
 
+    /// Every element of the ontology's current version that has a certification record, with its
+    /// certification as `subject` reads it, ordered by section and element. Each record is read
+    /// once.
+    pub fn certifications(
+        &self,
+        subject: &Subject,
+        ontology: &KOID,
+    ) -> KResult<
+        Vec<(
+            String,
+            String,
+            crate::knowledge::governance::CertificationStatus,
+        )>,
+    > {
+        let head = self
+            .head_object(ontology)?
+            .ok_or(KError::NotFound(*ontology))?;
+        self.auth
+            .read()
+            .unwrap()
+            .authorize(subject, &head, Action::Read)?;
+        crate::knowledge::governance::certification_statuses(
+            &SealView(self),
+            &head,
+            self.clock.millis(),
+        )
+    }
+
     /// A proposal's review state as `subject` reads it: `proposed` until a decision is recorded.
     pub fn review_state(&self, subject: &Subject, target: &KOID) -> KResult<String> {
         let head = self.head_object(target)?.ok_or(KError::NotFound(*target))?;

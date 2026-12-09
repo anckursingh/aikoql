@@ -15,6 +15,7 @@ use crate::{
     Value,
 };
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 
 /// The impact report of one published ontology version.
 pub const IMPACT_TYPE: &str = "aikoql:ontology-impact";
@@ -750,44 +751,65 @@ fn element_digest(element: &PropertyMap) -> String {
         .collect()
 }
 
-/// The newest record certifying `section`/`element` of `ontology`, by the sequence the kernel
-/// gave each record under its write lock.
+/// The newest record certifying each element of `ontology` (only `only`, when given), by the
+/// sequence the kernel gave each record under its write lock. Each record is read once.
+fn newest_certifications(
+    reads: &dyn SealReads,
+    ontology: &KOID,
+    only: Option<(&str, &str)>,
+) -> KResult<BTreeMap<(String, String), NewestCertification>> {
+    let hex = ontology.to_hex();
+    let mut newest: BTreeMap<(String, String), NewestCertification> = BTreeMap::new();
+    for id in reads.referrers(ontology, CERTIFIES)? {
+        let Some(ko) = reads.head(&id)? else { continue };
+        let p = &ko.properties;
+        if ko.metadata.type_name != CERTIFICATION_TYPE
+            || text(p, "ontology").as_deref() != Some(&hex)
+        {
+            continue;
+        }
+        let (Some(section), Some(element)) = (text(p, "section"), text(p, "element")) else {
+            continue;
+        };
+        if only.is_some_and(|(s, e)| s != section || e != element) {
+            continue;
+        }
+        let Some(sequence) = int(p, "sequence") else {
+            continue;
+        };
+        let key = (section, element);
+        if newest.get(&key).is_some_and(|n| n.sequence >= sequence) {
+            continue;
+        }
+        let kind_text = text(p, "kind").unwrap_or_default();
+        newest.insert(
+            key,
+            NewestCertification {
+                koid: id,
+                kind: CertificationKind::from_text(&kind_text),
+                kind_text,
+                sequence,
+                ontology_version: int(p, "ontology_version").map(|v| v as u64),
+                expires_at: int(p, "expires_at").map(|v| v as u64),
+                element_digest: text(p, "element_digest"),
+            },
+        );
+    }
+    Ok(newest)
+}
+
+/// The newest record certifying `section`/`element` of `ontology`.
 fn newest_certification(
     reads: &dyn SealReads,
     ontology: &KOID,
     section: &str,
     element: &str,
 ) -> KResult<Option<NewestCertification>> {
-    let hex = ontology.to_hex();
-    let mut newest: Option<NewestCertification> = None;
-    for id in reads.referrers(ontology, CERTIFIES)? {
-        let Some(ko) = reads.head(&id)? else { continue };
-        let p = &ko.properties;
-        if ko.metadata.type_name != CERTIFICATION_TYPE
-            || text(p, "ontology").as_deref() != Some(&hex)
-            || text(p, "section").as_deref() != Some(section)
-            || text(p, "element").as_deref() != Some(element)
-        {
-            continue;
-        }
-        let Some(sequence) = int(p, "sequence") else {
-            continue;
-        };
-        if newest.as_ref().is_some_and(|n| n.sequence >= sequence) {
-            continue;
-        }
-        let kind_text = text(p, "kind").unwrap_or_default();
-        newest = Some(NewestCertification {
-            koid: id,
-            kind: CertificationKind::from_text(&kind_text),
-            kind_text,
-            sequence,
-            ontology_version: int(p, "ontology_version").map(|v| v as u64),
-            expires_at: int(p, "expires_at").map(|v| v as u64),
-            element_digest: text(p, "element_digest"),
-        });
-    }
-    Ok(newest)
+    Ok(
+        newest_certifications(reads, ontology, Some((section, element)))?
+            .into_values()
+            .next(),
+    )
 }
 
 /// An element's certification as of `now_millis`, against the element as `head` defines it.
@@ -849,29 +871,23 @@ pub(crate) fn certification_status(
 
 /// Every element of the ontology `head` that has a certification record, with its status as of
 /// `now_millis`, ordered by section and element.
-#[allow(dead_code)] // listed by the kernel once it reads each record once
 pub(crate) fn certification_statuses(
     reads: &dyn SealReads,
     head: &KnowledgeObject,
     now_millis: u64,
 ) -> KResult<Vec<(String, String, CertificationStatus)>> {
-    let mut keys = std::collections::BTreeSet::new();
-    for id in reads.referrers(&head.koid, CERTIFIES)? {
-        if let Some(ko) = reads.head(&id)? {
-            if let (Some(s), Some(e)) = (
-                text(&ko.properties, "section"),
-                text(&ko.properties, "element"),
-            ) {
-                keys.insert((s, e));
-            }
-        }
+    let newest = newest_certifications(reads, &head.koid, None)?;
+    // each section's elements are read from the definition once
+    let mut sections: BTreeMap<String, BTreeMap<String, PropertyMap>> = BTreeMap::new();
+    let mut out = Vec::with_capacity(newest.len());
+    for ((section, element), n) in newest {
+        let elements = sections.entry(section.clone()).or_insert_with(|| {
+            super::evolution::section_elements(&head.properties, &section).unwrap_or_default()
+        });
+        let status = status_of(Some(&n), elements.get(&element), now_millis)?;
+        out.push((section, element, status));
     }
-    keys.into_iter()
-        .map(|(s, e)| {
-            let st = certification_status(reads, head, &s, &e, now_millis)?;
-            Ok((s, e, st))
-        })
-        .collect()
+    Ok(out)
 }
 
 /// Checks one certification act against the certifier, the element in the ontology's current

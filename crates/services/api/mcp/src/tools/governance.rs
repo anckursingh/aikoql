@@ -405,7 +405,6 @@ fn status_json(
 /// as of now (`section` and `element`), or every element of the scope's ontology that has a
 /// certification record.
 pub(crate) fn tool_certification_status(k: &Kernel, args: &crate::J) -> Result<crate::J, String> {
-    use aikoql_kernel::knowledge::governance::{CERTIFICATION_TYPE, CERTIFIES};
     let (head, subject) = scope(k, args)?;
     let status = |section: &str, element: &str| {
         k.certification(&subject, &head.koid, section, element)
@@ -415,34 +414,13 @@ pub(crate) fn tool_certification_status(k: &Kernel, args: &crate::J) -> Result<c
     match (opt_text(args, "section"), opt_text(args, "element")) {
         (Some(section), Some(element)) => status(&section, &element),
         (None, None) => {
-            let hex = head.koid.to_hex();
-            let mut elements = BTreeSet::new();
-            let edges = k
-                .readable_edges(
-                    &subject,
-                    &head.koid,
-                    Some(CERTIFIES),
-                    aikoql_kernel::Direction::Inbound,
-                )
-                .map_err(|e| e.to_string())?;
-            for (_, id) in edges {
-                let Ok(ko) = k.get(subject.clone(), &id) else {
-                    continue;
-                };
-                if ko.metadata.type_name != CERTIFICATION_TYPE
-                    || text(&ko, "ontology").as_deref() != Some(&hex)
-                {
-                    continue;
-                }
-                if let (Some(s), Some(e)) = (text(&ko, "section"), text(&ko, "element")) {
-                    elements.insert((s, e));
-                }
-            }
-            let listed = elements
+            let listed = k
+                .certifications(&subject, &head.koid)
+                .map_err(|e| e.to_string())?
                 .iter()
-                .map(|(s, e)| status(s, e))
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok(serde_json::json!({ "koid": hex, "certifications": listed }))
+                .map(|(s, e, st)| status_json(k, &subject, s, e, st))
+                .collect::<Vec<_>>();
+            Ok(serde_json::json!({ "koid": head.koid.to_hex(), "certifications": listed }))
         }
         _ => Err("missing argument: section and element go together".into()),
     }
