@@ -1004,6 +1004,50 @@ mod tests {
             "{:?}",
             d.warnings
         );
+        // the skipped mapping's columns are not the class's properties: nothing would supply them
+        assert_eq!(
+            list(&d, "classes")[0]["properties"],
+            json!(["email", "id"]),
+            "{}",
+            d.definition
+        );
+    }
+
+    /// Equal columns read with different identity keys are two readings too: mapped once.
+    #[test]
+    fn a_merged_class_maps_a_physical_type_once_whatever_its_identity() {
+        let cols: &[Col] = &[ID, ("email", "text", false, false, false)];
+        let a = meta("postgres", "crm", &[("customers", cols)], &[]);
+        let b = meta("mongodb", "shop", &[("customers", cols)], &[]);
+        let identities: BTreeMap<String, Vec<String>> =
+            [("shop.customers".to_string(), vec!["email".to_string()])].into();
+        let d = definition_from_sources_with(
+            &[
+                SourceInput {
+                    name: "crm",
+                    kind: "postgres",
+                    meta: &a,
+                },
+                SourceInput {
+                    name: "shop",
+                    kind: "mongodb",
+                    meta: &b,
+                },
+            ],
+            &[ClassMerge {
+                a: "crm.customers".into(),
+                b: "shop.customers".into(),
+                properties: Vec::new(),
+            }],
+            &identities,
+            &[],
+        );
+        let maps: Vec<&Value> = list(&d, "mappings")
+            .iter()
+            .filter(|m| m["physical_type"] == "customers")
+            .collect();
+        assert_eq!(maps.len(), 1, "{}", d.definition);
+        assert_eq!(maps[0]["identity"], json!(["id"]));
     }
 
     fn crm_and_shop() -> (ConnectorMetadata, ConnectorMetadata) {
