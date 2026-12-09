@@ -1692,6 +1692,100 @@ mod tests {
         );
     }
 
+    /// A proposal's compatibility impact agrees with the grade publishing it gets: one that
+    /// conflicts with the published ontology is a major change, a new one a minor change.
+    #[test]
+    fn a_proposals_impact_agrees_with_the_grade_of_publishing_it() {
+        use crate::sources::ontology::tool_sources_ontology;
+        use crate::sources::service::tool_sources_discover;
+        use crate::sources::testkit::{conn, crm_db, shop_db, sqlite_source};
+        use crate::sources::with_test_sources;
+        use crate::tools::governance::tool_ontology_history;
+        use aikoql_kernel::knowledge::proposal::{CompatibilityImpact, ProposalKind};
+        let (crm, shop) = (crm_db("grade-crm"), shop_db("grade-shop"));
+        let _serial = crate::http::ontology_serial();
+        with_test_sources(
+            vec![sqlite_source("crm", None), sqlite_source("shop", None)],
+            vec![("crm".into(), conn(&crm)), ("shop".into(), conn(&shop))],
+            || {
+                let k = kernel();
+                for s in ["crm", "shop"] {
+                    tool_sources_discover(&k, &serde_json::json!({"source": s}), "x").unwrap();
+                }
+                let admin = || serde_json::json!({"subject": "admin", "roles": ["admin"]});
+                let publish = |sources: serde_json::Value, identities: serde_json::Value| {
+                    let preview = tool_sources_ontology(
+                        &k,
+                        &serde_json::json!({"sources": sources, "preview": true}),
+                        "x",
+                    )
+                    .unwrap();
+                    let mut args = admin();
+                    args["sources"] = sources;
+                    args["preview"] = serde_json::json!(false);
+                    args["fingerprints"] = preview["fingerprints"].clone();
+                    args["identities"] = identities;
+                    if let Some((ko, _)) = crate::http::active_ontology_for(&k, None) {
+                        args["expected_version"] = serde_json::json!(ko.version);
+                    }
+                    tool_sources_ontology(&k, &args, "x").expect("publish");
+                    let mut h = admin();
+                    h["limit"] = serde_json::json!(1);
+                    let h = tool_ontology_history(&k, &h).unwrap();
+                    h["versions"][0]["impact"]["level"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string()
+                };
+                // publish one source, with a key the sources will not propose
+                publish(
+                    serde_json::json!(["crm"]),
+                    serde_json::json!({"crm.customers": ["email"]}),
+                );
+                let mut run = admin();
+                run["sources"] = serde_json::json!(["crm", "shop"]);
+                tool_sources_proposals(&k, &run, "x").unwrap();
+                let keys: Vec<(String, serde_json::Value, CompatibilityImpact)> =
+                    stored(&k, None, PROPOSAL_TYPE)
+                        .iter()
+                        .map(|ko| ProposalDef::from_property_map(&ko.properties).unwrap())
+                        .filter(|p| p.kind == ProposalKind::Identity)
+                        .map(|p| {
+                            let c = crate::helpers::value_to_json(&p.candidate);
+                            (
+                                c["container"].as_str().unwrap_or_default().to_string(),
+                                c["columns"].clone(),
+                                p.impact,
+                            )
+                        })
+                        .collect();
+                let find = |impact: CompatibilityImpact| {
+                    keys.iter()
+                        .find(|(_, _, i)| *i == impact)
+                        .cloned()
+                        .unwrap_or_else(|| panic!("a {impact:?} key proposal: {keys:?}"))
+                };
+                let (conflict, columns, _) = find(CompatibilityImpact::ConflictsWithPublished);
+                assert_eq!(conflict, "crm.customers", "{keys:?}");
+                let (new, new_columns, _) = find(CompatibilityImpact::New);
+                assert!(new.starts_with("shop."), "{keys:?}");
+                let mut pins = serde_json::json!({});
+                pins[&conflict] = columns;
+                assert_eq!(
+                    publish(serde_json::json!(["crm"]), pins.clone()),
+                    "major",
+                    "publishing a conflicting key"
+                );
+                pins[&new] = new_columns;
+                assert_eq!(
+                    publish(serde_json::json!(["crm", "shop"]), pins),
+                    "minor",
+                    "publishing a new key"
+                );
+            },
+        );
+    }
+
     /// MCP records a run too, as `record_discovery_run`: admin only, and in the session's own
     /// tenant whatever tenant the call names; a retry over REST finds the same run.
     #[test]
