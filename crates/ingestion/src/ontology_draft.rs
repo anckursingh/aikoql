@@ -407,6 +407,8 @@ pub fn definition_from_sources_all(
     struct Prop {
         types: BTreeSet<&'static str>,
         required_everywhere: bool,
+        /// class -> the types its columns gave this property
+        by_class: BTreeMap<String, BTreeSet<&'static str>>,
     }
     let mut props: BTreeMap<String, Prop> = BTreeMap::new();
     let mut class_props: Vec<BTreeSet<String>> = vec![BTreeSet::new(); groups.len()];
@@ -436,19 +438,26 @@ pub fn definition_from_sources_all(
             columns.push((canon.clone(), value_type, f.is_primary_key || !f.nullable));
             property_map.insert(f.name.clone(), json!(canon));
         }
-        let count = |props: &mut BTreeMap<String, Prop>, class_props: &mut BTreeSet<String>| {
+        let count = |props: &mut BTreeMap<String, Prop>,
+                     class_props: &mut BTreeSet<String>,
+                     class: &str| {
             for (canon, value_type, required) in &columns {
                 let p = props.entry(canon.clone()).or_insert(Prop {
                     types: BTreeSet::new(),
                     required_everywhere: true,
+                    by_class: BTreeMap::new(),
                 });
                 p.types.insert(value_type);
+                p.by_class
+                    .entry(class.to_string())
+                    .or_default()
+                    .insert(value_type);
                 p.required_everywhere &= *required;
                 class_props.insert(canon.clone());
             }
         };
         if let Some(other) = seen_physical.get(&(e.kind.to_string(), e.container.name.clone())) {
-            count(&mut props, &mut class_props[gi]);
+            count(&mut props, &mut class_props[gi], &final_name[gi]);
             warnings.push(format!(
                 "physical type {} ({}) is already mapped by source {other}; the mapping from {} was skipped",
                 e.container.name, e.kind, e.source
@@ -485,7 +494,7 @@ pub fn definition_from_sources_all(
             ));
             continue;
         }
-        count(&mut props, &mut class_props[gi]);
+        count(&mut props, &mut class_props[gi], &final_name[gi]);
         seen_physical.insert(
             (e.kind.to_string(), e.container.name.clone()),
             e.source.to_string(),
@@ -522,9 +531,18 @@ pub fn definition_from_sources_all(
             let ty = if p.types.len() == 1 {
                 p.types.iter().next().copied().unwrap_or("Text")
             } else {
+                // property types are one namespace across classes: say who disagreed
+                let by: Vec<String> = p
+                    .by_class
+                    .iter()
+                    .map(|(c, t)| {
+                        format!("{c} {}", t.iter().copied().collect::<Vec<_>>().join("/"))
+                    })
+                    .collect();
                 warnings.push(format!(
-                    "property {name} has conflicting types ({}); widened to Text",
-                    p.types.iter().copied().collect::<Vec<_>>().join(", ")
+                    "property {name} has conflicting types ({}); widened to Text: {}",
+                    p.types.iter().copied().collect::<Vec<_>>().join(", "),
+                    by.join(", ")
                 ));
                 "Text"
             };
