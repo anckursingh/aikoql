@@ -272,6 +272,7 @@ fn kq008_join_pipeline_position() {
             on_left,
             on_right,
             kind,
+            ..
         } => {
             assert_eq!(right_type, "Department");
             assert_eq!(on_left, "id");

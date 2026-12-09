@@ -1026,6 +1026,7 @@ impl Interpreter {
                 on_left,
                 on_right,
                 kind,
+                ..
             } => {
                 let left = match input {
                     RowSet::Objects(kos) => kos,

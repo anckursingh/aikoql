@@ -61,6 +61,9 @@ impl MappingUsed {
 pub struct SemanticPlan {
     pub plan: IrPlan,
     pub mapping: Option<MappingUsed>,
+    /// The mappings a JOIN's right-hand class reads, in the order its sources are joined
+    /// (empty: the right side is a physical type, or there is no JOIN).
+    pub joined: Vec<MappingUsed>,
 }
 
 /// Something about the query worth telling its author; the query still runs.
@@ -119,6 +122,7 @@ pub fn compile_semantic(
         out.plans.push(SemanticPlan {
             plan,
             mapping: None,
+            joined: vec![],
         });
         return Ok(out);
     };
@@ -126,6 +130,7 @@ pub fn compile_semantic(
         out.plans.push(SemanticPlan {
             plan,
             mapping: None,
+            joined: vec![],
         });
         return Ok(out);
     };
@@ -146,6 +151,7 @@ pub fn compile_semantic(
         out.plans.push(SemanticPlan {
             plan,
             mapping: None,
+            joined: vec![],
         });
         return Ok(out);
     }
@@ -206,6 +212,7 @@ pub fn compile_semantic(
         ));
         out.plans.push(SemanticPlan {
             plan,
+            joined: vec![],
             mapping: Some(MappingUsed {
                 source: me.source.clone(),
                 physical_type: me.physical_type.clone(),

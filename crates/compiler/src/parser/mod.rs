@@ -303,6 +303,7 @@ fn compile_match(m: &ast::MatchStatement, subject: &ScanSubject) -> Result<IrPla
             on_left: j.on.left.clone(),
             on_right: j.on.right.clone(),
             kind: j.kind,
+            also: vec![],
         });
     }
 

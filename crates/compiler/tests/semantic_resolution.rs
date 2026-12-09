@@ -502,3 +502,72 @@ fn projection_keeps_every_value() {
         }
     }
 }
+
+/// A class (or its term) on the right of JOIN reads every source mapped to it, each on its own
+/// column; the plan reports those mappings.
+#[test]
+fn a_class_on_the_right_joins_every_source() {
+    for q in [
+        "MATCH crm_orders JOIN Customer ON buyer == key RETURN *",
+        "MATCH crm_orders LEFT JOIN Client ON buyer == key RETURN *",
+    ] {
+        let c = compile(q).unwrap();
+        assert_eq!(c.plans.len(), 1, "{q}");
+        let join = c.plans[0]
+            .plan
+            .operators
+            .iter()
+            .find_map(|op| match op {
+                IrOp::Join {
+                    right_type,
+                    on_right,
+                    also,
+                    ..
+                } => Some((
+                    right_type.clone(),
+                    on_right.clone(),
+                    also.iter()
+                        .map(|s| (s.right_type.clone(), s.on_right.clone()))
+                        .collect::<Vec<_>>(),
+                )),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(
+            join,
+            (
+                "crm_customers".to_string(),
+                "cust_id".to_string(),
+                vec![("shop_clients".to_string(), "client_no".to_string())]
+            ),
+            "{q}"
+        );
+        let joined: Vec<&str> = c.plans[0]
+            .joined
+            .iter()
+            .map(|m| m.physical_type.as_str())
+            .collect();
+        assert_eq!(joined, vec!["crm_customers", "shop_clients"], "{q}");
+    }
+    // a term on the right warns as one on the left does
+    let c = compile("MATCH crm_orders JOIN Client ON buyer == key RETURN *").unwrap();
+    assert_eq!(c.warnings.len(), 1);
+    // a physical type on the right joins as written
+    let c = compile("MATCH crm_orders JOIN crm_customers ON buyer == cust_id RETURN *").unwrap();
+    assert!(c.plans[0].joined.is_empty());
+}
+
+/// A class on both sides: one plan per left source, each joined to every right source.
+#[test]
+fn a_class_on_both_sides() {
+    let c = compile("MATCH Customer JOIN Customer ON key == key RETURN *").unwrap();
+    assert_eq!(c.plans.len(), 2);
+    for (p, on_left) in c.plans.iter().zip(["cust_id", "client_no"]) {
+        let ok = p.plan.operators.iter().any(|op| {
+            matches!(op, IrOp::Join { on_left: l, on_right: r, also, .. }
+                if l == on_left && r == "cust_id" && also.len() == 1 && also[0].on_right == "client_no")
+        });
+        assert!(ok, "{:?}", p.plan.operators);
+        assert_eq!(p.joined.len(), 2);
+    }
+}
