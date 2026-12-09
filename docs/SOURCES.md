@@ -192,11 +192,19 @@ adds them to the metrics scrape (`aikoql_source_discoveries_total{mode}`, `aikoq
 - **Drift never rewrites the ontology.** A schema change after publishing is recorded and reported; the
   ontology stays as approved until someone previews and publishes again.
 
-Querying: `MATCH Customer` expands into one plan per mapped container. `WHERE` property names are translated
-per source through the mapping's `property_map` (physical column → canonical name; when several columns claim
-one canonical name the lexicographically first wins). **Result rows keep each source's physical column names**
-— there is no projection operator to rename them. Edit a mapping's `property_map` in the Ontology panel to map
-`email_address` to `email`.
+Querying: `MATCH Customer` reads every container mapped to the class, one plan each, and answers in the
+class's names. Each source's `property_map` (physical column → canonical name) renames `WHERE`, `ORDER BY`,
+`RETURN`, `GROUP BY` and `JOIN ON` names to that source's columns before the query runs (when several columns
+claim one canonical name, the lexicographically first wins), and renames each result row back: a row carries
+`class`, `source` and canonical `properties`. A column whose own name is a canonical name another column carries
+(an old `email` beside a mapped `mail`) is kept under `shadowed`, with warning `AIKOQL1051`; nothing is dropped.
+`ORDER BY` and `LIMIT`/`OFFSET` apply once to the rows of every source together. `GROUP BY` or an aggregate over
+a class mapped to more than one container is refused (`AIKOQL1036`): query one container's type, or each
+separately. A term (or alias) of the class answers as the class (`AIKOQL1050`); the old name of a renamed class
+is a deprecated term and warns `AIKOQL1052`. `mode=raw` (REST `/api/aikoql?mode=raw`, the MCP `aikoql` tool's
+`mode: "raw"`, Studio's **Raw names**) returns each source's own column names instead. `MATCH` on a physical
+container name is unchanged in either mode. Explain (`/api/explain`, or `explain: true` on the `aikoql` tool)
+names the ontology version the query compiled against and each plan's source, container and names.
 
 ## Identity keys and links
 
