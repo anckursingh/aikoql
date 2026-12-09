@@ -1,0 +1,9 @@
+{
+  "id": "gov-leakage",
+  "pre_fix_commit": "0812f97f6db816b93171e8fb25dacfa2e5e53439",
+  "command": "cargo test -p aikoql-kernel --test ontology_governance_leakage",
+  "captured_at": "2026-12-09T09:15:37Z",
+  "captured_head": "0812f97f6db816b93171e8fb25dacfa2e5e53439",
+  "exit_code": 101,
+  "note": "History, records and status already read as absent to another tenant (pinned). RED: a publication, review or certification accepted evidence ids its author cannot read, including another tenant's records and ids nothing was stored under."
+}

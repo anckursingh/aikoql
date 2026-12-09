@@ -3084,6 +3084,26 @@ impl Kernel {
         Ok(self.transact_inner(ops, None, None, Writer::Plain)?.0)
     }
 
+    /// Every evidence id names a live record `subject` reads; any other id answers as one nothing
+    /// was stored under, so a refusal tells nothing about another scope.
+    fn check_evidence(&self, subject: &Subject, evidence: &[KOID]) -> KResult<()> {
+        for id in evidence {
+            let readable = self.head_object(id)?.is_some_and(|head| {
+                head.lifecycle.state != LifecycleState::Deleted
+                    && self
+                        .auth
+                        .read()
+                        .unwrap()
+                        .authorize(subject, &head, Action::Read)
+                        .is_ok()
+            });
+            if !readable {
+                return Err(KError::NotFound(*id));
+            }
+        }
+        Ok(())
+    }
+
     /// Record a review decision on a proposal. The proposal itself never changes: its state is
     /// its newest decision.
     ///
@@ -3102,6 +3122,7 @@ impl Kernel {
             .read()
             .unwrap()
             .authorize(&r.context.subject, &target, Action::Read)?;
+        self.check_evidence(&r.context.subject, &r.evidence)?;
         let mut props = PropertyMap::new();
         props.insert("target".into(), Value::Text(r.target.to_hex()));
         props.insert("kind".into(), Value::Text(r.kind.as_str().into()));
@@ -3175,6 +3196,7 @@ impl Kernel {
             .read()
             .unwrap()
             .authorize(&c.context.subject, &target, Action::Read)?;
+        self.check_evidence(&c.context.subject, &c.evidence)?;
         let valid_for = i64::try_from(c.valid_for_millis)
             .map_err(|_| KError::InvalidObject("the validity is too long".into()))?;
         let mut props = PropertyMap::new();
@@ -3373,6 +3395,7 @@ impl Kernel {
         p: crate::knowledge::governance::Publication,
     ) -> KResult<crate::knowledge::governance::Published> {
         use crate::knowledge::governance::{DECISION_TYPE, IMPACT_TYPE};
+        self.check_evidence(&p.context.subject, &p.decision.evidence)?;
         let koid = p
             .koid
             .unwrap_or_else(|| self.idgen.lock().unwrap().next(self.clock.millis()));
