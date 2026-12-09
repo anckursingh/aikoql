@@ -1,9 +1,9 @@
 {
   "id": "rest-tenant-leak-sweep",
-  "pre_fix_commit": "0e0eb1cc2eb5d741116f69c8277e97cd4887f41b",
+  "pre_fix_commit": "0c1edfd2a93aa1a6104582d7be309ee4eae7536f",
   "command": "cargo test -p aikoql --test rest_tenants",
   "captured_at": "2026-12-08T21:31:13Z",
-  "captured_head": "0e0eb1cc2eb5d741116f69c8277e97cd4887f41b",
+  "captured_head": "0c1edfd2a93aa1a6104582d7be309ee4eae7536f",
   "exit_code": 101,
-  "note": "The sweep's canaries were unreadable to the viewer, so it proved nothing. Shared canaries, a positive control and real read arguments make it bite: it found explain cost, the schema type list and the public metrics breakdown naming other tenants' types, and a demoted admin's token still reading every tenant."
+  "note": "The sweep's canaries were unreadable to the viewer, so it proved nothing. Shared canaries, a positive control and real read arguments make it bite: it found explain cost, the schema type list and the public metrics breakdown naming other tenants' types, and a demoted admin's token still reading every tenant. (The log was captured at 0e0eb1cc, the same test before the branch was rebased; that commit is now 0c1edfd2.)"
 }
