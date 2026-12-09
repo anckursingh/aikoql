@@ -1,0 +1,9 @@
+{
+  "id": "gov-surfaces",
+  "pre_fix_commit": "9d4f064345f00a17422f33df6a33d333bb2548da",
+  "command": "cargo test -p aikoql --bin aikoql governance",
+  "captured_at": "2026-12-09T09:29:29Z",
+  "captured_head": "9d4f064345f00a17422f33df6a33d333bb2548da",
+  "exit_code": 101,
+  "note": "Governance surfaces: history, certification status and acts, review, adoption and rollback over REST and MCP were stubs, refusals mapped to 400/500, and a viewer could save an ontology over REST."
+}

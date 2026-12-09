@@ -3472,6 +3472,12 @@ impl Kernel {
         if let Some(proposal) = p.decision.proposal {
             decision.insert("proposal".into(), Value::Text(proposal.to_hex()));
         }
+        let mut impact = record(IMPACT_TYPE, impact);
+        impact.relationships = vec![RelationshipRef {
+            rel_type: crate::knowledge::governance::DESCRIBES.into(),
+            target: koid,
+            direction: Direction::Outbound,
+        }];
         let mut decision = record(DECISION_TYPE, decision);
         decision.relationships = std::iter::once(koid)
             .chain(p.decision.proposal)
@@ -3483,7 +3489,7 @@ impl Kernel {
             .collect();
         let ops = vec![
             TransactionOp::new(p.context.clone(), ontology),
-            TransactionOp::new(p.context.clone(), record(IMPACT_TYPE, impact)),
+            TransactionOp::new(p.context.clone(), impact),
             TransactionOp::new(p.context.clone(), decision),
         ];
         for op in &ops {

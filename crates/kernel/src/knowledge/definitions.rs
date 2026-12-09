@@ -350,6 +350,16 @@ impl SemanticRef {
         Value::Map(m)
     }
 
+    /// Reads a reference written as `to_value` writes it; the error names keys, never values.
+    pub fn from_value(v: &Value) -> KResult<Self> {
+        Self::decode(v).map_err(|b| {
+            KError::InvalidObject(match b {
+                Bad::Malformed(why) => format!("refers_to: {why}"),
+                Bad::TooLarge => "refers_to is too large".into(),
+            })
+        })
+    }
+
     fn decode(v: &Value) -> R<Self> {
         let m = as_map(v)?;
         Ok(match req_text(m, "kind")?.as_str() {

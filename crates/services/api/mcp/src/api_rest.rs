@@ -95,6 +95,12 @@ pub fn route_v1(
                 c
             } else if let Some(c) = ontology_refusal_status(&msg) {
                 c
+            } else if msg.starts_with("ACCESS_DENIED") {
+                // signed in, but the object's rules do not let this caller do it
+                403
+            } else if msg.starts_with("NOT_FOUND") {
+                // an id nothing the caller reads is stored under (the id itself may spell "bad")
+                404
             } else if msg.contains("VERSION_CONFLICT")
                 || msg.starts_with(crate::tools::ingestion::STILL_PROCESSING)
                 || msg.starts_with(crate::tools::ingestion::INTERRUPTED)
@@ -134,7 +140,11 @@ fn ontology_refusal_status(msg: &str) -> Option<u16> {
     Some(match code.code {
         "ONT-CODEC-001" => 409,
         // only discovery writes these records: the caller may not, whatever it sends
-        "ONT-SEC-001" => 403,
+        "ONT-SEC-001" | "ONT-GOV-009" => 403,
+        // the caller may not make this decision: no reviewer role, their own request, or an agent
+        "ONT-GOV-004" | "ONT-GOV-005" | "ONT-GOV-007" => 403,
+        // the decision does not follow from the current state: read it again
+        "ONT-GOV-008" => 409,
         _ => 400,
     })
 }
@@ -246,6 +256,38 @@ fn route_inner(
         ("POST", "/api/v1/ontology/validate") => {
             need_auth()?;
             crate::tools::tool_validate_ontology(k, &args())
+        }
+        ("POST", "/api/v1/ontology/history") => {
+            need_auth()?;
+            crate::tools::governance::tool_ontology_history(k, &args())
+        }
+        ("POST", "/api/v1/ontology/certification") => {
+            need_auth()?;
+            crate::tools::governance::tool_certification_status(k, &args())
+        }
+        ("POST", "/api/v1/ontology/certify") => {
+            need_auth()?;
+            audited(db_path, "certify_element", &args(), |a| {
+                crate::tools::governance::tool_certify_element(k, a)
+            })
+        }
+        ("POST", "/api/v1/ontology/review") => {
+            need_auth()?;
+            audited(db_path, "review_proposal", &args(), |a| {
+                crate::tools::governance::tool_review_proposal(k, a)
+            })
+        }
+        ("POST", "/api/v1/ontology/adopt") => {
+            need_auth()?;
+            audited(db_path, "adopt_term", &args(), |a| {
+                crate::tools::governance::tool_adopt_term(k, a)
+            })
+        }
+        ("POST", "/api/v1/ontology/rollback") => {
+            need_auth()?;
+            audited(db_path, "rollback_ontology", &args(), |a| {
+                crate::tools::governance::tool_rollback_ontology(k, a)
+            })
         }
 
         ("GET", p) if p.starts_with("/api/v1/schema") => {
@@ -947,7 +989,12 @@ fn is_write_route(path: &str, body: &str) -> bool {
     }
     matches!(
         path,
-        "/api/v1/discover-ontology"
+        "/api/v1/ontology"
+            | "/api/v1/ontology/certify"
+            | "/api/v1/ontology/review"
+            | "/api/v1/ontology/adopt"
+            | "/api/v1/ontology/rollback"
+            | "/api/v1/discover-ontology"
             | "/api/v1/remember"
             | "/api/v1/forget"
             | "/api/v1/evolve"
@@ -976,6 +1023,22 @@ fn is_write_route(path: &str, body: &str) -> bool {
             | "/api/v1/agent/memory-update"
             | "/api/v1/agent/memory-delete"
     )
+}
+
+/// Runs a governance act and writes its audit line: who, which act, and how it ended.
+fn audited(
+    db_path: &str,
+    tool: &str,
+    args: &J,
+    act: impl FnOnce(&J) -> Result<J, String>,
+) -> Result<J, String> {
+    let who = args.get("subject").and_then(|s| s.as_str()).unwrap_or("");
+    let out = act(args);
+    match &out {
+        Ok(_) => crate::audit::audit_log(db_path, who, tool, "ok", "rest"),
+        Err(e) => crate::audit::audit_log(db_path, who, tool, "error", e),
+    }
+    out
 }
 
 /// Task 6: the REST routes the role gate keeps admin-only — the
@@ -1186,6 +1249,15 @@ fn openapi_spec() -> Result<J, String> {
             "/schema": {"get": {"summary": "Schema discovery"}},
             "/tenants": {"get": {"summary": "Tenants the caller may name"}},
             "/graph": {"get": {"summary": "Graph data"}},
+            "/ontology": {"get": {"summary": "The scope's active ontology"},
+                          "post": {"summary": "Save the ontology as its next version"}},
+            "/ontology/validate": {"post": {"summary": "Check an ontology without saving it"}},
+            "/ontology/history": {"post": {"summary": "Ontology versions with their impact reports and decisions"}},
+            "/ontology/certification": {"post": {"summary": "Certification status of the ontology's elements"}},
+            "/ontology/certify": {"post": {"summary": "Certify, renew or revoke an element (reviewer)"}},
+            "/ontology/review": {"post": {"summary": "Request review of, approve or reject a proposal"}},
+            "/ontology/adopt": {"post": {"summary": "Adopt an approved term proposal"}},
+            "/ontology/rollback": {"post": {"summary": "Reinstate an earlier version as the next one"}},
             "/openapi.json": {"get": {"summary": "This spec"}},
         }
     }))

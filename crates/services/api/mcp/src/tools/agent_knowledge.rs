@@ -1033,7 +1033,6 @@ pub(crate) enum SaveOp {
     /// Source publishing merged reviewed source classes into the active ontology.
     Publish,
     /// A person reinstated the content of an earlier version.
-    #[allow(dead_code)] // routed with the REST and MCP surfaces
     Rollback(u64),
 }
 
@@ -1122,9 +1121,22 @@ pub(crate) fn save_ontology(k: &Kernel, args: &J, op: SaveOp) -> Result<J, Strin
         .unwrap_or_default();
     let (dependents, dependents_truncated) =
         crate::tools::governance::dependents(k, &subject, &changes)?;
+    let owner = subject.name.clone();
     let mut publication = aikoql_kernel::knowledge::governance::Publication::direct(
         subject, koid, expected, metadata, props,
     );
+    // the scope's ontology is what every query in the scope compiles against, and the console
+    // shows it to everyone signed in to the scope: its versions, impact reports and decisions are
+    // readable there too, so reviewers can certify and review it (the tenant still confines them)
+    publication.security = Some(aikoql_kernel::SecurityDescriptor {
+        owner,
+        acl: vec![aikoql_kernel::AclEntry {
+            principal: "*".into(),
+            action: aikoql_kernel::Action::Read,
+            effect: aikoql_kernel::Effect::Allow,
+        }],
+        classification: None,
+    });
     publication.dependents = dependents;
     publication.dependents_truncated = dependents_truncated;
     if let SaveOp::Rollback(v) = op {

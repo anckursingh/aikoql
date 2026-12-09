@@ -1,6 +1,6 @@
 //! Ontology governance in the server: what a change affects outside the ontology.
 
-use crate::{Kernel, Subject, Value};
+use crate::{Kernel, Subject, Value, KOID};
 use aikoql_kernel::knowledge::evolution::{Change, ChangeKind};
 use aikoql_kernel::knowledge::governance::Dependent;
 use std::collections::{BTreeMap, BTreeSet};
@@ -141,7 +141,6 @@ pub(crate) fn dependents(
 /// POST /api/v1/ontology/rollback, MCP `rollback_ontology`: publish the content of an earlier
 /// version of the scope's saved ontology as its next version. It is checked and versioned like any
 /// save, against the current head named by `expected_version`; no earlier version changes.
-#[allow(dead_code)] // routed with the REST and MCP surfaces
 pub(crate) fn tool_rollback_ontology(k: &Kernel, args: &crate::J) -> Result<crate::J, String> {
     crate::session::reject_empty_tenant(args)?;
     let tenant = args.get("tenant").and_then(|t| t.as_str());
@@ -151,7 +150,7 @@ pub(crate) fn tool_rollback_ontology(k: &Kernel, args: &crate::J) -> Result<crat
         .ok_or("missing argument: to_version (the version to reinstate)")?;
     let (head, _) = crate::http::active_ontology_for(k, tenant)
         .filter(|(_, source)| *source == "manual")
-        .ok_or("no saved ontology in this scope to roll back")?;
+        .ok_or("not found: no saved ontology in this scope to roll back")?;
     if to == 0 || to >= head.version {
         return Err(format!(
             "to_version must name an earlier version than the current {}",
@@ -177,35 +176,353 @@ pub(crate) fn tool_rollback_ontology(k: &Kernel, args: &crate::J) -> Result<crat
     crate::tools::save_ontology(k, &save, crate::tools::SaveOp::Rollback(to))
 }
 
+/// The most versions one history page lists.
+const MAX_HISTORY: u64 = 1000;
+/// The longest a certification holds, in days.
+const MAX_VALID_DAYS: u64 = 3650;
+const DAY_MILLIS: u64 = 86_400_000;
+
+/// The scope's active ontology and the caller, confined to the scope's tenant.
+fn scope(k: &Kernel, args: &crate::J) -> Result<(crate::KnowledgeObject, Subject), String> {
+    crate::session::reject_empty_tenant(args)?;
+    let tenant = args.get("tenant").and_then(|t| t.as_str());
+    let (head, _) = crate::http::active_ontology_for(k, tenant)
+        .ok_or("not found: no ontology in this scope")?;
+    let mut subject = crate::session::subject_of(args);
+    subject.tenant = tenant.map(str::to_string);
+    Ok((head, subject))
+}
+
+fn opt_u64(args: &crate::J, key: &str) -> Result<Option<u64>, String> {
+    match args.get(key) {
+        None | Some(crate::J::Null) => Ok(None),
+        Some(v) => v
+            .as_u64()
+            .map(Some)
+            .ok_or_else(|| format!("bad {key}: a whole number")),
+    }
+}
+
+fn opt_text(args: &crate::J, key: &str) -> Option<String> {
+    args.get(key)
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+fn req_text(args: &crate::J, key: &str) -> Result<String, String> {
+    opt_text(args, key).ok_or_else(|| format!("missing argument: {key}"))
+}
+
+fn koid_arg(args: &crate::J, key: &str) -> Result<KOID, String> {
+    KOID::from_hex(&req_text(args, key)?).map_err(|_| format!("bad {key}: not an object id"))
+}
+
+fn evidence(args: &crate::J) -> Result<Vec<KOID>, String> {
+    let bad = || "bad evidence: a list of object ids".to_string();
+    match args.get("evidence") {
+        None | Some(crate::J::Null) => Ok(vec![]),
+        Some(crate::J::Array(ids)) => ids
+            .iter()
+            .map(|id| {
+                id.as_str()
+                    .and_then(|h| KOID::from_hex(h).ok())
+                    .ok_or_else(bad)
+            })
+            .collect(),
+        Some(_) => Err(bad()),
+    }
+}
+
+/// A governance record as the caller reads it: its properties and its id.
+fn record_json(ko: &crate::KnowledgeObject) -> crate::J {
+    let mut out = crate::helpers::value_to_json(&Value::Map(ko.properties.clone()));
+    out["koid"] = serde_json::json!(ko.koid.to_hex());
+    out
+}
+
+fn int(ko: &crate::KnowledgeObject, key: &str) -> Option<u64> {
+    match ko.properties.get(key) {
+        Some(Value::Int(v)) => u64::try_from(*v).ok(),
+        _ => None,
+    }
+}
+
+fn text(ko: &crate::KnowledgeObject, key: &str) -> Option<String> {
+    match ko.properties.get(key) {
+        Some(Value::Text(t)) => Some(t.clone()),
+        _ => None,
+    }
+}
+
+/// The records of type `ty` the caller reads that point at `ontology` by `rel`, keyed by the
+/// version they name in `version_key`.
+fn records_by_version(
+    k: &Kernel,
+    subject: &Subject,
+    ontology: &KOID,
+    rel: &str,
+    ty: &str,
+    owner_key: &str,
+    version_key: &str,
+) -> Result<BTreeMap<u64, crate::KnowledgeObject>, String> {
+    let hex = ontology.to_hex();
+    let mut out = BTreeMap::new();
+    let edges = k
+        .readable_edges(
+            subject,
+            ontology,
+            Some(rel),
+            aikoql_kernel::Direction::Inbound,
+        )
+        .map_err(|e| e.to_string())?;
+    for (_, id) in edges {
+        let Ok(ko) = k.get(subject.clone(), &id) else {
+            continue;
+        };
+        // an edge anyone may write names only what it says it names
+        if ko.metadata.type_name != ty || text(&ko, owner_key).as_deref() != Some(&hex) {
+            continue;
+        }
+        if let Some(v) = int(&ko, version_key) {
+            out.insert(v, ko);
+        }
+    }
+    Ok(out)
+}
+
 /// POST /api/v1/ontology/history, MCP `ontology_history`: the scope's ontology versions, newest
-/// first, each with its impact report and decision.
-#[allow(dead_code)] // routed with the surfaces
-pub(crate) fn tool_ontology_history(_k: &Kernel, _args: &crate::J) -> Result<crate::J, String> {
-    Err("not implemented".into())
+/// first, each with its impact report and decision. `limit` (1 to 1000, default 100) and `before`
+/// (a version) page through them; `version` reads one version with its definition.
+pub(crate) fn tool_ontology_history(k: &Kernel, args: &crate::J) -> Result<crate::J, String> {
+    use aikoql_kernel::knowledge::governance::{DECIDES, DECISION_TYPE, DESCRIBES, IMPACT_TYPE};
+    let (head, subject) = scope(k, args)?;
+    let limit = opt_u64(args, "limit")?.unwrap_or(100);
+    if !(1..=MAX_HISTORY).contains(&limit) {
+        return Err(format!("bad limit: 1 to {MAX_HISTORY}"));
+    }
+    let before = opt_u64(args, "before")?;
+    if before == Some(0) {
+        return Err("bad before: a version, from 1".into());
+    }
+    let only = opt_u64(args, "version")?;
+    let mut versions = k
+        .history(subject.clone(), &head.koid)
+        .map_err(|e| e.to_string())?;
+    versions.retain(|(_, ko)| {
+        only.is_none_or(|v| ko.version == v) && before.is_none_or(|b| ko.version < b)
+    });
+    if let Some(v) = only {
+        if versions.is_empty() {
+            return Err(format!("not found: version {v} of this ontology"));
+        }
+    }
+    versions.reverse();
+    let more = versions.len() as u64 > limit;
+    versions.truncate(limit as usize);
+    let mut impacts = records_by_version(
+        k,
+        &subject,
+        &head.koid,
+        DESCRIBES,
+        IMPACT_TYPE,
+        "ontology",
+        "ontology_version",
+    )?;
+    let mut decisions = records_by_version(
+        k,
+        &subject,
+        &head.koid,
+        DECIDES,
+        DECISION_TYPE,
+        "target",
+        "target_version",
+    )?;
+    let listed: Vec<crate::J> = versions
+        .into_iter()
+        .map(|(committed_at, ko)| {
+            let mut entry = serde_json::json!({
+                "version": ko.version,
+                "semantic_version": text(&ko, "semantic_version"),
+                "committed_at": committed_at,
+                "impact": impacts.remove(&ko.version).as_ref().map(record_json),
+                "decision": decisions.remove(&ko.version).as_ref().map(record_json),
+            });
+            if only.is_some() {
+                entry["definition"] = crate::helpers::value_to_json(&Value::Map(ko.properties));
+            }
+            entry
+        })
+        .collect();
+    Ok(serde_json::json!({
+        "koid": head.koid.to_hex(),
+        "versions": listed,
+        "more": more,
+    }))
 }
 
-/// POST /api/v1/ontology/certification, MCP `certification_status`.
-#[allow(dead_code)] // routed with the surfaces
-pub(crate) fn tool_certification_status(_k: &Kernel, _args: &crate::J) -> Result<crate::J, String> {
-    Err("not implemented".into())
+fn status_json(
+    section: &str,
+    element: &str,
+    s: &aikoql_kernel::knowledge::governance::CertificationStatus,
+) -> crate::J {
+    serde_json::json!({
+        "section": section,
+        "element": element,
+        "state": s.state,
+        "record": s.record.map(|r| r.to_hex()),
+        "ontology_version": s.ontology_version,
+        "expires_at": s.expires_at,
+        "diagnostics": s.diagnostics,
+    })
 }
 
-/// POST /api/v1/ontology/certify, MCP `certify_element`.
-#[allow(dead_code)] // routed with the surfaces
-pub(crate) fn tool_certify_element(_k: &Kernel, _args: &crate::J) -> Result<crate::J, String> {
-    Err("not implemented".into())
+/// POST /api/v1/ontology/certification, MCP `certification_status`: one element's certification
+/// as of now (`section` and `element`), or every element of the scope's ontology that has a
+/// certification record.
+pub(crate) fn tool_certification_status(k: &Kernel, args: &crate::J) -> Result<crate::J, String> {
+    use aikoql_kernel::knowledge::governance::{CERTIFICATION_TYPE, CERTIFIES};
+    let (head, subject) = scope(k, args)?;
+    let status = |section: &str, element: &str| {
+        k.certification(&subject, &head.koid, section, element)
+            .map(|s| status_json(section, element, &s))
+            .map_err(|e| e.to_string())
+    };
+    match (opt_text(args, "section"), opt_text(args, "element")) {
+        (Some(section), Some(element)) => status(&section, &element),
+        (None, None) => {
+            let hex = head.koid.to_hex();
+            let mut elements = BTreeSet::new();
+            let edges = k
+                .readable_edges(
+                    &subject,
+                    &head.koid,
+                    Some(CERTIFIES),
+                    aikoql_kernel::Direction::Inbound,
+                )
+                .map_err(|e| e.to_string())?;
+            for (_, id) in edges {
+                let Ok(ko) = k.get(subject.clone(), &id) else {
+                    continue;
+                };
+                if ko.metadata.type_name != CERTIFICATION_TYPE
+                    || text(&ko, "ontology").as_deref() != Some(&hex)
+                {
+                    continue;
+                }
+                if let (Some(s), Some(e)) = (text(&ko, "section"), text(&ko, "element")) {
+                    elements.insert((s, e));
+                }
+            }
+            let listed = elements
+                .iter()
+                .map(|(s, e)| status(s, e))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(serde_json::json!({ "koid": hex, "certifications": listed }))
+        }
+        _ => Err("missing argument: section and element go together".into()),
+    }
 }
 
-/// POST /api/v1/ontology/review, MCP `review_proposal`.
-#[allow(dead_code)] // routed with the surfaces
-pub(crate) fn tool_review_proposal(_k: &Kernel, _args: &crate::J) -> Result<crate::J, String> {
-    Err("not implemented".into())
+/// POST /api/v1/ontology/certify, MCP `certify_element`: certify, renew or revoke one element of
+/// the scope's ontology. Certify and renew hold for `valid_for_days` (1 to 3650).
+pub(crate) fn tool_certify_element(k: &Kernel, args: &crate::J) -> Result<crate::J, String> {
+    use aikoql_kernel::knowledge::governance::{Certification, CertificationKind};
+    let (head, subject) = scope(k, args)?;
+    let section = req_text(args, "section")?;
+    let element = req_text(args, "element")?;
+    let kind = CertificationKind::from_text(&req_text(args, "kind")?)
+        .ok_or("bad kind: certify, renew or revoke")?;
+    let valid_for_millis = match kind {
+        CertificationKind::Revoke => 0,
+        CertificationKind::Certify | CertificationKind::Renew => {
+            let days = opt_u64(args, "valid_for_days")?.ok_or_else(|| {
+                format!("missing argument: valid_for_days (1 to {MAX_VALID_DAYS})")
+            })?;
+            if !(1..=MAX_VALID_DAYS).contains(&days) {
+                return Err(format!("bad valid_for_days: 1 to {MAX_VALID_DAYS}"));
+            }
+            days * DAY_MILLIS
+        }
+    };
+    let out = k
+        .certify(Certification {
+            context: subject.clone().into(),
+            ontology: head.koid,
+            section: section.clone(),
+            element: element.clone(),
+            kind,
+            level: opt_text(args, "level").unwrap_or_default(),
+            rationale: opt_text(args, "rationale"),
+            evidence: evidence(args)?,
+            valid_for_millis,
+        })
+        .map_err(|e| e.to_string())?;
+    let status = k
+        .certification(&subject, &head.koid, &section, &element)
+        .map_err(|e| e.to_string())?;
+    Ok(serde_json::json!({
+        "record": out.record.to_hex(),
+        "status": status_json(&section, &element, &status),
+    }))
 }
 
-/// POST /api/v1/ontology/adopt, MCP `adopt_term`.
-#[allow(dead_code)] // routed with the surfaces
-pub(crate) fn tool_adopt_term(_k: &Kernel, _args: &crate::J) -> Result<crate::J, String> {
-    Err("not implemented".into())
+/// POST /api/v1/ontology/review, MCP `review_proposal`: ask for a proposal's review, approve it
+/// or reject it.
+pub(crate) fn tool_review_proposal(k: &Kernel, args: &crate::J) -> Result<crate::J, String> {
+    use aikoql_kernel::knowledge::governance::{Review, ReviewKind};
+    crate::session::reject_empty_tenant(args)?;
+    let target = koid_arg(args, "proposal")?;
+    let kind = ReviewKind::from_text(&req_text(args, "kind")?)
+        .ok_or("bad kind: request_review, approve or reject")?;
+    let mut subject = crate::session::subject_of(args);
+    subject.tenant = args
+        .get("tenant")
+        .and_then(|t| t.as_str())
+        .map(str::to_string);
+    let out = k
+        .review(Review {
+            context: subject.into(),
+            target,
+            kind,
+            rationale: opt_text(args, "rationale"),
+            evidence: evidence(args)?,
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(serde_json::json!({ "decision": out.decision.to_hex(), "state": out.state }))
+}
+
+/// POST /api/v1/ontology/adopt, MCP `adopt_term`: put an approved term proposal into the scope's
+/// ontology as its next version, with the meaning `refers_to` gives it.
+pub(crate) fn tool_adopt_term(k: &Kernel, args: &crate::J) -> Result<crate::J, String> {
+    use aikoql_kernel::knowledge::definitions::SemanticRef;
+    use aikoql_kernel::knowledge::governance::Adoption;
+    let (head, subject) = scope(k, args)?;
+    let proposal = koid_arg(args, "proposal")?;
+    let refers_to = args
+        .get("refers_to")
+        .ok_or("missing argument: refers_to (what the term means)")?;
+    let refers_to = crate::helpers::json_to_value(refers_to)
+        .and_then(|v| SemanticRef::from_value(&v).map_err(|e| e.to_string()))
+        .map_err(|e| format!("bad refers_to: {e}"))?;
+    let out = k
+        .adopt_term(Adoption {
+            context: subject.into(),
+            ontology: head.koid,
+            proposal,
+            refers_to,
+            description: opt_text(args, "description"),
+            rationale: opt_text(args, "rationale"),
+        })
+        .map_err(|e| e.to_string())?;
+    crate::http::refresh_ontologies(k);
+    Ok(serde_json::json!({
+        "koid": out.koid.to_hex(),
+        "version": out.version,
+        "semantic_version": out.semantic_version,
+        "impact": out.impact.to_hex(),
+        "decision": out.decision.to_hex(),
+    }))
 }
 
 #[cfg(test)]
@@ -1073,8 +1390,9 @@ mod tests {
                 // the one who asked may not approve
                 let e = review(&alice, "approve").expect_err("self-approval");
                 assert!(e.contains("ONT-GOV-005"), "{e}");
+                // without the reviewer role a proposal is not even readable
                 let e = review(&as_who("carl", &["editor"], None), "approve").expect_err("no role");
-                assert!(e.contains("ONT-GOV-004"), "{e}");
+                assert!(e.contains("ACCESS_DENIED"), "{e}");
                 assert!(review(&bob, "bless").is_err(), "an unknown kind");
                 let approved = review(&bob, "approve").unwrap();
                 assert_eq!(approved["state"], "approved");

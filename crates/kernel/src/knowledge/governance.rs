@@ -123,6 +123,8 @@ pub struct Published {
 
 /// The edge from a decision or a certification to the object it is about.
 pub const DECIDES: &str = "DECIDES";
+/// The edge from an impact report to the ontology whose version it describes.
+pub const DESCRIBES: &str = "DESCRIBES";
 /// The policy of a review decision on a proposal.
 pub const REVIEW_POLICY: &str = "review";
 /// The role that may approve or reject a proposal, besides `admin`.

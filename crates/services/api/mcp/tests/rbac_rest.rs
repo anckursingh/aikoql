@@ -791,7 +791,12 @@ fn a_viewer_cannot_change_the_ontology_or_its_governance_but_can_read_it() {
             "{}",
         );
         assert_ne!(r.status, 403, "viewer may POST {route}: {}", r.body);
-        assert_ne!(r.status, 404, "{route} is routed: {}", r.body);
+        // an empty scope is a 404 of its own; an unrouted path is the router's "Not Found"
+        assert!(
+            !r.body.contains(r#""Not Found""#),
+            "{route} is routed: {}",
+            r.body
+        );
     }
     // MCP: the twins are classified the same way
     for tool in [
