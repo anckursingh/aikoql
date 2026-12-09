@@ -546,6 +546,9 @@ fn tool_adopt_term_inner(k: &Kernel, args: &crate::J) -> Result<crate::J, String
 }
 
 #[cfg(test)]
+mod real_world;
+
+#[cfg(test)]
 mod tests {
     use crate::sources::testkit::kernel;
     use crate::tools::{tool_deploy_trigger, tool_deploy_view, tool_save_ontology};
