@@ -1,0 +1,9 @@
+{
+  "id": "rest-route-reader-fail-closed",
+  "pre_fix_commit": "9193ecf629e0d5bf5b4aaf0625f202cebcf41b16",
+  "command": "cargo test -p aikoql --bin aikoql the_route_reader",
+  "captured_at": "2026-12-09T04:44:37Z",
+  "captured_head": "9193ecf629e0d5bf5b4aaf0625f202cebcf41b16",
+  "exit_code": 101,
+  "note": "The route sweeps read the router line by line and skipped any arm they could not read: a pattern rustfmt wraps across lines, or a path built at run time, left a route unchecked for sessions and tenants. The reader now reads every arm of the router's match and panics on one it cannot read."
+}

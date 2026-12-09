@@ -1,0 +1,41 @@
+warning: unused doc comment
+    --> crates/services/api/mcp/src/api_rest.rs:2682:5
+     |
+2682 | /     /// Every `(method, path)` the router matches, read from this file so a new route is covered
+2683 | |     /// without editing the test. A prefix route gets a sample path under its prefix.
+     | |_____--------------------------------------------------------------------------------^
+     |       |
+     |       rustdoc does not generate documentation for macro invocations
+     |
+     = help: to document an item produced by a macro, the macro must produce the documentation as part of its expansion
+     = note: `#[warn(unused_doc_comments)]` (part of `#[warn(unused)]`) on by default
+
+warning: `aikoql` (bin "aikoql" test) generated 1 warning
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.16s
+     Running unittests src/main.rs (target/debug/deps/aikoql-b437100c8b8cee05)
+
+running 2 tests
+test api_rest::tests::the_route_reader_refuses_an_arm_it_cannot_read - should panic ... FAILED
+test api_rest::tests::the_route_reader_reads_an_arm_rustfmt_wraps ... FAILED
+
+failures:
+
+---- api_rest::tests::the_route_reader_refuses_an_arm_it_cannot_read stdout ----
+note: test did not panic as expected at crates/services/api/mcp/src/api_rest.rs:2710:8
+---- api_rest::tests::the_route_reader_reads_an_arm_rustfmt_wraps stdout ----
+
+thread 'api_rest::tests::the_route_reader_reads_an_arm_rustfmt_wraps' (32030528) panicked at crates/services/api/mcp/src/api_rest.rs:2699:9:
+assertion `left == right` failed
+  left: []
+ right: [("GET", "/api/v1/wrapped/x"), ("POST", "/api/v1/split")]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    api_rest::tests::the_route_reader_reads_an_arm_rustfmt_wraps
+    api_rest::tests::the_route_reader_refuses_an_arm_it_cannot_read
+
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 714 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101
