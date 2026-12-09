@@ -412,6 +412,8 @@ pub fn definition_from_sources_all(
     let mut class_props: Vec<BTreeSet<String>> = vec![BTreeSet::new(); groups.len()];
     let mut mappings: Vec<Value> = Vec::new();
     let mut seen_physical: BTreeMap<(String, String), String> = BTreeMap::new();
+    let mut class_read: BTreeMap<(String, String), serde_json::Map<String, Value>> =
+        BTreeMap::new();
     for (i, e) in entries.iter().enumerate() {
         let gi = groups.iter().position(|(_, m)| m.contains(&i)).unwrap_or(0);
         let mut property_map = serde_json::Map::new();
@@ -440,16 +442,24 @@ pub fn definition_from_sources_all(
             class_props[gi].insert(canon.clone());
             property_map.insert(f.name.clone(), json!(canon));
         }
+        // one class reads a physical type one way (the kernel refuses two readings, ONT-MAP-004)
+        let read_as = (class_of_entry(i).clone(), e.container.name.clone());
+        let class_reads = class_read.get(&read_as).filter(|&m| m != &property_map);
         match seen_physical.get(&(e.kind.to_string(), e.container.name.clone())) {
             Some(other) => warnings.push(format!(
                 "physical type {} ({}) is already mapped by source {other}; the mapping from {} was skipped",
                 e.container.name, e.kind, e.source
+            )),
+            None if class_reads.is_some() => warnings.push(format!(
+                "physical type {} is already mapped to class {} with other columns; the mapping from {} was skipped",
+                e.container.name, class_of_entry(i), e.source
             )),
             None => {
                 seen_physical.insert(
                     (e.kind.to_string(), e.container.name.clone()),
                     e.source.to_string(),
                 );
+                class_read.entry(read_as).or_insert_with(|| property_map.clone());
                 let mut mapping = json!({
                     "source": e.kind,
                     "physical_type": e.container.name,
