@@ -1018,6 +1018,9 @@ pub(crate) enum SaveOp {
     Edit,
     /// Source publishing merged reviewed source classes into the active ontology.
     Publish,
+    /// A person reinstated the content of an earlier version.
+    #[allow(dead_code)] // routed with the REST and MCP surfaces
+    Rollback(u64),
 }
 
 /// The origin a save records, from its operation and the scope's active ontology. An operation may
@@ -1029,11 +1032,11 @@ fn origin_for_save(
     use aikoql_kernel::OntologyOrigin as O;
     match (op, active) {
         (SaveOp::Publish, _) => (O::Hybrid, false),
-        (SaveOp::Edit, None) => (O::Manual, false),
+        (SaveOp::Edit | SaveOp::Rollback(_), None) => (O::Manual, false),
         // the editor starts from the active ontology, here a discovered one
-        (SaveOp::Edit, Some((_, "auto-discovered"))) => (O::Hybrid, false),
+        (SaveOp::Edit | SaveOp::Rollback(_), Some((_, "auto-discovered"))) => (O::Hybrid, false),
         // a stored origin that can't be read is repaired as an inferred manual one
-        (SaveOp::Edit, Some((ko, _))) => {
+        (SaveOp::Edit | SaveOp::Rollback(_), Some((ko, _))) => {
             match aikoql_kernel::knowledge::ontology::origin_of(ko).unwrap_or((O::Manual, true)) {
                 (O::Discovered | O::Imported | O::Hybrid, _) => (O::Hybrid, false),
                 kept => kept,
@@ -1073,6 +1076,9 @@ pub(crate) fn save_ontology(k: &Kernel, args: &J, op: SaveOp) -> Result<J, Strin
     }
     let warnings = source_findings(k, &subject, tenant.as_deref(), &def, active.as_ref())?;
     let existing = active.filter(|(_, source)| *source == "manual");
+    if matches!(op, SaveOp::Rollback(_)) && existing.is_none() {
+        return Err("no saved ontology in this scope to roll back".into());
+    }
     let metadata = Metadata {
         type_name: ONTOLOGY_TYPE.into(),
         tenant,
@@ -1107,6 +1113,10 @@ pub(crate) fn save_ontology(k: &Kernel, args: &J, op: SaveOp) -> Result<J, Strin
     );
     publication.dependents = dependents;
     publication.dependents_truncated = dependents_truncated;
+    if let SaveOp::Rollback(v) = op {
+        publication.rolled_back_from = Some(v);
+        publication.decision.kind = "rollback".into();
+    }
     publication.decision.rationale = args
         .get("rationale")
         .and_then(|r| r.as_str())

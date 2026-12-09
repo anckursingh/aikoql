@@ -139,10 +139,42 @@ pub(crate) fn dependents(
 }
 
 /// POST /api/v1/ontology/rollback, MCP `rollback_ontology`: publish the content of an earlier
-/// version of the scope's ontology as its next version.
+/// version of the scope's saved ontology as its next version. It is checked and versioned like any
+/// save, against the current head named by `expected_version`; no earlier version changes.
 #[allow(dead_code)] // routed with the REST and MCP surfaces
-pub(crate) fn tool_rollback_ontology(_k: &Kernel, _args: &crate::J) -> Result<crate::J, String> {
-    Err("not yet".into())
+pub(crate) fn tool_rollback_ontology(k: &Kernel, args: &crate::J) -> Result<crate::J, String> {
+    crate::session::reject_empty_tenant(args)?;
+    let tenant = args.get("tenant").and_then(|t| t.as_str());
+    let to = args
+        .get("to_version")
+        .and_then(|v| v.as_u64())
+        .ok_or("missing argument: to_version (the version to reinstate)")?;
+    let (head, _) = crate::http::active_ontology_for(k, tenant)
+        .filter(|(_, source)| *source == "manual")
+        .ok_or("no saved ontology in this scope to roll back")?;
+    if to == 0 || to >= head.version {
+        return Err(format!(
+            "to_version must name an earlier version than the current {}",
+            head.version
+        ));
+    }
+    let mut subject = crate::session::subject_of(args);
+    subject.tenant = tenant.map(str::to_string);
+    let earlier = k
+        .history(subject, &head.koid)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .find(|(_, ko)| ko.version == to)
+        .map(|(_, ko)| ko)
+        .ok_or_else(|| format!("version {to} of this ontology does not exist"))?;
+    let mut content = earlier.properties;
+    // the server sets these again for the new version
+    for key in ["semantic_version", "origin", "origin_inferred"] {
+        content.remove(key);
+    }
+    let mut save = args.clone();
+    save["definition"] = crate::helpers::value_to_json(&Value::Map(content));
+    crate::tools::save_ontology(k, &save, crate::tools::SaveOp::Rollback(to))
 }
 
 #[cfg(test)]
@@ -593,11 +625,9 @@ mod tests {
             decision.properties.get("rationale"),
             Some(&Value::Text("B and C were wrong".into()))
         );
-        assert_eq!(
-            versions(&k, &records)[..before.len()],
-            before[..],
-            "a rollback changed history"
-        );
+        let mut after = versions(&k, &records);
+        after.retain(|v| !(v.0 == koid && v.2 == 4));
+        assert_eq!(after, before, "a rollback changed history");
     }
 
     /// A rollback reaches only the caller's own tenant's ontology.
