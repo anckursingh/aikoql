@@ -370,6 +370,62 @@ pub const DIAGNOSTIC_CODES: &[DiagnosticCode] = &[
         summary: "a metric reads a property a rule hides from you, so you cannot compute it in full",
         remediation: "ask an owner of the rule for access, or define the metric without that property",
     },
+    DiagnosticCode {
+        code: "ONT-GOV-004",
+        area: "GOV",
+        severity: Severity::Error,
+        summary: "the decision names no reviewer, or a reviewer without the role its policy requires",
+        remediation: "have a reviewer with the required role record the decision",
+    },
+    DiagnosticCode {
+        code: "ONT-GOV-005",
+        area: "GOV",
+        severity: Severity::Error,
+        summary: "the reviewer is the one who proposed or drafted the change, and may not approve it",
+        remediation: "ask another reviewer to decide it",
+    },
+    DiagnosticCode {
+        code: "ONT-GOV-006",
+        area: "GOV",
+        severity: Severity::Warning,
+        summary: "the element's certification has expired and needs to be renewed",
+        remediation: "have a reviewer renew or revoke the certification",
+    },
+    DiagnosticCode {
+        code: "ONT-GOV-007",
+        area: "GOV",
+        severity: Severity::Error,
+        summary: "a candidate from an agent or a model needs a person's review before it is approved",
+        remediation: "have a person (not an agent) review and approve it",
+    },
+    DiagnosticCode {
+        code: "ONT-GOV-008",
+        area: "GOV",
+        severity: Severity::Error,
+        summary: "the decision does not follow from the element's current state",
+        remediation: "read the element's current state and record a decision that follows from it",
+    },
+    DiagnosticCode {
+        code: "ONT-COMPAT-001",
+        area: "COMPAT",
+        severity: Severity::Warning,
+        summary: "the change removes or changes something a reader may rely on, so it is a major version",
+        remediation: "check the impact report before relying on the new version; roll back if it breaks a reader",
+    },
+    DiagnosticCode {
+        code: "ONT-COMPAT-002",
+        area: "COMPAT",
+        severity: Severity::Warning,
+        summary: "an alias was removed, so the old name no longer resolves",
+        remediation: "keep the alias until no query, metric or agent uses the old name",
+    },
+    DiagnosticCode {
+        code: "ONT-COMPAT-003",
+        area: "COMPAT",
+        severity: Severity::Warning,
+        summary: "a saved query, view, metric or agent uses something this version removed or changed",
+        remediation: "update the dependent the impact report names, or roll back",
+    },
 ];
 
 /// A diagnostic about one stored ontology, or one proposal, evidence or run record.

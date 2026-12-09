@@ -1,0 +1,9 @@
+{
+  "id": "gov-stage-codes",
+  "pre_fix_commit": "19ebc1dd96c813409acb1bae2ffb75f218775027",
+  "command": "cargo test -q -p aikoql-kernel --test ontology_diagnostics",
+  "captured_at": "2026-12-09T08:05:45Z",
+  "captured_head": "19ebc1dd96c813409acb1bae2ffb75f218775027",
+  "exit_code": 101,
+  "note": "Stages 7 (governance) and 9 (compatibility) had no codes beyond the proposal warnings: GOV-004..008 and COMPAT-001..003 were missing from the table."
+}

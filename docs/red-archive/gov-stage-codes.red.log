@@ -1,0 +1,20 @@
+
+running 3 tests
+every_validation_stage_has_codes --- FAILED
+..
+failures:
+
+---- every_validation_stage_has_codes stdout ----
+
+thread 'every_validation_stage_has_codes' (32432452) panicked at crates/kernel/tests/ontology_diagnostics.rs:106:9:
+stage COMPAT has no code
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    every_validation_stage_has_codes
+
+test result: FAILED. 2 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test ontology_diagnostics`
+EXIT=101
