@@ -710,6 +710,26 @@ impl Cx<'_> {
     }
 }
 
+/// The positions of the metrics whose lineage reads a property `hit` accepts.
+pub(crate) fn metrics_reading<E>(
+    def: &OntologyDef,
+    mut hit: impl FnMut(&str, &str) -> Result<bool, E>,
+) -> Result<BTreeSet<usize>, E> {
+    let mut out = BTreeSet::new();
+    for (i, m) in def.metrics.iter().enumerate() {
+        let Some(l) = lineage(def, &m.id) else {
+            continue;
+        };
+        for (c, p) in &l.properties {
+            if hit(c, p)? {
+                out.insert(i);
+                break;
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// What metric `id` reads, through every metric it refers to; `None` if no metric has that id.
 /// One walk over the reference graph, without recursion.
 pub(crate) fn lineage(def: &OntologyDef, id: &str) -> Option<Lineage> {
