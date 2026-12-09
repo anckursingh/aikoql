@@ -422,17 +422,12 @@ pub(crate) fn handle_native_client(
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .to_string();
-                // Validation-only: compile scoped, never execute.
-                let roles: Vec<String> = session.roles.clone();
-                let response = match aikoql_compiler::parser::compile_scoped(
+                let response = prepare(
                     &query,
                     &session.agent_id,
-                    &roles,
+                    &session.roles,
                     session.tenant.as_deref(),
-                ) {
-                    Ok(_) => json!({"prepared": true}),
-                    Err(e) => json!({"prepared": false, "error": e.to_string()}),
-                };
+                );
                 respond(&writer, header.request_id, nat::PREPARE, &response);
             }
             nat::QUERY => {
@@ -683,4 +678,12 @@ pub(crate) fn run_native_listener(
         connections = ACTIVE_CONNECTIONS.load(Ordering::Relaxed),
         "native listener drained and stopped"
     );
+}
+
+/// PREPARE: validation only — `query` compiled for the session, never executed.
+pub(crate) fn prepare(query: &str, agent: &str, roles: &[String], tenant: Option<&str>) -> J {
+    match aikoql_compiler::parser::compile_scoped(query, agent, roles, tenant) {
+        Ok(_) => json!({"prepared": true}),
+        Err(e) => json!({"prepared": false, "error": e.to_string()}),
+    }
 }

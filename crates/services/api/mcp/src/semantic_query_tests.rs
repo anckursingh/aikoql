@@ -1050,3 +1050,137 @@ fn a_compiled_query_keeps_its_ontology_version() {
         .unwrap();
     assert!(next.ontology.unwrap().version > before);
 }
+
+/// The ontology the two-source store holds, with only the CRM's customers mapped.
+fn without_the_shop(k: &crate::Kernel) {
+    let (ko, _) = crate::http::active_ontology_for(k, None).expect("an ontology");
+    crate::tools::tool_save_ontology(
+        k,
+        &json!({"subject": "admin", "roles": ["admin"], "expected_version": ko.version, "definition": {
+            "namespace": "global", "version": "2",
+            "classes": [
+                {"name": "Customer", "properties": ["key", "email", "name"]},
+                {"name": "Order", "properties": ["number", "customer_key"]},
+            ],
+            "property_defs": [
+                {"name": "key", "type": "Text"},
+                {"name": "email", "type": "Text"},
+                {"name": "name", "type": "Text"},
+                {"name": "number", "type": "Text"},
+                {"name": "customer_key", "type": "Text"},
+            ],
+            "mappings": [
+                {"source": "kernel", "physical_type": "crm_customers", "class": "Customer",
+                 "property_map": {"cust_id": "key", "email_address": "email", "full_name": "name"}},
+                {"source": "kernel", "physical_type": "crm_orders", "class": "Order",
+                 "property_map": {"order_no": "number", "buyer": "customer_key"}},
+            ],
+        }}),
+    )
+    .expect("save v2");
+}
+
+/// A program over a class reads every source mapped to it, in the class's names, as a query
+/// does; a program over a physical type reads it as written.
+#[test]
+fn a_program_reads_a_class_through_the_ontology() {
+    let _serial = crate::http::ontology_serial();
+    let k = two_source_store("prog-class");
+    let deploy = |name: &str, body: &str| -> String {
+        crate::tools::tool_deploy_program(
+            &k,
+            &json!({"subject": "admin", "roles": ["admin"], "name": name, "body": body, "language": "aikoql"}),
+        )
+        .expect("deploy")["koid"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let run = |koid: &str| {
+        crate::tools::tool_execute_program(
+            &k,
+            &json!({"subject": "admin", "roles": ["admin"], "koid": koid}),
+        )
+        .expect("runs")
+    };
+    let r = run(&deploy("customers", "MATCH Customer ORDER BY key RETURN *"));
+    let keys: Vec<&J> = r["results"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{r}"))
+        .iter()
+        .map(|row| &row["properties"]["key"])
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            &json!("c1"),
+            &json!("c2"),
+            &json!("c3"),
+            &json!("s1"),
+            &json!("s2")
+        ],
+        "{r}"
+    );
+    assert_eq!(r["count"], 5, "{r}");
+    assert_eq!(r["results"][0]["class"], "Customer", "{r}");
+    let raw = run(&deploy("crm", "MATCH crm_customers RETURN *"));
+    assert_eq!(raw["count"], 3, "{raw}");
+}
+
+/// A cached skill is compiled against the ontology it ran under: once a new version maps the
+/// class differently, the next run compiles again and reads what the new version maps.
+#[test]
+fn a_cached_skill_recompiles_when_the_ontology_changes() {
+    let _serial = crate::http::ontology_serial();
+    let k = two_source_store("prog-cache");
+    crate::tools::tool_deploy_program(
+        &k,
+        &json!({"subject": "admin", "roles": ["admin"], "name": "AllCustomers",
+                "body": "MATCH Customer RETURN *", "language": "aikoql"}),
+    )
+    .expect("deploy");
+    let agent = crate::tools::tool_deploy_agent(
+        &k,
+        &json!({"subject": "admin", "roles": ["admin"], "name": "lister", "prompt": "list",
+                "skills": ["AllCustomers"]}),
+    )
+    .expect("agent");
+    let koid = crate::KOID::from_hex(agent["koid"].as_str().unwrap()).unwrap();
+    let cache = crate::knowledge_runtime::ProgramCache::new();
+    let subject = crate::Subject::with_roles("admin", &["admin"]);
+    let run = || {
+        crate::knowledge_runtime::execute_agent(&k, &koid, &subject, Some(&cache))
+            .expect("runs")
+            .join("\n")
+    };
+    let first = run();
+    assert!(first.contains("OK: 5 results"), "{first}");
+    let again = run();
+    assert!(
+        again.contains("(cache hit)") && again.contains("OK: 5 results"),
+        "{again}"
+    );
+    without_the_shop(&k);
+    let after = run();
+    assert!(
+        !after.contains("(cache hit)"),
+        "a new ontology version compiles again: {after}"
+    );
+    assert!(after.contains("OK: 3 results"), "{after}");
+}
+
+/// PREPARE validates a query the way QUERY compiles it: through the session's ontology.
+#[test]
+fn prepare_refuses_what_the_ontology_refuses() {
+    let _serial = crate::http::ontology_serial();
+    let _k = two_source_store("prepare");
+    let roles = vec!["admin".to_string()];
+    let p = |q: &str| crate::native::prepare(q, "admin", &roles, None);
+    assert_eq!(p("MATCH Customer RETURN *")["prepared"], true);
+    let grouped = p("MATCH Customer GROUP BY key, COUNT(*) RETURN *");
+    assert_eq!(grouped["prepared"], false, "{grouped}");
+    assert!(
+        grouped["error"].as_str().unwrap().contains("AIKOQL1036"),
+        "{grouped}"
+    );
+}
