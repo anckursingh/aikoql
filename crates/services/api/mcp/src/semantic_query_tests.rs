@@ -866,21 +866,100 @@ fn class_joins_across_several_sources_on_both_sides() {
     assert_eq!(inner, want);
 }
 
-/// ORDER BY or GROUP BY after a JOIN is refused with an error, on a class exactly as on a
-/// physical type (the language has no ordering or grouping over joined rows yet).
+/// ORDER BY and GROUP BY after a JOIN read the left row's fields, on a class exactly as on a
+/// physical type: ordering keeps each row's match (and a LEFT JOIN's null), LIMIT pages the
+/// ordered joined rows, and grouping counts joined rows.
 #[test]
-fn ordering_or_grouping_joined_rows_is_refused_alike() {
+fn joined_rows_order_and_group_by_the_left_rows_fields() {
     let _serial = crate::http::ontology_serial();
     let k = two_source_store("join-order");
-    for q in [
-        "MATCH crm_orders JOIN crm_customers ON buyer == cust_id ORDER BY order_no RETURN *",
-        "MATCH Order JOIN Customer ON customer_key == key ORDER BY number RETURN *",
-        "MATCH crm_orders JOIN crm_customers ON buyer == cust_id GROUP BY buyer, COUNT(*) RETURN *",
-        "MATCH Order JOIN Customer ON customer_key == key GROUP BY customer_key, COUNT(*) RETURN *",
-    ] {
+    crate::tools::tool_remember(
+        &k,
+        &json!({"subject": "admin", "roles": ["admin"], "type_name": "crm_orders",
+                "properties": {"order_no": "o4", "buyer": "c1"}}),
+    )
+    .unwrap();
+    let results = |q: &str| -> Vec<J> {
         let reply = rest(&k, q, &admin(), Mode::Semantic);
-        assert!(reply["error"].is_string(), "{q}: {reply}");
-    }
+        reply["results"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{q}: {reply}"))
+            .clone()
+    };
+    let ordered = |q: &str, key: &str, name: &str| -> Vec<(J, J)> {
+        results(q)
+            .iter()
+            .map(|r| {
+                (
+                    r["properties"][key].clone(),
+                    r["joined"]["properties"][name].clone(),
+                )
+            })
+            .collect()
+    };
+    let pairs = |v: &[(&str, Option<&str>)]| -> Vec<(J, J)> {
+        v.iter()
+            .map(|(a, b)| (json!(a), b.map_or(J::Null, |b| json!(b))))
+            .collect()
+    };
+    assert_eq!(
+        ordered(
+            "MATCH Order LEFT JOIN Customer ON customer_key == key ORDER BY number DESC RETURN *",
+            "number",
+            "name"
+        ),
+        pairs(&[
+            ("o4", Some("Ann")),
+            ("o3", None),
+            ("o2", Some("Di")),
+            ("o1", Some("Ann"))
+        ])
+    );
+    assert_eq!(
+        ordered(
+            "MATCH crm_orders LEFT JOIN crm_customers ON buyer == cust_id ORDER BY order_no DESC RETURN *",
+            "order_no",
+            "full_name"
+        ),
+        pairs(&[("o4", Some("Ann")), ("o3", None), ("o2", None), ("o1", Some("Ann"))])
+    );
+    assert_eq!(
+        ordered(
+            "MATCH Order JOIN Customer ON customer_key == key ORDER BY number DESC LIMIT 2 RETURN *",
+            "number",
+            "name"
+        ),
+        pairs(&[("o4", Some("Ann")), ("o2", Some("Di"))])
+    );
+    let groups = |q: &str, key: &str| -> std::collections::BTreeMap<String, J> {
+        results(q)
+            .iter()
+            .map(|r| {
+                let p = &r["properties"];
+                (
+                    p[key]
+                        .as_str()
+                        .unwrap_or_else(|| panic!("{q}: {p}"))
+                        .to_string(),
+                    p["count"].clone(),
+                )
+            })
+            .collect()
+    };
+    assert_eq!(
+        groups(
+            "MATCH Order JOIN Customer ON customer_key == key GROUP BY customer_key, COUNT(*) RETURN *",
+            "customer_key"
+        ),
+        [("c1".to_string(), json!(2)), ("s2".to_string(), json!(1))].into()
+    );
+    assert_eq!(
+        groups(
+            "MATCH crm_orders JOIN crm_customers ON buyer == cust_id GROUP BY buyer, COUNT(*) RETURN *",
+            "buyer"
+        ),
+        [("c1".to_string(), json!(2))].into()
+    );
 }
 
 /// Two columns claiming one canonical name, and a column whose own name a canonical name takes:
