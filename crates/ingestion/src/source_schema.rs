@@ -35,6 +35,13 @@ pub struct ContainerDiff {
     /// The field list became cut or whole: (old, new).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fields_truncated: Option<(bool, bool)>,
+    /// (field, attribute, old, new) for a field kept under its name whose key, nullability,
+    /// uniqueness, provenance or observed types changed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub field_changes: Vec<(String, String, String, String)>,
+    /// (what, old, new) for the container's unique groups or kind.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub metadata_changes: Vec<(String, String, String)>,
 }
 
 impl ContainerDiff {
@@ -51,6 +58,8 @@ impl ContainerDiff {
             && self.property_changes.is_empty()
             && self.indexes_unknown.is_none()
             && self.fields_truncated.is_none()
+            && self.field_changes.is_empty()
+            && self.metadata_changes.is_empty()
     }
 }
 
@@ -59,6 +68,14 @@ pub struct SchemaDiff {
     pub added_containers: Vec<String>,
     pub removed_containers: Vec<String>,
     pub changed: Vec<ContainerDiff>,
+    /// References as `from(fields) -> to(fields) name`; a redefined one is removed and added.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub added_references: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed_references: Vec<String>,
+    /// (what, old, new) for the source as a whole: its kind or its container list being cut.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub metadata_changes: Vec<(String, String, String)>,
 }
 
 impl SchemaDiff {
@@ -66,6 +83,9 @@ impl SchemaDiff {
         self.added_containers.is_empty()
             && self.removed_containers.is_empty()
             && self.changed.is_empty()
+            && self.added_references.is_empty()
+            && self.removed_references.is_empty()
+            && self.metadata_changes.is_empty()
     }
 }
 
@@ -190,10 +210,44 @@ pub fn diff_metadata(old: &ConnectorMetadata, new: &ConnectorMetadata) -> Schema
         m.containers.iter().map(|c| c.name.clone()).collect()
     };
     let (o, n) = (names(old), names(new));
+    let reference = |r: &crate::connector_bridge::ReferenceInfo| {
+        format!(
+            "{}({}) -> {}({}) {}",
+            r.from_container,
+            r.from_fields.join(","),
+            r.to_container,
+            r.to_fields.join(","),
+            r.name.as_deref().unwrap_or("")
+        )
+    };
+    let (or, nr): (BTreeSet<String>, BTreeSet<String>) = (
+        old.references.iter().map(reference).collect(),
+        new.references.iter().map(reference).collect(),
+    );
+    let mut metadata_changes = Vec::new();
+    for (what, o, n) in [
+        (
+            "kind",
+            old.connector_type.clone(),
+            new.connector_type.clone(),
+        ),
+        (
+            "containers cut",
+            old.truncated.to_string(),
+            new.truncated.to_string(),
+        ),
+    ] {
+        if o != n {
+            metadata_changes.push((what.to_string(), o, n));
+        }
+    }
     let mut diff = SchemaDiff {
         added_containers: n.difference(&o).cloned().collect(),
         removed_containers: o.difference(&n).cloned().collect(),
         changed: Vec::new(),
+        added_references: nr.difference(&or).cloned().collect(),
+        removed_references: or.difference(&nr).cloned().collect(),
+        metadata_changes,
     };
     for nc in &new.containers {
         let Some(oc) = old.containers.iter().find(|c| c.name == nc.name) else {
@@ -246,7 +300,69 @@ pub fn diff_metadata(old: &ConnectorMetadata, new: &ConnectorMetadata) -> Schema
                 })
             })
             .collect();
+        let mut field_changes = Vec::new();
+        for nf in &nc.fields {
+            let Some(of) = oc.fields.iter().find(|f| f.name == nf.name) else {
+                continue;
+            };
+            let observed = |f: &crate::connector_bridge::FieldInfo| {
+                let mut t = f
+                    .profile
+                    .as_ref()
+                    .map(|p| p.types.clone())
+                    .unwrap_or_default();
+                t.sort();
+                t.join(",")
+            };
+            for (what, o, n) in [
+                (
+                    "primary key",
+                    of.is_primary_key.to_string(),
+                    nf.is_primary_key.to_string(),
+                ),
+                ("nullable", of.nullable.to_string(), nf.nullable.to_string()),
+                ("unique", of.is_unique.to_string(), nf.is_unique.to_string()),
+                (
+                    "provenance",
+                    format!("{:?}", of.provenance),
+                    format!("{:?}", nf.provenance),
+                ),
+                ("observed types", observed(of), observed(nf)),
+            ] {
+                if o != n {
+                    field_changes.push((nf.name.clone(), what.to_string(), o, n));
+                }
+            }
+        }
+        let groups = |c: &ContainerInfo| {
+            let mut g: Vec<String> = c
+                .unique_groups
+                .iter()
+                .map(|g| {
+                    let mut g = g.clone();
+                    g.sort();
+                    g.join(",")
+                })
+                .collect();
+            g.sort();
+            g.join(";")
+        };
+        let mut metadata_changes = Vec::new();
+        for (what, o, n) in [
+            ("unique groups", groups(oc), groups(nc)),
+            (
+                "kind",
+                oc.kind.clone().unwrap_or_default(),
+                nc.kind.clone().unwrap_or_default(),
+            ),
+        ] {
+            if o != n {
+                metadata_changes.push((what.to_string(), o, n));
+            }
+        }
         let cd = ContainerDiff {
+            field_changes,
+            metadata_changes,
             added_indexes,
             removed_indexes,
             redefined_indexes,
