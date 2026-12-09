@@ -1,0 +1,9 @@
+{
+  "id": "gov-scope-dependents",
+  "pre_fix_commit": "55a39bd8da07f03335dcc3bcad1e8500dabe436c",
+  "command": "cargo test -p aikoql --bin aikoql a_global_impact",
+  "captured_at": "2026-12-09T11:06:54Z",
+  "captured_head": "55a39bd8da07f03335dcc3bcad1e8500dabe436c",
+  "exit_code": 101,
+  "note": "An untenanted admin's global save named a tenant's views in the global impact report, readable by every user calling the global scope."
+}

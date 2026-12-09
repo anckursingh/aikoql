@@ -1,0 +1,29 @@
+
+running 2 tests
+tools::governance::tests::the_impact_names_what_a_change_breaks --- FAILED
+tools::governance::tests::the_impact_never_names_another_tenants_views --- FAILED
+
+failures:
+
+---- tools::governance::tests::the_impact_names_what_a_change_breaks stdout ----
+
+thread 'tools::governance::tests::the_impact_names_what_a_change_breaks' (32546068) panicked at crates/services/api/mcp/src/tools/governance.rs:141:9:
+assertion `left == right` failed: []
+  left: []
+ right: [("trigger", "0000000027100000000800000000beef"), ("view", "0000000027100000000400000000beef")]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- tools::governance::tests::the_impact_never_names_another_tenants_views stdout ----
+
+thread 'tools::governance::tests::the_impact_never_names_another_tenants_views' (32546069) panicked at crates/services/api/mcp/src/tools/governance.rs:171:9:
+[]
+
+
+failures:
+    tools::governance::tests::the_impact_names_what_a_change_breaks
+    tools::governance::tests::the_impact_never_names_another_tenants_views
+
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 719 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

@@ -1,0 +1,9 @@
+{
+  "id": "gov-diff-classifier",
+  "pre_fix_commit": "f632a8d03eb36a0766184df4e1f8a8c610d47e2c",
+  "command": "cargo test -q -p aikoql-kernel --test ontology_evolution",
+  "captured_at": "2026-12-09T08:09:24Z",
+  "captured_head": "f632a8d03eb36a0766184df4e1f8a8c610d47e2c",
+  "exit_code": 101,
+  "note": "classify() was a stub returning no changes and SemanticVersion parse/next returned None: the table, order, unknown-key, alias-removal and fuzz checks all failed (the archived run is also a clippy-unclean seed literal, fixed in the green commit)."
+}

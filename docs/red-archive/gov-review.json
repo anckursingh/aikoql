@@ -1,0 +1,9 @@
+{
+  "id": "gov-review",
+  "pre_fix_commit": "a6d3e49db6334010c6a6db3d24c095273b6baee4",
+  "command": "cargo test -q -p aikoql-kernel --test ontology_review",
+  "captured_at": "2026-12-09T08:37:37Z",
+  "captured_head": "a6d3e49db6334010c6a6db3d24c095273b6baee4",
+  "exit_code": 101,
+  "note": "Kernel::review and review_state were stubs. The archived fixture also re-created the proposal on retry and left it owner-only, so reviewers hit access denied before the role checks; the green commit writes the retry as the next version and makes the fixture proposal readable, keeping an explicit access-denied case."
+}

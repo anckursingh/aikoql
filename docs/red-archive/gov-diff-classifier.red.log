@@ -1,0 +1,73 @@
+
+running 8 tests
+semantic_versions_parse_strictly_and_step_by_level --- FAILED
+. 2/8
+compatibility_stage_reports_a_breaking_change --- FAILED
+a_relationship_is_keyed_by_name_and_domain --- FAILED
+a_change_names_its_section_element_and_kind --- FAILED
+diff_classification_table --- FAILED
+seeded_fuzz_classification_invariants --- FAILED
+an_unknown_key_change_is_major --- FAILED
+
+failures:
+
+---- semantic_versions_parse_strictly_and_step_by_level stdout ----
+
+thread 'semantic_versions_parse_strictly_and_step_by_level' (32467127) panicked at crates/kernel/tests/ontology_evolution.rs:410:45:
+called `Option::unwrap()` on a `None` value
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- compatibility_stage_reports_a_breaking_change stdout ----
+
+thread 'compatibility_stage_reports_a_breaking_change' (32467123) panicked at crates/kernel/tests/ontology_evolution.rs:379:5:
+[]
+
+---- a_relationship_is_keyed_by_name_and_domain stdout ----
+
+thread 'a_relationship_is_keyed_by_name_and_domain' (32467121) panicked at crates/kernel/tests/ontology_evolution.rs:359:5:
+assertion `left == right` failed: []
+  left: 0
+ right: 1
+
+---- a_change_names_its_section_element_and_kind stdout ----
+
+thread 'a_change_names_its_section_element_and_kind' (32467120) panicked at crates/kernel/tests/ontology_evolution.rs:313:5:
+assertion `left == right` failed
+  left: []
+ right: [("classes", "Customer", Removed, Major), ("classes", "Invoice", Added, Minor), ("metrics", "revenue", Changed, Patch)]
+
+---- diff_classification_table stdout ----
+
+thread 'diff_classification_table' (32467124) panicked at crates/kernel/tests/ontology_evolution.rs:270:9:
+assertion `left == right` failed: class description
+  left: None
+ right: Some(Patch)
+
+---- seeded_fuzz_classification_invariants stdout ----
+
+thread 'seeded_fuzz_classification_invariants' (32467126) panicked at crates/kernel/tests/ontology_evolution.rs:518:13:
+assertion `left == right` failed: round 3: a removal is major
+  left: None
+ right: Some(Major)
+
+---- an_unknown_key_change_is_major stdout ----
+
+thread 'an_unknown_key_change_is_major' (32467122) panicked at crates/kernel/tests/ontology_evolution.rs:392:5:
+assertion `left == right` failed
+  left: None
+ right: Some(Major)
+
+
+failures:
+    a_change_names_its_section_element_and_kind
+    a_relationship_is_keyed_by_name_and_domain
+    an_unknown_key_change_is_major
+    compatibility_stage_reports_a_breaking_change
+    diff_classification_table
+    seeded_fuzz_classification_invariants
+    semantic_versions_parse_strictly_and_step_by_level
+
+test result: FAILED. 1 passed; 7 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test ontology_evolution`
+EXIT=101

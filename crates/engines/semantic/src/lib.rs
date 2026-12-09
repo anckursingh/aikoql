@@ -529,6 +529,23 @@ mod tests {
             props.insert("body".into(), Value::Text(body.into()));
             props
         };
+        let metadata = Metadata {
+            type_name: type_name.into(),
+            tenant: None,
+            schema_version: 1,
+            tags: vec![],
+        };
+        if type_name == "Ontology" {
+            // ontology versions are written only by publication
+            let p = aikoql_kernel::knowledge::governance::Publication::direct(
+                subj.clone(),
+                None,
+                0,
+                metadata,
+                props,
+            );
+            return k.publish_ontology(p).unwrap().koid;
+        }
         k.remember(RememberRequest {
             context: subj.into(),
             koid: None,

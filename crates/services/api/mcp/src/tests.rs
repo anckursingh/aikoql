@@ -565,29 +565,52 @@ fn a_successful_sign_in_resets_the_backoff() {
 fn ag52_login_backoff_survives_restart() {
     let db = tmp_db("ag52-state");
     let state = std::path::PathBuf::from(format!("{db}.login-backoff.json"));
-    let auth =
-        crate::http::AuthResolver::with_state(vec![], Some("pw"), 86400, Some(state.clone()));
+    let resolver =
+        || crate::http::AuthResolver::with_state(vec![], Some("pw"), 86400, Some(state.clone()));
+    let saved = || -> std::collections::HashMap<String, (u32, i64)> {
+        serde_json::from_str(&std::fs::read_to_string(&state).unwrap()).unwrap()
+    };
+    let now = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64
+    };
+    // the saved lock is moved rather than waited for: a restart hashes the admin password
+    // first, which on a slow runner outlasts a one-second lock
+    let lock_until = |until: i64| {
+        let mut fails = saved();
+        fails.get_mut("admin").unwrap().1 = until;
+        std::fs::write(&state, serde_json::to_string(&fails).unwrap()).unwrap();
+    };
+    let auth = resolver();
     for _ in 0..5 {
         assert!(auth.verify("admin", "wrong").is_none());
     }
     assert_eq!(auth.locked_for("admin"), Some(1));
+    assert_eq!(saved()["admin"].0, 5, "the lock is written to the sidecar");
     drop(auth);
 
     // a fresh serve: the persisted state re-arms the backoff
-    let auth2 = crate::http::AuthResolver::with_state(vec![], Some("pw"), 86400, Some(state));
-    assert_eq!(
-        auth2.locked_for("admin"),
-        Some(1),
-        "backoff must survive a restart"
-    );
-    // the lock expires (wall clock, not process lifetime), then the right
-    // password clears the persisted state
-    std::thread::sleep(std::time::Duration::from_millis(1100));
+    lock_until(now() + 60_000);
+    let auth = resolver();
     assert!(
-        auth2.verify("admin", "pw").is_some(),
+        matches!(auth.locked_for("admin"), Some(59..=60)),
+        "backoff must survive a restart: {:?}",
+        auth.locked_for("admin")
+    );
+    drop(auth);
+
+    // a lock that ran out while the server was down has expired (wall clock, not process
+    // lifetime), and the right password then clears the persisted state
+    lock_until(now() - 1);
+    let auth = resolver();
+    assert_eq!(auth.locked_for("admin"), None);
+    assert!(
+        auth.verify("admin", "pw").is_some(),
         "right password clears it"
     );
-    assert_eq!(auth2.locked_for("admin"), None);
+    assert!(!saved().contains_key("admin"));
 }
 
 // AG-52: the per-IP layer — failures from one address lock the address
@@ -1681,7 +1704,9 @@ fn tenant_with_broken_ontology_never_uses_global() {
     let _serial = crate::http::ontology_serial();
     let (k, db) = scope_store("scope-broken", &["broken", "plain"]);
     // a store holding what this build refuses: written before the check, or restored
-    let k = k.with_unvalidated_ontology_writes(true);
+    let k = k
+        .with_unvalidated_ontology_writes(true)
+        .with_ungoverned_ontology_writes(true);
     // a tenant ontology the decoder refuses (an out-of-range limit), stored through the generic path
     crate::tools::tool_remember(
         &k,

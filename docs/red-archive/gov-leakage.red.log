@@ -1,0 +1,25 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.18s
+     Running tests/ontology_governance_leakage.rs (target/debug/deps/ontology_governance_leakage-77240c2406d1a9f8)
+
+running 4 tests
+test a_reader_without_access_reads_no_version ... ok
+test another_tenant_reads_no_version_of_the_history ... ok
+test another_tenant_cannot_tell_a_record_exists ... ok
+test a_decision_never_carries_another_tenants_evidence ... FAILED
+
+failures:
+
+---- a_decision_never_carries_another_tenants_evidence stdout ----
+
+thread 'a_decision_never_carries_another_tenants_evidence' (32691123) panicked at crates/kernel/tests/ontology_governance_leakage.rs:241:10:
+evidence the caller cannot read: Published { koid: KOID(00000000271000000007000000c0ffee), version: 2, semantic_version: "1.0.0", impact: KOID(0000000027100000000a000000c0ffee), decision: KOID(0000000027100000000b000000c0ffee) }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    a_decision_never_carries_another_tenants_evidence
+
+test result: FAILED. 3 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test ontology_governance_leakage`
+EXIT=101

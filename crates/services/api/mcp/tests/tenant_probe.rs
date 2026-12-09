@@ -249,6 +249,8 @@ fn seed_acme(a: &mut Cl, dev: &mut Cl) -> Vec<String> {
             "document_ingest",
             json!({"filename": "acme.txt", "content_base64": DOC_B64}),
         ),
+        // an ontology, with its impact report and decision: what the governance tools read
+        ("discover_ontology", json!({})),
     ] {
         let (err, text) = a.call(tool, args);
         assert!(!err, "seeding {tool}: {text}");
@@ -819,7 +821,7 @@ fn no_tool_returns_or_changes_another_tenants_data() {
                     }
                     let v = match p.as_str() {
                         "koid" | "old" | "from" | "to" | "target" | "source" | "superseded_by"
-                        | "program_koid" => json!(koid),
+                        | "program_koid" | "proposal" => json!(koid),
                         "sources" | "koids" => json!(koids.iter().take(2).collect::<Vec<_>>()),
                         "name" => json!("acme-canary"),
                         "subject" | "tenant" => json!("acme"),

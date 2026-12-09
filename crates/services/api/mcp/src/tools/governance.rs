@@ -1,0 +1,1581 @@
+//! Ontology governance in the server: what a change affects outside the ontology.
+
+use crate::{Kernel, Subject, Value, KOID};
+use aikoql_kernel::knowledge::evolution::{Change, ChangeKind};
+use aikoql_kernel::knowledge::governance::Dependent;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Saved artefacts by kind: the stored type and the fields holding query or prompt text.
+const ARTEFACTS: &[(&str, &str, &[&str])] = &[
+    ("view", "aikoql:view", &["query"]),
+    ("report", "aikoql:report", &["template", "parameters"]),
+    ("agent", "aikoql:agent", &["prompt", "skills", "tools"]),
+    ("program", "aikoql:program", &["body"]),
+    ("workflow", "aikoql:workflow", &["steps"]),
+    ("benchmark", "aikoql:benchmark", &["target_query"]),
+];
+
+/// A trigger names the one class it fires on.
+const TRIGGER: (&str, &str, &str) = ("trigger", "aikoql:trigger", "type_filter");
+
+/// The most dependents one impact report lists.
+pub(crate) const MAX_DEPENDENTS: usize = 500;
+/// The most characters of one field that are read for names.
+const MAX_TEXT: usize = 64 * 1024;
+
+/// The name a query would use for a changed element, if it is one a query can name.
+fn element_name(c: &Change) -> Option<String> {
+    let base = c.element.split(" #").next().unwrap_or(&c.element);
+    let name = match c.section {
+        "relationships" => base.split(" on ").next()?,
+        "mappings" => base.rsplit(" as ").next()?,
+        "classes" | "property_defs" | "terms" | "metrics" | "dimensions" | "rules"
+        | "constraints" => base,
+        _ => return None,
+    };
+    Some(name.to_lowercase())
+}
+
+/// The words of `text` as the query language reads them: identifiers and keywords, never the
+/// inside of a string or a comment. A field holding JSON is read string by string.
+fn words(text: &str, out: &mut BTreeSet<String>) {
+    use aikoql_compiler::parser::lexer::{Lexer, Token};
+    fn lex(s: &str, out: &mut BTreeSet<String>) {
+        let cut: String = s.chars().take(MAX_TEXT).collect();
+        let mut lx = Lexer::new(&cut);
+        // every token consumes at least one character, and an error token is skipped
+        for _ in 0..=cut.chars().count() {
+            match lx.next_token() {
+                Token::Eof => break,
+                _ => {
+                    if let Some(w) = lx.last_word.take() {
+                        out.insert(w.to_lowercase());
+                    }
+                }
+            }
+        }
+    }
+    fn strings(v: &serde_json::Value, out: &mut BTreeSet<String>) {
+        match v {
+            serde_json::Value::String(s) => lex(s, out),
+            serde_json::Value::Array(a) => a.iter().for_each(|x| strings(x, out)),
+            serde_json::Value::Object(o) => o.values().for_each(|x| strings(x, out)),
+            _ => {}
+        }
+    }
+    match serde_json::from_str::<serde_json::Value>(text) {
+        Ok(v @ (serde_json::Value::Array(_) | serde_json::Value::Object(_))) => strings(&v, out),
+        _ => lex(text, out),
+    }
+}
+
+fn field_text(props: &crate::PropertyMap, key: &str) -> Option<String> {
+    match props.get(key) {
+        Some(Value::Text(t)) => Some(t.clone()),
+        Some(v @ (Value::Map(_) | Value::List(_))) => {
+            Some(crate::helpers::value_to_json(v).to_string())
+        }
+        _ => None,
+    }
+}
+
+/// The saved views, reports, agents, programs, workflows, triggers and benchmarks `subject` can
+/// read in the ontology's scope `tenant` (or shared, untenanted) that use an element `changes`
+/// removed or changed, and whether the list was cut. The impact report is readable throughout the
+/// scope, so it never names another scope's objects, whoever saves. A name is matched as the
+/// query language reads it, ignoring case, so a use is reported rather than missed.
+pub(crate) fn dependents(
+    k: &Kernel,
+    subject: &Subject,
+    tenant: Option<&str>,
+    changes: &[Change],
+) -> Result<(Vec<Dependent>, bool), String> {
+    let in_scope = |ko: &crate::KnowledgeObject| {
+        ko.metadata
+            .tenant
+            .as_deref()
+            .is_none_or(|t| Some(t) == tenant)
+    };
+    let mut changed: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for c in changes.iter().filter(|c| c.kind != ChangeKind::Added) {
+        if let Some(name) = element_name(c) {
+            changed
+                .entry(name)
+                .or_default()
+                .insert(format!("{}/{}", c.section, c.element));
+        }
+    }
+    if changed.is_empty() {
+        return Ok((vec![], false));
+    }
+    let mut found = Vec::new();
+    let mut record = |kind: &str, ko: &crate::KnowledgeObject, names: &BTreeSet<String>| {
+        let uses: BTreeSet<String> = names
+            .iter()
+            .filter_map(|n| changed.get(n))
+            .flatten()
+            .cloned()
+            .collect();
+        if !uses.is_empty() {
+            found.push(Dependent {
+                kind: kind.into(),
+                koid: ko.koid,
+                uses: uses.into_iter().collect(),
+            });
+        }
+    };
+    for (kind, ty, fields) in ARTEFACTS {
+        for ko in k.scan_by_type(subject, ty).map_err(|e| e.to_string())? {
+            if !in_scope(&ko) {
+                continue;
+            }
+            let mut names = BTreeSet::new();
+            for f in *fields {
+                if let Some(t) = field_text(&ko.properties, f) {
+                    words(&t, &mut names);
+                }
+            }
+            record(kind, &ko, &names);
+        }
+    }
+    let (kind, ty, field) = TRIGGER;
+    for ko in k.scan_by_type(subject, ty).map_err(|e| e.to_string())? {
+        if !in_scope(&ko) {
+            continue;
+        }
+        if let Some(Value::Text(t)) = ko.properties.get(field) {
+            record(kind, &ko, &BTreeSet::from([t.to_lowercase()]));
+        }
+    }
+    found.sort_by(|a, b| (&a.kind, a.koid).cmp(&(&b.kind, b.koid)));
+    let cut = found.len() > MAX_DEPENDENTS;
+    found.truncate(MAX_DEPENDENTS);
+    Ok((found, cut))
+}
+
+/// POST /api/v1/ontology/rollback, MCP `rollback_ontology`: publish the content of an earlier
+/// version of the scope's saved ontology as its next version. It is checked and versioned like any
+/// save, against the current head named by `expected_version`; no earlier version changes.
+pub(crate) fn tool_rollback_ontology(k: &Kernel, args: &crate::J) -> Result<crate::J, String> {
+    crate::session::reject_empty_tenant(args)?;
+    let tenant = args.get("tenant").and_then(|t| t.as_str());
+    let to = args
+        .get("to_version")
+        .and_then(|v| v.as_u64())
+        .ok_or("missing argument: to_version (the version to reinstate)")?;
+    let (head, _) = crate::http::active_ontology_for(k, tenant)
+        .filter(|(_, source)| *source == "manual")
+        .ok_or("not found: no saved ontology in this scope to roll back")?;
+    if to == 0 || to >= head.version {
+        return Err(format!(
+            "to_version must name an earlier version than the current {}",
+            head.version
+        ));
+    }
+    let mut subject = crate::session::subject_of(args);
+    subject.tenant = tenant.map(str::to_string);
+    let earlier = k
+        .history(subject, &head.koid)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .find(|(_, ko)| ko.version == to)
+        .map(|(_, ko)| ko)
+        .ok_or_else(|| format!("version {to} of this ontology does not exist"))?;
+    let mut content = earlier.properties;
+    // the server sets these again for the new version
+    for key in ["semantic_version", "origin", "origin_inferred"] {
+        content.remove(key);
+    }
+    let mut save = args.clone();
+    save["definition"] = crate::helpers::value_to_json(&Value::Map(content));
+    crate::tools::save_ontology(k, &save, crate::tools::SaveOp::Rollback(to))
+}
+
+/// The most versions one history page lists.
+const MAX_HISTORY: u64 = 1000;
+/// The longest a certification holds, in days.
+const MAX_VALID_DAYS: u64 = 3650;
+const DAY_MILLIS: u64 = 86_400_000;
+
+/// The scope's active ontology and the caller, confined to the scope's tenant.
+fn scope(k: &Kernel, args: &crate::J) -> Result<(crate::KnowledgeObject, Subject), String> {
+    crate::session::reject_empty_tenant(args)?;
+    let tenant = args.get("tenant").and_then(|t| t.as_str());
+    let (head, _) = crate::http::active_ontology_for(k, tenant)
+        .ok_or("not found: no ontology in this scope")?;
+    let mut subject = crate::session::subject_of(args);
+    subject.tenant = tenant.map(str::to_string);
+    Ok((head, subject))
+}
+
+fn opt_u64(args: &crate::J, key: &str) -> Result<Option<u64>, String> {
+    match args.get(key) {
+        None | Some(crate::J::Null) => Ok(None),
+        Some(v) => v
+            .as_u64()
+            .map(Some)
+            .ok_or_else(|| format!("bad {key}: a whole number")),
+    }
+}
+
+fn opt_text(args: &crate::J, key: &str) -> Option<String> {
+    args.get(key)
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+fn req_text(args: &crate::J, key: &str) -> Result<String, String> {
+    opt_text(args, key).ok_or_else(|| format!("missing argument: {key}"))
+}
+
+fn koid_arg(args: &crate::J, key: &str) -> Result<KOID, String> {
+    KOID::from_hex(&req_text(args, key)?).map_err(|_| format!("bad {key}: not an object id"))
+}
+
+fn evidence(args: &crate::J) -> Result<Vec<KOID>, String> {
+    let bad = || "bad evidence: a list of object ids".to_string();
+    match args.get("evidence") {
+        None | Some(crate::J::Null) => Ok(vec![]),
+        Some(crate::J::Array(ids)) => ids
+            .iter()
+            .map(|id| {
+                id.as_str()
+                    .and_then(|h| KOID::from_hex(h).ok())
+                    .ok_or_else(bad)
+            })
+            .collect(),
+        Some(_) => Err(bad()),
+    }
+}
+
+/// A governance record as the caller reads it: its properties and its id.
+fn record_json(ko: &crate::KnowledgeObject) -> crate::J {
+    let mut out = crate::helpers::value_to_json(&Value::Map(ko.properties.clone()));
+    out["koid"] = serde_json::json!(ko.koid.to_hex());
+    out
+}
+
+fn int(ko: &crate::KnowledgeObject, key: &str) -> Option<u64> {
+    match ko.properties.get(key) {
+        Some(Value::Int(v)) => u64::try_from(*v).ok(),
+        _ => None,
+    }
+}
+
+fn text(ko: &crate::KnowledgeObject, key: &str) -> Option<String> {
+    match ko.properties.get(key) {
+        Some(Value::Text(t)) => Some(t.clone()),
+        _ => None,
+    }
+}
+
+/// The records of type `ty` the caller reads that point at `ontology` by `rel`, keyed by the
+/// version they name in `version_key`.
+fn records_by_version(
+    k: &Kernel,
+    subject: &Subject,
+    ontology: &KOID,
+    rel: &str,
+    ty: &str,
+    owner_key: &str,
+    version_key: &str,
+) -> Result<BTreeMap<u64, crate::KnowledgeObject>, String> {
+    let hex = ontology.to_hex();
+    let mut out = BTreeMap::new();
+    let edges = k
+        .readable_edges(
+            subject,
+            ontology,
+            Some(rel),
+            aikoql_kernel::Direction::Inbound,
+        )
+        .map_err(|e| e.to_string())?;
+    for (_, id) in edges {
+        let Ok(ko) = k.get(subject.clone(), &id) else {
+            continue;
+        };
+        // an edge anyone may write names only what it says it names
+        if ko.metadata.type_name != ty || text(&ko, owner_key).as_deref() != Some(&hex) {
+            continue;
+        }
+        if let Some(v) = int(&ko, version_key) {
+            out.insert(v, ko);
+        }
+    }
+    Ok(out)
+}
+
+/// POST /api/v1/ontology/history, MCP `ontology_history`: the scope's ontology versions, newest
+/// first, each with its impact report and decision. `limit` (1 to 1000, default 100) and `before`
+/// (a version) page through them; `version` reads one version with its definition.
+pub(crate) fn tool_ontology_history(k: &Kernel, args: &crate::J) -> Result<crate::J, String> {
+    use aikoql_kernel::knowledge::governance::{DECIDES, DECISION_TYPE, DESCRIBES, IMPACT_TYPE};
+    let (head, subject) = scope(k, args)?;
+    let limit = opt_u64(args, "limit")?.unwrap_or(100);
+    if !(1..=MAX_HISTORY).contains(&limit) {
+        return Err(format!("bad limit: 1 to {MAX_HISTORY}"));
+    }
+    let before = opt_u64(args, "before")?;
+    if before == Some(0) {
+        return Err("bad before: a version, from 1".into());
+    }
+    let only = opt_u64(args, "version")?;
+    let mut versions = k
+        .history(subject.clone(), &head.koid)
+        .map_err(|e| e.to_string())?;
+    versions.retain(|(_, ko)| {
+        only.is_none_or(|v| ko.version == v) && before.is_none_or(|b| ko.version < b)
+    });
+    if let Some(v) = only {
+        if versions.is_empty() {
+            return Err(format!("not found: version {v} of this ontology"));
+        }
+    }
+    versions.reverse();
+    let more = versions.len() as u64 > limit;
+    versions.truncate(limit as usize);
+    let mut impacts = records_by_version(
+        k,
+        &subject,
+        &head.koid,
+        DESCRIBES,
+        IMPACT_TYPE,
+        "ontology",
+        "ontology_version",
+    )?;
+    let mut decisions = records_by_version(
+        k,
+        &subject,
+        &head.koid,
+        DECIDES,
+        DECISION_TYPE,
+        "target",
+        "target_version",
+    )?;
+    let listed: Vec<crate::J> = versions
+        .into_iter()
+        .map(|(committed_at, ko)| {
+            let mut entry = serde_json::json!({
+                "version": ko.version,
+                "semantic_version": text(&ko, "semantic_version"),
+                "committed_at": committed_at,
+                "impact": impacts.remove(&ko.version).as_ref().map(record_json),
+                "decision": decisions.remove(&ko.version).as_ref().map(record_json),
+            });
+            if only.is_some() {
+                entry["definition"] = crate::helpers::value_to_json(&Value::Map(ko.properties));
+            }
+            entry
+        })
+        .collect();
+    Ok(serde_json::json!({
+        "koid": head.koid.to_hex(),
+        "versions": listed,
+        "more": more,
+    }))
+}
+
+/// An element's certification, with the level its newest record gave it.
+fn status_json(
+    k: &Kernel,
+    subject: &Subject,
+    section: &str,
+    element: &str,
+    s: &aikoql_kernel::knowledge::governance::CertificationStatus,
+) -> crate::J {
+    let level = s
+        .record
+        .and_then(|r| k.get(subject.clone(), &r).ok())
+        .and_then(|ko| text(&ko, "level"))
+        .filter(|l| !l.is_empty());
+    serde_json::json!({
+        "section": section,
+        "element": element,
+        "state": s.state,
+        "level": level,
+        "record": s.record.map(|r| r.to_hex()),
+        "ontology_version": s.ontology_version,
+        "expires_at": s.expires_at,
+        "diagnostics": s.diagnostics,
+    })
+}
+
+/// POST /api/v1/ontology/certification, MCP `certification_status`: one element's certification
+/// as of now (`section` and `element`), or every element of the scope's ontology that has a
+/// certification record.
+pub(crate) fn tool_certification_status(k: &Kernel, args: &crate::J) -> Result<crate::J, String> {
+    let (head, subject) = scope(k, args)?;
+    let status = |section: &str, element: &str| {
+        k.certification(&subject, &head.koid, section, element)
+            .map(|s| status_json(k, &subject, section, element, &s))
+            .map_err(|e| e.to_string())
+    };
+    match (opt_text(args, "section"), opt_text(args, "element")) {
+        (Some(section), Some(element)) => status(&section, &element),
+        (None, None) => {
+            let listed = k
+                .certifications(&subject, &head.koid)
+                .map_err(|e| e.to_string())?
+                .iter()
+                .map(|(s, e, st)| status_json(k, &subject, s, e, st))
+                .collect::<Vec<_>>();
+            Ok(serde_json::json!({ "koid": head.koid.to_hex(), "certifications": listed }))
+        }
+        _ => Err("missing argument: section and element go together".into()),
+    }
+}
+
+/// POST /api/v1/ontology/certify, MCP `certify_element`: certify, renew or revoke one element of
+/// the scope's ontology. Certify and renew hold for `valid_for_days` (1 to 3650).
+pub(crate) fn tool_certify_element(k: &Kernel, args: &crate::J) -> Result<crate::J, String> {
+    let out = tool_certify_element_inner(k, args);
+    crate::observability::record_governance("certify", out.is_ok());
+    out
+}
+
+fn tool_certify_element_inner(k: &Kernel, args: &crate::J) -> Result<crate::J, String> {
+    use aikoql_kernel::knowledge::governance::{Certification, CertificationKind};
+    let (head, subject) = scope(k, args)?;
+    let section = req_text(args, "section")?;
+    let element = req_text(args, "element")?;
+    let kind = CertificationKind::from_text(&req_text(args, "kind")?)
+        .ok_or("bad kind: certify, renew or revoke")?;
+    let valid_for_millis = match kind {
+        CertificationKind::Revoke => 0,
+        CertificationKind::Certify | CertificationKind::Renew => {
+            let days = opt_u64(args, "valid_for_days")?.ok_or_else(|| {
+                format!("missing argument: valid_for_days (1 to {MAX_VALID_DAYS})")
+            })?;
+            if !(1..=MAX_VALID_DAYS).contains(&days) {
+                return Err(format!("bad valid_for_days: 1 to {MAX_VALID_DAYS}"));
+            }
+            days * DAY_MILLIS
+        }
+    };
+    let out = k
+        .certify(Certification {
+            context: subject.clone().into(),
+            ontology: head.koid,
+            section: section.clone(),
+            element: element.clone(),
+            kind,
+            level: opt_text(args, "level").unwrap_or_default(),
+            rationale: opt_text(args, "rationale"),
+            evidence: evidence(args)?,
+            valid_for_millis,
+        })
+        .map_err(|e| e.to_string())?;
+    let status = k
+        .certification(&subject, &head.koid, &section, &element)
+        .map_err(|e| e.to_string())?;
+    Ok(serde_json::json!({
+        "record": out.record.to_hex(),
+        "status": status_json(k, &subject, &section, &element, &status),
+    }))
+}
+
+/// POST /api/v1/ontology/review, MCP `review_proposal`: ask for a proposal's review, approve it
+/// or reject it.
+pub(crate) fn tool_review_proposal(k: &Kernel, args: &crate::J) -> Result<crate::J, String> {
+    let out = tool_review_proposal_inner(k, args);
+    crate::observability::record_governance("review", out.is_ok());
+    out
+}
+
+fn tool_review_proposal_inner(k: &Kernel, args: &crate::J) -> Result<crate::J, String> {
+    use aikoql_kernel::knowledge::governance::{Review, ReviewKind};
+    crate::session::reject_empty_tenant(args)?;
+    let target = koid_arg(args, "proposal")?;
+    let kind = ReviewKind::from_text(&req_text(args, "kind")?)
+        .ok_or("bad kind: request_review, approve or reject")?;
+    let mut subject = crate::session::subject_of(args);
+    subject.tenant = args
+        .get("tenant")
+        .and_then(|t| t.as_str())
+        .map(str::to_string);
+    let out = k
+        .review(Review {
+            context: subject.into(),
+            target,
+            kind,
+            rationale: opt_text(args, "rationale"),
+            evidence: evidence(args)?,
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(serde_json::json!({ "decision": out.decision.to_hex(), "state": out.state }))
+}
+
+/// POST /api/v1/ontology/adopt, MCP `adopt_term`: put an approved term proposal into the scope's
+/// ontology as its next version, with the meaning `refers_to` gives it.
+pub(crate) fn tool_adopt_term(k: &Kernel, args: &crate::J) -> Result<crate::J, String> {
+    let out = tool_adopt_term_inner(k, args);
+    crate::observability::record_governance("adopt", out.is_ok());
+    out
+}
+
+fn tool_adopt_term_inner(k: &Kernel, args: &crate::J) -> Result<crate::J, String> {
+    use aikoql_kernel::knowledge::definitions::SemanticRef;
+    use aikoql_kernel::knowledge::governance::Adoption;
+    let (head, subject) = scope(k, args)?;
+    let proposal = koid_arg(args, "proposal")?;
+    let refers_to = args
+        .get("refers_to")
+        .ok_or("missing argument: refers_to (what the term means)")?;
+    let refers_to = crate::helpers::json_to_value(refers_to)
+        .and_then(|v| SemanticRef::from_value(&v).map_err(|e| e.to_string()))
+        .map_err(|e| format!("bad refers_to: {e}"))?;
+    let out = k
+        .adopt_term(Adoption {
+            context: subject.into(),
+            ontology: head.koid,
+            proposal,
+            refers_to,
+            description: opt_text(args, "description"),
+            rationale: opt_text(args, "rationale"),
+        })
+        .map_err(|e| e.to_string())?;
+    crate::http::refresh_ontologies(k);
+    Ok(serde_json::json!({
+        "koid": out.koid.to_hex(),
+        "version": out.version,
+        "semantic_version": out.semantic_version,
+        "impact": out.impact.to_hex(),
+        "decision": out.decision.to_hex(),
+    }))
+}
+
+#[cfg(test)]
+mod real_world;
+
+#[cfg(test)]
+mod tests {
+    use crate::sources::testkit::kernel;
+    use crate::tools::{tool_deploy_trigger, tool_deploy_view, tool_save_ontology};
+    use crate::{Kernel, Value, KOID};
+    use serde_json::json;
+
+    fn admin(tenant: Option<&str>) -> serde_json::Value {
+        let mut a = json!({"subject": "admin", "roles": ["admin"]});
+        if let Some(t) = tenant {
+            a["tenant"] = json!(t);
+        }
+        a
+    }
+
+    fn with(base: &serde_json::Value, extra: serde_json::Value) -> serde_json::Value {
+        let mut a = base.clone();
+        for (k, v) in extra.as_object().unwrap() {
+            a[k] = v.clone();
+        }
+        a
+    }
+
+    fn view(k: &Kernel, tenant: Option<&str>, name: &str, query: &str) -> String {
+        tool_deploy_view(
+            k,
+            &with(&admin(tenant), json!({"name": name, "query": query})),
+        )
+        .unwrap()["koid"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    }
+
+    fn save(
+        k: &Kernel,
+        tenant: Option<&str>,
+        classes: &[&str],
+        expected: Option<u64>,
+    ) -> serde_json::Value {
+        let classes: Vec<_> = classes.iter().map(|c| json!({"name": c})).collect();
+        let mut a = with(
+            &admin(tenant),
+            json!({"definition": {"namespace": "shop", "version": "1", "classes": classes}}),
+        );
+        if let Some(v) = expected {
+            a["expected_version"] = json!(v);
+        }
+        tool_save_ontology(k, &a).unwrap()
+    }
+
+    /// `(kind, koid, uses)` of every dependent in the impact report `out` names.
+    fn reported(k: &Kernel, out: &serde_json::Value) -> (Vec<(String, String, Vec<String>)>, bool) {
+        let id = KOID::from_hex(out["impact"].as_str().unwrap()).unwrap();
+        let ko = k
+            .get(crate::Subject::with_roles("admin", &["admin"]), &id)
+            .unwrap();
+        let Some(Value::List(deps)) = ko.properties.get("dependents") else {
+            panic!("dependents")
+        };
+        let text = |v: Option<&Value>| match v {
+            Some(Value::Text(t)) => t.clone(),
+            other => panic!("{other:?}"),
+        };
+        let deps = deps
+            .iter()
+            .map(|d| {
+                let Value::Map(m) = d else {
+                    panic!("a dependent")
+                };
+                let Some(Value::List(uses)) = m.get("uses") else {
+                    panic!("uses")
+                };
+                (
+                    text(m.get("kind")),
+                    text(m.get("koid")),
+                    uses.iter().map(|u| text(Some(u))).collect(),
+                )
+            })
+            .collect();
+        let cut = matches!(
+            ko.properties.get("dependents_truncated"),
+            Some(Value::Bool(true))
+        );
+        (deps, cut)
+    }
+
+    /// A view and a trigger that use a removed class are named in the impact report; a view that
+    /// does not, or that only mentions the name inside a string, is not.
+    #[test]
+    fn the_impact_names_what_a_change_breaks() {
+        let _serial = crate::http::ontology_serial();
+        let k = kernel();
+        let first = save(&k, None, &["Customer", "Order"], None);
+        let uses = view(&k, None, "big_customers", "MATCH Customer RETURN *");
+        let unrelated = view(&k, None, "orders", "MATCH Order RETURN *");
+        let quoted = view(
+            &k,
+            None,
+            "quoted",
+            "MATCH Order WHERE note = \"Customer\" RETURN *",
+        );
+        let program = view(&k, None, "program", "MATCH Order RETURN *");
+        let trigger = tool_deploy_trigger(
+            &k,
+            &with(
+                &admin(None),
+                json!({"name": "on_customer", "event_kind": "created", "type_filter": "Customer", "program_koid": program}),
+            ),
+        )
+        .unwrap()["koid"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let next = save(&k, None, &["Order"], first["version"].as_u64());
+        let (deps, cut) = reported(&k, &next);
+        assert!(!cut);
+        let mut named: Vec<_> = deps
+            .iter()
+            .map(|(kind, koid, _)| (kind.clone(), koid.clone()))
+            .collect();
+        named.sort();
+        let mut want = vec![("trigger".to_string(), trigger), ("view".to_string(), uses)];
+        want.sort();
+        assert_eq!(named, want, "{deps:?}");
+        assert!(
+            deps.iter()
+                .all(|(_, _, u)| u == &vec!["classes/Customer".to_string()]),
+            "{deps:?}"
+        );
+        assert!(!deps
+            .iter()
+            .any(|(_, koid, _)| *koid == unrelated || *koid == quoted));
+        let impact = KOID::from_hex(next["impact"].as_str().unwrap()).unwrap();
+        let ko = k
+            .get(crate::Subject::with_roles("admin", &["admin"]), &impact)
+            .unwrap();
+        assert!(
+            matches!(ko.properties.get("diagnostics"), Some(Value::List(c)) if c.contains(&Value::Text("ONT-COMPAT-003".into()))),
+            "a broken dependent is reported"
+        );
+    }
+
+    /// Rediscovery reports what its change breaks too: a class gone from the store takes it out of
+    /// the discovered ontology, and the view that reads it is named in the impact report.
+    #[test]
+    fn a_rediscovery_names_what_it_breaks() {
+        use crate::tools::tool_discover_ontology;
+        let _serial = crate::http::ontology_serial();
+        let k = kernel();
+        let root = crate::Subject::with_roles("admin", &["admin"]);
+        let store = |ty: &str| {
+            let mut r = crate::RememberRequest::create(
+                root.clone(),
+                crate::Metadata {
+                    type_name: ty.into(),
+                    tenant: None,
+                    schema_version: 1,
+                    tags: vec![],
+                },
+            );
+            r.properties
+                .insert("name".into(), Value::Text(format!("a {ty}")));
+            k.remember(r).unwrap().koid
+        };
+        let customer = store("Customer");
+        store("Order");
+        let first = tool_discover_ontology(&k, &admin(None)).unwrap();
+        assert_eq!(first["saved"], true, "{first}");
+        let uses = view(&k, None, "big_customers", "MATCH Customer RETURN *");
+        k.forget(
+            root.clone(),
+            &customer,
+            crate::ForgetMode::Tombstone,
+            None,
+            None,
+        )
+        .unwrap();
+        let next = tool_discover_ontology(&k, &admin(None)).unwrap();
+        assert_eq!(next["changed"], true, "{next}");
+        let (deps, _) = reported(&k, &next);
+        assert_eq!(
+            deps,
+            vec![(
+                "view".to_string(),
+                uses,
+                // the class and the native mapping discovery wrote for it both went
+                vec![
+                    "classes/Customer".to_string(),
+                    "mappings/native as Customer".to_string()
+                ]
+            )],
+        );
+    }
+
+    /// A rename keeps the old name as an alias, but queries do not resolve aliases yet: the view
+    /// that reads the old name is still reported as broken.
+    #[test]
+    fn a_rename_still_names_the_readers_of_the_old_name() {
+        let _serial = crate::http::ontology_serial();
+        let k = kernel();
+        let first = save(&k, None, &["Customer", "Order"], None);
+        let uses = view(&k, None, "big_customers", "MATCH Customer RETURN *");
+        let a = with(
+            &admin(None),
+            json!({"expected_version": first["version"], "definition": {
+                "namespace": "shop", "version": "1",
+                "classes": [{"name": "Client"}, {"name": "Order"}],
+                "terms": [{"id": "customer", "label": "Customer", "refers_to": {"kind": "class", "class": "Client"},
+                           "status": "deprecated"}]}}),
+        );
+        let next = tool_save_ontology(&k, &a).unwrap();
+        assert!(
+            next["semantic_version"]
+                .as_str()
+                .is_some_and(|v| v.starts_with("2.")),
+            "{next}"
+        );
+        let (deps, _) = reported(&k, &next);
+        assert!(
+            deps.iter()
+                .any(|(kind, koid, _)| kind == "view" && *koid == uses),
+            "{deps:?}"
+        );
+    }
+
+    /// A tenant's impact report never names another tenant's views.
+    #[test]
+    fn the_impact_never_names_another_tenants_views() {
+        let _serial = crate::http::ontology_serial();
+        let k = kernel();
+        let first = save(&k, Some("acme"), &["Customer", "Order"], None);
+        let own = view(&k, Some("acme"), "mine", "MATCH Customer RETURN *");
+        let other = view(&k, Some("globex"), "theirs", "MATCH Customer RETURN *");
+        let next = save(&k, Some("acme"), &["Order"], first["version"].as_u64());
+        let (deps, _) = reported(&k, &next);
+        let koids: Vec<_> = deps.iter().map(|(_, koid, _)| koid.clone()).collect();
+        assert!(koids.contains(&own), "{deps:?}");
+        assert!(!koids.contains(&other), "another tenant's view: {deps:?}");
+    }
+
+    /// Seeded fuzz: any text, JSON or not, with quotes, comments and any characters, is read without
+    /// a panic, and never reports a word that only appears inside a string.
+    #[test]
+    fn the_word_reader_takes_any_text() {
+        let alphabet: Vec<char> = "ab Zq_\"'{}[]:,-/*#\n\\é😀0".chars().collect();
+        // a seeded linear congruential generator: the same rounds every run
+        let mut state: u64 = 0x0060_7e44;
+        let mut next = |n: usize| {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 33) as usize % n
+        };
+        for round in 0..3000 {
+            let len = next(200);
+            let text: String = (0..len).map(|_| alphabet[next(alphabet.len())]).collect();
+            let mut out = std::collections::BTreeSet::new();
+            super::words(&text, &mut out);
+            let quoted = format!("MATCH a WHERE b = \"zqhidden{round}\" RETURN *");
+            let mut out = std::collections::BTreeSet::new();
+            super::words(&quoted, &mut out);
+            assert!(
+                !out.iter().any(|w| w.starts_with("zqhidden")),
+                "round {round}: {out:?}"
+            );
+        }
+    }
+
+    /// The list is bounded, and the report says it was cut.
+    #[test]
+    fn the_dependents_list_is_bounded() {
+        let _serial = crate::http::ontology_serial();
+        let k = kernel();
+        let first = save(&k, None, &["Customer", "Order"], None);
+        for i in 0..=super::MAX_DEPENDENTS {
+            view(&k, None, &format!("v{i}"), "MATCH Customer RETURN *");
+        }
+        let next = save(&k, None, &["Order"], first["version"].as_u64());
+        let (deps, cut) = reported(&k, &next);
+        assert_eq!(deps.len(), super::MAX_DEPENDENTS);
+        assert!(cut);
+    }
+
+    /// Every stored version of `koids`, as it reads back: what no later operation may change.
+    type Versions = Vec<(String, u64, u64, crate::PropertyMap, crate::Metadata)>;
+
+    fn versions(k: &Kernel, koids: &[KOID]) -> Versions {
+        let admin = crate::Subject::with_roles("admin", &["admin"]);
+        let mut out = Vec::new();
+        for koid in koids {
+            for (ts, ko) in k.history(admin.clone(), koid).unwrap() {
+                let at = k
+                    .get_at(admin.clone(), koid, ts)
+                    .expect("readable at its time");
+                assert_eq!(at.properties, ko.properties, "get_at and history agree");
+                out.push((koid.to_hex(), ts, ko.version, ko.properties, ko.metadata));
+            }
+        }
+        out
+    }
+
+    /// A published version, its impact report and its decision read back the same after every
+    /// other write path is tried on them, after purge, compaction and a checkpoint, after a later
+    /// publication and after a restart.
+    #[test]
+    fn published_version_never_mutates() {
+        use aikoql_kernel::{
+            Evidence, EvidenceMethod, ForgetMode, LifecycleState, MergeRequest, Origin,
+            SupersedeRequest,
+        };
+        let _serial = crate::http::ontology_serial();
+        let db = std::env::temp_dir().join(format!("aikoql-gov-immutable-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&db);
+        let open = || {
+            let engine = std::sync::Arc::new(
+                aikoql_storage_v2::AikoqlStorageEngineV2::open(&db).expect("open store"),
+            );
+            let k = Kernel::open(engine.clone(), std::sync::Arc::new(crate::SystemClock), 0)
+                .expect("open kernel");
+            (k, engine)
+        };
+        let (k, engine) = open();
+        let mut out = save(&k, None, &["A"], None);
+        let koid = KOID::from_hex(out["koid"].as_str().unwrap()).unwrap();
+        let mut records = vec![koid];
+        for classes in [vec!["A", "B"], vec!["A", "B", "C"], vec!["A", "C"]] {
+            records.push(KOID::from_hex(out["impact"].as_str().unwrap()).unwrap());
+            records.push(KOID::from_hex(out["decision"].as_str().unwrap()).unwrap());
+            out = save(&k, None, &classes, out["version"].as_u64());
+        }
+        let before = versions(&k, &records);
+        assert_eq!(before.iter().filter(|v| v.0 == koid.to_hex()).count(), 4);
+
+        let admin = crate::Subject::with_roles("admin", &["admin"]);
+        let ev = || Evidence::new("doc/review.md", EvidenceMethod::DocExtraction);
+        for target in &records {
+            let head = k.get(admin.clone(), target).unwrap();
+            let mut r = aikoql_kernel::RememberRequest::update(
+                admin.clone(),
+                *target,
+                head.metadata.clone(),
+            );
+            r.properties = head.properties.clone();
+            r.properties
+                .insert("namespace".into(), Value::Text("changed".into()));
+            r.expected_version = Some(head.version);
+            let attempts: Vec<(&str, Result<(), String>)> = vec![
+                (
+                    "remember",
+                    k.remember(r.clone()).map(drop).map_err(|e| e.to_string()),
+                ),
+                (
+                    "transact",
+                    k.transact(vec![aikoql_kernel::TransactionOp::new(admin.clone(), r)])
+                        .map(drop)
+                        .map_err(|e| e.to_string()),
+                ),
+                (
+                    "tombstone",
+                    k.forget(admin.clone(), target, ForgetMode::Tombstone, None, None)
+                        .map(drop)
+                        .map_err(|e| e.to_string()),
+                ),
+                (
+                    "erase",
+                    k.forget(admin.clone(), target, ForgetMode::Erase, None, None)
+                        .map(drop)
+                        .map_err(|e| e.to_string()),
+                ),
+                (
+                    "erase_many",
+                    k.erase_many(admin.clone(), &[*target])
+                        .pop()
+                        .unwrap()
+                        .1
+                        .map(drop)
+                        .map_err(|e| e.to_string()),
+                ),
+                ("supersede", {
+                    let mut sup = SupersedeRequest::new(
+                        admin.clone(),
+                        *target,
+                        head.metadata.type_name.clone(),
+                    );
+                    sup.properties = head.properties.clone();
+                    sup.evidence = vec![ev()];
+                    k.supersede(sup).map(drop).map_err(|e| e.to_string())
+                }),
+                ("merge", {
+                    let mut m = MergeRequest::new(
+                        admin.clone(),
+                        head.metadata.type_name.clone(),
+                        records[..2].to_vec(),
+                    );
+                    m.properties = Some(head.properties.clone());
+                    m.evidence = vec![ev()];
+                    k.merge(m).map(drop).map_err(|e| e.to_string())
+                }),
+                (
+                    "evolve",
+                    k.evolve(
+                        admin.clone(),
+                        target,
+                        LifecycleState::Active,
+                        Origin::System,
+                        None,
+                        None,
+                    )
+                    .map(drop)
+                    .map_err(|e| e.to_string()),
+                ),
+            ];
+            for (what, r) in attempts {
+                assert!(
+                    r.is_err(),
+                    "{what} on {} went through",
+                    head.metadata.type_name
+                );
+            }
+        }
+        use aikoql_storage_v2::engine::StorageAdminApi;
+        engine.storage_purge().expect("purge");
+        engine.storage_compact().expect("compact");
+        engine.storage_checkpoint().expect("checkpoint");
+        assert_eq!(
+            versions(&k, &records),
+            before,
+            "a write path or compaction changed history"
+        );
+
+        let later = save(&k, None, &["A"], out["version"].as_u64());
+        assert_eq!(later["semantic_version"], "3.0.0", "{later}");
+        let mut after = versions(&k, &records);
+        after.retain(|v| !(v.0 == koid.to_hex() && v.2 == 5));
+        assert_eq!(
+            after, before,
+            "a later publication changed an earlier version"
+        );
+
+        drop(k);
+        drop(engine);
+        let (k, _engine) = open();
+        let mut reopened = versions(&k, &records);
+        reopened.retain(|v| !(v.0 == koid.to_hex() && v.2 == 5));
+        assert_eq!(reopened, before, "history changed across a restart");
+        drop(k);
+        let _ = std::fs::remove_dir_all(&db);
+    }
+
+    fn classes_of(k: &Kernel, koid: &str) -> Vec<String> {
+        let ko = k
+            .get(
+                crate::Subject::with_roles("admin", &["admin"]),
+                &KOID::from_hex(koid).unwrap(),
+            )
+            .unwrap();
+        let def = aikoql_kernel::OntologyDef::from_property_map(&ko.properties).unwrap();
+        def.classes.keys().cloned().collect()
+    }
+
+    /// A rollback is a new version holding an earlier version's content, with its own semantic
+    /// version, impact report and decision; every earlier version stays as it was.
+    #[test]
+    fn rollback_is_new_version() {
+        use super::tool_rollback_ontology;
+        let _serial = crate::http::ontology_serial();
+        let k = kernel();
+        let v1 = save(&k, None, &["A"], None);
+        let v2 = save(&k, None, &["A", "B"], v1["version"].as_u64());
+        let v3 = save(&k, None, &["A", "B", "C"], v2["version"].as_u64());
+        assert_eq!(v3["semantic_version"], "1.2.0");
+        let koid = v1["koid"].as_str().unwrap().to_string();
+        let ids = |o: &serde_json::Value| KOID::from_hex(o["impact"].as_str().unwrap()).unwrap();
+        let records = [KOID::from_hex(&koid).unwrap(), ids(&v1), ids(&v2), ids(&v3)];
+        let before = versions(&k, &records);
+
+        let refused = |a: serde_json::Value, what: &str| {
+            let e = tool_rollback_ontology(&k, &with(&admin(None), a)).expect_err(what);
+            assert!(!e.is_empty(), "{what}");
+        };
+        refused(json!({"to_version": 1}), "names no expected version");
+        refused(
+            json!({"to_version": 1, "expected_version": 2}),
+            "a stale head",
+        );
+        refused(
+            json!({"to_version": 9, "expected_version": 3}),
+            "a version that does not exist",
+        );
+        refused(
+            json!({"to_version": 3, "expected_version": 3}),
+            "the head itself",
+        );
+        assert_eq!(versions(&k, &records), before, "a refused rollback wrote");
+
+        let out = tool_rollback_ontology(
+            &k,
+            &with(
+                &admin(None),
+                json!({"to_version": 1, "expected_version": 3, "rationale": "B and C were wrong"}),
+            ),
+        )
+        .unwrap();
+        assert_eq!(out["koid"], koid.as_str());
+        assert_eq!(out["version"], 4, "{out}");
+        assert_eq!(
+            out["semantic_version"], "2.0.0",
+            "removing B and C is major: {out}"
+        );
+        assert_eq!(classes_of(&k, &koid), vec!["A".to_string()]);
+        let admin_s = crate::Subject::with_roles("admin", &["admin"]);
+        let impact = k.get(admin_s.clone(), &ids(&out)).unwrap();
+        assert_eq!(
+            impact.properties.get("rolled_back_from"),
+            Some(&Value::Int(1))
+        );
+        let decision = k
+            .get(
+                admin_s,
+                &KOID::from_hex(out["decision"].as_str().unwrap()).unwrap(),
+            )
+            .unwrap();
+        assert_eq!(
+            decision.properties.get("kind"),
+            Some(&Value::Text("rollback".into()))
+        );
+        assert_eq!(
+            decision.properties.get("rationale"),
+            Some(&Value::Text("B and C were wrong".into()))
+        );
+        let mut after = versions(&k, &records);
+        after.retain(|v| !(v.0 == koid && v.2 == 4));
+        assert_eq!(after, before, "a rollback changed history");
+    }
+
+    /// A rollback reaches only the caller's own tenant's ontology.
+    #[test]
+    fn a_rollback_stays_in_its_tenant() {
+        use super::tool_rollback_ontology;
+        let _serial = crate::http::ontology_serial();
+        let k = kernel();
+        let v1 = save(&k, Some("acme"), &["A"], None);
+        let _v2 = save(&k, Some("acme"), &["A", "B"], v1["version"].as_u64());
+        let e = tool_rollback_ontology(
+            &k,
+            &with(
+                &admin(Some("globex")),
+                json!({"to_version": 1, "expected_version": 2}),
+            ),
+        )
+        .expect_err("globex has no ontology to roll back");
+        assert!(!e.contains(v1["koid"].as_str().unwrap()), "{e}");
+        assert_eq!(classes_of(&k, v1["koid"].as_str().unwrap()), vec!["A", "B"]);
+    }
+
+    fn as_who(name: &str, roles: &[&str], tenant: Option<&str>) -> serde_json::Value {
+        let mut a = json!({"subject": name, "roles": roles});
+        if let Some(t) = tenant {
+            a["tenant"] = json!(t);
+        }
+        a
+    }
+
+    /// History lists the scope's versions newest first, each with the impact report and the
+    /// decision that published it, in pages; one version also carries its definition.
+    #[test]
+    fn history_names_each_version_with_its_impact_and_decision() {
+        use super::{tool_ontology_history, tool_rollback_ontology};
+        let _serial = crate::http::ontology_serial();
+        let k = kernel();
+        let v1 = save(&k, Some("acme"), &["A"], None);
+        let v2 = save(&k, Some("acme"), &["A", "B"], v1["version"].as_u64());
+        let v3 = tool_rollback_ontology(
+            &k,
+            &with(
+                &admin(Some("acme")),
+                json!({"to_version": 1, "expected_version": 2, "rationale": "B was wrong"}),
+            ),
+        )
+        .unwrap();
+        let h = tool_ontology_history(&k, &admin(Some("acme"))).unwrap();
+        assert_eq!(h["koid"], v1["koid"], "{h}");
+        let versions = h["versions"].as_array().unwrap();
+        let numbers: Vec<_> = versions.iter().map(|v| v["version"].clone()).collect();
+        assert_eq!(numbers, vec![json!(3), json!(2), json!(1)], "{h}");
+        assert_eq!(h["more"], false);
+        let (newest, middle, first) = (&versions[0], &versions[1], &versions[2]);
+        assert_eq!(newest["semantic_version"], v3["semantic_version"]);
+        assert_eq!(newest["impact"]["koid"], v3["impact"]);
+        assert_eq!(newest["impact"]["level"], "major");
+        assert_eq!(newest["impact"]["rolled_back_from"], 1);
+        assert_eq!(newest["decision"]["koid"], v3["decision"]);
+        assert_eq!(newest["decision"]["kind"], "rollback");
+        assert_eq!(newest["decision"]["rationale"], "B was wrong");
+        assert_eq!(newest["decision"]["actor"], "admin");
+        assert_eq!(middle["impact"]["koid"], v2["impact"]);
+        assert_eq!(middle["impact"]["level"], "minor");
+        assert_eq!(
+            middle["impact"]["changes"],
+            json!([{"section": "classes", "element": "B", "kind": "added", "level": "minor", "fields": []}]),
+            "{middle}"
+        );
+        assert_eq!(first["impact"]["level"], "initial");
+        assert_eq!(first["decision"]["kind"], "publish");
+        assert!(
+            versions.iter().all(|v| v.get("definition").is_none()),
+            "a page carries no definitions"
+        );
+        // pages: the newest `limit`, then those before a version
+        let page =
+            tool_ontology_history(&k, &with(&admin(Some("acme")), json!({"limit": 1}))).unwrap();
+        assert_eq!(page["versions"].as_array().unwrap().len(), 1);
+        assert_eq!(page["versions"][0]["version"], 3);
+        assert_eq!(page["more"], true);
+        let page =
+            tool_ontology_history(&k, &with(&admin(Some("acme")), json!({"before": 3}))).unwrap();
+        let numbers: Vec<_> = page["versions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v["version"].clone())
+            .collect();
+        assert_eq!(numbers, vec![json!(2), json!(1)]);
+        // one version, with its definition
+        let one =
+            tool_ontology_history(&k, &with(&admin(Some("acme")), json!({"version": 2}))).unwrap();
+        assert_eq!(one["versions"].as_array().unwrap().len(), 1);
+        let classes: Vec<_> = one["versions"][0]["definition"]["classes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["name"].clone())
+            .collect();
+        assert_eq!(classes, vec![json!("A"), json!("B")]);
+        // bad pages are refused
+        for bad in [
+            json!({"limit": 0}),
+            json!({"limit": 1001}),
+            json!({"limit": "ten"}),
+            json!({"before": 0}),
+            json!({"version": 9}),
+        ] {
+            assert!(
+                tool_ontology_history(&k, &with(&admin(Some("acme")), bad.clone())).is_err(),
+                "{bad}"
+            );
+        }
+        // another tenant has no history here, and is told nothing of acme's
+        let e = tool_ontology_history(&k, &admin(Some("globex"))).expect_err("no ontology");
+        assert!(!e.contains(v1["koid"].as_str().unwrap()), "{e}");
+    }
+
+    /// A reviewer certifies an element through the tool; the status reads it back, then reads
+    /// stale once the element changes, and revoked once withdrawn.
+    #[test]
+    fn certification_through_the_tools() {
+        use super::{tool_certification_status, tool_certify_element};
+        let _serial = crate::http::ontology_serial();
+        let k = kernel();
+        let v1 = save(&k, Some("acme"), &["A", "B"], None);
+        let bob = as_who("bob", &["ontology-reviewer"], Some("acme"));
+        let status = |el: &str| {
+            tool_certification_status(
+                &k,
+                &with(&bob, json!({"section": "classes", "element": el})),
+            )
+            .unwrap()
+        };
+        assert_eq!(status("A")["state"], "uncertified");
+        let out = tool_certify_element(
+            &k,
+            &with(
+                &bob,
+                json!({"section": "classes", "element": "A", "kind": "certify", "level": "gold",
+                       "valid_for_days": 30, "rationale": "checked against the ledger"}),
+            ),
+        )
+        .unwrap();
+        assert!(out["record"].as_str().is_some(), "{out}");
+        assert_eq!(out["status"]["state"], "certified", "{out}");
+        let s = status("A");
+        assert_eq!(s["state"], "certified");
+        assert_eq!(s["record"], out["record"]);
+        assert_eq!(s["level"], "gold");
+        assert_eq!(s["ontology_version"], 1);
+        assert!(s["expires_at"].as_u64().is_some(), "{s}");
+        // the list names every element with a record, and only those
+        let all = tool_certification_status(&k, &bob).unwrap();
+        let listed: Vec<_> = all["certifications"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| {
+                (
+                    c["section"].clone(),
+                    c["element"].clone(),
+                    c["state"].clone(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            listed,
+            vec![(json!("classes"), json!("A"), json!("certified"))]
+        );
+        // refusals a caller can act on
+        let refused = |a: serde_json::Value, code: &str| {
+            let e = tool_certify_element(&k, &a).expect_err(code);
+            assert!(e.contains(code), "{code}: {e}");
+        };
+        let act = |extra: serde_json::Value| with(&bob, extra);
+        refused(
+            act(
+                json!({"section": "classes", "element": "A", "kind": "certify", "level": "gold", "valid_for_days": 30}),
+            ),
+            "ONT-GOV-008",
+        );
+        refused(
+            act(
+                json!({"section": "classes", "element": "Nope", "kind": "certify", "level": "gold", "valid_for_days": 30}),
+            ),
+            "ONT-GOV-008",
+        );
+        refused(
+            with(
+                &as_who("eve", &["editor"], Some("acme")),
+                json!({"section": "classes", "element": "B", "kind": "certify", "level": "gold", "valid_for_days": 30}),
+            ),
+            "ONT-GOV-004",
+        );
+        refused(
+            with(
+                &as_who("bot", &["agent", "ontology-reviewer"], Some("acme")),
+                json!({"section": "classes", "element": "B", "kind": "certify", "level": "gold", "valid_for_days": 30}),
+            ),
+            "ONT-GOV-007",
+        );
+        for bad in [
+            json!({"section": "classes", "element": "B", "kind": "bless", "level": "gold", "valid_for_days": 30}),
+            json!({"section": "classes", "element": "B", "kind": "certify", "level": "gold"}),
+            json!({"section": "classes", "element": "B", "kind": "certify", "level": "gold", "valid_for_days": 0}),
+            json!({"section": "classes", "element": "B", "kind": "certify", "level": "gold", "valid_for_days": 3651}),
+            json!({"element": "B", "kind": "certify", "level": "gold", "valid_for_days": 30}),
+            json!({"section": "classes", "element": "B", "kind": "certify", "level": "gold", "valid_for_days": 30, "evidence": ["zz"]}),
+        ] {
+            assert!(
+                tool_certify_element(&k, &act(bad.clone())).is_err(),
+                "{bad}"
+            );
+        }
+        assert!(
+            tool_certification_status(&k, &with(&bob, json!({"section": "classes"}))).is_err(),
+            "a section without an element"
+        );
+        // the element changes: the certification is stale until renewed
+        let mut changed = with(
+            &admin(Some("acme")),
+            json!({"definition": {"namespace": "shop", "version": "1",
+                "classes": [{"name": "A", "description": "now different"}, {"name": "B"}]},
+                "expected_version": v1["version"]}),
+        );
+        changed["expected_version"] = v1["version"].clone();
+        crate::tools::tool_save_ontology(&k, &changed).unwrap();
+        assert_eq!(status("A")["state"], "stale");
+        tool_certify_element(
+            &k,
+            &act(json!({"section": "classes", "element": "A", "kind": "revoke"})),
+        )
+        .unwrap();
+        assert_eq!(status("A")["state"], "revoked");
+        // another tenant reads nothing and certifies nothing here
+        let eve = as_who("eve", &["admin", "ontology-reviewer"], Some("globex"));
+        assert!(tool_certification_status(&k, &eve).is_err());
+        assert!(tool_certify_element(
+            &k,
+            &with(
+                &eve,
+                json!({"section": "classes", "element": "B", "kind": "certify", "level": "gold", "valid_for_days": 30})
+            )
+        )
+        .is_err());
+        assert_eq!(status("B")["state"], "uncertified");
+    }
+
+    /// Discovery proposes a term; one person asks for its review, another approves it, and the
+    /// term is adopted into the ontology's next version, which the history names.
+    #[test]
+    fn a_discovered_term_is_reviewed_and_adopted_through_the_tools() {
+        use super::{tool_adopt_term, tool_ontology_history, tool_review_proposal};
+        use crate::sources::proposals::tool_sources_proposals;
+        use crate::sources::service::tool_sources_discover;
+        use crate::sources::testkit::{conn, crm_db, make, sqlite_source, tmp_db};
+        use crate::sources::with_test_sources;
+        use aikoql_kernel::knowledge::proposal::{ProposalDef, ProposalKind, PROPOSAL_TYPE};
+        let crm = crm_db("adopt-crm");
+        let shop = tmp_db("adopt-shop");
+        make(
+            &shop,
+            "CREATE TABLE Orders (OrderID INTEGER PRIMARY KEY, cust_id INTEGER, total REAL);",
+        );
+        let _serial = crate::http::ontology_serial();
+        with_test_sources(
+            vec![sqlite_source("crm", None), sqlite_source("shop", None)],
+            vec![("crm".into(), conn(&crm)), ("shop".into(), conn(&shop))],
+            || {
+                let k = kernel();
+                for s in ["crm", "shop"] {
+                    tool_sources_discover(&k, &json!({"source": s}), "x").unwrap();
+                }
+                tool_sources_proposals(
+                    &k,
+                    &json!({"sources": ["crm", "shop"], "subject": "admin", "roles": ["admin"]}),
+                    "x",
+                )
+                .unwrap();
+                let admin_s = crate::Subject::with_roles("admin", &["admin"]);
+                let term = k
+                    .scan_by_type(&admin_s, PROPOSAL_TYPE)
+                    .unwrap()
+                    .into_iter()
+                    .find(|ko| {
+                        let p = ProposalDef::from_property_map(&ko.properties).unwrap();
+                        p.kind == ProposalKind::Term
+                            && format!("{:?}", p.candidate).contains("\"customer id\"")
+                    })
+                    .expect("a term proposal")
+                    .koid
+                    .to_hex();
+                let out = tool_save_ontology(
+                    &k,
+                    &with(
+                        &admin(None),
+                        json!({"definition": {"namespace": "sources", "version": "1",
+                            "classes": [{"name": "Customer"}]}}),
+                    ),
+                )
+                .unwrap();
+                let alice = as_who("alice", &["editor", "ontology-reviewer"], None);
+                let bob = as_who("bob", &["ontology-reviewer"], None);
+                let review = |who: &serde_json::Value, kind: &str| {
+                    tool_review_proposal(
+                        &k,
+                        &with(
+                            who,
+                            json!({"proposal": term, "kind": kind, "rationale": "seen in both"}),
+                        ),
+                    )
+                };
+                // an unapproved proposal is not adopted
+                let adopt = |who: &serde_json::Value| {
+                    tool_adopt_term(
+                        &k,
+                        &with(
+                            who,
+                            json!({"proposal": term, "refers_to": {"kind": "class", "class": "Customer"},
+                                   "description": "who buys", "rationale": "both sources say so"}),
+                        ),
+                    )
+                };
+                assert!(adopt(&admin(None)).is_err());
+                let asked = review(&alice, "request_review").unwrap();
+                assert_eq!(asked["state"], "review_required", "{asked}");
+                assert!(asked["decision"].as_str().is_some());
+                // the one who asked may not approve
+                let e = review(&alice, "approve").expect_err("self-approval");
+                assert!(e.contains("ONT-GOV-005"), "{e}");
+                // without the reviewer role a proposal is not even readable
+                let e = review(&as_who("carl", &["editor"], None), "approve").expect_err("no role");
+                assert!(e.contains("ACCESS_DENIED"), "{e}");
+                assert!(review(&bob, "bless").is_err(), "an unknown kind");
+                let approved = review(&bob, "approve").unwrap();
+                assert_eq!(approved["state"], "approved");
+                // a meaning the codec cannot read is refused, naming no stored value
+                let e = tool_adopt_term(
+                    &k,
+                    &with(
+                        &admin(None),
+                        json!({"proposal": term, "refers_to": {"kind": "nothing"}}),
+                    ),
+                )
+                .expect_err("a bad meaning");
+                assert!(e.contains("refers_to"), "{e}");
+                let adopted = adopt(&admin(None)).unwrap();
+                assert_eq!(adopted["koid"], out["koid"]);
+                assert_eq!(adopted["version"], 2, "{adopted}");
+                // adopted once
+                assert!(adopt(&admin(None)).is_err());
+                let h = tool_ontology_history(&k, &admin(None)).unwrap();
+                let newest = &h["versions"][0];
+                assert_eq!(newest["decision"]["kind"], "adopt", "{newest}");
+                assert_eq!(newest["decision"]["proposal"], term.as_str());
+                assert_eq!(newest["decision"]["policy"], "review");
+                assert_eq!(
+                    newest["impact"]["changes"][0]["section"], "terms",
+                    "{newest}"
+                );
+                let one =
+                    tool_ontology_history(&k, &with(&admin(None), json!({"version": 2}))).unwrap();
+                let terms = &one["versions"][0]["definition"]["terms"];
+                assert_eq!(terms[0]["id"], "customer_id", "{terms}");
+                assert_eq!(terms[0]["description"], "who buys", "{terms}");
+                // a bad proposal id is refused as one
+                assert!(tool_review_proposal(
+                    &k,
+                    &with(&bob, json!({"proposal": "not-hex", "kind": "approve"}))
+                )
+                .is_err());
+            },
+        );
+    }
+
+    /// Every governance act counts once, by act and outcome; the labels are fixed words, never
+    /// ontology content.
+    #[test]
+    fn governance_acts_are_counted() {
+        use super::{tool_certify_element, tool_review_proposal, tool_rollback_ontology};
+        let _serial = crate::http::ontology_serial();
+        let k = kernel();
+        let count = |text: &str, act: &str, outcome: &str| -> u64 {
+            let line =
+                format!("aikoql_ontology_governance_total{{act=\"{act}\",outcome=\"{outcome}\"}} ");
+            text.lines()
+                .find_map(|l| l.strip_prefix(&line))
+                .and_then(|v| v.trim().parse().ok())
+                .unwrap_or_else(|| panic!("no {line} in {text}"))
+        };
+        let before = crate::observability::prometheus_governance_metrics();
+        let v1 = save(&k, Some("acme"), &["A"], None);
+        save(&k, Some("acme"), &["A", "B"], v1["version"].as_u64());
+        tool_rollback_ontology(
+            &k,
+            &with(
+                &admin(Some("acme")),
+                json!({"to_version": 1, "expected_version": 2}),
+            ),
+        )
+        .unwrap();
+        let cert = json!({"section": "classes", "element": "A", "kind": "certify", "level": "gold", "valid_for_days": 1});
+        tool_certify_element(&k, &with(&admin(Some("acme")), cert.clone())).unwrap();
+        tool_certify_element(&k, &with(&admin(Some("acme")), cert)).expect_err("twice");
+        tool_review_proposal(
+            &k,
+            &with(
+                &admin(Some("acme")),
+                json!({"proposal": "00000000271000000099000000c0ffee", "kind": "approve"}),
+            ),
+        )
+        .expect_err("nothing there");
+        let after = crate::observability::prometheus_governance_metrics();
+        for (act, outcome, n) in [
+            ("publish", "ok", 2),
+            ("rollback", "ok", 1),
+            ("certify", "ok", 1),
+            ("certify", "refused", 1),
+            ("review", "refused", 1),
+        ] {
+            assert!(
+                count(&after, act, outcome) >= count(&before, act, outcome) + n,
+                "{act} {outcome}: {after}"
+            );
+        }
+        // every line renders from the start, and nothing else is a label
+        for act in [
+            "publish",
+            "rediscover",
+            "rollback",
+            "adopt",
+            "review",
+            "certify",
+        ] {
+            for outcome in ["ok", "refused"] {
+                count(&after, act, outcome);
+            }
+        }
+        assert!(
+            !after.contains("acme") && !after.contains("\"A\""),
+            "{after}"
+        );
+    }
+
+    /// A global ontology's impact report, which everyone may read, names only shared objects:
+    /// an untenanted admin's save never names a tenant's view, and another tenant reads none of
+    /// its ids in the history.
+    #[test]
+    fn a_global_impact_names_no_tenants_objects() {
+        use super::tool_ontology_history;
+        let _serial = crate::http::ontology_serial();
+        let k = kernel();
+        let first = save(&k, None, &["Customer", "Order"], None);
+        let shared = view(&k, None, "everyone", "MATCH Customer RETURN *");
+        let acme = view(&k, Some("acme"), "acme-only", "MATCH Customer RETURN *");
+        let next = save(&k, None, &["Order"], first["version"].as_u64());
+        let (deps, _) = reported(&k, &next);
+        let koids: Vec<_> = deps.iter().map(|(_, koid, _)| koid.clone()).collect();
+        assert!(koids.contains(&shared), "{deps:?}");
+        assert!(!koids.contains(&acme), "a tenant's view: {deps:?}");
+        let h = tool_ontology_history(&k, &as_who("eve", &["viewer"], None)).unwrap();
+        assert!(!h.to_string().contains(&acme), "{h}");
+    }
+
+    /// A discovered ontology is readable in its scope like a saved one, so a reviewer certifies
+    /// its elements and reads its history.
+    #[test]
+    fn a_reviewer_certifies_a_discovered_ontology() {
+        use super::{tool_certify_element, tool_ontology_history};
+        let _serial = crate::http::ontology_serial();
+        let k = kernel();
+        crate::tools::tool_remember(
+            &k,
+            &with(
+                &admin(None),
+                json!({"type_name": "Customer", "properties": {"name": "Ada"}}),
+            ),
+        )
+        .unwrap();
+        crate::tools::tool_discover_ontology(&k, &admin(None)).unwrap();
+        let bob = as_who("bob", &["ontology-reviewer"], None);
+        let out = tool_certify_element(
+            &k,
+            &with(
+                &bob,
+                json!({"section": "classes", "element": "Customer", "kind": "certify",
+                       "level": "gold", "valid_for_days": 30}),
+            ),
+        )
+        .unwrap();
+        assert_eq!(out["status"]["state"], "certified", "{out}");
+        let h = tool_ontology_history(&k, &bob).unwrap();
+        assert_eq!(h["versions"][0]["decision"]["kind"], "rediscover", "{h}");
+    }
+}

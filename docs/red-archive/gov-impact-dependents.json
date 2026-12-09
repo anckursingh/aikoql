@@ -1,0 +1,9 @@
+{
+  "id": "gov-impact-dependents",
+  "pre_fix_commit": "824d0ef17d90f43d099fbe94f1655d294af3b205",
+  "command": "cargo test -q -p aikoql --bin aikoql tools::governance",
+  "captured_at": "2026-12-09T08:28:40Z",
+  "captured_head": "824d0ef17d90f43d099fbe94f1655d294af3b205",
+  "exit_code": 101,
+  "note": "dependents() was a stub returning nothing, so impact reports listed no saved view or trigger and never raised ONT-COMPAT-003. The archived test quoted a name in single quotes, which KOQL does not read as a string; the green commit uses KOQL's double quotes."
+}

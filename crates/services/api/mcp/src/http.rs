@@ -2166,6 +2166,7 @@ pub(crate) fn prometheus_metrics(
         + &crate::observability::prometheus_recall_metrics()
         + &crate::observability::prometheus_source_metrics()
         + &crate::observability::prometheus_ontology_metrics()
+        + &crate::observability::prometheus_governance_metrics()
 }
 
 // ---------------------------------------------------------------------------

@@ -95,6 +95,12 @@ pub fn route_v1(
                 c
             } else if let Some(c) = ontology_refusal_status(&msg) {
                 c
+            } else if msg.starts_with("ACCESS_DENIED") {
+                // signed in, but the object's rules do not let this caller do it
+                403
+            } else if msg.starts_with("NOT_FOUND") {
+                // an id nothing the caller reads is stored under (the id itself may spell "bad")
+                404
             } else if msg.contains("VERSION_CONFLICT")
                 || msg.starts_with(crate::tools::ingestion::STILL_PROCESSING)
                 || msg.starts_with(crate::tools::ingestion::INTERRUPTED)
@@ -134,7 +140,11 @@ fn ontology_refusal_status(msg: &str) -> Option<u16> {
     Some(match code.code {
         "ONT-CODEC-001" => 409,
         // only discovery writes these records: the caller may not, whatever it sends
-        "ONT-SEC-001" => 403,
+        "ONT-SEC-001" | "ONT-GOV-009" => 403,
+        // the caller may not make this decision: no reviewer role, their own request, or an agent
+        "ONT-GOV-004" | "ONT-GOV-005" | "ONT-GOV-007" => 403,
+        // the decision does not follow from the current state: read it again
+        "ONT-GOV-008" => 409,
         _ => 400,
     })
 }
@@ -246,6 +256,38 @@ fn route_inner(
         ("POST", "/api/v1/ontology/validate") => {
             need_auth()?;
             crate::tools::tool_validate_ontology(k, &args())
+        }
+        ("POST", "/api/v1/ontology/history") => {
+            need_auth()?;
+            crate::tools::governance::tool_ontology_history(k, &args())
+        }
+        ("POST", "/api/v1/ontology/certification") => {
+            need_auth()?;
+            crate::tools::governance::tool_certification_status(k, &args())
+        }
+        ("POST", "/api/v1/ontology/certify") => {
+            need_auth()?;
+            audited(db_path, "certify_element", &args(), |a| {
+                crate::tools::governance::tool_certify_element(k, a)
+            })
+        }
+        ("POST", "/api/v1/ontology/review") => {
+            need_auth()?;
+            audited(db_path, "review_proposal", &args(), |a| {
+                crate::tools::governance::tool_review_proposal(k, a)
+            })
+        }
+        ("POST", "/api/v1/ontology/adopt") => {
+            need_auth()?;
+            audited(db_path, "adopt_term", &args(), |a| {
+                crate::tools::governance::tool_adopt_term(k, a)
+            })
+        }
+        ("POST", "/api/v1/ontology/rollback") => {
+            need_auth()?;
+            audited(db_path, "rollback_ontology", &args(), |a| {
+                crate::tools::governance::tool_rollback_ontology(k, a)
+            })
         }
 
         ("GET", p) if p.starts_with("/api/v1/schema") => {
@@ -947,7 +989,12 @@ fn is_write_route(path: &str, body: &str) -> bool {
     }
     matches!(
         path,
-        "/api/v1/discover-ontology"
+        "/api/v1/ontology"
+            | "/api/v1/ontology/certify"
+            | "/api/v1/ontology/review"
+            | "/api/v1/ontology/adopt"
+            | "/api/v1/ontology/rollback"
+            | "/api/v1/discover-ontology"
             | "/api/v1/remember"
             | "/api/v1/forget"
             | "/api/v1/evolve"
@@ -976,6 +1023,22 @@ fn is_write_route(path: &str, body: &str) -> bool {
             | "/api/v1/agent/memory-update"
             | "/api/v1/agent/memory-delete"
     )
+}
+
+/// Runs a governance act and writes its audit line: who, which act, and how it ended.
+fn audited(
+    db_path: &str,
+    tool: &str,
+    args: &J,
+    act: impl FnOnce(&J) -> Result<J, String>,
+) -> Result<J, String> {
+    let who = args.get("subject").and_then(|s| s.as_str()).unwrap_or("");
+    let out = act(args);
+    match &out {
+        Ok(_) => crate::audit::audit_log(db_path, who, tool, "ok", "rest"),
+        Err(e) => crate::audit::audit_log(db_path, who, tool, "error", e),
+    }
+    out
 }
 
 /// Task 6: the REST routes the role gate keeps admin-only — the
@@ -1186,6 +1249,15 @@ fn openapi_spec() -> Result<J, String> {
             "/schema": {"get": {"summary": "Schema discovery"}},
             "/tenants": {"get": {"summary": "Tenants the caller may name"}},
             "/graph": {"get": {"summary": "Graph data"}},
+            "/ontology": {"get": {"summary": "The scope's active ontology"},
+                          "post": {"summary": "Save the ontology as its next version"}},
+            "/ontology/validate": {"post": {"summary": "Check an ontology without saving it"}},
+            "/ontology/history": {"post": {"summary": "Ontology versions with their impact reports and decisions"}},
+            "/ontology/certification": {"post": {"summary": "Certification status of the ontology's elements"}},
+            "/ontology/certify": {"post": {"summary": "Certify, renew or revoke an element (reviewer)"}},
+            "/ontology/review": {"post": {"summary": "Request review of, approve or reject a proposal"}},
+            "/ontology/adopt": {"post": {"summary": "Adopt an approved term proposal"}},
+            "/ontology/rollback": {"post": {"summary": "Reinstate an earlier version as the next one"}},
             "/openapi.json": {"get": {"summary": "This spec"}},
         }
     }))
@@ -1204,6 +1276,99 @@ mod tests {
         assert!(is_write_route("/api/v1/aikoql", write));
         let unbound = r#"{"query":"MATCH Doc WHERE name == :who RETURN *","params":{}}"#;
         assert!(is_write_route("/api/v1/aikoql", unbound));
+    }
+
+    /// A governance refusal is answered with the status a caller can act on: not allowed (403),
+    /// out of order (409), and an id nothing readable is stored under (404).
+    #[test]
+    fn governance_refusals_map_to_statuses() {
+        for (code, status) in [
+            ("ONT-GOV-004", 403),
+            ("ONT-GOV-005", 403),
+            ("ONT-GOV-007", 403),
+            ("ONT-GOV-009", 403),
+            ("ONT-GOV-008", 409),
+        ] {
+            assert_eq!(
+                ontology_refusal_status(&format!("invalid object: {code} at record")),
+                Some(status),
+                "{code}"
+            );
+        }
+        let _serial = crate::http::ontology_serial();
+        let (k, db) = m3_kernel("gov-status");
+        let (status, body) = m3_call(
+            &k,
+            &db,
+            "POST",
+            "/api/v1/ontology",
+            serde_json::json!({"definition": m3_def("shop", "A")}),
+        );
+        assert_eq!(status, "200 OK", "{body}");
+        let certify = |roles: &[&str], element: &str, kind: &str| {
+            m3_call_as(
+                &k,
+                &db,
+                roles,
+                "POST",
+                "/api/v1/ontology/certify",
+                serde_json::json!({"section": "classes", "element": element, "kind": kind,
+                                   "level": "gold", "valid_for_days": 30}),
+            )
+        };
+        for (roles, element, kind, want) in [
+            (&["editor"][..], "A", "certify", "403 Forbidden"),
+            (&["agent", "admin"][..], "A", "certify", "403 Forbidden"),
+            (&["admin"][..], "Nope", "certify", "409 Conflict"),
+            (&["admin"][..], "A", "renew", "409 Conflict"),
+            (&["admin"][..], "A", "bless", "400 Bad Request"),
+            (&["admin"][..], "A", "certify", "200 OK"),
+        ] {
+            let (status, body) = certify(roles, element, kind);
+            assert_eq!(status, want, "{roles:?} {element} {kind}: {body}");
+        }
+        // a proposal id nothing is stored under
+        let (status, body) = m3_call(
+            &k,
+            &db,
+            "POST",
+            "/api/v1/ontology/review",
+            serde_json::json!({"proposal": "00000000271000000099000000c0ffee", "kind": "approve"}),
+        );
+        assert_eq!(status, "404 Not Found", "{body}");
+        // a governed record is written only by publication
+        let (status, body) = m3_call(
+            &k,
+            &db,
+            "POST",
+            "/api/v1/remember",
+            serde_json::json!({"type_name": "aikoql:decision", "properties": {"kind": "approve"}}),
+        );
+        assert_eq!(status, "403 Forbidden", "{body}");
+        let _ = std::fs::remove_dir_all(&db);
+    }
+
+    /// Every route that changes the ontology or records a governance decision is a write the
+    /// viewer gate closes; reading history and certifications is not.
+    #[test]
+    fn every_ontology_write_route_is_gated() {
+        for p in [
+            "/api/v1/ontology",
+            "/api/v1/discover-ontology",
+            "/api/v1/ontology/certify",
+            "/api/v1/ontology/review",
+            "/api/v1/ontology/adopt",
+            "/api/v1/ontology/rollback",
+        ] {
+            assert!(is_write_route(p, "{}"), "{p}");
+        }
+        for p in [
+            "/api/v1/ontology/history",
+            "/api/v1/ontology/certification",
+            "/api/v1/ontology/validate",
+        ] {
+            assert!(!is_write_route(p, "{}"), "{p}");
+        }
     }
 
     // ---- Studio hardening M3: one active ontology, saved in place with CAS ----
@@ -1229,12 +1394,23 @@ mod tests {
         path: &str,
         body: serde_json::Value,
     ) -> (String, serde_json::Value) {
+        m3_call_as(k, db, &["admin"], method, path, body)
+    }
+
+    fn m3_call_as(
+        k: &crate::Kernel,
+        db: &std::path::Path,
+        roles: &[&str],
+        method: &str,
+        path: &str,
+        body: serde_json::Value,
+    ) -> (String, serde_json::Value) {
         let sessions = Mutex::new(HashMap::new());
         sessions.lock().unwrap().insert(
             "tok".into(),
             crate::HttpSession {
-                username: "admin".into(),
-                roles: vec!["admin".into()],
+                username: roles.join("-"),
+                roles: roles.iter().map(|r| r.to_string()).collect(),
                 created: std::time::Instant::now(),
                 ttl_secs: 86_400,
             },
@@ -1313,7 +1489,9 @@ mod tests {
         let _serial = crate::http::ontology_serial();
         let (k, db) = m3_kernel("refused");
         // a store holding what this build refuses: written before the check, or restored
-        let k = k.with_unvalidated_ontology_writes(true);
+        let k = k
+            .with_unvalidated_ontology_writes(true)
+            .with_ungoverned_ontology_writes(true);
         let def = |max: i64| {
             serde_json::json!({
                 "namespace": "ns", "version": "1.0",
@@ -1398,7 +1576,10 @@ mod tests {
         let (k, db) = m3_kernel("newer-schema");
         let canary = "canary-9d2a-stored-text";
         // A newer server stores a version-2 discovered ontology: no save here targets that object.
-        let newer = k.clone_handle().with_known_ontology_schema(2);
+        let newer = k
+            .clone_handle()
+            .with_known_ontology_schema(2)
+            .with_ungoverned_ontology_writes(true);
         let mut def = m3_def("newer-ns", "NewerClass");
         def["schema_version"] = serde_json::json!(2);
         def["classes"][0]["description"] = serde_json::json!(canary);
@@ -1536,7 +1717,7 @@ mod tests {
             ("auto-ns", "AutoClass", vec!["auto-discovered"]), // newer, but manual wins
         ] {
             crate::tools::tool_remember(
-                &k,
+                &k.clone_handle().with_ungoverned_ontology_writes(true),
                 &serde_json::json!({
                     "subject": "admin", "roles": ["admin"], "type_name": "Ontology",
                     "tags": tags, "properties": m3_def(ns, class),
@@ -1570,7 +1751,11 @@ mod tests {
             if let Some(t) = tenant {
                 a["tenant"] = serde_json::json!(t);
             }
-            crate::tools::tool_remember(&k, &a).expect("remember ontology");
+            crate::tools::tool_remember(
+                &k.clone_handle().with_ungoverned_ontology_writes(true),
+                &a,
+            )
+            .expect("remember ontology");
         }
         let ns_of = |path: &str| {
             let (status, body) = m3_call(&k, &db, "GET", path, serde_json::json!({}));

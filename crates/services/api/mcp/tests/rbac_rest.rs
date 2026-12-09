@@ -740,3 +740,83 @@ fn two_agents_in_one_tenant_keep_their_memories_apart() {
         "a test server wrote memory/ into the source tree"
     );
 }
+
+#[test]
+fn a_viewer_cannot_change_the_ontology_or_its_governance_but_can_read_it() {
+    let (srv, mcp_port) = serve("ontogov", &["ttok:acme:admin", "vtok:acme:viewer"]);
+    let token = admin_token(srv.port);
+    demote_admin(srv.port);
+    // REST: saving, discovering, certifying, reviewing, adopting and rolling back are writes
+    for (route, body) in [
+        (
+            "ontology",
+            r#"{"definition":{"namespace":"shop","version":"1","classes":[{"name":"A"}]}}"#,
+        ),
+        ("discover-ontology", "{}"),
+        (
+            "ontology/certify",
+            r#"{"section":"classes","element":"A","kind":"certify","level":"gold","valid_for_days":30}"#,
+        ),
+        (
+            "ontology/review",
+            r#"{"proposal":"00000000000000000000000000000001","kind":"approve"}"#,
+        ),
+        (
+            "ontology/adopt",
+            r#"{"proposal":"00000000000000000000000000000001","refers_to":{"kind":"class","class":"A"}}"#,
+        ),
+        (
+            "ontology/rollback",
+            r#"{"to_version":1,"expected_version":2}"#,
+        ),
+    ] {
+        let r = http(
+            srv.port,
+            "POST",
+            &format!("/api/v1/{route}?token={token}"),
+            body,
+        );
+        assert_eq!(
+            r.status, 403,
+            "viewer must not POST {route}: {} {}",
+            r.status, r.body
+        );
+    }
+    // reading history and certifications is not blocked by the role gate
+    for route in ["ontology/history", "ontology/certification"] {
+        let r = http(
+            srv.port,
+            "POST",
+            &format!("/api/v1/{route}?token={token}"),
+            "{}",
+        );
+        assert_ne!(r.status, 403, "viewer may POST {route}: {}", r.body);
+        // an empty scope is a 404 of its own; an unrouted path is the router's "Not Found"
+        assert!(
+            !r.body.contains(r#""Not Found""#),
+            "{route} is routed: {}",
+            r.body
+        );
+    }
+    // MCP: the twins are classified the same way
+    for tool in [
+        "certify_element",
+        "review_proposal",
+        "adopt_term",
+        "rollback_ontology",
+    ] {
+        let resp = mcp_call(mcp_port, "vtok", tool, &json!({}));
+        assert_eq!(
+            resp["error"]["code"], -32001,
+            "viewer must not call {tool}: {resp}"
+        );
+    }
+    for tool in ["ontology_history", "certification_status"] {
+        let resp = mcp_call(mcp_port, "vtok", tool, &json!({}));
+        assert_ne!(resp["error"]["code"], -32001, "{tool} is a read: {resp}");
+        assert!(
+            !resp.to_string().contains("unknown tool"),
+            "{tool} is registered: {resp}"
+        );
+    }
+}

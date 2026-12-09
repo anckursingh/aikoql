@@ -1,0 +1,55 @@
+
+running 6 tests
+governance_stage_refuses_self_approval --- FAILED
+a_decision_must_follow_from_the_current_state --- FAILED
+a_proposal_moves_through_review_and_never_changes --- FAILED
+an_agent_never_approves_and_a_reviewer_needs_the_role --- FAILED
+a_retry_never_resets_a_decision --- FAILED
+a_review_stays_in_its_tenant --- FAILED
+
+failures:
+
+---- governance_stage_refuses_self_approval stdout ----
+
+thread 'governance_stage_refuses_self_approval' (32574262) panicked at crates/kernel/tests/ontology_review.rs:136:61:
+called `Result::unwrap()` on an `Err` value: UnsupportedOperation("review")
+
+---- a_decision_must_follow_from_the_current_state stdout ----
+
+thread 'a_decision_must_follow_from_the_current_state' (32574257) panicked at crates/kernel/tests/ontology_review.rs:175:54:
+called `Result::unwrap()` on an `Err` value: UnsupportedOperation("review")
+
+---- a_proposal_moves_through_review_and_never_changes stdout ----
+
+thread 'a_proposal_moves_through_review_and_never_changes' (32574258) panicked at crates/kernel/tests/ontology_review.rs:79:10:
+called `Result::unwrap()` on an `Err` value: UnsupportedOperation("review_state")
+
+---- an_agent_never_approves_and_a_reviewer_needs_the_role stdout ----
+
+thread 'an_agent_never_approves_and_a_reviewer_needs_the_role' (32574261) panicked at crates/kernel/tests/ontology_review.rs:84:5:
+ONT-GOV-007: UNSUPPORTED_OPERATION: review
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- a_retry_never_resets_a_decision stdout ----
+
+thread 'a_retry_never_resets_a_decision' (32574259) panicked at crates/kernel/tests/ontology_review.rs:211:72:
+called `Result::unwrap()` on an `Err` value: UnsupportedOperation("review")
+
+---- a_review_stays_in_its_tenant stdout ----
+
+thread 'a_review_stays_in_its_tenant' (32574260) panicked at crates/kernel/tests/ontology_review.rs:225:46:
+called `Result::unwrap()` on an `Err` value: UnsupportedOperation("review")
+
+
+failures:
+    a_decision_must_follow_from_the_current_state
+    a_proposal_moves_through_review_and_never_changes
+    a_retry_never_resets_a_decision
+    a_review_stays_in_its_tenant
+    an_agent_never_approves_and_a_reviewer_needs_the_role
+    governance_stage_refuses_self_approval
+
+test result: FAILED. 0 passed; 6 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test ontology_review`
+EXIT=101

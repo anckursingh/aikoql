@@ -35,6 +35,8 @@ pub mod knowledge {
     pub mod definitions;
     pub mod diagnostics;
     pub mod evidence;
+    pub mod evolution;
+    pub mod governance;
     pub mod kom;
     pub mod metric;
     pub(crate) mod metric_check;

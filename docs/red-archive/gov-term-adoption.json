@@ -1,0 +1,9 @@
+{
+  "id": "gov-term-adoption",
+  "pre_fix_commit": "f7225ebbb6c8fc57a438aee0d2cc60db5b91d25f",
+  "command": "cargo test -p aikoql-kernel --test ontology_term_adoption",
+  "captured_at": "2026-12-09T08:56:02Z",
+  "captured_head": "f7225ebbb6c8fc57a438aee0d2cc60db5b91d25f",
+  "exit_code": 101,
+  "note": "An approved term proposal had no way into the ontology. RED: adopt_term and term_id were stubs, and a publication calling itself an adoption was not checked, so all six tests failed."
+}

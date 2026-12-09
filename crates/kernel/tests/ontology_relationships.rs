@@ -5,6 +5,7 @@
 //! name and domain are refused. Until older servers have the reader for it, a save refuses one
 //! name on two domains.
 
+use aikoql_kernel::knowledge::governance::Publication;
 use aikoql_kernel::knowledge::ontology::{discover_ontology, ONTOLOGY_TYPE};
 use aikoql_kernel::*;
 use std::collections::BTreeMap;
@@ -353,12 +354,22 @@ fn kernel() -> (Kernel, Arc<MemoryEngine>, Arc<ManualClock>) {
 }
 
 fn save(k: &Kernel, koid: Option<KOID>, props: PropertyMap) -> KResult<KOID> {
-    let mut r = match koid {
-        Some(id) => RememberRequest::update(ctx(), id, meta(ONTOLOGY_TYPE)),
-        None => RememberRequest::create(ctx(), meta(ONTOLOGY_TYPE)),
-    };
-    r.properties = props;
-    k.remember(r).map(|r| r.koid)
+    let expected = koid.map_or(0, |id| k.get(ctx(), &id).unwrap().version);
+    k.publish_ontology(Publication::direct(
+        ctx(),
+        koid,
+        expected,
+        meta(ONTOLOGY_TYPE),
+        props,
+    ))
+    .map(|p| p.koid)
+}
+
+/// The stored content without the version number the server adds.
+fn content(k: &Kernel, id: &KOID) -> PropertyMap {
+    let mut p = k.get(ctx(), id).unwrap().properties;
+    p.remove("semantic_version");
+    p
 }
 
 #[test]
@@ -395,17 +406,23 @@ fn a_save_refuses_one_name_on_two_domains_until_the_floor() {
     save(&past, Some(id), shared_m.clone()).expect("past the floor");
     drop(past);
     let head = k.get(ctx(), &id).unwrap();
-    let mut r = RememberRequest::update(ctx(), id, meta(ONTOLOGY_TYPE));
-    r.properties = head.properties.clone();
-    r.metadata.tags = vec!["reviewed".into()];
-    k.remember(r).expect("the same properties written back");
+    let mut tagged = meta(ONTOLOGY_TYPE);
+    tagged.tags = vec!["reviewed".into()];
+    k.publish_ontology(Publication::direct(
+        ctx(),
+        Some(id),
+        head.version,
+        tagged,
+        head.properties.clone(),
+    ))
+    .expect("the same properties written back");
     let mut changed = shared_m.clone();
     changed.insert("version".into(), t("1.1"));
     let msg = save(&k, Some(id), changed)
         .expect_err("changed")
         .to_string();
     assert!(msg.contains("ONT-REL-001"), "{msg}");
-    assert_eq!(k.get(ctx(), &id).unwrap().properties, shared_m);
+    assert_eq!(content(&k, &id), shared_m);
 }
 
 #[test]

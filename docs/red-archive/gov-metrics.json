@@ -1,0 +1,9 @@
+{
+  "id": "gov-metrics",
+  "pre_fix_commit": "04468f9c50e5ec617ed78ad64f464c9748bf9a99",
+  "command": "cargo test -p aikoql --bin aikoql governance_acts_are_counted",
+  "captured_at": "2026-12-09T10:45:30Z",
+  "captured_head": "04468f9c50e5ec617ed78ad64f464c9748bf9a99",
+  "exit_code": 101,
+  "note": "Governance acts (publish, rediscover, rollback, adopt, review, certify) were not counted; the scrape had no governance lines."
+}

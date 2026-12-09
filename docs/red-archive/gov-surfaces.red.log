@@ -1,0 +1,55 @@
+   Compiling aikoql v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/governance/crates/services/api/mcp)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.76s
+     Running unittests src/main.rs (target/debug/deps/aikoql-b437100c8b8cee05)
+
+running 13 tests
+test api_rest::tests::governance_refusals_map_to_statuses ... FAILED
+test tools::governance::tests::the_dependents_list_is_bounded ... ok
+test tools::governance::tests::a_rediscovery_names_what_it_breaks ... ok
+test tools::governance::tests::a_rename_still_names_the_readers_of_the_old_name ... ok
+test tools::governance::tests::a_rollback_stays_in_its_tenant ... ok
+test tools::governance::tests::certification_through_the_tools ... FAILED
+test tools::governance::tests::the_word_reader_takes_any_text ... ok
+test tools::governance::tests::published_version_never_mutates ... ok
+test tools::governance::tests::rollback_is_new_version ... ok
+test tools::governance::tests::history_names_each_version_with_its_impact_and_decision ... FAILED
+test tools::governance::tests::the_impact_names_what_a_change_breaks ... ok
+test tools::governance::tests::a_discovered_term_is_reviewed_and_adopted_through_the_tools ... FAILED
+test tools::governance::tests::the_impact_never_names_another_tenants_views ... ok
+
+failures:
+
+---- api_rest::tests::governance_refusals_map_to_statuses stdout ----
+
+thread 'api_rest::tests::governance_refusals_map_to_statuses' (32726061) panicked at crates/services/api/mcp/src/api_rest.rs:1220:13:
+assertion `left == right` failed: ONT-GOV-004
+  left: Some(400)
+ right: Some(403)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- tools::governance::tests::certification_through_the_tools stdout ----
+
+thread 'tools::governance::tests::certification_through_the_tools' (32726066) panicked at crates/services/api/mcp/src/tools/governance.rs:878:14:
+called `Result::unwrap()` on an `Err` value: "not implemented"
+
+---- tools::governance::tests::history_names_each_version_with_its_impact_and_decision stdout ----
+
+thread 'tools::governance::tests::history_names_each_version_with_its_impact_and_decision' (32726067) panicked at crates/services/api/mcp/src/tools/governance.rs:792:65:
+called `Result::unwrap()` on an `Err` value: "not implemented"
+
+---- tools::governance::tests::a_discovered_term_is_reviewed_and_adopted_through_the_tools stdout ----
+
+thread 'tools::governance::tests::a_discovered_term_is_reviewed_and_adopted_through_the_tools' (32726062) panicked at crates/services/api/mcp/src/tools/governance.rs:1070:62:
+called `Result::unwrap()` on an `Err` value: "not implemented"
+
+
+failures:
+    api_rest::tests::governance_refusals_map_to_statuses
+    tools::governance::tests::a_discovered_term_is_reviewed_and_adopted_through_the_tools
+    tools::governance::tests::certification_through_the_tools
+    tools::governance::tests::history_names_each_version_with_its_impact_and_decision
+
+test result: FAILED. 9 passed; 4 failed; 0 ignored; 0 measured; 728 filtered out; finished in 0.24s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

@@ -298,33 +298,25 @@ fn e2e_full_pipeline_with_kernel() {
     let kernel = make_kernel();
     let subj = make_subject("admin");
 
-    // 1. Create ontology KO
-    kernel
-        .remember(RememberRequest {
-            context: subj.clone().into(),
-            koid: None,
-            expected_version: Some(0),
-            idempotency_key: Some("ont-e2e".into()),
-            metadata: Metadata {
-                type_name: ONTOLOGY_TYPE.into(),
-                tenant: None,
-                schema_version: 1,
-                tags: vec![],
-            },
-            properties: ont.definition().to_property_map(),
-            semantic: None,
-            relationships: vec![],
-            security: Some(SecurityDescriptor {
-                owner: "admin".into(),
-                acl: vec![],
-                classification: None,
-            }),
-            extensions: ExtensionMap::new(),
-            origin: Origin::Human,
-            note: Some("E2E test".into()),
-            referential_policy: ReferentialPolicy::default(),
-        })
-        .unwrap();
+    // 1. Publish the ontology
+    let mut p = aikoql_kernel::knowledge::governance::Publication::direct(
+        subj.clone(),
+        None,
+        0,
+        Metadata {
+            type_name: ONTOLOGY_TYPE.into(),
+            tenant: None,
+            schema_version: 1,
+            tags: vec![],
+        },
+        ont.definition().to_property_map(),
+    );
+    p.security = Some(SecurityDescriptor {
+        owner: "admin".into(),
+        acl: vec![],
+        classification: None,
+    });
+    kernel.publish_ontology(p).unwrap();
 
     // 2. Import PG employees (Alice)
     let alice_koid = kernel

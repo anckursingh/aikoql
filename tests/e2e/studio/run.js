@@ -239,6 +239,29 @@ async function main() {
     ok('second save updates in place (CAS)', /revision 2/.test(await page.innerText('#ontology-save-msg')), await page.innerText('#ontology-save-msg'));
     const stale = await fetch(BASE + '/api/v1/ontology', { method: 'POST', headers: H, body: JSON.stringify({ definition: JSON.parse(def('9')), expected_version: 1 }) });
     ok('stale expected_version -> 409', stale.status === 409, stale.status);
+    // ---- ontology history, certification and rollback ----------------------
+    const histRows = async () => page.evaluate(() => [...document.querySelectorAll('#ontology-history tr[data-version]')].map(r => r.dataset.version));
+    ok('history lists the versions newest first', JSON.stringify(await histRows()) === '["2","1"]', JSON.stringify(await histRows()));
+    ok('each version names its decision and who made it', /publish/.test(await page.innerText('#ontology-history')) && /admin/.test(await page.innerText('#ontology-history')), await page.innerText('#ontology-history'));
+    await page.click('[data-click="ontologyHistoryDetail"][data-version="2"]'); await page.waitForTimeout(800);
+    ok('a version opens its impact report', /Impact of revision 2/.test(await page.innerText('#ontology-history-detail')), await page.innerText('#ontology-history-detail'));
+    await page.selectOption('#cert-section', 'classes'); await page.waitForTimeout(200);
+    ok('the element picker offers the section\'s elements', (await page.evaluate(() => [...document.querySelectorAll('#cert-element option')].map(o => o.value))).includes('Widget'));
+    await page.selectOption('#cert-element', 'Widget');
+    await page.fill('#cert-level', HOSTILE); await page.fill('#cert-days', '30');
+    await page.click('[data-click="certifyElement"]'); await page.waitForTimeout(1000);
+    ok('certifying shows the new state', /certified/.test(await page.innerText('#cert-msg')), await page.innerText('#cert-msg'));
+    const certs = await page.innerText('#ontology-certifications');
+    ok('the certification list names the element and its state', /Widget/.test(certs) && /certified/.test(certs), certs);
+    ok('a hostile certification level renders as text', /<img src=x onerror/.test(certs) && await page.evaluate(() => document.querySelectorAll('#ontology-certifications img, #ontology-certifications [onerror]').length === 0 && !window.__pwned), certs);
+    await page.click('[data-click="certifyElement"]'); await page.waitForTimeout(1000);
+    ok('certifying twice is refused with what to do', /ONT-GOV-008/.test(await page.innerText('#cert-msg')), await page.innerText('#cert-msg'));
+    page.removeAllListeners('dialog'); page.on('dialog', d => { dialogs++; d.accept().catch(() => {}); });
+    await page.click('[data-click="rollbackOntology"][data-version="1"]'); await page.waitForTimeout(1500);
+    page.removeAllListeners('dialog'); page.on('dialog', d => { dialogs++; d.dismiss().catch(() => {}); });
+    ok('rolling back publishes a new revision', /revision 3/.test(await page.innerText('#ontology-status')) && JSON.stringify(await histRows()) === '["3","2","1"]', JSON.stringify(await histRows()));
+    ok('the newest version is the rollback', /rollback/.test(await page.innerText('#ontology-history tr[data-version="3"]')), await page.innerText('#ontology-history'));
+    ok('a version cannot be rolled back to itself', (await page.$('[data-click="rollbackOntology"][data-version="3"]')) === null);
     // switching tenant must swap the editor to that tenant's ontology (empty if
     // none), never leave another scope's text to be saved over it
     await page.evaluate(() => { const s = document.getElementById('ontology-tenant'); s.add(new Option('acme', 'acme')); });
@@ -248,11 +271,15 @@ async function main() {
     ok('tenant save loads its own definition back', /acme-ns/.test(await page.inputValue('#ontology-yaml-input')), await page.inputValue('#ontology-yaml-input'));
     await page.selectOption('#ontology-tenant', ''); await page.waitForTimeout(700);
     ok('switching back to Global shows the global ontology', /e2e-ns/.test(await page.inputValue('#ontology-yaml-input')), await page.inputValue('#ontology-yaml-input'));
-    // an origin is stored text (a newer server may write a value this one doesn't know): never markup
-    await rem({ type_name: 'Ontology', tenant: 'evil', properties: { namespace: 'evil-ns', version: '1', classes: [{ name: 'X' }], origin: HOSTILE } });
+    // an ontology is written only by publication: a direct write of one is refused
+    const direct = await rem({ type_name: 'Ontology', tenant: 'evil', properties: { namespace: 'evil-ns', version: '1', classes: [{ name: 'X' }], origin: HOSTILE } });
+    ok('an ontology written directly is refused', /ONT-GOV-009/.test(JSON.stringify(direct)), JSON.stringify(direct));
+    // what a saved ontology holds is stored text: never markup
+    const evil = await fetch(BASE + '/api/v1/ontology', { method: 'POST', headers: H, body: JSON.stringify({ tenant: 'evil', definition: { namespace: 'evil-ns', version: '1', classes: [{ name: 'X', description: HOSTILE }], relationships: [], mappings: [] } }) });
+    ok('a hostile description saves', evil.status === 200, evil.status);
     await page.evaluate(() => { const s = document.getElementById('ontology-tenant'); s.add(new Option('evil', 'evil')); });
     await page.selectOption('#ontology-tenant', 'evil'); await page.waitForTimeout(700);
-    ok('a hostile stored origin renders as text', /<img src=x onerror/.test(await originText()) && await page.evaluate(() => document.querySelectorAll('#ontology-status img, #ontology-status [onerror]').length === 0 && !window.__pwned), await originText());
+    ok('a hostile stored description renders as text', /<img src=x onerror/.test(await page.innerText('#ontology-classes')) && await page.evaluate(() => document.querySelectorAll('#panel-ontology img, #panel-ontology [onerror]').length === 0 && !window.__pwned), await page.innerText('#ontology-classes'));
     await page.selectOption('#ontology-tenant', ''); await page.waitForTimeout(700);
 
     // ---- Data Sources: discover, preview, merge, publish, import, query ------

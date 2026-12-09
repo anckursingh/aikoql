@@ -1,0 +1,23 @@
+   Compiling aikoql v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/governance/crates/services/api/mcp)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.01s
+     Running unittests src/main.rs (target/debug/deps/aikoql-b437100c8b8cee05)
+
+running 1 test
+test tools::governance::tests::governance_acts_are_counted ... FAILED
+
+failures:
+
+---- tools::governance::tests::governance_acts_are_counted stdout ----
+
+thread 'tools::governance::tests::governance_acts_are_counted' (32796183) panicked at crates/services/api/mcp/src/tools/governance.rs:1451:36:
+no aikoql_ontology_governance_total{act="publish",outcome="ok"}  in 
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    tools::governance::tests::governance_acts_are_counted
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 742 filtered out; finished in 0.02s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

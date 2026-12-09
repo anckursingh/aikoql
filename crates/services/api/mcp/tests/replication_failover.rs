@@ -3852,3 +3852,129 @@ fn ha_a_leader_shut_down_over_tcp_releases_its_lease() {
     assert!(status.success(), "a requested stop exits 0: {status:?}");
     wait_line(&log, "the lease was released");
 }
+
+/// Seeds an ontology with three versions and a certification: what the governance reads show.
+fn seed_governance(m: &mut Mcp) {
+    let who = json!({"subject": "admin", "roles": ["admin"]});
+    let with = |extra: J| {
+        let mut a = who.clone();
+        for (k, v) in extra.as_object().unwrap() {
+            a[k] = v.clone();
+        }
+        a
+    };
+    for t in ["Customer", "Order"] {
+        m.tool(
+            "remember",
+            with(json!({"type_name": t, "properties": {"name": "x"}})),
+        );
+    }
+    m.tool("discover_ontology", with(json!({})));
+    m.tool(
+        "certify_element",
+        with(
+            json!({"section": "classes", "element": "Customer", "kind": "certify",
+                    "level": "gold", "valid_for_days": 30}),
+        ),
+    );
+    m.tool(
+        "remember",
+        with(json!({"type_name": "Invoice", "properties": {"name": "x"}})),
+    );
+    m.tool("discover_ontology", with(json!({})));
+}
+
+/// What a node answers about governance, with the times left out (they are the same records).
+fn governance_reads(m: &mut Mcp) -> (J, J) {
+    let who = json!({"subject": "admin", "roles": ["admin"]});
+    (
+        m.tool("ontology_history", who.clone()),
+        m.tool("certification_status", who),
+    )
+}
+
+/// A fenced node reads the ontology's history and certifications and refuses every governance
+/// write, writing nothing.
+#[test]
+fn a_fenced_node_reads_governance_and_refuses_its_writes() {
+    let dir = tmp("gov-fenced");
+    let mut m = Mcp::start(&dir, &[]);
+    seed_governance(&mut m);
+    let before = governance_reads(&mut m);
+    assert_eq!(
+        before.0["versions"].as_array().unwrap().len(),
+        2,
+        "{}",
+        before.0
+    );
+    assert_eq!(before.1["certifications"][0]["state"], "certified");
+    drop(m);
+    std::fs::write(dir.join("REPL-TERM"), "4 fenced\n").unwrap();
+    std::fs::write(dir.join("REPL-LEADER"), "10.0.0.9:7070\n").unwrap();
+    let mut m = Mcp::start(&dir, &[]);
+    assert_eq!(governance_reads(&mut m), before);
+    let admin = |extra: J| {
+        let mut a = json!({"subject": "admin", "roles": ["admin"]});
+        for (k, v) in extra.as_object().unwrap() {
+            a[k] = v.clone();
+        }
+        a
+    };
+    for (tool, args) in [
+        (
+            "certify_element",
+            admin(json!({"section": "classes", "element": "Customer", "kind": "revoke"})),
+        ),
+        (
+            "adopt_term",
+            admin(json!({"proposal": "00000000000000000000000000000001",
+                         "refers_to": {"kind": "class", "class": "Customer"}})),
+        ),
+        (
+            "review_proposal",
+            admin(json!({"proposal": "00000000000000000000000000000001", "kind": "approve"})),
+        ),
+    ] {
+        let res = m.request("tools/call", json!({"name": tool, "arguments": args}));
+        assert_eq!(
+            res["isError"],
+            json!(true),
+            "a fenced node took {tool}: {res}"
+        );
+        // a real write is refused by the node, not by its arguments
+        if tool == "certify_element" {
+            assert!(res.to_string().contains("NOT_LEADER"), "{res}");
+        }
+    }
+    assert_eq!(
+        governance_reads(&mut m),
+        before,
+        "a refused write changed governance"
+    );
+}
+
+/// A standby that follows the leader and is promoted when it dies holds the same history,
+/// impact reports, decisions and certifications.
+#[test]
+fn a_promoted_standby_has_the_leaders_governance() {
+    let (ldir, sdir) = (tmp("gov-leader"), tmp("gov-standby"));
+    let addr = format!("127.0.0.1:{}", free_port());
+    let mut leader = Mcp::start(
+        &ldir,
+        &[
+            "--replicate-listen",
+            &addr,
+            "--tcp-token",
+            "repl-secret::admin",
+        ],
+    );
+    seed_governance(&mut leader);
+    let (mut f, rx) = follow(&sdir, &addr);
+    wait_caught_up(&rx);
+    let before = governance_reads(&mut leader);
+    drop(leader);
+    let _ = f.kill();
+    let _ = f.wait();
+    let mut promoted = Mcp::start(&sdir, &[]);
+    assert_eq!(governance_reads(&mut promoted), before);
+}

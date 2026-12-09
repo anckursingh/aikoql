@@ -188,6 +188,27 @@ fn a_user_reaches_only_the_tenants_they_were_given() {
             hidden_koid = j["data"]["koid"].as_str().expect("koid").to_string();
         }
     }
+    // the hidden tenant's governance records carry marks too: a certification and its reasons
+    let r = http(
+        port,
+        "POST",
+        "/api/v1/ontology/certify",
+        &token,
+        &json!({"tenant": HIDDEN, "section": "classes", "element": "ZqHiddenClass",
+                "kind": "certify", "level": "gold", "valid_for_days": 30,
+                "rationale": "zqhidden-why"})
+        .to_string(),
+    );
+    assert_eq!(r.status, 200, "{}", r.body);
+    let r = http(
+        port,
+        "POST",
+        "/api/v1/ontology/history",
+        &token,
+        &json!({ "tenant": HIDDEN }).to_string(),
+    );
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(r.body.contains("\"publish\""), "{}", r.body);
     // a type only the hidden tenant has: its name is a mark too
     let r = http(
         port,
@@ -246,6 +267,24 @@ fn a_user_reaches_only_the_tenants_they_were_given() {
     );
     assert_eq!(r.status, 403, "{}", r.body);
     // their own tenant and the global scope still serve
+    let r = http(
+        port,
+        "POST",
+        "/api/v1/ontology/history",
+        &token,
+        &json!({ "tenant": "acme" }).to_string(),
+    );
+    assert_eq!(r.status, 200, "{}", r.body);
+    let j: J = serde_json::from_str(&r.body).unwrap();
+    assert_eq!(j["data"]["versions"][0]["version"], 1, "{}", r.body);
+    let r = http(
+        port,
+        "POST",
+        "/api/v1/ontology/certification",
+        &token,
+        &json!({ "tenant": HIDDEN }).to_string(),
+    );
+    assert_eq!(r.status, 403, "{}", r.body);
     let r = http(port, "GET", "/api/v1/ontology?tenant=acme", &token, "");
     assert_eq!(r.status, 200, "{}", r.body);
     assert!(r.body.contains("AcmeClass"), "{}", r.body);

@@ -1,0 +1,22 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.17s
+     Running unittests src/main.rs (target/debug/deps/aikoql-b437100c8b8cee05)
+
+running 1 test
+test audit::tests::a_long_detail_is_cut_on_a_character_boundary ... FAILED
+
+failures:
+
+---- audit::tests::a_long_detail_is_cut_on_a_character_boundary stdout ----
+
+thread 'audit::tests::a_long_detail_is_cut_on_a_character_boundary' (32766595) panicked at crates/services/api/mcp/src/audit.rs:51:50:
+end byte index 200 is not a char boundary; it is inside '€' (bytes 199..202 of string)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    audit::tests::a_long_detail_is_cut_on_a_character_boundary
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 741 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

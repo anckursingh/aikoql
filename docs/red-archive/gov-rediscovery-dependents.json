@@ -1,0 +1,9 @@
+{
+  "id": "gov-rediscovery-dependents",
+  "pre_fix_commit": "89ea2fb6bd0e97f668166c5378a170fe82e1597a",
+  "command": "cargo test -p aikoql --bin aikoql a_rediscovery_names",
+  "captured_at": "2026-12-09T09:08:37Z",
+  "captured_head": "89ea2fb6bd0e97f668166c5378a170fe82e1597a",
+  "exit_code": 101,
+  "note": "Rediscovery published with no dependents and its reply named no impact report, so a view reading a class that left the store was never reported. RED: the reply had no impact."
+}

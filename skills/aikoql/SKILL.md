@@ -25,7 +25,7 @@ usually has it ranked just below the cut. A different wording often finds what a
 matters less than the names the code uses: put those in the question.
 
 **Keep the tool list small.** If your tool list shows more than a handful of `aikoql` tools, the server was wired with
-the default profile (115 tools, about 15,000 tokens on every turn) and costs more than it saves: re-register it with
+the default profile (121 tools, about 16,000 tokens on every turn) and costs more than it saves: re-register it with
 `--tool-profile code` (4 tools, about 900 tokens).
 
 **Then read only what it names.** The answer is a map: function and type names, their files, their doc comments.

@@ -1,0 +1,64 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.17s
+     Running tests/ontology_certification.rs (target/debug/deps/ontology_certification-fca28d0f8bf2dc89)
+
+running 7 tests
+test a_certification_expires_on_the_kernel_clock ... FAILED
+test a_certification_names_an_element_that_exists ... FAILED
+test certification_history_is_append_only ... FAILED
+test a_changed_element_needs_renewal ... FAILED
+test only_a_qualified_person_certifies ... FAILED
+test certification_matches_a_model_under_random_acts ... FAILED
+test a_certification_stays_in_its_tenant ... FAILED
+
+failures:
+
+---- a_certification_expires_on_the_kernel_clock stdout ----
+
+thread 'a_certification_expires_on_the_kernel_clock' (32603102) panicked at crates/kernel/tests/ontology_certification.rs:227:71:
+called `Result::unwrap()` on an `Err` value: UnsupportedOperation("certify")
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- a_certification_names_an_element_that_exists stdout ----
+
+thread 'a_certification_names_an_element_that_exists' (32603103) panicked at crates/kernel/tests/ontology_certification.rs:111:5:
+ONT-GOV-008: UNSUPPORTED_OPERATION: certify
+
+---- certification_history_is_append_only stdout ----
+
+thread 'certification_history_is_append_only' (32603106) panicked at crates/kernel/tests/ontology_certification.rs:105:10:
+called `Result::unwrap()` on an `Err` value: UnsupportedOperation("certification")
+
+---- a_changed_element_needs_renewal stdout ----
+
+thread 'a_changed_element_needs_renewal' (32603105) panicked at crates/kernel/tests/ontology_certification.rs:345:71:
+called `Result::unwrap()` on an `Err` value: UnsupportedOperation("certify")
+
+---- only_a_qualified_person_certifies stdout ----
+
+thread 'only_a_qualified_person_certifies' (32603108) panicked at crates/kernel/tests/ontology_certification.rs:111:5:
+ONT-GOV-004: UNSUPPORTED_OPERATION: certify
+
+---- certification_matches_a_model_under_random_acts stdout ----
+
+thread 'certification_matches_a_model_under_random_acts' (32603107) panicked at crates/kernel/tests/ontology_certification.rs:105:10:
+called `Result::unwrap()` on an `Err` value: UnsupportedOperation("certification")
+
+---- a_certification_stays_in_its_tenant stdout ----
+
+thread 'a_certification_stays_in_its_tenant' (32603104) panicked at crates/kernel/tests/ontology_certification.rs:399:6:
+called `Result::unwrap()` on an `Err` value: UnsupportedOperation("certify")
+
+
+failures:
+    a_certification_expires_on_the_kernel_clock
+    a_certification_names_an_element_that_exists
+    a_certification_stays_in_its_tenant
+    a_changed_element_needs_renewal
+    certification_history_is_append_only
+    certification_matches_a_model_under_random_acts
+    only_a_qualified_person_certifies
+
+test result: FAILED. 0 passed; 7 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test ontology_certification`
+EXIT=101

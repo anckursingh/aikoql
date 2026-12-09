@@ -1045,6 +1045,14 @@ impl OntologyDef {
         crate::knowledge::metric_check::lineage(self, metric)
     }
 
+    /// The positions in `metrics` of every metric whose lineage reads a property `hit` accepts.
+    pub fn metrics_reading<E>(
+        &self,
+        hit: impl FnMut(&str, &str) -> Result<bool, E>,
+    ) -> Result<std::collections::BTreeSet<usize>, E> {
+        crate::knowledge::metric_check::metrics_reading(self, hit)
+    }
+
     /// Validate the ontology definition for internal consistency.
     pub fn validate(&self) -> KResult<()> {
         if self.namespace.trim().is_empty() {

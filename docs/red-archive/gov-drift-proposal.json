@@ -1,0 +1,9 @@
+{
+  "id": "gov-drift-proposal",
+  "pre_fix_commit": "23e216efed38dc3ad81a158490af78e3199baf8d",
+  "command": "cargo test -p aikoql --bin aikoql drift",
+  "captured_at": "2026-12-09T09:04:27Z",
+  "captured_head": "23e216efed38dc3ad81a158490af78e3199baf8d",
+  "exit_code": 101,
+  "note": "A source dropping a column or table that a published mapping reads was only visible as a save warning; nothing recorded it for review. RED: drift() found nothing and record_drift was a stub, and discover replied without a drift section."
+}

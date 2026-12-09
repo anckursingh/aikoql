@@ -1,0 +1,21 @@
+
+running 7 tests
+. 1/7
+tools::governance::tests::rollback_is_new_version --- FAILED
+.....
+failures:
+
+---- tools::governance::tests::rollback_is_new_version stdout ----
+
+thread 'tools::governance::tests::rollback_is_new_version' (32565007) panicked at crates/services/api/mcp/src/tools/governance.rs:568:10:
+called `Result::unwrap()` on an `Err` value: "not yet"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    tools::governance::tests::rollback_is_new_version
+
+test result: FAILED. 6 passed; 1 failed; 0 ignored; 0 measured; 719 filtered out; finished in 0.19s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

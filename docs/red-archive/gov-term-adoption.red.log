@@ -1,0 +1,59 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.40s
+     Running tests/ontology_term_adoption.rs (target/debug/deps/ontology_term_adoption-6022b560bca20e6d)
+
+running 6 tests
+test the_term_id_is_well_formed ... FAILED
+test only_an_approved_term_is_adopted ... FAILED
+test an_adopted_proposal_is_final ... FAILED
+test an_approved_term_is_adopted_into_the_ontology ... FAILED
+test an_adoption_stays_in_its_tenant ... FAILED
+test an_adoption_changes_only_its_term ... FAILED
+
+failures:
+
+---- the_term_id_is_well_formed stdout ----
+
+thread 'the_term_id_is_well_formed' (32641746) panicked at crates/kernel/tests/ontology_term_adoption.rs:184:5:
+assertion `left == right` failed
+  left: "customer id"
+ right: "customer_id"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- only_an_approved_term_is_adopted stdout ----
+
+thread 'only_an_approved_term_is_adopted' (32641745) panicked at crates/kernel/tests/ontology_term_adoption.rs:179:5:
+ONT-GOV-008: UNSUPPORTED_OPERATION: adopt_term
+
+---- an_adopted_proposal_is_final stdout ----
+
+thread 'an_adopted_proposal_is_final' (32641741) panicked at crates/kernel/tests/ontology_term_adoption.rs:310:32:
+called `Result::unwrap()` on an `Err` value: UnsupportedOperation("adopt_term")
+
+---- an_approved_term_is_adopted_into_the_ontology stdout ----
+
+thread 'an_approved_term_is_adopted_into_the_ontology' (32641744) panicked at crates/kernel/tests/ontology_term_adoption.rs:217:42:
+called `Result::unwrap()` on an `Err` value: UnsupportedOperation("adopt_term")
+
+---- an_adoption_stays_in_its_tenant stdout ----
+
+thread 'an_adoption_stays_in_its_tenant' (32641743) panicked at crates/kernel/tests/ontology_term_adoption.rs:179:5:
+ONT-GOV-008: INVALID_OBJECT: ONT-STRUCT-005 (error) ontology terms item 1: an id is not a letter followed by up to 127 letters, digits, '_', '.', ':' or '-'; rename the item with an id of that form
+
+---- an_adoption_changes_only_its_term stdout ----
+
+thread 'an_adoption_changes_only_its_term' (32641742) panicked at crates/kernel/tests/ontology_term_adoption.rs:179:5:
+ONT-GOV-008: INVALID_OBJECT: ONT-STRUCT-005 (error) ontology terms item 1: an id is not a letter followed by up to 127 letters, digits, '_', '.', ':' or '-'; rename the item with an id of that form
+
+
+failures:
+    an_adopted_proposal_is_final
+    an_adoption_changes_only_its_term
+    an_adoption_stays_in_its_tenant
+    an_approved_term_is_adopted_into_the_ontology
+    only_an_approved_term_is_adopted
+    the_term_id_is_well_formed
+
+test result: FAILED. 0 passed; 6 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test ontology_term_adoption`
+EXIT=101

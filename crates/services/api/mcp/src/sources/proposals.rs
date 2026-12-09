@@ -75,10 +75,20 @@ fn existing(
 
 /// A new record. Discovery derived it: the caller only asked for it to be recorded and approved
 /// nothing, so the kernel stamps it from origin Reason (inferred, agent_derived, global).
+/// Reviewers read what they decide on: the record grants the reviewer role read access.
 fn create(ctx: &KnowledgeContext, ty: &str, tenant: Option<&str>, id: KOID) -> RememberRequest {
     let mut r = RememberRequest::create(ctx.clone(), meta(ty, tenant));
     r.koid = Some(id);
     r.origin = Origin::Reason;
+    r.security = Some(aikoql_kernel::SecurityDescriptor {
+        owner: ctx.subject.name.clone(),
+        acl: vec![aikoql_kernel::AclEntry {
+            principal: aikoql_kernel::knowledge::governance::REVIEWER_ROLE.into(),
+            action: aikoql_kernel::Action::Read,
+            effect: aikoql_kernel::Effect::Allow,
+        }],
+        classification: None,
+    });
     r
 }
 
@@ -220,6 +230,151 @@ pub(crate) fn record_run(
     }
     Ok(plan.report)
 }
+
+/// Records the drift of the `tenant` scope's published mappings from its recorded schemas as
+/// change proposals, in one run; the published ontology itself is never touched.
+pub(crate) fn record_drift(
+    k: &Kernel,
+    ctx: &KnowledgeContext,
+    tenant: Option<&str>,
+) -> Result<crate::J, String> {
+    use aikoql_kernel::knowledge::proposal::{
+        run_id, Basis, CompatibilityImpact, EvidenceKind, ProposalKind,
+    };
+    let mut reply = serde_json::json!({
+        "proposals": 0, "written": 0, "already_recorded": false, "warnings": [],
+    });
+    // only a published (manual) ontology is held to its mappings; rediscovery refreshes its own
+    let Some((ko, "manual")) = crate::http::active_ontology_for(k, tenant) else {
+        return Ok(reply);
+    };
+    let def = aikoql_kernel::OntologyDef::from_ko(&ko).map_err(|e| e.to_string())?;
+    let drift = super::checks::drift(k, tenant, &def)?;
+    if drift.unknown {
+        reply["warnings"] = serde_json::json!(["ONT-MAP-003"]);
+    }
+    if drift.gone.is_empty() {
+        return Ok(reply);
+    }
+    // the run reads every recorded schema of the scope and the published version it checks
+    let mut snapshots: Vec<(super::SourceConfig, String)> = Vec::new();
+    for src in super::configured()
+        .into_iter()
+        .filter(|s| s.tenant.as_deref() == tenant)
+    {
+        if let Some(meta) = super::store::latest_snapshot(k, &src)? {
+            snapshots.push((src, meta.fingerprint()));
+        }
+    }
+    snapshots.sort_by(|a, b| a.0.name.cmp(&b.0.name));
+    let mut sources: Vec<SourceRef> = snapshots
+        .iter()
+        .map(|(s, f)| SourceRef {
+            source: s.name.clone(),
+            snapshot: Some(f.clone()),
+            ..Default::default()
+        })
+        .collect();
+    sources.push(SourceRef {
+        source: PUBLISHED.into(),
+        snapshot: Some(format!("{}@{}", ko.koid.to_hex(), ko.version)),
+        ..Default::default()
+    });
+    let policies = vec![DRIFT_POLICY.to_string()];
+    let run = run_id(tenant, &sources, &policies);
+    let created_at = k.clock_now();
+    let err = |e: KError| e.to_string();
+    let mut proposals = Vec::new();
+    for g in &drift.gone {
+        let mut candidate = BTreeMap::from([
+            (
+                "drift".to_string(),
+                Value::Text(
+                    if g.field.is_some() {
+                        "field_removed"
+                    } else {
+                        "container_removed"
+                    }
+                    .into(),
+                ),
+            ),
+            ("source".to_string(), Value::Text(g.source.clone())),
+            ("container".to_string(), Value::Text(g.container.clone())),
+            ("class".to_string(), Value::Text(g.class.clone())),
+        ]);
+        if let Some(f) = &g.field {
+            candidate.insert("field".to_string(), Value::Text(f.clone()));
+        }
+        // every source of the mapping's kind is where the container was looked for
+        let refs: Vec<SourceRef> = snapshots
+            .iter()
+            .filter(|(s, _)| s.kind.as_str() == g.source)
+            .map(|(s, f)| SourceRef {
+                source: s.name.clone(),
+                container: Some(g.container.clone()),
+                field: g.field.clone(),
+                snapshot: Some(f.clone()),
+                ..Default::default()
+            })
+            .collect();
+        let subject = match &g.field {
+            Some(f) => format!("{}.{f}", g.container),
+            None => g.container.clone(),
+        };
+        let evidence: Vec<EvidenceDef> = refs
+            .iter()
+            .map(|r| EvidenceDef {
+                subject: subject.clone(),
+                kind: EvidenceKind::DeclaredSchema,
+                source_ref: Some(r.clone()),
+                method: DRIFT_METHOD.into(),
+                method_version: "1".into(),
+                observed_at: created_at,
+                summary: BTreeMap::from([("absent".to_string(), Value::Text(subject.clone()))]),
+                ..Default::default()
+            })
+            .collect();
+        let evidence_refs = evidence
+            .iter()
+            .map(|e| e.id(tenant))
+            .collect::<Result<_, _>>()
+            .map_err(err)?;
+        let proposal = ProposalDef {
+            namespace: def.namespace.clone(),
+            kind: ProposalKind::Mapping,
+            candidate: Value::Map(candidate),
+            source_refs: refs,
+            evidence_refs,
+            method: DRIFT_METHOD.into(),
+            method_version: "1".into(),
+            basis: Basis::ObservedFact,
+            policy_version: DRIFT_POLICY.into(),
+            created_at,
+            run,
+            warnings: vec![g.code.to_string()],
+            impact: CompatibilityImpact::ConflictsWithPublished,
+            ..Default::default()
+        };
+        proposals.push(Proposed { proposal, evidence });
+    }
+    let input = RunInput {
+        tenant: tenant.map(String::from),
+        sources,
+        policies,
+        created_at,
+        proposals,
+    };
+    let r = record_run(k, ctx, &input)?;
+    reply["run"] = serde_json::json!(r.run.to_hex());
+    reply["proposals"] = serde_json::json!(r.proposals);
+    reply["written"] = serde_json::json!(r.written);
+    reply["already_recorded"] = serde_json::json!(r.already_recorded);
+    Ok(reply)
+}
+
+/// The policy that holds a published ontology's mappings to the recorded schemas.
+const DRIFT_POLICY: &str = "schema_drift/1";
+const DRIFT_METHOD: &str = "schema_drift";
 
 /// The policies one recorded run applies, in the order they propose; the term rule follows them, named
 /// with its dictionary version.
@@ -1537,6 +1692,118 @@ mod tests {
         );
     }
 
+    /// A proposal's compatibility impact agrees with the grade publishing it gets: one that
+    /// conflicts with the published ontology is a major change, a new one a minor change.
+    #[test]
+    fn a_proposals_impact_agrees_with_the_grade_of_publishing_it() {
+        use crate::sources::ontology::tool_sources_ontology;
+        use crate::sources::service::tool_sources_discover;
+        use crate::sources::testkit::{conn, crm_db, shop_db, sqlite_source};
+        use crate::sources::with_test_sources;
+        use crate::tools::governance::tool_ontology_history;
+        use aikoql_kernel::knowledge::proposal::{CompatibilityImpact, ProposalKind};
+        let (crm, shop) = (crm_db("grade-crm"), shop_db("grade-shop"));
+        let _serial = crate::http::ontology_serial();
+        with_test_sources(
+            vec![sqlite_source("crm", None), sqlite_source("shop", None)],
+            vec![("crm".into(), conn(&crm)), ("shop".into(), conn(&shop))],
+            || {
+                let k = kernel();
+                for s in ["crm", "shop"] {
+                    tool_sources_discover(&k, &serde_json::json!({"source": s}), "x").unwrap();
+                }
+                let admin = || serde_json::json!({"subject": "admin", "roles": ["admin"]});
+                let publish = |sources: serde_json::Value, identities: serde_json::Value| {
+                    let preview = tool_sources_ontology(
+                        &k,
+                        &serde_json::json!({"sources": sources, "preview": true}),
+                        "x",
+                    )
+                    .unwrap();
+                    let mut args = admin();
+                    args["sources"] = sources;
+                    args["preview"] = serde_json::json!(false);
+                    args["fingerprints"] = preview["fingerprints"].clone();
+                    args["identities"] = identities;
+                    if let Some((ko, _)) = crate::http::active_ontology_for(&k, None) {
+                        args["expected_version"] = serde_json::json!(ko.version);
+                    }
+                    tool_sources_ontology(&k, &args, "x").expect("publish");
+                    let mut h = admin();
+                    h["limit"] = serde_json::json!(1);
+                    let h = tool_ontology_history(&k, &h).unwrap();
+                    // the newest version, and each of its changes as (section, element, level)
+                    let changes = h["versions"][0]["impact"]["changes"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|c| {
+                            let t = |f: &str| c[f].as_str().unwrap_or_default().to_string();
+                            (t("section"), t("element"), t("level"))
+                        })
+                        .collect::<Vec<_>>();
+                    (h["versions"][0]["version"].clone(), changes)
+                };
+                let change =
+                    |s: &str, e: &str, l: &str| (s.to_string(), e.to_string(), l.to_string());
+                // publish one source, with a key the sources will not propose
+                publish(
+                    serde_json::json!(["crm"]),
+                    serde_json::json!({"crm.customers": ["email"]}),
+                );
+                let mut run = admin();
+                run["sources"] = serde_json::json!(["crm", "shop"]);
+                tool_sources_proposals(&k, &run, "x").unwrap();
+                let keys: Vec<(String, serde_json::Value, CompatibilityImpact)> =
+                    stored(&k, None, PROPOSAL_TYPE)
+                        .iter()
+                        .map(|ko| ProposalDef::from_property_map(&ko.properties).unwrap())
+                        .filter(|p| p.kind == ProposalKind::Identity)
+                        .map(|p| {
+                            let c = crate::helpers::value_to_json(&p.candidate);
+                            (
+                                c["container"].as_str().unwrap_or_default().to_string(),
+                                c["columns"].clone(),
+                                p.impact,
+                            )
+                        })
+                        .collect();
+                let find = |impact: CompatibilityImpact| {
+                    keys.iter()
+                        .find(|(_, _, i)| *i == impact)
+                        .cloned()
+                        .unwrap_or_else(|| panic!("a {impact:?} key proposal: {keys:?}"))
+                };
+                let (conflict, columns, _) = find(CompatibilityImpact::ConflictsWithPublished);
+                assert_eq!(conflict, "crm.customers", "{keys:?}");
+                let (new, new_columns, _) = find(CompatibilityImpact::New);
+                assert!(new.starts_with("shop."), "{keys:?}");
+                let mut pins = serde_json::json!({});
+                pins[&conflict] = columns;
+                // the conflicting key is the only change, and it is major
+                let (version, changes) = publish(serde_json::json!(["crm"]), pins.clone());
+                assert_eq!(
+                    changes,
+                    vec![change("mappings", "sqlite as Customer", "major")],
+                    "publishing a conflicting key"
+                );
+                assert!(version.is_u64(), "{version}");
+                // a key already published writes no new version
+                assert_eq!(publish(serde_json::json!(["crm"]), pins.clone()).0, version);
+                pins[&new] = new_columns;
+                let (_, added) = publish(serde_json::json!(["crm", "shop"]), pins);
+                assert!(
+                    added.contains(&change("mappings", "sqlite as Client", "minor")),
+                    "publishing a new key adds its mapping as a minor change: {added:?}"
+                );
+                assert!(
+                    added.iter().all(|(_, _, l)| l == "minor"),
+                    "nothing published changes: {added:?}"
+                );
+            },
+        );
+    }
+
     /// MCP records a run too, as `record_discovery_run`: admin only, and in the session's own
     /// tenant whatever tenant the call names; a retry over REST finds the same run.
     #[test]
@@ -1621,6 +1888,60 @@ mod tests {
                     (again["already_recorded"].clone(), again["run"].clone()),
                     (serde_json::json!(true), body["run"].clone())
                 );
+            },
+        );
+    }
+
+    /// A reviewer reads the discovery records of their own tenant, so they can decide on them; a
+    /// reviewer of another tenant, or a reader without the role, reads none of them.
+    #[test]
+    fn only_the_tenants_reviewers_read_its_discovery_records() {
+        use crate::sources::service::tool_sources_discover;
+        use crate::sources::testkit::{conn, crm_db, shop_db, sqlite_source};
+        use crate::sources::with_test_sources;
+        let (crm, shop) = (crm_db("rev-crm"), shop_db("rev-shop"));
+        let _serial = crate::http::ontology_serial();
+        with_test_sources(
+            vec![
+                sqlite_source("crm", Some("acme")),
+                sqlite_source("shop", Some("acme")),
+            ],
+            vec![("crm".into(), conn(&crm)), ("shop".into(), conn(&shop))],
+            || {
+                let k = kernel();
+                for s in ["crm", "shop"] {
+                    tool_sources_discover(
+                        &k,
+                        &serde_json::json!({"source": s, "tenant": "acme"}),
+                        "x",
+                    )
+                    .unwrap();
+                }
+                tool_sources_proposals(
+                    &k,
+                    &serde_json::json!({"sources": ["crm", "shop"], "tenant": "acme",
+                        "subject": "admin", "roles": ["admin"]}),
+                    "x",
+                )
+                .unwrap();
+                let ids: Vec<KOID> = [PROPOSAL_TYPE, EVIDENCE_TYPE, RUN_TYPE]
+                    .iter()
+                    .flat_map(|ty| stored(&k, Some("acme"), ty))
+                    .filter(|ko| ko.metadata.tenant.as_deref() == Some("acme"))
+                    .map(|ko| ko.koid)
+                    .collect();
+                assert!(ids.len() > 5, "{}", ids.len());
+                let reads = |s: crate::Subject| {
+                    ids.iter().filter(|id| k.get(s.clone(), id).is_ok()).count()
+                };
+                let as_ = |name: &str, roles: &[&str], tenant: &str| {
+                    crate::Subject::with_roles(name, roles).in_tenant(tenant)
+                };
+                assert_eq!(reads(as_("bob", &["ontology-reviewer"], "acme")), ids.len());
+                assert_eq!(reads(as_("eve", &["ontology-reviewer"], "globex")), 0);
+                assert_eq!(reads(as_("eve", &["admin"], "globex")), 0);
+                assert_eq!(reads(as_("carol", &["viewer"], "acme")), 0);
+                assert_eq!(reads(as_("dan", &["editor"], "acme")), 0);
             },
         );
     }

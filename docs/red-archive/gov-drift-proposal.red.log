@@ -1,0 +1,71 @@
+   Compiling aikoql v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/governance/crates/services/api/mcp)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.33s
+     Running unittests src/main.rs (target/debug/deps/aikoql-b437100c8b8cee05)
+
+running 9 tests
+test studio::tests::the_system_preference_block_cannot_drift_from_the_explicit_light_theme ... ok
+test sources::checks::tests::drift_stays_in_its_tenant ... FAILED
+test sources::checks::tests::source_drift_never_blocks_an_unrelated_save ... ok
+test sources::checks::tests::unmapped_drift_proposes_nothing ... FAILED
+test sources::checks::tests::drift_finds_exactly_what_is_gone ... FAILED
+test sources::checks::tests::a_truncated_schema_is_unknown_not_drift ... FAILED
+test sources::checks::tests::a_drift_proposal_is_reviewed ... FAILED
+test sources::checks::tests::drift_of_a_mapped_column_becomes_one_change_proposal ... FAILED
+test sources::ontology::tests::discovering_drift_records_a_change_proposal ... FAILED
+
+failures:
+
+---- sources::checks::tests::drift_stays_in_its_tenant stdout ----
+
+thread 'sources::checks::tests::drift_stays_in_its_tenant' (32665474) panicked at crates/services/api/mcp/src/sources/checks.rs:1053:66:
+drift recorded: "drift is not recorded yet"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- sources::checks::tests::unmapped_drift_proposes_nothing stdout ----
+
+thread 'sources::checks::tests::unmapped_drift_proposes_nothing' (32665476) panicked at crates/services/api/mcp/src/sources/checks.rs:1053:66:
+drift recorded: "drift is not recorded yet"
+
+---- sources::checks::tests::drift_finds_exactly_what_is_gone stdout ----
+
+thread 'sources::checks::tests::drift_finds_exactly_what_is_gone' (32665472) panicked at crates/services/api/mcp/src/sources/checks.rs:1295:17:
+assertion `left == right` failed: round 0: ConnectorMetadata { connector_type: "sqlite", label: "crm", containers: [ContainerInfo { name: "customers", fields: [FieldInfo { name: "id", data_type: "text", is_primary_key: false, nullable: false, is_unique: true, provenance: Declared, profile: None }, FieldInfo { name: "email", data_type: "text", is_primary_key: false, nullable: false, is_unique: false, provenance: Declared, profile: None }], row_count: None, schema: None, unique_groups: [], indexes: [], indexes_unknown: None, fields_truncated: false, checks: [], kind: None, properties: {}, profile: None }, ContainerInfo { name: "orders", fields: [], row_count: None, schema: None, unique_groups: [], indexes: [], indexes_unknown: None, fields_truncated: false, checks: [], kind: None, properties: {}, profile: None }], references: [], version: None, truncated: false }
+  left: {}
+ right: {("orders", Some("customer_id")), ("orders", Some("total"))}
+
+---- sources::checks::tests::a_truncated_schema_is_unknown_not_drift stdout ----
+
+thread 'sources::checks::tests::a_truncated_schema_is_unknown_not_drift' (32665471) panicked at crates/services/api/mcp/src/sources/checks.rs:1053:66:
+drift recorded: "drift is not recorded yet"
+
+---- sources::checks::tests::a_drift_proposal_is_reviewed stdout ----
+
+thread 'sources::checks::tests::a_drift_proposal_is_reviewed' (32665470) panicked at crates/services/api/mcp/src/sources/checks.rs:1053:66:
+drift recorded: "drift is not recorded yet"
+
+---- sources::checks::tests::drift_of_a_mapped_column_becomes_one_change_proposal stdout ----
+
+thread 'sources::checks::tests::drift_of_a_mapped_column_becomes_one_change_proposal' (32665473) panicked at crates/services/api/mcp/src/sources/checks.rs:1053:66:
+drift recorded: "drift is not recorded yet"
+
+---- sources::ontology::tests::discovering_drift_records_a_change_proposal stdout ----
+
+thread 'sources::ontology::tests::discovering_drift_records_a_change_proposal' (32665477) panicked at crates/services/api/mcp/src/sources/ontology.rs:1248:13:
+assertion `left == right` failed: {"source":"crm","changed":false,"fingerprint":"95931e0c6f89c36d509d4b1a4219e25570e6aacbe18f7da6fad47c0d836d42c1","previous_fingerprint":"95931e0c6f89c36d509d4b1a4219e25570e6aacbe18f7da6fad47c0d836d42c1","run_koid":null,"diff":{"added_containers":[],"removed_containers":[],"changed":[]},"containers":2,"references":1,"truncated":false,"version":null,"warnings":[],"duration_ms":0}
+  left: Null
+ right: 0
+
+
+failures:
+    sources::checks::tests::a_drift_proposal_is_reviewed
+    sources::checks::tests::a_truncated_schema_is_unknown_not_drift
+    sources::checks::tests::drift_finds_exactly_what_is_gone
+    sources::checks::tests::drift_of_a_mapped_column_becomes_one_change_proposal
+    sources::checks::tests::drift_stays_in_its_tenant
+    sources::checks::tests::unmapped_drift_proposes_nothing
+    sources::ontology::tests::discovering_drift_records_a_change_proposal
+
+test result: FAILED. 2 passed; 7 failed; 0 ignored; 0 measured; 724 filtered out; finished in 0.04s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

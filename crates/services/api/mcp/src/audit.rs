@@ -48,7 +48,8 @@ pub(crate) fn audit_log(db_path: &str, agent_id: &str, tool: &str, outcome: &str
         "agent": agent_id,
         "tool": tool,
         "outcome": outcome,
-        "detail": if detail.len() > 200 { &detail[..200] } else { detail },
+        // at most 200 bytes, cut on a character boundary
+        "detail": &detail[..(0..=detail.len().min(200)).rev().find(|i| detail.is_char_boundary(*i)).unwrap_or(0)],
     });
     let mut guard = AUDIT
         .get_or_init(|| std::sync::Mutex::new(None))
@@ -100,5 +101,34 @@ pub(crate) fn rotate(db_path: &str, retention_days: u64) {
     }
     if let Err(e) = std::fs::write(&log_path, &kept) {
         tracing::warn!(path = %log_path, "audit retention rotation failed: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// A long detail is cut to 200 bytes on a character boundary: text where byte 200 falls
+    /// inside a character (an element name in another script) is logged, not a panic.
+    #[test]
+    fn a_long_detail_is_cut_on_a_character_boundary() {
+        let db = std::env::temp_dir().join(format!("audit-cut-{}", std::process::id()));
+        let db = db.to_string_lossy().to_string();
+        for detail in [
+            "é".repeat(150),
+            format!("x{}", "€".repeat(100)),
+            "a".repeat(300),
+        ] {
+            super::audit_log(&db, "alice", "certify_element", "error", &detail);
+        }
+        let log = std::fs::read_to_string(super::audit_log_path(&db)).unwrap();
+        let _ = std::fs::remove_file(super::audit_log_path(&db));
+        let lines: Vec<serde_json::Value> = log
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 3);
+        for l in &lines {
+            let d = l["detail"].as_str().unwrap();
+            assert!(d.len() <= 200 && d.len() > 190, "{}", d.len());
+        }
     }
 }

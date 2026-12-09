@@ -38,16 +38,10 @@ pub(crate) fn check(
         }
     }
     let mut masks: HashMap<String, PropertyMask> = HashMap::new();
-    for (i, m) in def.metrics.iter().enumerate() {
-        let Some(lineage) = def.lineage(&m.id) else {
-            continue;
-        };
-        for (class, prop) in &lineage.properties {
-            if hidden(k, subject, tenant, def, class, prop, &mut masks)? {
-                out.push(diagnostic("ONT-SEC-002", "metrics").at(i));
-                break;
-            }
-        }
+    let reading = def
+        .metrics_reading(|class, prop| hidden(k, subject, tenant, def, class, prop, &mut masks))?;
+    for i in reading {
+        out.push(diagnostic("ONT-SEC-002", "metrics").at(i));
     }
     Ok(out)
 }
@@ -168,37 +162,39 @@ impl Schemas {
         }
     }
 
+    /// What is missing from the container a mapping reads: the container itself, or each column
+    /// it names that no recorded copy has, or what cannot be known.
+    fn own_container<'m>(&self, m: &'m MappingEntry) -> Vec<Missing<'m>> {
+        match self.container(&m.source, &m.physical_type) {
+            Seen::Absent => vec![Missing::Container],
+            Seen::Unknown => vec![Missing::Unknown],
+            Seen::Found(found) => m
+                .property_map
+                .keys()
+                .chain(&m.identity)
+                .chain(m.asserts.iter().map(|a| &a.key_column))
+                .chain(m.asserts.iter().flat_map(|a| a.properties.keys()))
+                .chain(m.links.iter().map(|l| &l.column))
+                .filter_map(|c| match Self::has_field(&found, c) {
+                    Ok(true) => None,
+                    Ok(false) => Some(Missing::Column(c)),
+                    Err(()) => Some(Missing::Unknown),
+                })
+                .collect(),
+        }
+    }
+
     /// The codes one mapping earns, once each, in code order.
     fn mapping_codes(&self, def: &OntologyDef, m: &MappingEntry) -> BTreeSet<&'static str> {
-        let mut codes = BTreeSet::new();
-        match self.container(&m.source, &m.physical_type) {
-            Seen::Absent => {
-                codes.insert("ONT-MAP-001");
-            }
-            Seen::Unknown => {
-                codes.insert("ONT-MAP-003");
-            }
-            Seen::Found(found) => {
-                let columns = m
-                    .property_map
-                    .keys()
-                    .chain(&m.identity)
-                    .chain(m.asserts.iter().map(|a| &a.key_column))
-                    .chain(m.asserts.iter().flat_map(|a| a.properties.keys()))
-                    .chain(m.links.iter().map(|l| &l.column));
-                for c in columns {
-                    match Self::has_field(&found, c) {
-                        Ok(true) => {}
-                        Ok(false) => {
-                            codes.insert("ONT-MAP-002");
-                        }
-                        Err(()) => {
-                            codes.insert("ONT-MAP-003");
-                        }
-                    }
-                }
-            }
-        }
+        let mut codes: BTreeSet<&'static str> = self
+            .own_container(m)
+            .into_iter()
+            .map(|f| match f {
+                Missing::Container => "ONT-MAP-001",
+                Missing::Column(_) => "ONT-MAP-002",
+                Missing::Unknown => "ONT-MAP-003",
+            })
+            .collect();
         for l in &m.links {
             match self.container(&l.target_source, &l.target_type) {
                 Seen::Absent => {
@@ -227,6 +223,66 @@ impl Schemas {
         }
         codes
     }
+}
+
+/// A mapped container or column that the scope's recorded schemas no longer have.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Gone {
+    /// The class the mapping fills.
+    pub class: String,
+    /// The mapping's source kind.
+    pub source: String,
+    pub container: String,
+    /// The column, or `None` when the whole container is gone.
+    pub field: Option<String>,
+    /// `ONT-MAP-001` for a container, `ONT-MAP-002` for a column.
+    pub code: &'static str,
+}
+
+/// How the published mappings stand against the recorded schemas.
+#[derive(Debug, Default)]
+pub(crate) struct Drift {
+    pub gone: Vec<Gone>,
+    /// Some mapping could not be checked: a schema is not recorded or was cut short.
+    pub unknown: bool,
+}
+
+/// The mapped containers and columns the `tenant` scope's recorded schemas no longer have: the
+/// same reading of each mapping a save's MAP-001 and MAP-002 findings come from.
+pub(crate) fn drift(k: &Kernel, tenant: Option<&str>, def: &OntologyDef) -> Result<Drift, String> {
+    let schemas = Schemas::load(k, tenant)?;
+    let mut gone = BTreeSet::new();
+    let mut unknown = false;
+    for m in def.mappings.iter().filter(|m| m.source != "native") {
+        for f in schemas.own_container(m) {
+            let (field, code) = match f {
+                Missing::Container => (None, "ONT-MAP-001"),
+                Missing::Column(c) => (Some(c.to_string()), "ONT-MAP-002"),
+                Missing::Unknown => {
+                    unknown = true;
+                    continue;
+                }
+            };
+            gone.insert(Gone {
+                class: m.class.clone(),
+                source: m.source.clone(),
+                container: m.physical_type.clone(),
+                field,
+                code,
+            });
+        }
+    }
+    Ok(Drift {
+        gone: gone.into_iter().collect(),
+        unknown,
+    })
+}
+
+/// What the recorded schemas say is missing from a mapping's own container.
+enum Missing<'m> {
+    Container,
+    Column(&'m str),
+    Unknown,
 }
 
 /// Whether the column is known to be unique in some recorded copy of the container. Where the
@@ -976,6 +1032,298 @@ mod tests {
                     codes(&out),
                     vec![("ONT-MAP-003".into(), "mappings".into(), Some(0))]
                 );
+            }
+        });
+    }
+
+    // ---- drift ----
+
+    fn proposals(
+        k: &Kernel,
+        tenant: Option<&str>,
+    ) -> Vec<aikoql_kernel::knowledge::proposal::ProposalDef> {
+        use aikoql_kernel::knowledge::proposal::{ProposalDef, PROPOSAL_TYPE};
+        k.scan_by_type(&admin(tenant), PROPOSAL_TYPE)
+            .unwrap()
+            .iter()
+            .filter(|ko| ko.metadata.tenant.as_deref() == tenant)
+            .map(|ko| ProposalDef::from_property_map(&ko.properties).unwrap())
+            .collect()
+    }
+
+    fn candidate(p: &aikoql_kernel::knowledge::proposal::ProposalDef, key: &str) -> Option<String> {
+        match &p.candidate {
+            Value::Map(m) => match m.get(key) {
+                Some(Value::Text(t)) => Some(t.clone()),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn governed(k: &Kernel) -> Vec<usize> {
+        use aikoql_kernel::knowledge::governance::{DECISION_TYPE, IMPACT_TYPE};
+        use aikoql_kernel::knowledge::ontology::ONTOLOGY_TYPE;
+        [ONTOLOGY_TYPE, IMPACT_TYPE, DECISION_TYPE]
+            .iter()
+            .map(|t| k.scan_by_type(&admin(None), t).unwrap().len())
+            .collect()
+    }
+
+    fn record_drift(k: &Kernel, tenant: Option<&str>) -> serde_json::Value {
+        let ctx = aikoql_kernel::KnowledgeContext::new(admin(tenant));
+        crate::sources::proposals::record_drift(k, &ctx, tenant).expect("drift recorded")
+    }
+
+    fn without(meta: &ConnectorMetadata, container: &str, column: &str) -> ConnectorMetadata {
+        let mut m = meta.clone();
+        for c in m.containers.iter_mut().filter(|c| c.name == container) {
+            c.fields.retain(|f| f.name != column);
+        }
+        m
+    }
+
+    /// A source drops a column a published mapping reads: one change proposal records it, the
+    /// published ontology is untouched, and discovering again records nothing new.
+    #[test]
+    fn drift_of_a_mapped_column_becomes_one_change_proposal() {
+        use aikoql_kernel::knowledge::proposal::{CompatibilityImpact, ProposalKind};
+        let _serial = crate::http::ontology_serial();
+        let k = kernel();
+        let s = sqlite_source("crm", None);
+        with_test_sources(vec![s.clone()], vec![], || {
+            record_snapshot(&k, &s, &crm()).unwrap();
+            let saved = save(&k, &shop(), None).expect("saved");
+            assert_eq!(
+                record_drift(&k, None)["proposals"],
+                0,
+                "nothing drifted yet"
+            );
+            let before = governed(&k);
+            record_snapshot(&k, &s, &without(&crm(), "orders", "total")).unwrap();
+            let out = record_drift(&k, None);
+            assert_eq!(out["proposals"], 1, "{out}");
+            let found = proposals(&k, None);
+            assert_eq!(found.len(), 1, "{found:?}");
+            let p = &found[0];
+            assert_eq!(p.kind, ProposalKind::Mapping);
+            assert_eq!(p.impact, CompatibilityImpact::ConflictsWithPublished);
+            assert_eq!(p.warnings, vec!["ONT-MAP-002".to_string()]);
+            assert_eq!(p.namespace, "shop");
+            assert_eq!(candidate(p, "drift").as_deref(), Some("field_removed"));
+            assert_eq!(candidate(p, "container").as_deref(), Some("orders"));
+            assert_eq!(candidate(p, "field").as_deref(), Some("total"));
+            assert_eq!(candidate(p, "class").as_deref(), Some("Order"));
+            assert!(
+                p.source_refs.iter().any(|r| r.source == "crm"
+                    && r.container.as_deref() == Some("orders")
+                    && r.snapshot.is_some()),
+                "{:?}",
+                p.source_refs
+            );
+            assert_eq!(governed(&k), before, "drift never publishes");
+            let (head, _) = crate::http::active_ontology_for(&k, None).unwrap();
+            assert_eq!(Some(head.version), saved["version"].as_u64());
+            // again: the same drift is already recorded
+            let again = record_drift(&k, None);
+            assert_eq!(again["written"], 0, "{again}");
+            assert_eq!(proposals(&k, None).len(), 1);
+            // a whole container gone is its own proposal
+            let mut gone = without(&crm(), "orders", "total");
+            gone.containers.retain(|c| c.name != "customers");
+            record_snapshot(&k, &s, &gone).unwrap();
+            record_drift(&k, None);
+            let removed: Vec<_> = proposals(&k, None)
+                .into_iter()
+                .filter(|p| candidate(p, "drift").as_deref() == Some("container_removed"))
+                .collect();
+            assert_eq!(removed.len(), 1);
+            assert_eq!(
+                candidate(&removed[0], "container").as_deref(),
+                Some("customers")
+            );
+            assert_eq!(removed[0].warnings, vec!["ONT-MAP-001".to_string()]);
+        });
+    }
+
+    /// Only what a mapping reads is drift: an unmapped column leaving, or a column changing type,
+    /// proposes nothing.
+    #[test]
+    fn unmapped_drift_proposes_nothing() {
+        let _serial = crate::http::ontology_serial();
+        let k = kernel();
+        let s = sqlite_source("crm", None);
+        with_test_sources(vec![s.clone()], vec![], || {
+            record_snapshot(&k, &s, &crm()).unwrap();
+            save(&k, &shop(), None).expect("saved");
+            let mut m = without(&crm(), "orders", "id");
+            m.containers[0].fields[1].data_type = "blob".into();
+            record_snapshot(&k, &s, &m).unwrap();
+            assert_eq!(record_drift(&k, None)["proposals"], 0);
+            assert!(proposals(&k, None).is_empty());
+        });
+    }
+
+    /// A schema cut short says nothing about what it did not list: no proposal, and the reply says
+    /// the mappings could not all be checked.
+    #[test]
+    fn a_truncated_schema_is_unknown_not_drift() {
+        let _serial = crate::http::ontology_serial();
+        let k = kernel();
+        let s = sqlite_source("crm", None);
+        with_test_sources(vec![s.clone()], vec![], || {
+            record_snapshot(&k, &s, &crm()).unwrap();
+            save(&k, &shop(), None).expect("saved");
+            let mut cut = crm();
+            cut.truncated = true;
+            cut.containers.retain(|c| c.name != "orders");
+            record_snapshot(&k, &s, &cut).unwrap();
+            let out = record_drift(&k, None);
+            assert_eq!(out["proposals"], 0, "{out}");
+            assert!(out["warnings"].to_string().contains("ONT-MAP-003"), "{out}");
+            assert!(proposals(&k, None).is_empty());
+        });
+    }
+
+    /// One tenant's drift is checked against its own published ontology only, and its proposals
+    /// are its own.
+    #[test]
+    fn drift_stays_in_its_tenant() {
+        let _serial = crate::http::ontology_serial();
+        let k = kernel();
+        let (acme, globex) = (
+            sqlite_source("crm", Some("acme")),
+            sqlite_source("crm2", Some("globex")),
+        );
+        with_test_sources(vec![acme.clone(), globex.clone()], vec![], || {
+            record_snapshot(&k, &acme, &crm()).unwrap();
+            let mut args = json!({"definition": def_json(&shop()), "subject": "alice", "roles": ["admin"], "tenant": "acme"});
+            crate::tools::tool_save_ontology(&k, &args).expect("saved in acme");
+            // globex's copy lacks orders.total; globex has no published ontology
+            record_snapshot(&k, &globex, &without(&crm(), "orders", "total")).unwrap();
+            assert_eq!(record_drift(&k, Some("globex"))["proposals"], 0);
+            assert_eq!(record_drift(&k, Some("acme"))["proposals"], 0);
+            record_snapshot(&k, &acme, &without(&crm(), "orders", "total")).unwrap();
+            assert_eq!(record_drift(&k, Some("acme"))["proposals"], 1);
+            assert!(proposals(&k, Some("globex")).is_empty());
+            let p = aikoql_kernel::knowledge::proposal::PROPOSAL_TYPE;
+            let ids: Vec<_> = k
+                .scan_by_type(&admin(Some("acme")), p)
+                .unwrap()
+                .into_iter()
+                .filter(|ko| ko.metadata.tenant.as_deref() == Some("acme"))
+                .map(|ko| ko.koid)
+                .collect();
+            assert_eq!(ids.len(), 1);
+            let eve = Subject::with_roles("eve", &["admin"]).in_tenant("globex");
+            assert!(
+                k.get(eve, &ids[0]).is_err(),
+                "another tenant read the proposal"
+            );
+            args["tenant"] = json!("globex");
+        });
+    }
+
+    /// A drift proposal is reviewed like any other.
+    #[test]
+    fn a_drift_proposal_is_reviewed() {
+        use aikoql_kernel::knowledge::governance::{Review, ReviewKind};
+        let _serial = crate::http::ontology_serial();
+        let k = kernel();
+        let s = sqlite_source("crm", None);
+        with_test_sources(vec![s.clone()], vec![], || {
+            record_snapshot(&k, &s, &crm()).unwrap();
+            save(&k, &shop(), None).expect("saved");
+            record_snapshot(&k, &s, &without(&crm(), "customers", "email")).unwrap();
+            record_drift(&k, None);
+            let id = k
+                .scan_by_type(
+                    &admin(None),
+                    aikoql_kernel::knowledge::proposal::PROPOSAL_TYPE,
+                )
+                .unwrap()[0]
+                .koid;
+            let review = |who: Subject, kind| {
+                k.review(Review {
+                    context: who.into(),
+                    target: id,
+                    kind,
+                    rationale: None,
+                    evidence: vec![],
+                })
+                .map(|r| r.state)
+            };
+            assert_eq!(
+                review(admin(None), ReviewKind::RequestReview).unwrap(),
+                "review_required"
+            );
+            let bob = Subject::with_roles("bob", &["ontology-reviewer"]);
+            assert_eq!(review(bob, ReviewKind::Approve).unwrap(), "approved");
+        });
+    }
+
+    /// Seeded: random drops, retypes and additions against the fixed published mappings. What
+    /// drift finds is exactly the mapped containers and columns that are gone.
+    #[test]
+    fn drift_finds_exactly_what_is_gone() {
+        let _serial = crate::http::ontology_serial();
+        let k = kernel();
+        let s = sqlite_source("crm", None);
+        let def = shop();
+        let mut seed = 0x000d_21f7_u64;
+        let mut next = |n: u64| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) % n
+        };
+        with_test_sources(vec![s.clone()], vec![], || {
+            for round in 0..200 {
+                let mut m = crm();
+                m.containers.retain(|_| next(6) != 0);
+                for c in &mut m.containers {
+                    c.fields.retain(|_| next(3) != 0);
+                    for f in &mut c.fields {
+                        if next(4) == 0 {
+                            f.data_type = "blob".into();
+                        }
+                    }
+                    if next(2) == 0 {
+                        c.fields.push(field(&format!("extra_{round}"), false));
+                    }
+                }
+                let mut expected = std::collections::BTreeSet::new();
+                for mp in &def.mappings {
+                    match m.containers.iter().find(|c| c.name == mp.physical_type) {
+                        None => {
+                            expected.insert((mp.physical_type.clone(), None));
+                        }
+                        Some(c) => {
+                            for col in mp.property_map.keys() {
+                                if !c.fields.iter().any(|f| &f.name == col) {
+                                    expected.insert((mp.physical_type.clone(), Some(col.clone())));
+                                }
+                            }
+                        }
+                    }
+                }
+                record_snapshot(&k, &s, &m).unwrap();
+                let d = drift(&k, None, &def).unwrap();
+                let got: std::collections::BTreeSet<_> = d
+                    .gone
+                    .iter()
+                    .map(|g| (g.container.clone(), g.field.clone()))
+                    .collect();
+                assert_eq!(got, expected, "round {round}: {m:?}");
+                assert!(!d.unknown, "round {round}");
+                for g in &d.gone {
+                    let code = if g.field.is_some() {
+                        "ONT-MAP-002"
+                    } else {
+                        "ONT-MAP-001"
+                    };
+                    assert_eq!(g.code, code, "round {round}");
+                }
             }
         });
     }

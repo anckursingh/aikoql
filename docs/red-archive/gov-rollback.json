@@ -1,0 +1,9 @@
+{
+  "id": "gov-rollback",
+  "pre_fix_commit": "f1854f5e47587dec636bfb04bdf45633ba67d30f",
+  "command": "cargo test -q -p aikoql --bin aikoql tools::governance",
+  "captured_at": "2026-12-09T08:33:41Z",
+  "captured_head": "f1854f5e47587dec636bfb04bdf45633ba67d30f",
+  "exit_code": 101,
+  "note": "tool_rollback_ontology was a stub: reinstating an earlier version failed, so no new version, semantic version, rollback impact report or decision was written."
+}

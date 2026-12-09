@@ -1,0 +1,22 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.27s
+     Running unittests src/main.rs (target/debug/deps/aikoql-b437100c8b8cee05)
+
+running 1 test
+test tools::governance::tests::a_global_impact_names_no_tenants_objects ... FAILED
+
+failures:
+
+---- tools::governance::tests::a_global_impact_names_no_tenants_objects stdout ----
+
+thread 'tools::governance::tests::a_global_impact_names_no_tenants_objects' (32824880) panicked at crates/services/api/mcp/src/tools/governance.rs:1550:9:
+a tenant's view: [("view", "0000000027100000000400000000beef", ["classes/Customer"]), ("view", "0000000027100000000500000000beef", ["classes/Customer"])]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    tools::governance::tests::a_global_impact_names_no_tenants_objects
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 744 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

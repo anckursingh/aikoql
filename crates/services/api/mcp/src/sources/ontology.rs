@@ -1226,6 +1226,39 @@ mod tests {
         });
     }
 
+    /// A column the published mapping reads leaves the source: discovering it records a change
+    /// proposal and leaves the published ontology as it was.
+    #[test]
+    fn discovering_drift_records_a_change_proposal() {
+        let (k, crm, shop) = (kernel(), crm_db("p6d"), shop_db("p6d"));
+        two_sources(&crm, &shop, || {
+            discover(&k, "crm");
+            let p = tool_sources_ontology(&k, &json!({"sources": ["crm"], "preview": true}), "x")
+                .unwrap();
+            tool_sources_ontology(&k, &apply_args(&p, json!({})), "x").unwrap();
+            let (ko, def) = manual(&k).unwrap();
+            assert!(
+                def.mappings
+                    .iter()
+                    .any(|m| m.physical_type == "orders" && m.property_map.contains_key("total")),
+                "{:?}",
+                def.mappings
+            );
+            let quiet = discover(&k, "crm");
+            assert_eq!(quiet["drift"]["proposals"], 0, "{quiet}");
+            make(&crm, "ALTER TABLE orders DROP COLUMN total;");
+            let d = discover(&k, "crm");
+            assert_eq!(d["drift"]["proposals"], 1, "{d}");
+            let (after, _) = manual(&k).unwrap();
+            assert_eq!(
+                after.version, ko.version,
+                "drift never rewrites the ontology"
+            );
+            let again = discover(&k, "crm");
+            assert_eq!(again["drift"]["written"], 0, "{again}");
+        });
+    }
+
     #[test]
     fn an_explicit_merge_makes_one_class_with_two_mappings() {
         let (k, crm, shop) = (kernel(), crm_db("p7"), shop_db("p7"));
@@ -1503,7 +1536,7 @@ mod tests {
         seed_object(k, "Legacy", "legacy-1");
         let remember = |props: J| {
             crate::tools::tool_remember(
-                k,
+                &k.clone_handle().with_ungoverned_ontology_writes(true),
                 &json!({"subject": "admin", "roles": ["admin"], "type_name": "Ontology", "properties": props}),
             )
             .expect("seed ontology");
@@ -1719,7 +1752,7 @@ mod tests {
                     vec![]
                 };
                 let r = crate::tools::tool_remember(
-                    &k,
+                    &k.clone_handle().with_ungoverned_ontology_writes(true),
                     &json!({"subject": "admin", "roles": ["admin"], "type_name": "Ontology", "tags": tags, "properties": d}),
                 )
                 .unwrap();
@@ -1748,7 +1781,10 @@ mod tests {
         let (k, crm, shop) = (kernel(), crm_db("newer"), shop_db("newer"));
         two_sources(&crm, &shop, || {
             // a newer server stored the active ontology with a schema version this build can't write
-            let newer = k.clone_handle().with_known_ontology_schema(2);
+            let newer = k
+                .clone_handle()
+                .with_known_ontology_schema(2)
+                .with_ungoverned_ontology_writes(true);
             crate::tools::tool_remember(
                 &newer,
                 &json!({
@@ -2074,10 +2110,14 @@ mod tests {
         let (ko, mut def) = discovered(&k);
         add_sections(&mut def, "Widget");
         let want = sections(&def);
-        let mut req =
-            aikoql_kernel::RememberRequest::update(admin.clone(), ko.koid, ko.metadata.clone());
-        req.properties = def.to_property_map();
-        k.remember(req).unwrap();
+        k.publish_ontology(aikoql_kernel::knowledge::governance::Publication::direct(
+            admin.clone(),
+            Some(ko.koid),
+            ko.version,
+            ko.metadata.clone(),
+            def.to_property_map(),
+        ))
+        .unwrap();
         // new objects: discovery writes a new definition, and keeps the sections
         seed_object(&k, "Gadget", "g-1");
         let out = crate::tools::tool_discover_ontology(&k, &json!({})).unwrap();

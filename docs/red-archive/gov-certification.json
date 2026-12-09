@@ -1,0 +1,9 @@
+{
+  "id": "gov-certification",
+  "pre_fix_commit": "dc274ac4a710bf2260e5ead6f8b4fda80dae79cd",
+  "command": "cargo test -p aikoql-kernel --test ontology_certification",
+  "captured_at": "2026-12-09T08:46:17Z",
+  "captured_head": "dc274ac4a710bf2260e5ead6f8b4fda80dae79cd",
+  "exit_code": 101,
+  "note": "Certification acts are new records that never change; state comes from the newest record, the kernel clock and the element as the current version defines it. RED: certify and certification were stubs that refused, so all seven tests failed."
+}
