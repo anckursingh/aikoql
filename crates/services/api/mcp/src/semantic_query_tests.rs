@@ -677,3 +677,76 @@ fn rename_keeps_old_name_resolving() {
     assert_eq!(explained["semantic"]["ontology"]["version"], now);
     assert_eq!(explained["semantic"]["class"], "Client");
 }
+
+/// One source of transactions whose columns the class names differently.
+fn transactions_store(tag: &str) -> crate::Kernel {
+    let k = crate::tests::m2_kernel(tag);
+    crate::tools::tool_save_ontology(
+        &k,
+        &json!({"subject": "admin", "roles": ["admin"], "definition": {
+            "namespace": "global", "version": "1",
+            "classes": [{"name": "Transaction", "properties": ["customer", "amount"]}],
+            "property_defs": [{"name": "customer", "type": "Text"}, {"name": "amount", "type": "Float"}],
+            "mappings": [{"source": "kernel", "physical_type": "ledger", "class": "Transaction",
+                          "property_map": {"cust": "customer", "transaction_amount": "amount"}}],
+        }}),
+    )
+    .expect("ontology");
+    for (cust, amount) in [("c1", 10.0), ("c1", 5.0), ("c2", 7.0)] {
+        crate::tools::tool_remember(
+            &k,
+            &json!({"subject": "admin", "roles": ["admin"], "type_name": "ledger",
+                    "properties": {"cust": cust, "transaction_amount": amount}}),
+        )
+        .expect("remember");
+    }
+    k
+}
+
+/// Grouped rows over a class are named in the class's names: the group keys and every aggregate
+/// over a mapped property (`sum(amount)`, never `sum(transaction_amount)`); raw mode keeps the
+/// physical names; an aggregate the query wrote in physical names keeps the name it was written in.
+#[test]
+fn aggregates_are_named_in_canonical_names() {
+    let _serial = crate::http::ontology_serial();
+    let k = transactions_store("agg-names");
+    let q = "MATCH Transaction GROUP BY customer, SUM(amount), AVG(amount), MIN(amount), \
+             MAX(amount), COUNT(amount), COUNT(*) RETURN *";
+    let by_customer = |reply: &J| -> std::collections::BTreeMap<String, J> {
+        reply["results"]
+            .as_array()
+            .unwrap_or_else(|| panic!("no results: {reply}"))
+            .iter()
+            .map(|r| {
+                let p = &r["properties"];
+                let key = p["customer"].as_str().or(p["cust"].as_str()).unwrap();
+                (key.to_string(), p.clone())
+            })
+            .collect()
+    };
+    let semantic = by_customer(&rest(&k, q, &admin(), Mode::Semantic));
+    assert_eq!(
+        semantic["c1"],
+        json!({"customer": "c1", "sum(amount)": 15.0, "avg(amount)": 7.5, "min(amount)": 5.0,
+               "max(amount)": 10.0, "count(amount)": 2, "count": 2})
+    );
+    assert_eq!(semantic["c2"]["sum(amount)"], 7.0);
+    let raw = by_customer(&rest(&k, q, &admin(), Mode::Raw));
+    assert_eq!(
+        raw["c1"],
+        json!({"cust": "c1", "sum(transaction_amount)": 15.0, "avg(transaction_amount)": 7.5,
+               "min(transaction_amount)": 5.0, "max(transaction_amount)": 10.0,
+               "count(transaction_amount)": 2, "count": 2})
+    );
+    // the same column named both ways: each output keeps the name the query used
+    let both = by_customer(&rest(
+        &k,
+        "MATCH Transaction GROUP BY customer, SUM(amount), SUM(transaction_amount) RETURN *",
+        &admin(),
+        Mode::Semantic,
+    ));
+    assert_eq!(
+        both["c1"],
+        json!({"customer": "c1", "sum(amount)": 15.0, "sum(transaction_amount)": 15.0})
+    );
+}
