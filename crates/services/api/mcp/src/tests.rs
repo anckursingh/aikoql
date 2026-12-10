@@ -2464,3 +2464,116 @@ fn erasing_a_record_erases_what_was_derived_only_from_it() {
         "{out}"
     );
 }
+
+fn r68_kernel(tag: &str) -> crate::Kernel {
+    let db = tmp_db(tag);
+    crate::Kernel::open(
+        std::sync::Arc::new(
+            aikoql_storage_v2::AikoqlStorageEngineV2::open(std::path::Path::new(&db))
+                .expect("open store"),
+        ),
+        std::sync::Arc::new(crate::SystemClock),
+        0,
+    )
+    .expect("open kernel")
+}
+
+fn r68_remember(k: &crate::Kernel, type_name: &str, props: &[(&str, crate::Value)]) {
+    let mut req = crate::RememberRequest::create(
+        crate::Subject::with_roles("root", &["admin"]),
+        crate::Metadata {
+            type_name: type_name.into(),
+            tenant: None,
+            schema_version: 1,
+            tags: vec![],
+        },
+    );
+    for (key, v) in props {
+        req.properties.insert((*key).into(), v.clone());
+    }
+    k.remember(req).expect("remember");
+}
+
+/// R68-F2: the unauthenticated ABI route says which ABI the server speaks
+/// and nothing else. It used to export the whole audit chain on every call
+/// (a full journal walk any anonymous caller could repeat) and returned the
+/// chain head, the journal position and the event count.
+#[test]
+fn r68_the_public_abi_route_shows_only_the_abi() {
+    let k = r68_kernel("r68-abi");
+    r68_remember(&k, "Doc", &[("name", crate::Value::Text("a".into()))]);
+    let sessions = crate::Mutex::new(crate::HashMap::new());
+    let rl = crate::Mutex::new(crate::rate_limiter::RateLimiter::new(true, 100_000));
+    let db = tmp_db("r68-abi-path");
+    let (status, _, body) = crate::api_rest::route_v1(
+        "GET",
+        "/api/v1/abi-version",
+        "",
+        &k,
+        &db,
+        &sessions,
+        None,
+        &rl,
+        None,
+    );
+    assert!(status.starts_with("200"), "{status} {body}");
+    let got: serde_json::Value = serde_json::from_str(&body).expect("json");
+    let keys: Vec<&String> = got.as_object().expect("object").keys().collect();
+    assert_eq!(keys, ["abi_version"], "{body}");
+}
+
+/// R68-F2: the chain head commits to every payload, so `prove` withholds it
+/// from a reader a property rule binds. `health`, `abi_version` and
+/// `audit_report` handed the same hash out; they withhold it alike and keep
+/// it for a reader no rule binds.
+#[test]
+fn r68_a_reader_a_rule_binds_never_sees_the_audit_head() {
+    use crate::Value::{List, Text};
+    let k = r68_kernel("r68-head");
+    r68_remember(
+        &k,
+        "person",
+        &[
+            ("name", Text("Alice".into())),
+            ("ssn", Text("SSN-1".into())),
+        ],
+    );
+    r68_remember(
+        &k,
+        "aikoql:policy",
+        &[
+            ("name", Text("hide-ssn".into())),
+            ("effect", Text("deny".into())),
+            ("principal", Text("bob".into())),
+            ("action", Text("read".into())),
+            ("resource_type", Text("person".into())),
+            ("properties", List(vec![Text("ssn".into())])),
+        ],
+    );
+    let bob = serde_json::json!({"subject": "bob", "roles": ["auditor"]});
+    let root = serde_json::json!({"subject": "root", "roles": ["admin"]});
+    let zero = "0".repeat(64);
+    let head =
+        |v: &serde_json::Value, key: &str| v.get(key).and_then(|h| h.as_str()).map(String::from);
+    for (who, args, bound) in [("bob", &bob, true), ("root", &root, false)] {
+        let health =
+            crate::tools::admin::health_for(args, crate::tools::admin::tool_health(&k).unwrap());
+        let abi = crate::tools::admin::tool_abi_version(&k, args).unwrap();
+        let audit = crate::tools::admin::tool_audit_report(&k, args).unwrap();
+        for (tool, v, key) in [
+            ("health", &health, "audit_hash"),
+            ("abi_version", &abi, "head_audit_hash"),
+            ("audit_report", &audit, "audit_chain"),
+        ] {
+            let h = head(v, key);
+            if bound {
+                assert!(h.is_none(), "{who}'s {tool} carries the chain head: {v}");
+            } else {
+                assert!(
+                    h.is_some_and(|h| h != zero && h.len() == 64),
+                    "{who}'s {tool} lost the head: {v}"
+                );
+            }
+        }
+    }
+}
