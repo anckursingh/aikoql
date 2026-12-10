@@ -1304,7 +1304,8 @@ mod tests {
     }
 
     /// Edges between two labels land on the node the graph says, whatever moved the nodes' ids:
-    /// the tenant the source imports into, or a node returning after it was retired.
+    /// the tenant the source imports into, a declared identity key, or a node returning after
+    /// it was retired.
     #[test]
     fn live_neo4j_edges_across_labels_point_at_the_imported_node() {
         let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
@@ -1320,73 +1321,131 @@ mod tests {
             aikoql_neo4j::base64_encode(&format!("{user}:{pass}"))
         );
         let cypher = |stmt: &str| -> J {
-            ureq::post(&format!("{}/db/neo4j/tx/commit", uri.trim_end_matches('/')))
+            let r: J = ureq::post(&format!("{}/db/neo4j/tx/commit", uri.trim_end_matches('/')))
                 .set("Authorization", &auth)
                 .send_json(json!({ "statements": [{"statement": stmt}] }))
                 .unwrap()
                 .into_json()
-                .unwrap()
+                .unwrap();
+            assert_eq!(r["errors"], json!([]), "{r}");
+            r
         };
         let clean = || cypher("MATCH (n) WHERE n:ZzEdgePerson OR n:ZzEdgeCar DETACH DELETE n");
         clean();
-        let made = cypher(
+        cypher(
             "CREATE (:ZzEdgePerson {id: 1})-[:ZZ_OWNS]->(:ZzEdgeCar {id: 10}), \
              (:ZzEdgePerson {id: 2})-[:ZZ_OWNS]->(:ZzEdgeCar {id: 20})",
         );
-        assert_eq!(made["errors"], json!([]), "{made}");
         let conn = uri.replacen("://", &format!("://{user}:{pass}@"), 1);
+        // every person's one edge (and its properties map) names the live car the graph says;
+        // `owner` of car 20 may have no edge (the car is gone)
+        let check = |k: &Kernel, tenant: Option<&str>, car20: bool| {
+            let cars: HashMap<KOID, Value> = live(k, "g:ZzEdgeCar", tenant)
+                .into_iter()
+                .map(|c| (c.koid, c.properties["id"].clone()))
+                .collect();
+            let people = live(k, "g:ZzEdgePerson", tenant);
+            assert_eq!(
+                (people.len(), cars.len()),
+                (2, 1 + car20 as usize),
+                "{tenant:?}"
+            );
+            for p in &people {
+                let want = match p.properties["id"] {
+                    Value::Int(1) => Value::Int(10),
+                    _ if !car20 => {
+                        assert!(p.relationships.is_empty(), "no car, no edge: {p:?}");
+                        continue;
+                    }
+                    _ => Value::Int(20),
+                };
+                let owns: Vec<_> = p
+                    .relationships
+                    .iter()
+                    .filter(|r| r.rel_type == "ZZ_OWNS")
+                    .collect();
+                assert_eq!(owns.len(), 1, "{tenant:?} {p:?}");
+                assert_eq!(
+                    cars.get(&owns[0].target),
+                    Some(&want),
+                    "{tenant:?}: the edge"
+                );
+                let Some(Value::List(l)) = p.properties.get("rel:ZZ_OWNS") else {
+                    panic!("{p:?}")
+                };
+                let Value::Map(m) = &l[0] else {
+                    panic!("{l:?}")
+                };
+                let Some(Value::Text(t)) = m.get("target") else {
+                    panic!("{m:?}")
+                };
+                assert_eq!(
+                    t,
+                    &owns[0].target.to_hex(),
+                    "{tenant:?}: the edge's properties"
+                );
+            }
+        };
+        let import = |k: &Kernel, tenant: Option<&str>| {
+            let r = tool_sources_import(
+                k,
+                &json!({"source": "g", "tenant": tenant, "containers": ["ZzEdgePerson", "ZzEdgeCar"]}),
+                "x",
+            )
+            .unwrap();
+            assert_eq!(r["skipped"], json!([]), "{r}");
+            r
+        };
         for tenant in [None, Some("t1")] {
             let k = kernel();
             let mut s = sqlite_source("g", tenant);
             s.kind = crate::sources::SourceKind::Neo4j;
             with_test_sources(vec![s], vec![("g".into(), conn.clone())], || {
                 tool_sources_discover(&k, &json!({"source": "g", "tenant": tenant}), "x").unwrap();
-                let r = tool_sources_import(
-                    &k,
-                    &json!({"source": "g", "tenant": tenant, "containers": ["ZzEdgePerson", "ZzEdgeCar"]}),
-                    "x",
-                )
-                .unwrap();
-                assert_eq!(r["imported"]["ZzEdgePerson"], 2, "{r}");
-                let cars: HashMap<KOID, Value> = live(&k, "g:ZzEdgeCar", tenant)
-                    .into_iter()
-                    .map(|c| (c.koid, c.properties["id"].clone()))
-                    .collect();
-                let people = live(&k, "g:ZzEdgePerson", tenant);
-                assert_eq!((people.len(), cars.len()), (2, 2), "{tenant:?}");
-                for p in &people {
-                    let want = match p.properties["id"] {
-                        Value::Int(1) => Value::Int(10),
-                        _ => Value::Int(20),
-                    };
-                    let owns: Vec<_> = p
-                        .relationships
-                        .iter()
-                        .filter(|r| r.rel_type == "ZZ_OWNS")
-                        .collect();
-                    assert_eq!(owns.len(), 1, "{tenant:?} {p:?}");
-                    assert_eq!(
-                        cars.get(&owns[0].target),
-                        Some(&want),
-                        "{tenant:?}: the edge"
-                    );
-                    let Some(Value::List(l)) = p.properties.get("rel:ZZ_OWNS") else {
-                        panic!("{p:?}")
-                    };
-                    let Value::Map(m) = &l[0] else {
-                        panic!("{l:?}")
-                    };
-                    let Some(Value::Text(t)) = m.get("target") else {
-                        panic!("{m:?}")
-                    };
-                    assert_eq!(
-                        t,
-                        &owns[0].target.to_hex(),
-                        "{tenant:?}: the edge's properties"
-                    );
-                }
+                import(&k, tenant);
+                check(&k, tenant, true);
             });
         }
+        // a declared key re-ids every node; a car that leaves is retired, and one that comes
+        // back is a new generation its owner's edge follows
+        let k = kernel();
+        let mut s = sqlite_source("g", None);
+        s.kind = crate::sources::SourceKind::Neo4j;
+        with_test_sources(vec![s], vec![("g".into(), conn.clone())], || {
+            tool_sources_discover(&k, &json!({"source": "g"}), "x").unwrap();
+            let p = crate::sources::ontology::tool_sources_ontology(
+                &k,
+                &json!({"sources": ["g"], "preview": true}),
+                "x",
+            )
+            .unwrap();
+            let r = crate::sources::ontology::tool_sources_ontology(
+                &k,
+                &json!({"sources": ["g"], "preview": false, "fingerprints": p["fingerprints"],
+                        "identities": {"g.ZzEdgePerson": ["id"], "g.ZzEdgeCar": ["id"]}}),
+                "x",
+            )
+            .unwrap();
+            assert_eq!(r["saved"], true, "{r}");
+            import(&k, None);
+            check(&k, None, true);
+            let first: Vec<KOID> = live(&k, "g:ZzEdgeCar", None)
+                .iter()
+                .map(|c| c.koid)
+                .collect();
+            cypher("MATCH (c:ZzEdgeCar {id: 20}) DETACH DELETE c");
+            let r = import(&k, None);
+            assert_eq!(r["pruned"]["ZzEdgeCar"], 1, "{r}");
+            check(&k, None, false);
+            cypher("MATCH (p:ZzEdgePerson {id: 2}) CREATE (p)-[:ZZ_OWNS]->(:ZzEdgeCar {id: 20})");
+            import(&k, None);
+            check(&k, None, true);
+            let back = live(&k, "g:ZzEdgeCar", None);
+            assert!(
+                back.iter().any(|c| !first.contains(&c.koid)),
+                "the returning car is a new generation: {back:?}"
+            );
+        });
         clean();
     }
 
