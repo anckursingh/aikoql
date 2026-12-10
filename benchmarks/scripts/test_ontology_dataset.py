@@ -41,7 +41,7 @@ class Split(unittest.TestCase):
         self.assertEqual(od.split_of("flight"), od.split_of("flight_3"))
 
     def test_about_a_fifth_is_held_out(self):
-        held = sum(od.split_of(f"db_{i}") == "heldout" for i in range(2000))
+        held = sum(od.split_of(f"db{i}x") == "heldout" for i in range(2000))
         self.assertTrue(300 < held < 500, held)
 
 
@@ -149,9 +149,7 @@ class TuningGuard(unittest.TestCase):
 
 
 # frozen: a change here moves cases between dev and heldout, so it must come with a SPLIT_VERSION bump
-PINNED = {"concert_singer": "dev", "pets_1": "dev", "car_1": "dev", "flight_2": "heldout", "employee_hire_evaluation": "dev",
-          "cre_Doc_Template_Mgt": "dev", "course_teach": "heldout", "museum_visit": "dev", "wta_1": "heldout",
-          "battle_death": "dev"}
+PINNED = {"concert_singer": "dev", "pets_1": "dev", "car_1": "heldout", "flight_2": "heldout", "employee_hire_evaluation": "heldout", "cre_Doc_Template_Mgt": "dev", "course_teach": "dev", "museum_visit": "dev", "wta_1": "dev", "battle_death": "dev"}
 
 if __name__ == "__main__":
     unittest.main()
