@@ -130,14 +130,14 @@ fn fetch_neo4j(
 /// which row is which. A graph's nodes keep their element ids unless the ontology declares a
 /// key: its edges are drawn between those ids in the same read.
 fn identity_keys(
-    k: &Kernel,
     src: &super::SourceConfig,
     snapshot: &aikoql_ingestion::ConnectorMetadata,
+    mappings: &[aikoql_kernel::MappingEntry],
 ) -> BTreeMap<String, Vec<String>> {
-    let published: BTreeMap<String, Vec<String>> = active_mappings(k, src)
-        .into_iter()
+    let published: BTreeMap<String, Vec<String>> = mappings
+        .iter()
         .filter(|m| !m.identity.is_empty())
-        .map(|m| (m.physical_type, m.identity))
+        .map(|m| (m.physical_type.clone(), m.identity.clone()))
         .collect();
     snapshot
         .containers
@@ -153,18 +153,27 @@ fn identity_keys(
         .collect()
 }
 
-/// The mappings of the active ontology that read this source (by its configured name).
-fn active_mappings(k: &Kernel, src: &super::SourceConfig) -> Vec<aikoql_kernel::MappingEntry> {
+/// The mappings of the active ontology that read this source (by its configured name). One this
+/// build cannot read is an error: its keys decide which row is which, so importing without them
+/// would key rows another way.
+fn active_mappings(
+    k: &Kernel,
+    src: &super::SourceConfig,
+) -> Result<Vec<aikoql_kernel::MappingEntry>, String> {
     let Some((ko, _)) = crate::http::active_ontology_for(k, src.tenant.as_deref()) else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
-    let Ok(def) = aikoql_kernel::OntologyDef::from_property_map(&ko.properties) else {
-        return Vec::new();
-    };
-    def.mappings
+    let def = aikoql_kernel::OntologyDef::from_property_map(&ko.properties).map_err(|e| {
+        format!(
+            "the active ontology {} cannot be read ({e}); fix it before importing",
+            ko.koid.to_hex()
+        )
+    })?;
+    Ok(def
+        .mappings
         .into_iter()
         .filter(|m| m.source == src.name)
-        .collect()
+        .collect())
 }
 
 /// Target rows by their key column: `match key -> every live row with it`, and the printed
@@ -545,9 +554,10 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
             ));
         }
     }
-    let keys = identity_keys(k, &src, &snapshot);
+    let mappings = active_mappings(k, &src)?;
+    let keys = identity_keys(&src, &snapshot, &mappings);
     let mut links: BTreeMap<String, Vec<LinkDef>> = BTreeMap::new();
-    for m in active_mappings(k, &src) {
+    for m in mappings {
         let container = m
             .physical_type
             .strip_prefix(&format!("{}:", src.name))
