@@ -264,3 +264,47 @@ fn every_name_rule_link_says_no_check_stands_behind_it_and_why() {
         assert_eq!(back, Some(j));
     }
 }
+
+#[test]
+fn a_recorded_link_says_why_it_was_not_verified_and_every_reason_stays_its_own() {
+    // what a reviewer reads in the proposal: its status and reason, one evidence item that says so
+    let said = |l: LinkSuggestion| {
+        let got = &propose(&[l])[0];
+        let e: Vec<_> = got
+            .evidence
+            .iter()
+            .filter(|e| e.verification.is_some())
+            .collect();
+        assert_eq!(e.len(), 1, "{:?}", got.evidence);
+        (
+            e[0].verification.clone().unwrap(),
+            e[0].summary.get("reason").cloned(),
+        )
+    };
+    let unchecked = |why: &str| LinkSuggestion {
+        unchecked: Some(why.into()),
+        ..name_rule()
+    };
+    let unverified = |why: &str| {
+        let mut l = checked(3, 0);
+        let d = l.detail.as_mut().unwrap();
+        d.status = LinkStatus::Unverified;
+        d.reason = Some(why.into());
+        d.found = None;
+        d.cardinality = None;
+        l
+    };
+    let mut seen = std::collections::BTreeSet::new();
+    for (l, status, why) in [
+        (unchecked("not_checked"), "unchecked", "not_checked"),
+        (unchecked("incompatible"), "unchecked", "incompatible"),
+        (unverified("empty_parent"), "unverified", "empty_parent"),
+        (unverified("unsupported"), "unverified", "unsupported"),
+        (unverified("budget"), "unverified", "budget"),
+        (unverified("few_values"), "unverified", "few_values"),
+    ] {
+        let got = said(l);
+        assert_eq!(got, (status.to_string(), Some(Value::Text(why.into()))));
+        assert!(seen.insert(format!("{got:?}")), "two reasons read the same");
+    }
+}
