@@ -600,6 +600,9 @@ pub fn check_ontology_write(
     Ok(())
 }
 
+/// The namespace of an ontology stored without one.
+pub const DEFAULT_NAMESPACE: &str = "default";
+
 impl OntologyDef {
     /// The relationship `name` defined on exactly `domain`.
     pub fn relationship(&self, name: &str, domain: Option<&str>) -> Option<&RelDef> {
@@ -803,7 +806,7 @@ impl OntologyDef {
     /// Decode exactly what is stored, without checking that its parts agree (see [`Self::validate`]).
     pub fn decode(props: &PropertyMap) -> KResult<OntologyDef> {
         let namespace =
-            opt_text(props, "namespace", "ontology")?.unwrap_or_else(|| "default".into());
+            opt_text(props, "namespace", "ontology")?.unwrap_or_else(|| DEFAULT_NAMESPACE.into());
         let version = opt_text(props, "version", "ontology")?.unwrap_or_else(|| "1.0".into());
         let schema_version = stored_schema_version(props, None)?;
         let origin = stored_origin(props)?;

@@ -3737,7 +3737,7 @@ impl Kernel {
             .unwrap_or_else(|| self.idgen.lock().unwrap().next(self.clock.millis()));
         let namespace = match p.properties.get("namespace") {
             Some(Value::Text(ns)) => ns.clone(),
-            _ => String::new(),
+            _ => crate::knowledge::ontology::DEFAULT_NAMESPACE.into(),
         };
         let pointer = crate::knowledge::governance::active_pointer_koid(tenant, &namespace, &koid);
         let hex = Value::Text(koid.to_hex());

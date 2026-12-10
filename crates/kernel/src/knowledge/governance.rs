@@ -657,7 +657,12 @@ pub(crate) fn seal(
         return Err(refusal(&koid));
     }
     if let Some(h) = batch[o].head {
-        if text(&h.properties, "namespace").as_deref() != Some(namespace.as_str()) {
+        let stored = text(&h.properties, "namespace");
+        if stored
+            .as_deref()
+            .unwrap_or(crate::knowledge::ontology::DEFAULT_NAMESPACE)
+            != namespace
+        {
             return Err(diagnostic_at("ONT-GOV-012", Some(&koid), "namespace"));
         }
     }
