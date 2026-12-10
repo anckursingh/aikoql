@@ -248,18 +248,20 @@ const SHOWN_EXTENSIONS: &[&str] = &[
 ];
 
 /// The written-out text inside the kernel's extensions: reasons, evidence locations and a
-/// derivation's caller-named model.
-const FREE_TEXT: &[&str] = &["reason", "location", "model"];
+/// derivation's caller-named operation and model. Each reads `withheld`, so the record still
+/// parses (an invalidation needs its reason) and never looks absent.
+const FREE_TEXT: &[&str] = &["reason", "location", "operation", "model"];
 
 fn drop_free_text(v: &mut Value) {
     match v {
         Value::Map(m) => {
-            m.retain(|k, _| !FREE_TEXT.contains(&k.as_str()));
-            // a derivation needs its operation to parse; the caller names it, so it is withheld
-            if let Some(op) = m.get_mut("operation") {
-                *op = Value::Text("withheld".into());
+            for (k, x) in m.iter_mut() {
+                if FREE_TEXT.contains(&k.as_str()) {
+                    *x = Value::Text("withheld".into());
+                } else {
+                    drop_free_text(x);
+                }
             }
-            m.values_mut().for_each(drop_free_text);
         }
         Value::List(xs) => xs.iter_mut().for_each(drop_free_text),
         _ => {}
