@@ -5448,6 +5448,7 @@ impl Kernel {
                     ke.audit_hash = [0; 32];
                     ke.signature = None;
                     ke.audit_signature = None;
+                    ke.note = None;
                 }
                 events.push(ke);
             }
@@ -5479,10 +5480,12 @@ impl Kernel {
                 found.ok_or(KError::NotFound(*koid))?
             }
         };
-        self.auth
-            .read()
-            .unwrap()
-            .authorize(&ctx.subject, &ko, Action::Read)?;
+        let mut ko = ko;
+        {
+            let auth = self.auth.read().unwrap();
+            auth.authorize(&ctx.subject, &ko, Action::Read)?;
+            auth.masker(&ctx.subject).apply(&mut ko);
+        }
         let (source, confidence) = match &ko.semantic {
             Some(s) => (s.source.clone(), s.confidence),
             // Semantic ops (assert/observe/supersede/verify) stamp evidence
