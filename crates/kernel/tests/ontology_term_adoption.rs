@@ -68,6 +68,7 @@ fn publication(tenant: Option<&str>, koid: Option<KOID>, expected: u64) -> Publi
             policy_version: 1,
             rationale: None,
             evidence: vec![],
+            evidence_versions: Default::default(),
             proposal: None,
         },
         dependents: vec![],

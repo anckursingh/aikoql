@@ -40,6 +40,7 @@ fn decision() -> DecisionInput {
         policy_version: 1,
         rationale: Some("first cut".into()),
         evidence: vec![],
+        evidence_versions: Default::default(),
         proposal: None,
     }
 }

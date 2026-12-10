@@ -49,7 +49,7 @@ use crate::statistics::Statistics;
 pub use crate::storage::repository::DerivedIndexRebuild;
 use crate::storage::repository::KnowledgeRepository;
 use crate::storage::store::{ConstraintCapabilities, StorageEngine, WriteBatch};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, RwLock};
 
@@ -3100,14 +3100,28 @@ impl Kernel {
     /// or shared (untenanted): a record readable in one scope never names another scope's records,
     /// whoever writes it. Any other id answers as one nothing was stored under, so a refusal tells
     /// nothing about another scope.
+    /// Checks that `subject` may cite each piece of evidence in `scope`, and pins each to the
+    /// version read here, or to the version `preset` names, which must still be the current one.
+    /// The pins are checked again under the write lock (`recheck_evidence`).
     fn check_evidence(
         &self,
         subject: &Subject,
         evidence: &[KOID],
         scope: Option<&str>,
-    ) -> KResult<()> {
+        preset: &BTreeMap<KOID, u64>,
+    ) -> KResult<Value> {
+        let mut pins = BTreeMap::new();
         for id in evidence {
-            let readable = self.head_object(id)?.is_some_and(|head| {
+            let head = self.head_object(id)?;
+            if let Some(want) = preset.get(id) {
+                let same = head.as_ref().is_some_and(|h| {
+                    h.version == *want && h.lifecycle.state != LifecycleState::Deleted
+                });
+                if !same {
+                    return Err(evidence_changed(Some(id)));
+                }
+            }
+            let readable = head.as_ref().is_some_and(|head| {
                 head.lifecycle.state != LifecycleState::Deleted
                     && head
                         .metadata
@@ -3118,11 +3132,50 @@ impl Kernel {
                         .auth
                         .read()
                         .unwrap()
-                        .authorize(subject, &head, Action::Read)
+                        .authorize(subject, head, Action::Read)
                         .is_ok()
             });
-            if !readable {
-                return Err(KError::NotFound(*id));
+            match head {
+                Some(h) if readable => {
+                    pins.insert(id.to_hex(), Value::Int(h.version as i64));
+                }
+                _ => return Err(KError::NotFound(*id)),
+            }
+        }
+        Ok(Value::Map(pins))
+    }
+
+    /// Under the write lock: every piece of evidence a governed record of this batch pins is
+    /// still there, at the pinned version, in the record's tenant and readable by its writer.
+    fn recheck_evidence(
+        &self,
+        subject: &Subject,
+        tenant: Option<&str>,
+        props: &PropertyMap,
+    ) -> KResult<()> {
+        let pins = match props.get(EVIDENCE_VERSIONS) {
+            None => return Ok(()),
+            Some(Value::Map(pins)) => pins,
+            Some(_) => return Err(evidence_changed(None)),
+        };
+        for (hex, pinned) in pins {
+            let id = KOID::from_hex(hex).map_err(|_| evidence_changed(None))?;
+            let ok = self.head_object(&id)?.is_some_and(|h| {
+                Value::Int(h.version as i64) == *pinned
+                    && h.lifecycle.state != LifecycleState::Deleted
+                    && h.metadata
+                        .tenant
+                        .as_deref()
+                        .is_none_or(|t| Some(t) == tenant)
+                    && self
+                        .auth
+                        .read()
+                        .unwrap()
+                        .authorize(subject, &h, Action::Read)
+                        .is_ok()
+            });
+            if !ok {
+                return Err(evidence_changed(Some(&id)));
             }
         }
         Ok(())
@@ -3146,12 +3199,14 @@ impl Kernel {
             .read()
             .unwrap()
             .authorize(&r.context.subject, &target, Action::Read)?;
-        self.check_evidence(
+        let pins = self.check_evidence(
             &r.context.subject,
             &r.evidence,
             target.metadata.tenant.as_deref(),
+            &BTreeMap::new(),
         )?;
         let mut props = PropertyMap::new();
+        props.insert(EVIDENCE_VERSIONS.into(), pins);
         props.insert("target".into(), Value::Text(r.target.to_hex()));
         props.insert("kind".into(), Value::Text(r.kind.as_str().into()));
         if let Some(why) = &r.rationale {
@@ -3224,10 +3279,11 @@ impl Kernel {
             .read()
             .unwrap()
             .authorize(&c.context.subject, &target, Action::Read)?;
-        self.check_evidence(
+        let pins = self.check_evidence(
             &c.context.subject,
             &c.evidence,
             target.metadata.tenant.as_deref(),
+            &BTreeMap::new(),
         )?;
         let valid_for = i64::try_from(c.valid_for_millis)
             .map_err(|_| KError::InvalidObject("the validity is too long".into()))?;
@@ -3238,6 +3294,7 @@ impl Kernel {
         props.insert("kind".into(), Value::Text(c.kind.as_str().into()));
         props.insert("level".into(), Value::Text(c.level));
         props.insert("valid_for".into(), Value::Int(valid_for));
+        props.insert(EVIDENCE_VERSIONS.into(), pins);
         if let Some(why) = c.rationale {
             props.insert("rationale".into(), Value::Text(why));
         }
@@ -3370,12 +3427,30 @@ impl Kernel {
             ontology.metadata.clone(),
             def.to_property_map(),
         );
+        // the approval's own evidence, at the versions the approval checked: evidence changed
+        // since the review refuses the adoption (`ONT-GOV-010`)
+        let approval_pins: BTreeMap<KOID, u64> = match self
+            .head_object(&approval)?
+            .and_then(|d| d.properties.get(EVIDENCE_VERSIONS).cloned())
+        {
+            Some(Value::Map(m)) => m
+                .iter()
+                .filter_map(|(hex, v)| match (KOID::from_hex(hex), v) {
+                    (Ok(id), Value::Int(v)) if *v >= 0 => Some((id, *v as u64)),
+                    _ => None,
+                })
+                .collect(),
+            _ => BTreeMap::new(),
+        };
+        let mut evidence = vec![a.proposal, approval];
+        evidence.extend(approval_pins.keys().copied());
         publication.decision = DecisionInput {
             kind: ADOPT.into(),
             policy: REVIEW_POLICY.into(),
             policy_version: 1,
             rationale: a.rationale,
-            evidence: vec![a.proposal, approval],
+            evidence,
+            evidence_versions: approval_pins,
             proposal: Some(a.proposal),
         };
         self.publish_ontology(publication)
@@ -3455,10 +3530,11 @@ impl Kernel {
         p: crate::knowledge::governance::Publication,
     ) -> KResult<crate::knowledge::governance::Published> {
         use crate::knowledge::governance::{DECISION_TYPE, IMPACT_TYPE};
-        self.check_evidence(
+        let pins = self.check_evidence(
             &p.context.subject,
             &p.decision.evidence,
             p.metadata.tenant.as_deref(),
+            &p.decision.evidence_versions,
         )?;
         let koid = p
             .koid
@@ -3533,6 +3609,7 @@ impl Kernel {
             ),
         );
 
+        decision.insert(EVIDENCE_VERSIONS.into(), pins);
         if let Some(proposal) = p.decision.proposal {
             decision.insert("proposal".into(), Value::Text(proposal.to_hex()));
         }
@@ -3761,6 +3838,13 @@ impl Kernel {
                 })
                 .collect();
             crate::knowledge::governance::seal(&mut batch, self.clock.millis(), &SealView(self))?;
+            for r in &resolved {
+                self.recheck_evidence(
+                    &r.op.context.subject,
+                    r.op.request.metadata.tenant.as_deref(),
+                    &r.op.request.properties,
+                )?;
+            }
         }
 
         // Set of KOIDs that will exist after the batch (for referential checks).
@@ -6878,6 +6962,13 @@ pub(crate) use crate::knowledge::scoring::cosine; // jaccard/tokenize: file-scop
 // ---------------------------------------------------------------------------
 // Unit tests
 // ---------------------------------------------------------------------------
+
+/// The decision or certification property naming each piece of evidence's pinned version.
+pub(crate) const EVIDENCE_VERSIONS: &str = "evidence_versions";
+
+fn evidence_changed(koid: Option<&KOID>) -> KError {
+    crate::knowledge::ontology::diagnostic_at("ONT-GOV-010", koid, "record")
+}
 
 #[cfg(test)]
 thread_local! {

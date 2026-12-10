@@ -449,6 +449,13 @@ pub const DIAGNOSTIC_CODES: &[DiagnosticCode] = &[
         remediation: "save or publish the ontology, which records its decision and impact report with it",
     },
     DiagnosticCode {
+        code: "ONT-GOV-010",
+        area: "GOV",
+        severity: Severity::Error,
+        summary: "a piece of evidence changed, was removed or left the tenant after it was checked",
+        remediation: "read the evidence again and record the decision on its current version",
+    },
+    DiagnosticCode {
         code: "ONT-COMPAT-001",
         area: "COMPAT",
         severity: Severity::Warning,

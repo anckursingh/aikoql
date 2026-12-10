@@ -59,6 +59,7 @@ fn publish(
             policy_version: 1,
             rationale: Some("acme's own reasons".into()),
             evidence: vec![],
+            evidence_versions: Default::default(),
             proposal: None,
         },
         dependents: vec![],

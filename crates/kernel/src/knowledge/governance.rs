@@ -53,6 +53,10 @@ pub struct DecisionInput {
     pub rationale: Option<String>,
     /// The objects the decision rests on (proposals, evidence, a prior version).
     pub evidence: Vec<KOID>,
+    /// The version each piece of evidence was checked at, where the caller checked it earlier; a
+    /// publication is refused (`ONT-GOV-010`) if it is no longer the current one. Evidence not
+    /// named here is pinned when the publication starts.
+    pub evidence_versions: BTreeMap<KOID, u64>,
     /// The term proposal an `adopt` decision puts into the ontology.
     pub proposal: Option<KOID>,
 }
@@ -100,6 +104,7 @@ impl Publication {
                 policy_version: 1,
                 rationale: None,
                 evidence: vec![],
+                evidence_versions: BTreeMap::new(),
                 proposal: None,
             },
             dependents: vec![],
@@ -499,6 +504,14 @@ pub(crate) fn seal(
             .collect::<KResult<_>>()?,
         Some(_) => return Err(refusal(&koid)),
     };
+    // the digest names each piece of evidence at the version the decision pinned
+    if let Some(Value::Map(pins)) = decision.get("evidence_versions") {
+        for id in evidence.iter_mut() {
+            if let Some(Value::Int(v)) = pins.get(id.as_str()) {
+                *id = format!("{id}@{v}");
+            }
+        }
+    }
     evidence.sort();
     let mut h = Sha256::new();
     for part in [hex.as_str(), &version.to_string(), &semantic.to_string()] {
