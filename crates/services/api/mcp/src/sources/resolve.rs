@@ -430,7 +430,7 @@ mod tests {
     use crate::sources::service::tool_sources_discover;
     use crate::sources::testkit::*;
     use crate::sources::{with_test_sources, SourceConfig};
-    use aikoql_kernel::{KnowledgeObject, Value};
+    use aikoql_kernel::{KnowledgeObject, Value, KOID};
 
     const ACCOUNTS: &str = "CREATE TABLE accounts (id TEXT PRIMARY KEY, status TEXT);
                             CREATE TABLE account_risk (account_id TEXT PRIMARY KEY, decision TEXT);
@@ -949,6 +949,116 @@ mod tests {
             let near = r["proposals"].as_array().unwrap();
             assert_eq!(near.len(), 1, "{r}");
             assert!(near[0]["rule"].as_str().unwrap().contains("type"), "{r}");
+            assert_eq!(resolve(&k, None)["written"], 0, "a repeat changes nothing");
+        });
+    }
+
+    const THREE: &str = "CREATE TABLE accounts (id TEXT PRIMARY KEY, status TEXT);
+         CREATE TABLE account_risk (account_id TEXT PRIMARY KEY, decision TEXT);
+         CREATE TABLE account_flags (account_id TEXT PRIMARY KEY, flag TEXT);
+         INSERT INTO accounts VALUES ('a1', 'active'), ('a2', 'active'), ('a3', NULL);
+         INSERT INTO account_risk VALUES ('a1', 'block'), ('a2', 'review'), ('a3', 'review');
+         INSERT INTO account_flags VALUES ('a1', 'watch'), ('a2', 'hold'), ('a3', 'watch');";
+
+    fn three(crm: u64, risk: u64, flags: u64) -> J {
+        json!([
+            {"from": "crm.accounts.id", "class": "Account", "properties": {"status": "status"}, "rank": crm},
+            {"from": "crm.account_risk.account_id", "class": "Account", "properties": {"decision": "status"}, "rank": risk},
+            {"from": "crm.account_flags.account_id", "class": "Account", "properties": {"flag": "status"}, "rank": flags},
+        ])
+    }
+
+    fn entity(k: &Kernel, key: &str) -> KnowledgeObject {
+        live(k, "aikoql:canonical", None)
+            .into_iter()
+            .find(|e| text(e, "key") == key)
+            .unwrap()
+    }
+
+    fn contradiction(k: &Kernel, key: &str) -> KnowledgeObject {
+        live(k, "aikoql:contradiction", None)
+            .into_iter()
+            .find(|c| text(c, "key") == key)
+            .unwrap()
+    }
+
+    /// The value a canonical entity holds for `prop`, and the claim it says chose it.
+    fn chosen(e: &KnowledgeObject, prop: &str) -> (Option<Value>, Option<Value>) {
+        let value = match e.properties.get("values") {
+            Some(Value::Map(m)) => m.get(prop).cloned(),
+            _ => None,
+        };
+        let by = match e.properties.get("chosen") {
+            Some(Value::Map(m)) => m.get(prop).cloned(),
+            _ => None,
+        };
+        (value, by)
+    }
+
+    /// Three sources disagree: the lowest rank wins per property; every claim records its rank,
+    /// and the entity names the claim each value came from. Two at the top rank disagreeing
+    /// leave it open, never falling through to a lower rank; a top rank with no value leaves it
+    /// to the next. Swapping ranks keeps the contradiction and flips its winner.
+    #[test]
+    fn three_sources_the_lowest_rank_wins_and_every_value_names_its_claim() {
+        let (k, db) = (kernel(), tmp_db("three"));
+        make(&db, THREE);
+        run(sqlite_source("crm", None), &db, || {
+            tool_sources_discover(&k, &json!({"source": "crm"}), "x").unwrap();
+            publish(&k, None, three(20, 5, 10));
+            import(&k, &["accounts", "account_risk", "account_flags"], None);
+            resolve(&k, None);
+            // a1: 20 says active, 5 says block, 10 says watch -> block
+            let a1 = entity(&k, "a1");
+            let (v, by) = chosen(&a1, "status");
+            assert_eq!(v, Some(Value::Text("block".into())));
+            let Some(Value::Map(by)) = by else {
+                panic!("no provenance: {a1:?}")
+            };
+            assert_eq!(
+                by.get("source"),
+                Some(&Value::Text("crm.account_risk".into()))
+            );
+            assert_eq!(by.get("rank"), Some(&Value::Int(5)));
+            let claim = match by.get("claim") {
+                Some(Value::Text(h)) => KOID::from_hex(h).unwrap(),
+                o => panic!("claim: {o:?}"),
+            };
+            let claims = live(&k, "aikoql:source-identity", None);
+            let c = claims
+                .iter()
+                .find(|c| c.koid == claim)
+                .expect("the chosen claim exists");
+            assert_eq!(c.properties.get("rank"), Some(&Value::Int(5)), "{c:?}");
+            assert!(claims
+                .iter()
+                .all(|c| matches!(c.properties.get("rank"), Some(Value::Int(_)))));
+            let before = contradiction(&k, "a1");
+            assert_eq!(text(&before, "winner"), "crm.account_risk");
+            // a3: the rank-5 source has a value, the rank-20 one has none -> review
+            assert_eq!(
+                chosen(&entity(&k, "a3"), "status").0,
+                Some(Value::Text("review".into()))
+            );
+
+            // risk and flags share the top rank and disagree about a1 and a2: open, no value,
+            // although rank 20 has one
+            publish(&k, None, three(20, 5, 5));
+            resolve(&k, None);
+            let a1 = entity(&k, "a1");
+            assert_eq!(chosen(&a1, "status"), (None, None), "{a1:?}");
+            assert_eq!(text(&contradiction(&k, "a1"), "status"), "open");
+
+            // swapped: the same contradiction, a new winner
+            publish(&k, None, three(5, 20, 10));
+            resolve(&k, None);
+            let after = contradiction(&k, "a1");
+            assert_eq!(after.koid, before.koid, "one disagreement, one id");
+            assert_eq!(text(&after, "winner"), "crm.accounts");
+            assert_eq!(
+                chosen(&entity(&k, "a1"), "status").0,
+                Some(Value::Text("active".into()))
+            );
             assert_eq!(resolve(&k, None)["written"], 0, "a repeat changes nothing");
         });
     }
