@@ -1819,6 +1819,62 @@ mod tests {
     }
 
     #[test]
+    fn a_link_to_one_column_of_a_composite_key_is_refused_never_truncated() {
+        let m = meta(
+            "postgres",
+            "crm",
+            &[
+                (
+                    "orders",
+                    &[
+                        ("tenant", "text", true, false, true),
+                        ("id", "integer", true, false, true),
+                    ],
+                ),
+                (
+                    "notes",
+                    &[
+                        ("note_id", "integer", true, false, true),
+                        ("order_id", "integer", false, true, false),
+                    ],
+                ),
+            ],
+            &[],
+        );
+        let d = definition_from_sources_with(
+            &[SourceInput {
+                name: "crm",
+                kind: "postgres",
+                meta: &m,
+            }],
+            &[],
+            &BTreeMap::new(),
+            &[
+                link("for_order", "crm.notes.order_id", "crm.orders.id"),
+                link("for_note", "crm.notes.order_id", "crm.notes.note_id"),
+            ],
+        );
+        let notes = list(&d, "mappings")
+            .into_iter()
+            .find(|m| bare(m) == "notes")
+            .unwrap();
+        let names: Vec<&str> = notes["links"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|l| l["name"].as_str())
+            .collect();
+        // one column of (tenant, id) would join a note to every tenant's order with that id
+        assert_eq!(names, ["for_note"], "{notes}");
+        assert!(
+            d.warnings.iter().any(|w| w.contains("for_order")
+                && w.contains("one column of the composite key (tenant, id)")),
+            "{:?}",
+            d.warnings
+        );
+    }
+
+    #[test]
     fn a_link_becomes_a_mapping_link_and_a_class_relationship_even_across_sources() {
         let d = with_links(&[
             link(
