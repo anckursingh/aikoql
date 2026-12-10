@@ -883,6 +883,34 @@ mod tests {
     }
 
     #[test]
+    fn an_import_under_an_ontology_it_cannot_read_is_refused_and_writes_nothing() {
+        let (k, db) = (kernel(), crm_db("imp-unreadable"));
+        run(sqlite_source("crm", None), &db, || {
+            tool_sources_discover(&k, &json!({"source": "crm"}), "x").unwrap();
+            // the active ontology (its keys and links decide which row is which) cannot be read
+            let raw = k
+                .clone_handle()
+                .with_ungoverned_ontology_writes(true)
+                .with_unvalidated_ontology_writes(true);
+            crate::tools::tool_remember(
+                &raw,
+                &json!({
+                    "subject": "admin", "roles": ["admin"], "type_name": "Ontology",
+                    "properties": {"version": "1.0", "classes": ["CANARY-91c2"]},
+                }),
+            )
+            .expect("stored as it is");
+            drop(raw);
+            let before = head(&k);
+            let e = import(&k, &["customers"]).unwrap_err();
+            assert!(e.contains("cannot be read"), "{e}");
+            assert!(!e.contains("CANARY"), "{e}");
+            assert!(live(&k, "crm:customers", None).is_empty(), "{e}");
+            assert_eq!(head(&k), before, "a refused import wrote");
+        });
+    }
+
+    #[test]
     fn a_tenant_sources_objects_land_in_that_tenant_only() {
         let (k, db) = (kernel(), crm_db("imp2"));
         run(sqlite_source("crm", Some("acme")), &db, || {
