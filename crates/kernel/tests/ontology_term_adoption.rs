@@ -69,6 +69,7 @@ fn publication(tenant: Option<&str>, koid: Option<KOID>, expected: u64) -> Publi
             rationale: None,
             evidence: vec![],
             evidence_versions: Default::default(),
+            expected_policy_generation: None,
             proposal: None,
         },
         dependents: vec![],
@@ -563,4 +564,51 @@ fn evidence_of_another_tenant_is_never_cited() {
     let mut p = publication(Some("tenant-a"), None, 0);
     p.decision.evidence = vec![theirs];
     assert!(k.publish_ontology(p).is_err());
+}
+
+// ---------------------------------------------------------------------------
+// Governance policy: a proposal and its approval name the review policy they were made under, and
+// an adoption after that policy changed is refused until the proposal is reviewed again
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_proposal_names_the_review_policy_in_force_when_it_was_made() {
+    let k = kernel();
+    let p = proposal(&k, None, ProposalKind::Term, "customer id");
+    let Some(Value::Map(m)) = head(&k, &p).properties.get("governance_policy").cloned() else {
+        panic!("no governance_policy on {:?}", head(&k, &p).properties)
+    };
+    assert_eq!(m.get("policy_id"), Some(&Value::Text("review".into())));
+    assert_eq!(m.get("expected_policy_generation"), Some(&Value::Int(0)));
+}
+
+#[test]
+fn a_policy_changed_after_the_approval_needs_a_new_review() {
+    let k = kernel();
+    let o = publish(&k, None);
+    let p = proposal(&k, None, ProposalKind::Term, "customer id");
+    approve(&k, None, p);
+    let review_policy = Value::Map(
+        [("approvals".to_string(), Value::Text("2".into()))]
+            .into_iter()
+            .collect(),
+    );
+    k.deploy_governance_policy(&who("root", &["admin"], None), "review", review_policy)
+        .unwrap();
+    refused(adopt(&k, None, o.koid, p), "ONT-GOV-011");
+    assert_eq!(
+        head(&k, &o.koid).version,
+        o.version,
+        "nothing was published"
+    );
+    // reviewed again under the policy now in force: adopted
+    review(
+        &k,
+        who("bob", &["ontology-reviewer"], None),
+        p,
+        ReviewKind::Reject,
+    )
+    .unwrap();
+    approve(&k, None, p);
+    adopt(&k, None, o.koid, p).unwrap();
 }

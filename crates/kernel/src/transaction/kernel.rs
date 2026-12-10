@@ -3451,6 +3451,7 @@ impl Kernel {
             rationale: a.rationale,
             evidence,
             evidence_versions: approval_pins,
+            expected_policy_generation: None,
             proposal: Some(a.proposal),
         };
         self.publish_ontology(publication)
@@ -3525,6 +3526,38 @@ impl Kernel {
     /// property rules); the kernel then fills in the semantic version, the impact report's account
     /// of the change and the decision's actor and version from the head it reads under its write
     /// lock. A stale `expected_version` refuses the whole batch.
+    /// Deploys a version of the governance policy `policy_id` in `subject`'s tenant scope. An
+    /// unchanged definition returns the current version; a changed one, or one deployed after a
+    /// retirement, is a new version. Only an administrator deploys.
+    pub fn deploy_governance_policy(
+        &self,
+        _subject: &Subject,
+        _policy_id: &str,
+        _definition: Value,
+    ) -> KResult<crate::knowledge::governance::PolicyRef> {
+        Err(KError::InvalidObject("not implemented".into()))
+    }
+
+    /// Retires the governance policy `policy_id`: no decision is made under it until a new
+    /// version is deployed. `expected_generation` is the generation the caller read.
+    pub fn retire_governance_policy(
+        &self,
+        _subject: &Subject,
+        _policy_id: &str,
+        _expected_generation: u64,
+    ) -> KResult<crate::knowledge::governance::PolicyRef> {
+        Err(KError::InvalidObject("not implemented".into()))
+    }
+
+    /// The version of the governance policy `policy_id` in force in `subject`'s tenant scope.
+    pub fn governance_policy(
+        &self,
+        _subject: &Subject,
+        _policy_id: &str,
+    ) -> KResult<crate::knowledge::governance::PolicyRef> {
+        Err(KError::InvalidObject("not implemented".into()))
+    }
+
     pub fn publish_ontology(
         &self,
         p: crate::knowledge::governance::Publication,
@@ -7517,5 +7550,42 @@ mod tests {
                 .expect_err("evidence changed under it");
             assert!(err.to_string().contains("ONT-GOV-010"), "{err}");
         }
+    }
+
+    #[test]
+    fn a_policy_changed_before_the_commit_refuses_the_publication() {
+        use crate::knowledge::governance::Publication;
+        let (k, _) = kernel();
+        let admin = Subject::with_roles("alice", &["admin"]);
+        let def = |n: i64| {
+            Value::Map(
+                [("approvals".to_string(), Value::Int(n))]
+                    .into_iter()
+                    .collect(),
+            )
+        };
+        k.deploy_governance_policy(&admin, "two-person", def(2))
+            .unwrap();
+        let other = k.clone_handle();
+        let who = admin.clone();
+        BEFORE_PUBLICATION_COMMIT.with(|h| {
+            *h.borrow_mut() = Some(Box::new(move || {
+                other
+                    .deploy_governance_policy(&who, "two-person", def(3))
+                    .unwrap();
+            }))
+        });
+        let mut p = Publication::direct(
+            admin,
+            None,
+            0,
+            meta(crate::knowledge::ontology::ONTOLOGY_TYPE),
+            ontology_with(&["A"]),
+        );
+        p.decision.policy = "two-person".into();
+        let err = k
+            .publish_ontology(p)
+            .expect_err("the policy changed under it");
+        assert!(err.to_string().contains("ONT-GOV-011"), "{err}");
     }
 }

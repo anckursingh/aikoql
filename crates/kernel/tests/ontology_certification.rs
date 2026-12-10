@@ -72,6 +72,7 @@ fn publish(
             rationale: None,
             evidence: vec![],
             evidence_versions: Default::default(),
+            expected_policy_generation: None,
             proposal: None,
         },
         dependents: vec![],

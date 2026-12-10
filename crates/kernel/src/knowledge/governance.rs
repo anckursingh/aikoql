@@ -24,12 +24,101 @@ pub const DECISION_TYPE: &str = "aikoql:decision";
 /// A certification of one ontology element.
 pub const CERTIFICATION_TYPE: &str = "aikoql:certification";
 
-/// Whether objects of `ty` are written only by publication.
+/// A governance policy: the rules a decision is made under, one immutable version at a time.
+pub const GOVERNANCE_POLICY_TYPE: &str = "aikoql:governance-policy";
+
+/// Whether objects of `ty` are written only by publication (or, for governance policies, only by
+/// the kernel's policy operations).
 pub fn is_governed_type(ty: &str) -> bool {
     matches!(
         ty,
-        ONTOLOGY_TYPE | IMPACT_TYPE | DECISION_TYPE | CERTIFICATION_TYPE
+        ONTOLOGY_TYPE | IMPACT_TYPE | DECISION_TYPE | CERTIFICATION_TYPE | GOVERNANCE_POLICY_TYPE
     )
+}
+
+/// One governance policy version, as a decision or a proposal names it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PolicyRef {
+    pub policy_id: String,
+    /// The tenant the policy belongs to; `None` is the untenanted scope.
+    pub scope: Option<String>,
+    /// Assigned by the kernel; it rises only when the definition changes.
+    pub policy_version: u64,
+    /// SHA-256 of the canonical definition.
+    pub policy_digest: String,
+    /// The policy record's version: it rises on every change, retirement included. 0 is a
+    /// built-in policy no one has deployed in this scope.
+    pub generation: u64,
+}
+
+impl PolicyRef {
+    pub(crate) fn to_value(&self) -> Value {
+        let mut m = BTreeMap::new();
+        m.insert("policy_id".into(), Value::Text(self.policy_id.clone()));
+        m.insert(
+            "policy_version".into(),
+            Value::Int(self.policy_version as i64),
+        );
+        m.insert(
+            "policy_digest".into(),
+            Value::Text(self.policy_digest.clone()),
+        );
+        m.insert(
+            "expected_policy_generation".into(),
+            Value::Int(self.generation as i64),
+        );
+        Value::Map(m)
+    }
+
+    /// The policy a stored map names: `None` unless every field is well formed.
+    pub fn from_value(v: &Value, scope: Option<&str>) -> Option<PolicyRef> {
+        let Value::Map(m) = v else { return None };
+        let int = |k: &str| match m.get(k) {
+            Some(Value::Int(i)) if *i >= 0 => Some(*i as u64),
+            _ => None,
+        };
+        Some(PolicyRef {
+            policy_id: match m.get("policy_id") {
+                Some(Value::Text(t)) => t.clone(),
+                _ => return None,
+            },
+            scope: scope.map(String::from),
+            policy_version: int("policy_version")?,
+            policy_digest: match m.get("policy_digest") {
+                Some(Value::Text(t)) => t.clone(),
+                _ => return None,
+            },
+            generation: int("expected_policy_generation")?,
+        })
+    }
+}
+
+/// The stable id of the policy `policy_id` in `scope`.
+pub fn policy_koid(scope: Option<&str>, policy_id: &str) -> KOID {
+    super::proposal::content_koid(
+        "aikoql:governance-policy/1",
+        &[&super::proposal::tenant_bytes(scope), policy_id.as_bytes()],
+    )
+}
+
+/// SHA-256 of a policy definition's canonical encoding (maps are key-ordered).
+pub fn policy_digest(definition: &Value) -> String {
+    Sha256::digest(super::codec::encode_value(definition))
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// The definition of a built-in policy, in force wherever no one deployed its id.
+pub(crate) fn builtin_policy(policy_id: &str) -> Option<Value> {
+    match policy_id {
+        DIRECT_POLICY | REVIEW_POLICY => Some(Value::Map(
+            [("builtin".to_string(), Value::Text(policy_id.into()))]
+                .into_iter()
+                .collect(),
+        )),
+        _ => None,
+    }
 }
 
 /// Something outside the ontology that uses it: a saved query, view, report, agent or program.
@@ -57,6 +146,10 @@ pub struct DecisionInput {
     /// publication is refused (`ONT-GOV-010`) if it is no longer the current one. Evidence not
     /// named here is pinned when the publication starts.
     pub evidence_versions: BTreeMap<KOID, u64>,
+    /// The policy generation the decision was validated against; a publication is refused
+    /// (`ONT-GOV-011`) once the policy changed. `None` takes the generation current when the
+    /// publication starts; the kernel checks it again under the write lock.
+    pub expected_policy_generation: Option<u64>,
     /// The term proposal an `adopt` decision puts into the ontology.
     pub proposal: Option<KOID>,
 }
@@ -105,6 +198,7 @@ impl Publication {
                 rationale: None,
                 evidence: vec![],
                 evidence_versions: BTreeMap::new(),
+                expected_policy_generation: None,
                 proposal: None,
             },
             dependents: vec![],
