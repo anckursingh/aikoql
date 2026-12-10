@@ -95,7 +95,13 @@ fn values_are_cut_in_the_query_and_the_byte_budget_stops_the_read() {
         .sample_rows("t", &["note"], &["id"], 5_000, 64, 2_000, 60_000)
         .unwrap();
     assert_eq!(s.stopped, Some("bytes"));
-    assert!(s.bytes >= 2_000 && s.bytes < 2_000 + 70, "{}", s.bytes);
+    // a row that would pass the budget is not kept: the budget is never exceeded
+    assert!(s.bytes <= 2_000 && s.bytes > 2_000 - 70, "{}", s.bytes);
+    // one row larger than the whole budget: nothing is kept
+    let s = c
+        .sample_rows("t", &["note"], &["id"], 5_000, 64, 66, 60_000)
+        .unwrap();
+    assert_eq!((s.rows.len(), s.bytes, s.stopped), (0, 0, Some("bytes")));
     admin(&url, &format!("DROP DATABASE {name}"));
 }
 
