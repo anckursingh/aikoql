@@ -186,12 +186,19 @@ fn ref_name(r: &str) -> Option<String> {
 /// Whether a property schema allows null itself: 3.0 `nullable: true`, a 3.1 `type` list holding
 /// "null", or a `oneOf`/`anyOf` member of type "null".
 fn openapi_null(v: &Value) -> bool {
-    let is_null = |m: &Value| m.get("type").and_then(Value::as_str) == Some("null");
-    v.get("nullable").and_then(Value::as_bool) == Some(true)
-        || matches!(v.get("type"), Some(Value::Array(ts)) if ts.iter().any(|t| t.as_str() == Some("null")))
+    // a member's own null, one level deep (a member's union is not expanded, so the work stays bounded)
+    let own = |s: &Value| {
+        s.get("nullable").and_then(Value::as_bool) == Some(true)
+            || match s.get("type") {
+                Some(Value::String(t)) => t == "null",
+                Some(Value::Array(ts)) => ts.iter().any(|t| t.as_str() == Some("null")),
+                _ => false,
+            }
+    };
+    own(v)
         || ["oneOf", "anyOf"]
             .iter()
-            .any(|k| matches!(v.get(*k), Some(Value::Array(ms)) if ms.iter().any(is_null)))
+            .any(|k| matches!(v.get(*k), Some(Value::Array(ms)) if ms.iter().any(own)))
 }
 
 fn openapi_type(v: &Value) -> String {
