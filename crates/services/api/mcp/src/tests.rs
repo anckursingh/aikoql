@@ -1754,6 +1754,46 @@ fn tenant_with_broken_ontology_never_uses_global() {
 }
 
 #[test]
+fn the_active_ontology_is_the_version_the_kernel_activated() {
+    let _serial = crate::http::ontology_serial();
+    for tenant in [None, Some("acme")] {
+        let k = m2_kernel(&format!("kernel-active-{}", tenant.unwrap_or("global")));
+        let def = |class: &str| {
+            serde_json::json!({"namespace": "shop", "version": "1",
+                "classes": [{"name": class}]})
+        };
+        let mut save = serde_json::json!({"subject": "admin", "roles": ["admin"],
+            "definition": def("Order")});
+        if let Some(t) = tenant {
+            save["tenant"] = t.into();
+        }
+        crate::tools::tool_save_ontology(&k, &save).expect("published");
+        let (published, _) = crate::http::active_ontology_for(&k, tenant).expect("active");
+        // writes publication never made: a newer version of the same ontology, and a newer
+        // ontology with no activation at all; neither becomes active
+        let raw = k.clone_handle().with_ungoverned_ontology_writes(true);
+        let mut later = serde_json::json!({"subject": "admin", "roles": ["admin"],
+            "type_name": "Ontology", "koid": published.koid.to_hex(),
+            "properties": {"namespace": "shop", "version": "2", "classes": [{"name": "Later"}]}});
+        let mut other = serde_json::json!({"subject": "admin", "roles": ["admin"],
+            "type_name": "Ontology",
+            "properties": {"namespace": "other", "version": "1", "classes": [{"name": "Other"}]}});
+        if let Some(t) = tenant {
+            later["tenant"] = t.into();
+            other["tenant"] = t.into();
+        }
+        crate::tools::tool_remember(&raw, &later).expect("stored");
+        crate::tools::tool_remember(&raw, &other).expect("stored");
+        let (got, source) = crate::http::active_ontology_for(&k, tenant).expect("active");
+        assert_eq!(
+            (got.koid, got.version, source),
+            (published.koid, published.version, "manual"),
+            "{tenant:?}"
+        );
+    }
+}
+
+#[test]
 fn selection_is_deterministic_on_equal_commit_ts() {
     use crate::http::select_active;
     let ko = |id: u8, tagged: bool, ts: u64| {
