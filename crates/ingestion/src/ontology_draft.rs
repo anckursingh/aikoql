@@ -691,6 +691,25 @@ pub fn definition_from_sources_all(
             continue;
         }
         let (from, to) = (&entries[fi], &entries[ti]);
+        // a relationship joins one column to a whole key: one column of a composite key would match
+        // every row that shares it, so the link is refused, never cut to that column
+        let key: Vec<&str> = mappings
+            .iter()
+            .find(|m| m["source"] == to.source && m["physical_type"] == to.physical().as_str())
+            .and_then(|m| m["identity"].as_array())
+            .map(|a| a.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        if key.len() > 1 && key.contains(&to_col) {
+            ignore(
+                format!(
+                    "{}: {to_col} is one column of the composite key ({}) of {to_key}; a relationship joins one column to a whole key",
+                    l.name,
+                    key.join(", ")
+                ),
+                &mut warnings,
+            );
+            continue;
+        }
         let Some(m) = mappings
             .iter_mut()
             .find(|m| m["source"] == from.source && m["physical_type"] == from.physical().as_str())
@@ -1855,7 +1874,7 @@ mod tests {
             ],
         );
         let notes = list(&d, "mappings")
-            .into_iter()
+            .iter()
             .find(|m| bare(m) == "notes")
             .unwrap();
         let names: Vec<&str> = notes["links"]
