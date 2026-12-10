@@ -106,6 +106,32 @@ fn values_are_cut_in_the_query_and_the_byte_budget_stops_the_read() {
 }
 
 #[test]
+fn bytes_that_are_not_utf8_come_back_as_hex_never_replaced() {
+    let Some((url, name)) = db(
+        "utf8",
+        "CREATE TABLE DB.b (id UInt64, s String) ENGINE = MergeTree ORDER BY id;;
+         INSERT INTO DB.b VALUES (1, unhex('FFFE00C3')), (2, 'é漢'), (3, unhex(repeat('80', 100)))",
+    ) else {
+        return;
+    };
+    let c = connect(&url, &name);
+    let s = c
+        .sample_rows("b", &["s"], &["id"], 10, 10, 1 << 20, 60_000)
+        .unwrap();
+    // written as Postgres writes bytea, cut to the same 10 characters; a valid string is left alone
+    let got: Vec<Option<String>> = s.rows.into_iter().map(|r| r[0].clone()).collect();
+    assert_eq!(
+        got,
+        vec![
+            Some("\\xfffe00c3".into()),
+            Some("é漢".into()),
+            Some("\\x80808080".into())
+        ]
+    );
+    admin(&url, &format!("DROP DATABASE {name}"));
+}
+
+#[test]
 fn nulls_numbers_and_times_come_back_as_text_or_none() {
     let Some((url, name)) = db(
         "types",
