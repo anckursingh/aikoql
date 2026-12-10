@@ -812,19 +812,28 @@ pub(crate) fn tool_discover_ontology(k: &Kernel, args: &J) -> Result<J, String> 
             ko.metadata.tags.iter().any(|t| t == "auto-discovered") && ko.metadata.tenant == tenant
         })
         .max_by_key(|ko| ko.commit_ts);
+    // replacing a discovered ontology this build cannot read would drop whatever definitions it holds,
+    // unseen: discovery refuses, and an explicit publish is the way over it
+    let head = match &existing {
+        Some(ko) => Some(
+            aikoql_kernel::OntologyDef::decode(&ko.properties).map_err(|e| {
+                format!(
+                    "the discovered ontology {} cannot be read ({e}); repair it, or publish over it explicitly, before discovering again",
+                    ko.koid.to_hex()
+                )
+            })?,
+        ),
+        None => None,
+    };
     // definitions someone added to the discovered ontology stay while what they read still exists
     let mut sections_dropped = false;
-    if let Some(head) = existing
-        .as_ref()
-        .and_then(|ko| aikoql_kernel::OntologyDef::decode(&ko.properties).ok())
-        .filter(|h| {
-            !(h.terms.is_empty()
-                && h.metrics.is_empty()
-                && h.dimensions.is_empty()
-                && h.rules.is_empty()
-                && h.constraints.is_empty())
-        })
-    {
+    if let Some(head) = head.clone().filter(|h| {
+        !(h.terms.is_empty()
+            && h.metrics.is_empty()
+            && h.dimensions.is_empty()
+            && h.rules.is_empty()
+            && h.constraints.is_empty())
+    }) {
         def.terms = head.terms;
         def.metrics = head.metrics;
         def.dimensions = head.dimensions;
@@ -859,10 +868,9 @@ pub(crate) fn tool_discover_ontology(k: &Kernel, args: &J) -> Result<J, String> 
         }
     }
     // what the change breaks outside the ontology, against the version it replaces
-    let changes = existing
+    let changes = head
         .as_ref()
-        .and_then(|ko| aikoql_kernel::OntologyDef::from_property_map(&ko.properties).ok())
-        .map(|old| aikoql_kernel::knowledge::evolution::classify(&old, &def).changes)
+        .map(|old| aikoql_kernel::knowledge::evolution::classify(old, &def).changes)
         .unwrap_or_default();
     let (dependents, dependents_truncated) =
         crate::tools::governance::dependents(k, &subject, tenant.as_deref(), &changes)?;
