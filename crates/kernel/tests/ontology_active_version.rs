@@ -345,3 +345,18 @@ fn after_a_restart_the_active_version_and_its_ontology_still_agree() {
     drop(k);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn an_ontology_without_a_namespace_is_in_the_default_one() {
+    let k = kernel();
+    let mut p = publication(None, None, 0, &shop());
+    p.properties.remove("namespace");
+    let one = k.publish_ontology(p.clone()).unwrap();
+    assert_eq!(active(&k, &one).namespace, "default");
+    assert_eq!(one.active, active_pointer_koid(None, "default", &one.koid));
+    p.koid = Some(one.koid);
+    p.expected_version = 1;
+    p.properties = with_class("Refund").to_property_map();
+    p.properties.remove("namespace");
+    assert_eq!(active(&k, &k.publish_ontology(p).unwrap()).version, 2);
+}
