@@ -3560,6 +3560,10 @@ impl Kernel {
             Self::refuse_managed_extensions(&op.request)?;
             self.refuse_hidden_request(&op.request)?;
         }
+        #[cfg(test)]
+        if let Some(hook) = BEFORE_PUBLICATION_COMMIT.with(|h| h.borrow_mut().take()) {
+            hook();
+        }
         let out = self.transact_inner(ops, None, None, Writer::Publication)?.0;
         #[cfg(test)]
         if let Some(hook) = AFTER_PUBLICATION_COMMIT.with(|h| h.borrow_mut().take()) {
@@ -6878,6 +6882,9 @@ pub(crate) use crate::knowledge::scoring::cosine; // jaccard/tokenize: file-scop
 #[cfg(test)]
 thread_local! {
     /// Runs once, on this thread, right after a publication commits and before its result is built.
+    /// Runs once, on this thread, after a publication's evidence is checked and before it commits.
+    pub(crate) static BEFORE_PUBLICATION_COMMIT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
     pub(crate) static AFTER_PUBLICATION_COMMIT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
 }
@@ -7378,5 +7385,46 @@ mod tests {
             "mine {mine:?}, later {later:?}"
         );
         assert_ne!(mine.semantic_version, later.semantic_version);
+    }
+
+    #[test]
+    fn evidence_changed_after_its_check_refuses_the_publication() {
+        use crate::knowledge::governance::Publication;
+        for forget in [false, true] {
+            let (k, _) = kernel();
+            let admin = Subject::with_roles("alice", &["admin"]);
+            let mut r = RememberRequest::create(admin.clone(), meta("note"));
+            r.properties
+                .insert("text".into(), Value::Text("seen".into()));
+            let e = k.remember(r).unwrap().koid;
+            let other = k.clone_handle();
+            let who = admin.clone();
+            BEFORE_PUBLICATION_COMMIT.with(|h| {
+                *h.borrow_mut() = Some(Box::new(move || {
+                    if forget {
+                        other
+                            .forget(who, &e, ForgetMode::Tombstone, None, None)
+                            .unwrap();
+                    } else {
+                        let mut u = RememberRequest::update(who, e, meta("note"));
+                        u.properties
+                            .insert("text".into(), Value::Text("changed".into()));
+                        other.remember(u).unwrap();
+                    }
+                }))
+            });
+            let mut p = Publication::direct(
+                admin,
+                None,
+                0,
+                meta(crate::knowledge::ontology::ONTOLOGY_TYPE),
+                ontology_with(&["A"]),
+            );
+            p.decision.evidence = vec![e];
+            let err = k
+                .publish_ontology(p)
+                .expect_err("evidence changed under it");
+            assert!(err.to_string().contains("ONT-GOV-010"), "{err}");
+        }
     }
 }
