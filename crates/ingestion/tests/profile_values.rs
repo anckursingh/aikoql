@@ -99,6 +99,26 @@ fn patterns_are_masked_shapes_with_counts() {
 }
 
 #[test]
+fn a_value_of_punctuation_alone_is_never_its_own_pattern() {
+    // collapsed, "--" would be "-": the value itself. Punctuation is kept only between class characters
+    let v = col(&[Some("--"), Some("***"), Some("-"), Some(" "), Some("AB-1")]);
+    let pats = profile_values(&v, false).patterns.unwrap();
+    assert_eq!(
+        pats,
+        vec![
+            ValueCount {
+                value: "?".into(),
+                count: 4
+            },
+            ValueCount {
+                value: "A-9".into(),
+                count: 1
+            },
+        ]
+    );
+}
+
+#[test]
 fn outliers_are_counted_for_numbers_only() {
     let mut nums: Vec<Option<String>> = (1..=40).map(|i| Some(i.to_string())).collect();
     nums.push(Some("100000".into()));
@@ -141,6 +161,12 @@ fn a_pattern_never_holds_a_character_of_a_source_value() {
         let p = profile_values(&values, false);
         for c in p.patterns.iter().flatten() {
             assert!(c.value.chars().count() <= 32, "seed {seed}: {:?}", c.value);
+            // punctuation alone could be the value itself
+            assert!(
+                c.value.contains(['A', 'a', '9', '?']),
+                "seed {seed}: pattern {:?} is punctuation alone",
+                c.value
+            );
             for ch in c.value.chars() {
                 let shape =
                     matches!(ch, 'A' | 'a' | '9' | '?') || (ch.is_ascii_punctuation() || ch == ' ');
