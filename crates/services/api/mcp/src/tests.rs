@@ -1844,7 +1844,7 @@ fn selection_is_deterministic_on_equal_commit_ts() {
                 seed ^= seed << 17;
                 order.swap(i, (seed % (i as u64 + 1)) as usize);
             }
-            let (got, s) = select_active(&order).expect("one is active");
+            let (got, s) = select_active(&order, &Default::default()).expect("one is active");
             assert_eq!(
                 (got.koid.0[0], s),
                 (want, source),
@@ -1853,7 +1853,21 @@ fn selection_is_deterministic_on_equal_commit_ts() {
             );
         }
     }
-    assert!(select_active(&[]).is_none());
+    assert!(select_active(&[], &Default::default()).is_none());
+    // an activated ontology beats a newer unactivated one of its group, never a manual over discovered
+    let on = |ids: &[u8]| ids.iter().map(|i| aikoql_kernel::KOID([*i; 16])).collect();
+    for (kos, activated, want) in [
+        (vec![ko(9, false, 1), ko(2, false, 5)], on(&[9]), 9),
+        (vec![ko(9, true, 1), ko(2, true, 5)], on(&[9]), 9),
+        (vec![ko(9, true, 9), ko(1, false, 1)], on(&[9]), 1),
+        (vec![ko(3, false, 1), ko(4, false, 2)], on(&[3, 4]), 4),
+    ] {
+        let mut kos = kos;
+        for _ in 0..2 {
+            assert_eq!(select_active(&kos, &activated).unwrap().0.koid.0[0], want);
+            kos.reverse();
+        }
+    }
 }
 
 #[test]

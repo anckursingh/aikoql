@@ -128,28 +128,54 @@ pub(crate) fn active_ontology(k: &Kernel) -> Option<(KnowledgeObject, &'static s
 }
 
 /// The same selection within one scope: `None` = the untenanted (global)
-/// ontologies, `Some(t)` = tenant `t`'s own.
+/// ontologies, `Some(t)` = tenant `t`'s own. An ontology publication activated counts only at
+/// the exact version the kernel's active record names, never a later one written around it.
 pub(crate) fn active_ontology_for(
     k: &Kernel,
     tenant: Option<&str>,
 ) -> Option<(KnowledgeObject, &'static str)> {
+    use aikoql_kernel::knowledge::governance::{ActiveOntology, ACTIVE_ONTOLOGY_TYPE};
     let subj = Subject::with_roles("system", &["admin"]).internal();
-    let scoped: Vec<KnowledgeObject> = k
-        .scan_by_type(&subj, ONTOLOGY_TYPE)
+    let mut kos: Vec<KnowledgeObject> = k
+        .scan_by_type(&subj, ACTIVE_ONTOLOGY_TYPE)
         .ok()?
         .into_iter()
-        .filter(|ko| ko.metadata.tenant.as_deref() == tenant)
+        .filter(|r| r.metadata.tenant.as_deref() == tenant)
+        .filter_map(|r| ActiveOntology::of(&r).ok())
+        .filter_map(|a| {
+            k.history(subj.clone(), &a.ontology)
+                .ok()?
+                .into_iter()
+                .map(|(_, ko)| ko)
+                .find(|ko| ko.version == a.version && ko.metadata.tenant.as_deref() == tenant)
+        })
         .collect();
-    select_active(&scoped).map(|(ko, source)| (ko.clone(), source))
+    let activated: std::collections::BTreeSet<KOID> = kos.iter().map(|ko| ko.koid).collect();
+    kos.extend(
+        k.scan_by_type(&subj, ONTOLOGY_TYPE)
+            .ok()?
+            .into_iter()
+            .filter(|ko| ko.metadata.tenant.as_deref() == tenant && !activated.contains(&ko.koid)),
+    );
+    select_active(&kos, &activated).map(|(ko, source)| (ko.clone(), source))
 }
 
 /// The active ontology among one scope's Ontology KOs: a manual one (no `auto-discovered` tag) before
-/// a discovered one, then the newest commit, then the highest KOID, so the scan order never decides.
-pub(crate) fn select_active(kos: &[KnowledgeObject]) -> Option<(&KnowledgeObject, &'static str)> {
+/// a discovered one, then one publication activated before one it never did, then the newest
+/// commit, then the highest KOID, so the scan order never decides.
+pub(crate) fn select_active<'a>(
+    kos: &'a [KnowledgeObject],
+    activated: &std::collections::BTreeSet<KOID>,
+) -> Option<(&'a KnowledgeObject, &'static str)> {
     let manual = |ko: &KnowledgeObject| !ko.metadata.tags.iter().any(|t| t == "auto-discovered");
-    let ko = kos
-        .iter()
-        .max_by_key(|ko| (manual(ko), ko.commit_ts, ko.koid))?;
+    let ko = kos.iter().max_by_key(|ko| {
+        (
+            manual(ko),
+            activated.contains(&ko.koid),
+            ko.commit_ts,
+            ko.koid,
+        )
+    })?;
     Some((
         ko,
         if manual(ko) {
