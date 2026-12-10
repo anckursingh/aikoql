@@ -1077,6 +1077,35 @@ mod tests {
         assert_eq!(head(&k), before);
     }
 
+    /// R61-03: recording proposals is not publishing them: the active ontology, the stored
+    /// ontology versions and the compile registry are exactly as before.
+    #[test]
+    fn recording_proposals_changes_no_ontology() {
+        let _serial = crate::http::ontology_serial();
+        let k = kernel();
+        crate::tools::tool_save_ontology(
+            &k,
+            &serde_json::json!({"subject": "admin", "roles": ["admin"], "definition":
+                {"namespace": "n", "version": "1", "classes": [{"name": "Kept"}]}}),
+        )
+        .unwrap();
+        let state = |k: &Kernel| {
+            let active = crate::http::active_ontology_for(k, None);
+            let versions: Vec<(KOID, u64)> = stored(k, None, crate::ONTOLOGY_TYPE)
+                .iter()
+                .map(|ko| (ko.koid, ko.version))
+                .collect();
+            let reg = crate::http::registry_for(None).unwrap();
+            let classes =
+                ["Kept", "Customer", "Order", "customers"].map(|c| reg.resolve_class(c).is_some());
+            (active, versions, classes)
+        };
+        let before = state(&k);
+        let report = record_run(&k, &ctx(None), &input(None, "fp-crm", 1_000)).unwrap();
+        assert!(report.written > 0);
+        assert_eq!(state(&k), before, "recording changed the ontology");
+    }
+
     #[test]
     fn a_later_run_merges_into_what_is_stored() {
         let k = kernel();
