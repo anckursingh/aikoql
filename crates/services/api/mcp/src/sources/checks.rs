@@ -819,6 +819,84 @@ mod tests {
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
+    /// Seeded: any spelling (hostile pieces, wrappers, unions, odd precisions) classifies
+    /// without panicking, the same way every time; a decimal column that fits a decimal property
+    /// fits every wider one; and a union of one type reads as that type.
+    #[test]
+    fn column_types_classify_soundly_whatever_the_spelling_fuzz() {
+        use crate::params::fuzz_support::{Rng, NASTY};
+        let parts = [
+            "int",
+            "numeric",
+            "decimal",
+            "text",
+            "Nullable(",
+            "LowCardinality(",
+            ")",
+            "(",
+            ",",
+            "|",
+            " ",
+            "array",
+            "[]",
+            "18",
+            "38",
+            "0",
+            "-1",
+            "4294967296",
+            "date",
+            "time",
+            "interval",
+            "json",
+            "bool",
+            "double",
+            "uuid",
+            "Point",
+            "any",
+            "null",
+        ];
+        let props = [
+            prop("Int", None),
+            prop("Float", None),
+            prop("Text", None),
+            prop("Bool", None),
+            prop("DateTime", None),
+            prop("Json", None),
+            prop("Float", Some((10, 2))),
+            prop("Int", Some((38, 0))),
+            prop("Float", Some((0, 0))),
+            prop("Float", Some((3, 9))),
+        ];
+        let mut r = Rng(0x7e5_c01d);
+        for _ in 0..20_000 {
+            let mut t = String::new();
+            for _ in 0..r.below(6) {
+                if r.below(4) == 0 {
+                    t.push_str(NASTY[r.below(NASTY.len())]);
+                } else {
+                    t.push_str(parts[r.below(parts.len())]);
+                }
+            }
+            for p in &props {
+                assert_eq!(fit(&t, p), fit(&t, p), "{t:?}");
+            }
+            assert_eq!(
+                fit(&format!("{t}|{t}"), &props[0]),
+                fit(&t, &props[0]),
+                "{t:?}"
+            );
+        }
+        for _ in 0..5_000 {
+            let (p, s) = (r.below(40) as u32, r.below(40) as u32);
+            let (dp, ds) = (r.below(10) as u32, r.below(10) as u32);
+            let col = format!("numeric({p},{s})");
+            if fit(&col, &prop("Float", Some((p, s)))) == Fit::Fits {
+                let wider = prop("Float", Some((p + dp + ds, s + ds)));
+                assert_eq!(fit(&col, &wider), Fit::Fits, "{col} -> {:?}", wider.decimal);
+            }
+        }
+    }
+
     /// A save refuses a new mapping whose column cannot hold the property, and warns where the
     /// column's type does not say; a renamed and a passed-through column are both read.
     #[test]
