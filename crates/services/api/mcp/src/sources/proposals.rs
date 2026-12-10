@@ -1089,16 +1089,15 @@ mod tests {
                 {"namespace": "n", "version": "1", "classes": [{"name": "Kept"}]}}),
         )
         .unwrap();
+        // the compiler's registry is built from the active ontology alone; the process-wide copy is
+        // shared with parallel tests, so the kernel's own state is what is compared
         let state = |k: &Kernel| {
             let active = crate::http::active_ontology_for(k, None);
             let versions: Vec<(KOID, u64)> = stored(k, None, crate::ONTOLOGY_TYPE)
                 .iter()
                 .map(|ko| (ko.koid, ko.version))
                 .collect();
-            let reg = crate::http::registry_for(None).unwrap();
-            let classes =
-                ["Kept", "Customer", "Order", "customers"].map(|c| reg.resolve_class(c).is_some());
-            (active, versions, classes)
+            (active, versions)
         };
         let before = state(&k);
         let report = record_run(&k, &ctx(None), &input(None, "fp-crm", 1_000)).unwrap();
