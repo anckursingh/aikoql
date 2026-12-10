@@ -259,12 +259,14 @@ fn types_that_differ_are_compared_by_the_engine_not_as_text() {
         ),
     ]);
     let case = Case::new(m)
-        .keep("customers", rows(&["customer_id"], ints(1..4), true))
+        .keep("customers", rows(&["customer_id"], ints(1..11), true))
         .keep(
             "orders",
             rows(
                 &["order_id", "customer_id"],
-                vec![vec![Some("1".into()), Some("1.0".into())]],
+                (1..11)
+                    .map(|i| vec![Some(i.to_string()), Some(format!("{i}.0"))])
+                    .collect(),
                 true,
             ),
         );
@@ -365,7 +367,7 @@ fn cardinality_comes_from_repeats_and_a_partial_child_without_repeats_is_unknown
 
 #[test]
 fn a_key_to_key_pair_points_at_the_table_the_key_belongs_to_or_stays_unverified() {
-    let one = |c: &str| rows(&[c], ints(1..6), true);
+    let one = |c: &str| rows(&[c], ints(1..11), true);
     // profiles is keyed by its customer's key: the reference runs to customers
     let m = meta(vec![
         table("customers", &[("customer_id", "integer", true)]),
@@ -565,7 +567,12 @@ fn seeded_values_never_reject_without_a_measured_count() {
                 }
                 LinkStatus::Verified => assert!(d.found.is_some(), "seed {seed}"),
                 LinkStatus::Unverified => {
-                    assert!(d.found.is_none() && d.reason.is_some(), "seed {seed}");
+                    // only a link checked against too few values carries what was found
+                    assert!(d.reason.is_some(), "seed {seed}");
+                    assert!(
+                        d.found.is_none() || d.reason.as_deref() == Some("few_values"),
+                        "seed {seed}: {d:?}"
+                    );
                     // a link nothing checked is worth no more than a name alone
                     assert!(
                         d.score <= aikoql_ingestion::UNVERIFIED_MAX,
@@ -605,11 +612,11 @@ fn a_pair_that_could_run_either_way_is_still_checked_against_the_values() {
             .collect()
     };
     // two keys with no value in common: neither references the other
-    let v = pair(1..6, 100..106);
+    let v = pair(1..11, 100..111);
     assert!(v.links.is_empty(), "{:?}", ends(&v.links));
     assert_eq!(v.rejected.len(), 2, "{:?}", ends(&v.rejected));
     // every left key is a right key, not the other way: the data says which way it runs
-    let v = pair(1..6, 1..11);
+    let v = pair(1..11, 1..21);
     assert_eq!(
         ends(&v.links),
         [(
