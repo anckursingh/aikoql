@@ -1132,6 +1132,31 @@ mod tests {
         });
     }
 
+    /// A mapping the save leaves as it was is still judged anew when the property it fills
+    /// changes type: retyping `customer` to a boolean under an integer column is refused.
+    #[test]
+    fn retyping_a_mapped_property_is_checked_against_its_column() {
+        let _serial = crate::http::ontology_serial();
+        let k = kernel();
+        with_test_sources(vec![sqlite_source("crm", None)], vec![], || {
+            record_snapshot(&k, &sqlite_source("crm", None), &crm()).unwrap();
+            let out = save(&k, &shop(), None).expect("saved");
+            let v = out["version"].as_u64().unwrap();
+            let mut retyped = shop();
+            retyped
+                .property_defs
+                .get_mut("customer")
+                .unwrap()
+                .value_type = "Bool".into();
+            let err = save(&k, &retyped, Some(v)).expect_err("refused");
+            assert!(err.contains("ONT-MAP-005"), "{err}");
+            // an unrelated edit under the same columns still saves
+            let mut edited = shop();
+            edited.classes.get_mut("Order").unwrap().description = Some("an order".into());
+            save(&k, &edited, Some(v)).expect("an unrelated edit saves");
+        });
+    }
+
     /// A metric is defined and checked, not computed: a query that names one where a class goes
     /// is refused with a code that says so, never answered with no rows.
     #[test]
