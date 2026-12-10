@@ -161,7 +161,18 @@ fn active_mappings(
     src: &super::SourceConfig,
 ) -> Result<Vec<aikoql_kernel::MappingEntry>, String> {
     let Some((ko, _)) = crate::http::active_ontology_for(k, src.tenant.as_deref()) else {
-        return Ok(Vec::new());
+        // no ontology at all: the source's own keys; ontologies with no readable active version: refused
+        let subject = crate::Subject::with_roles("system", &["admin"]).internal();
+        let held = k
+            .scan_by_type(&subject, crate::ONTOLOGY_TYPE)
+            .map_err(|e| e.to_string())?
+            .iter()
+            .any(|ko| ko.metadata.tenant == src.tenant);
+        return if held {
+            Err("the active ontology cannot be read (its activated version is missing); fix it before importing".into())
+        } else {
+            Ok(Vec::new())
+        };
     };
     let def = aikoql_kernel::OntologyDef::from_property_map(&ko.properties).map_err(|e| {
         format!(
