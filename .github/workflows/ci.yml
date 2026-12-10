@@ -9,6 +9,12 @@ on:
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
+  # CI-14: debug builds carry line tables only. Full debug info filled the
+  # Linux runners' disk (linker SIGBUS in Test (Linux), run 48638663963, and
+  # in the connector job, run 48652075525) and is most of the Windows build
+  # and link time; file:line in panics and backtraces is kept. Workflow
+  # level, so every job's rust-cache key includes it.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 # CodeQL actions/missing-workflow-permissions: CI only reads the repo.
 permissions:
@@ -18,10 +24,6 @@ jobs:
   check:
     name: Check + Test (Windows)
     runs-on: windows-latest
-    # CI-14: line tables, as in the Linux job: full PDB debug info is most of
-    # the 18 min build and the link time; file:line in panics is kept.
-    env:
-      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -93,13 +95,6 @@ jobs:
   test-linux:
     name: Test (Linux)
     runs-on: ubuntu-latest
-    # CI-14: full debug info in every test binary filled the 33 GB left
-    # after the free step (linker SIGBUS, 46 MB free, run 48638663963); line
-    # tables keep file:line in panics and backtraces at a fraction of the
-    # size. Job level, so rust-cache keys on it and never restores
-    # full-debug dependencies next to the rebuilt ones.
-    env:
-      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
