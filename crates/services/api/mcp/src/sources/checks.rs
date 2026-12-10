@@ -211,6 +211,33 @@ impl Schemas {
         }
     }
 
+    /// How each column the mapping fills a property from holds that property's type, in every
+    /// recorded copy of its container: a renamed column, or one passing through under its name.
+    fn type_codes(seen: &Seen<'_>, def: &OntologyDef, m: &MappingEntry) -> Vec<&'static str> {
+        let Seen::Found(found) = seen else {
+            return vec![];
+        };
+        let Some(class) = def.classes.get(&m.class) else {
+            return vec![];
+        };
+        let mut codes = vec![];
+        for f in found.iter().flat_map(|c| &c.fields) {
+            let prop = m.property_map.get(&f.name).unwrap_or(&f.name);
+            if !class.properties.contains(prop) {
+                continue;
+            }
+            let Some(pd) = def.property_defs.get(prop) else {
+                continue;
+            };
+            match fit(&f.data_type, pd) {
+                Fit::Fits => {}
+                Fit::Breaks => codes.push("ONT-MAP-005"),
+                Fit::Unknown => codes.push("ONT-MAP-006"),
+            }
+        }
+        codes
+    }
+
     /// The codes one mapping earns, once each, in code order.
     fn mapping_codes(&self, def: &OntologyDef, m: &MappingEntry) -> BTreeSet<&'static str> {
         let mut codes: BTreeSet<&'static str> = self
@@ -222,6 +249,11 @@ impl Schemas {
                 Missing::Unknown => "ONT-MAP-003",
             })
             .collect();
+        codes.extend(Self::type_codes(
+            &self.container(&m.source, &m.physical_type),
+            def,
+            m,
+        ));
         for l in &m.links {
             match self.container(&l.target_source, &l.target_type) {
                 Seen::Absent => {
@@ -312,6 +344,25 @@ enum Missing<'m> {
     Unknown,
 }
 
+/// How a column of `data_type` (as its provider records it) holds a property of `pd`'s type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Fit {
+    /// Every value of the column is a value of the property, exactly.
+    Fits,
+    /// Some value of the column is not one of the property, or not exactly (`ONT-MAP-005`).
+    Breaks,
+    /// The column's type does not say (`ONT-MAP-006`).
+    Unknown,
+}
+
+pub(crate) fn fit(data_type: &str, pd: &aikoql_kernel::knowledge::ontology::PropertyDef) -> Fit {
+    match (data_type.is_empty(), pd.value_type.is_empty()) {
+        (true, _) => Fit::Unknown,
+        (_, true) => Fit::Breaks,
+        _ => Fit::Fits,
+    }
+}
+
 /// Whether the column is known to be unique in some recorded copy of the container. Where the
 /// source would not say (its indexes could not be read), it is not judged.
 fn unique(found: &[&ContainerInfo], column: &str) -> bool {
@@ -361,14 +412,21 @@ mod tests {
         }
     }
 
-    /// crm: customers(id unique, email), orders(id, customer_id, total).
+    /// crm: customers(id unique, email), orders(id, customer_id, total); ids and the total are
+    /// integers, the email text.
     fn crm() -> ConnectorMetadata {
         let mut customers = table("customers", &["email"]);
         customers.fields.insert(0, field("id", true));
+        let mut orders = table("orders", &["id", "customer_id", "total"]);
+        for f in customers.fields.iter_mut().chain(orders.fields.iter_mut()) {
+            if f.name != "email" {
+                f.data_type = "INTEGER".into();
+            }
+        }
         ConnectorMetadata {
             connector_type: "sqlite".into(),
             label: "crm".into(),
-            containers: vec![customers, table("orders", &["id", "customer_id", "total"])],
+            containers: vec![customers, orders],
             ..Default::default()
         }
     }
@@ -417,6 +475,7 @@ mod tests {
         };
         class(&mut def, "Order", &["amount", "customer"]);
         class(&mut def, "Customer", &["email"]);
+        def.property_defs.get_mut("email").unwrap().value_type = "Text".into();
         def.insert_relationship(RelDef {
             name: "placed_by".into(),
             domain: Some("Order".into()),
@@ -499,6 +558,135 @@ mod tests {
 
     fn at(code: &str, i: usize) -> (String, String, Option<usize>) {
         (code.into(), "mappings".into(), Some(i))
+    }
+
+    fn prop(value_type: &str, decimal: Option<(u32, u32)>) -> PropertyDef {
+        PropertyDef {
+            name: "p".into(),
+            value_type: value_type.into(),
+            decimal,
+            ..Default::default()
+        }
+    }
+
+    /// The compatibility matrix: each provider's spelling of a column type against each property
+    /// type. Exact or widening is a fit; narrowing, inexact or another kind breaks; a type the
+    /// column does not state (or several) is unknown.
+    #[test]
+    fn a_column_type_fits_breaks_or_is_unknown_for_each_property_type() {
+        use Fit::*;
+        let int = prop("Int", None);
+        let float = prop("Float", None);
+        let text = prop("Text", None);
+        let boolean = prop("Bool", None);
+        let ts = prop("DateTime", None);
+        let json = prop("Json", None);
+        let money = prop("Float", Some((12, 2)));
+        let cases: &[(&str, &PropertyDef, Fit)] = &[
+            // integers: every provider's spelling
+            ("integer", &int, Fits),
+            ("INTEGER", &int, Fits),
+            ("bigint", &int, Fits),
+            ("Int64", &int, Fits),
+            ("Nullable(Int32)", &int, Fits),
+            ("UInt8", &int, Fits),
+            ("int", &int, Fits),
+            ("long", &int, Fits),
+            ("Long", &int, Fits),
+            ("serial", &int, Fits),
+            // widening
+            ("integer", &float, Fits),
+            ("bigint", &money, Breaks), // 19 digits do not fit 10 before the point
+            ("integer", &prop("Int", Some((20, 0))), Fits),
+            ("numeric(10,2)", &money, Fits),
+            ("numeric(12,2)", &money, Fits),
+            ("Decimal(9, 1)", &money, Fits),
+            ("numeric(14,2)", &money, Breaks), // more digits before the point
+            ("numeric(10,4)", &money, Breaks), // more after it: rounded
+            ("numeric", &money, Unknown),      // no stated precision
+            ("decimal", &money, Unknown),
+            ("numeric(10,0)", &int, Fits),
+            ("numeric(10,2)", &int, Breaks),
+            ("numeric(30,0)", &int, Breaks),
+            ("date", &ts, Fits),
+            ("timestamp with time zone", &ts, Fits),
+            ("DateTime64(3)", &ts, Fits),
+            ("Date", &ts, Fits),
+            // inexact or another kind
+            ("double precision", &money, Breaks),
+            ("REAL", &money, Breaks),
+            ("numeric(10,2)", &float, Breaks), // an exact amount never silently becomes a float
+            ("double precision", &int, Breaks),
+            ("double", &float, Fits),
+            ("Float64", &float, Fits),
+            ("text", &int, Breaks),
+            ("varchar(20)", &float, Breaks),
+            ("String", &money, Breaks),
+            ("LowCardinality(String)", &boolean, Breaks),
+            ("boolean", &boolean, Fits),
+            ("Bool", &boolean, Fits),
+            ("boolean", &int, Breaks),
+            ("integer", &text, Breaks),
+            ("text", &text, Fits),
+            ("character varying(40)", &text, Fits),
+            ("string", &text, Fits),
+            ("uuid", &text, Fits),
+            ("Enum8('a' = 1, 'b' = 2)", &text, Fits),
+            ("bytea", &text, Breaks),
+            ("BLOB", &text, Breaks),
+            ("jsonb", &json, Fits),
+            ("object", &json, Fits),
+            ("jsonb", &text, Breaks),
+            ("timestamp", &int, Breaks),
+            // dates kept as text (SQLite has no date type): the values decide, not the column
+            ("TEXT", &ts, Unknown),
+            // schemaless: several types, or none
+            ("string|int", &int, Unknown),
+            ("int|long", &int, Fits),
+            ("Null", &int, Unknown),
+            ("Any", &text, Unknown),
+            ("", &int, Unknown),
+            ("Array(Int32)", &int, Breaks),
+            ("geometry", &text, Unknown),
+            // a property type this server does not know is not judged
+            ("text", &prop("Point", None), Fits),
+        ];
+        let wrong: Vec<String> = cases
+            .iter()
+            .filter(|(t, p, want)| fit(t, p) != *want)
+            .map(|(t, p, want)| {
+                format!(
+                    "{t} -> {} {:?}: want {want:?}, got {:?}",
+                    p.value_type,
+                    p.decimal,
+                    fit(t, p)
+                )
+            })
+            .collect();
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// A save refuses a new mapping whose column cannot hold the property, and warns where the
+    /// column's type does not say; a renamed and a passed-through column are both read.
+    #[test]
+    fn a_mapped_column_of_another_type_is_found() {
+        let mut def = shop();
+        let mut crm = crm();
+        crm.containers[1].fields[2].data_type = "text".into(); // orders.total
+        let src = || vec![(sqlite_source("crm", None), Some(crm.clone()))];
+        assert_eq!(run(src(), None, &def), vec![at("ONT-MAP-005", 1)]);
+        crm.containers[1].fields[2].data_type = "string|int".into();
+        let src = || vec![(sqlite_source("crm", None), Some(crm.clone()))];
+        assert_eq!(run(src(), None, &def), vec![at("ONT-MAP-006", 1)]);
+        // a column the map does not rename is read under its own name
+        def.classes
+            .get_mut("Order")
+            .unwrap()
+            .properties
+            .push("total".into());
+        def.property_defs.insert("total".into(), prop("Bool", None));
+        def.mappings[1].property_map.remove("total");
+        assert_eq!(run(crm_source(), None, &def), vec![at("ONT-MAP-005", 1)]);
     }
 
     #[test]
