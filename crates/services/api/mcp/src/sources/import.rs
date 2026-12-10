@@ -1314,8 +1314,15 @@ mod tests {
     // ---- links: relationships declared by column values (Phase B) ----
 
     fn publish_with_link(k: &Kernel) {
-        let args = json!({"sources": ["crm"], "preview": true, "relationships":
+        publish_with_link_in(k, None);
+    }
+
+    fn publish_with_link_in(k: &Kernel, tenant: Option<&str>) {
+        let mut args = json!({"sources": ["crm"], "preview": true, "relationships":
             [{"name": "placed_by", "from": "crm.orders.customer_ref", "to": "crm.customers.id"}]});
+        if let Some(t) = tenant {
+            args["tenant"] = json!(t);
+        }
         let p = crate::sources::ontology::tool_sources_ontology(k, &args, "x").unwrap();
         let mut apply = args.clone();
         apply["preview"] = json!(false);
@@ -1429,6 +1436,166 @@ mod tests {
             assert!(edges_of(&k, 2).is_empty(), "the text '1' is not customer 1");
             assert_eq!(edges_of(&k, 3).len(), 1, "1.0 is customer 1");
         });
+    }
+
+    const SHOP: &str = "CREATE TABLE customers (id TEXT PRIMARY KEY, name TEXT);
+         CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_ref TEXT);
+         INSERT INTO customers VALUES ('c1', 'Ann'), ('c2', 'Bob');
+         INSERT INTO orders VALUES (1, 'c1'), (2, 'c2'), (3, 'nobody'), (4, NULL);";
+
+    /// Every order's `placed_by` edges, by order id, with the target's key.
+    fn graph(k: &Kernel, tenant: Option<&str>) -> BTreeMap<i64, Vec<String>> {
+        let key_of: std::collections::HashMap<KOID, String> = live(k, "crm:customers", tenant)
+            .into_iter()
+            .map(|c| (c.koid, format!("{:?}", c.properties.get("id"))))
+            .collect();
+        live(k, "crm:orders", tenant)
+            .into_iter()
+            .map(|o| {
+                let Some(Value::Int(id)) = o.properties.get("id") else {
+                    panic!("order id")
+                };
+                let to = o
+                    .relationships
+                    .iter()
+                    .filter(|r| r.rel_type == "placed_by")
+                    .map(|r| {
+                        key_of
+                            .get(&r.target)
+                            .cloned()
+                            .unwrap_or_else(|| format!("gone {}", r.target))
+                    })
+                    .collect();
+                (*id, to)
+            })
+            .collect()
+    }
+
+    /// Importing the orders before or after their customers, or both in one call, ends in one
+    /// graph: when the customers arrive, the orders that named them are linked; a second run
+    /// writes nothing, and the orders' own source still owns them.
+    #[test]
+    fn the_import_order_does_not_change_the_graph() {
+        let mut graphs = Vec::new();
+        for (n, order) in [
+            &[&["customers"][..], &["orders"]][..],
+            &[&["orders"], &["customers"]],
+            &[&["orders", "customers"]],
+        ]
+        .iter()
+        .enumerate()
+        {
+            let (k, db) = (kernel(), tmp_db(&format!("linkorder{n}")));
+            make(&db, SHOP);
+            run(sqlite_source("crm", None), &db, || {
+                tool_sources_discover(&k, &json!({"source": "crm"}), "x").unwrap();
+                publish_with_link(&k);
+                for names in order.iter() {
+                    let r = import(&k, names).unwrap();
+                    assert_eq!(r["skipped"], json!([]), "{r}");
+                }
+                graphs.push(graph(&k, None));
+                let again = import(&k, &["orders", "customers"]).unwrap();
+                assert_eq!(
+                    (
+                        again["imported"]["orders"].clone(),
+                        again["imported"]["customers"].clone(),
+                        again["skipped"].clone()
+                    ),
+                    (json!(0), json!(0), json!([])),
+                    "a second run writes nothing: {again}"
+                );
+            });
+        }
+        assert_eq!(graphs[0][&1], ["Some(Text(\"c1\"))"], "{:?}", graphs[0]);
+        assert_eq!(graphs[1], graphs[0], "orders first");
+        assert_eq!(graphs[2], graphs[0], "both in one call");
+    }
+
+    /// A target row that is retired drops the edges to it at once (the orders are not
+    /// re-imported); when it comes back the edges go to its new generation.
+    #[test]
+    fn a_retired_target_drops_its_edges_and_a_returning_one_gets_them_back() {
+        let (k, db) = (kernel(), tmp_db("linkretire"));
+        make(&db, SHOP);
+        run(sqlite_source("crm", None), &db, || {
+            tool_sources_discover(&k, &json!({"source": "crm"}), "x").unwrap();
+            publish_with_link(&k);
+            import(&k, &["customers"]).unwrap();
+            import(&k, &["orders"]).unwrap();
+            make(&db, "DELETE FROM customers WHERE id = 'c1';");
+            let r = import(&k, &["customers"]).unwrap();
+            assert_eq!(r["pruned"]["customers"], 1, "{r}");
+            assert!(
+                graph(&k, None)[&1].is_empty(),
+                "no edge to a retired row: {:?}",
+                graph(&k, None)
+            );
+            make(&db, "INSERT INTO customers VALUES ('c1', 'Ann again');");
+            import(&k, &["customers"]).unwrap();
+            assert_eq!(
+                graph(&k, None)[&1],
+                ["Some(Text(\"c1\"))"],
+                "{:?}",
+                graph(&k, None)
+            );
+        });
+    }
+
+    /// One source configured in two tenants: customers arriving in one tenant never link the
+    /// other tenant's orders, even with the same keys.
+    #[test]
+    fn customers_arriving_in_one_tenant_never_link_another_tenants_orders() {
+        let (k, db) = (kernel(), tmp_db("linktenant"));
+        make(&db, SHOP);
+        with_test_sources(
+            vec![
+                sqlite_source("crm", Some("t1")),
+                sqlite_source("crm", Some("t2")),
+            ],
+            vec![("crm".into(), conn(&db))],
+            || {
+                for t in ["t1", "t2"] {
+                    tool_sources_discover(&k, &json!({"source": "crm", "tenant": t}), "x").unwrap();
+                    publish_with_link_in(&k, Some(t));
+                }
+                tool_sources_import(
+                    &k,
+                    &json!({"source": "crm", "tenant": "t1", "containers": ["orders"]}),
+                    "x",
+                )
+                .unwrap();
+                tool_sources_import(
+                    &k,
+                    &json!({"source": "crm", "tenant": "t2", "containers": ["customers"]}),
+                    "x",
+                )
+                .unwrap();
+                assert!(
+                    graph(&k, Some("t1")).values().all(Vec::is_empty),
+                    "{:?}",
+                    graph(&k, Some("t1"))
+                );
+                tool_sources_import(
+                    &k,
+                    &json!({"source": "crm", "tenant": "t1", "containers": ["customers"]}),
+                    "x",
+                )
+                .unwrap();
+                assert_eq!(graph(&k, Some("t1"))[&1], ["Some(Text(\"c1\"))"]);
+                let t2_customers: HashSet<KOID> = live(&k, "crm:customers", Some("t2"))
+                    .iter()
+                    .map(|c| c.koid)
+                    .collect();
+                assert!(
+                    live(&k, "crm:orders", Some("t1"))
+                        .iter()
+                        .flat_map(|o| &o.relationships)
+                        .all(|r| !t2_customers.contains(&r.target)),
+                    "an edge crossed tenants"
+                );
+            },
+        );
     }
 
     #[test]
