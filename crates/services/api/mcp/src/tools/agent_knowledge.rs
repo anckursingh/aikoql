@@ -1199,10 +1199,18 @@ fn source_findings(
     active: Option<&(KnowledgeObject, &str)>,
 ) -> Result<Vec<String>, String> {
     use aikoql_kernel::knowledge::diagnostics::Severity;
-    let previous = active
+    let before = active
         .and_then(|(ko, _)| aikoql_kernel::OntologyDef::decode(&ko.properties).ok())
-        .map(|d| d.mappings)
         .unwrap_or_default();
+    let previous = &before.mappings;
+    // a column-type finding also depends on the types of the properties the mapping fills
+    let same_types = |m: &aikoql_kernel::MappingEntry| {
+        def.classes.get(&m.class).is_none_or(|c| {
+            c.properties
+                .iter()
+                .all(|p| before.property_defs.get(p) == def.property_defs.get(p))
+        })
+    };
     let mut found = def.diagnostics();
     found.extend(crate::sources::checks::check(k, subject, tenant, def)?);
     crate::observability::record_ontology_findings(&found);
@@ -1211,7 +1219,9 @@ fn source_findings(
         let unchanged = d.section() == "mappings"
             && d.element()
                 .and_then(|i| def.mappings.get(i))
-                .is_some_and(|m| previous.contains(m));
+                .is_some_and(|m| {
+                    previous.contains(m) && (d.code() != "ONT-MAP-005" || same_types(m))
+                });
         if d.severity() == Severity::Error && !unchanged {
             crate::observability::record_ontology_refusal();
             return Err(format!("invalid ontology: {d}"));
