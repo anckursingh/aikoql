@@ -136,26 +136,40 @@ pub(crate) fn active_ontology_for(
 ) -> Option<(KnowledgeObject, &'static str)> {
     use aikoql_kernel::knowledge::governance::{ActiveOntology, ACTIVE_ONTOLOGY_TYPE};
     let subj = Subject::with_roles("system", &["admin"]).internal();
-    let mut kos: Vec<KnowledgeObject> = k
+    let records: Vec<ActiveOntology> = k
         .scan_by_type(&subj, ACTIVE_ONTOLOGY_TYPE)
         .ok()?
         .into_iter()
         .filter(|r| r.metadata.tenant.as_deref() == tenant)
         .filter_map(|r| ActiveOntology::of(&r).ok())
-        .filter_map(|a| {
-            k.history(subj.clone(), &a.ontology)
+        .collect();
+    // from the records, not from what loads: an activated ontology whose version cannot be read is
+    // left out, never brought back at its head
+    let activated: std::collections::BTreeSet<KOID> = records.iter().map(|a| a.ontology).collect();
+    let mut heads: std::collections::BTreeMap<KOID, KnowledgeObject> = k
+        .scan_by_type(&subj, ONTOLOGY_TYPE)
+        .ok()?
+        .into_iter()
+        .filter(|ko| ko.metadata.tenant.as_deref() == tenant)
+        .map(|ko| (ko.koid, ko))
+        .collect();
+    let mut kos: Vec<KnowledgeObject> = records
+        .iter()
+        .filter_map(|a| match heads.remove(&a.ontology) {
+            // publication moves the record with every version, so the head is the usual answer
+            Some(head) if head.version == a.version => Some(head),
+            _ => k
+                .history(subj.clone(), &a.ontology)
                 .ok()?
                 .into_iter()
                 .map(|(_, ko)| ko)
-                .find(|ko| ko.version == a.version && ko.metadata.tenant.as_deref() == tenant)
+                .find(|ko| ko.version == a.version && ko.metadata.tenant.as_deref() == tenant),
         })
         .collect();
-    let activated: std::collections::BTreeSet<KOID> = kos.iter().map(|ko| ko.koid).collect();
     kos.extend(
-        k.scan_by_type(&subj, ONTOLOGY_TYPE)
-            .ok()?
-            .into_iter()
-            .filter(|ko| ko.metadata.tenant.as_deref() == tenant && !activated.contains(&ko.koid)),
+        heads
+            .into_values()
+            .filter(|ko| !activated.contains(&ko.koid)),
     );
     select_active(&kos, &activated).map(|(ko, source)| (ko.clone(), source))
 }
