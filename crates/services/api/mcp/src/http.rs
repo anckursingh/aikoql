@@ -173,6 +173,7 @@ pub(crate) fn active_ontology_for(
         .map(|ko| (ko.koid, ko))
         .collect();
     let mut kos: Vec<KnowledgeObject> = Vec::with_capacity(records.len());
+    let mut lost = false;
     for a in &records {
         let found = match heads.remove(&a.ontology) {
             // publication moves the record with every version, so the head is the usual answer
@@ -183,15 +184,20 @@ pub(crate) fn active_ontology_for(
                     .find(|ko| ko.version == a.version && ko.metadata.tenant.as_deref() == tenant)
             }),
         };
-        // an activated version that is gone leaves the scope with no readable active ontology:
-        // never one that no publication activated in its place
-        kos.push(found?);
+        match found {
+            Some(ko) => kos.push(ko),
+            None => lost = true,
+        }
     }
-    kos.extend(
-        heads
-            .into_values()
-            .filter(|ko| !activated.contains(&ko.koid)),
-    );
+    // an activated version that is gone is never stood in for by an ontology no publication
+    // activated; a readable activated one (a later save) still serves the scope
+    if !lost {
+        kos.extend(
+            heads
+                .into_values()
+                .filter(|ko| !activated.contains(&ko.koid)),
+        );
+    }
     select_active(&kos, &activated).map(|(ko, source)| (ko.clone(), source))
 }
 
