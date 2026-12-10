@@ -64,6 +64,17 @@ class Parse(unittest.TestCase):
         self.assertIn("rate", str(cm.exception))
         self.assertEqual(H.predict_case(Fake(500), "db", {"t"}), {"case": "db", "edges": [], "error": "HTTP 500"})
 
+    def test_a_cut_short_discovery_stops_the_run_and_never_becomes_misses(self):
+        class Fake:
+            def call(self, path, body):
+                if path.endswith("/discover"):
+                    return {"containers": 3, "references": 0, "truncated": True}
+                return {"links": []}
+        for mode in ("schema", "profile"):
+            with self.assertRaises(H.HarnessError) as cm:
+                H.predict_case(Fake(), "db", {"t"}, mode=mode)
+            self.assertIn("truncated", str(cm.exception))
+
     def test_a_composite_join_becomes_one_edge_with_its_cardinality(self):
         link = {"from": "db.ship.order_id", "to": "db.lines.order_id", "confidence": 0.9,
                 "join": {"from": ["db.ship.order_id", "db.ship.line_no"], "to": ["db.lines.order_id", "db.lines.line_no"],
