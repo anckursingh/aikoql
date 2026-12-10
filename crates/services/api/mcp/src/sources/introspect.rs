@@ -1702,6 +1702,55 @@ mod tests {
     }
 
     #[test]
+    fn a_verdict_speaks_for_the_rows_read_and_says_how_many() {
+        // orders 1-100 point at real customers, 101-300 at none: a key-order read sees only the first 100.
+        // The same rows go in forwards and backwards: key order reads the same rows either way
+        let build = |tag: &str, order: &str| {
+            let p = tmp_db(tag);
+            make(
+                &p,
+                &format!(
+                    "CREATE TABLE customers (customer_id INTEGER PRIMARY KEY, name TEXT);
+                     CREATE TABLE orders (order_id INTEGER PRIMARY KEY, customer_id INTEGER);
+                     WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 50)
+                     INSERT INTO customers SELECT i, 'c' || i FROM n;
+                     WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 300)
+                     INSERT INTO orders SELECT i, CASE WHEN i <= 100 THEN 1 + i % 50 ELSE 900000 + i END
+                     FROM n ORDER BY i {order};"
+                ),
+            );
+            p
+        };
+        let s = src("shop", SourceKind::Sqlite);
+        let run = |p: &PathBuf| {
+            let (_, pr) = profile_with(&s, p.to_str().unwrap()).unwrap();
+            let r = pr.links.as_ref().unwrap();
+            let d = r
+                .verified
+                .links
+                .iter()
+                .find(|l| l.from == "shop.orders.customer_id")
+                .and_then(|l| l.detail.clone())
+                .expect("the link was checked");
+            let o = &pr.containers["orders"].profile;
+            (
+                (o.method.clone(), o.rows_read, o.exhausted.clone()),
+                (d.status.as_str(), d.method, d.checked, d.found),
+            )
+        };
+        let forwards = run(&build("skew-fwd", "ASC"));
+        assert_eq!(
+            forwards,
+            (
+                ("key_order".into(), 100, Some("rows".into())),
+                ("verified", "in_memory".into(), 50, Some(50))
+            ),
+            "the 200 dangling orders past the sample are not seen: the verdict says it checked 50 values"
+        );
+        assert_eq!(run(&build("skew-back", "DESC")), forwards);
+    }
+
+    #[test]
     fn verification_never_changes_profiles() {
         let p = links_db("unchanged");
         let s = src("shop", SourceKind::Sqlite);
