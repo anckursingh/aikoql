@@ -1456,6 +1456,23 @@ pub(crate) fn handle_http(
         );
         return;
     }
+    // every other body is read whole into memory too: capped as MCP's is, before it is read
+    if route != "/api/v1/documents" && content_len.is_some_and(|cl| cl > crate::mcp_http::MAX_BODY)
+    {
+        crate::mcp_http::write_reply(
+            stream,
+            (
+                "413 Payload Too Large",
+                vec![],
+                "text/plain; charset=utf-8",
+                format!(
+                    "a request body is at most {} bytes",
+                    crate::mcp_http::MAX_BODY
+                ),
+            ),
+        );
+        return;
+    }
     if let Some(cl) = content_len {
         while body_str.len() < cl {
             let needed = cl - body_str.len();
