@@ -401,3 +401,57 @@ fn an_adoption_stays_in_its_tenant() {
         "approved"
     );
 }
+
+/// An approval is of the proposal as it was reviewed. A proposal is stored under the id its
+/// content names, so it cannot be changed in place; the changed content is another proposal,
+/// with no review, and the first approval does not reach it.
+#[test]
+fn a_proposal_changed_after_its_approval_is_not_adopted() {
+    let k = kernel();
+    let o = publish(&k, None);
+    let p = proposal(&k, None, ProposalKind::Term, "customer id");
+    approve(&k, None, p);
+    let mut changed = ProposalDef::from_property_map(&head(&k, &p).properties).unwrap();
+    changed.candidate = Value::Map(
+        [("term".to_string(), Value::Text("order total".into()))]
+            .into_iter()
+            .collect(),
+    );
+    let write = |koid: KOID, expected: Option<u64>| {
+        let mut r = RememberRequest::update(
+            who("discovery", &["admin"], None),
+            koid,
+            Metadata {
+                type_name: PROPOSAL_TYPE.into(),
+                tenant: None,
+                schema_version: 1,
+                tags: vec![],
+            },
+        );
+        r.expected_version = expected;
+        r.properties = changed.to_property_map();
+        r.security = everyone();
+        k.transact_records(vec![TransactionOp::new(r.context.clone(), r)])
+    };
+    refused(write(p, None).map(|_| ()), "ONT-STRUCT-002");
+    // the changed content is its own proposal: not approved, so not adopted
+    let other = changed.id(None).unwrap();
+    assert_ne!(other, p);
+    write(other, Some(0)).unwrap();
+    assert_eq!(
+        k.review_state(&who("admin", &["admin"], None), &other)
+            .unwrap(),
+        "proposed"
+    );
+    refused(adopt(&k, None, o.koid, other), "ONT-GOV-008");
+    assert_eq!(
+        head(&k, &o.koid).version,
+        o.version,
+        "nothing was published"
+    );
+    // the reviewed proposal is unchanged and still adoptable on its approval
+    adopt(&k, None, o.koid, p).unwrap();
+    let def = OntologyDef::from_property_map(&head(&k, &o.koid).properties).unwrap();
+    assert!(def.terms.iter().any(|t| t.label == "customer id"));
+    assert!(!def.terms.iter().any(|t| t.label == "order total"));
+}
