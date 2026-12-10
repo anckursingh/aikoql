@@ -116,6 +116,11 @@ jobs:
           # CI-14: incremental debug artifacts roughly triple target/; a
           # cold CI build gains nothing from them.
           CARGO_INCREMENTAL: 0
+          # CI-14: full debug info in every test binary filled the 33 GB
+          # left after the free step (linker SIGBUS, 46 MB free, run
+          # 48638663963); line tables keep file:line in panics and
+          # backtraces at a fraction of the size.
+          CARGO_PROFILE_DEV_DEBUG: line-tables-only
         # Fast regression net. Only pure measurement is skipped (SE-06
         # classification — the same skip list as the Windows check job's
         # table, so the regression net is identical on both OSes); every
