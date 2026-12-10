@@ -70,7 +70,7 @@ fn decode_registry(ko: &KnowledgeObject, tenant: &str) -> Option<Arc<OntologyReg
 /// Republish every compile registry from the stored Ontology KOs: the global
 /// one and each tenant's own. Called at startup and after any ontology write.
 pub(crate) fn refresh_ontologies(k: &Kernel) {
-    install_ontology(load_ontology_registry(k));
+    let global = load_ontology_registry(k);
     let subj = Subject::with_roles("system", &["admin"]).internal();
     let tenants: std::collections::BTreeSet<String> = k
         .scan_by_type(&subj, ONTOLOGY_TYPE)
@@ -90,9 +90,21 @@ pub(crate) fn refresh_ontologies(k: &Kernel) {
             map.insert(t, reg);
         }
     }
+    #[cfg(test)]
+    {
+        let hook = AFTER_REFRESH_SCAN.lock().unwrap().take(); // released before it runs
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+    install_ontology(global);
     let slot = TENANT_ONTOLOGIES.get_or_init(|| RwLock::new(HashMap::new()));
     *slot.write().unwrap() = map; // justified: RwLock poison is unrecoverable
 }
+
+/// Runs once, in the next refresh, between reading the stored ontologies and installing them.
+#[cfg(test)]
+pub(crate) static AFTER_REFRESH_SCAN: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
 
 /// The registry a query for `tenant` compiles against: that tenant's own
 /// ontology when it has saved one (an empty one if its own is refused), else

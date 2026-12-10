@@ -1881,6 +1881,44 @@ fn no_generic_write_surface_forges_an_ontology_origin() {
     assert_eq!(origin(&k), before, "the stored origin never moved");
 }
 
+/// R60-04: a refresh that read the store before a newer save never installs last: refreshes
+/// run one at a time, so the registry always ends at the newest stored ontology.
+#[test]
+fn a_stale_refresh_never_overwrites_a_newer_one() {
+    let _serial = crate::http::ontology_serial();
+    let k = m2_kernel("refresh-race");
+    let save = |class: &str, expected: Option<u64>| {
+        let mut a = serde_json::json!({"subject": "admin", "roles": ["admin"],
+            "definition": {"namespace": "n", "version": "1", "classes": [{"name": class}]}});
+        if let Some(v) = expected {
+            a["expected_version"] = v.into();
+        }
+        crate::tools::tool_save_ontology(&k, &a).expect("saved");
+    };
+    save("Before", None);
+    let (scanned_tx, scanned_rx) = std::sync::mpsc::channel::<()>();
+    let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+    *crate::http::AFTER_REFRESH_SCAN.lock().unwrap() = Some(Box::new(move || {
+        scanned_tx.send(()).unwrap();
+        // bounded: with refreshes serialized the newer one cannot run (and say go) until this
+        // one installs, so this waits out its bound and goes on
+        let _ = go_rx.recv_timeout(std::time::Duration::from_millis(500));
+    }));
+    std::thread::scope(|s| {
+        let stale = s.spawn(|| crate::http::refresh_ontologies(&k));
+        scanned_rx.recv().unwrap();
+        let (head, _) = crate::http::active_ontology_for(&k, None).unwrap();
+        save("After", Some(head.version)); // its own refresh reads the newer store
+        let _ = go_tx.send(());
+        stale.join().unwrap();
+    });
+    let reg = crate::http::registry_for(None).expect("a registry");
+    assert!(
+        reg.resolve_class("After").is_some(),
+        "the newest ontology is installed"
+    );
+}
+
 #[test]
 fn no_wire_call_becomes_the_internal_subject() {
     let keys = [
