@@ -35,16 +35,35 @@ const SHADOWED: &str = "AIKOQL1051";
 /// A query named a metric or dimension: they are defined and checked, not computed yet.
 pub(crate) const NOT_COMPUTED: &str = "AIKOQL1053";
 
-/// ("metric" or "dimension", its id) when the unknown type of `error` (AIKOQL1030) is one.
+/// ("metric" or "dimension", the name the query used) when the unknown type of `error`
+/// (AIKOQL1030) names one: by its id, its name, an alias, or a term that means it.
 fn not_computed(ont: &OntologyRegistry, error: &str) -> Option<(&'static str, String)> {
+    use aikoql_kernel::knowledge::definitions::SemanticRef;
     let name = error.split("unknown type '").nth(1)?.split('\'').next()?;
     let def = ont.definition();
-    if def.metrics.iter().any(|m| m.id == name) {
-        Some(("metric", name.to_string()))
-    } else if def.dimensions.iter().any(|d| d.id == name) {
-        Some(("dimension", name.to_string()))
-    } else {
-        None
+    let named =
+        |id: &str, own: &str, aliases: &[aikoql_kernel::knowledge::definitions::TermAlias]| {
+            id == name || own == name || aliases.iter().any(|a| a.text == name)
+        };
+    let term_means = |want: &dyn Fn(&SemanticRef) -> bool| {
+        def.terms.iter().any(|t| {
+            want(&t.refers_to) && (t.label == name || t.aliases.iter().any(|a| a.text == name))
+        })
+    };
+    let metric = def
+        .metrics
+        .iter()
+        .any(|m| named(&m.id, &m.name, &m.aliases))
+        || term_means(&|r| matches!(r, SemanticRef::Metric(_)));
+    let dimension = def
+        .dimensions
+        .iter()
+        .any(|d| named(&d.id, &d.name, &d.aliases))
+        || term_means(&|r| matches!(r, SemanticRef::Dimension(_)));
+    match (metric, dimension) {
+        (true, _) => Some(("metric", name.to_string())),
+        (_, true) => Some(("dimension", name.to_string())),
+        _ => None,
     }
 }
 
