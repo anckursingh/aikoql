@@ -789,6 +789,32 @@ mod tests {
         });
     }
 
+    /// A metric is defined and checked, not computed: a query that names one where a class goes
+    /// is refused with a code that says so, never answered with no rows.
+    #[test]
+    fn a_query_naming_a_metric_is_refused_not_answered_empty() {
+        let _serial = crate::http::ontology_serial();
+        let k = kernel();
+        save(&k, &shop(), None).expect("saved");
+        let empty = crate::OntologyRegistry::empty();
+        let alice = Subject::with_roles("alice", &["admin"]);
+        let ask = |q: &str| {
+            crate::http::aikoql_endpoint(
+                &k,
+                q,
+                &alice,
+                None,
+                &empty,
+                crate::semantic_query::Mode::Semantic,
+            )
+        };
+        let e = ask("MATCH revenue RETURN *").expect_err("a metric is not a class");
+        assert!(e.contains("AIKOQL1053") && e.contains("revenue"), "{e}");
+        assert!(e.contains("not computed"), "{e}");
+        // a type nothing names is still read by its name, as before
+        assert!(ask("MATCH some_table RETURN *").is_ok());
+    }
+
     /// Rediscovery publishes through the same server checks a save runs: a discovered mapping to
     /// a container the source's recorded schema does not have is reported. Discovery describes
     /// what is stored, so it is a warning there, never a refusal.
