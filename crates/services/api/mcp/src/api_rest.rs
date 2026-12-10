@@ -1038,10 +1038,19 @@ fn audited(
     act: impl FnOnce(&J) -> Result<J, String>,
 ) -> Result<J, String> {
     let who = args.get("subject").and_then(|s| s.as_str()).unwrap_or("");
+    let tenant = args.get("tenant").and_then(|t| t.as_str()).unwrap_or("-");
     let out = act(args);
     match &out {
-        Ok(_) => crate::audit::audit_log(db_path, who, tool, "ok", "rest"),
-        Err(e) => crate::audit::audit_log(db_path, who, tool, "error", e),
+        Ok(r) => {
+            let version = r.get("version").and_then(|v| v.as_u64());
+            let version = version.map_or("-".to_string(), |v| v.to_string());
+            let detail = format!("rest tenant={tenant} version={version}");
+            crate::audit::audit_log(db_path, who, tool, "ok", &detail)
+        }
+        Err(e) => {
+            let detail = format!("rest tenant={tenant}: {e}");
+            crate::audit::audit_log(db_path, who, tool, "error", &detail)
+        }
     }
     out
 }
