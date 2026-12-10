@@ -401,6 +401,37 @@ mod tests {
     }
 
     #[test]
+    fn a_profile_of_another_schema_or_under_other_settings_is_never_served_as_current() {
+        let k = kernel();
+        let db = crm_db("stale");
+        let served = |k: &Kernel| -> Vec<String> {
+            let r = tool_sources_profiles(k, &json!({"source": "crm"}), "x").unwrap();
+            r["profiles"].as_object().unwrap().keys().cloned().collect()
+        };
+        let profile = |k: &Kernel| {
+            tool_sources_discover(k, &json!({"source": "crm", "mode": "profile"}), "x").unwrap()
+        };
+        run("crm", None, &db, || {
+            profile(&k);
+            assert_eq!(served(&k), ["customers", "orders"]);
+            // a schema run sees customers change: its profile describes the old table, orders' still holds
+            make(&db, "ALTER TABLE customers ADD COLUMN tier TEXT;");
+            tool_sources_discover(&k, &json!({"source": "crm"}), "x").unwrap();
+            assert_eq!(served(&k), ["orders"]);
+            profile(&k);
+            assert_eq!(served(&k), ["customers", "orders"]);
+        });
+        // the operator excludes a column: what was read under the old settings is not served
+        let mut s = sqlite_source("crm", None);
+        s.exclude = BTreeMap::from([("customers".into(), vec!["email".into()])]);
+        with_test_sources(vec![s], vec![("crm".into(), conn(&db))], || {
+            assert!(served(&k).is_empty(), "{:?}", served(&k));
+            profile(&k);
+            assert_eq!(served(&k), ["customers", "orders"]);
+        });
+    }
+
+    #[test]
     fn no_raw_value_is_persisted() {
         let engine = Arc::new(aikoql_kernel::MemoryEngine::new());
         let k = Arc::new(
