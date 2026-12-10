@@ -1242,9 +1242,9 @@ mod tests {
     }
 
     /// An edge (and its properties map) whose target moved follows it; one to a node the import
-    /// did not move, or a target that is not an id, is left as it is.
+    /// does not write (its label was skipped) goes, so nothing points at a missing object.
     #[test]
-    fn an_edge_follows_a_moved_target_and_leaves_the_rest() {
+    fn an_edge_follows_a_moved_target_and_one_to_an_unwritten_node_goes() {
         let id = |n: u8| KOID::from_bytes([n; 16]);
         let mut ko = KnowledgeObject::new(
             id(1),
@@ -1287,14 +1287,10 @@ mod tests {
         retarget(&mut objects, &moved);
         let ko = &objects[0];
         let to: Vec<KOID> = ko.relationships.iter().map(|r| r.target).collect();
-        assert_eq!(to, vec![id(9), id(3)]);
+        assert_eq!(to, vec![id(9)]);
         assert_eq!(
             ko.properties["rel:R"],
-            Value::List(vec![
-                edge(&id(9).to_hex()),
-                edge(&id(3).to_hex()),
-                edge("not-an-id")
-            ])
+            Value::List(vec![edge(&id(9).to_hex())])
         );
         assert_eq!(
             ko.properties["note"],
