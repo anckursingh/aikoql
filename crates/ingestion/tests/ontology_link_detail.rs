@@ -197,3 +197,54 @@ fn a_stored_link_reads_back_as_it_was_shown() {
     assert!(link_from_json(&bad).is_none());
     assert!(link_from_json(&serde_json::json!({"name": "x"})).is_none());
 }
+
+#[test]
+fn every_name_rule_link_says_no_check_stands_behind_it_and_why() {
+    let meta = discover_connector_schema(
+        "sqlite",
+        "db",
+        &[
+            ("customers", &[("id", "integer", true, false, true)][..]),
+            (
+                "orders",
+                &[
+                    ("id", "integer", true, false, true),
+                    ("customer_id", "text", false, true, false),
+                ][..],
+            ),
+            (
+                "returns",
+                &[
+                    ("id", "integer", true, false, true),
+                    ("customer_id", "integer", false, true, false),
+                ][..],
+            ),
+        ],
+        &[],
+    );
+    let inputs = [SourceInput {
+        name: "shop",
+        kind: "sqlite",
+        meta: &meta,
+    }];
+    let links = aikoql_ingestion::suggest_links(&inputs, &BTreeMap::new());
+    let verification = |from: &str| {
+        let l = links.iter().find(|l| l.from == from).expect(from);
+        link_json(l)["verification"].clone()
+    };
+    // text against an integer key ('1' against 1) is never compared, and says so: not a miss
+    assert_eq!(
+        verification("shop.orders.customer_id"),
+        serde_json::json!({"status": "unchecked", "reason": "incompatible"})
+    );
+    assert_eq!(
+        verification("shop.returns.customer_id"),
+        serde_json::json!({"status": "unchecked", "reason": "not_checked"})
+    );
+    // and what link_json writes reads back as the same link
+    for l in &links {
+        let j = link_json(l);
+        let back = aikoql_ingestion::link_from_json(&j).map(|x| link_json(&x));
+        assert_eq!(back, Some(j));
+    }
+}
