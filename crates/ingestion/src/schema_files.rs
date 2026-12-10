@@ -185,7 +185,25 @@ fn ref_name(r: &str) -> Option<String> {
 
 fn openapi_type(v: &Value) -> String {
     if let Some(r) = v.get("$ref").and_then(Value::as_str) {
-        return ref_name(r).unwrap_or_else(|| r.rsplit('/').next().unwrap_or(r).to_string());
+        // a reference outside this document is named whole, never fetched
+        return ref_name(r).unwrap_or_else(|| r.to_string());
+    }
+    // a union reads like a listed type: each member, in order (one level; a member's own union is not
+    // expanded, so the work stays bounded)
+    for key in ["oneOf", "anyOf"] {
+        if let Some(Value::Array(members)) = v.get(key) {
+            return members
+                .iter()
+                .map(
+                    |m| match (m.get("$ref").and_then(Value::as_str), m.get("type")) {
+                        (Some(r), _) => ref_name(r).unwrap_or_else(|| r.to_string()),
+                        (None, Some(Value::String(t))) => t.clone(),
+                        _ => key.to_string(),
+                    },
+                )
+                .collect::<Vec<_>>()
+                .join("|");
+        }
     }
     match v.get("type") {
         Some(Value::String(t)) => t.clone(),
