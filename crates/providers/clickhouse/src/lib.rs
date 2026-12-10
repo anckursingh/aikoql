@@ -704,12 +704,15 @@ impl ClickHouseConnector {
             return Err(format!("sample {table}: no columns"));
         }
         let started = std::time::Instant::now();
+        // bytes that are not UTF-8 are written as Postgres writes bytea (`\x` and hex), never replaced
+        let hex_bytes = max_chars.saturating_sub(2) / 2;
         let cols: Vec<String> = columns
             .iter()
             .map(|c| {
+                let v = format!("toString({})", quote_ident(c));
                 format!(
-                    "substringUTF8(toString({}), 1, {max_chars})",
-                    quote_ident(c)
+                    "if(isValidUTF8({v}), substringUTF8({v}, 1, {max_chars}), \
+                     concat('\\\\x', lower(hex(substring({v}, 1, {hex_bytes})))))"
                 )
             })
             .collect();
