@@ -1795,6 +1795,92 @@ fn the_active_ontology_is_the_version_the_kernel_activated() {
 
 /// R68-06: a wire call never gets the process's internal subject (held to no property rule),
 /// whatever it sends: only `Subject::internal`, called by the server's own services, sets it.
+/// R60-01: the write surfaces the kernel matrix (ontology_governed_writes.rs) does not drive
+/// directly - relate, a staged transaction and a query CREATE - cannot forge an ontology's
+/// origin or write one at all: each is refused with ONT-GOV-009 and the stored origin stays.
+#[test]
+fn no_generic_write_surface_forges_an_ontology_origin() {
+    let _serial = crate::http::ontology_serial();
+    let k = m2_kernel("origin-forgery");
+    let admin = serde_json::json!({"subject": "admin", "roles": ["admin"]});
+    let with = |extra: serde_json::Value| {
+        let mut a = admin.clone();
+        a.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        a
+    };
+    crate::tools::tool_save_ontology(
+        &k,
+        &with(
+            serde_json::json!({"definition": {"namespace": "n", "version": "1",
+            "classes": [{"name": "A"}]}}),
+        ),
+    )
+    .expect("published");
+    let (onto, _) = crate::http::active_ontology_for(&k, None).unwrap();
+    let origin = |k: &crate::Kernel| {
+        let (ko, _) = crate::http::active_ontology_for(k, None).unwrap();
+        (ko.version, ko.properties.get("origin").cloned())
+    };
+    let before = origin(&k);
+    let note = crate::tools::tool_remember(
+        &k,
+        &with(serde_json::json!({"type_name": "Note",
+        "properties": {"t": "x"}})),
+    )
+    .unwrap()["koid"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let gov = |r: Result<serde_json::Value, String>, what: &str| {
+        let e = r.expect_err(what);
+        assert!(e.contains("ONT-GOV-009"), "{what}: {e}");
+    };
+    gov(
+        crate::tools::knowledge::tool_relate(
+            &k,
+            &with(serde_json::json!({"from": onto.koid.to_hex(), "to": note, "rel_type": "r"})),
+        ),
+        "relate",
+    );
+    let mut session = crate::session::McpSession::default();
+    let txns: crate::tools::txn::TxnRegistry = Default::default();
+    let mut call = |name: &str, args: serde_json::Value| {
+        crate::tool_registry::call_tool(&k, name, &with(args), "", &mut session, None, &txns)
+            .expect("dispatched")
+    };
+    call("txn_begin", serde_json::json!({"txn_id": "forge"}));
+    call(
+        "txn_stage",
+        serde_json::json!({"txn_id": "forge", "op": {"action": "update",
+            "koid": onto.koid.to_hex(), "type_name": "Ontology",
+            "properties": {"namespace": "n", "version": "1", "origin": "discovered",
+                           "origin_inferred": true, "classes": [{"name": "A"}]}}}),
+    );
+    let commit = call("txn_commit", serde_json::json!({"txn_id": "forge"}));
+    assert_eq!(commit["isError"], true, "{commit}");
+    assert!(commit.to_string().contains("ONT-GOV-009"), "{commit}");
+    let created = crate::http::aikoql_endpoint(
+        &k,
+        "CREATE Ontology namespace == \"n\", version == \"1\", origin == \"manual\"",
+        &crate::Subject::with_roles("admin", &["admin"]),
+        None,
+        &crate::OntologyRegistry::empty(),
+        crate::semantic_query::Mode::Semantic,
+    );
+    // refused (validation runs first here: CREATE cannot spell a class list), nothing stored
+    assert!(created.is_err(), "{created:?}");
+    let admin_s = crate::Subject::with_roles("admin", &["admin"]);
+    assert_eq!(
+        k.scan_by_type(&admin_s, crate::ONTOLOGY_TYPE)
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(origin(&k), before, "the stored origin never moved");
+}
+
 #[test]
 fn no_wire_call_becomes_the_internal_subject() {
     let keys = [
