@@ -463,6 +463,13 @@ pub const DIAGNOSTIC_CODES: &[DiagnosticCode] = &[
         remediation: "read the policy now in force, validate the decision again under it, and retry",
     },
     DiagnosticCode {
+        code: "ONT-GOV-012",
+        area: "GOV",
+        severity: Severity::Error,
+        summary: "an ontology's namespace is part of its identity and does not change between versions",
+        remediation: "publish the definition as a new ontology in the other namespace",
+    },
+    DiagnosticCode {
         code: "ONT-COMPAT-001",
         area: "COMPAT",
         severity: Severity::Warning,

@@ -73,6 +73,32 @@ pub struct ActiveOntology {
     pub generation: u64,
 }
 
+impl ActiveOntology {
+    /// The active version a stored active-version record names; a malformed record is refused.
+    pub fn of(ko: &KnowledgeObject) -> KResult<ActiveOntology> {
+        let p = &ko.properties;
+        let bad = || refusal(&ko.koid);
+        let id = |k: &str| {
+            text(p, k)
+                .and_then(|h| KOID::from_hex(&h).ok())
+                .ok_or_else(bad)
+        };
+        Ok(ActiveOntology {
+            pointer: ko.koid,
+            ontology: id("ontology")?,
+            namespace: text(p, "namespace").ok_or_else(bad)?,
+            version: match p.get("version") {
+                Some(Value::Int(v)) if *v > 0 => *v as u64,
+                _ => return Err(bad()),
+            },
+            semantic_version: text(p, "semantic_version").ok_or_else(bad)?,
+            transition: text(p, "transition").ok_or_else(bad)?,
+            decision: id("decision")?,
+            generation: ko.version,
+        })
+    }
+}
+
 /// One governance policy version, as a decision or a proposal names it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PolicyRef {
@@ -609,7 +635,8 @@ pub(crate) fn seal(
         }
     };
     let (o, i, d) = (one(ONTOLOGY_TYPE)?, one(IMPACT_TYPE)?, one(DECISION_TYPE)?);
-    if batch.len() != 3 || batch[i].head.is_some() || batch[d].head.is_some() {
+    let a = one(ACTIVE_ONTOLOGY_TYPE)?;
+    if batch.len() != 4 || batch[i].head.is_some() || batch[d].head.is_some() {
         return Err(refusal(&first));
     }
     let (koid, cur_v, version) = (batch[o].koid, batch[o].cur_v, batch[o].cur_v + 1);
@@ -622,6 +649,18 @@ pub(crate) fn seal(
 
     // the change, from the head read under the write lock
     let mut new = OntologyDef::from_property_map(batch[o].props)?;
+    // the canonical identity is tenant + namespace + ontology: one active-version record each
+    let namespace = new.namespace.clone();
+    if batch[a].koid != active_pointer_koid(batch[o].tenant, &namespace, &koid)
+        || batch[a].tenant != batch[o].tenant
+    {
+        return Err(refusal(&koid));
+    }
+    if let Some(h) = batch[o].head {
+        if text(&h.properties, "namespace").as_deref() != Some(namespace.as_str()) {
+            return Err(diagnostic_at("ONT-GOV-012", Some(&koid), "namespace"));
+        }
+    }
     // certification is recorded by a reviewer (`Kernel::certify`), never claimed in a definition
     if new.metrics.iter().any(|m| m.certification.is_some()) {
         for m in &mut new.metrics {
@@ -745,6 +784,21 @@ pub(crate) fn seal(
     }
     let digest: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
     decision.insert("evidence_digest".into(), Value::Text(digest));
+
+    let rollback = text(batch[d].props, "kind").as_deref() == Some("rollback")
+        || batch[i].props.contains_key("rolled_back_from");
+    let decision_hex = batch[d].koid.to_hex();
+    let active = &mut *batch[a].props;
+    active.insert("ontology".into(), Value::Text(hex));
+    active.insert("namespace".into(), Value::Text(namespace));
+    active.insert("version".into(), Value::Int(version as i64));
+    active.insert("semantic_version".into(), Value::Text(semantic.to_string()));
+    active.insert(
+        "transition".into(),
+        Value::Text(if rollback { "rollback" } else { "publish" }.into()),
+    );
+    active.insert("decision".into(), Value::Text(decision_hex));
+    active.insert("activated_at".into(), Value::Int(now_millis as i64));
     Ok(())
 }
 

@@ -3612,10 +3612,20 @@ impl Kernel {
     /// The authoritative active version an active-version record names, as `subject` reads it.
     pub fn active_ontology(
         &self,
-        _subject: &Subject,
-        _pointer: &KOID,
+        subject: &Subject,
+        pointer: &KOID,
     ) -> KResult<Option<crate::knowledge::governance::ActiveOntology>> {
-        Err(KError::InvalidObject("not implemented".into()))
+        let Some(head) = self.head_object(pointer)? else {
+            return Ok(None);
+        };
+        if head.metadata.type_name != crate::knowledge::governance::ACTIVE_ONTOLOGY_TYPE {
+            return Ok(None);
+        }
+        self.auth
+            .read()
+            .unwrap()
+            .authorize(subject, &head, Action::Read)?;
+        crate::knowledge::governance::ActiveOntology::of(&head).map(Some)
     }
 
     /// The version of the governance policy `policy_id` in force in `subject`'s tenant scope.
@@ -3705,9 +3715,29 @@ impl Kernel {
             p.metadata.tenant.as_deref(),
             &p.decision.evidence_versions,
         )?;
+        let tenant = p.metadata.tenant.as_deref();
+        // a retry under the same key must be the same body: its new records get ids from the key
+        let keyed = |part: &str| {
+            p.idempotency_key.as_deref().map(|key| {
+                crate::knowledge::proposal::content_koid(
+                    "aikoql:publication/1",
+                    &[
+                        &crate::knowledge::proposal::tenant_bytes(tenant),
+                        key.as_bytes(),
+                        part.as_bytes(),
+                    ],
+                )
+            })
+        };
         let koid = p
             .koid
+            .or_else(|| keyed("ontology"))
             .unwrap_or_else(|| self.idgen.lock().unwrap().next(self.clock.millis()));
+        let namespace = match p.properties.get("namespace") {
+            Some(Value::Text(ns)) => ns.clone(),
+            _ => String::new(),
+        };
+        let pointer = crate::knowledge::governance::active_pointer_koid(tenant, &namespace, &koid);
         let hex = Value::Text(koid.to_hex());
         let record = |ty: &str, props: PropertyMap| {
             let mut r = RememberRequest::create(
@@ -3803,12 +3833,20 @@ impl Kernel {
             decision.insert("proposal".into(), Value::Text(proposal.to_hex()));
         }
         let mut impact = record(IMPACT_TYPE, impact);
+        if let Some(id) = keyed("impact") {
+            impact.koid = Some(id);
+            impact.expected_version = Some(0);
+        }
         impact.relationships = vec![RelationshipRef {
             rel_type: crate::knowledge::governance::DESCRIBES.into(),
             target: koid,
             direction: Direction::Outbound,
         }];
         let mut decision = record(DECISION_TYPE, decision);
+        if let Some(id) = keyed("decision") {
+            decision.koid = Some(id);
+            decision.expected_version = Some(0);
+        }
         decision.relationships = std::iter::once(koid)
             .chain(p.decision.proposal)
             .map(|target| RelationshipRef {
@@ -3817,11 +3855,34 @@ impl Kernel {
                 direction: Direction::Outbound,
             })
             .collect();
+        // the ontology's active version moves in the same commit; sealing fills it in under the
+        // write lock, and the ontology's expected version orders publications of one ontology
+        let mut active = PropertyMap::new();
+        active.insert("ontology".into(), Value::Text(koid.to_hex()));
+        active.insert("namespace".into(), Value::Text(namespace));
+        let mut active = record(crate::knowledge::governance::ACTIVE_ONTOLOGY_TYPE, active);
+        active.koid = Some(pointer);
+        // it moves once per publication, in lockstep with the ontology: its version trails the
+        // ontology's by a fixed gap (0 for one born published; more for one stored before it had
+        // an active record). The gap never changes, so a retried publication sends the same body.
+        active.expected_version = Some(match self.head_object(&pointer)? {
+            None => 0,
+            Some(ptr) => {
+                let onto = self.head_object(&koid)?.map_or(0, |o| o.version);
+                p.expected_version
+                    .saturating_sub(onto.saturating_sub(ptr.version))
+            }
+        });
         let ops = vec![
             TransactionOp::new(p.context.clone(), ontology),
             TransactionOp::new(p.context.clone(), impact),
             TransactionOp::new(p.context.clone(), decision),
+            TransactionOp::new(p.context.clone(), active),
         ];
+        let retry_id = p.idempotency_key.as_deref().map(|key| {
+            let t = tenant.unwrap_or("");
+            format!("publication:{}:{t}{key}", t.len())
+        });
         for op in &ops {
             Self::refuse_managed_extensions(&op.request)?;
             self.refuse_hidden_request(&op.request)?;
@@ -3830,7 +3891,9 @@ impl Kernel {
         if let Some(hook) = BEFORE_PUBLICATION_COMMIT.with(|h| h.borrow_mut().take()) {
             hook();
         }
-        let out = self.transact_inner(ops, None, None, Writer::Publication)?.0;
+        let out = self
+            .transact_inner(ops, None, retry_id.as_deref(), Writer::Publication)?
+            .0;
         #[cfg(test)]
         if let Some(hook) = AFTER_PUBLICATION_COMMIT.with(|h| h.borrow_mut().take()) {
             hook();
@@ -3856,7 +3919,7 @@ impl Kernel {
             semantic_version,
             impact: out[1].koid,
             decision: out[2].koid,
-            active: koid,
+            active: out[3].koid,
         })
     }
 
