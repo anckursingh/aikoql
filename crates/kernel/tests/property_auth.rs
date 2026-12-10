@@ -1532,3 +1532,22 @@ fn explain_and_trace_give_a_bound_reader_no_free_text() {
     let tr = k.trace(bob(), &id).unwrap();
     assert!(!format!("{tr:?}").contains(CANARY), "trace: {tr:?}");
 }
+
+#[test]
+fn similarity_hits_and_scores_do_not_depend_on_a_hidden_value() {
+    let run = |ssn: &str, who: Subject| {
+        let k = mk();
+        readable_by_bob(&k, &[("name", text("Alice")), ("ssn", text(ssn))]);
+        readable_by_bob(&k, &[("name", text("Carol")), ("ssn", text("otter99"))]);
+        deny(&k, "bob", "person", "properties", &["ssn"]);
+        let q = SimilarityQuery::new(who, 5, Fusion::TextOnly).with_text("zebra42 Alice");
+        k.find_similar(q)
+            .unwrap()
+            .iter()
+            .map(|s| format!("{:?} {:.4}", s.ko.properties.get("name"), s.score))
+            .collect::<Vec<_>>()
+    };
+    // control: the hidden value does move an unbound reader's scores
+    assert_ne!(run("zebra42", admin()), run("lynx77", admin()));
+    assert_eq!(run("zebra42", bob()), run("lynx77", bob()));
+}
