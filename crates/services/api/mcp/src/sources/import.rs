@@ -389,6 +389,32 @@ fn own(objects: &mut [KnowledgeObject], source: &str, container: &str) {
     }
 }
 
+/// Point every edge (and the `rel:*` map that carries its properties) whose target the import
+/// moved at the target's new id.
+fn retarget(objects: &mut [KnowledgeObject], moved: &HashMap<KOID, KOID>) {
+    for ko in objects {
+        for r in &mut ko.relationships {
+            if let Some(to) = moved.get(&r.target) {
+                r.target = *to;
+            }
+        }
+        for (key, v) in &mut ko.properties {
+            let (true, Value::List(list)) = (key.starts_with("rel:"), v) else {
+                continue;
+            };
+            for item in list.iter_mut() {
+                if let Value::Map(m) = item {
+                    if let Some(Value::Text(t)) = m.get_mut("target") {
+                        if let Some(to) = KOID::from_hex(t).ok().and_then(|id| moved.get(&id)) {
+                            *t = to.to_hex();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Every object's id is scoped to its tenant (the same table imported into two tenants must
 /// give two independent sets of objects), and an object that was retired and now returns gets
 /// a fresh generation of its id. The global scope keeps the ids it has always had.
@@ -583,6 +609,44 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
             fetch_neo4j(&conn_g, ms, &labels, &rel_types, tenant_g.as_deref(), cap)
         }));
     }
+    // a graph's rows are written once every label has its final ids: an edge to another label
+    // follows its target to the id the import gave it (key, tenant, returning generation)
+    let mut ready: Vec<(&String, Vec<KnowledgeObject>, bool, bool)> = Vec::new();
+    let mut moved: HashMap<KOID, KOID> = HashMap::new();
+    let store = |objects: Vec<KnowledgeObject>, c: &str, prune: bool| -> Result<_, String> {
+        let present: HashSet<KOID> = objects.iter().map(|o| o.koid).collect();
+        let (mut wrote, mut same) = (0u64, 0u64);
+        for mut ko in objects {
+            ko.metadata.tags.push(tag.clone());
+            sort_edges(&mut ko);
+            match sink.put(ko, importer, "imported by source discovery") {
+                Ok(true) => wrote += 1,
+                Ok(false) => same += 1,
+                Err(e) => {
+                    let e = scrub(&e.to_string(), &conn);
+                    return Err(format!("failed after {} rows: {e}", wrote + same));
+                }
+            }
+        }
+        // a complete import of a keyed container is the whole picture of the source:
+        // what is no longer there is retired (this also retires the content-keyed
+        // twins an earlier import left behind)
+        let gone = if prune {
+            let n = sink
+                .prune_missing(&physical_type(&src.name, c), &present)
+                .map_err(|e| {
+                    format!(
+                        "could not retire vanished rows: {}",
+                        scrub(&e.to_string(), &conn)
+                    )
+                })?;
+            Some(n)
+        } else {
+            None
+        };
+        Ok((wrote, same, gone))
+    };
+    let mut done = Vec::new();
     for c in active {
         let fetched = match (&mut graph, src.kind) {
             (Some(Ok(by_label)), _) => Ok(by_label.remove(c).unwrap_or_default()),
@@ -613,6 +677,7 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
             }
         };
         own(&mut objects, &src.name, c);
+        let before: Vec<KOID> = objects.iter().map(|o| o.koid).collect();
         // an identity key the owner declared decides what "the same row" means
         let keyed = keys.get(c.as_str());
         if let Some(cols) = keyed {
@@ -632,49 +697,31 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
             }
         }
         scope_koids(k, src.tenant.as_deref(), &mut objects);
-        let present: HashSet<KOID> = objects.iter().map(|o| o.koid).collect();
-        let (mut wrote, mut same) = (0u64, 0u64);
-        let mut failure = None;
-        for mut ko in objects {
-            ko.metadata.tags.push(tag.clone());
-            sort_edges(&mut ko);
-            match sink.put(ko, importer, "imported by source discovery") {
-                Ok(true) => wrote += 1,
-                Ok(false) => same += 1,
-                Err(e) => {
-                    failure = Some(scrub(&e.to_string(), &conn));
-                    break;
-                }
-            }
+        let prune = keyed.is_some() && !cut;
+        if graph.is_some() {
+            moved.extend(before.into_iter().zip(objects.iter().map(|o| o.koid)));
+            ready.push((c, objects, cut, prune));
+        } else {
+            done.push((c, store(objects, c, prune), cut));
         }
-        if let Some(e) = failure {
-            skipped.push(skip(c, format!("failed after {} rows: {e}", wrote + same)));
-            continue;
-        }
-        // a complete import of a keyed container is the whole picture of the source:
-        // what is no longer there is retired (this also retires the content-keyed
-        // twins an earlier import left behind)
-        if keyed.is_some() && !cut {
-            match sink.prune_missing(&physical_type(&src.name, c), &present) {
-                Ok(n) => {
+    }
+    for (c, mut objects, cut, prune) in ready {
+        retarget(&mut objects, &moved);
+        done.push((c, store(objects, c, prune), cut));
+    }
+    for (c, outcome, cut) in done {
+        match outcome {
+            Err(why) => skipped.push(skip(c, why)),
+            Ok((wrote, same, gone)) => {
+                if let Some(n) = gone {
                     pruned.insert(c.clone(), n);
                 }
-                Err(e) => {
-                    skipped.push(skip(
-                        c,
-                        format!(
-                            "could not retire vanished rows: {}",
-                            scrub(&e.to_string(), &conn)
-                        ),
-                    ));
-                    continue;
+                imported.insert(c.clone(), wrote);
+                unchanged.insert(c.clone(), same);
+                if cut {
+                    truncated.push(c.clone());
                 }
             }
-        }
-        imported.insert(c.clone(), wrote);
-        unchanged.insert(c.clone(), same);
-        if cut {
-            truncated.push(c.clone());
         }
     }
     // rows (of any source) that refer to what this import wrote are linked again, so the order
@@ -1192,6 +1239,68 @@ mod tests {
             "nothing else ran: {left}"
         );
         clean();
+    }
+
+    /// An edge (and its properties map) whose target moved follows it; one to a node the import
+    /// did not move, or a target that is not an id, is left as it is.
+    #[test]
+    fn an_edge_follows_a_moved_target_and_leaves_the_rest() {
+        let id = |n: u8| KOID::from_bytes([n; 16]);
+        let mut ko = KnowledgeObject::new(
+            id(1),
+            aikoql_kernel::Metadata {
+                type_name: "g:A".into(),
+                tenant: None,
+                schema_version: 1,
+                tags: vec![],
+            },
+            aikoql_kernel::SecurityDescriptor {
+                owner: "test".into(),
+                acl: vec![],
+                classification: None,
+            },
+        );
+        for to in [id(2), id(3)] {
+            ko.relationships.push(RelationshipRef {
+                rel_type: "R".into(),
+                target: to,
+                direction: Direction::Outbound,
+            });
+        }
+        let edge = |to: &str| {
+            let mut m = BTreeMap::new();
+            m.insert("target".to_string(), Value::Text(to.into()));
+            Value::Map(m)
+        };
+        ko.properties.insert(
+            "rel:R".into(),
+            Value::List(vec![
+                edge(&id(2).to_hex()),
+                edge(&id(3).to_hex()),
+                edge("not-an-id"),
+            ]),
+        );
+        ko.properties
+            .insert("note".into(), Value::Text(id(2).to_hex()));
+        let moved = HashMap::from([(id(2), id(9))]);
+        let mut objects = vec![ko];
+        retarget(&mut objects, &moved);
+        let ko = &objects[0];
+        let to: Vec<KOID> = ko.relationships.iter().map(|r| r.target).collect();
+        assert_eq!(to, vec![id(9), id(3)]);
+        assert_eq!(
+            ko.properties["rel:R"],
+            Value::List(vec![
+                edge(&id(9).to_hex()),
+                edge(&id(3).to_hex()),
+                edge("not-an-id")
+            ])
+        );
+        assert_eq!(
+            ko.properties["note"],
+            Value::Text(id(2).to_hex()),
+            "only rel:* maps move"
+        );
     }
 
     /// Edges between two labels land on the node the graph says, whatever moved the nodes' ids:
