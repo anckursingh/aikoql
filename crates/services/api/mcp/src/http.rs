@@ -70,6 +70,10 @@ fn decode_registry(ko: &KnowledgeObject, tenant: &str) -> Option<Arc<OntologyReg
 /// Republish every compile registry from the stored Ontology KOs: the global
 /// one and each tenant's own. Called at startup and after any ontology write.
 pub(crate) fn refresh_ontologies(k: &Kernel) {
+    // one at a time, reading and installing under one lock: a refresh that read the store before
+    // a newer save would otherwise install after the newer one's refresh and hide that save
+    static REFRESH: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one_refresh_at_a_time = REFRESH.lock().unwrap_or_else(|e| e.into_inner());
     let global = load_ontology_registry(k);
     let subj = Subject::with_roles("system", &["admin"]).internal();
     let tenants: std::collections::BTreeSet<String> = k
