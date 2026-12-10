@@ -124,25 +124,31 @@ fn fetch_neo4j(
     Ok(by_label)
 }
 
-/// The identity key the published ontology declares for each container of this
-/// source kind, where it differs from what the importer already derives (the
-/// source's own key): only those need their objects re-keyed. An empty map when
-/// no ontology is active or none declares a key.
-fn declared_keys(
+/// The identity key of each container: the one the published ontology declares, else the
+/// source's own (primary key, unique constraint, replacing engine's sorting key). The import
+/// derives every keyed row's id from it, typed, so how a provider prints a key never decides
+/// which row is which. A graph's nodes keep their element ids unless the ontology declares a
+/// key: its edges are drawn between those ids in the same read.
+fn identity_keys(
     k: &Kernel,
     src: &super::SourceConfig,
     snapshot: &aikoql_ingestion::ConnectorMetadata,
 ) -> BTreeMap<String, Vec<String>> {
-    active_mappings(k, src)
+    let published: BTreeMap<String, Vec<String>> = active_mappings(k, src)
         .into_iter()
         .filter(|m| !m.identity.is_empty())
-        .filter_map(|m| {
-            snapshot
-                .containers
-                .iter()
-                .find(|c| physical_type(&src.name, &c.name) == m.physical_type)
-                .filter(|c| aikoql_ingestion::declared_identity(c) != m.identity)
-                .map(|c| (c.name.clone(), m.identity))
+        .map(|m| (m.physical_type, m.identity))
+        .collect();
+    snapshot
+        .containers
+        .iter()
+        .filter_map(|c| {
+            let cols = match published.get(&physical_type(&src.name, &c.name)) {
+                Some(cols) => cols.clone(),
+                None if src.kind == SourceKind::Neo4j => return None,
+                None => aikoql_ingestion::declared_identity(c),
+            };
+            (!cols.is_empty()).then(|| (c.name.clone(), cols))
         })
         .collect()
 }
@@ -161,8 +167,13 @@ fn active_mappings(k: &Kernel, src: &super::SourceConfig) -> Vec<aikoql_kernel::
         .collect()
 }
 
-/// Target rows by the text of their key column: `value -> every live row with it`.
-type TargetIndex = std::collections::HashMap<String, Vec<KOID>>;
+/// Target rows by their key column: `match key -> every live row with it`, and the printed
+/// keys, to tell a reference of another type ("1" for the number 1) from one to no row.
+#[derive(Default)]
+struct TargetIndex {
+    rows: std::collections::HashMap<String, Vec<KOID>>,
+    printed: HashSet<String>,
+}
 
 fn target_index(k: &Kernel, tenant: Option<&str>, d: &LinkDef) -> TargetIndex {
     // the importer's own subject may not see another source's objects: read as the system
@@ -171,7 +182,7 @@ fn target_index(k: &Kernel, tenant: Option<&str>, d: &LinkDef) -> TargetIndex {
         Some(t) => subject.in_tenant(t),
         None => subject,
     };
-    let mut index = TargetIndex::new();
+    let mut index = TargetIndex::default();
     for ko in k.scan_by_type(&subject, &d.target_type).unwrap_or_default() {
         if ko.metadata.tenant.as_deref() != tenant {
             continue;
@@ -182,20 +193,25 @@ fn target_index(k: &Kernel, tenant: Option<&str>, d: &LinkDef) -> TargetIndex {
             .filter(|v| !matches!(v, Value::Null))
         {
             index
+                .rows
                 .entry(crate::derived_ids::match_key(v))
                 .or_default()
                 .push(ko.koid);
+            index.printed.insert(key_text(v));
         }
     }
     index
 }
 
 /// Give each object a relationship `d.name` to the one target row whose key equals its
-/// column. A reference to no row (dangling), to a NULL (no_value) or to a value more
-/// than one row has (ambiguous) gets no edge: an edge is never guessed. Edges are
-/// rebuilt from the fresh row each import, so a changed reference moves its edge.
+/// column, compared with its type (a number equals the same number; text never equals a
+/// number). A reference to no row (dangling), to a row only by how it prints
+/// (type_mismatch), to a NULL (no_value) or to a value more than one row has (ambiguous)
+/// gets no edge: an edge is never guessed. Edges are rebuilt from the fresh row each import,
+/// so a changed reference moves its edge.
 fn link_objects(objects: &mut [KnowledgeObject], d: &LinkDef, index: &TargetIndex) -> J {
     let (mut linked, mut dangling, mut ambiguous, mut no_value) = (0u64, 0u64, 0u64, 0u64);
+    let mut type_mismatch = 0u64;
     for ko in objects.iter_mut() {
         let Some(v) = ko
             .properties
@@ -206,9 +222,11 @@ fn link_objects(objects: &mut [KnowledgeObject], d: &LinkDef, index: &TargetInde
             continue;
         };
         match index
+            .rows
             .get(&crate::derived_ids::match_key(v))
             .map(Vec::as_slice)
         {
+            None | Some([]) if index.printed.contains(&key_text(v)) => type_mismatch += 1,
             None | Some([]) => dangling += 1,
             Some([target]) => {
                 let already = ko
@@ -227,7 +245,8 @@ fn link_objects(objects: &mut [KnowledgeObject], d: &LinkDef, index: &TargetInde
             Some(_) => ambiguous += 1,
         }
     }
-    json!({"linked": linked, "dangling": dangling, "ambiguous": ambiguous, "no_value": no_value})
+    json!({"linked": linked, "dangling": dangling, "type_mismatch": type_mismatch,
+           "ambiguous": ambiguous, "no_value": no_value})
 }
 
 /// A stable text for a key value (what identifies the row, not how it prints).
@@ -394,7 +413,7 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
             ));
         }
     }
-    let keys = declared_keys(k, &src, &snapshot);
+    let keys = identity_keys(k, &src, &snapshot);
     let mut links: BTreeMap<String, Vec<LinkDef>> = BTreeMap::new();
     for m in active_mappings(k, &src) {
         let container = m

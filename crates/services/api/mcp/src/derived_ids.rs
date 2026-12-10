@@ -5,17 +5,22 @@
 use crate::{Kernel, Subject, KOID};
 use aikoql_kernel::Value;
 
-/// 128 bits from two independent FNV-1a passes over (source, container, key values).
+/// The first 128 bits of a SHA-256 over (source, container, parts), each field length-prefixed so
+/// no field can run into the next: whatever bytes a source puts in a key, two different inputs
+/// are two different ids.
 pub(crate) fn identity_koid(source: &str, container: &str, parts: &[String]) -> KOID {
-    let text = format!("{source}\u{1f}{container}\u{1f}{}", parts.join("\u{1e}"));
-    let fnv = |seed: u64| {
-        text.bytes().fold(seed, |h, b| {
-            (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
-        })
-    };
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(b"aikoql identity 2\0");
+    for field in [source, container]
+        .into_iter()
+        .chain(parts.iter().map(String::as_str))
+    {
+        h.update((field.len() as u64).to_be_bytes());
+        h.update(field.as_bytes());
+    }
     let mut koid = [0u8; 16];
-    koid[..8].copy_from_slice(&fnv(0xcbf2_9ce4_8422_2325).to_be_bytes());
-    koid[8..].copy_from_slice(&fnv(0x8422_2325_cbf2_9ce4).to_be_bytes());
+    koid.copy_from_slice(&h.finalize()[..16]);
     KOID(koid)
 }
 
@@ -36,23 +41,77 @@ pub(crate) fn live_koid(k: &Kernel, id_of: impl Fn(u32) -> KOID) -> KOID {
         .unwrap_or_else(|| id_of(1000))
 }
 
-/// One key value as an identity part.
+/// One key value as an identity part: the value with its type, so the number 1, the text "1",
+/// the float 1.0 and the bytes "1" are four different rows.
 pub(crate) fn identity_part(v: &Value) -> String {
-    text_of(v)
+    let mut out = Vec::new();
+    encode(v, false, &mut out);
+    hex(&out)
 }
 
-/// One key value as what a reference to it must equal.
+/// One key value as what a reference to it must equal: a number equals the same number whatever
+/// its width (1 = 1.0), and text never equals a number, so the text "1" is not the row keyed 1.
 pub(crate) fn match_key(v: &Value) -> String {
-    text_of(v)
+    let mut out = Vec::new();
+    encode(v, true, &mut out);
+    hex(&out)
 }
 
-fn text_of(v: &Value) -> String {
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// `v` as type-tagged, length-prefixed bytes; `numbers` makes a whole float the integer it equals.
+fn encode(v: &Value, numbers: bool, out: &mut Vec<u8>) {
+    let len = |out: &mut Vec<u8>, n: usize| out.extend_from_slice(&(n as u64).to_be_bytes());
     match v {
-        Value::Text(s) => s.clone(),
-        Value::Int(n) => n.to_string(),
-        Value::Float(f) => f.to_string(),
-        Value::Bool(b) => b.to_string(),
-        other => format!("{other:?}"),
+        Value::Null => out.push(b'0'),
+        Value::Bool(b) => out.extend_from_slice(&[b'b', u8::from(*b)]),
+        Value::Int(n) => {
+            out.push(b'i');
+            out.extend_from_slice(&n.to_be_bytes());
+        }
+        // i64::MIN..=i64::MAX as f64 bounds: every whole float inside is exactly an i64
+        Value::Float(f)
+            if numbers
+                && f.fract() == 0.0
+                && *f >= -9.223_372_036_854_776e18
+                && *f < 9.223_372_036_854_776e18 =>
+        {
+            out.push(b'i');
+            out.extend_from_slice(&(*f as i64).to_be_bytes());
+        }
+        Value::Float(f) => {
+            out.push(b'f');
+            // -0.0 is 0.0
+            out.extend_from_slice(&(f + 0.0).to_bits().to_be_bytes());
+        }
+        Value::Text(t) => {
+            out.push(b't');
+            len(out, t.len());
+            out.extend_from_slice(t.as_bytes());
+        }
+        Value::Bytes(b) => {
+            out.push(b'x');
+            len(out, b.len());
+            out.extend_from_slice(b);
+        }
+        Value::List(l) => {
+            out.push(b'l');
+            len(out, l.len());
+            for item in l {
+                encode(item, numbers, out);
+            }
+        }
+        Value::Map(m) => {
+            out.push(b'm');
+            len(out, m.len());
+            for (k, item) in m {
+                len(out, k.len());
+                out.extend_from_slice(k.as_bytes());
+                encode(item, numbers, out);
+            }
+        }
     }
 }
 

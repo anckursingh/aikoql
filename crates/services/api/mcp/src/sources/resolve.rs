@@ -12,6 +12,7 @@
 
 use super::import::key_text;
 use super::{args_obj, audit, tenant_arg, INVALID};
+use crate::derived_ids::match_key;
 use crate::derived_ids::{identity_koid, live_koid};
 use crate::imports::{fresh_run_id, ImportSink};
 use crate::{
@@ -37,18 +38,27 @@ struct Claim {
     container: String,
     object: KOID,
     rank: u32,
+    /// the key as it prints (what a person reads)
     key: String,
+    /// the key with its type (what decides which entity a row is about)
+    id: String,
+    key_type: &'static str,
     /// canonical property -> asserted value (nulls omitted)
     values: BTreeMap<String, Value>,
 }
 
-/// The `g`th generation of a derived object's id (0 = the first; later ones only after a tombstone).
-fn gen_koid(ty: &str, scope: &str, parts: &[String], g: u32) -> KOID {
-    let mut p = parts.to_vec();
+/// The `g`th generation of a derived object's id (0 = the first; later ones only after a
+/// tombstone), in `tenant` (each its own field: no tenant, class or key can run into another).
+fn gen_koid(ty: &str, tenant: Option<&str>, scope: &str, parts: &[String], g: u32) -> KOID {
+    let mut p = vec![
+        tenant.map_or_else(String::new, |t| format!("tenant {t}")),
+        scope.to_string(),
+    ];
+    p.extend_from_slice(parts);
     if g > 0 {
         p.push(format!("generation {g}"));
     }
-    identity_koid(ty, scope, &p)
+    identity_koid(ty, "resolution", &p)
 }
 
 /// `POST /api/v1/sources/resolve {class, tenant?}`.
@@ -143,7 +153,7 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
                 no_key += 1;
                 continue;
             };
-            let key = key_text(key);
+            let (id, key, key_type) = (match_key(key), key_text(key), key.type_name());
             let values = a
                 .properties
                 .iter()
@@ -154,7 +164,7 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
                         .map(|v| (canon.clone(), v.clone()))
                 })
                 .collect();
-            per_key.entry(key.clone()).or_default().push(Claim {
+            per_key.entry(id.clone()).or_default().push(Claim {
                 label: format!(
                     "{}.{}",
                     m.source,
@@ -165,6 +175,8 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
                 object: ko.koid,
                 rank: a.rank,
                 key,
+                id,
+                key_type,
                 values,
             });
         }
@@ -179,7 +191,7 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
     }
     let mut by_key: BTreeMap<String, Vec<&Claim>> = BTreeMap::new();
     for c in &claims {
-        by_key.entry(c.key.clone()).or_default().push(c);
+        by_key.entry(c.id.clone()).or_default().push(c);
     }
 
     // ---- build what the claims say ---------------------------------------------------
@@ -189,10 +201,7 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
     }
     let sink = ImportSink::new(k, fresh_run_id(), subject.clone(), vec![]);
     // ids are tenant-scoped: two tenants with identical data must not share an object
-    let scoped = |scope: &str| match &tenant {
-        Some(t) => format!("{t}\u{1f}{scope}"),
-        None => scope.to_string(),
-    };
+    let tenant_id = tenant.as_deref();
     let build = |ty: &str,
                  koid: KOID,
                  props: BTreeMap<String, Value>,
@@ -224,9 +233,10 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
     let text = |s: &str| Value::Text(s.to_string());
     let (mut present, mut written) = ([HashSet::new(), HashSet::new(), HashSet::new()], 0u64);
     let (mut open, mut resolved) = (0u64, 0u64);
-    for (key, group) in &by_key {
+    for (id, group) in &by_key {
+        let key = &group[0].key;
         let canonical = live_koid(k, |g| {
-            gen_koid(T_CANONICAL, &scoped(&class), std::slice::from_ref(key), g)
+            gen_koid(T_CANONICAL, tenant_id, &class, std::slice::from_ref(id), g)
         });
         // per canonical property, who says what
         let mut said: BTreeMap<&str, Vec<(&Claim, &Value)>> = BTreeMap::new();
@@ -237,10 +247,10 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
         }
         let mut values = BTreeMap::new();
         for (prop, says) in &said {
-            let distinct: BTreeSet<String> = says.iter().map(|(_, v)| key_text(v)).collect();
+            let distinct: BTreeSet<String> = says.iter().map(|(_, v)| match_key(v)).collect();
             let best = says.iter().map(|(c, _)| c.rank).min().unwrap_or(0);
             let top: Vec<_> = says.iter().filter(|(c, _)| c.rank == best).collect();
-            let top_values: BTreeSet<String> = top.iter().map(|(_, v)| key_text(v)).collect();
+            let top_values: BTreeSet<String> = top.iter().map(|(_, v)| match_key(v)).collect();
             // the value nobody outranks, if the top rank agrees with itself
             let winner = (top_values.len() == 1).then(|| top[0]);
             if let Some((_, v)) = winner {
@@ -252,8 +262,9 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
             let koid = live_koid(k, |g| {
                 gen_koid(
                     T_CONTRADICTION,
-                    &scoped(&class),
-                    &[key.clone(), (*prop).to_string()],
+                    tenant_id,
+                    &class,
+                    &[id.clone(), (*prop).to_string()],
                     g,
                 )
             });
@@ -327,7 +338,13 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
         );
         for c in group {
             let koid = live_koid(k, |g| {
-                gen_koid(T_CLAIM, &scoped(&c.label), &[class.clone(), key.clone()], g)
+                gen_koid(
+                    T_CLAIM,
+                    tenant_id,
+                    &c.label,
+                    &[class.clone(), id.clone()],
+                    g,
+                )
             });
             let props = BTreeMap::from([
                 ("class".to_string(), text(&class)),
@@ -369,18 +386,27 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
     }
 
     // ---- near matches: proposals, never merges --------------------------------------
-    let mut spellings: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
-    for key in by_key.keys() {
+    // keys that differ only in case, surrounding whitespace or type (the number 1, the text "1")
+    let mut spellings: BTreeMap<String, BTreeSet<(&str, &'static str)>> = BTreeMap::new();
+    for group in by_key.values() {
+        let c = group[0];
         spellings
-            .entry(key.trim().to_lowercase())
+            .entry(c.key.trim().to_lowercase())
             .or_default()
-            .insert(key);
+            .insert((c.key.as_str(), c.key_type));
     }
     let proposals: Vec<J> = spellings
         .values()
         .filter(|v| v.len() > 1)
         .take(100)
-        .map(|v| json!({"class": class, "keys": v, "rule": "case- and whitespace-insensitive key", "confidence": 0.5}))
+        .map(|v| {
+            let keys: Vec<J> = v
+                .iter()
+                .map(|(k, t)| json!({"key": k, "type": t}))
+                .collect();
+            json!({"class": class, "keys": keys,
+                   "rule": "key equal but for case, whitespace or value type", "confidence": 0.5})
+        })
         .collect();
 
     Ok(json!({
