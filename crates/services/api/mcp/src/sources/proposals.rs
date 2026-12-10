@@ -2375,11 +2375,11 @@ mod tests {
             &db,
             |_| {},
             |k| {
-                // schema mode alone: the name rule's links, unchanged
+                // schema mode alone: the name rule's links, which say nothing checked them
                 discover(k, "schema", None);
                 let before = preview(k, None);
                 let named = link_in(&before["links"], "shop.orders.customer_id").unwrap();
-                assert!(named.get("verification").is_none(), "{named}");
+                assert_eq!(named["verification"]["status"], "unchecked", "{named}");
 
                 let reply = discover(k, "profile", None);
                 assert_eq!(reply["links"]["verified"], 1, "{reply}");
@@ -2529,7 +2529,7 @@ mod tests {
                 discover(k, "schema", Some("t2"));
                 let theirs = preview(k, Some("t2"));
                 let l = link_in(&theirs["links"], "shop.orders.customer_id").unwrap();
-                assert!(l.get("verification").is_none(), "{l}");
+                assert_eq!(l["verification"]["status"], "unchecked", "{l}");
                 assert!(
                     theirs
                         .get("rejected_links")

@@ -38,6 +38,7 @@ fn name_rule() -> LinkSuggestion {
         confidence: 0.7,
         evidence: vec!["customer_id names the key of Customer (shop.customers.id)".into()],
         detail: None,
+        unchecked: Some("not_checked".into()),
     }
 }
 
@@ -58,6 +59,7 @@ fn checked(checked: u64, found: u64) -> LinkSuggestion {
             found: Some(found),
             observed_at: 5_000,
         }),
+        unchecked: None,
         ..name_rule()
     }
 }
@@ -161,12 +163,26 @@ fn a_checked_links_evidence_holds_counts_never_values() {
 }
 
 #[test]
-fn the_preview_shape_of_a_name_rule_link_is_unchanged() {
+fn the_preview_shape_of_a_name_rule_link_adds_only_that_nothing_checked_it() {
     let j = link_json(&name_rule());
     // as a set: a workspace build orders JSON keys as written (serde_json preserve_order)
     let mut keys: Vec<&str> = j.as_object().unwrap().keys().map(String::as_str).collect();
     keys.sort_unstable();
-    assert_eq!(keys, ["confidence", "evidence", "from", "name", "to"]);
+    assert_eq!(
+        keys,
+        [
+            "confidence",
+            "evidence",
+            "from",
+            "name",
+            "to",
+            "verification"
+        ]
+    );
+    assert_eq!(
+        j["verification"],
+        serde_json::json!({"status": "unchecked", "reason": "not_checked"})
+    );
     let j = link_json(&checked(10, 9));
     assert_eq!(j["join"]["from"][0], "shop.orders.customer_id");
     assert_eq!(j["join"]["cardinality"], "many_to_one");

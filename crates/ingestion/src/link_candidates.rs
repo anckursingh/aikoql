@@ -62,7 +62,7 @@ pub(crate) fn affinity(declared: &str) -> Affinity {
 }
 
 /// Whether the engine could compare the two columns' values as equal.
-fn comparable(a: &FieldInfo, b: &FieldInfo) -> bool {
+pub(crate) fn comparable(a: &FieldInfo, b: &FieldInfo) -> bool {
     use Affinity::*;
     match (affinity(&a.data_type), affinity(&b.data_type)) {
         (Bytes, _) | (_, Bytes) => false,

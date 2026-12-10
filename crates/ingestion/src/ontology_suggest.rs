@@ -361,6 +361,9 @@ pub struct LinkSuggestion {
     /// What a check against the source's values found. Absent for a link read from names alone
     /// (schema and sample mode), whose output stays exactly the name rule's.
     pub detail: Option<LinkDetail>,
+    /// Why no check stands behind a link read from names alone: `incompatible` when the engine
+    /// could not compare its columns (text against an integer key), else `not_checked`.
+    pub unchecked: Option<String>,
 }
 
 /// The policy of a link checked against its source's values.
@@ -449,6 +452,10 @@ pub fn link_json(l: &LinkSuggestion) -> serde_json::Value {
         j["policy_version"] = LINKS_POLICY.into();
         j["verification"] = serde_json::json!({"status": d.status.as_str(), "reason": d.reason,
             "method": d.method, "checked": d.checked, "found": d.found, "observed_at": d.observed_at});
+    } else {
+        // a link nothing checked says so: being proposed is never being verified
+        j["verification"] = serde_json::json!({"status": "unchecked",
+            "reason": l.unchecked.as_deref().unwrap_or("not_checked")});
     }
     j
 }
@@ -458,7 +465,13 @@ pub fn link_from_json(j: &serde_json::Value) -> Option<LinkSuggestion> {
     let text = |v: &serde_json::Value| v.as_str().map(str::to_string);
     let texts =
         |v: &serde_json::Value| -> Option<Vec<String>> { v.as_array()?.iter().map(text).collect() };
-    let detail = match j.get("verification") {
+    let unchecked = j
+        .get("verification")
+        .filter(|v| v["status"] == "unchecked")
+        .map(|v| text(&v["reason"]))
+        .map_or(Ok(None), |r| r.map(Some).ok_or(()))
+        .ok()?;
+    let detail = match j.get("verification").filter(|_| unchecked.is_none()) {
         None => None,
         Some(v) => {
             let status = match v["status"].as_str()? {
@@ -511,6 +524,7 @@ pub fn link_from_json(j: &serde_json::Value) -> Option<LinkSuggestion> {
         confidence: j["confidence"].as_f64()? as f32,
         evidence: texts(&j["evidence"])?,
         detail,
+        unchecked,
     })
 }
 
@@ -538,6 +552,13 @@ pub fn suggest_links(
             }
         }
     }
+    let field_of = |container: &str, col: &str| {
+        sources
+            .iter()
+            .flat_map(|s| s.meta.containers.iter().map(move |c| (s, c)))
+            .find(|(s, c)| format!("{}.{}", s.name, c.name) == container)
+            .and_then(|(_, c)| c.fields.iter().find(|f| f.name == col))
+    };
     let mut out: Vec<LinkSuggestion> = Vec::new();
     for s in sources {
         for c in &s.meta.containers {
@@ -572,6 +593,8 @@ pub fn suggest_links(
                     name = format!("for_{snake}_{}", f.name);
                     used.insert(name.clone());
                 }
+                let incompatible = field_of(to_key, to_col)
+                    .is_some_and(|k| !crate::link_candidates::comparable(f, k));
                 out.push(LinkSuggestion {
                     name,
                     from: format!("{from_key}.{}", f.name),
@@ -579,6 +602,14 @@ pub fn suggest_links(
                     confidence: NAME_RULE_CONFIDENCE,
                     evidence: vec![why],
                     detail: None,
+                    unchecked: Some(
+                        if incompatible {
+                            "incompatible"
+                        } else {
+                            "not_checked"
+                        }
+                        .into(),
+                    ),
                 });
             }
         }

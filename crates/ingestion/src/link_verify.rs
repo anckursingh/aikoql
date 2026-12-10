@@ -340,6 +340,7 @@ pub fn verify_links(
         }
         let link = LinkSuggestion {
             name,
+            unchecked: None,
             from: at(&c.child, &c.child_cols[0]),
             to: at(&c.parent, &c.parent_cols[0]),
             confidence: score as f32,

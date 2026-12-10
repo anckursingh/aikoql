@@ -657,7 +657,10 @@ mod tests {
     /// The name rule's links on the crm + shop fixtures at the branch base (`id` to `id` included):
     /// what schema and sample mode must keep showing.
     fn golden_links() -> J {
-        let link = |name: &str, from: &str, to: &str, why: &str| json!({"name": name, "from": from, "to": to, "confidence": 0.7_f32, "evidence": [why]});
+        let link = |name: &str, from: &str, to: &str, why: &str| {
+            json!({"name": name, "from": from, "to": to, "confidence": 0.7_f32, "evidence": [why],
+            "verification": {"status": "unchecked", "reason": "not_checked"}})
+        };
         json!([
             link(
                 "for_order",
