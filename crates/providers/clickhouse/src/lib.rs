@@ -685,7 +685,8 @@ impl ClickHouseConnector {
     /// At most `limit` rows of `columns`, ordered by `order_by` when it names a key, else first rows (one
     /// thread, so the same parts give the same rows). Values are cut to `max_chars` characters in the
     /// statement. The server bounds its own work: time, rows scanned and result bytes `break` into a
-    /// partial result. The client stops once `max_bytes` are kept (each cell charged at least a byte).
+    /// partial result. The client stops at a row that would take the kept rows past `max_bytes` (each cell
+    /// charged at least a byte).
     /// The server's `read_rows` comes back as `server_reads`.
     #[allow(clippy::too_many_arguments)]
     pub fn sample_rows(
@@ -805,19 +806,19 @@ impl ClickHouseConnector {
             if line.iter().all(u8::is_ascii_whitespace) {
                 continue;
             }
-            if charged >= max_bytes {
-                s.stopped = Some("bytes");
-                break;
-            }
             let row: Vec<Option<String>> = serde_json::from_slice(&line)
                 .map_err(|_| "clickhouse reply was not JSON".to_string())?;
-            for v in row.iter().flatten() {
-                s.bytes += v.len() as u64;
-            }
-            charged += row
+            let cost = row
                 .iter()
                 .map(|v| v.as_ref().map_or(1, |v| (v.len() as u64).max(1)))
                 .sum::<u64>();
+            // a row is kept whole or not at all: one that would pass the budget ends the read
+            if charged.saturating_add(cost) > max_bytes {
+                s.stopped = Some("bytes");
+                break;
+            }
+            charged += cost;
+            s.bytes += row.iter().flatten().map(|v| v.len() as u64).sum::<u64>();
             s.rows.push(row);
         }
         if s.stopped.is_none() {

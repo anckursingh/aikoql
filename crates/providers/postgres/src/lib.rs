@@ -155,8 +155,9 @@ impl PostgresConnector {
 
     /// At most `limit` rows of `columns` from `schema.table` (the search path when `schema` is None),
     /// ordered by `order_by` when it names a key, else first rows. Values are cut to `max_chars` in the
-    /// statement; a cursor fetches small batches, so once `max_bytes` are kept (each cell charged at least
-    /// a byte) the server stops too; `statement_timeout` and a deadline between batches bound the time.
+    /// statement; a cursor fetches small batches, so at a row that would take the kept rows past
+    /// `max_bytes` (each cell charged at least a byte) the server stops too. Every statement runs under
+    /// what is left of `max_ms`, so lock waits, planning and the read together stay within it.
     /// Either budget gives a partial sample, not an error.
     #[allow(clippy::too_many_arguments)]
     pub fn sample_rows(
@@ -218,6 +219,28 @@ impl PostgresConnector {
             stopped: Some("time"),
             ..Default::default()
         };
+        // each statement runs under what is left of the budget, so waits add up to it, never past it
+        let deadline = started + std::time::Duration::from_millis(max_ms);
+        let arm = |tx: &mut postgres::Transaction| -> Result<bool, postgres::Error> {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return Ok(false);
+            }
+            let ms = left.as_millis().clamp(1, i32::MAX as u128);
+            tx.batch_execute(&format!("SET LOCAL statement_timeout = {ms}"))
+                .map(|()| true)
+        };
+        macro_rules! armed {
+            ($tx:expr) => {
+                match arm($tx) {
+                    Ok(true) => {}
+                    Ok(false) => return Ok(timed_out()),
+                    Err(e) if cancelled(&e) => return Ok(timed_out()),
+                    Err(e) => return Err(fail(e)),
+                }
+            };
+        }
+        armed!(&mut tx);
         // only stored rows: a view runs a query of its own and a foreign table calls another server
         let kind: Option<String> = match tx.query_one(
             "SELECT relkind::text FROM pg_catalog.pg_class WHERE oid = to_regclass($1)",
@@ -245,12 +268,14 @@ impl PostgresConnector {
             )
             .map(|r| r.get(0))
         };
+        armed!(&mut tx);
         let before = match counted(&mut tx) {
             Ok(n) => n.unwrap_or(0),
             Err(e) if cancelled(&e) => return Ok(timed_out()),
             Err(_) => 0,
         };
         // planning takes the table's lock: a session holding it makes the bind wait out the budget
+        armed!(&mut tx);
         let portal = match tx.bind(&sql, &[]) {
             Ok(p) => p,
             Err(e) if cancelled(&e) => return Ok(timed_out()),
@@ -258,6 +283,18 @@ impl PostgresConnector {
         };
         let mut charged = 0u64;
         'read: loop {
+            match arm(&mut tx) {
+                Ok(true) => {}
+                Ok(false) => {
+                    s.stopped = Some("time");
+                    break;
+                }
+                Err(e) if cancelled(&e) => {
+                    s.stopped = Some("time");
+                    return Ok(s);
+                }
+                Err(e) => return Err(fail(e)),
+            }
             let batch = match tx.query_portal(&portal, BATCH) {
                 Ok(b) => b,
                 Err(e) if cancelled(&e) => {
@@ -271,18 +308,21 @@ impl PostgresConnector {
                 break;
             }
             for row in &batch {
-                if charged >= max_bytes {
+                let (mut vals, mut len, mut cost) = (Vec::with_capacity(columns.len()), 0u64, 0u64);
+                for i in 0..columns.len() {
+                    let v: Option<String> = row.try_get(i).map_err(fail)?;
+                    let n = v.as_ref().map_or(0, |v| v.len() as u64);
+                    len += n;
+                    cost += n.max(1);
+                    vals.push(v);
+                }
+                // a row is kept whole or not at all: one that would pass the budget ends the read
+                if charged.saturating_add(cost) > max_bytes {
                     s.stopped = Some("bytes");
                     break 'read;
                 }
-                let mut vals = Vec::with_capacity(columns.len());
-                for i in 0..columns.len() {
-                    let v: Option<String> = row.try_get(i).map_err(fail)?;
-                    let len = v.as_ref().map_or(0, |v| v.len() as u64);
-                    s.bytes += len;
-                    charged += len.max(1);
-                    vals.push(v);
-                }
+                charged += cost;
+                s.bytes += len;
                 s.rows.push(vals);
             }
             if started.elapsed().as_millis() >= u128::from(max_ms) {

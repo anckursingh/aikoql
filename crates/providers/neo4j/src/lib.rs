@@ -234,8 +234,8 @@ impl Neo4jConnector {
 
     /// At most `limit` nodes of `label` (first nodes; a label has no key to order by), the `props` passed
     /// as a parameter, strings cut to `max_chars` in the statement. `max-execution-time` makes the server
-    /// end a read that runs past `max_ms`; the byte budget stops keeping rows (each cell charged at least a
-    /// byte). Either budget gives a partial sample, not an error.
+    /// end a read that runs past `max_ms`; a row that would take the kept rows past `max_bytes` ends the
+    /// read (each cell charged at least a byte). Either budget gives a partial sample, not an error.
     pub fn sample_nodes(
         &self,
         label: &str,
@@ -309,10 +309,6 @@ impl Neo4jConnector {
         }
         let mut charged = 0u64;
         for row in neo.results.into_iter().flat_map(|r| r.data) {
-            if charged >= max_bytes {
-                s.stopped = Some("bytes");
-                break;
-            }
             let cells = row.row.into_iter().next().and_then(|v| match v {
                 serde_json::Value::Array(a) => Some(a),
                 _ => None,
@@ -329,11 +325,17 @@ impl Neo4jConnector {
                     Some(text.chars().take(max_chars).collect())
                 })
                 .collect();
-            for v in &vals {
-                let len = v.as_ref().map_or(0, |v| v.len() as u64);
-                s.bytes += len;
-                charged += len.max(1);
+            let lens = vals
+                .iter()
+                .map(|v| v.as_ref().map_or(0, |v| v.len() as u64));
+            let (len, cost) = lens.fold((0u64, 0u64), |(l, c), n| (l + n, c + n.max(1)));
+            // a row is kept whole or not at all: one that would pass the budget ends the read
+            if charged.saturating_add(cost) > max_bytes {
+                s.stopped = Some("bytes");
+                break;
             }
+            charged += cost;
+            s.bytes += len;
             s.rows.push(vals);
         }
         Ok(s)
