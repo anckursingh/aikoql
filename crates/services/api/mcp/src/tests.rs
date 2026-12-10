@@ -1796,6 +1796,45 @@ fn a_tenant_whose_activated_version_is_lost_never_uses_global() {
 }
 
 #[test]
+fn a_lost_activated_version_never_hands_the_tenant_an_ontology_nobody_activated() {
+    let _serial = crate::http::ontology_serial();
+    let (k, _db) = scope_store("scope-lost-other", &["lost", "plain"]);
+    let k = k
+        .with_unvalidated_ontology_writes(true)
+        .with_ungoverned_ontology_writes(true);
+    let remember = |props: serde_json::Value, ty: &str| {
+        crate::tools::tool_remember(
+            &k,
+            &serde_json::json!({"subject": "admin", "roles": ["admin"], "type_name": ty,
+                                "tenant": "lost", "properties": props}),
+        )
+        .expect("stored")
+    };
+    let activated = remember(
+        serde_json::json!({"namespace": "l", "version": "1", "classes": [{"name": "A"}]}),
+        "Ontology",
+    );
+    let koid = activated["koid"].as_str().unwrap().to_string();
+    remember(
+        serde_json::json!({"ontology": koid, "namespace": "l", "version": 7,
+                           "semantic_version": "1.0.0", "transition": "publish", "decision": koid}),
+        "aikoql:active-ontology",
+    );
+    // another ontology of the tenant that no publication ever activated
+    remember(
+        serde_json::json!({"namespace": "o", "version": "1", "classes": [{"name": "Unactivated"}]}),
+        "Ontology",
+    );
+    crate::http::refresh_ontologies(&k);
+    let reg = crate::http::registry_for(Some("lost")).expect("a registry");
+    assert!(
+        reg.resolve_class("Unactivated").is_none(),
+        "the tenant compiles against an ontology nobody activated"
+    );
+    assert_eq!(canary_rows(&k, "lost"), 0);
+}
+
+#[test]
 fn the_active_ontology_is_the_version_the_kernel_activated() {
     let _serial = crate::http::ontology_serial();
     for tenant in [None, Some("acme")] {
