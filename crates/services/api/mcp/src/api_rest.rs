@@ -1048,7 +1048,12 @@ fn audited(
             crate::audit::audit_log(db_path, who, tool, "ok", &detail)
         }
         Err(e) => {
-            let detail = format!("rest tenant={tenant}: {e}");
+            // a refusal quotes what was sent: the line keeps only its code
+            let code = e
+                .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+                .find(|w| w.starts_with("ONT-") || w.starts_with("AIKOQL"))
+                .unwrap_or("refused");
+            let detail = format!("rest tenant={tenant}: {code}");
             crate::audit::audit_log(db_path, who, tool, "error", &detail)
         }
     }
