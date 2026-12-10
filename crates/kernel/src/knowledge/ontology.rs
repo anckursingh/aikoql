@@ -25,10 +25,9 @@ pub const ONTOLOGY_TYPE: &str = "Ontology";
 /// means 1. A newer version is read (its known sections), but never written.
 pub const SCHEMA_VERSION: u32 = 1;
 
-/// Whether a save may define one relationship name on two domains. Older servers read such an
-/// ontology with one definition per name, so this stays `false` until every supported server has
-/// the reader that tells them apart.
-pub const SHARED_RELATIONSHIP_NAMES_WRITABLE: bool = false;
+/// Whether a save may define one relationship name on two domains: a relationship is identified
+/// by its name and its domain. A server may switch it off (`with_shared_relationship_names_writable`).
+pub const SHARED_RELATIONSHIP_NAMES_WRITABLE: bool = true;
 
 /// Where an ontology came from. Set by the operation that saves it; see [`origin_of`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1570,11 +1569,11 @@ pub fn discover_ontology(kos: &[KnowledgeObject]) -> OntologyDef {
         });
     }
 
-    // one definition per name: saves refuse a name on two domains (SHARED_RELATIONSHIP_NAMES_WRITABLE)
-    let mut relationships: BTreeMap<String, RelDef> = BTreeMap::new();
+    // one definition per name and domain: each type that uses a name has it
+    let mut relationships: BTreeMap<(String, Option<String>), RelDef> = BTreeMap::new();
     for (src_type, rel_name) in &rel_pairs {
         relationships
-            .entry(rel_name.clone())
+            .entry((rel_name.clone(), Some(src_type.clone())))
             .or_insert_with(|| RelDef {
                 name: rel_name.clone(),
                 domain: Some(src_type.clone()),
@@ -1585,10 +1584,10 @@ pub fn discover_ontology(kos: &[KnowledgeObject]) -> OntologyDef {
             });
     }
     // S-11 (POC-4): the inferred temporal relationships join the explicit
-    // RelationshipRef ones; first (domain, range) pair wins per name.
+    // RelationshipRef ones; the first range wins per (name, domain).
     for (old_type, new_type) in &retract_pairs {
         relationships
-            .entry("retracts".into())
+            .entry(("retracts".into(), Some(old_type.clone())))
             .or_insert_with(|| RelDef {
                 name: "retracts".into(),
                 domain: Some(old_type.clone()),
@@ -1598,7 +1597,7 @@ pub fn discover_ontology(kos: &[KnowledgeObject]) -> OntologyDef {
                 ..Default::default()
             });
         relationships
-            .entry("supersedes".into())
+            .entry(("supersedes".into(), Some(new_type.clone())))
             .or_insert_with(|| RelDef {
                 name: "supersedes".into(),
                 domain: Some(new_type.clone()),
@@ -1613,10 +1612,7 @@ pub fn discover_ontology(kos: &[KnowledgeObject]) -> OntologyDef {
         namespace: "discovered".into(),
         version: "1.0".into(),
         classes,
-        relationships: relationships
-            .into_values()
-            .map(|rd| ((rd.name.clone(), rd.domain.clone()), rd))
-            .collect(),
+        relationships,
         property_defs,
         mappings,
         ..Default::default()

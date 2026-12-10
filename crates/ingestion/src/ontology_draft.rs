@@ -590,8 +590,14 @@ pub fn definition_from_sources_all(
         })
         .collect();
 
-    // Relationships from references; names stay unique.
-    let mut rels: BTreeMap<String, Value> = BTreeMap::new();
+    // Relationships from references; names stay unique. Keyed by (name, domain): a relationship
+    // is identified by both, so a declared link may reuse a name on another class.
+    let mut rels: BTreeMap<(String, String), Value> = BTreeMap::new();
+    let named = |rels: &BTreeMap<(String, String), Value>, name: &str| -> Option<Value> {
+        rels.iter()
+            .find(|((n, _), _)| n == name)
+            .map(|(_, v)| v.clone())
+    };
     for s in sources {
         for r in &s.meta.references {
             let class_for = |container: &str| {
@@ -622,7 +628,7 @@ pub fn definition_from_sources_all(
                     1 => format!("{base}_{}", s.name),
                     k => format!("{base}_{}_{k}", s.name),
                 };
-                match rels.get(&candidate) {
+                match named(&rels, &candidate) {
                     None => break Some(candidate),
                     Some(e) if e["domain"] == json!(domain) && e["range"] == json!(range) => {
                         break None
@@ -632,7 +638,7 @@ pub fn definition_from_sources_all(
             };
             if let Some(name) = name {
                 rels.insert(
-                    name.clone(),
+                    (name.clone(), json!(domain).to_string()),
                     json!({"name": name, "domain": domain, "range": range}),
                 );
             }
@@ -709,14 +715,17 @@ pub fn definition_from_sources_all(
             None => m["links"] = json!([entry]),
         }
         let (domain, range) = (class_of_entry(fi).clone(), class_of_entry(ti).clone());
-        match rels.get(&l.name) {
+        match rels.get(&(l.name.clone(), json!(domain).to_string())) {
             None => {
-                rels.insert(l.name.clone(), json!({"name": l.name, "domain": domain, "range": range}));
+                rels.insert(
+                    (l.name.clone(), json!(domain).to_string()),
+                    json!({"name": l.name, "domain": domain, "range": range}),
+                );
             }
-            Some(e) if e["domain"] == json!(domain) && e["range"] == json!(range) => {}
+            Some(e) if e["range"] == json!(range) => {}
             Some(_) => warnings.push(format!(
-                "link {}: a relationship of that name already connects other classes; the link is kept, the class relationship is not changed",
-                l.name
+                "link {}: {} already has a relationship of that name to another class; the link is kept, the class relationship is not changed",
+                l.name, domain
             )),
         }
     }

@@ -373,7 +373,7 @@ fn content(k: &Kernel, id: &KOID) -> PropertyMap {
 }
 
 #[test]
-fn a_save_refuses_one_name_on_two_domains_until_the_floor() {
+fn a_save_stores_one_name_on_two_domains() {
     let classes = [("Person", None), ("Dept", None), ("A", None)];
     let (k, store, clock) = kernel();
     let shared = [
@@ -383,50 +383,34 @@ fn a_save_refuses_one_name_on_two_domains_until_the_floor() {
         ],
         vec![rel("owns", Some("Person"), "A"), rel("owns", None, "A")],
     ];
+    let mut id = None;
     for rels in &shared {
-        let msg = save(&k, None, stored(&classes, rels.clone()))
-            .expect_err("shared")
-            .to_string();
-        assert!(
-            msg.contains("ONT-REL-001") && msg.contains("relationships"),
-            "{msg}"
-        );
+        let m = stored(&classes, rels.clone());
+        let saved = save(&k, id, m.clone()).expect("one name on two domains is two relationships");
+        assert_eq!(content(&k, &saved), m);
+        id = Some(saved);
     }
-    // identical copies are one definition, not two domains
-    let a = rel("owns", Some("Person"), "A");
-    save(&k, None, stored(&classes, vec![a.clone(), a.clone()])).expect("identical copies");
-    let one_each = vec![a.clone(), rel("uses", Some("Dept"), "A")];
-    let id = save(&k, None, stored(&classes, one_each)).expect("one domain per name");
-
-    // A server past the floor stores a shared name; this one may rewrite it unchanged, never change it.
-    let past = Kernel::open(store.clone(), clock.clone(), 0xC0FFEE)
+    // two different definitions for one name on one domain stay refused
+    let clash = vec![
+        rel("owns", Some("Person"), "A"),
+        rel("owns", Some("Person"), "Dept"),
+    ];
+    let msg = save(&k, id, stored(&classes, clash))
+        .expect_err("one name, one domain, two ranges")
+        .to_string();
+    assert!(msg.contains("ONT-REL-002"), "{msg}");
+    // the switch still holds a server that turns it off
+    let off = Kernel::open(store, clock, 0xC0FFEE)
         .unwrap()
-        .with_shared_relationship_names_writable(true);
-    let shared_m = stored(&classes, shared[0].clone());
-    save(&past, Some(id), shared_m.clone()).expect("past the floor");
-    drop(past);
-    let head = k.get(ctx(), &id).unwrap();
-    let mut tagged = meta(ONTOLOGY_TYPE);
-    tagged.tags = vec!["reviewed".into()];
-    k.publish_ontology(Publication::direct(
-        ctx(),
-        Some(id),
-        head.version,
-        tagged,
-        head.properties.clone(),
-    ))
-    .expect("the same properties written back");
-    let mut changed = shared_m.clone();
-    changed.insert("version".into(), t("1.1"));
-    let msg = save(&k, Some(id), changed)
-        .expect_err("changed")
+        .with_shared_relationship_names_writable(false);
+    let msg = save(&off, None, stored(&classes, shared[0].clone()))
+        .expect_err("switched off")
         .to_string();
     assert!(msg.contains("ONT-REL-001"), "{msg}");
-    assert_eq!(content(&k, &id), shared_m);
 }
 
 #[test]
-fn discovery_still_saves_a_name_used_by_two_source_types() {
+fn discovery_keeps_a_name_for_each_type_that_uses_it() {
     // The device-intel shape: two types each link `for_account` to accounts.
     let (k, _, _) = kernel();
     let acct = k
@@ -448,10 +432,17 @@ fn discovery_still_saves_a_name_used_by_two_source_types() {
         .flat_map(|ty| k.scan_by_type(&subj, ty).unwrap())
         .collect();
     let def = discover_ontology(&kos);
+    let domains: Vec<Option<String>> = def
+        .relationships_named("for_account")
+        .map(|r| r.domain.clone())
+        .collect();
     assert_eq!(
-        def.relationships_named("for_account").count(),
-        1,
-        "discovery keeps one per name"
+        domains,
+        [
+            Some("DeviceActivity".to_string()),
+            Some("RiskDecision".to_string())
+        ],
+        "each type that uses the name has it"
     );
     save(&k, None, def.to_property_map()).expect("discovery's ontology saves");
 }

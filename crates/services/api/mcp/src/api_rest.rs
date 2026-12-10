@@ -1685,13 +1685,13 @@ mod tests {
         shared["classes"] = serde_json::json!([{"name": "A"}, {"name": "B"}]);
         shared["relationships"] = serde_json::json!([
             {"name": "owns", "domain": "A", "range": "B"},
-            {"name": "owns", "domain": "B", "range": "A"},
+            {"name": "owns", "domain": "A", "range": "A"},
         ]);
         let mut malformed = m3_def("malformed", "A");
         malformed["schema_version"] = serde_json::json!(0);
         for (code, path, body) in [
             (
-                "ONT-REL-001",
+                "ONT-REL-002",
                 "/api/v1/ontology",
                 serde_json::json!({"definition": shared}),
             ),

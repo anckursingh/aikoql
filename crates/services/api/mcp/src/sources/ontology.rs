@@ -123,12 +123,15 @@ fn merge(existing: Option<&J>, draft: &J) -> Merged {
         }
     }
     for r in arr(draft, "relationships") {
-        let ends = |x: &J| (x["domain"].clone(), x["range"].clone());
-        match rels.iter().find(|e| name_of(e) == name_of(&r)) {
+        // a relationship is its name on its domain: one name may connect other classes elsewhere
+        match rels
+            .iter()
+            .find(|e| name_of(e) == name_of(&r) && e["domain"] == r["domain"])
+        {
             None => rels.push(r),
-            // one name is one relationship here, so the one already published stays
-            Some(e) if ends(e) != ends(&r) => warnings.push(format!(
-                "ONT-REL-003: relationship {} from {} to {} was not added; that name already connects {} to {}",
+            // the one already published on that domain stays
+            Some(e) if e["range"] != r["range"] => warnings.push(format!(
+                "ONT-REL-003: relationship {} from {} to {} was not added; {} already has that name to {}",
                 name_of(&r), r["domain"], r["range"], e["domain"], e["range"]
             )),
             Some(_) => {}
@@ -1889,7 +1892,7 @@ mod tests {
     }
 
     #[test]
-    fn a_link_named_like_one_on_other_classes_is_reported_not_dropped_silently() {
+    fn a_link_name_on_another_class_is_added_and_a_clash_on_one_class_is_reported() {
         let existing = json!({"namespace": "sources", "version": "1.0",
             "classes": [], "property_defs": [], "mappings": [],
             "relationships": [{"name": "owns", "domain": "Account", "range": "Device"}]});
@@ -1898,9 +1901,17 @@ mod tests {
         "relationships": [
             {"name": "owns", "domain": "Account", "range": "Device"},
             {"name": "owns", "domain": "Customer", "range": "Order"},
+            {"name": "owns", "domain": "Account", "range": "Order"},
         ]});
         let m = merge(Some(&existing), &draft);
-        assert_eq!(m.definition["relationships"], existing["relationships"]);
+        assert_eq!(
+            m.definition["relationships"],
+            json!([
+                {"name": "owns", "domain": "Account", "range": "Device"},
+                {"name": "owns", "domain": "Customer", "range": "Order"},
+            ]),
+            "a name on another class is its own relationship"
+        );
         let reported: Vec<&String> = m
             .warnings
             .iter()
@@ -1908,7 +1919,9 @@ mod tests {
             .collect();
         assert_eq!(reported.len(), 1, "{:?}", m.warnings);
         assert!(
-            reported[0].contains("owns") && reported[0].contains("Customer"),
+            reported[0].contains("owns")
+                && reported[0].contains("Account")
+                && reported[0].contains("Order"),
             "{reported:?}"
         );
     }
