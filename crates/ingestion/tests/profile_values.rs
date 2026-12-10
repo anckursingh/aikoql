@@ -101,14 +101,26 @@ fn patterns_are_masked_shapes_with_counts() {
 #[test]
 fn a_value_of_punctuation_alone_is_never_its_own_pattern() {
     // collapsed, "--" would be "-": the value itself. Punctuation is kept only between class characters
-    let v = col(&[Some("--"), Some("***"), Some("-"), Some(" "), Some("AB-1")]);
+    let v = col(&[
+        Some("--"),
+        Some("***"),
+        Some("-"),
+        Some(" "),
+        Some("AB-1"),
+        Some(""),
+    ]);
     let pats = profile_values(&v, false).patterns.unwrap();
+    // an empty value holds no character to reveal: its shape stays empty
     assert_eq!(
         pats,
         vec![
             ValueCount {
                 value: "?".into(),
                 count: 4
+            },
+            ValueCount {
+                value: "".into(),
+                count: 1
             },
             ValueCount {
                 value: "A-9".into(),
@@ -163,7 +175,7 @@ fn a_pattern_never_holds_a_character_of_a_source_value() {
             assert!(c.value.chars().count() <= 32, "seed {seed}: {:?}", c.value);
             // punctuation alone could be the value itself
             assert!(
-                c.value.contains(['A', 'a', '9', '?']),
+                c.value.is_empty() || c.value.contains(['A', 'a', '9', '?']),
                 "seed {seed}: pattern {:?} is punctuation alone",
                 c.value
             );
