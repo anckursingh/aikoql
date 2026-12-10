@@ -109,13 +109,14 @@ pub fn model_columns(sources: &[SourceInput]) -> Vec<GapColumn> {
                     if let Some(p) = profile {
                         sent.samples = Some(p.samples);
                         sent.distinct = p.distinct;
-                        // a shape with no class character is punctuation alone, which a value could be
+                        // punctuation alone could be the value itself, and a bare "?" (what the profile
+                        // stores for one) says nothing: neither is sent
                         sent.patterns = p
                             .patterns
                             .iter()
                             .flatten()
                             .map(|v| v.value.clone())
-                            .filter(|v| v.contains(['A', 'a', '9', '?']))
+                            .filter(|v| v.contains(['A', 'a', '9', '?']) && v != "?")
                             .take(MAX_PATTERNS)
                             .collect();
                     }
