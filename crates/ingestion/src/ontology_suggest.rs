@@ -280,38 +280,51 @@ pub fn suggest_identities(sources: &[SourceInput]) -> Vec<IdentitySuggestion> {
                 });
                 continue;
             }
-            let has = |n: &str| c.fields.iter().any(|f| f.name == n);
+            // a name read in any case or style (`Cinema_ID`, `ID`, `circuitId`): the physical
+            // columns whose snake-case form is `n`
+            let named = |n: &str| -> Vec<String> {
+                c.fields
+                    .iter()
+                    .filter(|f| crate::ontology_draft::canonical_property(&f.name) == n)
+                    .map(|f| f.name.clone())
+                    .collect()
+            };
             let tokens = class_tokens(&c.name);
             let last = tokens.last().cloned().unwrap_or_default();
             let own_id = format!("{last}_id");
-            let guess = if !last.is_empty() && has(&own_id) {
-                Some((
-                    vec![own_id.clone()],
-                    0.8,
-                    vec![format!("{own_id} is named for this container")],
-                ))
-            } else if has("id") {
-                Some((
-                    vec!["id".to_string()],
-                    0.6,
-                    vec!["a column named id".to_string()],
-                ))
-            } else {
-                keys.iter()
-                    .find(|(class, col, owner)| {
-                        owner != &c.name
-                            && has(col)
-                            && class_tokens(class).len() < tokens.len()
-                            && tokens.starts_with(&class_tokens(class))
-                    })
-                    .map(|(class, col, owner)| {
-                        (
-                            vec![col.clone()],
-                            0.7,
-                            vec![format!("{col} is the key of {class} ({owner}); this container is per-{class}")],
-                        )
-                    })
+            let pick = |cols: Vec<String>, confidence: f32, why: String| match &cols[..] {
+                [] => None,
+                [one] => Some((vec![one.clone()], confidence, vec![why])),
+                many => Some((
+                    Vec::new(),
+                    0.0,
+                    vec![format!(
+                        "columns {} all read as one name; declare which one is the key",
+                        many.join(" and ")
+                    )],
+                )),
             };
+            let guess = (!last.is_empty())
+                .then(|| pick(named(&own_id), 0.8, format!("{own_id} is named for this container")))
+                .flatten()
+                .or_else(|| pick(named("id"), 0.6, "a column named id".to_string()))
+                .or_else(|| {
+                    keys.iter()
+                        .find(|(class, col, owner)| {
+                            owner != &c.name
+                                && named(&crate::ontology_draft::canonical_property(col)).len() == 1
+                                && class_tokens(class).len() < tokens.len()
+                                && tokens.starts_with(&class_tokens(class))
+                        })
+                        .map(|(class, col, owner)| {
+                            let own = named(&crate::ontology_draft::canonical_property(col));
+                            (
+                                own,
+                                0.7,
+                                vec![format!("{col} is the key of {class} ({owner}); this container is per-{class}")],
+                            )
+                        })
+                });
             match guess {
                 Some((columns, confidence, evidence)) => out.push(IdentitySuggestion {
                     container,

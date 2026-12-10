@@ -430,11 +430,51 @@ pub fn definition_from_sources_all(
         let mut property_map = serde_json::Map::new();
         // (canonical name, value type, required) per column, counted once the mapping stands
         let mut columns = Vec::new();
-        for f in &e.container.fields {
-            let canon = aligned
-                .get(&(e.key.clone(), f.name.clone()))
-                .cloned()
-                .unwrap_or_else(|| canonical_property(&f.name));
+        // two columns that read as one name (`_id` and `id`) never share a property: the column
+        // named exactly that keeps it, every other gets the next free `<name>_<n>`
+        let mut canons: Vec<String> = e
+            .container
+            .fields
+            .iter()
+            .map(|f| {
+                aligned
+                    .get(&(e.key.clone(), f.name.clone()))
+                    .cloned()
+                    .unwrap_or_else(|| canonical_property(&f.name))
+            })
+            .collect();
+        let mut owner: BTreeMap<String, usize> = BTreeMap::new();
+        for (i, f) in e.container.fields.iter().enumerate() {
+            if f.name == canons[i] {
+                owner.insert(canons[i].clone(), i);
+            }
+        }
+        for (i, canon) in canons.iter().enumerate() {
+            owner.entry(canon.clone()).or_insert(i);
+        }
+        let mut taken: BTreeSet<String> = canons.iter().cloned().collect();
+        for (i, f) in e.container.fields.iter().enumerate() {
+            if owner.get(&canons[i]) == Some(&i) {
+                continue;
+            }
+            let base = canons[i].clone();
+            let mut n = 2;
+            while taken.contains(&format!("{base}_{n}")) {
+                n += 1;
+            }
+            canons[i] = format!("{base}_{n}");
+            taken.insert(canons[i].clone());
+            warnings.push(format!(
+                "{}.{}: columns {} and {} both read as {base}; {} is {}",
+                e.source,
+                e.container.name,
+                e.container.fields[owner[&base]].name,
+                f.name,
+                f.name,
+                canons[i]
+            ));
+        }
+        for (f, canon) in e.container.fields.iter().zip(canons) {
             let (value_type, mixed) = field_value_type(f);
             if let Some(types) = mixed {
                 warnings.push(format!(
