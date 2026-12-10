@@ -1482,6 +1482,10 @@ fn a_bound_reader_sees_extension_ids_and_links_but_no_free_text() {
     up.properties.insert("name".into(), text("Alice"));
     up.extensions
         .insert("comment".into(), text(&format!("comment {CANARY}")));
+    up.extensions.insert(
+        "resolution_rationale".into(),
+        text(&format!("ruled {CANARY}")),
+    );
     k.remember(up).unwrap();
     let mut inv = InvalidationRequest::new(admin(), id);
     inv.evidence = vec![Evidence::new("src/hr.rs", EvidenceMethod::AgentAnalysis)
@@ -1501,6 +1505,7 @@ fn a_bound_reader_sees_extension_ids_and_links_but_no_free_text() {
     assert!(ext.contains_key("invalidation"), "{ext:?}");
     assert!(ext.contains_key("authority"), "{ext:?}");
     assert!(!ext.contains_key("comment"), "{ext:?}");
+    assert!(!ext.contains_key("resolution_rationale"), "{ext:?}");
 }
 
 #[test]
