@@ -1194,6 +1194,93 @@ mod tests {
         clean();
     }
 
+    /// Edges between two labels land on the node the graph says, whatever moved the nodes' ids:
+    /// the tenant the source imports into, or a node returning after it was retired.
+    #[test]
+    fn live_neo4j_edges_across_labels_point_at_the_imported_node() {
+        let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+        let (Some(uri), Some(user), Some(pass)) = (
+            env("AIKOQL_TEST_NEO4J_URI"),
+            env("AIKOQL_TEST_NEO4J_USER"),
+            env("AIKOQL_TEST_NEO4J_PASSWORD"),
+        ) else {
+            return;
+        };
+        let auth = format!(
+            "Basic {}",
+            aikoql_neo4j::base64_encode(&format!("{user}:{pass}"))
+        );
+        let cypher = |stmt: &str| -> J {
+            ureq::post(&format!("{}/db/neo4j/tx/commit", uri.trim_end_matches('/')))
+                .set("Authorization", &auth)
+                .send_json(json!({ "statements": [{"statement": stmt}] }))
+                .unwrap()
+                .into_json()
+                .unwrap()
+        };
+        let clean = || cypher("MATCH (n) WHERE n:ZzEdgePerson OR n:ZzEdgeCar DETACH DELETE n");
+        clean();
+        let made = cypher(
+            "CREATE (:ZzEdgePerson {id: 1})-[:ZZ_OWNS]->(:ZzEdgeCar {id: 10}), \
+             (:ZzEdgePerson {id: 2})-[:ZZ_OWNS]->(:ZzEdgeCar {id: 20})",
+        );
+        assert_eq!(made["errors"], json!([]), "{made}");
+        let conn = uri.replacen("://", &format!("://{user}:{pass}@"), 1);
+        for tenant in [None, Some("t1")] {
+            let k = kernel();
+            let mut s = sqlite_source("g", tenant);
+            s.kind = crate::sources::SourceKind::Neo4j;
+            with_test_sources(vec![s], vec![("g".into(), conn.clone())], || {
+                tool_sources_discover(&k, &json!({"source": "g", "tenant": tenant}), "x").unwrap();
+                let r = tool_sources_import(
+                    &k,
+                    &json!({"source": "g", "tenant": tenant, "containers": ["ZzEdgePerson", "ZzEdgeCar"]}),
+                    "x",
+                )
+                .unwrap();
+                assert_eq!(r["imported"]["ZzEdgePerson"], 2, "{r}");
+                let cars: HashMap<KOID, Value> = live(&k, "g:ZzEdgeCar", tenant)
+                    .into_iter()
+                    .map(|c| (c.koid, c.properties["id"].clone()))
+                    .collect();
+                let people = live(&k, "g:ZzEdgePerson", tenant);
+                assert_eq!((people.len(), cars.len()), (2, 2), "{tenant:?}");
+                for p in &people {
+                    let want = match p.properties["id"] {
+                        Value::Int(1) => Value::Int(10),
+                        _ => Value::Int(20),
+                    };
+                    let owns: Vec<_> = p
+                        .relationships
+                        .iter()
+                        .filter(|r| r.rel_type == "ZZ_OWNS")
+                        .collect();
+                    assert_eq!(owns.len(), 1, "{tenant:?} {p:?}");
+                    assert_eq!(
+                        cars.get(&owns[0].target),
+                        Some(&want),
+                        "{tenant:?}: the edge"
+                    );
+                    let Some(Value::List(l)) = p.properties.get("rel:ZZ_OWNS") else {
+                        panic!("{p:?}")
+                    };
+                    let Value::Map(m) = &l[0] else {
+                        panic!("{l:?}")
+                    };
+                    let Some(Value::Text(t)) = m.get("target") else {
+                        panic!("{m:?}")
+                    };
+                    assert_eq!(
+                        t,
+                        &owns[0].target.to_hex(),
+                        "{tenant:?}: the edge's properties"
+                    );
+                }
+            });
+        }
+        clean();
+    }
+
     /// A source that refuses the connection, and one that works: neither the replies nor the
     /// audit lines carry the connection string or its password.
     #[test]
