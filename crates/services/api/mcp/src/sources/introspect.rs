@@ -1616,7 +1616,8 @@ mod tests {
     use super::*;
     use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+    use std::sync::Arc;
     use std::time::{Duration, Instant};
 
     fn src(name: &str, kind: SourceKind) -> SourceConfig {
@@ -3311,6 +3312,119 @@ mod tests {
             "Schema mode keeps no ratios"
         );
         assert!(map_mongo("empty", &[], Mode::Sample).fields.is_empty());
+    }
+
+    /// A Neo4j HTTP endpoint over a fixed schema: (labels, property, types, mandatory) as
+    /// `db.schema.nodeTypeProperties()` reports it. Counts the schema scans it answers.
+    fn fake_neo4j(
+        labels: &'static [&'static str],
+        schema: &'static [(&'static [&'static str], &'static str, &'static str, bool)],
+    ) -> (String, Arc<AtomicUsize>) {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://u:p@{}", l.local_addr().unwrap());
+        let scans = Arc::new(AtomicUsize::new(0));
+        let seen = scans.clone();
+        std::thread::spawn(move || {
+            for conn in l.incoming() {
+                let Ok(c) = conn else { break };
+                let mut r = BufReader::new(c);
+                let mut len = 0usize;
+                loop {
+                    let mut line = String::new();
+                    if r.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                    if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        len = v.trim().parse().unwrap_or(0);
+                    }
+                }
+                let mut body = vec![0u8; len];
+                let _ = r.read_exact(&mut body);
+                let req: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+                let st = &req["statements"][0];
+                let text = st["statement"].as_str().unwrap_or("");
+                let rows: Vec<serde_json::Value> = if text.contains("db.labels") {
+                    labels.iter().map(|l| serde_json::json!([l])).collect()
+                } else if text.contains("nodeTypeProperties") {
+                    seen.fetch_add(1, Ordering::SeqCst);
+                    let wanted = |ls: &[&str]| match (
+                        st["parameters"]["label"].as_str(),
+                        st["parameters"]["labels"].as_array(),
+                    ) {
+                        (Some(one), _) => ls.contains(&one),
+                        (_, Some(many)) => many
+                            .iter()
+                            .any(|m| m.as_str().is_some_and(|m| ls.contains(&m))),
+                        _ => true,
+                    };
+                    let whole = text.contains("RETURN nodeLabels");
+                    schema
+                        .iter()
+                        .filter(|(ls, ..)| wanted(ls))
+                        .map(|(ls, name, ty, m)| {
+                            if whole {
+                                serde_json::json!([ls, name, [ty], m])
+                            } else {
+                                serde_json::json!([name, [ty], m])
+                            }
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                let out = serde_json::json!({
+                    "results": [{"columns": [], "data": rows.iter().map(|r| serde_json::json!({"row": r})).collect::<Vec<_>>()}],
+                    "errors": []
+                })
+                .to_string();
+                let mut c = r.into_inner();
+                let _ = write!(
+                    c,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{out}",
+                    out.len()
+                );
+            }
+        });
+        (url, scans)
+    }
+
+    #[test]
+    fn neo4j_reads_every_label_schema_in_one_scan() {
+        // each scan reads every node in the database: one per label made a 60-label graph spend
+        // the whole profile budget before a single label was read (CI run 48664358309)
+        let (url, scans) = fake_neo4j(
+            &["A", "B", "C"],
+            &[
+                (&["A"], "x", "Long", true),
+                (&["A", "B"], "name", "String", false),
+                (&["C"], "when", "DateTime", false),
+            ],
+        );
+        let meta = introspect_with(&src("g", SourceKind::Neo4j), &url, Mode::Sample).unwrap();
+        let fields = |c: &str| -> Vec<String> {
+            meta.containers
+                .iter()
+                .find(|x| x.name == c)
+                .unwrap()
+                .fields
+                .iter()
+                .map(|f| f.name.clone())
+                .collect()
+        };
+        assert_eq!(
+            (fields("A"), fields("B"), fields("C")),
+            (
+                vec!["name".to_string(), "x".into()],
+                vec!["name".to_string()],
+                vec!["when".to_string()]
+            )
+        );
+        assert_eq!(
+            scans.load(Ordering::SeqCst),
+            1,
+            "one schema scan for all labels"
+        );
     }
 
     #[test]
