@@ -1426,3 +1426,47 @@ fn masked_answers_are_counted_never_named() {
     k.get(admin(), &id).unwrap();
     assert_eq!(k.masked_objects_served(), 2);
 }
+
+/// R68-02: a policy redeployed in place (the same object, updated) is in
+/// force as its latest version only: the old property list stops hiding,
+/// the new one starts, and an update to a malformed list fails closed.
+#[test]
+fn a_redeployed_policy_is_in_force_as_its_latest_version_only() {
+    let k = mk();
+    let fields = |props: Value| {
+        vec![
+            ("name", text("p")),
+            ("effect", text("deny")),
+            ("principal", text("bob")),
+            ("action", text("read")),
+            ("resource_type", text("person")),
+            ("properties", props),
+        ]
+    };
+    let mut req = RememberRequest::create(admin(), meta("aikoql:policy", None));
+    for (key, v) in fields(names(&["ssn"])) {
+        req.properties.insert(key.into(), v);
+    }
+    let p = k.remember(req).unwrap().koid;
+    let bob = Subject::new("bob");
+    let mask = |k: &Kernel| k.property_mask(&bob, None, "person").unwrap();
+    assert!(mask(&k).hides("ssn") && !mask(&k).hides("dob"));
+
+    let redeploy = |props: Value| {
+        let mut up = RememberRequest::update(admin(), p, meta("aikoql:policy", None));
+        for (key, v) in fields(props) {
+            up.properties.insert(key.into(), v);
+        }
+        k.remember(up).unwrap();
+    };
+    redeploy(names(&["dob"]));
+    assert!(
+        mask(&k).hides("dob") && !mask(&k).hides("ssn"),
+        "the old list must stop hiding once the policy is redeployed"
+    );
+    redeploy(Value::List(vec![]));
+    assert!(
+        mask(&k).hides("name") && mask(&k).hides("ssn"),
+        "an update to a malformed list hides every property of the type"
+    );
+}
