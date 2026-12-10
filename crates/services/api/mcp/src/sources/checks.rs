@@ -1408,7 +1408,24 @@ mod tests {
     fn a_query_naming_a_metric_is_refused_not_answered_empty() {
         let _serial = crate::http::ontology_serial();
         let k = kernel();
-        save(&k, &shop(), None).expect("saved");
+        use aikoql_kernel::knowledge::definitions::{TermAlias, TermDef};
+        let mut def = shop();
+        def.metrics[0].aliases.push(TermAlias {
+            text: "Sales".into(),
+            ..Default::default()
+        });
+        def.terms.push(TermDef {
+            id: "turnover".into(),
+            label: "Turnover".into(),
+            aliases: vec![],
+            description: None,
+            refers_to: SemanticRef::Metric("revenue".into()),
+            locale: None,
+            domain: None,
+            evidence_refs: vec![],
+            status: DefinitionStatus::Draft,
+        });
+        save(&k, &def, None).expect("saved");
         let empty = crate::OntologyRegistry::empty();
         let alice = Subject::with_roles("alice", &["admin"]);
         let ask = |q: &str| {
@@ -1424,6 +1441,11 @@ mod tests {
         let e = ask("MATCH revenue RETURN *").expect_err("a metric is not a class");
         assert!(e.contains("AIKOQL1053") && e.contains("revenue"), "{e}");
         assert!(e.contains("not computed"), "{e}");
+        // by its name, an alias, or a term that means it
+        for name in ["Revenue", "Sales", "Turnover"] {
+            let e = ask(&format!("MATCH {name} RETURN *")).expect_err(name);
+            assert!(e.contains("AIKOQL1053") && e.contains(name), "{e}");
+        }
         // a type nothing names is still read by its name, as before
         assert!(ask("MATCH some_table RETURN *").is_ok());
     }
