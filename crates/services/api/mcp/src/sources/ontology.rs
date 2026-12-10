@@ -2156,6 +2156,61 @@ mod tests {
     }
 
     #[test]
+    fn rediscovery_over_a_discovered_ontology_it_cannot_read_is_refused_and_writes_nothing() {
+        use crate::{ExtensionMap, Origin, ReferentialPolicy, RememberRequest, Value};
+        let _serial = crate::http::ontology_serial();
+        let k = kernel();
+        seed_object(&k, "Widget", "w-1");
+        crate::tools::tool_discover_ontology(&k, &json!({})).unwrap();
+        // the discovered ontology is damaged (a class that is not a map): what it held cannot be read
+        let (ko, _) = discovered(&k);
+        let mut props = ko.properties.clone();
+        props.insert(
+            "classes".into(),
+            Value::List(vec![Value::Text("CANARY-7f3a".into())]),
+        );
+        let raw = k
+            .clone_handle()
+            .with_ungoverned_ontology_writes(true)
+            .with_unvalidated_ontology_writes(true);
+        raw.remember(RememberRequest {
+            context: crate::Subject::with_roles("a", &["admin"]).into(),
+            koid: Some(ko.koid),
+            expected_version: Some(ko.version),
+            idempotency_key: None,
+            metadata: ko.metadata.clone(),
+            properties: props,
+            semantic: None,
+            relationships: vec![],
+            security: None,
+            extensions: ExtensionMap::new(),
+            origin: Origin::Human,
+            note: None,
+            referential_policy: ReferentialPolicy::default(),
+        })
+        .expect("stored as it is");
+        drop(raw);
+        let count = || {
+            k.scan_by_type(
+                &crate::Subject::with_roles("a", &["admin"]),
+                crate::ONTOLOGY_TYPE,
+            )
+            .unwrap()
+            .iter()
+            .map(|ko| (ko.koid, ko.version))
+            .collect::<Vec<_>>()
+        };
+        let before = count();
+        seed_object(&k, "Gadget", "g-1");
+        // replacing it would drop whatever definitions it held, unseen: refused, by code, no value
+        let err = crate::tools::tool_discover_ontology(&k, &json!({}))
+            .expect_err("rediscovery over an unreadable ontology");
+        assert!(err.contains("cannot be read"), "{err}");
+        assert!(!err.contains("CANARY"), "{err}");
+        assert_eq!(count(), before, "a refused rediscovery wrote an ontology");
+    }
+
+    #[test]
     fn rediscovery_keeps_the_discovered_ontologys_sections_while_they_still_hold() {
         let _serial = crate::http::ontology_serial();
         let k = kernel();
