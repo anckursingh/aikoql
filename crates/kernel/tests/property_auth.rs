@@ -1470,3 +1470,35 @@ fn a_redeployed_policy_is_in_force_as_its_latest_version_only() {
         "an update to a malformed list hides every property of the type"
     );
 }
+
+#[test]
+fn a_bound_reader_sees_extension_ids_and_links_but_no_free_text() {
+    let k = mk();
+    let id = readable_by_bob(&k, &[("name", text("Alice"))]);
+    // a caller's own extension is opaque text; the kernel's keep their shape
+    let mut up = RememberRequest::create(admin(), meta("person", None));
+    up.koid = Some(id);
+    up.expected_version = Some(1);
+    up.properties.insert("name".into(), text("Alice"));
+    up.extensions
+        .insert("comment".into(), text(&format!("comment {CANARY}")));
+    k.remember(up).unwrap();
+    let mut inv = InvalidationRequest::new(admin(), id);
+    inv.evidence = vec![Evidence::new("src/hr.rs", EvidenceMethod::AgentAnalysis)
+        .with_location(format!("line of {CANARY}"))];
+    inv.reason = Some(format!("because {CANARY}"));
+    k.invalidate(inv).unwrap();
+    // unbound: the text is there to hide
+    assert!(format!("{:?}", k.get(admin(), &id).unwrap().extensions).contains(CANARY));
+    deny(&k, "bob", "person", "properties", &["ssn"]);
+    let ext = k.get(bob(), &id).unwrap().extensions;
+    assert!(!format!("{ext:?}").contains(CANARY), "{ext:?}");
+    let shown = format!("{ext:?}");
+    assert!(
+        shown.contains("src/hr.rs"),
+        "the evidence link stays: {ext:?}"
+    );
+    assert!(ext.contains_key("invalidation"), "{ext:?}");
+    assert!(ext.contains_key("authority"), "{ext:?}");
+    assert!(!ext.contains_key("comment"), "{ext:?}");
+}
