@@ -1805,6 +1805,30 @@ mod tests {
     }
 
     #[test]
+    fn a_row_budget_of_n_reads_n_and_says_so_only_when_it_may_have_stopped_early() {
+        let p = tmp_db("rowedge");
+        make(
+            &p,
+            "CREATE TABLE under (id INTEGER PRIMARY KEY, v TEXT);
+             CREATE TABLE exact (id INTEGER PRIMARY KEY, v TEXT);
+             CREATE TABLE over (id INTEGER PRIMARY KEY, v TEXT);
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 101)
+             INSERT INTO over SELECT i, 'x' FROM n;
+             INSERT INTO exact SELECT * FROM over WHERE id <= 100;
+             INSERT INTO under SELECT * FROM over WHERE id <= 99;",
+        );
+        let (_, pr) = profile_with(&src("crm", SourceKind::Sqlite), p.to_str().unwrap()).unwrap();
+        let got = |t: &str| {
+            let p = &pr.containers[t].profile;
+            (p.rows_read, p.exhausted.clone())
+        };
+        // the budget is 100 rows: a read of 100 cannot tell "exactly 100" from "more", so it says rows
+        assert_eq!(got("under"), (99, None));
+        assert_eq!(got("exact"), (100, Some("rows".into())));
+        assert_eq!(got("over"), (100, Some("rows".into())));
+    }
+
+    #[test]
     fn a_composite_key_is_read_in_key_order_not_column_order() {
         let p = tmp_db("keyorder");
         // the key is (a, b) though b is declared first; a rises as b falls, so the two orders differ
