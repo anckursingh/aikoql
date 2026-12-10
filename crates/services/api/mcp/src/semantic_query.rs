@@ -32,6 +32,21 @@ use serde_json::{json, Map, Value as J};
 
 /// The warning for source columns kept apart because a canonical name took theirs.
 const SHADOWED: &str = "AIKOQL1051";
+/// A query named a metric or dimension: they are defined and checked, not computed yet.
+pub(crate) const NOT_COMPUTED: &str = "AIKOQL1053";
+
+/// ("metric" or "dimension", its id) when the unknown type of `error` (AIKOQL1030) is one.
+fn not_computed(ont: &OntologyRegistry, error: &str) -> Option<(&'static str, String)> {
+    let name = error.split("unknown type '").nth(1)?.split('\'').next()?;
+    let def = ont.definition();
+    if def.metrics.iter().any(|m| m.id == name) {
+        Some(("metric", name.to_string()))
+    } else if def.dimensions.iter().any(|d| d.id == name) {
+        Some(("dimension", name.to_string()))
+    } else {
+        None
+    }
+}
 
 /// What a surface's rows carry beyond the shared fields.
 #[derive(Clone, Copy, Debug)]
@@ -82,8 +97,15 @@ pub(crate) fn compile(
     ) {
         Ok(c) => Ok(c),
         // a stored type nothing registers (AIKOQL1030) is still queryable by its name; a name
-        // a class or term carries never reaches here
+        // a class or term carries never reaches here, and a metric or dimension (defined and
+        // checked, not computed) is refused
         Err(e) if e.starts_with("AIKOQL1030") => {
+            if let Some((what, name)) = not_computed(ont, &e) {
+                return Err(format!(
+                    "{NOT_COMPUTED}: '{name}' is a {what} of the ontology: it is defined and \
+                     checked, not computed yet; MATCH reads classes and stored types"
+                ));
+            }
             let plan = aikoql_compiler::parser::compile_scoped(
                 query,
                 &subject.name,
