@@ -1259,13 +1259,21 @@ pub(crate) fn aikoql_endpoint(
     // Query: MATCH, TRAVERSE, etc. — compiled against the caller's tenant's ontology (R9: the
     // plan carries the caller's roles and tenant), answered in canonical names unless raw.
     let compiled = crate::semantic_query::compile(query, subject, tenant, ontology)?;
+    let masked_before = aikoql_kernel::masked_on_this_thread();
     let answer = crate::semantic_query::run(
         k,
         &compiled,
         mode,
         crate::semantic_query::Shape { extensions: false },
     )?;
-    Ok(answer.to_json().to_string())
+    let mut out = answer.to_json();
+    // how many objects the answer read with properties hidden by policy (counted per object of
+    // a type the reader's rules cover, never by what it holds): Studio marks the answer partial
+    let masked = aikoql_kernel::masked_on_this_thread() - masked_before;
+    if masked > 0 {
+        out["masked"] = json!(masked);
+    }
+    Ok(out.to_string())
 }
 
 pub(crate) fn parse_query_param(path: &str, key: &str) -> String {

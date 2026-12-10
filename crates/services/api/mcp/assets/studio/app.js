@@ -344,6 +344,8 @@ async function runQuery() {
       renderResults(resDiv, data.results, Math.round(performance.now() - started));
     } else { resDiv.innerHTML = '<div class="empty-state">Query returned 0 results.</div>'; }
     if (data.warnings && data.warnings.length) resDiv.insertAdjacentHTML('afterbegin', warningsHtml(data.warnings));
+    // a policy hid some properties of what this answer read: the rows are partial, not complete
+    if (data.masked) resDiv.insertAdjacentHTML('afterbegin', '<div class="error-text" style="color:var(--orange);"><span class="badge badge-orange">partial</span> Policy hid some properties of '+esc(data.masked.toLocaleString())+' objects this query read. Their hidden columns are left out.</div>');
   } catch(e) { pushHistory(query, false); resDiv.innerHTML = '<div class="error-text">'+esc(e.message)+'</div>'; }
 }
 window.runQuery = runQuery;
