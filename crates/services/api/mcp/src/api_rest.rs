@@ -1777,6 +1777,56 @@ mod tests {
     }
 
     #[test]
+    fn a_rest_ontology_save_or_rediscovery_is_audited() {
+        let _serial = crate::http::ontology_serial();
+        let (k, db) = m3_kernel("audit");
+        let (s, out) = m3_call(
+            &k,
+            &db,
+            "POST",
+            "/api/v1/ontology",
+            serde_json::json!({"definition": m3_def("ns", "Audited")}),
+        );
+        assert_eq!(s, "200 OK", "{out}");
+        // a refused save is audited too, as an error
+        let (s, out) = m3_call(
+            &k,
+            &db,
+            "POST",
+            "/api/v1/ontology",
+            serde_json::json!({"definition": {"namespace": ""}}),
+        );
+        assert_ne!(s, "200 OK", "{out}");
+        let _ = m3_call(
+            &k,
+            &db,
+            "POST",
+            "/api/v1/discover-ontology",
+            serde_json::json!({}),
+        );
+        let log = std::fs::read_to_string(crate::audit::audit_log_path(&db.to_string_lossy()))
+            .unwrap_or_default();
+        m3_cleanup(k, db);
+        let lines: Vec<serde_json::Value> = log
+            .lines()
+            .filter_map(|l| serde_json::from_str(l).ok())
+            .collect();
+        let of = |tool: &str| -> Vec<&serde_json::Value> {
+            lines.iter().filter(|l| l["tool"] == tool).collect()
+        };
+        let saves = of("save_ontology");
+        assert_eq!(saves.len(), 2, "both saves are audited: {log}");
+        assert_eq!(saves[0]["outcome"], "ok", "{log}");
+        assert_eq!(saves[1]["outcome"], "error", "{log}");
+        assert!(saves.iter().all(|l| l["agent"] == "admin"), "{log}");
+        assert!(
+            !log.contains("Audited"),
+            "the audit line names the action, never the definition: {log}"
+        );
+        assert_eq!(of("discover_ontology").len(), 1, "{log}");
+    }
+
+    #[test]
     fn m3_saving_updates_the_one_ontology_in_place() {
         let _serial = crate::http::ontology_serial();
         let (k, db) = m3_kernel("save");
