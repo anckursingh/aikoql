@@ -235,6 +235,40 @@ fn mappings(def: &OntologyDef, f: &mut Findings) {
     }
 }
 
+/// A text two terms of one domain and locale give two meanings (compared without case or
+/// surrounding space; a text with no locale is in every locale), and a term with two preferred
+/// aliases in one locale: each reported on the later term. Nothing picks one of the meanings.
+fn ambiguous_texts(def: &OntologyDef, f: &mut Findings) {
+    use std::collections::BTreeMap;
+    type Seen<'a> = Vec<(Option<&'a str>, &'a SemanticRef)>;
+    let mut seen: BTreeMap<(Option<&str>, String), Seen<'_>> = BTreeMap::new();
+    for (i, t) in def.terms.iter().enumerate() {
+        let own = t.locale.as_deref();
+        let texts = std::iter::once((t.label.as_str(), own)).chain(
+            t.aliases
+                .iter()
+                .map(|a| (a.text.as_str(), a.locale.as_deref().or(own))),
+        );
+        let mut flagged = false;
+        for (text, locale) in texts {
+            let key = (t.domain.as_deref(), text.trim().to_lowercase());
+            let earlier = seen.entry(key).or_default();
+            let overlaps = |l: Option<&str>| l.is_none() || locale.is_none() || l == locale;
+            flagged |= earlier
+                .iter()
+                .any(|(l, means)| overlaps(*l) && *means != &t.refers_to);
+            earlier.push((locale, &t.refers_to));
+        }
+        let mut preferred: BTreeMap<Option<&str>, u32> = BTreeMap::new();
+        for a in t.aliases.iter().filter(|a| a.preferred) {
+            *preferred.entry(a.locale.as_deref().or(own)).or_default() += 1;
+        }
+        if flagged || preferred.values().any(|n| *n > 1) {
+            f.add("ONT-STRUCT-010", "terms", i);
+        }
+    }
+}
+
 fn structure(def: &OntologyDef, idx: &Index, f: &mut Findings) {
     let dim = |id: &String| idx.dimensions.contains(id.as_str());
     let missing = |r: &SemanticRef| !resolves(def, idx, r);
@@ -266,6 +300,8 @@ fn structure(def: &OntologyDef, idx: &Index, f: &mut Findings) {
             f.add("ONT-STRUCT-009", "terms", i);
         }
     }
+
+    ambiguous_texts(def, f);
 
     ids(f, "metrics", def.metrics.iter().map(|m| m.id.as_str()));
     for (i, m) in def.metrics.iter().enumerate() {

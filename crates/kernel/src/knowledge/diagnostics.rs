@@ -204,6 +204,13 @@ pub const DIAGNOSTIC_CODES: &[DiagnosticCode] = &[
         remediation: "give the term a text no other class or class term uses",
     },
     DiagnosticCode {
+        code: "ONT-STRUCT-010",
+        area: "STRUCT",
+        severity: Severity::Warning,
+        summary: "a term's text means something else in another term of its domain and locale (case and spacing aside), or the term prefers two aliases in one locale",
+        remediation: "give each meaning its own text, scope the terms to different domains or locales, or prefer one alias per locale",
+    },
+    DiagnosticCode {
         code: "ONT-METRIC-001",
         area: "METRIC",
         severity: Severity::Error,
