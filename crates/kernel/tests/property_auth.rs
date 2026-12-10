@@ -1551,3 +1551,41 @@ fn similarity_hits_and_scores_do_not_depend_on_a_hidden_value() {
     assert_ne!(run("zebra42", admin()), run("lynx77", admin()));
     assert_eq!(run("zebra42", bob()), run("lynx77", bob()));
 }
+
+#[test]
+fn a_job_finished_before_the_rule_is_masked_when_read_after_it() {
+    let k = mk();
+    readable_by_bob(&k, &[("name", text("Alice")), ("ssn", text(CANARY))]);
+    let early = k.infer(&bob(), "person", "Alice").unwrap();
+    wait_done(&k, early.job_id);
+    let target: PropertyMap = [("name".to_string(), text("Alice"))].into_iter().collect();
+    let p_early = k.predict(&bob(), "person", &target, 3).unwrap();
+    wait_done(&k, p_early.job_id);
+    // control: before the rule bob sees the value
+    assert!(format!("{:?}", k.infer_job_result(early.job_id).unwrap()).contains(CANARY));
+    deny(&k, "bob", "person", "properties", &["ssn"]);
+    let got = k.infer_job_result(early.job_id).unwrap();
+    assert!(
+        !format!("{got:?}").contains(CANARY),
+        "stored result read after the rule"
+    );
+    let again = k.infer(&bob(), "person", "Alice").unwrap();
+    wait_done(&k, again.job_id);
+    let got = k.infer_job_result(again.job_id).unwrap();
+    assert!(
+        !format!("{got:?}").contains(CANARY),
+        "re-asked after the rule"
+    );
+    let got = k.predict_job_result(p_early.job_id).unwrap();
+    assert!(
+        !format!("{got:?}").contains(CANARY),
+        "predict read after the rule"
+    );
+    let p_again = k.predict(&bob(), "person", &target, 3).unwrap();
+    wait_done(&k, p_again.job_id);
+    let got = k.predict_job_result(p_again.job_id).unwrap();
+    assert!(
+        !format!("{got:?}").contains(CANARY),
+        "predict re-asked after the rule"
+    );
+}
