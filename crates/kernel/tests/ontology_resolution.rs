@@ -251,3 +251,81 @@ fn a_physical_type_is_mapped_to_a_class_one_way() {
     });
     assert!(map_004(&two_classes).is_empty());
 }
+
+fn struct_010(def: &OntologyDef) -> Vec<Option<usize>> {
+    found(def)
+        .into_iter()
+        .filter(|(code, section, _)| code == "ONT-STRUCT-010" && section == "terms")
+        .map(|(_, _, i)| i)
+        .collect()
+}
+
+/// A text two terms of one domain and locale give two meanings is ambiguous: it is reported
+/// (on the later term), compared without case or surrounding space, and nothing silently picks
+/// one. Two preferred aliases of one term in one locale are reported too. A query still resolves
+/// only a class term's exact text, and only one a class term alone means.
+#[test]
+fn an_ambiguous_term_text_is_reported_never_picked() {
+    // shop's term 0: "Turnover" (en) means the revenue metric
+    let mut def = shop();
+    def.terms.push(term("client", "Client", &[], "Customer"));
+    def.terms.push(term("buyer", " client", &[], "Order")); // another class, case and space aside
+    assert_eq!(struct_010(&def), vec![Some(2)], "{:?}", found(&def));
+    assert!(
+        struct_009(&def).is_empty(),
+        "exact texts differ: {:?}",
+        found(&def)
+    );
+    let r = registry(def.clone());
+    assert_eq!(resolved(&r, "client"), None, "never resolved by folding");
+    assert_eq!(
+        resolved(&r, "Client"),
+        Some(("Customer".into(), Some("client".into())))
+    );
+
+    // a class term and a metric term on one text, same locale
+    let mut def = shop();
+    let mut sales = term("sales", "turnover", &[], "Order");
+    sales.locale = Some("en".into());
+    def.terms.push(sales.clone());
+    assert_eq!(struct_010(&def), vec![Some(1)], "{:?}", found(&def));
+    // another locale, or another domain: no clash
+    sales.locale = Some("fr".into());
+    let mut fr = shop();
+    fr.terms.push(sales.clone());
+    assert!(struct_010(&fr).is_empty(), "{:?}", found(&fr));
+    sales.locale = Some("en".into());
+    sales.domain = Some("logistics".into());
+    let mut other = shop();
+    other.terms.push(sales);
+    assert!(struct_010(&other).is_empty(), "{:?}", found(&other));
+
+    // two terms meaning the same thing by one text are no clash
+    let mut def = shop();
+    def.terms.push(term("client", "Client", &[], "Customer"));
+    def.terms.push(term("patron", "client", &[], "Customer"));
+    assert!(struct_010(&def).is_empty(), "{:?}", found(&def));
+
+    // two preferred aliases in one locale; one each in two locales is fine
+    let preferred = |text: &str, locale: Option<&str>| TermAlias {
+        text: text.into(),
+        locale: locale.map(String::from),
+        preferred: true,
+        source: None,
+    };
+    let mut def = shop();
+    let mut t = term("client", "Client", &[], "Customer");
+    t.aliases = vec![
+        preferred("Kunde", Some("de")),
+        preferred("Abnehmer", Some("de")),
+    ];
+    def.terms.push(t.clone());
+    assert_eq!(struct_010(&def), vec![Some(1)], "{:?}", found(&def));
+    t.aliases = vec![
+        preferred("Kunde", Some("de")),
+        preferred("Cliente", Some("es")),
+    ];
+    let mut def = shop();
+    def.terms.push(t);
+    assert!(struct_010(&def).is_empty(), "{:?}", found(&def));
+}
