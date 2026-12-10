@@ -77,7 +77,7 @@ metal = ["embedding-candle", "aikoql-semantic/metal"]
 # Live-connector certification (MVP-QA-001 Suite D/E): tests seed/update rows
 # through the same drivers the providers use, then assert via the kernel crate
 # directly (aikoql is a binary crate — no lib API to read state back).
-aikoql-kernel = { path = "../../../kernel" }
+aikoql-kernel = { path = "../../../kernel", features = ["test-hooks"] }
 aikoql-storage-v2 = { path = "../../../storage/aikoql-v2" }
 postgres = "0.19"
 mongodb = "3"

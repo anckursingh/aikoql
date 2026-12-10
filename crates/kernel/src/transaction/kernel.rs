@@ -1103,6 +1103,7 @@ impl Kernel {
     /// Stores ontology writes without decoding or validating them. Tests use it to stand in for
     /// a store holding an ontology this build refuses (written before a check existed, restored,
     /// or replicated); the server never sets it.
+    #[cfg(any(test, feature = "test-hooks"))]
     pub fn with_unvalidated_ontology_writes(mut self, on: bool) -> Self {
         self.validate_ontology_writes = !on;
         self
@@ -1110,6 +1111,7 @@ impl Kernel {
 
     /// Lets plain writes store ontologies without their publication records. Tests use it to stand
     /// in for a store written before publication records existed; the server never sets it.
+    #[cfg(any(test, feature = "test-hooks"))]
     pub fn with_ungoverned_ontology_writes(mut self, on: bool) -> Self {
         self.govern_ontology_writes = !on;
         self

@@ -6,6 +6,11 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+# Test-only kernel handles (ontology writes without publication records or validation). Only
+# dev-dependencies enable it; scripts/check-governance-bypass.sh keeps it out of normal builds.
+test-hooks = []
+
 [dependencies]
 tokio = { version = "1", features = ["rt", "sync", "macros"] }
 sha2 = "0.10"
