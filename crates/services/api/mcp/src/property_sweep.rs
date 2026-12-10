@@ -479,3 +479,36 @@ fn rest_and_studio_routes_hide_a_hidden_edge_and_value() {
     let q = format!("{q:?}");
     assert!(q.contains("Ann") && !q.contains(CANARY), "{q}");
 }
+
+/// R68-07: a query answer says how many objects it read with properties hidden by policy, so
+/// Studio can mark a partial answer; the count is per object read, the same whatever the objects
+/// hold, and a reader no rule binds gets no marker.
+#[test]
+fn a_query_answer_says_how_many_objects_it_read_masked() {
+    let (k, _, _) = store(true);
+    let ask = |who: &Subject| -> J {
+        serde_json::from_str(
+            &crate::http::aikoql_endpoint(
+                &k,
+                "MATCH Person RETURN *",
+                who,
+                None,
+                &crate::OntologyRegistry::empty(),
+                crate::semantic_query::Mode::Semantic,
+            )
+            .unwrap(),
+        )
+        .unwrap()
+    };
+    let bob = Subject::with_roles("bob", &["admin"]);
+    let out = ask(&bob);
+    assert_eq!(out["masked"], json!(2), "{out}");
+    assert!(!out.to_string().contains(CANARY), "{out}");
+    let root = Subject::with_roles("root", &["owner"]);
+    assert!(ask(&root).get("masked").is_none());
+    // an object without the hidden property counts alike
+    let mut p = RememberRequest::create(Subject::with_roles("root", &["owner"]), meta("Person"));
+    p.properties.insert("name".into(), Value::Text("Cy".into()));
+    k.remember(p).unwrap();
+    assert_eq!(ask(&bob)["masked"], json!(3));
+}
