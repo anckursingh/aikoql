@@ -1007,6 +1007,76 @@ mod tests {
         }
     }
 
+    /// R61-02: identical recordings racing each other write one run and one copy of each record;
+    /// every racer reports the same run, and no run record exists without its whole graph.
+    #[test]
+    fn concurrent_identical_recordings_write_one_run() {
+        for round in 0..10 {
+            let k = kernel();
+            let n = 6;
+            let gate = std::sync::Barrier::new(n);
+            let reports: Vec<RunReport> = std::thread::scope(|s| {
+                let hs: Vec<_> = (0..n)
+                    .map(|i| {
+                        let (k, gate) = (&k, &gate);
+                        s.spawn(move || {
+                            let input = input(None, "fp-crm", 1_000 + i as u64);
+                            gate.wait();
+                            record_run(k, &ctx(None), &input)
+                        })
+                    })
+                    .collect();
+                hs.into_iter()
+                    .filter_map(|h| h.join().unwrap().ok())
+                    .collect()
+            });
+            assert!(!reports.is_empty(), "round {round}: someone recorded");
+            assert!(
+                reports.iter().all(|r| r.run == reports[0].run),
+                "round {round}"
+            );
+            assert_eq!(stored(&k, None, RUN_TYPE).len(), 1, "round {round}");
+            let wrote = reports.iter().filter(|r| !r.already_recorded).count();
+            assert!(
+                wrote <= 1,
+                "round {round}: {wrote} racers each wrote the run"
+            );
+            // the run's whole graph is there: every proposal, each with its evidence
+            for p in stored(&k, None, PROPOSAL_TYPE) {
+                assert_eq!(p.version, 1, "round {round}: a racer rewrote a proposal");
+                assert!(
+                    !edges(&p).is_empty(),
+                    "round {round}: a proposal without evidence"
+                );
+            }
+        }
+    }
+
+    /// R61-02: a recording whose transaction fails part-way writes nothing: no run record, no
+    /// proposal, no evidence.
+    #[test]
+    fn a_recording_that_fails_part_way_writes_nothing() {
+        let k = kernel();
+        let mut plan = plan_run(
+            &k,
+            &ctx(None),
+            &input(None, "fp-crm", 1_000),
+            MAX_RUN_PROPOSALS,
+        )
+        .unwrap();
+        assert!(plan.ops.len() > 2);
+        // the run record is last; break an op in the middle so the batch dies there
+        let mid = plan.ops.len() / 2;
+        plan.ops[mid]
+            .request
+            .properties
+            .insert("schema_version".into(), aikoql_kernel::Value::Int(-1));
+        let before = head(&k);
+        assert!(k.transact_records(plan.ops).is_err());
+        assert_eq!(reserved(&k, None), 0, "a partial recording was stored");
+        assert_eq!(head(&k), before);
+    }
+
     #[test]
     fn a_later_run_merges_into_what_is_stored() {
         let k = kernel();
