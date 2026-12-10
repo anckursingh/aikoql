@@ -1801,15 +1801,28 @@ mod tests {
             serde_json::json!({"definition": m3_def("ns", "Audited")}),
         );
         assert_eq!(s, "200 OK", "{out}");
-        // a refused save is audited too, as an error
+        // a refused save is audited too, as an error, by its code: the refusal quotes the
+        // definition, the audit line does not
+        let mut bad = m3_def("ns", "Child");
+        bad["classes"][0]["parent"] = serde_json::json!("SecretParent");
         let (s, out) = m3_call(
             &k,
             &db,
             "POST",
             "/api/v1/ontology",
-            serde_json::json!({"definition": {"namespace": ""}}),
+            serde_json::json!({"definition": bad}),
         );
         assert_ne!(s, "200 OK", "{out}");
+        assert!(out.to_string().contains("SecretParent"), "{out}");
+        // a save in a tenant names that tenant
+        let (s, out) = m3_call(
+            &k,
+            &db,
+            "POST",
+            "/api/v1/ontology",
+            serde_json::json!({"definition": m3_def("ns", "Audited"), "tenant": "acme"}),
+        );
+        assert_eq!(s, "200 OK", "{out}");
         // a hostile name stays one well-formed line
         let _ = m3_call_as(
             &k,
@@ -1830,9 +1843,12 @@ mod tests {
             lines.iter().filter(|l| l["tool"] == tool).collect()
         };
         let saves = of("save_ontology");
-        assert_eq!(saves.len(), 2, "both saves are audited: {log}");
+        assert_eq!(saves.len(), 3, "every save is audited: {log}");
         assert_eq!(saves[0]["outcome"], "ok", "{log}");
         assert_eq!(saves[1]["outcome"], "error", "{log}");
+        assert!(!log.contains("SecretParent"), "{log}");
+        assert_eq!(saves[0]["detail"], "rest tenant=- version=1", "{log}");
+        assert_eq!(saves[2]["detail"], "rest tenant=acme version=1", "{log}");
         assert!(saves.iter().all(|l| l["agent"] == "admin"), "{log}");
         assert!(
             !log.contains("Audited"),
