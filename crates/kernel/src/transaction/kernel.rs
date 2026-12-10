@@ -3609,6 +3609,15 @@ impl Kernel {
         })
     }
 
+    /// The authoritative active version an active-version record names, as `subject` reads it.
+    pub fn active_ontology(
+        &self,
+        _subject: &Subject,
+        _pointer: &KOID,
+    ) -> KResult<Option<crate::knowledge::governance::ActiveOntology>> {
+        Err(KError::InvalidObject("not implemented".into()))
+    }
+
     /// The version of the governance policy `policy_id` in force in `subject`'s tenant scope.
     pub fn governance_policy(
         &self,
@@ -3847,6 +3856,7 @@ impl Kernel {
             semantic_version,
             impact: out[1].koid,
             decision: out[2].koid,
+            active: koid,
         })
     }
 

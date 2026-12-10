@@ -66,6 +66,7 @@ fn publish(
         dependents: vec![],
         dependents_truncated: false,
         rolled_back_from: None,
+        idempotency_key: None,
     })
     .unwrap()
 }

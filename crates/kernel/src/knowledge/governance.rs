@@ -27,13 +27,50 @@ pub const CERTIFICATION_TYPE: &str = "aikoql:certification";
 /// A governance policy: the rules a decision is made under, one immutable version at a time.
 pub const GOVERNANCE_POLICY_TYPE: &str = "aikoql:governance-policy";
 
+/// The authoritative active version of one ontology: one record per (tenant, namespace,
+/// ontology), moved only by publication. Its history is the ontology's activation log.
+pub const ACTIVE_ONTOLOGY_TYPE: &str = "aikoql:active-ontology";
+
 /// Whether objects of `ty` are written only by publication (or, for governance policies, only by
 /// the kernel's policy operations).
 pub fn is_governed_type(ty: &str) -> bool {
     matches!(
         ty,
-        ONTOLOGY_TYPE | IMPACT_TYPE | DECISION_TYPE | CERTIFICATION_TYPE | GOVERNANCE_POLICY_TYPE
+        ONTOLOGY_TYPE
+            | IMPACT_TYPE
+            | DECISION_TYPE
+            | CERTIFICATION_TYPE
+            | GOVERNANCE_POLICY_TYPE
+            | ACTIVE_ONTOLOGY_TYPE
     )
+}
+
+/// The id of the active-version record of `ontology` in `namespace` and `tenant`: the canonical
+/// identity `tenant + namespace + ontology`.
+pub fn active_pointer_koid(tenant: Option<&str>, namespace: &str, ontology: &KOID) -> KOID {
+    super::proposal::content_koid(
+        "aikoql:active-ontology/1",
+        &[
+            &super::proposal::tenant_bytes(tenant),
+            namespace.as_bytes(),
+            &ontology.0,
+        ],
+    )
+}
+
+/// The authoritative active version of an ontology, as its active-version record names it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActiveOntology {
+    pub pointer: KOID,
+    pub ontology: KOID,
+    pub namespace: String,
+    pub version: u64,
+    pub semantic_version: String,
+    /// How the version became active: "publish" or "rollback".
+    pub transition: String,
+    pub decision: KOID,
+    /// The record's own version: one per activation.
+    pub generation: u64,
 }
 
 /// One governance policy version, as a decision or a proposal names it.
@@ -174,6 +211,9 @@ pub struct Publication {
     pub dependents_truncated: bool,
     /// The version whose content a rollback reinstates.
     pub rolled_back_from: Option<u64>,
+    /// A retry of a publication under the same key and body returns the first outcome; under the
+    /// same key with another body it is refused.
+    pub idempotency_key: Option<String>,
 }
 
 impl Publication {
@@ -206,6 +246,7 @@ impl Publication {
             dependents: vec![],
             dependents_truncated: false,
             rolled_back_from: None,
+            idempotency_key: None,
         }
     }
 }
@@ -223,6 +264,8 @@ pub struct Published {
     pub semantic_version: String,
     pub impact: KOID,
     pub decision: KOID,
+    /// The ontology's active-version record, which this publication moved.
+    pub active: KOID,
 }
 
 /// The edge from a decision or a certification to the object it is about.

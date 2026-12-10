@@ -64,6 +64,7 @@ fn publication(tenant: Option<&str>, policy: &str) -> Publication {
         dependents: vec![],
         dependents_truncated: false,
         rolled_back_from: None,
+        idempotency_key: None,
     }
 }
 
