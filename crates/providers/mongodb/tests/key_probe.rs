@@ -169,3 +169,50 @@ fn nothing_to_ask_reads_nothing() {
         .count_present("nope", "k", &[Bson::Int64(1)], 5_000)
         .is_err());
 }
+
+#[test]
+fn an_indexed_key_reads_about_as_many_documents_as_it_is_asked_about() {
+    let docs: Vec<Document> = (0..300_000_i64).map(|i| doc! {"k": i}).collect();
+    let Some((uri, name)) = db("indexed", docs) else {
+        return;
+    };
+    // the database's own profiler counts what this one probe examined; other tests use other databases
+    rt().block_on(async {
+        let d = mongodb::Client::with_uri_str(&uri).await.unwrap().database(&name);
+        d.run_command(doc! {"createIndexes": "c", "indexes": [{"key": {"k": 1}, "name": "k", "unique": true}]})
+            .await
+            .unwrap();
+        d.run_command(doc! {"profile": 2}).await.unwrap();
+    });
+    let c = connect(&uri, &name);
+    let asked: Vec<Bson> = (1..=100_i64).map(|i| Bson::Int64(i * 7)).collect();
+    let got = c.count_present("c", "k", &asked, 60_000).unwrap();
+    assert_eq!(got.found, Some(100));
+    let (docs, keys) = rt().block_on(async {
+        use futures_util::StreamExt;
+        let d = mongodb::Client::with_uri_str(&uri)
+            .await
+            .unwrap()
+            .database(&name);
+        let mut cur = d
+            .collection::<Document>("system.profile")
+            .find(doc! {"op": "command", "command.aggregate": "c"})
+            .await
+            .unwrap();
+        let p = cur.next().await.expect("the probe was profiled").unwrap();
+        d.run_command(doc! {"profile": 0}).await.unwrap();
+        let n = |k: &str| {
+            p.get(k)
+                .and_then(Bson::as_i64)
+                .or_else(|| p.get_i32(k).ok().map(i64::from))
+        };
+        (
+            n("docsExamined").unwrap_or(-1),
+            n("keysExamined").unwrap_or(-1),
+        )
+    });
+    assert!(
+        (0..=1_000).contains(&docs) && (0..=1_000).contains(&keys),
+        "{docs} documents and {keys} keys examined for 100 lookups"
+    );
+}
