@@ -81,7 +81,8 @@ fn field_text(props: &crate::PropertyMap, key: &str) -> Option<String> {
 
 /// The saved views, reports, agents, programs, workflows, triggers and benchmarks `subject` can
 /// read in the ontology's scope `tenant` (or shared, untenanted) that use an element `changes`
-/// removed or changed, and whether the list was cut. The impact report is readable throughout the
+/// removed or changed, and whether the list may be incomplete: cut at its bound, or a text read
+/// only in part. Uses are found by name, so one can be missed. The impact report is readable throughout the
 /// scope, so it never names another scope's objects, whoever saves. A name is matched as the
 /// query language reads it, ignoring case, so a use is reported rather than missed.
 pub(crate) fn dependents(
@@ -109,6 +110,8 @@ pub(crate) fn dependents(
         return Ok((vec![], false));
     }
     let mut found = Vec::new();
+    // a text longer than the scan reads may name a changed element past the cut
+    let mut read_in_part = false;
     let mut record = |kind: &str, ko: &crate::KnowledgeObject, names: &BTreeSet<String>| {
         let uses: BTreeSet<String> = names
             .iter()
@@ -132,6 +135,7 @@ pub(crate) fn dependents(
             let mut names = BTreeSet::new();
             for f in *fields {
                 if let Some(t) = field_text(&ko.properties, f) {
+                    read_in_part |= t.len() > MAX_TEXT;
                     words(&t, &mut names);
                 }
             }
@@ -148,7 +152,7 @@ pub(crate) fn dependents(
         }
     }
     found.sort_by(|a, b| (&a.kind, a.koid).cmp(&(&b.kind, b.koid)));
-    let cut = found.len() > MAX_DEPENDENTS;
+    let cut = found.len() > MAX_DEPENDENTS || read_in_part;
     found.truncate(MAX_DEPENDENTS);
     Ok((found, cut))
 }
@@ -363,6 +367,10 @@ pub(crate) fn tool_ontology_history(k: &Kernel, args: &crate::J) -> Result<crate
                 "impact": impacts.remove(&ko.version).as_ref().map(record_json),
                 "decision": decisions.remove(&ko.version).as_ref().map(record_json),
             });
+            if entry["impact"].is_object() {
+                // uses are matched by the names a text holds, not by compiling it
+                entry["impact"]["dependents_found_by"] = serde_json::json!("name");
+            }
             if only.is_some() {
                 entry["definition"] = crate::helpers::value_to_json(&Value::Map(ko.properties));
             }

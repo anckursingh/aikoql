@@ -1330,7 +1330,12 @@ function ontologyHistoryDetail(el) {
     h += '<table><thead><tr><th>Breaks</th><th>Uses</th><th></th></tr></thead><tbody>';
     deps.forEach(x => { h += '<tr><td>'+esc(x.kind)+'</td><td class="mono" style="font-size:10px;">'+esc((x.uses || []).join(', '))+'</td><td><button class="btn btn-sec btn-sm" data-click="openInInspector" data-koid="'+esc(x.koid)+'">Inspect</button></td></tr>'; });
     h += '</tbody></table>';
-    if (im.dependents_truncated) h += '<div style="font-size:10px;color:var(--muted);">More objects use the changed elements than are listed.</div>';
+  }
+  if (im.dependents_truncated) h += '<div style="font-size:10px;color:var(--muted);">The list may be incomplete: more objects use the changed elements than are listed, or a long text was read only in part.</div>';
+  if (changes.some(c => c.kind !== 'added')) {
+    h += '<div style="font-size:10px;color:var(--muted);">'
+      + (deps.length ? '' : 'No saved object names a changed element. ')
+      + 'Uses are found by the names saved objects hold, not by compiling them, so one can be missed.</div>';
   }
   out.innerHTML = h;
 }
