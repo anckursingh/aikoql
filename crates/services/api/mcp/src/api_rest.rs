@@ -313,10 +313,9 @@ fn route_inner(
         }
         ("GET", p) if p.starts_with("/api/v1/evidence/") => {
             need_auth()?;
-            tool_evidence_pack(
-                k,
-                &json!({"framework": p.trim_start_matches("/api/v1/evidence/")}),
-            )
+            let mut a = args();
+            a["framework"] = json!(p.trim_start_matches("/api/v1/evidence/"));
+            tool_evidence_pack(k, &a)
         }
         ("GET", "/api/v1/list-programs") => {
             need_auth()?;

@@ -493,7 +493,6 @@ pub(crate) fn tool_evidence_pack(k: &Kernel, args: &J) -> Result<J, String> {
     let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
     let mut pack = json!({
         "framework": framework,
-        "audit_chain": hex(&audit),
         "journal_seq": seq,
         "object_inventory": {
             "total": heads.len(),
@@ -521,7 +520,10 @@ pub(crate) fn tool_evidence_pack(k: &Kernel, args: &J) -> Result<J, String> {
     // key alone (the message is the 32 audit-chain bytes). A signing server
     // also chains a signature onto every committed journal event — the
     // per-commit stream the auditor replays against the same public key.
-    if let Some(signer) = crate::AUDIT_SIGNER.get() {
+    // R68-F2: the signatures commit to the chain head and each event's hash,
+    // so a reader a property rule binds gets neither (as with the head itself)
+    let head_shown = !k.reader_bound(&subject_of(args));
+    if let Some(signer) = crate::AUDIT_SIGNER.get().filter(|_| head_shown) {
         if let Some(sig) = signer.sign(&audit).map_err(|e| e.to_string())? {
             pack["audit_signature"] = json!({
                 "algorithm": "ed25519",
@@ -546,6 +548,9 @@ pub(crate) fn tool_evidence_pack(k: &Kernel, args: &J) -> Result<J, String> {
         if !chain.is_empty() {
             pack["journal_signatures"] = json!(chain);
         }
+    }
+    if let Some(h) = audit_head_for(k, args, &audit) {
+        pack["audit_chain"] = json!(h);
     }
     Ok(pack)
 }
