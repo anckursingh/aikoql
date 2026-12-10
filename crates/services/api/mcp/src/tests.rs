@@ -2564,10 +2564,14 @@ fn r68_a_reader_a_rule_binds_never_sees_the_audit_head() {
         );
         let abi = crate::tools::admin::tool_abi_version(&k, args).unwrap();
         let audit = crate::tools::admin::tool_audit_report(&k, args).unwrap();
+        let mut pack_args = args.clone();
+        pack_args["framework"] = serde_json::json!("gdpr");
+        let pack = crate::tools::admin::tool_evidence_pack(&k, &pack_args).unwrap();
         for (tool, v, key) in [
             ("health", &health, "audit_hash"),
             ("abi_version", &abi, "head_audit_hash"),
             ("audit_report", &audit, "audit_chain"),
+            ("evidence_pack", &pack, "audit_chain"),
         ] {
             let h = head(v, key);
             if bound {
