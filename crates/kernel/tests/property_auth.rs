@@ -1502,3 +1502,33 @@ fn a_bound_reader_sees_extension_ids_and_links_but_no_free_text() {
     assert!(ext.contains_key("authority"), "{ext:?}");
     assert!(!ext.contains_key("comment"), "{ext:?}");
 }
+
+#[test]
+fn explain_and_trace_give_a_bound_reader_no_free_text() {
+    let k = mk();
+    let src = readable_by_bob(&k, &[("name", text("Alice"))]);
+    let mut d = DeriveRequest::new(bob(), "person");
+    d.properties.insert("name".into(), text("Alice"));
+    d.sources = vec![src];
+    d.operation = format!("op {CANARY}");
+    d.model = Some(format!("model {CANARY}"));
+    d.reason = Some(format!("why {CANARY}"));
+    d.evidence = vec![Evidence::new("src/hr.rs", EvidenceMethod::AgentAnalysis)
+        .with_location(format!("line of {CANARY}"))];
+    let id = k.derive(d).unwrap().koid;
+    let mut up = RememberRequest::create(bob(), meta("person", None));
+    up.koid = Some(id);
+    up.expected_version = Some(1);
+    up.properties.insert("name".into(), text("Alice"));
+    up.note = Some(format!("note {CANARY}"));
+    k.remember(up).unwrap();
+    deny(&k, "bob", "person", "properties", &["ssn"]);
+    let got = k.get(bob(), &id).unwrap();
+    assert!(!format!("{:?}", got.extensions).contains(CANARY), "{got:?}");
+    assert!(got.derivation().is_some_and(|d| d.sources == vec![src]));
+    let ex = k.explain(bob(), &id, None).unwrap();
+    assert!(!format!("{ex:?}").contains(CANARY), "explain: {ex:?}");
+    assert_eq!(ex.source.as_deref(), Some("src/hr.rs"));
+    let tr = k.trace(bob(), &id).unwrap();
+    assert!(!format!("{tr:?}").contains(CANARY), "trace: {tr:?}");
+}
