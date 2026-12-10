@@ -1106,6 +1106,10 @@ impl Kernel {
         self
     }
 
+    pub(crate) fn masked_scan_cap(&self) -> usize {
+        self.masked_scan_cap
+    }
+
     /// Lets ontology saves define one relationship name on two domains, instead of this build's
     /// [`SHARED_RELATIONSHIP_NAMES_WRITABLE`](crate::knowledge::ontology::SHARED_RELATIONSHIP_NAMES_WRITABLE).
     /// Tests use it to stand in for a server past that release floor.
