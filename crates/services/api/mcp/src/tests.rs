@@ -1793,6 +1793,45 @@ fn the_active_ontology_is_the_version_the_kernel_activated() {
     }
 }
 
+/// R68-06: a wire call never gets the process's internal subject (held to no property rule),
+/// whatever it sends: only `Subject::internal`, called by the server's own services, sets it.
+#[test]
+fn no_wire_call_becomes_the_internal_subject() {
+    let keys = [
+        "subject",
+        "roles",
+        "tenant",
+        "internal",
+        "is_internal",
+        "trust",
+    ];
+    let values = [
+        serde_json::json!(true),
+        serde_json::json!("internal"),
+        serde_json::json!("system"),
+        serde_json::json!(["admin", "internal", "system"]),
+        serde_json::json!({"internal": true}),
+        serde_json::json!(1),
+    ];
+    let mut seed = 0x2545_F491_4F6C_DD1Du64;
+    for _ in 0..500 {
+        let mut args = serde_json::Map::new();
+        for key in keys {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            if seed.is_multiple_of(2) {
+                args.insert(
+                    key.into(),
+                    values[(seed >> 8) as usize % values.len()].clone(),
+                );
+            }
+        }
+        let args = serde_json::Value::Object(args);
+        assert!(!crate::session::subject_of(&args).is_internal(), "{args}");
+    }
+}
+
 #[test]
 fn selection_is_deterministic_on_equal_commit_ts() {
     use crate::http::select_active;
