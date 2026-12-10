@@ -882,6 +882,17 @@ pub(crate) fn tool_discover_ontology(k: &Kernel, args: &J) -> Result<J, String> 
         classification: None,
     });
     publication.note = Some("Auto-discovered from stored Knowledge Objects".into());
+    // the server checks a save runs, reported: discovery describes what is stored, so what the
+    // sources' schemas or the caller's property rules say about it never refuses it
+    let mut found = def.diagnostics();
+    found.extend(crate::sources::checks::check(
+        k,
+        &subject,
+        tenant.as_deref(),
+        &def,
+    )?);
+    crate::observability::record_ontology_findings(&found);
+    let warnings: Vec<String> = found.iter().map(ToString::to_string).collect();
     publication.decision.kind = "rediscover".into();
     publication.decision.policy = "discovery".into();
     publication.dependents = dependents;
@@ -897,6 +908,7 @@ pub(crate) fn tool_discover_ontology(k: &Kernel, args: &J) -> Result<J, String> 
     out["semantic_version"] = json!(r.semantic_version);
     out["impact"] = json!(r.impact.to_hex());
     out["decision"] = json!(r.decision.to_hex());
+    out["warnings"] = json!(warnings);
     Ok(out)
 }
 
