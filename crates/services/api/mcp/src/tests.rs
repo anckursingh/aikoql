@@ -1416,7 +1416,7 @@ pub(crate) fn m2_kernel(tag: &str) -> crate::Kernel {
 fn m2_put(k: &crate::Kernel, ty: &str, tenant: Option<&str>) {
     let mut a = serde_json::json!({
         "subject": "admin", "roles": ["admin"], "type_name": ty,
-        "properties": {"case_id": ty},
+        "properties": {"case_id": ty}, "visibility": "shared",
     });
     if let Some(t) = tenant {
         a["tenant"] = serde_json::json!(t);

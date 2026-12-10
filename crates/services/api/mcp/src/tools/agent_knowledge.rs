@@ -706,8 +706,15 @@ fn discovery_subject(tenant: &Option<String>) -> Subject {
 
 /// May discovery read `ko`? A tenant scope is confined by the kernel; with no tenant named, only the
 /// platform view reads every tenant, and anyone else the untenanted rows.
-fn discovery_sees(args: &J, tenant: &Option<String>, ko: &KnowledgeObject) -> bool {
-    tenant.is_some() || ko.metadata.tenant.is_none() || platform_caller(args)
+/// Anyone but the platform view must also be able to read the object itself: discovery reads
+/// unmasked (for property names), but never counts or names an object its caller may not see.
+fn discovery_sees(k: &Kernel, args: &J, tenant: &Option<String>, ko: &KnowledgeObject) -> bool {
+    if platform_caller(args) {
+        return true;
+    }
+    (tenant.is_some() || ko.metadata.tenant.is_none())
+        && k.get(KnowledgeContext::from(subject_of(args)), &ko.koid)
+            .is_ok()
 }
 
 pub(crate) fn tool_discover_schema(k: &Kernel, args: &J) -> Result<J, String> {
@@ -723,7 +730,7 @@ pub(crate) fn tool_discover_schema(k: &Kernel, args: &J) -> Result<J, String> {
         if let Some(ko) = k
             .get(KnowledgeContext::from(subject.clone()), koid)
             .ok()
-            .filter(|ko| discovery_sees(args, &tenant, ko))
+            .filter(|ko| discovery_sees(k, args, &tenant, ko))
         {
             *type_counts
                 .entry(ko.metadata.type_name.clone())
@@ -765,7 +772,7 @@ pub(crate) fn tool_discover_ontology(k: &Kernel, args: &J) -> Result<J, String> 
             continue;
         }
         if let Ok(ko) = k.get(KnowledgeContext::from(subject.clone()), koid) {
-            if discovery_sees(args, &tenant, &ko) {
+            if discovery_sees(k, args, &tenant, &ko) {
                 kos.push(ko);
             }
         }
