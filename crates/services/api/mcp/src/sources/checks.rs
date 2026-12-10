@@ -789,6 +789,37 @@ mod tests {
         });
     }
 
+    /// Rediscovery publishes through the same server checks a save runs: a discovered mapping to
+    /// a container the source's recorded schema does not have is reported. Discovery describes
+    /// what is stored, so it is a warning there, never a refusal.
+    #[test]
+    fn rediscovery_reports_what_the_server_checks_find() {
+        let _serial = crate::http::ontology_serial();
+        let k = kernel();
+        with_test_sources(vec![sqlite_source("crm", None)], vec![], || {
+            record_snapshot(&k, &sqlite_source("crm", None), &crm()).unwrap();
+            let mut r = aikoql_kernel::RememberRequest::create(
+                aikoql_kernel::KnowledgeContext::new(Subject::with_roles("alice", &["admin"])),
+                aikoql_kernel::Metadata {
+                    type_name: "invoices".into(),
+                    tenant: None,
+                    schema_version: 1,
+                    tags: vec!["source:crm".into()],
+                },
+            );
+            r.properties
+                .insert("total".into(), aikoql_kernel::Value::Int(3));
+            k.remember(r).unwrap();
+            let out = crate::tools::tool_discover_ontology(
+                &k,
+                &json!({"subject": "alice", "roles": ["admin"]}),
+            )
+            .expect("rediscovery publishes");
+            assert_eq!(out["saved"], true, "{out}");
+            assert!(warnings(&out).contains("ONT-MAP-001"), "{out}");
+        });
+    }
+
     #[test]
     fn a_kernel_warning_is_reported_by_the_save() {
         // a save republishes the process-wide ontology slot; taken before the sources lock, as elsewhere
