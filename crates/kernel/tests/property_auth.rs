@@ -1506,6 +1506,16 @@ fn a_bound_reader_sees_extension_ids_and_links_but_no_free_text() {
     assert!(ext.contains_key("authority"), "{ext:?}");
     assert!(!ext.contains_key("comment"), "{ext:?}");
     assert!(!ext.contains_key("resolution_rationale"), "{ext:?}");
+    // the kernel's records still read as records: an invalidated object never looks live
+    let (seen, full) = (k.get(bob(), &id).unwrap(), k.get(admin(), &id).unwrap());
+    assert!(seen.invalidation().is_some(), "{ext:?}");
+    let hist = |ko: &KnowledgeObject| match ko.extensions.get("epistemic_history") {
+        Some(Value::List(xs)) => xs.len(),
+        _ => 0,
+    };
+    assert_eq!(hist(&seen), hist(&full));
+    assert_eq!(seen.evidence().len(), full.evidence().len());
+    assert!(!format!("{:?}", k.prove(bob(), &id).unwrap()).contains(CANARY));
 }
 
 #[test]
