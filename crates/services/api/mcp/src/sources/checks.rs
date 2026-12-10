@@ -897,6 +897,114 @@ mod tests {
         }
     }
 
+    /// What the draft makes of a source is never refused by the column-type check: for every
+    /// type spelling a provider records, the property type the draft gives the column holds it.
+    #[test]
+    fn a_drafted_ontology_never_breaks_its_own_column_types() {
+        let types = [
+            "integer",
+            "bigint",
+            "smallint",
+            "numeric(10,2)",
+            "numeric",
+            "double precision",
+            "real",
+            "text",
+            "character varying(40)",
+            "boolean",
+            "date",
+            "timestamp with time zone",
+            "timestamp without time zone",
+            "jsonb",
+            "json",
+            "uuid",
+            "bytea",
+            "text[]",
+            "integer[]",
+            "interval",
+            "INTEGER",
+            "TEXT",
+            "REAL",
+            "BLOB",
+            "NUMERIC",
+            "Int64",
+            "UInt8",
+            "Float64",
+            "Decimal(18, 4)",
+            "String",
+            "Nullable(String)",
+            "LowCardinality(String)",
+            "DateTime",
+            "DateTime64(3)",
+            "Date",
+            "Array(Int32)",
+            "Bool",
+            "Enum8('a' = 1)",
+            "Int32",
+            "Int64|String",
+            "String",
+            "Double",
+            "Decimal128",
+            "Boolean",
+            "ObjectId",
+            "Timestamp",
+            "Object",
+            "Array",
+            "Long",
+            "Double|Long",
+            "StringArray",
+            "LocalDateTime",
+            "Point",
+            "Null",
+            "Any",
+        ];
+        let meta = ConnectorMetadata {
+            connector_type: "postgres".into(),
+            label: "crm".into(),
+            containers: vec![ContainerInfo {
+                name: "everything".into(),
+                fields: types
+                    .iter()
+                    .enumerate()
+                    .map(|(i, t)| FieldInfo {
+                        name: format!("c{i}"),
+                        data_type: t.to_string(),
+                        nullable: true,
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let draft = aikoql_ingestion::definition_from_sources(
+            &[aikoql_ingestion::SourceInput {
+                name: "crm",
+                kind: "postgres",
+                meta: &meta,
+            }],
+            &[],
+        );
+        let props =
+            crate::helpers::parse_properties(&json!({"properties": draft.definition})).unwrap();
+        let def = OntologyDef::from_property_map(&props).unwrap();
+        let broken: Vec<String> = meta.containers[0]
+            .fields
+            .iter()
+            .filter_map(|f| {
+                let pd = def.property_defs.get(&f.name)?;
+                (fit(&f.data_type, pd) == Fit::Breaks)
+                    .then(|| format!("{} -> {} {:?}", f.data_type, pd.value_type, pd.decimal))
+            })
+            .collect();
+        assert!(broken.is_empty(), "{broken:#?}");
+        let found = run(vec![(sqlite_source("crm", None), Some(meta))], None, &def);
+        assert!(
+            !found.iter().any(|(c, _, _)| c == "ONT-MAP-005"),
+            "{found:?}"
+        );
+    }
+
     /// A save refuses a new mapping whose column cannot hold the property, and warns where the
     /// column's type does not say; a renamed and a passed-through column are both read.
     #[test]
