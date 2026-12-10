@@ -346,7 +346,9 @@ pub(crate) fn handle_message(
         "notifications/subscribe" => {
             drop(out); // release lock before subscription setup
             let params = msg.get("params").cloned().unwrap_or(J::Null);
-            let result = notification_subscribe(k, sub_ids, stdout, &params);
+            let result = platform_stream(session, "notifications/subscribe").and_then(|()| {
+                notification_subscribe(k, sub_ids, stdout, &params, &sub_scope(session))
+            });
             let mut out = stdout.lock().unwrap(); // justified: Mutex poison is unrecoverable
             if let Some(id) = id {
                 let frame = match result {
@@ -358,7 +360,8 @@ pub(crate) fn handle_message(
         }
         "notifications/unsubscribe" => {
             let params = msg.get("params").cloned().unwrap_or(J::Null);
-            let result = notification_unsubscribe(k, sub_ids, &params);
+            let result = platform_stream(session, "notifications/unsubscribe")
+                .and_then(|()| notification_unsubscribe(k, sub_ids, &params, &sub_scope(session)));
             if let Some(id) = id {
                 let frame = match result {
                     Ok(res) => json!({"jsonrpc":"2.0","id":id,"result":res}),
@@ -369,7 +372,8 @@ pub(crate) fn handle_message(
         }
         "notifications/ack" => {
             let params = msg.get("params").cloned().unwrap_or(J::Null);
-            let result = notification_ack(k, &params);
+            let result = platform_stream(session, "notifications/ack")
+                .and_then(|()| notification_ack(k, &params, &sub_scope(session)));
             if let Some(id) = id {
                 let frame = match result {
                     Ok(res) => json!({"jsonrpc":"2.0","id":id,"result":res}),
@@ -400,7 +404,13 @@ pub(crate) fn handle_message(
         "resources/subscribe" => {
             drop(out); // release lock before subscription setup
             let params = msg.get("params").cloned().unwrap_or(J::Null);
-            let result = crate::resources::resources_subscribe(k, sub_ids, stdout, &params);
+            let result = crate::resources::resources_subscribe(
+                k,
+                sub_ids,
+                stdout,
+                &params,
+                &sub_scope(session),
+            );
             let mut out = stdout.lock().unwrap(); // justified: Mutex poison is unrecoverable
             if let Some(id) = id {
                 let frame = match result {
@@ -412,7 +422,8 @@ pub(crate) fn handle_message(
         }
         "resources/unsubscribe" => {
             let params = msg.get("params").cloned().unwrap_or(J::Null);
-            let result = crate::resources::resources_unsubscribe(k, sub_ids, &params);
+            let result =
+                crate::resources::resources_unsubscribe(k, sub_ids, &params, &sub_scope(session));
             if let Some(id) = id {
                 let frame = match result {
                     Ok(res) => json!({"jsonrpc":"2.0","id":id,"result":res}),
@@ -425,7 +436,7 @@ pub(crate) fn handle_message(
             drop(out); // release lock before subscription setup
             let params = msg.get("params").cloned().unwrap_or(J::Null);
             let params = inject_for_session(&params, session); // R9/PRR-2: session identity
-            let result = koql_subscribe(k, sub_ids, stdout, &params);
+            let result = koql_subscribe(k, sub_ids, stdout, &params, &sub_scope(session));
             let mut out = stdout.lock().unwrap(); // justified: Mutex poison is unrecoverable
             if let Some(id) = id {
                 let frame = match result {
@@ -437,7 +448,7 @@ pub(crate) fn handle_message(
         }
         "koql/unsubscribe" => {
             let params = msg.get("params").cloned().unwrap_or(J::Null);
-            let result = koql_unsubscribe(k, sub_ids, &params);
+            let result = koql_unsubscribe(k, sub_ids, &params, &sub_scope(session));
             if let Some(id) = id {
                 let frame = match result {
                     Ok(res) => json!({"jsonrpc":"2.0","id":id,"result":res}),
@@ -481,6 +492,7 @@ pub(crate) fn notification_subscribe(
     sub_ids: &mut HashSet<String>,
     stdout: &Arc<Mutex<impl Write + Send + 'static>>,
     params: &J,
+    scope: &str,
 ) -> ToolResult {
     let id = params
         .get("id")
@@ -488,11 +500,12 @@ pub(crate) fn notification_subscribe(
         .ok_or((-32602, "missing subscription id".to_string()))?
         .to_string();
     let filter = parse_event_filter(params)?;
+    let key = format!("{scope}{id}");
     let rx = k
-        .subscribe(id.clone(), filter)
+        .subscribe(key.clone(), filter)
         .map_err(|e| (-32603, e.to_string()))?;
     // Replay missed events before the subscription becomes live.
-    let replayed = k.replay(&id).map_err(|e| (-32603, e.to_string()))?;
+    let replayed = k.replay(&key).map_err(|e| (-32603, e.to_string()))?;
     {
         let mut out = stdout.lock().unwrap(); // justified: Mutex poison is unrecoverable
         for ke in &replayed {
@@ -522,21 +535,22 @@ pub(crate) fn notification_subscribe(
             );
         }
     });
-    sub_ids.insert(id);
+    sub_ids.insert(key);
     Ok(json!({"subscribed": true, "replayed": replayed.len()}))
 }
 pub(crate) fn notification_unsubscribe(
     k: &Kernel,
     sub_ids: &mut HashSet<String>,
     params: &J,
+    scope: &str,
 ) -> ToolResult {
     let id = params
         .get("id")
         .and_then(|x| x.as_str())
-        .ok_or((-32602, "missing subscription id".to_string()))?
-        .to_string();
-    k.unsubscribe(&id).map_err(|e| (-32603, e.to_string()))?;
-    sub_ids.remove(&id);
+        .ok_or((-32602, "missing subscription id".to_string()))?;
+    let key = format!("{scope}{id}");
+    k.unsubscribe(&key).map_err(|e| (-32603, e.to_string()))?;
+    sub_ids.remove(&key);
     Ok(json!({}))
 }
 
@@ -549,6 +563,7 @@ pub(crate) fn koql_subscribe(
     sub_ids: &mut HashSet<String>,
     stdout: &Arc<Mutex<impl Write + Send + 'static>>,
     params: &J,
+    scope: &str,
 ) -> ToolResult {
     let sub_id = params
         .get("sub_id")
@@ -565,9 +580,10 @@ pub(crate) fn koql_subscribe(
         .unwrap_or("query-user")
         .to_string();
     let caller = subject_of(params);
+    let scoped = format!("{scope}{sub_id}");
     let ls = crate::tools::live_query::live_query_stream(
         k,
-        &sub_id,
+        &scoped,
         query,
         &subject,
         &caller.roles,
@@ -592,7 +608,7 @@ pub(crate) fn koql_subscribe(
     });
     // Store the full kernel key (koql: prefix), like resources does, so
     // session teardown (HttpSession::close) unsubscribes it.
-    sub_ids.insert(format!("koql:{sub_id}"));
+    sub_ids.insert(format!("koql:{scoped}"));
     Ok(json!({"subscribed": true, "sub_id": sub_id, "results": ls.results}))
 }
 
@@ -600,18 +616,19 @@ pub(crate) fn koql_unsubscribe(
     k: &Kernel,
     sub_ids: &mut HashSet<String>,
     params: &J,
+    scope: &str,
 ) -> ToolResult {
     let sub_id = params
         .get("sub_id")
         .and_then(|s| s.as_str())
         .ok_or((-32602, "missing sub_id".to_string()))?
         .to_string();
-    k.unsubscribe(&format!("koql:{sub_id}"))
+    k.unsubscribe(&format!("koql:{scope}{sub_id}"))
         .map_err(|e| (-32603, e.to_string()))?;
-    sub_ids.remove(&format!("koql:{sub_id}"));
+    sub_ids.remove(&format!("koql:{scope}{sub_id}"));
     Ok(json!({"unsubscribed": true, "sub_id": sub_id}))
 }
-pub(crate) fn notification_ack(k: &Kernel, params: &J) -> ToolResult {
+pub(crate) fn notification_ack(k: &Kernel, params: &J, scope: &str) -> ToolResult {
     let id = params
         .get("id")
         .and_then(|x| x.as_str())
@@ -620,9 +637,48 @@ pub(crate) fn notification_ack(k: &Kernel, params: &J) -> ToolResult {
         .get("seq")
         .and_then(|x| x.as_u64())
         .ok_or((-32602, "missing seq".to_string()))?;
-    k.ack(id, seq).map_err(|e| (-32603, e.to_string()))?;
+    k.ack(&format!("{scope}{id}"), seq)
+        .map_err(|e| (-32603, e.to_string()))?;
     Ok(json!({}))
 }
+/// R68-F1: the kernel's subscription ids are one namespace. A network
+/// session's ids are prefixed with its principal (agent and tenant,
+/// length-delimited), so another principal can neither take over a stream
+/// nor stop or ack it; the same principal still resumes its own durable
+/// subscription from a new session. The local operator (stdio) is unscoped.
+pub(crate) fn sub_scope(session: &McpSession) -> String {
+    match session.trust_mode {
+        TrustMode::Stdio => String::new(),
+        TrustMode::Tcp => {
+            let tenant = session.tenant.as_deref().unwrap_or("");
+            format!(
+                "tcp:{}:{}{}:{}:",
+                session.agent_id.len(),
+                session.agent_id,
+                tenant.len(),
+                tenant
+            )
+        }
+    }
+}
+
+/// R68-F1: `notifications/*` streams and replays every write in the store
+/// (koid, actor, note, audit hash), unfiltered by tenant or property policy.
+/// Over the network only a platform admin (admin role, no tenant) may use it.
+fn platform_stream(session: &McpSession, method: &str) -> Result<(), (i64, String)> {
+    let admin = session.roles.iter().any(|r| r == "admin") && session.tenant.is_none();
+    if session.trust_mode == TrustMode::Stdio || admin {
+        return Ok(());
+    }
+    Err((
+        -32001,
+        format!(
+            "{method} streams every write in the store: only a platform admin \
+             (the admin role, no tenant) may use it over the network"
+        ),
+    ))
+}
+
 pub(crate) fn parse_event_filter(args: &J) -> Result<EventFilter, (i64, String)> {
     let koid = args
         .get("koid")
@@ -647,5 +703,77 @@ pub(crate) fn parse_event_kind(s: &str) -> Option<EventKind> {
         "claim_asserted" => Some(EventKind::ClaimAsserted),
         "audit" => Some(EventKind::Audit),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod sub_scope_tests {
+    use super::*;
+
+    fn tcp(agent: &str, tenant: Option<&str>) -> McpSession {
+        McpSession {
+            agent_id: agent.into(),
+            tenant: tenant.map(String::from),
+            trust_mode: TrustMode::Tcp,
+            ..Default::default()
+        }
+    }
+
+    /// Two different principals never share a kernel key, whatever ids they
+    /// choose: the parts are length-delimited, so no agent, tenant or id can
+    /// be crafted to read as another principal's.
+    #[test]
+    fn principals_never_share_a_subscription_key() {
+        let crafted = [
+            ("a", None, "tcp:1:b0::x"),
+            ("a:1", None, "x"),
+            ("a", Some(":1"), "x"),
+            ("a1", None, ":x"),
+            ("a", Some("1"), "x"),
+            ("", Some("a"), "x"),
+            ("a", Some(""), "x"),
+        ];
+        let mut seen = std::collections::HashMap::new();
+        let mut check = |agent: &str, tenant: Option<&str>, id: &str| {
+            let principal = (agent.to_string(), tenant.unwrap_or("").to_string());
+            let key = format!("{}{id}", sub_scope(&tcp(agent, tenant)));
+            if let Some((other, other_id)) =
+                seen.insert(key.clone(), (principal.clone(), id.to_string()))
+            {
+                assert!(
+                    other == principal && other_id == id,
+                    "{key:?} is both {other:?}/{other_id:?} and {principal:?}/{id:?}"
+                );
+            }
+        };
+        for (a, t, id) in crafted {
+            check(a, t, id);
+        }
+        // seeded: random short names over the delimiter alphabet
+        let mut x: u64 = 0x5eed_68f1;
+        let mut next = || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        let alphabet = b"a1:t";
+        let word = |n: &mut dyn FnMut() -> u64| -> String {
+            let len = (n() % 4) as usize;
+            (0..len)
+                .map(|_| alphabet[(n() % 4) as usize] as char)
+                .collect()
+        };
+        for _ in 0..5000 {
+            let (a, t, id) = (word(&mut next), word(&mut next), word(&mut next));
+            let tenant = if next() % 2 == 0 {
+                None
+            } else {
+                Some(t.as_str())
+            };
+            check(&a, tenant, &id);
+        }
+        // the local operator is unscoped, as before
+        assert_eq!(sub_scope(&McpSession::default()), "");
     }
 }

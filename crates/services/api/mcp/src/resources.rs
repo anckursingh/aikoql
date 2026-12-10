@@ -132,6 +132,7 @@ pub(crate) fn resources_subscribe(
     sub_ids: &mut HashSet<String>,
     out: &Arc<Mutex<impl Write + Send + 'static>>,
     params: &J,
+    scope: &str,
 ) -> Result<J, (i64, String)> {
     let uri = params
         .get("uri")
@@ -140,7 +141,7 @@ pub(crate) fn resources_subscribe(
         .to_string();
     let filter = resource_filter(&uri)?;
     // res: prefix keeps the id namespace separate from notifications'
-    let id = format!("res:{uri}");
+    let id = format!("res:{scope}{uri}");
     let rx = k
         .subscribe(id.clone(), filter)
         .map_err(|e| (-32603, e.to_string()))?;
@@ -167,12 +168,13 @@ pub(crate) fn resources_unsubscribe(
     k: &Kernel,
     sub_ids: &mut HashSet<String>,
     params: &J,
+    scope: &str,
 ) -> Result<J, (i64, String)> {
     let uri = params
         .get("uri")
         .and_then(|u| u.as_str())
         .ok_or((-32602, "missing uri".to_string()))?;
-    let id = format!("res:{uri}");
+    let id = format!("res:{scope}{uri}");
     k.unsubscribe(&id).map_err(|e| (-32603, e.to_string()))?;
     sub_ids.remove(&id);
     Ok(json!({}))
