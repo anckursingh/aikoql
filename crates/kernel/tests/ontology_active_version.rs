@@ -300,3 +300,48 @@ fn a_retried_publication_returns_its_first_outcome() {
     );
     assert_eq!(active(&k, &first).version, 1);
 }
+
+#[test]
+fn after_a_restart_the_active_version_and_its_ontology_still_agree() {
+    // a publication is one atomic commit (a kill mid-commit is crash_kill.rs's d05); here the
+    // committed pair and the retry key survive a reopen of a disk store
+    let dir = std::env::temp_dir().join(format!(
+        "aikoql_active_reopen_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let open = || {
+        Kernel::open(
+            Arc::new(aikoql_storage_v2::AikoqlStorageEngineV2::open(&dir).expect("open store")),
+            Arc::new(ManualClock::new(10_000)),
+            0xC0FFEE,
+        )
+        .unwrap()
+    };
+    let mut second = publication(None, None, 1, &with_class("Refund"));
+    second.idempotency_key = Some("save-2".into());
+    let (one, two) = {
+        let k = open();
+        let one = k
+            .publish_ontology(publication(None, None, 0, &shop()))
+            .unwrap();
+        second.koid = Some(one.koid);
+        let two = k.publish_ontology(second.clone()).unwrap();
+        (one, two)
+    };
+    let k = open();
+    let a = active(&k, &two);
+    let head = k.get(admin(None), &one.koid).unwrap();
+    assert_eq!((a.ontology, a.version, a.generation), (one.koid, 2, 2));
+    assert_eq!(head.version, a.version);
+    assert_eq!(
+        k.publish_ontology(second).unwrap(),
+        two,
+        "the retry key survives"
+    );
+    drop(k);
+    let _ = std::fs::remove_dir_all(&dir);
+}
