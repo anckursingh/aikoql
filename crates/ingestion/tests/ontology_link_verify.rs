@@ -735,3 +735,94 @@ fn many_text_keys_are_checked_within_the_deadline() {
     // generous for slow runners; rebuilding the key sets per candidate took 4.9 s here (debug)
     assert!(took < Duration::from_secs(3), "{took:?}");
 }
+
+/// Answers from a parent key set it holds, as an engine would.
+struct Keys(std::collections::BTreeSet<String>, usize);
+
+impl KeyProbe for Keys {
+    fn probe(&mut self, _: &str, _: &[String], tuples: &[Vec<String>], _: u64) -> Probed {
+        self.1 += 1;
+        Probed::Found(tuples.iter().filter(|t| self.0.contains(&t[0])).count() as u64)
+    }
+}
+
+fn child(values: &[&str]) -> KeptRows {
+    rows(
+        &["order_id", "customer_id"],
+        values
+            .iter()
+            .enumerate()
+            .map(|(i, v)| vec![Some(i.to_string()), Some(v.to_string())])
+            .collect(),
+        true,
+    )
+}
+
+fn verdict(v: &aikoql_ingestion::Verified) -> (LinkStatus, Option<String>) {
+    let l = v.links.iter().chain(&v.rejected).next().unwrap();
+    let d = l.detail.as_ref().unwrap();
+    (d.status, d.reason.clone())
+}
+
+#[test]
+fn a_rejection_whose_misses_are_only_placeholders_says_so_and_stays_rejected() {
+    let real = ["1", "2", "3", "4", "5", "6", "7", "8", "9"];
+    let with = |extra: &[&'static str]| -> Vec<&'static str> {
+        real.iter().chain(extra).copied().collect()
+    };
+    // in memory: a parent read in full
+    let parent = rows(&["customer_id"], ints(1..21), true);
+    for (extra, reason) in [
+        (&["0", "-1"][..], "placeholder"),
+        (&["", " "][..], "placeholder"),
+        (&["9999", "0"][..], "dangling"),
+    ] {
+        let case = Case::new(orders())
+            .keep("customers", parent.clone())
+            .keep("orders", child(&with(extra)));
+        let v = case.verify(&mut Fake::new(Probed::Found(0)));
+        assert_eq!(
+            verdict(&v),
+            (LinkStatus::Rejected, Some(reason.into())),
+            "{extra:?}"
+        );
+    }
+    // by the engine: the parent was read only in part, so the probe asks again without the placeholders
+    for (extra, reason, asked) in [
+        (&["0", "-1"][..], "placeholder", 2),
+        (&["9999", "8888"][..], "dangling", 1),
+    ] {
+        let case = Case::new(orders())
+            .keep("customers", rows(&["customer_id"], ints(1..3), false))
+            .keep("orders", child(&with(extra)));
+        let mut probe = Keys((1..=100).map(|i| i.to_string()).collect(), 0);
+        let v = case.verify(&mut probe);
+        assert_eq!(
+            (verdict(&v), probe.1),
+            ((LinkStatus::Rejected, Some(reason.into())), asked),
+            "{extra:?}"
+        );
+    }
+}
+
+#[test]
+fn a_few_values_found_are_too_few_to_verify() {
+    let parent = rows(&["customer_id"], ints(1..21), true);
+    let few = Case::new(orders())
+        .keep("customers", parent.clone())
+        .keep("orders", child(&["1", "2", "3", "4", "5"]));
+    // at a 10% threshold one miss in fewer than ten values would decide the verdict alone
+    assert_eq!(
+        verdict(&few.verify(&mut Fake::new(Probed::Found(0)))),
+        (LinkStatus::Unverified, Some("few_values".into()))
+    );
+    let ten: Vec<String> = (1..=10).map(|i| i.to_string()).collect();
+    let enough = Case::new(orders()).keep("customers", parent).keep(
+        "orders",
+        child(&ten.iter().map(String::as_str).collect::<Vec<_>>()),
+    );
+    assert_eq!(
+        verdict(&enough.verify(&mut Fake::new(Probed::Found(0)))),
+        (LinkStatus::Verified, None)
+    );
+}
