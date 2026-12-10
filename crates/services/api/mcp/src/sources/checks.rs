@@ -356,11 +356,164 @@ pub(crate) enum Fit {
 }
 
 pub(crate) fn fit(data_type: &str, pd: &aikoql_kernel::knowledge::ontology::PropertyDef) -> Fit {
-    match (data_type.is_empty(), pd.value_type.is_empty()) {
-        (true, _) => Fit::Unknown,
-        (_, true) => Fit::Breaks,
-        _ => Fit::Fits,
+    use Family::*;
+    let Some(want) = Want::of(pd) else {
+        // a property type this server does not know is not judged
+        return Fit::Fits;
+    };
+    let fits = |ok: bool| if ok { Fit::Fits } else { Fit::Breaks };
+    match (family(data_type), want) {
+        (Unknown, _) => Fit::Unknown,
+        // dates kept as text (SQLite has no date type): the values decide, not the column
+        (Text, Want::Timestamp) => Fit::Unknown,
+        (Text, w) => fits(w == Want::Text),
+        (Int, w) => fits(match w {
+            Want::Int | Want::Float => true,
+            Want::Decimal(p, s) => p.saturating_sub(s) >= 19,
+            _ => false,
+        }),
+        (Float, w) => fits(w == Want::Float),
+        (Decimal(Some((p, s))), Want::Decimal(wp, ws)) => fits(ws >= s && wp - ws >= p - s),
+        (Decimal(Some((p, s))), Want::Int) => fits(s == 0 && p <= 18),
+        (Decimal(None), Want::Decimal(..) | Want::Int) => Fit::Unknown,
+        (Decimal(_), _) => Fit::Breaks,
+        (Bool, w) => fits(w == Want::Bool),
+        (Date | Timestamp, w) => fits(w == Want::Timestamp),
+        (Json, w) => fits(w == Want::Json),
+        (Bytes, _) => Fit::Breaks,
     }
+}
+
+/// What a property's type takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Want {
+    Int,
+    Float,
+    /// `(precision, scale)`.
+    Decimal(u32, u32),
+    Text,
+    Bool,
+    Timestamp,
+    Json,
+}
+
+impl Want {
+    fn of(pd: &aikoql_kernel::knowledge::ontology::PropertyDef) -> Option<Want> {
+        Some(match (pd.value_type.as_str(), pd.decimal) {
+            ("Int" | "Float", Some((p, s))) => Want::Decimal(p, s.min(p)),
+            ("Int", None) => Want::Int,
+            ("Float", None) => Want::Float,
+            ("Text", _) => Want::Text,
+            ("Bool", _) => Want::Bool,
+            ("DateTime", _) => Want::Timestamp,
+            ("Json", _) => Want::Json,
+            _ => return None,
+        })
+    }
+}
+
+/// What a provider's column type holds, from how the provider spells it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Family {
+    Int,
+    Float,
+    /// `(precision, scale)` when the type states them.
+    Decimal(Option<(u32, u32)>),
+    Text,
+    Bool,
+    Date,
+    Timestamp,
+    /// Documents, maps and arrays.
+    Json,
+    Bytes,
+    /// Several types (a schemaless field), none, or one this server does not know.
+    Unknown,
+}
+
+fn family(data_type: &str) -> Family {
+    let t = data_type.trim().to_ascii_lowercase();
+    let members: Vec<Family> = t.split('|').map(|m| scalar(m.trim())).collect();
+    match members.split_first() {
+        Some((first, rest)) if rest.iter().all(|m| m == first) => *first,
+        _ => Family::Unknown,
+    }
+}
+
+fn scalar(t: &str) -> Family {
+    use Family::*;
+    // ClickHouse wrappers say nothing about what a value is
+    for wrapper in ["nullable(", "lowcardinality("] {
+        if let Some(inner) = t.strip_prefix(wrapper).and_then(|r| r.strip_suffix(')')) {
+            return scalar(inner.trim());
+        }
+    }
+    let starts = |ps: &[&str]| ps.iter().any(|p| t.starts_with(p));
+    if t.is_empty() || t == "null" || t == "any" || t.starts_with("interval") {
+        Unknown
+    } else if starts(&["array", "json", "object", "map(", "tuple(", "document"])
+        || t.ends_with("[]")
+        || t.ends_with("array")
+        || t == "list"
+    {
+        Json
+    } else if starts(&["bytea", "blob", "binary", "varbinary", "bytes", "bindata"]) {
+        Bytes
+    } else if starts(&["bool"]) {
+        Bool
+    } else if starts(&["numeric", "decimal"]) {
+        Decimal(precision(t))
+    } else if starts(&["double", "float", "real"]) {
+        Float
+    } else if starts(&[
+        "int",
+        "uint",
+        "bigint",
+        "smallint",
+        "tinyint",
+        "mediumint",
+        "serial",
+        "bigserial",
+        "smallserial",
+        "long",
+    ]) {
+        Int
+    } else if starts(&["timestamp", "datetime", "localdatetime", "zoneddatetime"]) {
+        Timestamp
+    } else if t == "date" || t == "date32" {
+        Date
+    } else if starts(&[
+        "text",
+        "varchar",
+        "character",
+        "char",
+        "nvarchar",
+        "string",
+        "fixedstring",
+        "uuid",
+        "enum",
+        "citext",
+        "clob",
+        "tinytext",
+        "mediumtext",
+        "longtext",
+        "objectid",
+    ]) {
+        Text
+    } else {
+        Unknown
+    }
+}
+
+/// `(precision, scale)` of `numeric(p, s)` / `decimal(p)`, when stated.
+fn precision(t: &str) -> Option<(u32, u32)> {
+    let args = t.split_once('(')?.1.strip_suffix(')')?;
+    let mut nums = args.split(',').map(|n| n.trim().parse::<u32>());
+    let p = nums.next()?.ok()?;
+    let s = match nums.next() {
+        Some(n) => n.ok()?,
+        None => 0,
+    };
+    (nums.next().is_none() && s <= p).then_some((p, s))
 }
 
 /// Whether the column is known to be unique in some recorded copy of the container. Where the
@@ -805,8 +958,10 @@ mod tests {
 
     #[test]
     fn any_source_of_the_kind_may_hold_the_container() {
+        let mut invoices = table("invoices", &["id"]);
+        invoices.fields[0].data_type = "integer".into();
         let shop_db = ConnectorMetadata {
-            containers: vec![table("invoices", &["id"])],
+            containers: vec![invoices],
             ..crm()
         };
         let mut def = shop();

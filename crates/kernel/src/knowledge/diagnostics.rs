@@ -358,6 +358,20 @@ pub const DIAGNOSTIC_CODES: &[DiagnosticCode] = &[
         remediation: "map the physical type to the class once, or make its mappings equal apart from their source",
     },
     DiagnosticCode {
+        code: "ONT-MAP-005",
+        area: "MAP",
+        severity: Severity::Error,
+        summary: "a mapped column's type cannot hold every value of its property's type exactly",
+        remediation: "map a column of the property's type, or give the property the column's type",
+    },
+    DiagnosticCode {
+        code: "ONT-MAP-006",
+        area: "MAP",
+        severity: Severity::Warning,
+        summary: "a mapped column's recorded type does not say whether it holds its property's type",
+        remediation: "check the column's values, or give the column a single declared type in its source",
+    },
+    DiagnosticCode {
         code: "ONT-MAP-003",
         area: "MAP",
         severity: Severity::Warning,
