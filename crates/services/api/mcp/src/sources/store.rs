@@ -151,8 +151,39 @@ fn by_name(kos: Vec<KnowledgeObject>) -> BTreeMap<String, KnowledgeObject> {
         .collect()
 }
 
-/// Store each container's profile; an unchanged one writes nothing and one for a container no longer
-/// profiled is tombstoned. Returns how many profiles were written.
+/// What a profile measures; bumped when the profile code changes what it stores.
+const PROFILE_POLICY: &str = "profile/2";
+
+/// What a container's profile was measured against: the container's recorded schema, the profile code
+/// and the source settings that shape what a profile holds. A profile on any other basis is stale.
+/// The connection string is left out: it holds the source's secret.
+fn profile_basis(src: &SourceConfig, schema_hash: &str) -> String {
+    sha_hex(
+        &json!({
+            "schema": schema_hash,
+            "policy": PROFILE_POLICY,
+            "kind": format!("{:?}", src.kind),
+            "url_env": src.url_env,
+            "database": src.database,
+            "sample_limit": src.sample_limit,
+            "profile_max_bytes": src.profile_max_bytes,
+            "exclude": src.exclude,
+            "reveal": src.reveal,
+        })
+        .to_string(),
+    )
+}
+
+/// Each recorded container's schema hash, by name.
+fn schema_hashes(k: &Kernel, src: &SourceConfig) -> Result<BTreeMap<String, String>, String> {
+    Ok(owned(k, src, T_TABLE)?
+        .iter()
+        .filter_map(|ko| Some((text(ko, "name")?.to_string(), text(ko, "hash")?.to_string())))
+        .collect())
+}
+
+/// Store each container's profile with its basis; an unchanged one writes nothing and one for a
+/// container no longer profiled is tombstoned. Returns how many profiles were written.
 pub(crate) fn record_profiles(
     k: &Kernel,
     src: &SourceConfig,
@@ -160,12 +191,18 @@ pub(crate) fn record_profiles(
 ) -> Result<usize, String> {
     let _writer = WRITER.lock().unwrap_or_else(|e| e.into_inner());
     let mut existing = by_name(owned(k, src, T_PROFILE)?);
+    let schema = schema_hashes(k, src)?;
     let mut written = 0;
     for (name, p) in &profiles.containers {
         let body = serde_json::to_value(p).map_err(|e| e.to_string())?;
         let hash = sha_hex(&body.to_string());
+        let basis = profile_basis(src, schema.get(name).map_or("", String::as_str));
         let old = existing.remove(name);
-        if old.as_ref().and_then(|ko| text(ko, "hash")) == Some(hash.as_str()) {
+        let same = |ko: &KnowledgeObject, key: &str, v: &str| text(ko, key) == Some(v);
+        if old
+            .as_ref()
+            .is_some_and(|ko| same(ko, "hash", &hash) && same(ko, "basis", &basis))
+        {
             continue;
         }
         write(
@@ -173,7 +210,13 @@ pub(crate) fn record_profiles(
             src,
             T_PROFILE,
             old.as_ref(),
-            props_of(&json!({"source": src.name, "name": name, "hash": hash, "profile": body})),
+            props_of(&json!({
+                "source": src.name,
+                "name": name,
+                "hash": hash,
+                "basis": basis,
+                "profile": body,
+            })),
             "source profile recorded",
         )?;
         written += 1;
@@ -382,13 +425,20 @@ pub(crate) fn choose_links(
     Ok(out)
 }
 
-/// The stored profiles of the source, by container.
+/// The stored profiles of the source that are current, by container: measured against the schema
+/// recorded now, by this profile code, under the source's settings now. A stale one is left out.
 pub(crate) fn latest_profiles(
     k: &Kernel,
     src: &SourceConfig,
 ) -> Result<BTreeMap<String, super::introspect::Profiled>, String> {
+    let schema = schema_hashes(k, src)?;
     owned(k, src, T_PROFILE)?
         .iter()
+        .filter(|ko| {
+            let name = text(ko, "name").unwrap_or_default();
+            let basis = profile_basis(src, schema.get(name).map_or("", String::as_str));
+            text(ko, "basis") == Some(basis.as_str())
+        })
         .map(|ko| {
             let name = text(ko, "name").unwrap_or_default().to_string();
             match serde_json::from_value(json_of(ko, "profile")) {
@@ -653,9 +703,9 @@ mod tests {
             &s,
             T_PROFILE,
             None,
-            props_of(
-                &json!({"source": "crm", "name": "orders", "hash": "x", "profile": "garbage"}),
-            ),
+            // current, so it would be served: unreadable, it is an error
+            props_of(&json!({"source": "crm", "name": "orders", "hash": "x",
+                "basis": profile_basis(&s, ""), "profile": "garbage"})),
             "test",
         )
         .unwrap();
