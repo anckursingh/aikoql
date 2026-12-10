@@ -991,3 +991,177 @@ fn a_column_taking_a_canonical_name_is_major() {
         .insert("a_code".into(), "code".into());
     assert_eq!(level(&base, &earlier), Some(Level::Major));
 }
+
+/// Every text value anywhere in `v`, so a reference can be moved to another real target.
+fn texts(v: &Value, out: &mut std::collections::BTreeSet<String>) {
+    match v {
+        Value::Text(t) => {
+            out.insert(t.clone());
+        }
+        Value::List(l) => l.iter().for_each(|x| texts(x, out)),
+        Value::Map(m) => m.values().for_each(|x| texts(x, out)),
+        _ => {}
+    }
+}
+
+/// Values of the same shape as `v` with one leaf changed: text to another word the ontology or
+/// its enums use (or grown), a number stepped, a flag flipped, a list shortened.
+fn perturbations(v: &Value, words: &std::collections::BTreeSet<String>) -> Vec<Value> {
+    match v {
+        Value::Text(t) => words
+            .iter()
+            .filter(|w| *w != t)
+            .cloned()
+            .chain([format!("{t}x")])
+            .map(Value::Text)
+            .collect(),
+        Value::Int(i) => vec![Value::Int(i.wrapping_add(1))],
+        Value::Float(f) => vec![Value::Float(f + 1.0)],
+        Value::Bool(b) => vec![Value::Bool(!b)],
+        Value::List(l) => {
+            let mut out = vec![];
+            if !l.is_empty() {
+                out.push(Value::List(l[..l.len() - 1].to_vec()));
+            }
+            for (i, x) in l.iter().enumerate() {
+                for p in perturbations(x, words) {
+                    let mut l = l.clone();
+                    l[i] = p;
+                    out.push(Value::List(l));
+                }
+            }
+            out
+        }
+        Value::Map(m) => {
+            let mut out = vec![];
+            for (k, x) in m {
+                for p in perturbations(x, words) {
+                    let mut m = m.clone();
+                    m.insert(k.clone(), p);
+                    out.push(Value::Map(m));
+                }
+            }
+            out
+        }
+        _ => vec![],
+    }
+}
+
+/// Completeness: every field the encoder writes, in every section, changed on its own to any
+/// value the decoder accepts, gets the grade this table gives it, and a field the table does not
+/// name grades major. A new field therefore cannot grade patch by being left out of the
+/// classifier.
+#[test]
+fn every_stored_field_has_its_grade() {
+    let base = mapped_shop();
+    let map = base.to_property_map();
+    let mut words = std::collections::BTreeSet::new();
+    texts(&Value::Map(map.clone()), &mut words);
+    for w in [
+        "deprecated",
+        "active",
+        "draft",
+        "additive",
+        "non_additive",
+        "derived",
+        "null",
+        "zero",
+        "error",
+        "warning",
+        "sum",
+        "count",
+        "avg",
+        "min",
+        "max",
+    ] {
+        words.insert(w.to_string());
+    }
+    let expected = |section: &str, key: &str, now: &Value| -> Level {
+        match key {
+            "description" | "evidence_refs" | "certification" => Level::Patch,
+            "label" => Level::Patch,
+            "name" if matches!(section, "metrics" | "dimensions" | "rules") => Level::Patch,
+            "status" => match now {
+                Value::Text(t) if t == "deprecated" => Level::Minor,
+                _ => Level::Patch,
+            },
+            "required" if section == "property_defs" => match now {
+                Value::Bool(false) => Level::Minor,
+                _ => Level::Major,
+            },
+            _ => Level::Major,
+        }
+    };
+    let mut checked = std::collections::BTreeSet::new();
+    let mut tried = std::collections::BTreeSet::new();
+    for (section, v) in &map {
+        let Value::List(items) = v else { continue };
+        for (i, item) in items.iter().enumerate() {
+            let Value::Map(fields) = item else { continue };
+            for (key, value) in fields {
+                tried.insert(format!("{section}.{key}"));
+                for now in perturbations(value, &words) {
+                    let mut m = map.clone();
+                    let Some(Value::List(l)) = m.get_mut(section) else {
+                        unreachable!()
+                    };
+                    let Value::Map(f) = &mut l[i] else {
+                        unreachable!()
+                    };
+                    f.insert(key.clone(), now.clone());
+                    let Ok(new) = OntologyDef::from_property_map(&m) else {
+                        continue;
+                    };
+                    if new == base {
+                        continue;
+                    }
+                    let class_term = matches!(fields.get("refers_to"),
+                        Some(Value::Map(r)) if r.get("kind") == Some(&Value::Text("class".into())));
+                    let want = match (section.as_str(), key.as_str()) {
+                        // a class term's label names its class in queries
+                        ("terms", "label") if class_term => Some(Level::Major),
+                        _ => Some(expected(section, key, &now)),
+                    };
+                    assert_eq!(
+                        level(&base, &new),
+                        want,
+                        "{section}[{i}].{key}: {value:?} -> {now:?}"
+                    );
+                    checked.insert(format!("{section}.{key}"));
+                }
+            }
+        }
+    }
+    // an identity key changed is an element removed and another added (the table above) and
+    // breaks what refers to it; a dimension's property has no other valid target in this
+    // fixture. Every other field was graded here.
+    let missed: Vec<_> = tried.difference(&checked).map(String::as_str).collect();
+    assert_eq!(
+        missed,
+        [
+            "classes.name",
+            "constraints.id",
+            "dimensions.id",
+            "dimensions.property",
+            "property_defs.name"
+        ]
+    );
+    for section in [
+        "classes",
+        "property_defs",
+        "relationships",
+        "mappings",
+        "terms",
+        "metrics",
+        "dimensions",
+        "rules",
+        "constraints",
+    ] {
+        assert!(
+            checked
+                .iter()
+                .any(|c| c.starts_with(&format!("{section}."))),
+            "{section} not exercised: {checked:?}"
+        );
+    }
+}
