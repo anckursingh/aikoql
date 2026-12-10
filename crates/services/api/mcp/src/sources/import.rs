@@ -389,28 +389,35 @@ fn own(objects: &mut [KnowledgeObject], source: &str, container: &str) {
     }
 }
 
-/// Point every edge (and the `rel:*` map that carries its properties) whose target the import
-/// moved at the target's new id.
+/// Point every edge (and the `rel:*` map that carries its properties) at the id the import gave
+/// its target. An edge to a node the import does not write (its label was skipped) goes:
+/// nothing may point at an object that was not imported.
 fn retarget(objects: &mut [KnowledgeObject], moved: &HashMap<KOID, KOID>) {
     for ko in objects {
-        for r in &mut ko.relationships {
-            if let Some(to) = moved.get(&r.target) {
+        ko.relationships.retain_mut(|r| match moved.get(&r.target) {
+            Some(to) => {
                 r.target = *to;
+                true
             }
-        }
+            None => false,
+        });
         for (key, v) in &mut ko.properties {
             let (true, Value::List(list)) = (key.starts_with("rel:"), v) else {
                 continue;
             };
-            for item in list.iter_mut() {
-                if let Value::Map(m) = item {
-                    if let Some(Value::Text(t)) = m.get_mut("target") {
-                        if let Some(to) = KOID::from_hex(t).ok().and_then(|id| moved.get(&id)) {
-                            *t = to.to_hex();
-                        }
+            list.retain_mut(|item| {
+                let Value::Map(m) = item else { return false };
+                let Some(Value::Text(t)) = m.get_mut("target") else {
+                    return false;
+                };
+                match KOID::from_hex(t).ok().and_then(|id| moved.get(&id)) {
+                    Some(to) => {
+                        *t = to.to_hex();
+                        true
                     }
+                    None => false,
                 }
-            }
+            });
         }
     }
 }
