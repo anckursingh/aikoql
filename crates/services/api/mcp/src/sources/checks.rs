@@ -947,70 +947,73 @@ mod tests {
         }
     }
 
+    /// Column types as providers spell them, declared and observed.
+    const DRAFT_TYPES: &[&str] = &[
+        "integer",
+        "bigint",
+        "smallint",
+        "numeric(10,2)",
+        "numeric",
+        "double precision",
+        "real",
+        "text",
+        "character varying(40)",
+        "boolean",
+        "date",
+        "timestamp with time zone",
+        "timestamp without time zone",
+        "jsonb",
+        "json",
+        "uuid",
+        "bytea",
+        "text[]",
+        "integer[]",
+        "interval",
+        "INTEGER",
+        "TEXT",
+        "REAL",
+        "BLOB",
+        "NUMERIC",
+        "Int64",
+        "UInt8",
+        "Float64",
+        "Decimal(18, 4)",
+        "String",
+        "Nullable(String)",
+        "LowCardinality(String)",
+        "DateTime",
+        "DateTime64(3)",
+        "Date",
+        "Array(Int32)",
+        "Bool",
+        "Enum8('a' = 1)",
+        "Decimal64(4)",
+        "UInt64",
+        // the MongoDB and Neo4j spellings from here on are observed, not declared
+        "Int32",
+        "Int64|String",
+        "String",
+        "Double",
+        "Decimal128",
+        "Boolean",
+        "ObjectId",
+        "Timestamp",
+        "Object",
+        "Array",
+        "Long",
+        "Double|Long",
+        "StringArray",
+        "LocalDateTime",
+        "Point",
+        "Null",
+        "Any",
+    ];
+
     /// What the draft makes of a source is never refused by the column-type check: for every
     /// type spelling a provider records, the property type the draft gives the column holds it.
     #[test]
     fn a_drafted_ontology_never_breaks_its_own_column_types() {
-        let types = [
-            "integer",
-            "bigint",
-            "smallint",
-            "numeric(10,2)",
-            "numeric",
-            "double precision",
-            "real",
-            "text",
-            "character varying(40)",
-            "boolean",
-            "date",
-            "timestamp with time zone",
-            "timestamp without time zone",
-            "jsonb",
-            "json",
-            "uuid",
-            "bytea",
-            "text[]",
-            "integer[]",
-            "interval",
-            "INTEGER",
-            "TEXT",
-            "REAL",
-            "BLOB",
-            "NUMERIC",
-            "Int64",
-            "UInt8",
-            "Float64",
-            "Decimal(18, 4)",
-            "String",
-            "Nullable(String)",
-            "LowCardinality(String)",
-            "DateTime",
-            "DateTime64(3)",
-            "Date",
-            "Array(Int32)",
-            "Bool",
-            "Enum8('a' = 1)",
-            "Decimal64(4)",
-            "UInt64",
-            // the MongoDB and Neo4j spellings from here on are observed, not declared
-            "Int32",
-            "Int64|String",
-            "String",
-            "Double",
-            "Decimal128",
-            "Boolean",
-            "ObjectId",
-            "Timestamp",
-            "Object",
-            "Array",
-            "Long",
-            "Double|Long",
-            "StringArray",
-            "LocalDateTime",
-            "Point",
-            "Null",
-            "Any",
-        ];
+        let types = DRAFT_TYPES;
         let schemaless = types.iter().position(|t| *t == "Int32").unwrap();
         let meta = ConnectorMetadata {
             connector_type: "postgres".into(),
@@ -1062,6 +1065,72 @@ mod tests {
             !found.iter().any(|(c, _, _)| c == "ONT-MAP-005"),
             "{found:?}"
         );
+    }
+
+    /// Seeded: two sources with a same-named column of different types (an integer `id` in one, a
+    /// text one in the other). The draft gives the property one type, widening with a warning;
+    /// its own mappings never break that type, so drafting from several sources still publishes.
+    #[test]
+    fn a_draft_from_sources_that_disagree_never_breaks_its_own_types() {
+        let mut rng = crate::params::fuzz_support::Rng(0x0d5_c0de);
+        let mut pairs = vec![
+            ("integer", "ObjectId"),
+            ("Long", "String"),
+            ("integer", "text"),
+        ];
+        for _ in 0..300 {
+            let a = DRAFT_TYPES[rng.below(DRAFT_TYPES.len())];
+            let b = DRAFT_TYPES[rng.below(DRAFT_TYPES.len())];
+            pairs.push((a, b));
+        }
+        let meta = |kind: &str, t: &str| ConnectorMetadata {
+            connector_type: kind.into(),
+            label: kind.into(),
+            containers: vec![ContainerInfo {
+                name: format!("{kind}_things"),
+                fields: vec![FieldInfo {
+                    name: "id".into(),
+                    data_type: t.to_string(),
+                    nullable: true,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        for (a, b) in pairs {
+            let (ma, mb) = (meta("postgres", a), meta("mongodb", b));
+            let draft = aikoql_ingestion::definition_from_sources(
+                &[
+                    aikoql_ingestion::SourceInput {
+                        name: "pg",
+                        kind: "postgres",
+                        meta: &ma,
+                    },
+                    aikoql_ingestion::SourceInput {
+                        name: "mongo",
+                        kind: "mongodb",
+                        meta: &mb,
+                    },
+                ],
+                &[],
+            );
+            let props =
+                crate::helpers::parse_properties(&json!({"properties": draft.definition})).unwrap();
+            let def = OntologyDef::from_property_map(&props).unwrap();
+            let Some(pd) = def.property_defs.get("id") else {
+                continue;
+            };
+            for t in [a, b] {
+                assert_ne!(
+                    fit(t, pd),
+                    Fit::Breaks,
+                    "{a} + {b}: {t} breaks {} {:?}",
+                    pd.value_type,
+                    pd.decimal
+                );
+            }
+        }
     }
 
     /// A save refuses a new mapping whose column cannot hold the property, and warns where the
