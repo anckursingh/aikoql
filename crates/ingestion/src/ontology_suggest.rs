@@ -1026,6 +1026,59 @@ mod tests {
         );
     }
 
+    /// A key named in any case or style is found (`Cinema_ID`, `ID`, `circuitId`), named by its
+    /// physical column, and stays a proposal; two columns that read as one name (`_id` and
+    /// `id`) are not guessed between.
+    #[test]
+    fn key_names_are_read_in_any_case_and_style() {
+        let m = meta(
+            "clickhouse",
+            "olap",
+            &[
+                (
+                    "cinema",
+                    &[
+                        ("Cinema_ID", "String", false, false, false),
+                        ("name", "String", false, true, false),
+                    ],
+                ),
+                ("circuits", &[("circuitId", "String", false, false, false)]),
+                ("things", &[("ID", "String", false, false, false)]),
+                (
+                    "docs",
+                    &[
+                        ("_id", "String", false, false, false),
+                        ("id", "String", false, true, false),
+                    ],
+                ),
+            ],
+        );
+        let s = id_sug(&m);
+        for (c, col) in [
+            ("olap.cinema", "Cinema_ID"),
+            ("olap.circuits", "circuitId"),
+            ("olap.things", "ID"),
+        ] {
+            let g = &s[c];
+            assert_eq!(g.columns, [col], "{g:?}");
+            assert!(
+                !g.declared && g.confidence < 1.0,
+                "a name is a guess: {g:?}"
+            );
+        }
+        let d = &s["olap.docs"];
+        assert!(
+            d.columns.is_empty(),
+            "two columns read as id: no guess: {d:?}"
+        );
+        assert!(
+            d.evidence
+                .iter()
+                .any(|e| e.contains("_id") && e.contains("id")),
+            "{d:?}"
+        );
+    }
+
     #[test]
     fn identity_suggestions_are_deterministic_and_only_for_discovered_containers() {
         let m = device_intel();

@@ -1357,6 +1357,43 @@ mod tests {
         );
     }
 
+    /// Two columns that read as one property name (`_id` and `id`) never become one property:
+    /// the column named exactly that keeps it, the other gets its own name, and the draft says so.
+    #[test]
+    fn two_columns_never_map_to_one_property() {
+        let m = meta(
+            "mongodb",
+            "crm",
+            &[(
+                "people",
+                &[
+                    ("_id", "ObjectId", true, false, true),
+                    ("id", "String", false, true, false),
+                ],
+            )],
+            &[],
+        );
+        let d = definition_from_sources(
+            &[SourceInput {
+                name: "crm",
+                kind: "mongodb",
+                meta: &m,
+            }],
+            &[],
+        );
+        let map = &list(&d, "mappings")[0]["property_map"];
+        assert_eq!(map["id"], "id", "{map}");
+        assert_ne!(map["_id"], "id", "{map}");
+        assert!(map["_id"].is_string(), "{map}");
+        assert!(
+            d.warnings
+                .iter()
+                .any(|w| w.contains("_id") && w.contains("people")),
+            "{:?}",
+            d.warnings
+        );
+    }
+
     #[test]
     fn observed_fields_warn_and_use_the_observed_type() {
         let mut m = meta(
