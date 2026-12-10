@@ -243,9 +243,9 @@ pub struct LinkDef {
     pub name: String,
     /// Physical column of this container holding the reference.
     pub column: String,
-    /// Source kind of the target container (`"postgres"`, `"clickhouse"`, ...).
+    /// Configured name of the source the target container belongs to.
     pub target_source: String,
-    /// Physical type name of the target container.
+    /// Physical type name of the target container (`<source>:<container>`).
     pub target_type: String,
     /// Physical column of the target holding the referenced value (its key).
     pub target_column: String,

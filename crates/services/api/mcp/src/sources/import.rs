@@ -212,6 +212,15 @@ fn target_index(k: &Kernel, tenant: Option<&str>, d: &LinkDef) -> TargetIndex {
 fn link_objects(objects: &mut [KnowledgeObject], d: &LinkDef, index: &TargetIndex) -> J {
     let (mut linked, mut dangling, mut ambiguous, mut no_value) = (0u64, 0u64, 0u64, 0u64);
     let mut type_mismatch = 0u64;
+    // which rows are unresolved and why, a bounded sample: what the counts are made of
+    let mut unresolved: Vec<J> = Vec::new();
+    let mut note = |ko: &KnowledgeObject, v: Option<&Value>, reason: &str| {
+        if unresolved.len() < UNRESOLVED_SAMPLE {
+            unresolved.push(
+                json!({"object": ko.koid.to_hex(), "value": v.map(key_text), "reason": reason}),
+            );
+        }
+    };
     for ko in objects.iter_mut() {
         let Some(v) = ko
             .properties
@@ -219,6 +228,7 @@ fn link_objects(objects: &mut [KnowledgeObject], d: &LinkDef, index: &TargetInde
             .filter(|v| !matches!(v, Value::Null))
         else {
             no_value += 1;
+            note(ko, None, "no_value");
             continue;
         };
         match index
@@ -226,8 +236,14 @@ fn link_objects(objects: &mut [KnowledgeObject], d: &LinkDef, index: &TargetInde
             .get(&crate::derived_ids::match_key(v))
             .map(Vec::as_slice)
         {
-            None | Some([]) if index.printed.contains(&key_text(v)) => type_mismatch += 1,
-            None | Some([]) => dangling += 1,
+            None | Some([]) if index.printed.contains(&key_text(v)) => {
+                type_mismatch += 1;
+                note(ko, Some(v), "type_mismatch");
+            }
+            None | Some([]) => {
+                dangling += 1;
+                note(ko, Some(v), "dangling");
+            }
             Some([target]) => {
                 let already = ko
                     .relationships
@@ -242,11 +258,94 @@ fn link_objects(objects: &mut [KnowledgeObject], d: &LinkDef, index: &TargetInde
                 }
                 linked += 1;
             }
-            Some(_) => ambiguous += 1,
+            Some(_) => {
+                ambiguous += 1;
+                note(ko, Some(v), "ambiguous");
+            }
         }
     }
     json!({"linked": linked, "dangling": dangling, "type_mismatch": type_mismatch,
-           "ambiguous": ambiguous, "no_value": no_value})
+           "ambiguous": ambiguous, "no_value": no_value, "unresolved": unresolved})
+}
+
+/// Unresolved references a link report lists by row (the counts cover all of them).
+const UNRESOLVED_SAMPLE: usize = 20;
+/// More referring rows than this for one link: report it rather than re-link them all at once.
+const MAX_RELINK: usize = 200_000;
+
+/// An object's edges in one order (type, then target), so the same edges are the same object.
+fn sort_edges(ko: &mut KnowledgeObject) {
+    ko.relationships
+        .sort_by(|a, b| (&a.rel_type, a.target.0).cmp(&(&b.rel_type, b.target.0)));
+}
+
+/// Link again the rows, of any source in `tenant`, whose links point at a type this import
+/// wrote (`written`): a reference that was dangling finds the row that arrived, and an edge
+/// to a row that was retired or changed its key goes. Each row keeps its own tags and owner,
+/// and a row whose edges come out the same is not written.
+fn relink(
+    k: &Kernel,
+    sink: &ImportSink,
+    tenant: Option<&str>,
+    written: &HashSet<String>,
+) -> BTreeMap<String, BTreeMap<String, J>> {
+    let mut report: BTreeMap<String, BTreeMap<String, J>> = BTreeMap::new();
+    let Some(def) = crate::http::active_ontology_for(k, tenant)
+        .and_then(|(ko, _)| aikoql_kernel::OntologyDef::from_property_map(&ko.properties).ok())
+    else {
+        return report;
+    };
+    let reader = Subject::with_roles("system", &["admin"]).internal();
+    let reader = match tenant {
+        Some(t) => reader.in_tenant(t),
+        None => reader,
+    };
+    for m in &def.mappings {
+        for d in m.links.iter().filter(|d| written.contains(&d.target_type)) {
+            let entry = report.entry(m.physical_type.clone()).or_default();
+            let mut rows: Vec<KnowledgeObject> = match k.scan_by_type(&reader, &m.physical_type) {
+                Ok(rows) => rows
+                    .into_iter()
+                    .filter(|ko| ko.metadata.tenant.as_deref() == tenant)
+                    .collect(),
+                Err(e) => {
+                    entry.insert(d.name.clone(), json!({"error": e.to_string()}));
+                    continue;
+                }
+            };
+            if rows.len() > MAX_RELINK {
+                entry.insert(
+                    d.name.clone(),
+                    json!({"relink_truncated": true, "rows": rows.len(), "max": MAX_RELINK}),
+                );
+                continue;
+            }
+            let index = target_index(k, tenant, d);
+            for ko in &mut rows {
+                ko.relationships.retain(|r| r.rel_type != d.name);
+            }
+            let mut stats = link_objects(&mut rows, d, &index);
+            let mut changed = 0u64;
+            for mut ko in rows {
+                sort_edges(&mut ko);
+                // written as an import writes it: what the kernel manages is the kernel's
+                for key in Kernel::KERNEL_MANAGED_EXTENSIONS {
+                    ko.extensions.remove(*key);
+                }
+                match sink.put(ko, "linker", "links re-resolved") {
+                    Ok(true) => changed += 1,
+                    Ok(false) => {}
+                    Err(e) => {
+                        stats["error"] = json!(e.to_string());
+                        break;
+                    }
+                }
+            }
+            stats["relinked"] = json!(changed);
+            entry.insert(d.name.clone(), stats);
+        }
+    }
+    report
 }
 
 /// A stable text for a key value (what identifies the row, not how it prints).
@@ -538,6 +637,7 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
         let mut failure = None;
         for mut ko in objects {
             ko.metadata.tags.push(tag.clone());
+            sort_edges(&mut ko);
             match sink.put(ko, importer, "imported by source discovery") {
                 Ok(true) => wrote += 1,
                 Ok(false) => same += 1,
@@ -577,9 +677,17 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
             truncated.push(c.clone());
         }
     }
+    // rows (of any source) that refer to what this import wrote are linked again, so the order
+    // containers are imported in does not change the graph
+    let written: HashSet<String> = imported
+        .keys()
+        .map(|c| physical_type(&src.name, c))
+        .collect();
+    let relinked = relink(k, &sink, src.tenant.as_deref(), &written);
     Ok(json!({
         "run_id": run_id, "imported": imported, "unchanged": unchanged,
-        "pruned": pruned, "links": link_report, "truncated": truncated, "skipped": skipped,
+        "pruned": pruned, "links": link_report, "relinked": relinked,
+        "truncated": truncated, "skipped": skipped,
     }))
 }
 
@@ -1393,14 +1501,15 @@ mod tests {
                 "a NULL reference is not an edge"
             );
 
-            // the missing customer arrives later: re-importing the orders links the dangling one
+            // the missing customer arrives later: importing it links the dangling order at once
             make(&db, "INSERT INTO customers VALUES ('nobody', 'Late');");
-            import(&k, &["customers"]).unwrap();
-            let r = import(&k, &["orders"]).unwrap();
+            let r = import(&k, &["customers"]).unwrap();
             assert_eq!(
-                r["imported"]["orders"], 1,
+                r["relinked"]["crm:orders"]["placed_by"]["relinked"], 1,
                 "only the order that gained an edge changed: {r}"
             );
+            let r = import(&k, &["orders"]).unwrap();
+            assert_eq!(r["imported"]["orders"], 0, "{r}");
             assert_eq!(edges_of(&k, 3).len(), 1);
             assert_eq!(edges_of(&k, 1).len(), 1, "the others keep theirs");
         });
