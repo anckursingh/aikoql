@@ -851,6 +851,24 @@ mod tests {
         assert!(cut);
     }
 
+    /// A field longer than the scan reads may use a changed element past the cut: the report
+    /// says the list may be incomplete, and history says how uses are found.
+    #[test]
+    fn a_text_read_only_in_part_marks_the_list_incomplete() {
+        let _serial = crate::http::ontology_serial();
+        let k = kernel();
+        let first = save(&k, None, &["Customer", "Order"], None);
+        let long = format!("MATCH {}Customer RETURN *", " ".repeat(super::MAX_TEXT));
+        view(&k, None, "long", &long);
+        let next = save(&k, None, &["Order"], first["version"].as_u64());
+        let (deps, cut) = reported(&k, &next);
+        assert!(deps.is_empty(), "{deps:?}");
+        assert!(cut, "the long view was read only in part");
+        let h = super::tool_ontology_history(&k, &admin(None)).unwrap();
+        let im = &h["versions"][0]["impact"];
+        assert_eq!(im["dependents_found_by"], "name", "{h}");
+    }
+
     /// Every stored version of `koids`, as it reads back: what no later operation may change.
     type Versions = Vec<(String, u64, u64, crate::PropertyMap, crate::Metadata)>;
 
