@@ -901,7 +901,7 @@ pub(crate) fn tool_discover_ontology(k: &Kernel, args: &J) -> Result<J, String> 
     crate::observability::record_ontology_findings(&found);
     let warnings: Vec<String> = found.iter().map(ToString::to_string).collect();
     publication.decision.kind = "rediscover".into();
-    publication.decision.policy = "discovery".into();
+    publication.decision.policy = aikoql_kernel::knowledge::governance::DISCOVERY_POLICY.into();
     publication.dependents = dependents;
     publication.dependents_truncated = dependents_truncated;
     let r = k.publish_ontology(publication);

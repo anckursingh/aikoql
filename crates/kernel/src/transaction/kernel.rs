@@ -458,6 +458,8 @@ enum Writer {
     Discovery,
     /// Publication: ontology versions with their impact reports and decisions.
     Publication,
+    /// The governance policy operations: policy versions and retirements.
+    Policy,
 }
 
 /// One operation inside a multi-object transaction.
@@ -2851,10 +2853,15 @@ impl Kernel {
             // remember is never discovery's path: it writes through transact_records
             crate::knowledge::proposal::check_reserved_write(&ko, head.as_ref(), false)?;
             // nor publication's: an ontology version is stored with its impact and decision
+            let policy_record = |t: &str| t == crate::knowledge::governance::GOVERNANCE_POLICY_TYPE;
+            let is_policy = policy_record(&ko.metadata.type_name)
+                || head
+                    .as_ref()
+                    .is_some_and(|h| policy_record(&h.metadata.type_name));
             crate::knowledge::governance::check_governed_write(
                 &ko,
                 head.as_ref(),
-                !self.govern_ontology_writes,
+                !is_policy && !self.govern_ontology_writes,
             )?;
             crate::knowledge::proposal::check_record_write(
                 &ko,
@@ -3451,7 +3458,13 @@ impl Kernel {
             rationale: a.rationale,
             evidence,
             evidence_versions: approval_pins,
-            expected_policy_generation: None,
+            // the generation the approval was made under: a policy changed since needs a review
+            expected_policy_generation: self.head_object(&approval)?.and_then(|d| {
+                match d.properties.get("policy_generation") {
+                    Some(Value::Int(g)) if *g >= 0 => Some(*g as u64),
+                    _ => None,
+                }
+            }),
             proposal: Some(a.proposal),
         };
         self.publish_ontology(publication)
@@ -3531,31 +3544,145 @@ impl Kernel {
     /// retirement, is a new version. Only an administrator deploys.
     pub fn deploy_governance_policy(
         &self,
-        _subject: &Subject,
-        _policy_id: &str,
-        _definition: Value,
+        subject: &Subject,
+        policy_id: &str,
+        definition: Value,
     ) -> KResult<crate::knowledge::governance::PolicyRef> {
-        Err(KError::InvalidObject("not implemented".into()))
+        use crate::knowledge::governance::{policy_digest, POLICY_ACTIVE};
+        let scope = subject.tenant.as_deref();
+        let koid = self.policy_operation(subject, scope, policy_id)?;
+        let digest = policy_digest(&definition);
+        let head = self.head_object(&koid)?;
+        if let Ok(now) =
+            crate::knowledge::governance::policy_in_force(&SealView(self), scope, policy_id)
+        {
+            if now.generation > 0 && now.policy_digest == digest {
+                return Ok(now);
+            }
+        }
+        let last_version = head
+            .as_ref()
+            .and_then(|h| match h.properties.get("policy_version") {
+                Some(Value::Int(v)) if *v > 0 => Some(*v as u64),
+                _ => None,
+            })
+            .unwrap_or(0);
+        let mut props = PropertyMap::new();
+        props.insert("policy_id".into(), Value::Text(policy_id.into()));
+        props.insert("definition".into(), definition);
+        props.insert("policy_version".into(), Value::Int(last_version as i64 + 1));
+        props.insert("policy_digest".into(), Value::Text(digest));
+        props.insert("state".into(), Value::Text(POLICY_ACTIVE.into()));
+        self.write_policy(subject, scope, koid, head.as_ref(), props)?;
+        crate::knowledge::governance::policy_in_force(&SealView(self), scope, policy_id)
     }
 
     /// Retires the governance policy `policy_id`: no decision is made under it until a new
     /// version is deployed. `expected_generation` is the generation the caller read.
     pub fn retire_governance_policy(
         &self,
-        _subject: &Subject,
-        _policy_id: &str,
-        _expected_generation: u64,
+        subject: &Subject,
+        policy_id: &str,
+        expected_generation: u64,
     ) -> KResult<crate::knowledge::governance::PolicyRef> {
-        Err(KError::InvalidObject("not implemented".into()))
+        use crate::knowledge::governance::POLICY_RETIRED;
+        let scope = subject.tenant.as_deref();
+        let koid = self.policy_operation(subject, scope, policy_id)?;
+        let now = crate::knowledge::governance::policy_in_force(&SealView(self), scope, policy_id)?;
+        let head = self.head_object(&koid)?;
+        let Some(h) = head
+            .as_ref()
+            .filter(|_| now.generation == expected_generation && now.generation > 0)
+        else {
+            return Err(crate::knowledge::ontology::diagnostic_at(
+                "ONT-GOV-011",
+                Some(&koid),
+                "record",
+            ));
+        };
+        let mut props = h.properties.clone();
+        props.insert("state".into(), Value::Text(POLICY_RETIRED.into()));
+        let out = self.write_policy(subject, scope, koid, Some(h), props)?;
+        Ok(crate::knowledge::governance::PolicyRef {
+            generation: out.version,
+            ..now
+        })
     }
 
     /// The version of the governance policy `policy_id` in force in `subject`'s tenant scope.
     pub fn governance_policy(
         &self,
-        _subject: &Subject,
-        _policy_id: &str,
+        subject: &Subject,
+        policy_id: &str,
     ) -> KResult<crate::knowledge::governance::PolicyRef> {
-        Err(KError::InvalidObject("not implemented".into()))
+        crate::knowledge::governance::policy_in_force(
+            &SealView(self),
+            subject.tenant.as_deref(),
+            policy_id,
+        )
+    }
+
+    /// The id of `policy_id` in `scope`, once `subject` may change governance policies there.
+    fn policy_operation(
+        &self,
+        subject: &Subject,
+        scope: Option<&str>,
+        policy_id: &str,
+    ) -> KResult<KOID> {
+        let koid = crate::knowledge::governance::policy_koid(scope, policy_id);
+        if !subject.is_admin() {
+            return Err(KError::AccessDenied {
+                subject: subject.name.clone(),
+                action: Action::Write,
+                koid,
+            });
+        }
+        if policy_id.is_empty() || policy_id.len() > 128 || policy_id.chars().any(char::is_control)
+        {
+            return Err(KError::InvalidObject(
+                "a governance policy id is 1 to 128 printable characters".into(),
+            ));
+        }
+        Ok(koid)
+    }
+
+    /// One policy record version, written by the policy writer only, against the head read.
+    fn write_policy(
+        &self,
+        subject: &Subject,
+        scope: Option<&str>,
+        koid: KOID,
+        head: Option<&KnowledgeObject>,
+        props: PropertyMap,
+    ) -> KResult<Remembered> {
+        let mut req = RememberRequest::create(
+            subject.clone(),
+            Metadata {
+                type_name: crate::knowledge::governance::GOVERNANCE_POLICY_TYPE.into(),
+                tenant: scope.map(String::from),
+                schema_version: 1,
+                tags: vec![],
+            },
+        );
+        req.koid = Some(koid);
+        req.expected_version = Some(head.map_or(0, |h| h.version));
+        req.properties = props;
+        // everyone in the scope may read the rules decisions are made under
+        req.security = Some(SecurityDescriptor {
+            owner: subject.name.clone(),
+            acl: vec![AclEntry {
+                principal: "*".into(),
+                action: Action::Read,
+                effect: Effect::Allow,
+            }],
+            classification: None,
+        });
+        req.origin = Origin::Human;
+        let op = TransactionOp::new(subject.clone(), req);
+        Self::refuse_managed_extensions(&op.request)?;
+        let mut out = self.transact_inner(vec![op], None, None, Writer::Policy)?.0;
+        out.pop()
+            .ok_or_else(|| KError::Store("a policy write stored nothing".into()))
     }
 
     pub fn publish_ontology(
@@ -3623,10 +3750,30 @@ impl Kernel {
         let mut decision = PropertyMap::new();
         decision.insert("target".into(), hex);
         decision.insert("kind".into(), Value::Text(p.decision.kind.clone()));
+        // the policy is read now, from a snapshot, and checked again under the write lock
+        let in_force = crate::knowledge::governance::policy_in_force(
+            &SealView(self),
+            p.metadata.tenant.as_deref(),
+            &p.decision.policy,
+        )?;
+        let expected = p
+            .decision
+            .expected_policy_generation
+            .unwrap_or(in_force.generation);
+        if expected != in_force.generation {
+            return Err(crate::knowledge::ontology::diagnostic_at(
+                "ONT-GOV-011",
+                Some(&crate::knowledge::governance::policy_koid(
+                    p.metadata.tenant.as_deref(),
+                    &p.decision.policy,
+                )),
+                "record",
+            ));
+        }
         decision.insert("policy".into(), Value::Text(p.decision.policy.clone()));
         decision.insert(
-            "policy_version".into(),
-            Value::Int(i64::from(p.decision.policy_version)),
+            "expected_policy_generation".into(),
+            Value::Int(expected as i64),
         );
         if let Some(r) = &p.decision.rationale {
             decision.insert("rationale".into(), Value::Text(r.clone()));
@@ -3879,6 +4026,33 @@ impl Kernel {
                 )?;
             }
         }
+        // A proposal names the review policy in force when it is made; one already stored keeps
+        // what it named.
+        if writer == Writer::Discovery {
+            for r in resolved.iter_mut() {
+                if r.op.request.metadata.type_name != crate::knowledge::proposal::PROPOSAL_TYPE {
+                    continue;
+                }
+                let named = match &r.head {
+                    Some(h) => h.properties.get(PROPOSAL_POLICY).cloned(),
+                    None => crate::knowledge::governance::policy_in_force(
+                        &SealView(self),
+                        r.op.request.metadata.tenant.as_deref(),
+                        crate::knowledge::governance::REVIEW_POLICY,
+                    )
+                    .ok()
+                    .map(|p| p.to_value()),
+                };
+                match named {
+                    Some(v) => {
+                        r.op.request.properties.insert(PROPOSAL_POLICY.into(), v);
+                    }
+                    None => {
+                        r.op.request.properties.remove(PROPOSAL_POLICY);
+                    }
+                }
+            }
+        }
 
         // Set of KOIDs that will exist after the batch (for referential checks).
         let new_koids: HashSet<KOID> = resolved.iter().map(|r| r.koid).collect();
@@ -3995,10 +4169,20 @@ impl Kernel {
                     r.head.as_ref(),
                     writer == Writer::Discovery,
                 )?;
+                let policy_record =
+                    |t: &str| t == crate::knowledge::governance::GOVERNANCE_POLICY_TYPE;
+                let is_policy = policy_record(&ko.metadata.type_name)
+                    || r.head
+                        .as_ref()
+                        .is_some_and(|h| policy_record(&h.metadata.type_name));
                 crate::knowledge::governance::check_governed_write(
                     &ko,
                     r.head.as_ref(),
-                    writer == Writer::Publication || !self.govern_ontology_writes,
+                    if is_policy {
+                        writer == Writer::Policy
+                    } else {
+                        writer == Writer::Publication || !self.govern_ontology_writes
+                    },
                 )?;
                 crate::knowledge::proposal::check_record_write(
                     &ko,
@@ -6995,6 +7179,9 @@ pub(crate) use crate::knowledge::scoring::cosine; // jaccard/tokenize: file-scop
 // ---------------------------------------------------------------------------
 // Unit tests
 // ---------------------------------------------------------------------------
+
+/// The proposal property naming the review policy in force when the proposal was made.
+pub(crate) const PROPOSAL_POLICY: &str = "governance_policy";
 
 /// The decision or certification property naming each piece of evidence's pinned version.
 pub(crate) const EVIDENCE_VERSIONS: &str = "evidence_versions";

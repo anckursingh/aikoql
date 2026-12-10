@@ -456,6 +456,13 @@ pub const DIAGNOSTIC_CODES: &[DiagnosticCode] = &[
         remediation: "read the evidence again and record the decision on its current version",
     },
     DiagnosticCode {
+        code: "ONT-GOV-011",
+        area: "GOV",
+        severity: Severity::Error,
+        summary: "the governance policy is not in force, or changed since the decision was validated",
+        remediation: "read the policy now in force, validate the decision again under it, and retry",
+    },
+    DiagnosticCode {
         code: "ONT-COMPAT-001",
         area: "COMPAT",
         severity: Severity::Warning,

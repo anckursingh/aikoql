@@ -112,11 +112,13 @@ pub fn policy_digest(definition: &Value) -> String {
 /// The definition of a built-in policy, in force wherever no one deployed its id.
 pub(crate) fn builtin_policy(policy_id: &str) -> Option<Value> {
     match policy_id {
-        DIRECT_POLICY | REVIEW_POLICY => Some(Value::Map(
-            [("builtin".to_string(), Value::Text(policy_id.into()))]
-                .into_iter()
-                .collect(),
-        )),
+        DIRECT_POLICY | REVIEW_POLICY | CERTIFICATION_POLICY | DISCOVERY_POLICY => {
+            Some(Value::Map(
+                [("builtin".to_string(), Value::Text(policy_id.into()))]
+                    .into_iter()
+                    .collect(),
+            ))
+        }
         _ => None,
     }
 }
@@ -210,6 +212,8 @@ impl Publication {
 
 /// The policy of a save that takes effect at once.
 pub const DIRECT_POLICY: &str = "direct";
+/// The policy of a version discovery publishes from the stored objects.
+pub const DISCOVERY_POLICY: &str = "discovery";
 
 /// What a publication stored.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -432,6 +436,83 @@ pub(crate) trait SealReads {
     fn referrers(&self, koid: &KOID, rel: &str) -> KResult<Vec<KOID>>;
 }
 
+fn policy_not_in_force(koid: &KOID) -> KError {
+    diagnostic_at("ONT-GOV-011", Some(koid), "record")
+}
+
+/// The version of the governance policy `policy_id` in force in `scope`: its deployed active
+/// version, or its built-in definition (generation 0) where no one deployed that id. A retired or
+/// unknown policy is not in force (`ONT-GOV-011`).
+pub(crate) fn policy_in_force(
+    reads: &dyn SealReads,
+    scope: Option<&str>,
+    policy_id: &str,
+) -> KResult<PolicyRef> {
+    let koid = policy_koid(scope, policy_id);
+    match reads.head(&koid)? {
+        Some(h) => {
+            let active = h.lifecycle.state != crate::LifecycleState::Deleted
+                && text(&h.properties, "state").as_deref() == Some(POLICY_ACTIVE)
+                && h.metadata.tenant.as_deref() == scope;
+            let version = match h.properties.get("policy_version") {
+                Some(Value::Int(v)) if *v > 0 => *v as u64,
+                _ => return Err(policy_not_in_force(&koid)),
+            };
+            match (active, text(&h.properties, "policy_digest")) {
+                (true, Some(digest)) => Ok(PolicyRef {
+                    policy_id: policy_id.into(),
+                    scope: scope.map(String::from),
+                    policy_version: version,
+                    policy_digest: digest,
+                    generation: h.version,
+                }),
+                _ => Err(policy_not_in_force(&koid)),
+            }
+        }
+        None => builtin_policy(policy_id)
+            .map(|d| PolicyRef {
+                policy_id: policy_id.into(),
+                scope: scope.map(String::from),
+                policy_version: 1,
+                policy_digest: policy_digest(&d),
+                generation: 0,
+            })
+            .ok_or_else(|| policy_not_in_force(&koid)),
+    }
+}
+
+/// The state of a policy version decisions may be made under.
+pub(crate) const POLICY_ACTIVE: &str = "active";
+/// The state of a retired policy.
+pub(crate) const POLICY_RETIRED: &str = "retired";
+
+/// Stamps the policy in force on a decision or certification sealed now, refusing it
+/// (`ONT-GOV-011`) when the caller validated against another generation.
+fn stamp_policy(
+    props: &mut PropertyMap,
+    reads: &dyn SealReads,
+    scope: Option<&str>,
+    policy_id: &str,
+) -> KResult<()> {
+    let now = policy_in_force(reads, scope, policy_id)?;
+    match props.remove("expected_policy_generation") {
+        None => {}
+        Some(Value::Int(g)) if g >= 0 && g as u64 == now.generation => {}
+        Some(_) => return Err(policy_not_in_force(&policy_koid(scope, policy_id))),
+    }
+    props.insert("policy".into(), Value::Text(policy_id.into()));
+    props.insert(
+        "policy_version".into(),
+        Value::Int(now.policy_version as i64),
+    );
+    props.insert("policy_digest".into(), Value::Text(now.policy_digest));
+    props.insert(
+        "policy_generation".into(),
+        Value::Int(now.generation as i64),
+    );
+    Ok(())
+}
+
 fn text(props: &PropertyMap, key: &str) -> Option<String> {
     match props.get(key) {
         Some(Value::Text(t)) => Some(t.clone()),
@@ -582,7 +663,10 @@ pub(crate) fn seal(
     impact.insert("diagnostics".into(), Value::List(codes));
 
     let actor = batch[d].actor.to_string();
+    let scope = batch[d].tenant;
     let decision = &mut *batch[d].props;
+    let policy = text(decision, "policy").ok_or_else(|| refusal(&koid))?;
+    stamp_policy(decision, reads, scope, &policy)?;
     decision.insert("actor".into(), Value::Text(actor));
     decision.insert("target_version".into(), Value::Int(version as i64));
     decision.insert("semantic_version".into(), semantic_text);
@@ -816,8 +900,7 @@ fn seal_review(d: &mut Sealing<'_>, now_millis: u64, reads: &dyn SealReads) -> K
     let sum = digest(&[&hex, &version, kind.as_str()], &evidence);
     let props = &mut *d.props;
     props.insert("actor".into(), Value::Text(d.actor.to_string()));
-    props.insert("policy".into(), Value::Text(REVIEW_POLICY.into()));
-    props.insert("policy_version".into(), Value::Int(1));
+    stamp_policy(props, reads, d.tenant, REVIEW_POLICY)?;
     props.insert("target_version".into(), Value::Int(proposal.version as i64));
     props.insert("state".into(), Value::Text(state_after(kind).into()));
     props.insert("decided_at".into(), Value::Int(now_millis as i64));
@@ -1069,8 +1152,7 @@ fn seal_certification(c: &mut Sealing<'_>, now_millis: u64, reads: &dyn SealRead
         &evidence,
     );
     props.insert("actor".into(), Value::Text(c.actor.to_string()));
-    props.insert("policy".into(), Value::Text(CERTIFICATION_POLICY.into()));
-    props.insert("policy_version".into(), Value::Int(1));
+    stamp_policy(props, reads, c.tenant, CERTIFICATION_POLICY)?;
     props.insert("ontology_version".into(), Value::Int(head.version as i64));
     props.insert("sequence".into(), Value::Int(sequence));
     props.insert("certified_at".into(), Value::Int(now_millis as i64));
