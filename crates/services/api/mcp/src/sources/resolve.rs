@@ -238,6 +238,22 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
         let canonical = live_koid(k, |g| {
             gen_koid(T_CANONICAL, tenant_id, &class, std::slice::from_ref(id), g)
         });
+        // each claim's id, by the source row it is: a chosen value names the claim it came from
+        let claim_id: HashMap<KOID, KOID> = group
+            .iter()
+            .map(|c| {
+                let koid = live_koid(k, |g| {
+                    gen_koid(
+                        T_CLAIM,
+                        tenant_id,
+                        &c.label,
+                        &[class.clone(), id.clone()],
+                        g,
+                    )
+                });
+                (c.object, koid)
+            })
+            .collect();
         // per canonical property, who says what
         let mut said: BTreeMap<&str, Vec<(&Claim, &Value)>> = BTreeMap::new();
         for c in group {
@@ -245,7 +261,7 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
                 said.entry(p.as_str()).or_default().push((c, v));
             }
         }
-        let mut values = BTreeMap::new();
+        let (mut values, mut chosen) = (BTreeMap::new(), BTreeMap::new());
         for (prop, says) in &said {
             let distinct: BTreeSet<String> = says.iter().map(|(_, v)| match_key(v)).collect();
             let best = says.iter().map(|(c, _)| c.rank).min().unwrap_or(0);
@@ -253,8 +269,16 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
             let top_values: BTreeSet<String> = top.iter().map(|(_, v)| match_key(v)).collect();
             // the value nobody outranks, if the top rank agrees with itself
             let winner = (top_values.len() == 1).then(|| top[0]);
-            if let Some((_, v)) = winner {
+            if let Some((c, v)) = winner {
                 values.insert((*prop).to_string(), (*v).clone());
+                chosen.insert(
+                    (*prop).to_string(),
+                    Value::Map(BTreeMap::from([
+                        ("source".to_string(), text(&c.label)),
+                        ("rank".to_string(), Value::Int(i64::from(c.rank))),
+                        ("claim".to_string(), text(&claim_id[&c.object].to_hex())),
+                    ])),
+                );
             }
             if distinct.len() < 2 {
                 continue;
@@ -325,6 +349,7 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
             ("class".to_string(), text(&class)),
             ("key".to_string(), text(key)),
             ("values".to_string(), Value::Map(values)),
+            ("chosen".to_string(), Value::Map(chosen)),
             ("sources".to_string(), Value::List(sources)),
         ]);
         present[0].insert(canonical);
@@ -337,21 +362,14 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
             .map_err(|e| e.to_string())?,
         );
         for c in group {
-            let koid = live_koid(k, |g| {
-                gen_koid(
-                    T_CLAIM,
-                    tenant_id,
-                    &c.label,
-                    &[class.clone(), id.clone()],
-                    g,
-                )
-            });
+            let koid = claim_id[&c.object];
             let props = BTreeMap::from([
                 ("class".to_string(), text(&class)),
                 ("key".to_string(), text(key)),
                 ("source".to_string(), text(&c.kind)),
                 ("container".to_string(), text(&c.container)),
                 ("source_object".to_string(), text(&c.object.to_hex())),
+                ("rank".to_string(), Value::Int(i64::from(c.rank))),
                 ("canonical".to_string(), text(&canonical.to_hex())),
                 ("rule".to_string(), text("exact-key")),
                 ("confidence".to_string(), Value::Float(1.0)),
@@ -457,6 +475,9 @@ mod tests {
         let p = tool_sources_ontology(k, &args, "x").unwrap();
         args["preview"] = json!(false);
         args["fingerprints"] = p["fingerprints"].clone();
+        if !p["active_version"].is_null() {
+            args["expected_version"] = p["active_version"].clone();
+        }
         let r = tool_sources_ontology(k, &args, "x").unwrap();
         assert_eq!(r["saved"], true, "{r}");
         assert!(
