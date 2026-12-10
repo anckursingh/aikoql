@@ -1038,7 +1038,14 @@ fn audited(
     act: impl FnOnce(&J) -> Result<J, String>,
 ) -> Result<J, String> {
     let who = args.get("subject").and_then(|s| s.as_str()).unwrap_or("");
-    let tenant = args.get("tenant").and_then(|t| t.as_str()).unwrap_or("-");
+    let tenant: String = match args.get("tenant").and_then(|t| t.as_str()) {
+        Some(t) => t
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+            .take(64)
+            .collect(),
+        None => "-".into(),
+    };
     let out = act(args);
     match &out {
         Ok(r) => {
@@ -1051,13 +1058,24 @@ fn audited(
             // a refusal quotes what was sent: the line keeps only its code
             let code = e
                 .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
-                .find(|w| w.starts_with("ONT-") || w.starts_with("AIKOQL"))
+                .find(|w| is_code(w))
                 .unwrap_or("refused");
             let detail = format!("rest tenant={tenant}: {code}");
             crate::audit::audit_log(db_path, who, tool, "error", &detail)
         }
     }
     out
+}
+
+/// A diagnostic code as the server writes one: `ONT-<AREA>-<3 digits>` or `AIKOQL<4 digits>`.
+fn is_code(w: &str) -> bool {
+    let digits = |d: &str, n: usize| d.len() == n && d.bytes().all(|b| b.is_ascii_digit());
+    match w.strip_prefix("ONT-").and_then(|r| r.split_once('-')) {
+        Some((area, n)) => {
+            !area.is_empty() && area.bytes().all(|b| b.is_ascii_uppercase()) && digits(n, 3)
+        }
+        None => w.strip_prefix("AIKOQL").is_some_and(|n| digits(n, 4)),
+    }
 }
 
 /// Task 6: the REST routes the role gate keeps admin-only — the
@@ -1854,6 +1872,18 @@ mod tests {
         assert!(!log.contains("SecretParent"), "{log}");
         assert_eq!(saves[0]["detail"], "rest tenant=- version=1", "{log}");
         assert_eq!(saves[2]["detail"], "rest tenant=acme version=1", "{log}");
+        // only a code of the server's shape is logged; a name that looks like one is not
+        for (w, code) in [
+            ("ONT-MAP-005", true),
+            ("ONT-STRUCT-010", true),
+            ("AIKOQL1053", true),
+            ("ONT-acme-payroll", false),
+            ("ONT-MAP-5", false),
+            ("AIKOQL", false),
+            ("AIKOQL10531", false),
+        ] {
+            assert_eq!(super::is_code(w), code, "{w}");
+        }
         assert!(saves.iter().all(|l| l["agent"] == "admin"), "{log}");
         assert!(
             !log.contains("Audited"),

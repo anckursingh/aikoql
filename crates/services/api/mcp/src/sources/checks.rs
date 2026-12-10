@@ -5,9 +5,9 @@
 //! seen is unknown, not absent.
 
 use crate::Kernel;
-use aikoql_ingestion::{ConnectorMetadata, ContainerInfo};
+use aikoql_ingestion::{ConnectorMetadata, ContainerInfo, FieldInfo};
 use aikoql_kernel::knowledge::diagnostics::Diagnostic;
-use aikoql_kernel::knowledge::ontology::{Cardinality, MappingEntry};
+use aikoql_kernel::knowledge::ontology::{Cardinality, MappingEntry, PropertyDef};
 use aikoql_kernel::{OntologyDef, PropertyMask, Subject};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -29,12 +29,13 @@ pub(crate) fn check(
         }
     };
     let mut out = Vec::new();
+    let mixed = schemas.mixed_text(def);
     for (i, m) in def.mappings.iter().enumerate() {
         // objects written to this server directly: no source schema describes them
         if m.source == "native" {
             continue;
         }
-        for code in schemas.mapping_codes(def, m) {
+        for code in schemas.mapping_codes(def, m, &mixed) {
             out.push(diagnostic(code, "mappings").at(i));
         }
     }
@@ -213,33 +214,74 @@ impl Schemas {
 
     /// How each column the mapping fills a property from holds that property's type, in every
     /// recorded copy of its container: a renamed column, or one passing through under its name.
-    fn type_codes(seen: &Seen<'_>, def: &OntologyDef, m: &MappingEntry) -> Vec<&'static str> {
+    fn type_codes(
+        seen: &Seen<'_>,
+        def: &OntologyDef,
+        m: &MappingEntry,
+        mixed: &BTreeSet<String>,
+    ) -> Vec<&'static str> {
         let Seen::Found(found) = seen else {
             return vec![];
         };
-        let Some(class) = def.classes.get(&m.class) else {
-            return vec![];
-        };
-        let mut codes = vec![];
-        for f in found.iter().flat_map(|c| &c.fields) {
+        Self::filled(found, def, m)
+            .filter_map(|(f, prop, pd)| match fit(&f.data_type, pd) {
+                Fit::Fits => None,
+                // a text property also filled from text holds mixed values: the values decide
+                Fit::Breaks if mixed.contains(prop) => Some("ONT-MAP-006"),
+                Fit::Breaks => Some("ONT-MAP-005"),
+                Fit::Unknown => Some("ONT-MAP-006"),
+            })
+            .collect()
+    }
+
+    /// Each column of the found container that fills a property of the mapping's class, with
+    /// that property's name and definition.
+    fn filled<'a>(
+        found: &'a [&'a ContainerInfo],
+        def: &'a OntologyDef,
+        m: &'a MappingEntry,
+    ) -> impl Iterator<Item = (&'a FieldInfo, &'a String, &'a PropertyDef)> + 'a {
+        let class = def.classes.get(&m.class);
+        found.iter().flat_map(|c| &c.fields).filter_map(move |f| {
             let prop = m.property_map.get(&f.name).unwrap_or(&f.name);
-            if !class.properties.contains(prop) {
-                continue;
+            if !class?.properties.contains(prop) {
+                return None;
             }
-            let Some(pd) = def.property_defs.get(prop) else {
-                continue;
-            };
-            match fit(&f.data_type, pd) {
-                Fit::Fits => {}
-                Fit::Breaks => codes.push("ONT-MAP-005"),
-                Fit::Unknown => codes.push("ONT-MAP-006"),
+            Some((f, prop, def.property_defs.get(prop)?))
+        })
+    }
+
+    /// The text properties whose columns disagree: filled from text (or from a column whose
+    /// type does not say), or from columns of more than one type. A number or a flag mapped to
+    /// one of these is one of mixed values, as a draft widening sources that disagree makes it,
+    /// not a mistyped mapping. A text property filled only from integers is not mixed.
+    fn mixed_text(&self, def: &OntologyDef) -> BTreeSet<String> {
+        let mut kinds: BTreeMap<String, (BTreeSet<String>, bool)> = BTreeMap::new();
+        for m in def.mappings.iter().filter(|m| m.source != "native") {
+            if let Seen::Found(found) = self.container(&m.source, &m.physical_type) {
+                for (f, prop, pd) in Self::filled(&found, def, m) {
+                    if pd.value_type == "Text" {
+                        let (families, holds) = kinds.entry(prop.clone()).or_default();
+                        families.insert(format!("{:?}", family(&f.data_type)));
+                        *holds |= fit(&f.data_type, pd) != Fit::Breaks;
+                    }
+                }
             }
         }
-        codes
+        kinds
+            .into_iter()
+            .filter(|(_, (families, holds))| *holds || families.len() > 1)
+            .map(|(p, _)| p)
+            .collect()
     }
 
     /// The codes one mapping earns, once each, in code order.
-    fn mapping_codes(&self, def: &OntologyDef, m: &MappingEntry) -> BTreeSet<&'static str> {
+    fn mapping_codes(
+        &self,
+        def: &OntologyDef,
+        m: &MappingEntry,
+        mixed: &BTreeSet<String>,
+    ) -> BTreeSet<&'static str> {
         let mut codes: BTreeSet<&'static str> = self
             .own_container(m)
             .into_iter()
@@ -253,6 +295,7 @@ impl Schemas {
             &self.container(&m.source, &m.physical_type),
             def,
             m,
+            mixed,
         ));
         for l in &m.links {
             match self.container(&l.target_source, &l.target_type) {
