@@ -86,13 +86,16 @@ pub(crate) fn refresh_ontologies(k: &Kernel) {
         .unwrap_or_default();
     let mut map = HashMap::new();
     for t in tenants {
-        if let Some((ko, _)) = active_ontology_for(k, Some(&t)) {
-            // a tenant whose own ontology is refused compiles against an empty one, never the
-            // global one: its queries must not silently change meaning
-            let reg =
-                decode_registry(&ko, &t).unwrap_or_else(|| Arc::new(OntologyRegistry::empty()));
-            map.insert(t, reg);
-        }
+        // a tenant with an ontology of its own that is refused, or whose activated version is gone,
+        // compiles against an empty one, never the global one: its queries must not silently change
+        // meaning
+        let reg = active_ontology_for(k, Some(&t))
+            .and_then(|(ko, _)| decode_registry(&ko, &t))
+            .unwrap_or_else(|| {
+                warn!(tenant = %t, "tenant ontology has no readable active version — the tenant compiles against an empty ontology until it is fixed");
+                Arc::new(OntologyRegistry::empty())
+            });
+        map.insert(t, reg);
     }
     #[cfg(test)]
     {
