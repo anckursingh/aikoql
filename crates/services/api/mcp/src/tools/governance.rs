@@ -643,6 +643,37 @@ mod tests {
         (deps, cut)
     }
 
+    /// A save over a version this build cannot read cannot tell what it changes: its impact report
+    /// says the dependents are unknown, never that nothing depends on it.
+    #[test]
+    fn a_save_over_an_unreadable_version_reports_its_dependents_unknown() {
+        let _serial = crate::http::ontology_serial();
+        let k = kernel();
+        view(&k, None, "big_customers", "MATCH Customer RETURN *");
+        // the scope's ontology, as a restore left it: one this build cannot read
+        let raw = k
+            .clone_handle()
+            .with_ungoverned_ontology_writes(true)
+            .with_unvalidated_ontology_writes(true);
+        let stored = crate::tools::tool_remember(
+            &raw,
+            &json!({
+                "subject": "admin", "roles": ["admin"], "type_name": "Ontology",
+                "properties": {"namespace": "shop", "version": "1",
+                               "classes": ["CANARY-5d1e"]},
+            }),
+        )
+        .expect("stored as it is");
+        drop(raw);
+        let v = stored["version"].as_u64().unwrap();
+        let out = save(&k, None, &["Order"], Some(v));
+        let (deps, unknown) = reported(&k, &out);
+        assert!(
+            unknown,
+            "the dependents of a change from an unreadable version were reported as known: {deps:?}"
+        );
+    }
+
     /// A view and a trigger that use a removed class are named in the impact report; a view that
     /// does not, or that only mentions the name inside a string, is not.
     #[test]
