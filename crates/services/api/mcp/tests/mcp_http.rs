@@ -550,12 +550,16 @@ struct Events {
 }
 
 fn open_stream(port: u16, sid: &str, last_event_id: Option<&str>) -> Events {
+    open_stream_as(port, "http-tok", sid, last_event_id)
+}
+
+fn open_stream_as(port: u16, token: &str, sid: &str, last_event_id: Option<&str>) -> Events {
     use std::io::BufRead;
     let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
     s.set_read_timeout(Some(Duration::from_secs(15))).unwrap();
     let mut req = format!(
         "GET /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAccept: text/event-stream\r\n\
-         Authorization: Bearer http-tok\r\nMcp-Session-Id: {sid}\r\n"
+         Authorization: Bearer {token}\r\nMcp-Session-Id: {sid}\r\n"
     );
     if let Some(id) = last_event_id {
         req.push_str(&format!("Last-Event-ID: {id}\r\n"));
@@ -1131,4 +1135,177 @@ fn h031_only_an_admin_may_deploy_a_deny_policy() {
     );
     let ok = deploy("http-tok", &admin, "admin-deny", "deny");
     assert!(ok.contains("koid"), "an admin may deploy a Deny: {ok}");
+}
+
+/// One JSON-RPC call as the holder of `token`, in session `sid` (None: initialize).
+fn call_as(port: u16, token: &str, sid: Option<&str>, id: u64, method: &str, params: J) -> Resp {
+    let auth = format!("Bearer {token}");
+    let mut headers = vec![("Authorization", auth.as_str())];
+    if let Some(sid) = sid {
+        headers.push(("Mcp-Session-Id", sid));
+    }
+    request(port, "POST", &headers, &rpc(id, method, params))
+}
+
+fn open_as(port: u16, token: &str) -> String {
+    let r = call_as(
+        port,
+        token,
+        None,
+        1,
+        "initialize",
+        json!({"protocolVersion": "2025-06-18", "capabilities": {},
+               "clientInfo": {"name": "http-test", "version": "0"}}),
+    );
+    assert_eq!(r.status, 200, "initialize as {token}: {}", r.body);
+    r.header("mcp-session-id").expect("session id").to_string()
+}
+
+/// R68-F1: `notifications/subscribe` streams every write in the store (koid,
+/// actor, note, audit hash) and replays the history before it. Over the
+/// network only a platform admin (the admin role, no tenant) may open one: a
+/// developer, a viewer or a tenant's admin would read other tenants' writes
+/// and properties their policies hide. Ack and unsubscribe are gated alike.
+#[test]
+fn h040_only_a_platform_admin_may_subscribe_to_every_write() {
+    let srv = serve(
+        "040",
+        &[
+            "--tcp-token",
+            "dev-tok::developer",
+            "--tcp-token",
+            "view-tok::viewer",
+            "--tcp-token",
+            "acme-tok:acme:admin",
+        ],
+    );
+    // a write exists before anyone subscribes, so a replay would carry it
+    let admin = open_as(srv.port, "http-tok");
+    remember_n(srv.port, &admin, 1);
+    for token in ["dev-tok", "view-tok", "acme-tok"] {
+        let sid = open_as(srv.port, token);
+        for (n, method, params) in [
+            (
+                2,
+                "notifications/subscribe",
+                json!({"id": format!("{token}-sub")}),
+            ),
+            (3, "notifications/ack", json!({"id": "x", "seq": 1})),
+            (4, "notifications/unsubscribe", json!({"id": "x"})),
+        ] {
+            let r = call_as(srv.port, token, Some(&sid), n, method, params);
+            assert_eq!(r.status, 200, "{}", r.body);
+            let body = r.json();
+            assert!(
+                body.get("error").is_some() && body.get("result").is_none(),
+                "{token} must be refused {method}: {}",
+                r.body
+            );
+            assert!(
+                body["error"]["message"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("admin"),
+                "the refusal names who may: {}",
+                r.body
+            );
+        }
+    }
+    let ok = call_as(
+        srv.port,
+        "http-tok",
+        Some(&admin),
+        5,
+        "notifications/subscribe",
+        json!({"id": "platform-sub"}),
+    );
+    assert_eq!(
+        ok.json()["result"]["subscribed"],
+        json!(true),
+        "{}",
+        ok.body
+    );
+}
+
+/// R68-F1 follow-up: a subscription id is the caller's own. It was one name
+/// for the whole kernel, so another principal could take over a stream (and
+/// its replay) by subscribing under the same id, or stop it by unsubscribing.
+#[test]
+fn h041_a_subscription_id_belongs_to_the_principal_that_chose_it() {
+    let srv = serve(
+        "041",
+        &[
+            "--tcp-token",
+            "alice-tok::admin,agent=alice",
+            "--tcp-token",
+            "bob-tok::admin,agent=bob",
+        ],
+    );
+    let alice = open_as(srv.port, "alice-tok");
+    let mut events = open_stream_as(srv.port, "alice-tok", &alice, None);
+    assert_eq!(events.status, 200);
+    let r = call_as(
+        srv.port,
+        "alice-tok",
+        Some(&alice),
+        2,
+        "notifications/subscribe",
+        json!({"id": "shared"}),
+    );
+    assert_eq!(r.json()["result"]["subscribed"], json!(true), "{}", r.body);
+
+    let bob = open_as(srv.port, "bob-tok");
+    let r = call_as(
+        srv.port,
+        "bob-tok",
+        Some(&bob),
+        2,
+        "notifications/subscribe",
+        json!({"id": "shared"}),
+    );
+    assert_eq!(
+        r.json()["result"]["subscribed"],
+        json!(true),
+        "bob gets his own: {}",
+        r.body
+    );
+    let r = call_as(
+        srv.port,
+        "bob-tok",
+        Some(&bob),
+        3,
+        "notifications/unsubscribe",
+        json!({"id": "shared"}),
+    );
+    assert!(r.json().get("result").is_some(), "{}", r.body);
+    let r = call_as(
+        srv.port,
+        "bob-tok",
+        Some(&bob),
+        4,
+        "resources/unsubscribe",
+        json!({"uri": "aikoql://types"}),
+    );
+    assert_eq!(r.status, 200, "{}", r.body);
+
+    // alice's stream still carries her write, under her id
+    let r = call_as(
+        srv.port,
+        "alice-tok",
+        Some(&alice),
+        9,
+        "tools/call",
+        json!({"name": "remember", "arguments": {"type_name": "note", "properties": {"n": 1}}}),
+    );
+    let text = r.json()["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or("")
+        .to_string();
+    let koid = serde_json::from_str::<J>(&text).unwrap_or(J::Null)["koid"]
+        .as_str()
+        .map(String::from)
+        .unwrap_or_else(|| panic!("remember as alice: {}", r.body));
+    let (_, ev) = events.next_method("notifications/notify");
+    assert_eq!(ev["params"]["id"], json!("shared"), "{ev}");
+    assert!(ev.to_string().contains(&koid), "{ev}");
 }
