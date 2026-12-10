@@ -111,6 +111,8 @@ def predict_case(srv, case, containers, keys=False, mode="schema"):
         found = srv.call("/api/v1/sources/discover", {"source": case} if mode == "schema" else {"source": case, "mode": mode})
         if found.get("references"):
             raise HarnessError(f"{case} declares {found['references']} foreign keys: run on a stripped copy")
+        if found.get("truncated"):
+            raise HarnessError(f"{case}: discovery was truncated (too many tables or fields): its misses would be the harness's")
         preview = srv.call("/api/v1/sources/ontology", {"sources": [case], "preview": True})
         if keys:
             return {"case": case, "keys": to_keys(preview.get("identities", []), case, containers)}
@@ -322,6 +324,8 @@ def run_sources(binary, sources, containers, truth, work, publish=False, then=No
                 raise HarnessError(f"discovering {n} {what}; {state}") from None
             if found.get("references"):
                 raise HarnessError(f"{n} declares {found['references']} foreign keys: run on a stripped copy")
+            if found.get("truncated"):
+                raise HarnessError(f"{n}: discovery was truncated (too many tables or fields): its misses would be the harness's")
         preview = srv.call("/api/v1/sources/ontology", {"sources": names, "preview": True})
         (work / "preview.json").write_text(json.dumps({"listed": srv.get("/api/v1/sources"), "preview": preview},
                                                       sort_keys=True, indent=1), encoding="utf-8")
