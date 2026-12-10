@@ -248,11 +248,15 @@ fn route_inner(
         }
         ("POST", "/api/v1/ontology") => {
             need_auth()?;
-            tool_save_ontology(k, &args())
+            audited(db_path, "save_ontology", &args(), |a| {
+                tool_save_ontology(k, a)
+            })
         }
         ("POST", "/api/v1/discover-ontology") => {
             need_auth()?;
-            tool_discover_ontology(k, &args())
+            audited(db_path, "discover_ontology", &args(), |a| {
+                tool_discover_ontology(k, a)
+            })
         }
         ("POST", "/api/v1/ontology/validate") => {
             need_auth()?;
