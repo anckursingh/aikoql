@@ -1834,6 +1834,77 @@ fn a_lost_activated_version_never_hands_the_tenant_an_ontology_nobody_activated(
     assert_eq!(canary_rows(&k, "lost"), 0);
 }
 
+/// Stores, as a restore might leave it, an ontology of `tenant` whose activation record names a
+/// version the store no longer holds.
+fn lose_an_activated_version(k: &crate::Kernel, tenant: &str, tags: &[&str]) {
+    let raw = k
+        .clone_handle()
+        .with_unvalidated_ontology_writes(true)
+        .with_ungoverned_ontology_writes(true);
+    let stored = crate::tools::tool_remember(
+        &raw,
+        &serde_json::json!({"subject": "admin", "roles": ["admin"], "type_name": "Ontology",
+            "tenant": tenant, "tags": tags,
+            "properties": {"namespace": "lost", "version": "1", "classes": [{"name": "Lost"}]}}),
+    )
+    .expect("stored");
+    let koid = stored["koid"].as_str().unwrap().to_string();
+    crate::tools::tool_remember(
+        &raw,
+        &serde_json::json!({"subject": "admin", "roles": ["admin"],
+            "type_name": "aikoql:active-ontology", "tenant": tenant,
+            "properties": {"ontology": koid, "namespace": "lost", "version": 7,
+                           "semantic_version": "1.0.0", "transition": "publish", "decision": koid}}),
+    )
+    .expect("stored");
+}
+
+fn save_for(k: &crate::Kernel, tenant: &str, class: &str) {
+    crate::tools::tool_save_ontology(
+        k,
+        &serde_json::json!({"subject": "admin", "roles": ["admin"], "tenant": tenant,
+            "definition": {"namespace": "saved", "version": "1", "classes": [{"name": class}]}}),
+    )
+    .expect("saved");
+}
+
+#[test]
+fn a_save_recovers_a_tenant_whose_activated_version_was_lost() {
+    let _serial = crate::http::ontology_serial();
+    let (k, _db) = scope_store("scope-recover", &["lost", "plain"]);
+    lose_an_activated_version(&k, "lost", &[]);
+    crate::http::refresh_ontologies(&k);
+    assert!(crate::http::registry_for(Some("lost"))
+        .unwrap()
+        .resolve_class("Lost")
+        .is_none());
+    save_for(&k, "lost", "Recovered");
+    crate::http::refresh_ontologies(&k);
+    assert!(
+        crate::http::registry_for(Some("lost"))
+            .unwrap()
+            .resolve_class("Recovered")
+            .is_some(),
+        "a saved ontology does not bring the tenant back"
+    );
+}
+
+#[test]
+fn a_lost_discovered_version_leaves_a_readable_manual_one_served() {
+    let _serial = crate::http::ontology_serial();
+    let (k, _db) = scope_store("scope-mixed", &["mixed", "plain"]);
+    save_for(&k, "mixed", "Manual");
+    lose_an_activated_version(&k, "mixed", &["auto-discovered"]);
+    crate::http::refresh_ontologies(&k);
+    assert!(
+        crate::http::registry_for(Some("mixed"))
+            .unwrap()
+            .resolve_class("Manual")
+            .is_some(),
+        "a lost discovered version darkened the readable manual ontology"
+    );
+}
+
 #[test]
 fn the_active_ontology_is_the_version_the_kernel_activated() {
     let _serial = crate::http::ontology_serial();
