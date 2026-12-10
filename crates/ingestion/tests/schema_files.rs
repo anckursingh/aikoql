@@ -466,3 +466,22 @@ fn openapi_unions_name_their_members_and_nothing_vanishes() {
         "https://example.test/schemas/Remote.json"
     );
 }
+
+#[test]
+fn openapi_a_required_field_that_may_be_null_is_nullable() {
+    let doc = r##"{"openapi": "3.1.0", "components": {"schemas": {
+        "Pet": {"type": "object", "required": ["a", "b", "c", "d"], "properties": {
+            "a": {"type": "string", "nullable": true},
+            "b": {"type": ["string", "null"]},
+            "c": {"anyOf": [{"type": "integer"}, {"type": "null"}]},
+            "d": {"type": "string"}
+        }}}}}"##;
+    let m = openapi_metadata("n", doc).unwrap();
+    for f in ["a", "b", "c"] {
+        assert!(
+            field(&m, "Pet", f).nullable,
+            "{f}: required, but it may be null"
+        );
+    }
+    assert!(!field(&m, "Pet", "d").nullable);
+}
