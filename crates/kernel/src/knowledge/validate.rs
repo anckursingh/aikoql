@@ -240,7 +240,9 @@ fn mappings(def: &OntologyDef, f: &mut Findings) {
 /// aliases in one locale: each reported on the later term. Nothing picks one of the meanings.
 fn ambiguous_texts(def: &OntologyDef, f: &mut Findings) {
     use std::collections::BTreeMap;
-    type Seen<'a> = Vec<(Option<&'a str>, &'a SemanticRef)>;
+    // per text: each locale's first two meanings (a third adds nothing: any new meaning already
+    // differs from one of two), so a text many terms share costs its locales, not its terms
+    type Seen<'a> = BTreeMap<Option<&'a str>, Vec<&'a SemanticRef>>;
     let mut seen: BTreeMap<(Option<&str>, String), Seen<'_>> = BTreeMap::new();
     for (i, t) in def.terms.iter().enumerate() {
         let own = t.locale.as_deref();
@@ -256,8 +258,11 @@ fn ambiguous_texts(def: &OntologyDef, f: &mut Findings) {
             let overlaps = |l: Option<&str>| l.is_none() || locale.is_none() || l == locale;
             flagged |= earlier
                 .iter()
-                .any(|(l, means)| overlaps(*l) && *means != &t.refers_to);
-            earlier.push((locale, &t.refers_to));
+                .any(|(l, means)| overlaps(*l) && means.iter().any(|m| *m != &t.refers_to));
+            let here = earlier.entry(locale).or_default();
+            if here.len() < 2 && !here.contains(&&t.refers_to) {
+                here.push(&t.refers_to);
+            }
         }
         let mut preferred: BTreeMap<Option<&str>, u32> = BTreeMap::new();
         for a in t.aliases.iter().filter(|a| a.preferred) {

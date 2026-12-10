@@ -364,18 +364,31 @@ pub(crate) fn fit(data_type: &str, pd: &aikoql_kernel::knowledge::ontology::Prop
     let fits = |ok: bool| if ok { Fit::Fits } else { Fit::Breaks };
     match (family(data_type), want) {
         (Unknown, _) => Fit::Unknown,
+        // a text property holds what arrives as exact text: documents, arrays, decimals, dates
+        (Int | WideInt | Float | Bool, Want::Text) => Fit::Breaks,
+        (Bytes, Want::Text) => Fit::Unknown,
+        (_, Want::Text) => Fit::Fits,
         // dates kept as text (SQLite has no date type): the values decide, not the column
         (Text, Want::Timestamp) => Fit::Unknown,
-        (Text, w) => fits(w == Want::Text),
+        (Text, _) => Fit::Breaks,
         (Int, w) => fits(match w {
             Want::Int | Want::Float => true,
             Want::Decimal(p, s) => p.saturating_sub(s) >= 19,
+            _ => false,
+        }),
+        // an unsigned 64-bit (or a 128/256-bit) integer may pass what a signed 64-bit one holds
+        (WideInt, Want::Int) => Fit::Unknown,
+        (WideInt, w) => fits(match w {
+            Want::Float => true,
+            Want::Decimal(p, s) => p.saturating_sub(s) >= 39,
             _ => false,
         }),
         (Float, w) => fits(w == Want::Float),
         (Decimal(Some((p, s))), Want::Decimal(wp, ws)) => fits(ws >= s && wp - ws >= p - s),
         (Decimal(Some((p, s))), Want::Int) => fits(s == 0 && p <= 18),
         (Decimal(None), Want::Decimal(..) | Want::Int) => Fit::Unknown,
+        // a float property declares the value approximate; a decimal-shaped one keeps it exact
+        (Decimal(_), Want::Float) => Fit::Fits,
         (Decimal(_), _) => Fit::Breaks,
         (Bool, w) => fits(w == Want::Bool),
         (Date | Timestamp, w) => fits(w == Want::Timestamp),
@@ -415,7 +428,10 @@ impl Want {
 /// What a provider's column type holds, from how the provider spells it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Family {
+    /// Fits a signed 64-bit integer.
     Int,
+    /// An unsigned 64-bit or a 128/256-bit integer.
+    WideInt,
     Float,
     /// `(precision, scale)` when the type states them.
     Decimal(Option<(u32, u32)>),
@@ -450,6 +466,8 @@ fn scalar(t: &str) -> Family {
     let starts = |ps: &[&str]| ps.iter().any(|p| t.starts_with(p));
     if t.is_empty() || t == "null" || t == "any" || t.starts_with("interval") {
         Unknown
+    } else if t == "objectid" {
+        Text
     } else if starts(&["array", "json", "object", "map(", "tuple(", "document"])
         || t.ends_with("[]")
         || t.ends_with("array")
@@ -464,6 +482,10 @@ fn scalar(t: &str) -> Family {
         Decimal(precision(t))
     } else if starts(&["double", "float", "real"]) {
         Float
+    } else if starts(&[
+        "uint64", "uint128", "uint256", "int128", "int256", "hugeint",
+    ]) {
+        WideInt
     } else if starts(&[
         "int",
         "uint",
@@ -504,9 +526,21 @@ fn scalar(t: &str) -> Family {
     }
 }
 
-/// `(precision, scale)` of `numeric(p, s)` / `decimal(p)`, when stated.
+/// `(precision, scale)` of `numeric(p, s)` / `decimal(p)`, and of ClickHouse's `Decimal32(s)`
+/// (precision 9; 64: 18, 128: 38, 256: 76), when stated.
 fn precision(t: &str) -> Option<(u32, u32)> {
-    let args = t.split_once('(')?.1.strip_suffix(')')?;
+    let (name, rest) = t.split_once('(')?;
+    let args = rest.strip_suffix(')')?;
+    let bits = [
+        ("decimal32", 9),
+        ("decimal64", 18),
+        ("decimal128", 38),
+        ("decimal256", 76),
+    ];
+    if let Some((_, p)) = bits.iter().find(|(n, _)| name.trim() == *n) {
+        let s = args.trim().parse::<u32>().ok()?;
+        return (s <= *p).then_some((*p, s));
+    }
     let mut nums = args.split(',').map(|n| n.trim().parse::<u32>());
     let p = nums.next()?.ok()?;
     let s = match nums.next() {
@@ -768,7 +802,7 @@ mod tests {
             // inexact or another kind
             ("double precision", &money, Breaks),
             ("REAL", &money, Breaks),
-            ("numeric(10,2)", &float, Breaks), // an exact amount never silently becomes a float
+            ("numeric(10,2)", &float, Fits), // a float property declares the value approximate
             ("double precision", &int, Breaks),
             ("double", &float, Fits),
             ("Float64", &float, Fits),
@@ -785,11 +819,27 @@ mod tests {
             ("string", &text, Fits),
             ("uuid", &text, Fits),
             ("Enum8('a' = 1, 'b' = 2)", &text, Fits),
-            ("bytea", &text, Breaks),
-            ("BLOB", &text, Breaks),
+            ("bytea", &text, Unknown), // no property type holds bytes
+            ("BLOB", &text, Unknown),
+            ("bytea", &int, Breaks),
             ("jsonb", &json, Fits),
             ("object", &json, Fits),
-            ("jsonb", &text, Breaks),
+            ("ObjectId", &text, Fits),
+            ("jsonb", &text, Fits), // documents and arrays arrive as their text
+            ("text[]", &text, Fits),
+            ("numeric(40,10)", &text, Fits), // an exact decimal kept as text
+            ("timestamp", &text, Fits),
+            ("double precision", &text, Breaks),
+            ("boolean", &text, Breaks),
+            // ClickHouse: DecimalN(scale), wide integers
+            ("Decimal32(2)", &prop("Float", Some((9, 2))), Fits),
+            ("Decimal64(4)", &money, Breaks), // scale 4 into 2
+            ("Decimal128(2)", &prop("Float", Some((38, 2))), Fits),
+            ("Decimal32(2)", &money, Fits),
+            ("UInt64", &int, Unknown),
+            ("UInt64", &float, Fits),
+            ("Int128", &int, Unknown),
+            ("UInt32", &int, Fits),
             ("timestamp", &int, Breaks),
             // dates kept as text (SQLite has no date type): the values decide, not the column
             ("TEXT", &ts, Unknown),
@@ -940,6 +990,9 @@ mod tests {
             "Array(Int32)",
             "Bool",
             "Enum8('a' = 1)",
+            "Decimal64(4)",
+            "UInt64",
+            // the MongoDB and Neo4j spellings from here on are observed, not declared
             "Int32",
             "Int64|String",
             "String",
@@ -958,6 +1011,7 @@ mod tests {
             "Null",
             "Any",
         ];
+        let schemaless = types.iter().position(|t| *t == "Int32").unwrap();
         let meta = ConnectorMetadata {
             connector_type: "postgres".into(),
             label: "crm".into(),
@@ -970,6 +1024,11 @@ mod tests {
                         name: format!("c{i}"),
                         data_type: t.to_string(),
                         nullable: true,
+                        provenance: if i >= schemaless {
+                            aikoql_ingestion::Provenance::Observed
+                        } else {
+                            Default::default()
+                        },
                         ..Default::default()
                     })
                     .collect(),
