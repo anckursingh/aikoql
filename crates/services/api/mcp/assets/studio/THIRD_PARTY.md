@@ -14,7 +14,7 @@ Rebuild with `scripts/build-studio-assets.sh` (exact versions in
 | editor.js | @codemirror/state, @codemirror/view | 6.7.6, 6.43.15 | MIT |
 | editor.js | @lezer/common, @lezer/highlight, @lezer/lr | 1.5.5, 1.2.5, 1.4.12 | MIT |
 | editor.js | style-mod, w3c-keyname, crelt, @marijn/find-cluster-break | 4.1.4, 2.2.8, 1.0.7, 1.0.4 | MIT |
-| vis-network.js | vis-network (standalone UMD build, unmodified) | 9.1.2 | Apache-2.0 OR MIT |
+| vis-network.js | vis-network (standalone UMD build, unmodified) | 10.1.5 | Apache-2.0 OR MIT |
 
 `editor.src.js` (the AIKOQL language definition and completion) and `app.js`
 (the Studio application script, hand-written and served unbundled) are this
