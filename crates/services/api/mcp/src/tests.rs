@@ -2585,3 +2585,40 @@ fn r68_a_reader_a_rule_binds_never_sees_the_audit_head() {
         }
     }
 }
+
+#[test]
+fn r68_discovery_counts_only_what_the_caller_may_read() {
+    let k = m2_kernel("r68disc");
+    m2_put(&k, "shared_doc", None);
+    // a type only root may read
+    let mut req = crate::RememberRequest::create(
+        crate::Subject::with_roles("root", &["admin"]),
+        aikoql_kernel::Metadata {
+            type_name: "secret_doc".into(),
+            tenant: None,
+            schema_version: 1,
+            tags: vec![],
+        },
+    );
+    req.properties
+        .insert("case_id".into(), aikoql_kernel::Value::Text("x".into()));
+    req.security = Some(aikoql_kernel::SecurityDescriptor {
+        owner: "root".into(),
+        acl: vec![],
+        classification: None,
+    });
+    let koid = k.remember(req).unwrap().koid;
+    let bob = crate::Subject::with_roles("bob", &["editor"]);
+    assert!(k.get(bob, &koid).is_err(), "control: bob may not read it");
+    let editor = serde_json::json!({"subject": "bob", "roles": ["editor"], "preview": true});
+    let schema = crate::tools::tool_discover_schema(&k, &editor).expect("schema");
+    assert!(
+        !schema.to_string().contains("secret_doc"),
+        "schema: {schema}"
+    );
+    let got = m2_types(&crate::tools::tool_discover_ontology(&k, &editor).expect("discover"));
+    assert!(
+        !got.contains(&"secret_doc".to_string()),
+        "ontology: {got:?}"
+    );
+}
