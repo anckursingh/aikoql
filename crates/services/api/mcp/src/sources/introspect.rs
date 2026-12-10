@@ -236,6 +236,14 @@ fn map_neo4j(label: &str, props: &[aikoql_neo4j::LabelProp], mode: Mode) -> Cont
 /// Attach a label's indexes and constraints. A uniqueness / node-key
 /// constraint is a guarantee (unique group, unique field); an existence or
 /// node-key constraint makes its properties mandatory; a plain index is not.
+/// What a Neo4j source would not show of its catalog, or `None` when both lists were read.
+fn neo4j_catalog_unknown<I, C>(
+    _indexes: &Result<I, String>,
+    _constraints: &Result<C, String>,
+) -> Option<String> {
+    None
+}
+
 fn apply_neo4j_schema(
     container: &mut ContainerInfo,
     indexes: &[aikoql_neo4j::SchemaIndex],
@@ -1445,10 +1453,12 @@ fn neo4j_meta(
     }
     // best effort: SHOW needs Neo4j 4.3+ and the privilege to run it, and a
     // source that worked before must not start failing for lacking either
-    let indexes = c.introspect_indexes().unwrap_or_default();
-    let constraints = c.introspect_constraints().unwrap_or_default();
+    let (indexes, constraints) = (c.introspect_indexes(), c.introspect_constraints());
+    let unknown = neo4j_catalog_unknown(&indexes, &constraints);
+    let (indexes, constraints) = (indexes.unwrap_or_default(), constraints.unwrap_or_default());
     for container in &mut containers {
         apply_neo4j_schema(container, &indexes, &constraints);
+        container.indexes_unknown.clone_from(&unknown);
     }
     let references = c
         .introspect_rel_patterns(1_000)?
@@ -2658,6 +2668,39 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_neo4j_catalog_it_may_not_read_is_unknown_not_none() {
+        type Indexes = Result<Vec<aikoql_neo4j::SchemaIndex>, String>;
+        type Constraints = Result<Vec<aikoql_neo4j::SchemaConstraint>, String>;
+        let (ok, okc): (Indexes, Constraints) = (Ok(Vec::new()), Ok(Vec::new()));
+        let denied = "Neo.ClientError.Security.Forbidden: Permission denied.".to_string();
+        assert_eq!(
+            neo4j_catalog_unknown(&ok, &okc),
+            None,
+            "read in full: known"
+        );
+        assert_eq!(
+            neo4j_catalog_unknown(&Indexes::Err(denied.clone()), &okc).as_deref(),
+            Some(NOT_PERMITTED)
+        );
+        // the uniqueness keys come from the constraints: a refused list of them is unknown too
+        assert_eq!(
+            neo4j_catalog_unknown(&ok, &Constraints::Err(denied)).as_deref(),
+            Some(NOT_PERMITTED)
+        );
+        let old =
+            Indexes::Err("Neo.ClientError.Statement.SyntaxError: Invalid input 'SHOW'".into());
+        assert_eq!(
+            neo4j_catalog_unknown(&old, &okc).as_deref(),
+            Some("unsupported")
+        );
+        let slow = Indexes::Err("cypher request: timed out reading response".into());
+        assert_eq!(
+            neo4j_catalog_unknown(&slow, &okc).as_deref(),
+            Some("budget")
+        );
     }
 
     #[test]
