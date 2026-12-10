@@ -181,7 +181,10 @@ fn target_index(k: &Kernel, tenant: Option<&str>, d: &LinkDef) -> TargetIndex {
             .get(&d.target_column)
             .filter(|v| !matches!(v, Value::Null))
         {
-            index.entry(key_text(v)).or_default().push(ko.koid);
+            index
+                .entry(crate::derived_ids::match_key(v))
+                .or_default()
+                .push(ko.koid);
         }
     }
     index
@@ -202,7 +205,10 @@ fn link_objects(objects: &mut [KnowledgeObject], d: &LinkDef, index: &TargetInde
             no_value += 1;
             continue;
         };
-        match index.get(&key_text(v)).map(Vec::as_slice) {
+        match index
+            .get(&crate::derived_ids::match_key(v))
+            .map(Vec::as_slice)
+        {
             None | Some([]) => dangling += 1,
             Some([target]) => {
                 let already = ko
@@ -301,7 +307,7 @@ fn rekey(
                 None | Some(Value::Null) => {
                     return Err(format!("a row has no value for the identity column {c}"))
                 }
-                Some(v) => parts.push(key_text(v)),
+                Some(v) => parts.push(crate::derived_ids::identity_part(v)),
             }
         }
         let koid = identity_koid(source, container, &parts);
@@ -786,6 +792,86 @@ mod tests {
                 Some(&Value::Text("renamed".into()))
             );
             assert_eq!(ko.version, 2);
+        });
+    }
+
+    /// Key values that print alike are different rows: the number 1, the text '1' and the bytes
+    /// '1' are three customers, not one row overwritten twice.
+    #[test]
+    fn keys_that_print_alike_are_different_rows() {
+        let (k, db) = (kernel(), tmp_db("typedkeys"));
+        make(
+            &db,
+            "CREATE TABLE things (k PRIMARY KEY, v TEXT);
+             INSERT INTO things VALUES (1, 'int'), ('1', 'text'), (x'31', 'bytes');",
+        );
+        run(sqlite_source("crm", None), &db, || {
+            tool_sources_discover(&k, &json!({"source": "crm"}), "x").unwrap();
+            let r = import(&k, &["things"]).unwrap();
+            assert_eq!(r["imported"]["things"], 3, "{r}");
+            let mut vs: Vec<_> = live(&k, "crm:things", None)
+                .iter()
+                .map(|ko| format!("{:?}", ko.properties.get("v")))
+                .collect();
+            vs.sort();
+            assert_eq!(vs.len(), 3, "{vs:?}");
+            let again = import(&k, &["things"]).unwrap();
+            assert_eq!(again["imported"]["things"], 0, "{again}");
+        });
+    }
+
+    /// The parts of a composite key never run into each other: a separator byte, a slash, an
+    /// empty string or a non-ASCII letter inside a part keeps every row its own object.
+    #[test]
+    fn composite_keys_with_separators_unicode_and_empty_parts_stay_distinct() {
+        let (k, db) = (kernel(), tmp_db("compositekeys"));
+        make(
+            &db,
+            "CREATE TABLE pairs (a TEXT, b TEXT, v INTEGER, PRIMARY KEY (a, b));
+             INSERT INTO pairs VALUES ('x' || char(30) || 'y', 'z', 1), ('x', 'y' || char(30) || 'z', 2),
+               ('a/', 'b', 3), ('a', '/b', 4), ('', 'é', 5), ('é', '', 6), ('', '', 7), ('e', 'é', 8);",
+        );
+        run(sqlite_source("crm", None), &db, || {
+            tool_sources_discover(&k, &json!({"source": "crm"}), "x").unwrap();
+            let r = import(&k, &["pairs"]).unwrap();
+            assert_eq!(r["imported"]["pairs"], 8, "{r}");
+            assert_eq!(live(&k, "crm:pairs", None).len(), 8);
+        });
+    }
+
+    /// A row deleted from a table with a primary key is retired by the next import, and when it
+    /// comes back it is a new generation: what the old one said stays under its old id.
+    #[test]
+    fn a_deleted_row_is_retired_and_returns_as_a_new_generation() {
+        let (k, db) = (kernel(), items_db("retire", 3));
+        run(sqlite_source("crm", None), &db, || {
+            tool_sources_discover(&k, &json!({"source": "crm"}), "x").unwrap();
+            import(&k, &["items"]).unwrap();
+            let id_of = |k: &Kernel| {
+                live(k, "crm:items", None)
+                    .into_iter()
+                    .find(|ko| ko.properties.get("id") == Some(&Value::Int(2)))
+                    .map(|ko| ko.koid)
+            };
+            let first = id_of(&k).unwrap();
+            make(&db, "DELETE FROM items WHERE id = 2;");
+            let r = import(&k, &["items"]).unwrap();
+            assert_eq!(r["pruned"]["items"], 1, "{r}");
+            assert_eq!(live(&k, "crm:items", None).len(), 2);
+            make(&db, "INSERT INTO items VALUES (2, 'back');");
+            import(&k, &["items"]).unwrap();
+            assert_eq!(live(&k, "crm:items", None).len(), 3);
+            let back = id_of(&k).unwrap();
+            assert_ne!(back, first, "a returning row is a new generation");
+            let again = import(&k, &["items"]).unwrap();
+            assert_eq!(
+                (
+                    again["imported"]["items"].clone(),
+                    again["pruned"]["items"].clone()
+                ),
+                (json!(0), json!(0)),
+                "{again}"
+            );
         });
     }
 
@@ -1291,6 +1377,38 @@ mod tests {
             );
             assert_eq!(edges_of(&k, 3).len(), 1);
             assert_eq!(edges_of(&k, 1).len(), 1, "the others keep theirs");
+        });
+    }
+
+    /// A reference matches a key of its own kind: a number matches the number (1 and 1.0 are
+    /// one value), the text "1" never matches the number 1, and that miss is named as such.
+    #[test]
+    fn a_reference_matches_only_a_key_of_its_own_kind() {
+        let (k, db) = (kernel(), tmp_db("linktyped"));
+        make(
+            &db,
+            "CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT);
+             CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_ref);
+             INSERT INTO customers VALUES (1, 'Ann'), (2, 'Bob');
+             INSERT INTO orders VALUES (1, 1), (2, '1'), (3, 1.0), (4, 2.5);",
+        );
+        run(sqlite_source("crm", None), &db, || {
+            tool_sources_discover(&k, &json!({"source": "crm"}), "x").unwrap();
+            publish_with_link(&k);
+            import(&k, &["customers"]).unwrap();
+            let r = import(&k, &["orders"]).unwrap();
+            let stats = &r["links"]["orders"]["placed_by"];
+            assert_eq!(
+                (
+                    stats["linked"].clone(),
+                    stats["type_mismatch"].clone(),
+                    stats["dangling"].clone()
+                ),
+                (json!(2), json!(1), json!(1)),
+                "{r}"
+            );
+            assert!(edges_of(&k, 2).is_empty(), "the text '1' is not customer 1");
+            assert_eq!(edges_of(&k, 3).len(), 1, "1.0 is customer 1");
         });
     }
 

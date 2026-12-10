@@ -900,6 +900,33 @@ mod tests {
         );
     }
 
+    /// Keys and values are compared with their type: the number 1 and the text "1" are two
+    /// entities (offered as a near match, never merged), and a source saying 1 where another
+    /// says "1" disagrees.
+    #[test]
+    fn a_number_and_its_text_are_two_entities_and_a_disagreement() {
+        let (k, db) = (kernel(), tmp_db("typedresolve"));
+        make(
+            &db,
+            "CREATE TABLE accounts (id PRIMARY KEY, status);
+             CREATE TABLE account_risk (account_id PRIMARY KEY, decision);
+             INSERT INTO accounts VALUES (1, 'active'), ('acct_2', 1);
+             INSERT INTO account_risk VALUES ('1', 'active'), ('acct_2', '1');",
+        );
+        run(sqlite_source("crm", None), &db, || {
+            tool_sources_discover(&k, &json!({"source": "crm"}), "x").unwrap();
+            publish(&k, None, assertions(10, 20));
+            import(&k, &["accounts", "account_risk"], None);
+            let r = resolve(&k, None);
+            assert_eq!(r["entities"], 3, "1, '1' and acct_2: {r}");
+            assert_eq!(r["contradictions"]["resolved"], 1, "1 against '1': {r}");
+            let near = r["proposals"].as_array().unwrap();
+            assert_eq!(near.len(), 1, "{r}");
+            assert!(near[0]["rule"].as_str().unwrap().contains("type"), "{r}");
+            assert_eq!(resolve(&k, None)["written"], 0, "a repeat changes nothing");
+        });
+    }
+
     #[test]
     fn a_class_nobody_asserts_is_a_clear_refusal() {
         let (k, db) = setup("c8", None);
