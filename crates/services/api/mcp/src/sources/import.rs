@@ -1707,6 +1707,87 @@ mod tests {
         );
     }
 
+    /// Seeded: imports in any order, customers deleted and coming back, references changed. After
+    /// importing both containers the graph is exactly what the source says (an order links the one
+    /// customer whose id equals its reference), and importing again writes nothing.
+    #[test]
+    fn links_follow_the_source_whatever_the_order_fuzz() {
+        let mut seed = 0x0bad_5eedu64;
+        let mut next = |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % n
+        };
+        for round in 0..4 {
+            let (k, db) = (kernel(), tmp_db(&format!("linkfuzz{round}")));
+            make(&db, SHOP);
+            run(sqlite_source("crm", None), &db, || {
+                tool_sources_discover(&k, &json!({"source": "crm"}), "x").unwrap();
+                publish_with_link(&k);
+                for _ in 0..25 {
+                    let c = format!("c{}", next(4));
+                    match next(6) {
+                        0 => make(&db, &format!("DELETE FROM customers WHERE id = '{c}';")),
+                        1 => make(
+                            &db,
+                            &format!("INSERT OR IGNORE INTO customers VALUES ('{c}', 'x');"),
+                        ),
+                        2 => make(
+                            &db,
+                            &format!(
+                                "UPDATE orders SET customer_ref = '{c}' WHERE id = {};",
+                                next(4) + 1
+                            ),
+                        ),
+                        3 => drop(import(&k, &["orders"]).unwrap()),
+                        4 => drop(import(&k, &["customers"]).unwrap()),
+                        _ => drop(import(&k, &["customers", "orders"]).unwrap()),
+                    }
+                }
+                import(&k, &["orders"]).unwrap();
+                import(&k, &["customers"]).unwrap();
+                // what the source says, straight from the file
+                let conn = rusqlite::Connection::open(&db).unwrap();
+                let customers: HashSet<String> = conn
+                    .prepare("SELECT id FROM customers")
+                    .unwrap()
+                    .query_map([], |r| r.get::<_, String>(0))
+                    .unwrap()
+                    .map(Result::unwrap)
+                    .collect();
+                let want: BTreeMap<i64, Vec<String>> = conn
+                    .prepare("SELECT id, customer_ref FROM orders")
+                    .unwrap()
+                    .query_map([], |r| {
+                        Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?))
+                    })
+                    .unwrap()
+                    .map(Result::unwrap)
+                    .map(|(id, to)| {
+                        let to = to.filter(|t| customers.contains(t));
+                        (
+                            id,
+                            to.map(|t| format!("{:?}", Some(Value::Text(t))))
+                                .into_iter()
+                                .collect(),
+                        )
+                    })
+                    .collect();
+                assert_eq!(graph(&k, None), want, "round {round}");
+                let again = import(&k, &["customers", "orders"]).unwrap();
+                assert_eq!(
+                    (
+                        again["imported"]["orders"].clone(),
+                        again["imported"]["customers"].clone()
+                    ),
+                    (json!(0), json!(0)),
+                    "round {round}: {again}"
+                );
+            });
+        }
+    }
+
     /// One relationship name on two domains: orders are `owner`-linked to customers and invoices
     /// to accounts, with the same key value on both targets. TRAVERSE from each reaches only its
     /// own target: a relationship is identified by its name and its domain.
