@@ -2518,7 +2518,8 @@ fn r68_the_public_abi_route_shows_only_the_abi() {
     );
     assert!(status.starts_with("200"), "{status} {body}");
     let got: serde_json::Value = serde_json::from_str(&body).expect("json");
-    let keys: Vec<&String> = got.as_object().expect("object").keys().collect();
+    // REST answers in a {"data": ...} envelope
+    let keys: Vec<&String> = got["data"].as_object().expect("object").keys().collect();
     assert_eq!(keys, ["abi_version"], "{body}");
 }
 
@@ -2556,8 +2557,11 @@ fn r68_a_reader_a_rule_binds_never_sees_the_audit_head() {
     let head =
         |v: &serde_json::Value, key: &str| v.get(key).and_then(|h| h.as_str()).map(String::from);
     for (who, args, bound) in [("bob", &bob, true), ("root", &root, false)] {
-        let health =
-            crate::tools::admin::health_for(args, crate::tools::admin::tool_health(&k).unwrap());
+        let health = crate::tools::admin::health_for(
+            &k,
+            args,
+            crate::tools::admin::tool_health(&k).unwrap(),
+        );
         let abi = crate::tools::admin::tool_abi_version(&k, args).unwrap();
         let audit = crate::tools::admin::tool_audit_report(&k, args).unwrap();
         for (tool, v, key) in [

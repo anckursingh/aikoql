@@ -1909,6 +1909,13 @@ impl Kernel {
         self.auth.read().unwrap().masker(subject)
     }
 
+    /// Whether any property rule binds `subject`. The audit chain head commits
+    /// to every payload, so a server withholds it from such a reader (as
+    /// `prove` does), whatever route would hand it out.
+    pub fn reader_bound(&self, subject: &Subject) -> bool {
+        self.masker(subject).binds()
+    }
+
     pub(crate) fn check_access(
         &self,
         subject: &Subject,

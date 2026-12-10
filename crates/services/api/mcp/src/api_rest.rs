@@ -185,12 +185,12 @@ fn route_inner(
         // P3-M1 (auth005): the allowlist — spec, ABI, metrics-info. health,
         // metrics, and login live in the root-level handler.
         ("GET", "/api/v1/openapi.json") => openapi_spec(),
-        ("GET", "/api/v1/abi-version") => tool_abi_version(k),
+        ("GET", "/api/v1/abi-version") => crate::tools::admin::public_abi_version(k),
         // the caller's live roles decide whether it sees the per-type breakdown
         ("GET", "/api/v1/metrics-info") => tool_metrics(k, &args()),
         ("GET", "/api/v1/audit") => {
             need_auth()?;
-            tool_audit_report(k)
+            tool_audit_report(k, &args())
         }
         ("GET", "/api/v1/backups") => {
             need_auth()?;
