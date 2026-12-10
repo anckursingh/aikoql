@@ -365,9 +365,9 @@ pub(crate) fn fit(data_type: &str, pd: &aikoql_kernel::knowledge::ontology::Prop
     match (family(data_type), want) {
         (Unknown, _) => Fit::Unknown,
         // a text property holds what arrives as exact text: documents, arrays, decimals, dates.
-        // A number or a flag is stored as it arrives, so a text property mapped to one holds
-        // mixed values, as a draft widening disagreeing sources to text does: the values decide
-        (Int | WideInt | Float | Bool | Bytes, Want::Text) => Fit::Unknown,
+        // A number or a flag is stored as it arrives, not as text (see `mixed_text`)
+        (Int | WideInt | Float | Bool, Want::Text) => Fit::Breaks,
+        (Bytes, Want::Text) => Fit::Unknown,
         (_, Want::Text) => Fit::Fits,
         // dates kept as text (SQLite has no date type): the values decide, not the column
         (Text, Want::Timestamp) => Fit::Unknown,
@@ -814,7 +814,7 @@ mod tests {
             ("boolean", &boolean, Fits),
             ("Bool", &boolean, Fits),
             ("boolean", &int, Breaks),
-            ("integer", &text, Unknown),
+            ("integer", &text, Breaks),
             ("text", &text, Fits),
             ("character varying(40)", &text, Fits),
             ("string", &text, Fits),
@@ -830,8 +830,8 @@ mod tests {
             ("text[]", &text, Fits),
             ("numeric(40,10)", &text, Fits), // an exact decimal kept as text
             ("timestamp", &text, Fits),
-            ("double precision", &text, Unknown),
-            ("boolean", &text, Unknown),
+            ("double precision", &text, Breaks),
+            ("boolean", &text, Breaks),
             // ClickHouse: DecimalN(scale), wide integers
             ("Decimal32(2)", &prop("Float", Some((9, 2))), Fits),
             ("Decimal64(4)", &money, Breaks), // scale 4 into 2
@@ -1099,6 +1099,7 @@ mod tests {
             }],
             ..Default::default()
         };
+        let mut checked = 0;
         for (a, b) in pairs {
             let (ma, mb) = (meta("postgres", a), meta("mongodb", b));
             let draft = aikoql_ingestion::definition_from_sources(
@@ -1122,16 +1123,26 @@ mod tests {
             let Some(pd) = def.property_defs.get("id") else {
                 continue;
             };
-            for t in [a, b] {
-                assert_ne!(
-                    fit(t, pd),
-                    Fit::Breaks,
-                    "{a} + {b}: {t} breaks {} {:?}",
-                    pd.value_type,
-                    pd.decimal
-                );
+            if (a, b) == ("integer", "text") {
+                assert_eq!(pd.value_type, "Text", "disagreeing types widen to text");
             }
+            let found = run(
+                vec![
+                    (sqlite_source("pg", None), Some(ma.clone())),
+                    (sqlite_source("mongo", None), Some(mb.clone())),
+                ],
+                None,
+                &def,
+            );
+            assert!(
+                !found.iter().any(|(c, _, _)| c == "ONT-MAP-005"),
+                "{a} + {b} as {} {:?}: {found:?}",
+                pd.value_type,
+                pd.decimal
+            );
+            checked += 1;
         }
+        assert!(checked >= 280, "only {checked} pairs drafted an id");
     }
 
     /// A save refuses a new mapping whose column cannot hold the property, and warns where the
@@ -1155,6 +1166,20 @@ mod tests {
         def.property_defs.insert("total".into(), prop("Bool", None));
         def.mappings[1].property_map.remove("total");
         assert_eq!(run(crm_source(), None, &def), vec![at("ONT-MAP-005", 1)]);
+        // an integer column alone in a text property: stored as a number, so refused
+        def.property_defs.insert("total".into(), prop("Text", None));
+        assert_eq!(run(crm_source(), None, &def), vec![at("ONT-MAP-005", 1)]);
+        // the property also filled from a text column holds mixed values, as a draft widening
+        // disagreeing sources to text makes it: the values decide
+        def.classes
+            .get_mut("Customer")
+            .unwrap()
+            .properties
+            .push("total".into());
+        def.mappings[0]
+            .property_map
+            .insert("email".into(), "total".into());
+        assert_eq!(run(crm_source(), None, &def), vec![at("ONT-MAP-006", 1)]);
     }
 
     #[test]
