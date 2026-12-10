@@ -1801,9 +1801,11 @@ mod tests {
             serde_json::json!({"definition": {"namespace": ""}}),
         );
         assert_ne!(s, "200 OK", "{out}");
-        let _ = m3_call(
+        // a hostile name stays one well-formed line
+        let _ = m3_call_as(
             &k,
             &db,
+            &["admin", "\n{\"tool\":\"x\"}\u{202e}\u{0}"],
             "POST",
             "/api/v1/discover-ontology",
             serde_json::json!({}),
@@ -1828,6 +1830,18 @@ mod tests {
             "the audit line names the action, never the definition: {log}"
         );
         assert_eq!(of("discover_ontology").len(), 1, "{log}");
+        assert_eq!(
+            lines.len(),
+            log.lines().count(),
+            "every line is JSON: {log}"
+        );
+        assert!(of("x").is_empty(), "{log}");
+        // the line says which tenant and which ontology version the write made
+        let detail = saves[0]["detail"].as_str().unwrap_or_default();
+        assert!(
+            detail.contains("tenant=") && detail.contains("version=1"),
+            "{log}"
+        );
     }
 
     #[test]

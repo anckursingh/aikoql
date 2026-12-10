@@ -530,3 +530,81 @@ fn a_definition_cannot_claim_certification() {
     );
     assert_eq!(state(&k, o.koid, REVENUE), "certified");
 }
+
+/// A certification holds for the element's content: each change below leaves it stale, and it
+/// holds again only for the very content it certified (a rollback or a reintroduction of the
+/// same definition), never for other content under the same id.
+#[test]
+fn a_certification_holds_only_for_the_content_it_certified() {
+    let (k, _) = kernel();
+    let o = publish(&k, None, None, 0, &shop());
+    act(&k, reviewer(), o.koid, REVENUE, CertificationKind::Certify).unwrap();
+    let revenue = |d: &mut OntologyDef| -> MetricDef {
+        d.metrics
+            .iter()
+            .find(|m| m.id == "revenue")
+            .unwrap()
+            .clone()
+    };
+    let with = |f: &dyn Fn(&mut MetricDef)| {
+        let mut d = shop();
+        let m = d.metrics.iter_mut().find(|m| m.id == "revenue").unwrap();
+        f(m);
+        d
+    };
+    let renamed = {
+        let mut d = shop();
+        let mut m = revenue(&mut d);
+        d.metrics.retain(|m| m.id != "revenue" && m.id != "aov");
+        d.terms
+            .retain(|t| t.refers_to != SemanticRef::Metric("revenue".into()));
+        m.id = "net_revenue".into();
+        d.metrics.push(m);
+        d
+    };
+    let removed = {
+        let mut d = shop();
+        d.metrics.retain(|m| m.id != "revenue" && m.id != "aov");
+        d.terms
+            .retain(|t| t.refers_to != SemanticRef::Metric("revenue".into()));
+        d
+    };
+    let cases: Vec<(&str, OntologyDef, &str)> = vec![
+        (
+            "an alias added",
+            with(&|m| {
+                m.aliases.push(TermAlias {
+                    text: "turnover".into(),
+                    locale: None,
+                    preferred: false,
+                    source: None,
+                })
+            }),
+            "stale",
+        ),
+        (
+            "the description changed",
+            with(&|m| m.description = Some("net of refunds".into())),
+            "stale",
+        ),
+        (
+            "the unit changed",
+            with(&|m| m.unit = Some("EUR".into())),
+            "stale",
+        ),
+        ("renamed", renamed, "stale"),
+        ("removed", removed, "stale"),
+        // the same content again, as a rollback or a reintroduction publishes it
+        ("the certified content back", shop(), "certified"),
+        (
+            "reintroduced under the same id with other content",
+            with(&|m| m.description = Some("gross, before refunds".into())),
+            "stale",
+        ),
+    ];
+    let mut version = o.version;
+    for (what, def, want) in cases {
+        version = publish(&k, None, Some(o.koid), version, &def).version;
+        assert_eq!(state(&k, o.koid, REVENUE), want, "{what}");
+    }
+}
