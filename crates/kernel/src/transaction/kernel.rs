@@ -3565,17 +3565,21 @@ impl Kernel {
         if let Some(hook) = AFTER_PUBLICATION_COMMIT.with(|h| h.borrow_mut().take()) {
             hook();
         }
-        let semantic_version = match self
-            .head_object(&koid)?
-            .and_then(|h| h.properties.get("semantic_version").cloned())
-        {
-            Some(Value::Text(v)) => v,
-            _ => {
-                return Err(KError::Store(
-                    "a publication stored no semantic version".into(),
-                ))
-            }
-        };
+        // the version this batch committed, never the head: a later publication may already be on it
+        let committed = self
+            .repo
+            .scan_object_versions(&koid)?
+            .into_iter()
+            .find(|(_, ko)| ko.version == out[0].version);
+        let semantic_version =
+            match committed.and_then(|(_, ko)| ko.properties.get("semantic_version").cloned()) {
+                Some(Value::Text(v)) => v,
+                _ => {
+                    return Err(KError::Store(
+                        "a publication stored no semantic version".into(),
+                    ))
+                }
+            };
         Ok(crate::knowledge::governance::Published {
             koid,
             version: out[0].version,
