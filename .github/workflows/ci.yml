@@ -18,6 +18,10 @@ jobs:
   check:
     name: Check + Test (Windows)
     runs-on: windows-latest
+    # CI-14: line tables, as in the Linux job: full PDB debug info is most of
+    # the 18 min build and the link time; file:line in panics is kept.
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -70,7 +74,9 @@ jobs:
         # since the registry landed after the last green Windows run). The
         # command was authored for bash; the Linux job runs it under bash.
         shell: bash
-        timeout-minutes: 60
+        # CI-14: the suite grew past 60 (run 48638663963 was still passing
+        # tests at the cut; the run before took 61 min end to end).
+        timeout-minutes: 75
       # DoD 19 (HLD §52/§53): golden PDF suite with visible per-stage
       # metrics — extraction/fragmentation/semantic/provenance/retrieval.
       - run: cargo test -p aikoql-ingestion --test multimodal_golden -- --nocapture
