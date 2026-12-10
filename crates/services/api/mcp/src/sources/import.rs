@@ -1707,6 +1707,70 @@ mod tests {
         );
     }
 
+    /// One relationship name on two domains: orders are `owner`-linked to customers and invoices
+    /// to accounts, with the same key value on both targets. TRAVERSE from each reaches only its
+    /// own target: a relationship is identified by its name and its domain.
+    #[test]
+    fn one_link_name_on_two_domains_traverses_to_each_ones_own_target() {
+        let (k, db) = (kernel(), tmp_db("twodomains"));
+        make(
+            &db,
+            "CREATE TABLE customers (id TEXT PRIMARY KEY, name TEXT);
+             CREATE TABLE accounts (id TEXT PRIMARY KEY, plan TEXT);
+             CREATE TABLE orders (id INTEGER PRIMARY KEY, ref TEXT);
+             CREATE TABLE invoices (id INTEGER PRIMARY KEY, ref TEXT);
+             INSERT INTO customers VALUES ('k1', 'Ann');
+             INSERT INTO accounts VALUES ('k1', 'gold');
+             INSERT INTO orders VALUES (1, 'k1');
+             INSERT INTO invoices VALUES (1, 'k1');",
+        );
+        run(sqlite_source("crm", None), &db, || {
+            tool_sources_discover(&k, &json!({"source": "crm"}), "x").unwrap();
+            let mut args = json!({"sources": ["crm"], "preview": true, "relationships": [
+                {"name": "owner", "from": "crm.orders.ref", "to": "crm.customers.id"},
+                {"name": "owner", "from": "crm.invoices.ref", "to": "crm.accounts.id"}]});
+            let p = crate::sources::ontology::tool_sources_ontology(&k, &args, "x").unwrap();
+            args["preview"] = json!(false);
+            args["fingerprints"] = p["fingerprints"].clone();
+            let r = crate::sources::ontology::tool_sources_ontology(&k, &args, "x").unwrap();
+            assert_eq!(r["saved"], true, "{r}");
+            import(&k, &["customers", "accounts", "orders", "invoices"]).unwrap();
+            let admin = crate::Subject::with_roles("test", &["admin"]);
+            let reached = |q: &str| -> Vec<String> {
+                let c = crate::semantic_query::compile(
+                    q,
+                    &admin,
+                    None,
+                    &crate::OntologyRegistry::empty(),
+                )
+                .unwrap();
+                let a = crate::semantic_query::run(
+                    &k,
+                    &c,
+                    crate::semantic_query::Mode::Semantic,
+                    crate::semantic_query::Shape { extensions: false },
+                )
+                .unwrap();
+                let rows = a.to_json();
+                rows["results"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter_map(|r| r["koid"].as_str().map(String::from))
+                    .collect()
+            };
+            let one = |ty: &str| live(&k, ty, None)[0].koid.to_hex();
+            assert_eq!(
+                reached("MATCH crm:orders TRAVERSE owner RETURN *"),
+                [one("crm:customers")]
+            );
+            assert_eq!(
+                reached("MATCH crm:invoices TRAVERSE owner RETURN *"),
+                [one("crm:accounts")]
+            );
+        });
+    }
+
     #[test]
     fn an_ambiguous_target_is_never_guessed() {
         let (k, db) = (kernel(), tmp_db("linkamb"));
