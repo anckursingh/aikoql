@@ -182,5 +182,5 @@ pub use transaction::kernel::{
     ReleaseRequest, RememberRequest, Remembered, ScoredKO, SimilarityQuery, SplitRequest,
     SplitResult, Subject, SubscriptionRecord, SummarizeConversationRequest, SupersedeRequest,
     SupersedeResult, SystemClock, Transaction, TransactionOp, TxnMetrics, TxnMetricsSnapshot,
-    VerificationRequest, VerificationResult, VersionRecord,
+    VerificationRequest, VerificationResult, VersionRecord, MASKED_SCAN_CAP,
 };

@@ -611,6 +611,10 @@ pub enum Fusion {
     Exact,
 }
 
+/// The default for [`Kernel::with_masked_scan_cap`]. A reader a property rule binds searches
+/// without the indexes, examining each object of the scope it searches.
+pub const MASKED_SCAN_CAP: usize = 100_000;
+
 #[derive(Clone, Debug)]
 pub struct SimilarityQuery {
     pub context: KnowledgeContext,
@@ -759,6 +763,8 @@ pub struct Kernel {
     validate_ontology_writes: bool,
     /// False only in tests standing in for a store written before publication records existed.
     govern_ontology_writes: bool,
+    /// The most objects one search may examine for a reader a property rule binds.
+    masked_scan_cap: usize,
     relationships: Arc<RelationshipManager>,
     objects: Arc<ObjectManager>,
     /// Optional 32-byte HMAC-SHA256 key for at-rest version signatures.
@@ -984,6 +990,7 @@ impl Kernel {
                 crate::knowledge::ontology::SHARED_RELATIONSHIP_NAMES_WRITABLE,
             validate_ontology_writes: true,
             govern_ontology_writes: true,
+            masked_scan_cap: MASKED_SCAN_CAP,
             relationships,
             objects,
             access_counts: Arc::new(Mutex::new(HashMap::new())),
@@ -1089,6 +1096,13 @@ impl Kernel {
     /// it to stand in for a newer server.
     pub fn with_known_record_schema(mut self, n: u32) -> Self {
         self.known_record_schema = n;
+        self
+    }
+
+    /// Sets the most objects one search may examine for a reader a property rule binds
+    /// (default [`MASKED_SCAN_CAP`]).
+    pub fn with_masked_scan_cap(mut self, cap: usize) -> Self {
+        self.masked_scan_cap = cap;
         self
     }
 
@@ -1444,6 +1458,7 @@ impl Kernel {
             shared_relationship_names: self.shared_relationship_names,
             validate_ontology_writes: self.validate_ontology_writes,
             govern_ontology_writes: self.govern_ontology_writes,
+            masked_scan_cap: self.masked_scan_cap,
             relationships: self.relationships.clone(),
             objects: self.objects.clone(),
             access_counts: self.access_counts.clone(),

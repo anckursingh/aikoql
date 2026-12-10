@@ -1604,3 +1604,54 @@ fn a_job_finished_before_the_rule_is_masked_when_read_after_it() {
         "predict re-asked after the rule"
     );
 }
+
+/// R68-05: a bound reader searches without the indexes, so its search is refused before it
+/// starts when its scope holds more objects than the cap; it never returns a partial answer and
+/// never falls back to an index. Whether it is refused depends only on how many objects there
+/// are, never on what their hidden properties hold.
+#[test]
+fn a_masked_search_past_the_cap_is_refused_before_it_examines_anything() {
+    let persons = PropertyFilter {
+        type_name: Some("person".into()),
+        required: vec![],
+    };
+    let q = |s: Subject| {
+        SimilarityQuery::new(s, 5, Fusion::TextOnly)
+            .with_text("Alice")
+            .with_filter(persons.clone())
+    };
+    let mut outcomes = Vec::new();
+    for hidden in ["first", "second"] {
+        let k = mk().with_masked_scan_cap(3);
+        deny(&k, "bob", "person", "properties", &["ssn"]);
+        for i in 0..3 {
+            readable_by_bob(
+                &k,
+                &[
+                    ("name", text("Alice")),
+                    ("ssn", text(&format!("{hidden}{i}"))),
+                ],
+            );
+        }
+        let at_cap = k.find_similar(q(bob())).unwrap();
+        assert_eq!(at_cap.len(), 3, "at the cap the search is answered");
+        readable_by_bob(&k, &[("name", text("Alice")), ("ssn", text(hidden))]);
+        let before = k.masked_objects_served();
+        let refused = k.find_similar(q(bob())).expect_err("past the cap");
+        let msg = refused.to_string();
+        assert!(matches!(refused, KError::InvalidQuery(_)), "{msg}");
+        assert!(msg.contains("3"), "names the cap: {msg}");
+        assert!(!msg.contains("ssn") && !msg.contains(hidden), "{msg}");
+        assert_eq!(k.masked_objects_served(), before, "nothing was examined");
+        // without a type filter the scope is every object: refused alike
+        let unfiltered = SimilarityQuery::new(bob(), 5, Fusion::TextOnly).with_text("Alice");
+        assert!(k.find_similar(unfiltered).is_err());
+        // a reader no rule binds uses the indexes and is answered
+        assert_eq!(k.find_similar(q(admin())).unwrap().len(), 4);
+        outcomes.push((at_cap.len(), msg));
+    }
+    assert_eq!(
+        outcomes[0], outcomes[1],
+        "hidden values never change the outcome"
+    );
+}
