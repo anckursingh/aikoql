@@ -492,4 +492,24 @@ fn write_time_checks_use_the_relationship_of_the_source_class() {
         .expect_err("an account has no `for`")
         .to_string();
     assert!(e.contains("domain mismatch"), "{e}");
+    // a transaction checks the same way
+    let op = |ty: &str, target: KOID| {
+        let mut r = RememberRequest::create(ctx(), meta(ty));
+        r.referential_policy = ReferentialPolicy::Enforced;
+        r.relationships.push(RelationshipRef {
+            rel_type: "for".into(),
+            target,
+            direction: Direction::Outbound,
+        });
+        k.transact(vec![TransactionOp::new(ctx(), r)])
+    };
+    op("Order", shop).expect("an order is for a shop, in a transaction");
+    let e = op("Visit", shop)
+        .expect_err("a visit is not for a shop")
+        .to_string();
+    assert!(e.contains("range mismatch"), "{e}");
+    let e = op("Account", shop)
+        .expect_err("an account has no `for`")
+        .to_string();
+    assert!(e.contains("domain mismatch"), "{e}");
 }
