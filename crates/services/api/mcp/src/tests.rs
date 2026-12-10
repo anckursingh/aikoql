@@ -1754,6 +1754,48 @@ fn tenant_with_broken_ontology_never_uses_global() {
 }
 
 #[test]
+fn a_tenant_whose_activated_version_is_lost_never_uses_global() {
+    let _serial = crate::http::ontology_serial();
+    let (k, db) = scope_store("scope-lost", &["lost", "plain"]);
+    let k = k
+        .with_unvalidated_ontology_writes(true)
+        .with_ungoverned_ontology_writes(true);
+    let stored = crate::tools::tool_remember(
+        &k,
+        &serde_json::json!({
+            "subject": "admin", "roles": ["admin"], "type_name": "Ontology", "tenant": "lost",
+            "properties": {"namespace": "l", "version": "1", "classes": [{"name": "A"}]},
+        }),
+    )
+    .expect("stored");
+    let koid = stored["koid"].as_str().expect("a koid").to_string();
+    // the record activates a version of it that the store no longer holds (restored, or cut)
+    crate::tools::tool_remember(
+        &k,
+        &serde_json::json!({
+            "subject": "admin", "roles": ["admin"], "type_name": "aikoql:active-ontology",
+            "tenant": "lost",
+            "properties": {"ontology": koid, "namespace": "l", "version": 7,
+                           "semantic_version": "1.0.0", "transition": "publish",
+                           "decision": koid},
+        }),
+    )
+    .expect("stored");
+    let check = |k: &crate::Kernel, when: &str| {
+        crate::http::refresh_ontologies(k);
+        assert_eq!(
+            canary_rows(k, "lost"),
+            0,
+            "{when}: a tenant with an ontology of its own compiled against the global one"
+        );
+        assert!(canary_rows(k, "plain") > 0, "{when}");
+    };
+    check(&k, "before a restart");
+    drop(k);
+    check(&reopen(&db), "after a restart");
+}
+
+#[test]
 fn the_active_ontology_is_the_version_the_kernel_activated() {
     let _serial = crate::http::ontology_serial();
     for tenant in [None, Some("acme")] {
