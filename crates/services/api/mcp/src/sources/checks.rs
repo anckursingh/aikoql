@@ -1976,8 +1976,19 @@ mod tests {
                 review(admin(None), ReviewKind::RequestReview).unwrap(),
                 "review_required"
             );
+            let before = governed(&k);
+            let (head, _) = crate::http::active_ontology_for(&k, None).unwrap();
             let bob = Subject::with_roles("bob", &["ontology-reviewer"]);
             assert_eq!(review(bob, ReviewKind::Approve).unwrap(), "approved");
+            // an approved mapping proposal is recorded, never published: no version, impact or
+            // publication decision follows from it
+            let (after, _) = crate::http::active_ontology_for(&k, None).unwrap();
+            assert_eq!(
+                (after.version, &after.properties),
+                (head.version, &head.properties)
+            );
+            let now = governed(&k);
+            assert_eq!((now[0], now[1]), (before[0], before[1]));
         });
     }
 
