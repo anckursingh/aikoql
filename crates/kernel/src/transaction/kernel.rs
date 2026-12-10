@@ -3561,6 +3561,10 @@ impl Kernel {
             self.refuse_hidden_request(&op.request)?;
         }
         let out = self.transact_inner(ops, None, None, Writer::Publication)?.0;
+        #[cfg(test)]
+        if let Some(hook) = AFTER_PUBLICATION_COMMIT.with(|h| h.borrow_mut().take()) {
+            hook();
+        }
         let semantic_version = match self
             .head_object(&koid)?
             .and_then(|h| h.properties.get("semantic_version").cloned())
@@ -6868,6 +6872,13 @@ pub(crate) use crate::knowledge::scoring::cosine; // jaccard/tokenize: file-scop
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
+thread_local! {
+    /// Runs once, on this thread, right after a publication commits and before its result is built.
+    pub(crate) static AFTER_PUBLICATION_COMMIT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::storage::store::MemoryEngine;
@@ -7289,5 +7300,79 @@ mod tests {
         let b = tokenize("agent remembered");
         let j = jaccard(&a, &b);
         assert!(j > 0.0 && j < 1.0);
+    }
+
+    fn ontology_with(classes: &[&str]) -> PropertyMap {
+        let mut def = crate::knowledge::ontology::OntologyDef {
+            namespace: "shop".into(),
+            ..Default::default()
+        };
+        for c in classes {
+            def.classes.insert(
+                (*c).into(),
+                crate::knowledge::ontology::ClassDef {
+                    name: (*c).into(),
+                    ..Default::default()
+                },
+            );
+        }
+        def.to_property_map()
+    }
+
+    #[test]
+    fn a_publication_reports_the_version_it_committed_not_a_later_head() {
+        use crate::knowledge::governance::Publication;
+        let (k, _) = kernel();
+        let admin = Subject::with_roles("alice", &["admin"]);
+        let meta = || meta(crate::knowledge::ontology::ONTOLOGY_TYPE);
+        let first = k
+            .publish_ontology(Publication::direct(
+                admin.clone(),
+                None,
+                0,
+                meta(),
+                ontology_with(&["A"]),
+            ))
+            .unwrap();
+        let koid = first.koid;
+        // a second publication commits between the first's commit and its result
+        let other = k.clone_handle();
+        let later = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let slot = later.clone();
+        let who = admin.clone();
+        AFTER_PUBLICATION_COMMIT.with(|h| {
+            *h.borrow_mut() = Some(Box::new(move || {
+                let p = Publication::direct(
+                    who,
+                    Some(koid),
+                    2,
+                    meta(),
+                    ontology_with(&["A", "B", "C"]),
+                );
+                *slot.lock().unwrap() = Some(other.publish_ontology(p).unwrap());
+            }))
+        });
+        let mine = k
+            .publish_ontology(Publication::direct(
+                admin,
+                Some(koid),
+                1,
+                meta(),
+                ontology_with(&["A", "B"]),
+            ))
+            .unwrap();
+        let later = later
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("the second publication ran");
+        assert_eq!((mine.version, later.version), (2, 3));
+        let decision = k.head_object(&mine.decision).unwrap().unwrap();
+        assert_eq!(
+            decision.properties.get("semantic_version"),
+            Some(&Value::Text(mine.semantic_version.clone())),
+            "mine {mine:?}, later {later:?}"
+        );
+        assert_ne!(mine.semantic_version, later.semantic_version);
     }
 }
