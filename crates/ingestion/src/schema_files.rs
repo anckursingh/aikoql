@@ -164,7 +164,7 @@ fn resolve<'a>(
                     props.push(Prop {
                         name: k.clone(),
                         data_type: openapi_type(v),
-                        nullable: !required.contains(k.as_str()),
+                        nullable: !required.contains(k.as_str()) || openapi_null(v),
                     });
                 }
             }
@@ -181,6 +181,17 @@ fn resolve<'a>(
 fn ref_name(r: &str) -> Option<String> {
     r.strip_prefix("#/components/schemas/")
         .map(|n| n.replace("~1", "/").replace("~0", "~"))
+}
+
+/// Whether a property schema allows null itself: 3.0 `nullable: true`, a 3.1 `type` list holding
+/// "null", or a `oneOf`/`anyOf` member of type "null".
+fn openapi_null(v: &Value) -> bool {
+    let is_null = |m: &Value| m.get("type").and_then(Value::as_str) == Some("null");
+    v.get("nullable").and_then(Value::as_bool) == Some(true)
+        || matches!(v.get("type"), Some(Value::Array(ts)) if ts.iter().any(|t| t.as_str() == Some("null")))
+        || ["oneOf", "anyOf"]
+            .iter()
+            .any(|k| matches!(v.get(*k), Some(Value::Array(ms)) if ms.iter().any(is_null)))
 }
 
 fn openapi_type(v: &Value) -> String {
