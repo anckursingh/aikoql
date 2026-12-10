@@ -261,6 +261,9 @@ pub(super) fn warnings(
         super::SourceKind::Clickhouse => {
             "; grant the source's user SELECT ON system.data_skipping_indices to see them"
         }
+        super::SourceKind::Neo4j => {
+            "; let the source's role run SHOW INDEXES and SHOW CONSTRAINTS (Neo4j 4.3+) to see them"
+        }
         _ => "",
     };
     let mut out: Vec<String> = by_reason

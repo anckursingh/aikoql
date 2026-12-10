@@ -236,12 +236,21 @@ fn map_neo4j(label: &str, props: &[aikoql_neo4j::LabelProp], mode: Mode) -> Cont
 /// Attach a label's indexes and constraints. A uniqueness / node-key
 /// constraint is a guarantee (unique group, unique field); an existence or
 /// node-key constraint makes its properties mandatory; a plain index is not.
-/// What a Neo4j source would not show of its catalog, or `None` when both lists were read.
+/// What a Neo4j source would not show of its catalog, or `None` when both lists were read. The
+/// uniqueness keys come from the constraints, so either list failing leaves the indexes unknown.
 fn neo4j_catalog_unknown<I, C>(
-    _indexes: &Result<I, String>,
-    _constraints: &Result<C, String>,
+    indexes: &Result<I, String>,
+    constraints: &Result<C, String>,
 ) -> Option<String> {
-    None
+    let e = indexes.as_ref().err().or(constraints.as_ref().err())?;
+    Some(if e.starts_with("Neo.ClientError.Security.") {
+        NOT_PERMITTED.into()
+    } else if e.contains("timed out") {
+        "budget".into()
+    } else {
+        // an older server without SHOW, or any other failure: never read as "none"
+        "unsupported".into()
+    })
 }
 
 fn apply_neo4j_schema(
