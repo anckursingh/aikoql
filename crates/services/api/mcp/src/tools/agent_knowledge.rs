@@ -1148,13 +1148,18 @@ pub(crate) fn save_ontology(k: &Kernel, args: &J, op: SaveOp) -> Result<J, Strin
         None => (None, 0),
     };
     // what the change breaks outside the ontology, against the version it replaces
-    let changes = existing
+    // a version this build cannot read cannot say what the change removes: its dependents are
+    // unknown, never "none"
+    let old = existing
         .as_ref()
-        .and_then(|(ko, _)| aikoql_kernel::OntologyDef::from_property_map(&ko.properties).ok())
-        .map(|old| aikoql_kernel::knowledge::evolution::classify(&old, &def).changes)
-        .unwrap_or_default();
-    let (dependents, dependents_truncated) =
+        .map(|(ko, _)| aikoql_kernel::OntologyDef::decode(&ko.properties));
+    let changes = match &old {
+        Some(Ok(old)) => aikoql_kernel::knowledge::evolution::classify(old, &def).changes,
+        _ => Vec::new(),
+    };
+    let (dependents, mut dependents_truncated) =
         crate::tools::governance::dependents(k, &subject, tenant.as_deref(), &changes)?;
+    dependents_truncated |= matches!(old, Some(Err(_)));
     let owner = subject.name.clone();
     let mut publication = aikoql_kernel::knowledge::governance::Publication::direct(
         subject, koid, expected, metadata, props,
