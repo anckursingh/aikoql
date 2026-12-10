@@ -921,6 +921,50 @@ mod tests {
     }
 
     #[test]
+    fn an_import_whose_activated_ontology_version_is_lost_is_refused_and_writes_nothing() {
+        let (k, db) = (kernel(), crm_db("imp-lost"));
+        run(sqlite_source("crm", Some("acme")), &db, || {
+            tool_sources_discover(&k, &json!({"source": "crm", "tenant": "acme"}), "x").unwrap();
+            let raw = k
+                .clone_handle()
+                .with_ungoverned_ontology_writes(true)
+                .with_unvalidated_ontology_writes(true);
+            let stored = crate::tools::tool_remember(
+                &raw,
+                &json!({
+                    "subject": "admin", "roles": ["admin"], "type_name": "Ontology", "tenant": "acme",
+                    "properties": {"namespace": "l", "version": "1", "classes": [{"name": "A"}]},
+                }),
+            )
+            .expect("stored");
+            let koid = stored["koid"].as_str().unwrap().to_string();
+            // the record activates a version the store no longer holds: its keys cannot be known
+            crate::tools::tool_remember(
+                &raw,
+                &json!({
+                    "subject": "admin", "roles": ["admin"], "type_name": "aikoql:active-ontology",
+                    "tenant": "acme",
+                    "properties": {"ontology": koid, "namespace": "l", "version": 7,
+                                   "semantic_version": "1.0.0", "transition": "publish",
+                                   "decision": koid},
+                }),
+            )
+            .expect("stored");
+            drop(raw);
+            let before = head(&k);
+            let e = tool_sources_import(
+                &k,
+                &json!({"source": "crm", "tenant": "acme", "containers": ["customers"]}),
+                "x",
+            )
+            .unwrap_err();
+            assert!(e.contains("cannot be read"), "{e}");
+            assert!(live(&k, "crm:customers", Some("acme")).is_empty(), "{e}");
+            assert_eq!(head(&k), before, "a refused import wrote");
+        });
+    }
+
+    #[test]
     fn a_tenant_sources_objects_land_in_that_tenant_only() {
         let (k, db) = (kernel(), crm_db("imp2"));
         run(sqlite_source("crm", Some("acme")), &db, || {
