@@ -266,6 +266,18 @@ pub fn link_proposals(links: &[LinkSuggestion], ctx: &ProposalContext) -> KResul
             let mut evidence =
                 ctx.reasons(&m, &l.from, EvidenceKind::NamingMatch, &from, &l.evidence);
             let Some(d) = &l.detail else {
+                // nothing was measured, and the reviewer reads why (not checked, or incompatible)
+                let why = l.unchecked.as_deref().unwrap_or("not_checked");
+                let mut said = ctx.evidence(
+                    &m,
+                    &l.from,
+                    EvidenceKind::NamingMatch,
+                    Some(from.clone()),
+                    text_map([("status", "unchecked"), ("reason", why)]),
+                    Vec::new(),
+                );
+                said.verification = Some("unchecked".into());
+                evidence.push(said);
                 let score = Some(f64::from(l.confidence));
                 return ctx.propose(
                     &m,
