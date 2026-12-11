@@ -284,7 +284,7 @@ fn postgres_and_mongo_become_one_canonical_customer_class() {
     let rows = customers["results"].as_array().unwrap();
     assert_eq!(rows.len(), 7, "{customers}");
     let by_type = |t: &str| rows.iter().filter(|r| r["type_name"] == t).count();
-    assert_eq!((by_type("customers"), by_type("clients")), (3, 4));
+    assert_eq!((by_type("pg:customers"), by_type("mongo:clients")), (3, 4));
 
     // values the driver cannot decode natively survive (NUMERIC, TIMESTAMPTZ)
     // the class generated from the table `orders` is `Order`, a keyword: it must be addressable
@@ -305,7 +305,7 @@ fn postgres_and_mongo_become_one_canonical_customer_class() {
         bob["results"][0]["properties"]["email"], "bob@pg.test",
         "{bob}"
     );
-    let orders = query(&l, "MATCH orders RETURN *");
+    let orders = query(&l, "MATCH pg:orders RETURN *");
     let mut totals: Vec<f64> = orders["results"]
         .as_array()
         .unwrap()
@@ -374,7 +374,7 @@ fn postgres_import_keeps_every_common_column_type() {
         serde_json::json!({"source": "pg", "containers": ["zoo"]}),
     );
     assert_eq!(i["imported"]["zoo"], 2, "{i}");
-    let q = query(&l, "MATCH zoo RETURN *");
+    let q = query(&l, "MATCH pg:zoo RETURN *");
     let rows = q["results"].as_array().unwrap();
     let prop = |id: i64| {
         rows.iter()
@@ -471,14 +471,15 @@ fn mongo_bson_types_survive_import_and_mixed_fields_publish_as_text() {
         serde_json::json!({"source": "m", "containers": ["zoo"]}),
     );
     assert_eq!(i["imported"]["zoo"], 2, "{i}");
+    // the class answers in its own names: Mongo's `_id` is the class's `id`
     let q = query(&l, "MATCH Zoo RETURN *");
     let rows = q["results"].as_array().unwrap();
     let full = rows
         .iter()
-        .find(|r| r["properties"]["_id"] == 1)
-        .expect("_id 1 kept");
+        .find(|r| r["properties"]["id"] == 1)
+        .unwrap_or_else(|| panic!("_id 1 kept: {q}"));
     let want = serde_json::json!({
-        "_id": 1, "s": "héllo ✓", "i32": 7, "i64": 9007199254740993_i64, "dbl": 0.1,
+        "id": 1, "s": "héllo ✓", "i32": 7, "i64": 9007199254740993_i64, "dbl": 0.1,
         "dec": "12345.6789", "dt": "2026-01-02T03:04:05Z", "b": true,
         "arr": [1, "a", {"x": 1}], "doc": {"a": {"b": 2}}, "nul": null,
         "ts": {"t": 1, "i": 2}, "re": "/^a/i", "mixed": 5,
@@ -488,7 +489,7 @@ fn mongo_bson_types_survive_import_and_mixed_fields_publish_as_text() {
     }
     let other = rows
         .iter()
-        .find(|r| r["properties"]["_id"] == "str-id")
+        .find(|r| r["properties"]["id"] == "str-id")
         .expect("string _id kept");
     assert_eq!(other["properties"]["mixed"], "five");
 }
@@ -709,7 +710,7 @@ fn a_suggested_merge_with_aligned_properties_queries_across_both_databases() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|m| m["physical_type"] == "clients")
+        .find(|m| m["physical_type"] == "mongo:clients")
         .unwrap();
     assert_eq!(
         clients_map["property_map"]["email_address"], "email",
@@ -741,7 +742,7 @@ fn a_suggested_merge_with_aligned_properties_queries_across_both_databases() {
         1,
         "the mongo row must answer to the canonical `email`: {mongo_hit}"
     );
-    assert_eq!(rows[0]["type_name"], "clients");
+    assert_eq!(rows[0]["type_name"], "mongo:clients");
     // and a shared canonical predicate spans both
     let gold = query(&l, "MATCH Customer WHERE tier == \"gold\" RETURN *");
     assert_eq!(gold["results"].as_array().unwrap().len(), 2, "{gold}");
@@ -1163,10 +1164,10 @@ fn neo4j_nodes_and_relationships_import_through_the_route() {
     assert_eq!(i["truncated"], serde_json::json!([]));
     assert_eq!(i["skipped"], serde_json::json!([]), "{i}");
 
-    let people = query(&l, "MATCH MdImpPerson RETURN *");
+    let people = query(&l, "MATCH graph:MdImpPerson RETURN *");
     let rows = people["results"].as_array().unwrap();
     assert_eq!(rows.len(), 3, "{people}");
-    let companies = query(&l, "MATCH MdImpCompany RETURN *");
+    let companies = query(&l, "MATCH graph:MdImpCompany RETURN *");
     let acme = companies["results"]
         .as_array()
         .unwrap()
@@ -1294,7 +1295,7 @@ fn clickhouse_tables_import_through_the_route() {
         "FINAL: the replaced version is not a row; {i}"
     );
 
-    let zoo = query(&l, "MATCH zoo RETURN *");
+    let zoo = query(&l, "MATCH olap:zoo RETURN *");
     let rows = zoo["results"].as_array().unwrap();
     let full = rows
         .iter()
@@ -1310,7 +1311,7 @@ fn clickhouse_tables_import_through_the_route() {
     for (k, v) in want.as_object().unwrap() {
         assert_eq!(&full["properties"][k], v, "column {k}: {full}");
     }
-    let versions = query(&l, "MATCH versions RETURN *");
+    let versions = query(&l, "MATCH olap:versions RETURN *");
     let mut seen: Vec<(i64, String)> = versions["results"]
         .as_array()
         .unwrap()
@@ -1325,7 +1326,7 @@ fn clickhouse_tables_import_through_the_route() {
     seen.sort();
     assert_eq!(seen, [(1, "new".to_string()), (2, "only".to_string())]);
     assert_eq!(
-        query(&l, "MATCH recent RETURN *")["results"]
+        query(&l, "MATCH olap:recent RETURN *")["results"]
             .as_array()
             .unwrap()
             .len(),
@@ -1370,7 +1371,7 @@ fn clickhouse_tables_import_through_the_route() {
         started.elapsed()
     );
     // the cut is the first 1000 rows in sorting-key order, repeatably
-    let ids: std::collections::BTreeSet<i64> = query(&capped, "MATCH big RETURN *")["results"]
+    let ids: std::collections::BTreeSet<i64> = query(&capped, "MATCH olap:big RETURN *")["results"]
         .as_array()
         .unwrap()
         .iter()
@@ -1424,9 +1425,9 @@ fn neo4j_import_keeps_multilabel_and_self_loop_relationships() {
         serde_json::json!({"source": "graph", "containers": ["MdMlEmployee", "MdMlCustomer"]}),
     );
     assert_eq!(i["skipped"], serde_json::json!([]), "{i}");
-    let meg = query(&l, "MATCH MdMlEmployee RETURN *");
+    let meg = query(&l, "MATCH graph:MdMlEmployee RETURN *");
     let meg = &meg["results"][0]["properties"];
-    let gamma = query(&l, "MATCH MdMlCustomer RETURN *");
+    let gamma = query(&l, "MATCH graph:MdMlCustomer RETURN *");
     let works = meg["rel:MD_ML_WORKS_AT"]
         .as_array()
         .unwrap_or_else(|| panic!("the edge between second labels was lost: {meg}"));
@@ -1435,7 +1436,7 @@ fn neo4j_import_keeps_multilabel_and_self_loop_relationships() {
         (2022.into(), gamma["results"][0]["koid"].clone())
     );
     // a node's relationship to itself is kept, pointing at itself
-    let own = query(&l, "MATCH MdMlEmployee RETURN *")["results"][0]["koid"].clone();
+    let own = query(&l, "MATCH graph:MdMlEmployee RETURN *")["results"][0]["koid"].clone();
     let parent = meg["rel:MD_ML_PARENT_OF"]
         .as_array()
         .unwrap_or_else(|| panic!("the self-loop was dropped: {meg}"));
@@ -1488,7 +1489,7 @@ fn clickhouse_expression_and_oddly_named_sorting_keys_import() {
         (3.into(), serde_json::json!([])),
         "{i}"
     );
-    let rows = query(&l, "MATCH odd RETURN *");
+    let rows = query(&l, "MATCH olap:odd RETURN *");
     let mut weird: Vec<i64> = rows["results"]
         .as_array()
         .unwrap()
@@ -1580,7 +1581,7 @@ fn a_declared_key_gives_a_clickhouse_view_one_object_per_device_and_a_history() 
             .as_array()
             .unwrap()
             .iter()
-            .find(|m| m["physical_type"] == t)
+            .find(|m| m["physical_type"] == format!("olap:{t}"))
             .unwrap()
             .clone()
     };
@@ -1623,7 +1624,7 @@ fn a_declared_key_gives_a_clickhouse_view_one_object_per_device_and_a_history() 
         "{again}"
     );
     assert_eq!(again["pruned"]["device_activity"], 0, "{again}");
-    let all = query(&l, "MATCH device_activity RETURN *");
+    let all = query(&l, "MATCH olap:device_activity RETURN *");
     assert_eq!(
         all["results"].as_array().unwrap().len(),
         20,
@@ -1631,7 +1632,7 @@ fn a_declared_key_gives_a_clickhouse_view_one_object_per_device_and_a_history() 
     );
     let hist = query(
         &l,
-        "MATCH device_activity WHERE visitor_id == \"v3\" HISTORICAL RETURN *",
+        "MATCH olap:device_activity WHERE visitor_id == \"v3\" HISTORICAL RETURN *",
     );
     let counts: Vec<i64> = hist["results"]
         .as_array()
@@ -1782,7 +1783,10 @@ fn accounts_sharing_a_device_are_a_traversal_across_clickhouse_and_postgres() {
             })
             .collect()
     };
-    let (account_ids, device_ids) = (name_of("accounts", "id"), name_of("devices", "visitor_id"));
+    let (account_ids, device_ids) = (
+        name_of("crm:accounts", "id"),
+        name_of("olap:devices", "visitor_id"),
+    );
     let reached = |q: &str, names: &std::collections::BTreeMap<String, String>| -> Vec<String> {
         let r = query(&l, q);
         let mut out: Vec<String> = r["results"]
@@ -1797,7 +1801,7 @@ fn accounts_sharing_a_device_are_a_traversal_across_clickhouse_and_postgres() {
     // which accounts share device v7? one hop from its link rows
     assert_eq!(
         reached(
-            "MATCH device_accounts WHERE visitor_id == \"v7\" TRAVERSE for_account RETURN *",
+            "MATCH olap:device_accounts WHERE visitor_id == \"v7\" TRAVERSE for_account RETURN *",
             &account_ids
         ),
         ["a1", "a2", "a3", "a4", "a5"]
@@ -1805,7 +1809,7 @@ fn accounts_sharing_a_device_are_a_traversal_across_clickhouse_and_postgres() {
     // and the other way: which devices does a1 use?
     assert_eq!(
         reached(
-            "MATCH device_accounts WHERE account_id == \"a1\" TRAVERSE for_device RETURN *",
+            "MATCH olap:device_accounts WHERE account_id == \"a1\" TRAVERSE for_device RETURN *",
             &device_ids
         ),
         ["v1", "v7"]
@@ -1913,7 +1917,7 @@ fn a_crm_and_a_risk_engine_that_disagree_leave_a_contradiction_with_the_rule_tha
         (Some("acct_0077"), Some("status"), Some("resolved")),
         "{c}"
     );
-    assert_eq!(c["winner"], "clickhouse.account_risk", "{c}");
+    assert_eq!(c["winner"], "olap.account_risk", "{c}");
     assert!(c["rule"].as_str().unwrap().contains("rank 5"), "{c}");
     let mut sides: Vec<(String, String)> = c["values"]
         .as_array()
@@ -1930,8 +1934,8 @@ fn a_crm_and_a_risk_engine_that_disagree_leave_a_contradiction_with_the_rule_tha
     assert_eq!(
         sides,
         [
-            ("clickhouse.account_risk".into(), "block".into()),
-            ("postgres.accounts".into(), "active".into())
+            ("crm.accounts".into(), "active".into()),
+            ("olap.account_risk".into(), "block".into())
         ],
         "{c}"
     );

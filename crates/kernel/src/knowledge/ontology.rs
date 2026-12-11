@@ -25,10 +25,9 @@ pub const ONTOLOGY_TYPE: &str = "Ontology";
 /// means 1. A newer version is read (its known sections), but never written.
 pub const SCHEMA_VERSION: u32 = 1;
 
-/// Whether a save may define one relationship name on two domains. Older servers read such an
-/// ontology with one definition per name, so this stays `false` until every supported server has
-/// the reader that tells them apart.
-pub const SHARED_RELATIONSHIP_NAMES_WRITABLE: bool = false;
+/// Whether a save may define one relationship name on two domains: a relationship is identified
+/// by its name and its domain. A server may switch it off (`with_shared_relationship_names_writable`).
+pub const SHARED_RELATIONSHIP_NAMES_WRITABLE: bool = true;
 
 /// Where an ontology came from. Set by the operation that saves it; see [`origin_of`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -243,9 +242,9 @@ pub struct LinkDef {
     pub name: String,
     /// Physical column of this container holding the reference.
     pub column: String,
-    /// Source kind of the target container (`"postgres"`, `"clickhouse"`, ...).
+    /// Configured name of the source the target container belongs to.
     pub target_source: String,
-    /// Physical type name of the target container.
+    /// Physical type name of the target container (`<source>:<container>`).
     pub target_type: String,
     /// Physical column of the target holding the referenced value (its key).
     pub target_column: String,
@@ -601,6 +600,9 @@ pub fn check_ontology_write(
     Ok(())
 }
 
+/// The namespace of an ontology stored without one.
+pub const DEFAULT_NAMESPACE: &str = "default";
+
 impl OntologyDef {
     /// The relationship `name` defined on exactly `domain`.
     pub fn relationship(&self, name: &str, domain: Option<&str>) -> Option<&RelDef> {
@@ -804,7 +806,7 @@ impl OntologyDef {
     /// Decode exactly what is stored, without checking that its parts agree (see [`Self::validate`]).
     pub fn decode(props: &PropertyMap) -> KResult<OntologyDef> {
         let namespace =
-            opt_text(props, "namespace", "ontology")?.unwrap_or_else(|| "default".into());
+            opt_text(props, "namespace", "ontology")?.unwrap_or_else(|| DEFAULT_NAMESPACE.into());
         let version = opt_text(props, "version", "ontology")?.unwrap_or_else(|| "1.0".into());
         let schema_version = stored_schema_version(props, None)?;
         let origin = stored_origin(props)?;
@@ -1145,6 +1147,35 @@ impl OntologyDef {
     }
 }
 
+/// The class a term means, when it means one, and the texts it is known by: its label, then its
+/// aliases.
+pub(crate) fn class_term(t: &TermDef) -> Option<(&str, impl Iterator<Item = &str>)> {
+    match &t.refers_to {
+        crate::knowledge::definitions::SemanticRef::Class(c) => Some((
+            c.as_str(),
+            std::iter::once(t.label.as_str()).chain(t.aliases.iter().map(|a| a.text.as_str())),
+        )),
+        _ => None,
+    }
+}
+
+/// Every text a class term is known by that is not itself a class name, with the class and the
+/// first term (in definition order) that means it. Validation refuses a text naming two classes,
+/// so the first term's class is the class.
+pub(crate) fn class_terms(def: &OntologyDef) -> HashMap<String, (String, String)> {
+    let mut out = HashMap::new();
+    for t in &def.terms {
+        let Some((class, texts)) = class_term(t) else {
+            continue;
+        };
+        for text in texts.filter(|x| !def.classes.contains_key(*x)) {
+            out.entry(text.to_string())
+                .or_insert_with(|| (class.to_string(), t.id.clone()));
+        }
+    }
+    out
+}
+
 // ---------------------------------------------------------------------------
 // OntologyRegistry — in-memory, mirrors SchemaRegistry
 // ---------------------------------------------------------------------------
@@ -1161,6 +1192,41 @@ pub struct OntologyRegistry {
     /// K lookups must cost K probes, never a mapping-vector scan.
     /// Arc so the registry stays Clone (clones share the audit lineage).
     probes: Arc<AtomicU64>,
+    /// The stored ontology version this registry was built from; None for one built from a bare
+    /// definition.
+    identity: Option<OntologyIdentity>,
+    /// A term's label or alias → (class, term id).
+    class_terms: HashMap<String, (String, String)>,
+}
+
+/// Which stored ontology version a registry was built from: what a query plan names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OntologyIdentity {
+    pub koid: KOID,
+    pub version: u64,
+    /// The server-computed `MAJOR.MINOR.PATCH`, when the version was published with one.
+    pub semantic_version: Option<String>,
+}
+
+impl OntologyIdentity {
+    /// The stored ontology version `ko` is.
+    pub fn of(ko: &KnowledgeObject) -> Self {
+        OntologyIdentity {
+            koid: ko.koid,
+            version: ko.version,
+            semantic_version: match ko.properties.get("semantic_version") {
+                Some(Value::Text(t)) => Some(t.clone()),
+                _ => None,
+            },
+        }
+    }
+}
+
+/// A class a query named, and the term it was named through (None: by its own name).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClassName<'a> {
+    pub class: &'a str,
+    pub term: Option<&'a str>,
 }
 
 impl OntologyRegistry {
@@ -1180,7 +1246,32 @@ impl OntologyRegistry {
             by_physical: HashMap::new(),
             by_physical_type: HashMap::new(),
             probes: Arc::new(AtomicU64::new(0)),
+            identity: None,
+            class_terms: HashMap::new(),
         }
+    }
+
+    /// The same registry, naming the stored version it was built from.
+    pub fn with_identity(mut self, identity: OntologyIdentity) -> Self {
+        self.identity = Some(identity);
+        self
+    }
+
+    pub fn identity(&self) -> Option<&OntologyIdentity> {
+        self.identity.as_ref()
+    }
+
+    /// The class `name` means: the class of that name, else the class a term names by that
+    /// label or alias.
+    pub fn resolve_class_name(&self, name: &str) -> Option<ClassName<'_>> {
+        if let Some((class, _)) = self.def.classes.get_key_value(name) {
+            return Some(ClassName { class, term: None });
+        }
+        let (class, term) = self.class_terms.get(name)?;
+        Some(ClassName {
+            class,
+            term: Some(term),
+        })
     }
 
     pub fn new(def: OntologyDef) -> Result<Self, String> {
@@ -1194,10 +1285,12 @@ impl OntologyRegistry {
                 .or_insert(i); // first mapping wins, matching the pre-index scan
         }
         Ok(OntologyRegistry {
+            class_terms: class_terms(&def),
             def,
             by_physical,
             by_physical_type,
             probes: Arc::new(AtomicU64::new(0)),
+            identity: None,
         })
     }
 
@@ -1343,7 +1436,8 @@ impl OntologyRegistry {
     pub fn register_from_ko(&mut self, ko: &KnowledgeObject) -> KResult<&OntologyDef> {
         let new_def = OntologyDef::from_ko(ko)?;
         *self = OntologyRegistry::new(new_def)
-            .map_err(|e| KError::InvalidObject(format!("ontology reload failed: {}", e)))?;
+            .map_err(|e| KError::InvalidObject(format!("ontology reload failed: {}", e)))?
+            .with_identity(OntologyIdentity::of(ko));
         Ok(&self.def)
     }
 }
@@ -1478,11 +1572,11 @@ pub fn discover_ontology(kos: &[KnowledgeObject]) -> OntologyDef {
         });
     }
 
-    // one definition per name: saves refuse a name on two domains (SHARED_RELATIONSHIP_NAMES_WRITABLE)
-    let mut relationships: BTreeMap<String, RelDef> = BTreeMap::new();
+    // one definition per name and domain: each type that uses a name has it
+    let mut relationships: BTreeMap<(String, Option<String>), RelDef> = BTreeMap::new();
     for (src_type, rel_name) in &rel_pairs {
         relationships
-            .entry(rel_name.clone())
+            .entry((rel_name.clone(), Some(src_type.clone())))
             .or_insert_with(|| RelDef {
                 name: rel_name.clone(),
                 domain: Some(src_type.clone()),
@@ -1493,10 +1587,10 @@ pub fn discover_ontology(kos: &[KnowledgeObject]) -> OntologyDef {
             });
     }
     // S-11 (POC-4): the inferred temporal relationships join the explicit
-    // RelationshipRef ones; first (domain, range) pair wins per name.
+    // RelationshipRef ones; the first range wins per (name, domain).
     for (old_type, new_type) in &retract_pairs {
         relationships
-            .entry("retracts".into())
+            .entry(("retracts".into(), Some(old_type.clone())))
             .or_insert_with(|| RelDef {
                 name: "retracts".into(),
                 domain: Some(old_type.clone()),
@@ -1506,7 +1600,7 @@ pub fn discover_ontology(kos: &[KnowledgeObject]) -> OntologyDef {
                 ..Default::default()
             });
         relationships
-            .entry("supersedes".into())
+            .entry(("supersedes".into(), Some(new_type.clone())))
             .or_insert_with(|| RelDef {
                 name: "supersedes".into(),
                 domain: Some(new_type.clone()),
@@ -1521,10 +1615,7 @@ pub fn discover_ontology(kos: &[KnowledgeObject]) -> OntologyDef {
         namespace: "discovered".into(),
         version: "1.0".into(),
         classes,
-        relationships: relationships
-            .into_values()
-            .map(|rd| ((rd.name.clone(), rd.domain.clone()), rd))
-            .collect(),
+        relationships,
         property_defs,
         mappings,
         ..Default::default()

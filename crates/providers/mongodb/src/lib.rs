@@ -473,24 +473,38 @@ impl MongoConnector {
             .batch_size(64)
             .build();
         let timed_out = |e: &mongodb::error::Error| matches!(&*e.kind, mongodb::error::ErrorKind::Command(c) if c.code == MAX_TIME_MS_EXPIRED);
+        // the catalog call and every cursor step share the one budget, as the server's maxTimeMS does
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(max_ms);
         self.block(async {
             use mongodb::results::CollectionType;
+            let time_stop = || DocSample {
+                ordered: by_id,
+                stopped: Some("time"),
+                ..Default::default()
+            };
             // only stored documents: a view runs a pipeline of its own
-            let mut specs = self
-                .db
-                .list_collections()
-                .filter(doc! { "name": name })
-                .await
-                .map_err(|e| format!("sample {name}: {e}"))?;
-            match specs.next().await {
-                Some(Ok(spec))
+            let lookup = async {
+                let mut specs = self
+                    .db
+                    .list_collections()
+                    .filter(doc! { "name": name })
+                    .await?;
+                specs.next().await.transpose()
+            };
+            let spec = match tokio::time::timeout_at(deadline, lookup).await {
+                Err(_) => return Ok(time_stop()),
+                Ok(Err(e)) if timed_out(&e) => return Ok(time_stop()),
+                Ok(r) => r,
+            };
+            match spec {
+                Ok(Some(spec))
                     if matches!(
                         spec.collection_type,
                         CollectionType::Collection | CollectionType::Timeseries
                     ) => {}
-                Some(Ok(_)) => return Err(format!("sample {name}: not a stored collection")),
-                Some(Err(e)) => return Err(format!("sample {name}: {e}")),
-                None => return Err(format!("sample {name}: no such collection")),
+                Ok(Some(_)) => return Err(format!("sample {name}: not a stored collection")),
+                Err(e) => return Err(format!("sample {name}: {e}")),
+                Ok(None) => return Err(format!("sample {name}: no such collection")),
             }
             let coll = self.db.collection::<Document>(name);
             let mut s = DocSample {
@@ -498,14 +512,20 @@ impl MongoConnector {
                 ..Default::default()
             };
             let mut cursor = match coll.aggregate(pipeline).with_options(opts).await {
-                Ok(c) => c,
+                // measured as the server sent it: only a document that is kept is decoded
+                Ok(c) => c.with_type::<mongodb::bson::RawDocumentBuf>(),
                 Err(e) if timed_out(&e) => {
                     s.stopped = Some("time");
                     return Ok(s);
                 }
                 Err(e) => return Err(format!("sample {name}: {e}")),
             };
-            while let Some(d) = cursor.next().await {
+            loop {
+                let Ok(next) = tokio::time::timeout_at(deadline, cursor.next()).await else {
+                    s.stopped = Some("time");
+                    break;
+                };
+                let Some(d) = next else { break };
                 let d = match d {
                     Ok(d) => d,
                     Err(e) if timed_out(&e) => {
@@ -515,15 +535,14 @@ impl MongoConnector {
                     Err(e) => return Err(format!("sample {name}: {e}")),
                 };
                 // a document is kept whole or not at all: one that would pass the budget ends the read
-                let size = mongodb::bson::to_vec(&d)
-                    .map_err(|e| format!("sample {name}: {e}"))?
-                    .len() as u64;
+                let size = d.as_bytes().len() as u64;
                 if s.bytes.saturating_add(size) > max_bytes {
                     s.stopped = Some("bytes");
                     break;
                 }
                 s.bytes += size;
-                s.docs.push(d);
+                s.docs
+                    .push(d.to_document().map_err(|e| format!("sample {name}: {e}"))?);
             }
             Ok(s)
         })

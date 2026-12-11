@@ -1,0 +1,22 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.25s
+     Running unittests src/main.rs (target/debug/deps/aikoql-b437100c8b8cee05)
+
+running 1 test
+test semantic_query_tests::traverse_is_checked_only_over_what_the_ontology_describes ... FAILED
+
+failures:
+
+---- semantic_query_tests::traverse_is_checked_only_over_what_the_ontology_describes stdout ----
+
+thread 'semantic_query_tests::traverse_is_checked_only_over_what_the_ontology_describes' (33612094) panicked at crates/services/api/mcp/src/semantic_query_tests.rs:436:9:
+rest MATCH aikoql:note TRAVERSE mentions DEPTH 1 RETURN *: {"error":"AIKOQL1033: 'aikoql:note' has no relationship 'mentions' at line 0, column 0. Hint: register 'mentions' in the ontology for domain 'aikoql:note'"}
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    semantic_query_tests::traverse_is_checked_only_over_what_the_ontology_describes
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 757 filtered out; finished in 0.15s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

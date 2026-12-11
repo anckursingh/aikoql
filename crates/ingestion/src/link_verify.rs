@@ -17,6 +17,15 @@ use std::time::Instant;
 /// a few orphans, a wrong link has many.
 pub const MAX_DANGLING: f64 = 0.1;
 
+/// The fewest distinct child values a link is verified on: below ten, one miss alone would pass
+/// `MAX_DANGLING`, so the values are too few to say either way that the link holds.
+pub const MIN_CHECKED: u64 = 10;
+
+/// A value that stands for "no reference" rather than naming one: empty, blank, `0` or `-1`.
+fn placeholder(v: &str) -> bool {
+    matches!(v.trim(), "" | "0" | "-1")
+}
+
 /// The most an unverified link scores: the name rule's own confidence, since nothing but its name
 /// stands behind it. Only values a link was checked against can score it higher.
 pub const UNVERIFIED_MAX: f64 = crate::ontology_suggest::NAME_RULE_CONFIDENCE as f64;
@@ -218,54 +227,73 @@ pub fn verify_links(
                 .kept
                 .get(&c.parent)
                 .is_some_and(|p| p.complete && p.rows.is_empty());
-            let measured = if empty {
-                Err("empty_parent")
-            } else if let Some((p, at)) = parent.filter(|_| Instant::now() < input.deadline) {
-                let keys = key_sets
-                    .entry((c.parent.clone(), c.parent_cols.clone()))
-                    .or_insert_with(|| {
-                        p.rows
-                            .iter()
-                            .filter_map(|r| {
-                                at.iter()
-                                    .map(|&i| r.get(i).and_then(|v| v.as_deref()))
-                                    .collect()
-                            })
-                            .collect()
-                    });
-                let hit = d
-                    .iter()
-                    .filter(|t| keys.contains(&t.iter().map(String::as_str).collect::<Vec<_>>()))
-                    .count();
-                Ok(("in_memory", hit as u64))
-            } else {
-                let left = input.deadline.saturating_duration_since(Instant::now());
-                if left.is_zero() {
-                    Err("budget")
-                } else if out.probes >= input.max_probes {
-                    out.probes_cut += 1;
-                    Err("probe_cap")
+            // how many of `d` the parent's key holds: in memory, else by one bounded probe
+            let mut measure = |d: &BTreeSet<Vec<String>>| {
+                if empty {
+                    Err("empty_parent")
+                } else if let Some((p, at)) =
+                    parent.as_ref().filter(|_| Instant::now() < input.deadline)
+                {
+                    let keys = key_sets
+                        .entry((c.parent.clone(), c.parent_cols.clone()))
+                        .or_insert_with(|| {
+                            p.rows
+                                .iter()
+                                .filter_map(|r| {
+                                    at.iter()
+                                        .map(|&i| r.get(i).and_then(|v| v.as_deref()))
+                                        .collect()
+                                })
+                                .collect()
+                        });
+                    let hit = d
+                        .iter()
+                        .filter(|t| {
+                            keys.contains(&t.iter().map(String::as_str).collect::<Vec<_>>())
+                        })
+                        .count();
+                    Ok(("in_memory", hit as u64))
                 } else {
-                    out.probes += 1;
-                    let ms = u64::try_from(left.as_millis())
-                        .unwrap_or(u64::MAX)
-                        .min(input.ms);
-                    let tuples: Vec<Vec<String>> = d.iter().cloned().collect();
-                    match probe.probe(&c.parent, &c.parent_cols, &tuples, ms) {
-                        Probed::Found(n) => Ok(("probe", n.min(checked))),
-                        Probed::Budget => Err("budget"),
-                        Probed::Unsupported => Err("unsupported"),
+                    let left = input.deadline.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        Err("budget")
+                    } else if out.probes >= input.max_probes {
+                        out.probes_cut += 1;
+                        Err("probe_cap")
+                    } else {
+                        out.probes += 1;
+                        let ms = u64::try_from(left.as_millis())
+                            .unwrap_or(u64::MAX)
+                            .min(input.ms);
+                        let tuples: Vec<Vec<String>> = d.iter().cloned().collect();
+                        match probe.probe(&c.parent, &c.parent_cols, &tuples, ms) {
+                            Probed::Found(n) => Ok(("probe", n.min(d.len() as u64))),
+                            Probed::Budget => Err("budget"),
+                            Probed::Unsupported => Err("unsupported"),
+                        }
                     }
                 }
             };
-            match measured {
+            match measure(d) {
                 Err(why) => unverified(why),
                 Ok((method, hit)) => {
                     let dangling = (checked - hit) as f64 / checked as f64;
                     if dangling > MAX_DANGLING {
+                        // still rejected; when the parent holds every value but the placeholders, say so
+                        let real: BTreeSet<Vec<String>> = d
+                            .iter()
+                            .filter(|t| !t.iter().any(|v| placeholder(v)))
+                            .cloned()
+                            .collect();
+                        let only = real.len() < d.len()
+                            && (real.is_empty()
+                                || measure(&real).is_ok_and(|(_, h)| h == real.len() as u64));
+                        let why = if only { "placeholder" } else { "dangling" };
+                        (LinkStatus::Rejected, Some(why.into()), method, Some(hit))
+                    } else if checked < MIN_CHECKED {
                         (
-                            LinkStatus::Rejected,
-                            Some("dangling".into()),
+                            LinkStatus::Unverified,
+                            Some("few_values".into()),
                             method,
                             Some(hit),
                         )
@@ -312,6 +340,7 @@ pub fn verify_links(
         }
         let link = LinkSuggestion {
             name,
+            unchecked: None,
             from: at(&c.child, &c.child_cols[0]),
             to: at(&c.parent, &c.parent_cols[0]),
             confidence: score as f32,

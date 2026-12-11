@@ -257,8 +257,12 @@ fn no_live_http_route_serves_a_value_a_rule_hides() {
             }
             "/api/v1/documents/" => vec![format!("{route}{ann}/status")],
             "/api/v1/documents/objects" => vec![format!("{route}?koid={ann}")],
-            "/api/v1/prove" => vec![format!("{route}?koid={ann}")],
-            "/api/v1/audit" => vec![route.clone(), format!("{route}?koid={ann}")],
+            "/api/v1/prove" => vec![format!("{route}?koid={ann}"), format!("{route}?koid={bea}")],
+            "/api/v1/audit" => vec![
+                route.clone(),
+                format!("{route}?koid={ann}"),
+                format!("{route}?koid={bea}"),
+            ],
             "/api/explain" | "/api/aikoql" => vec![format!("{route}?query={q}")],
             "/api/users/" => vec![format!("{route}admin/roles")],
             "/" => vec!["/".to_string(), "/studio".to_string()],
@@ -308,8 +312,28 @@ fn no_live_http_route_serves_a_value_a_rule_hides() {
         })
         .map(|(_, v)| v.trim().to_string())
         .expect("a session id");
+    // free text the kernel keeps in extensions: a reason and an evidence location
+    let (st, _, out) = mcp(
+        Some(&sid),
+        900,
+        "tools/call",
+        json!({"name": "invalidate", "arguments": {"koid": bea, "reason": format!("why {CANARY}"),
+               "note": format!("note {CANARY}"),
+               "evidence": [{"source_artifact": "src/hr.rs", "method": "agent_analysis",
+                             "location": format!("line {CANARY}")}]}}),
+    );
+    assert!(
+        st == 200 && !out.contains("\"isError\":true"),
+        "invalidate: {out}"
+    );
     for (i, (tool, args)) in [
         ("get", json!({"koid": ann})),
+        ("get", json!({"koid": bea})),
+        ("trace", json!({"koid": bea})),
+        ("explain", json!({"koid": bea})),
+        ("provenance", json!({"koid": bea})),
+        ("prove", json!({"koid": bea})),
+        ("audit_report", json!({"koid": bea})),
         ("aikoql", json!({"query": "MATCH Person RETURN *"})),
         ("recall", json!({"query": "Ann"})),
         ("find_similar", json!({"text": "Ann"})),

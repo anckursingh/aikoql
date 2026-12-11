@@ -1,0 +1,9 @@
+{
+  "id": "semantic-compile",
+  "pre_fix_commit": "64f61cd78af4bb7c193e81a1263b9fe28976fb72",
+  "command": "cargo test -p aikoql-compiler --test semantic_resolution",
+  "captured_at": "2026-12-09T17:02:01Z",
+  "captured_head": "64f61cd78af4bb7c193e81a1263b9fe28976fb72",
+  "exit_code": 101,
+  "note": "Plans carried no mapping or ontology version; ORDER BY, RETURN fields, GROUP BY, aggregates and the left JOIN key kept canonical names; a term was an unknown type (AIKOQL1030). Filters were already renamed."
+}

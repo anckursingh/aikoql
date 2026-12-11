@@ -35,6 +35,13 @@ pub struct ContainerDiff {
     /// The field list became cut or whole: (old, new).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fields_truncated: Option<(bool, bool)>,
+    /// (field, attribute, old, new) for a field kept under its name whose key, nullability,
+    /// uniqueness, provenance or observed types changed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub field_changes: Vec<(String, String, String, String)>,
+    /// (what, old, new) for the container's unique groups or kind.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub metadata_changes: Vec<(String, String, String)>,
 }
 
 impl ContainerDiff {
@@ -51,6 +58,8 @@ impl ContainerDiff {
             && self.property_changes.is_empty()
             && self.indexes_unknown.is_none()
             && self.fields_truncated.is_none()
+            && self.field_changes.is_empty()
+            && self.metadata_changes.is_empty()
     }
 }
 
@@ -59,6 +68,14 @@ pub struct SchemaDiff {
     pub added_containers: Vec<String>,
     pub removed_containers: Vec<String>,
     pub changed: Vec<ContainerDiff>,
+    /// References as `from(fields) -> to(fields) name`; a redefined one is removed and added.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub added_references: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed_references: Vec<String>,
+    /// (what, old, new) for the source as a whole: its kind or its container list being cut.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub metadata_changes: Vec<(String, String, String)>,
 }
 
 impl SchemaDiff {
@@ -66,6 +83,9 @@ impl SchemaDiff {
         self.added_containers.is_empty()
             && self.removed_containers.is_empty()
             && self.changed.is_empty()
+            && self.added_references.is_empty()
+            && self.removed_references.is_empty()
+            && self.metadata_changes.is_empty()
     }
 }
 
@@ -190,10 +210,44 @@ pub fn diff_metadata(old: &ConnectorMetadata, new: &ConnectorMetadata) -> Schema
         m.containers.iter().map(|c| c.name.clone()).collect()
     };
     let (o, n) = (names(old), names(new));
+    let reference = |r: &crate::connector_bridge::ReferenceInfo| {
+        format!(
+            "{}({}) -> {}({}) {}",
+            r.from_container,
+            r.from_fields.join(","),
+            r.to_container,
+            r.to_fields.join(","),
+            r.name.as_deref().unwrap_or("")
+        )
+    };
+    let (or, nr): (BTreeSet<String>, BTreeSet<String>) = (
+        old.references.iter().map(reference).collect(),
+        new.references.iter().map(reference).collect(),
+    );
+    let mut metadata_changes = Vec::new();
+    for (what, o, n) in [
+        (
+            "kind",
+            old.connector_type.clone(),
+            new.connector_type.clone(),
+        ),
+        (
+            "containers cut",
+            old.truncated.to_string(),
+            new.truncated.to_string(),
+        ),
+    ] {
+        if o != n {
+            metadata_changes.push((what.to_string(), o, n));
+        }
+    }
     let mut diff = SchemaDiff {
         added_containers: n.difference(&o).cloned().collect(),
         removed_containers: o.difference(&n).cloned().collect(),
         changed: Vec::new(),
+        added_references: nr.difference(&or).cloned().collect(),
+        removed_references: or.difference(&nr).cloned().collect(),
+        metadata_changes,
     };
     for nc in &new.containers {
         let Some(oc) = old.containers.iter().find(|c| c.name == nc.name) else {
@@ -246,7 +300,69 @@ pub fn diff_metadata(old: &ConnectorMetadata, new: &ConnectorMetadata) -> Schema
                 })
             })
             .collect();
+        let mut field_changes = Vec::new();
+        for nf in &nc.fields {
+            let Some(of) = oc.fields.iter().find(|f| f.name == nf.name) else {
+                continue;
+            };
+            let observed = |f: &crate::connector_bridge::FieldInfo| {
+                let mut t = f
+                    .profile
+                    .as_ref()
+                    .map(|p| p.types.clone())
+                    .unwrap_or_default();
+                t.sort();
+                t.join(",")
+            };
+            for (what, o, n) in [
+                (
+                    "primary key",
+                    of.is_primary_key.to_string(),
+                    nf.is_primary_key.to_string(),
+                ),
+                ("nullable", of.nullable.to_string(), nf.nullable.to_string()),
+                ("unique", of.is_unique.to_string(), nf.is_unique.to_string()),
+                (
+                    "provenance",
+                    format!("{:?}", of.provenance),
+                    format!("{:?}", nf.provenance),
+                ),
+                ("observed types", observed(of), observed(nf)),
+            ] {
+                if o != n {
+                    field_changes.push((nf.name.clone(), what.to_string(), o, n));
+                }
+            }
+        }
+        let groups = |c: &ContainerInfo| {
+            let mut g: Vec<String> = c
+                .unique_groups
+                .iter()
+                .map(|g| {
+                    let mut g = g.clone();
+                    g.sort();
+                    g.join(",")
+                })
+                .collect();
+            g.sort();
+            g.join(";")
+        };
+        let mut metadata_changes = Vec::new();
+        for (what, o, n) in [
+            ("unique groups", groups(oc), groups(nc)),
+            (
+                "kind",
+                oc.kind.clone().unwrap_or_default(),
+                nc.kind.clone().unwrap_or_default(),
+            ),
+        ] {
+            if o != n {
+                metadata_changes.push((what.to_string(), o, n));
+            }
+        }
         let cd = ContainerDiff {
+            field_changes,
+            metadata_changes,
             added_indexes,
             removed_indexes,
             redefined_indexes,
@@ -647,5 +763,141 @@ mod tests {
         assert!(diff_metadata(&old, &new).is_empty());
         new.containers.retain(|c| c.name != "orders");
         assert_eq!(diff_metadata(&old, &new).removed_containers, ["orders"]);
+    }
+
+    /// Two same-named tables in different schemas, as discovery names them (`orders` in public,
+    /// `archive:orders`): each changes, is added or is removed on its own; a table that moves schema
+    /// is one removed and one added; swapping their columns changes the fingerprint.
+    fn two_schemas() -> ConnectorMetadata {
+        let mut m = meta();
+        m.containers.clear();
+        m.references.clear();
+        for (name, schema, cols) in [
+            ("orders", "public", [("id", "int"), ("total", "numeric")]),
+            (
+                "archive:orders",
+                "archive",
+                [("ref", "text"), ("closed", "date")],
+            ),
+        ] {
+            m.containers.push(ContainerInfo {
+                name: name.into(),
+                schema: Some(schema.into()),
+                fields: cols.iter().map(|(n, t)| field(n, t)).collect(),
+                ..Default::default()
+            });
+        }
+        m
+    }
+
+    #[test]
+    fn same_named_tables_of_two_schemas_diff_apart() {
+        let old = two_schemas();
+        let mut new = two_schemas();
+        new.containers[1].fields[1].data_type = "timestamp".into();
+        let d = diff_metadata(&old, &new);
+        assert_eq!(d.changed.len(), 1, "{d:?}");
+        assert_eq!(d.changed[0].name, "archive:orders");
+        assert_eq!(
+            d.changed[0].type_changes,
+            [(
+                "closed".to_string(),
+                "date".to_string(),
+                "timestamp".to_string()
+            )]
+        );
+        // the public table moves to the archive schema: one removed, one added
+        let mut moved = two_schemas();
+        moved.containers.remove(1);
+        let mut moved_to = moved.clone();
+        moved_to.containers[0].name = "archive:orders".into();
+        moved_to.containers[0].schema = Some("archive".into());
+        let d = diff_metadata(&moved, &moved_to);
+        assert_eq!(
+            (d.removed_containers, d.added_containers),
+            (
+                vec!["orders".to_string()],
+                vec!["archive:orders".to_string()]
+            )
+        );
+        // the columns of the two tables swapped: the same multiset of fields, another schema
+        let mut swapped = two_schemas();
+        let (a, b) = swapped.containers.split_at_mut(1);
+        std::mem::swap(&mut a[0].fields, &mut b[0].fields);
+        assert_ne!(swapped.fingerprint(), old.fingerprint());
+        assert!(!diff_metadata(&old, &swapped).is_empty());
+    }
+
+    /// Every change the fingerprint sees is one the diff explains: each case changes one thing a
+    /// downstream reader depends on, and both the fingerprint and the diff move.
+    #[test]
+    fn every_fingerprinted_change_is_in_the_diff() {
+        type Change = fn(&mut ConnectorMetadata);
+        let cases: Vec<(&str, Change)> = vec![
+            ("field added", |m| {
+                m.containers[0].fields.push(field("phone", "text"))
+            }),
+            ("type", |m| {
+                m.containers[0].fields[1].data_type = "varchar".into()
+            }),
+            ("nullability", |m| m.containers[0].fields[1].nullable = true),
+            ("primary key", |m| {
+                m.containers[0].fields[1].is_primary_key = true
+            }),
+            ("unique", |m| m.containers[0].fields[1].is_unique = true),
+            ("provenance", |m| {
+                m.containers[0].fields[1].provenance = Provenance::Observed
+            }),
+            ("observed types", |m| {
+                m.containers[0].fields[1].profile = Some(FieldProfile {
+                    types: vec!["string".into(), "int".into()],
+                    ..Default::default()
+                })
+            }),
+            ("unique group", |m| {
+                m.containers[0].unique_groups = vec![vec!["email".into()]]
+            }),
+            ("index", |m| {
+                m.containers[0].indexes.push(IndexInfo {
+                    name: "c_email".into(),
+                    columns: vec!["email".into()],
+                    ..Default::default()
+                })
+            }),
+            ("check", |m| {
+                m.containers[0].checks.push(CheckInfo {
+                    name: "c_ok".into(),
+                    expression: "id > 0".into(),
+                })
+            }),
+            ("kind", |m| m.containers[0].kind = Some("view".into())),
+            ("property", |m| {
+                m.containers[0]
+                    .properties
+                    .insert("engine".into(), "MergeTree".into());
+            }),
+            ("fields cut", |m| m.containers[0].fields_truncated = true),
+            ("indexes unknown", |m| {
+                m.containers[0].indexes_unknown = Some("no privilege".into())
+            }),
+            ("reference removed", |m| m.references.clear()),
+            ("reference redefined", |m| {
+                m.references[0].to_fields = vec!["email".into()]
+            }),
+            ("container list cut", |m| m.truncated = true),
+        ];
+        let base = meta();
+        for (what, change) in cases {
+            let mut m = meta();
+            change(&mut m);
+            assert_ne!(m.fingerprint(), base.fingerprint(), "{what}: fingerprint");
+            let d = diff_metadata(&base, &m);
+            assert!(!d.is_empty(), "{what}: the diff explains nothing");
+            let back = diff_metadata(&m, &base);
+            assert!(
+                !back.is_empty(),
+                "{what}: the reverse diff explains nothing"
+            );
+        }
     }
 }

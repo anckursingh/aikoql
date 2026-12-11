@@ -164,7 +164,7 @@ fn resolve<'a>(
                     props.push(Prop {
                         name: k.clone(),
                         data_type: openapi_type(v),
-                        nullable: !required.contains(k.as_str()),
+                        nullable: !required.contains(k.as_str()) || openapi_null(v),
                     });
                 }
             }
@@ -183,9 +183,45 @@ fn ref_name(r: &str) -> Option<String> {
         .map(|n| n.replace("~1", "/").replace("~0", "~"))
 }
 
+/// Whether a property schema allows null itself: 3.0 `nullable: true`, a 3.1 `type` list holding
+/// "null", or a `oneOf`/`anyOf` member of type "null".
+fn openapi_null(v: &Value) -> bool {
+    // a member's own null, one level deep (a member's union is not expanded, so the work stays bounded)
+    let own = |s: &Value| {
+        s.get("nullable").and_then(Value::as_bool) == Some(true)
+            || match s.get("type") {
+                Some(Value::String(t)) => t == "null",
+                Some(Value::Array(ts)) => ts.iter().any(|t| t.as_str() == Some("null")),
+                _ => false,
+            }
+    };
+    own(v)
+        || ["oneOf", "anyOf"]
+            .iter()
+            .any(|k| matches!(v.get(*k), Some(Value::Array(ms)) if ms.iter().any(own)))
+}
+
 fn openapi_type(v: &Value) -> String {
     if let Some(r) = v.get("$ref").and_then(Value::as_str) {
-        return ref_name(r).unwrap_or_else(|| r.rsplit('/').next().unwrap_or(r).to_string());
+        // a reference outside this document is named whole, never fetched
+        return ref_name(r).unwrap_or_else(|| r.to_string());
+    }
+    // a union reads like a listed type: each member, in order (one level; a member's own union is not
+    // expanded, so the work stays bounded)
+    for key in ["oneOf", "anyOf"] {
+        if let Some(Value::Array(members)) = v.get(key) {
+            return members
+                .iter()
+                .map(
+                    |m| match (m.get("$ref").and_then(Value::as_str), m.get("type")) {
+                        (Some(r), _) => ref_name(r).unwrap_or_else(|| r.to_string()),
+                        (None, Some(Value::String(t))) => t.clone(),
+                        _ => key.to_string(),
+                    },
+                )
+                .collect::<Vec<_>>()
+                .join("|");
+        }
     }
     match v.get("type") {
         Some(Value::String(t)) => t.clone(),

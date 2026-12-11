@@ -422,17 +422,12 @@ pub(crate) fn handle_native_client(
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .to_string();
-                // Validation-only: compile scoped, never execute.
-                let roles: Vec<String> = session.roles.clone();
-                let response = match aikoql_compiler::parser::compile_scoped(
+                let response = prepare(
                     &query,
                     &session.agent_id,
-                    &roles,
+                    &session.roles,
                     session.tenant.as_deref(),
-                ) {
-                    Ok(_) => json!({"prepared": true}),
-                    Err(e) => json!({"prepared": false, "error": e.to_string()}),
-                };
+                );
                 respond(&writer, header.request_id, nat::PREPARE, &response);
             }
             nat::QUERY => {
@@ -456,6 +451,8 @@ pub(crate) fn handle_native_client(
                     .to_string();
                 let roles: Vec<String> = session.roles.clone();
                 let tenant = session.tenant.clone();
+                let mode =
+                    crate::semantic_query::Mode::parse(args.get("mode").and_then(|m| m.as_str()));
                 cancel.store(false, Ordering::Relaxed);
                 let k = kernel.clone();
                 let request_id = header.request_id;
@@ -463,12 +460,14 @@ pub(crate) fn handle_native_client(
                 // koql/query path (the synchronous interpreter cannot be
                 // force-killed — see run_with_timeout).
                 let result = run_with_timeout(request_timeout_secs, move |_token| {
+                    let mode = mode.map_err(|e| (-32602, e))?;
                     crate::tools::query::execute_stream_query(
                         &k,
                         &query,
                         &subject,
                         &roles,
                         tenant.as_deref(),
+                        mode,
                     )
                     .map_err(|e| (-32603, e))
                 });
@@ -679,4 +678,15 @@ pub(crate) fn run_native_listener(
         connections = ACTIVE_CONNECTIONS.load(Ordering::Relaxed),
         "native listener drained and stopped"
     );
+}
+
+/// PREPARE: validation only — `query` compiled for the session as QUERY compiles it (through
+/// the session's ontology), never executed.
+pub(crate) fn prepare(query: &str, agent: &str, roles: &[String], tenant: Option<&str>) -> J {
+    let subject = crate::Subject::scoped(agent.into(), roles.to_vec(), tenant.map(String::from));
+    match crate::semantic_query::compile(query, &subject, tenant, &crate::OntologyRegistry::empty())
+    {
+        Ok(_) => json!({"prepared": true}),
+        Err(e) => json!({"prepared": false, "error": e.to_string()}),
+    }
 }

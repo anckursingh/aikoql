@@ -120,6 +120,16 @@ impl IndexCoordinator {
                 },
             )
         };
+        // R68-05: a bound reader examines every object of its scope, so a scope past the cap is
+        // refused before any is read. The count is of objects, never of what they hold, and
+        // nothing falls back to an index.
+        if masked && heads()?.len() > kernel.masked_scan_cap() {
+            return Err(KError::InvalidQuery(format!(
+                "a search by a reader property rules apply to examines every object it may match, \
+                 and this one would examine more than {}; narrow it with a type filter",
+                kernel.masked_scan_cap()
+            )));
+        }
         let mut vec_scored: Vec<(KOID, f32)> = Vec::new();
         let mut txt_scored: Vec<(KOID, f32)> = Vec::new();
         let mut merged: Vec<ScoredKO> = Vec::new();

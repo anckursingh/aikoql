@@ -54,8 +54,9 @@ pub fn route_v1(
     // LIVE roles (the user store is authoritative); in community mode it
     // passes, so v0.4.0 behavior is unchanged. Only the write set is
     // gated: read POSTs (aikoql MATCH, find-similar, traverse, list-*
-    // twins, ...) stay reachable for viewers.
-    if method == "POST" && (is_write_route(clean_path, &folded_body) || is_admin_route(clean_path))
+    // twins, ...) stay reachable for viewers. An admin route is gated whatever its method: the
+    // sources listing is a GET.
+    if (method == "POST" && is_write_route(clean_path, &folded_body)) || is_admin_route(clean_path)
     {
         if let Some(roles) = crate::http::live_roles(token.as_deref(), sessions) {
             if let Err(e) = crate::authz::check_rest(&roles, is_admin_route(clean_path)) {
@@ -184,12 +185,12 @@ fn route_inner(
         // P3-M1 (auth005): the allowlist — spec, ABI, metrics-info. health,
         // metrics, and login live in the root-level handler.
         ("GET", "/api/v1/openapi.json") => openapi_spec(),
-        ("GET", "/api/v1/abi-version") => tool_abi_version(k),
+        ("GET", "/api/v1/abi-version") => crate::tools::admin::public_abi_version(k),
         // the caller's live roles decide whether it sees the per-type breakdown
         ("GET", "/api/v1/metrics-info") => tool_metrics(k, &args()),
         ("GET", "/api/v1/audit") => {
             need_auth()?;
-            tool_audit_report(k)
+            tool_audit_report(k, &args())
         }
         ("GET", "/api/v1/backups") => {
             need_auth()?;
@@ -247,11 +248,15 @@ fn route_inner(
         }
         ("POST", "/api/v1/ontology") => {
             need_auth()?;
-            tool_save_ontology(k, &args())
+            audited(db_path, "save_ontology", &args(), |a| {
+                tool_save_ontology(k, a)
+            })
         }
         ("POST", "/api/v1/discover-ontology") => {
             need_auth()?;
-            tool_discover_ontology(k, &args())
+            audited(db_path, "discover_ontology", &args(), |a| {
+                tool_discover_ontology(k, a)
+            })
         }
         ("POST", "/api/v1/ontology/validate") => {
             need_auth()?;
@@ -308,10 +313,9 @@ fn route_inner(
         }
         ("GET", p) if p.starts_with("/api/v1/evidence/") => {
             need_auth()?;
-            tool_evidence_pack(
-                k,
-                &json!({"framework": p.trim_start_matches("/api/v1/evidence/")}),
-            )
+            let mut a = args();
+            a["framework"] = json!(p.trim_start_matches("/api/v1/evidence/"));
+            tool_evidence_pack(k, &a)
         }
         ("GET", "/api/v1/list-programs") => {
             need_auth()?;
@@ -1033,12 +1037,44 @@ fn audited(
     act: impl FnOnce(&J) -> Result<J, String>,
 ) -> Result<J, String> {
     let who = args.get("subject").and_then(|s| s.as_str()).unwrap_or("");
+    let tenant: String = match args.get("tenant").and_then(|t| t.as_str()) {
+        Some(t) => t
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+            .take(64)
+            .collect(),
+        None => "-".into(),
+    };
     let out = act(args);
     match &out {
-        Ok(_) => crate::audit::audit_log(db_path, who, tool, "ok", "rest"),
-        Err(e) => crate::audit::audit_log(db_path, who, tool, "error", e),
+        Ok(r) => {
+            let version = r.get("version").and_then(|v| v.as_u64());
+            let version = version.map_or("-".to_string(), |v| v.to_string());
+            let detail = format!("rest tenant={tenant} version={version}");
+            crate::audit::audit_log(db_path, who, tool, "ok", &detail)
+        }
+        Err(e) => {
+            // a refusal quotes what was sent: the line keeps only its code
+            let code = e
+                .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+                .find(|w| is_code(w))
+                .unwrap_or("refused");
+            let detail = format!("rest tenant={tenant}: {code}");
+            crate::audit::audit_log(db_path, who, tool, "error", &detail)
+        }
     }
     out
+}
+
+/// A diagnostic code as the server writes one: `ONT-<AREA>-<3 digits>` or `AIKOQL<4 digits>`.
+fn is_code(w: &str) -> bool {
+    let digits = |d: &str, n: usize| d.len() == n && d.bytes().all(|b| b.is_ascii_digit());
+    match w.strip_prefix("ONT-").and_then(|r| r.split_once('-')) {
+        Some((area, n)) => {
+            !area.is_empty() && area.bytes().all(|b| b.is_ascii_uppercase()) && digits(n, 3)
+        }
+        None => w.strip_prefix("AIKOQL").is_some_and(|n| digits(n, 4)),
+    }
 }
 
 /// Task 6: the REST routes the role gate keeps admin-only — the
@@ -1684,13 +1720,13 @@ mod tests {
         shared["classes"] = serde_json::json!([{"name": "A"}, {"name": "B"}]);
         shared["relationships"] = serde_json::json!([
             {"name": "owns", "domain": "A", "range": "B"},
-            {"name": "owns", "domain": "B", "range": "A"},
+            {"name": "owns", "domain": "A", "range": "A"},
         ]);
         let mut malformed = m3_def("malformed", "A");
         malformed["schema_version"] = serde_json::json!(0);
         for (code, path, body) in [
             (
-                "ONT-REL-001",
+                "ONT-REL-002",
                 "/api/v1/ontology",
                 serde_json::json!({"definition": shared}),
             ),
@@ -1773,6 +1809,98 @@ mod tests {
         );
         assert!(none["data"]["active"].is_null(), "{none}");
         m3_cleanup(k, db);
+    }
+
+    #[test]
+    fn a_rest_ontology_save_or_rediscovery_is_audited() {
+        let _serial = crate::http::ontology_serial();
+        let (k, db) = m3_kernel("audit");
+        let (s, out) = m3_call(
+            &k,
+            &db,
+            "POST",
+            "/api/v1/ontology",
+            serde_json::json!({"definition": m3_def("ns", "Audited")}),
+        );
+        assert_eq!(s, "200 OK", "{out}");
+        // a refused save is audited too, as an error, by its code: the refusal quotes the
+        // definition, the audit line does not
+        let mut bad = m3_def("ns", "Child");
+        bad["classes"][0]["parent"] = serde_json::json!("SecretParent");
+        let (s, out) = m3_call(
+            &k,
+            &db,
+            "POST",
+            "/api/v1/ontology",
+            serde_json::json!({"definition": bad}),
+        );
+        assert_ne!(s, "200 OK", "{out}");
+        assert!(out.to_string().contains("SecretParent"), "{out}");
+        // a save in a tenant names that tenant
+        let (s, out) = m3_call(
+            &k,
+            &db,
+            "POST",
+            "/api/v1/ontology",
+            serde_json::json!({"definition": m3_def("ns", "Audited"), "tenant": "acme"}),
+        );
+        assert_eq!(s, "200 OK", "{out}");
+        // a hostile name stays one well-formed line
+        let _ = m3_call_as(
+            &k,
+            &db,
+            &["admin", "\n{\"tool\":\"x\"}\u{202e}\u{0}"],
+            "POST",
+            "/api/v1/discover-ontology",
+            serde_json::json!({}),
+        );
+        let log = std::fs::read_to_string(crate::audit::audit_log_path(&db.to_string_lossy()))
+            .unwrap_or_default();
+        m3_cleanup(k, db);
+        let lines: Vec<serde_json::Value> = log
+            .lines()
+            .filter_map(|l| serde_json::from_str(l).ok())
+            .collect();
+        let of = |tool: &str| -> Vec<&serde_json::Value> {
+            lines.iter().filter(|l| l["tool"] == tool).collect()
+        };
+        let saves = of("save_ontology");
+        assert_eq!(saves.len(), 3, "every save is audited: {log}");
+        assert_eq!(saves[0]["outcome"], "ok", "{log}");
+        assert_eq!(saves[1]["outcome"], "error", "{log}");
+        assert!(!log.contains("SecretParent"), "{log}");
+        assert_eq!(saves[0]["detail"], "rest tenant=- version=1", "{log}");
+        assert_eq!(saves[2]["detail"], "rest tenant=acme version=1", "{log}");
+        // only a code of the server's shape is logged; a name that looks like one is not
+        for (w, code) in [
+            ("ONT-MAP-005", true),
+            ("ONT-STRUCT-010", true),
+            ("AIKOQL1053", true),
+            ("ONT-acme-payroll", false),
+            ("ONT-MAP-5", false),
+            ("AIKOQL", false),
+            ("AIKOQL10531", false),
+        ] {
+            assert_eq!(super::is_code(w), code, "{w}");
+        }
+        assert!(saves.iter().all(|l| l["agent"] == "admin"), "{log}");
+        assert!(
+            !log.contains("Audited"),
+            "the audit line names the action, never the definition: {log}"
+        );
+        assert_eq!(of("discover_ontology").len(), 1, "{log}");
+        assert_eq!(
+            lines.len(),
+            log.lines().count(),
+            "every line is JSON: {log}"
+        );
+        assert!(of("x").is_empty(), "{log}");
+        // the line says which tenant and which ontology version the write made
+        let detail = saves[0]["detail"].as_str().unwrap_or_default();
+        assert!(
+            detail.contains("tenant=") && detail.contains("version=1"),
+            "{log}"
+        );
     }
 
     #[test]
@@ -3119,6 +3247,113 @@ mod tests {
         ] {
             assert!(is_admin_route(p), "{p}");
         }
+    }
+
+    /// Through the router, not only the route list: a viewer is refused every sources route,
+    /// the GET listing included, before the route reads anything.
+    #[test]
+    fn a_viewer_is_refused_every_sources_route() {
+        use crate::sources::testkit::*;
+        let (k, db) = m3_kernel("sources-viewer");
+        let crm = crm_db("viewer");
+        crate::sources::with_test_sources(
+            vec![sqlite_source("crm", None)],
+            vec![("crm".into(), conn(&crm))],
+            || {
+                for (m, p, body) in [
+                    ("GET", "/api/v1/sources", serde_json::json!({})),
+                    (
+                        "POST",
+                        "/api/v1/sources/discover",
+                        serde_json::json!({"source": "crm"}),
+                    ),
+                    (
+                        "POST",
+                        "/api/v1/sources/profiles",
+                        serde_json::json!({"source": "crm"}),
+                    ),
+                    (
+                        "POST",
+                        "/api/v1/sources/ontology",
+                        serde_json::json!({"sources": ["crm"], "preview": true}),
+                    ),
+                    (
+                        "POST",
+                        "/api/v1/sources/resolve",
+                        serde_json::json!({"class": "Customer"}),
+                    ),
+                    (
+                        "POST",
+                        "/api/v1/sources/import",
+                        serde_json::json!({"source": "crm", "containers": ["customers"]}),
+                    ),
+                    (
+                        "POST",
+                        "/api/v1/sources/proposals",
+                        serde_json::json!({"sources": ["crm"]}),
+                    ),
+                ] {
+                    let (st, out) = m3_call_as(&k, &db, &["viewer"], m, p, body);
+                    assert!(st.starts_with("403"), "{m} {p}: {st} {out}");
+                    assert!(!out.to_string().contains("crm"), "{m} {p} leaks: {out}");
+                }
+                assert!(
+                    crate::sources::store::latest_snapshot(&k, &sqlite_source("crm", None))
+                        .unwrap()
+                        .is_none(),
+                    "a refused discover wrote nothing"
+                );
+            },
+        );
+    }
+
+    /// A source is named, never addressed: a host, URL, DSN or path in the name is a name no
+    /// source has, and a source of one tenant is not found under another.
+    #[test]
+    fn a_host_url_or_path_as_the_source_name_is_never_dialed() {
+        use crate::sources::testkit::*;
+        let (k, db) = m3_kernel("sources-ssrf");
+        let crm = crm_db("ssrf");
+        crate::sources::with_test_sources(
+            vec![sqlite_source("crm", Some("acme"))],
+            vec![("crm".into(), conn(&crm))],
+            || {
+                let path = crm.to_string_lossy().to_string();
+                for name in [
+                    "127.0.0.1:5432",
+                    "http://169.254.169.254/latest/meta-data",
+                    "postgres://aikoql@10.0.0.1/knowledge",
+                    "host=127.0.0.1 port=5433",
+                    "../../etc/passwd",
+                    path.as_str(),
+                    "crm/../crm",
+                ] {
+                    for route in ["/api/v1/sources/discover", "/api/v1/sources/import"] {
+                        let body = serde_json::json!({"source": name, "tenant": "acme", "containers": ["customers"]});
+                        let (st, out) = m3_call(&k, &db, "POST", route, body);
+                        assert!(
+                            st.starts_with("404") || st.starts_with("400"),
+                            "{route} {name}: {st} {out}"
+                        );
+                    }
+                }
+                // the configured source, under another tenant, does not exist
+                let (st, out) = m3_call(
+                    &k,
+                    &db,
+                    "POST",
+                    "/api/v1/sources/discover",
+                    serde_json::json!({"source": "crm", "tenant": "globex"}),
+                );
+                assert!(st.starts_with("404"), "{st} {out}");
+                assert!(
+                    crate::sources::store::latest_snapshot(&k, &sqlite_source("crm", Some("acme")))
+                        .unwrap()
+                        .is_none(),
+                    "nothing was read"
+                );
+            },
+        );
     }
 
     #[test]

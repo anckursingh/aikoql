@@ -63,11 +63,17 @@ fn values_are_cut_in_the_query_and_the_byte_budget_stops_the_read() {
         .all(|v| v.chars().count() <= 10));
     assert!(!s.ordered, "no key named: first rows");
     let s = c
-        .sample_rows("t", &["note"], &["id"], 1_000, 80, 2_000, 60_000)
+        .sample_rows("t", &["note"], &["id"], 1_000, 80, 2_010, 60_000)
         .unwrap();
     assert_eq!(s.stopped, Some("bytes"));
-    assert!(s.bytes >= 2_000 && s.bytes < 2_000 + 80, "{}", s.bytes);
+    // a row that would pass the budget is not kept: the budget is never exceeded
+    assert!(s.bytes <= 2_010 && s.bytes > 2_010 - 80, "{}", s.bytes);
     assert!(s.rows.len() < 1_000);
+    // one row larger than the whole budget: nothing is kept
+    let s = c
+        .sample_rows("t", &["note"], &["id"], 1_000, 80, 79, 60_000)
+        .unwrap();
+    assert_eq!((s.rows.len(), s.bytes, s.stopped), (0, 0, Some("bytes")));
     let _ = std::fs::remove_file(path);
 }
 

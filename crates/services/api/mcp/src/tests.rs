@@ -1374,7 +1374,14 @@ fn s08_discover_ontology_hot_reloads_the_compile_registry() {
         hot.resolve_class("p4d_fact").is_some(),
         "discover must republish the registry so p4d_fact resolves"
     );
-    let after = crate::http::aikoql_endpoint(&k, "MATCH p4d_fact RETURN *", &subject, None, &empty);
+    let after = crate::http::aikoql_endpoint(
+        &k,
+        "MATCH p4d_fact RETURN *",
+        &subject,
+        None,
+        &empty,
+        crate::semantic_query::Mode::Semantic,
+    );
     assert!(
         after.is_ok(),
         "the query must succeed after discovery without a restart: {after:?}"
@@ -1392,7 +1399,7 @@ fn s08_discover_ontology_hot_reloads_the_compile_registry() {
 // idempotency key made a second run replay the first result.
 // ---------------------------------------------------------------------------
 
-fn m2_kernel(tag: &str) -> crate::Kernel {
+pub(crate) fn m2_kernel(tag: &str) -> crate::Kernel {
     let db = tmp_db(tag);
     let _ = std::fs::remove_dir_all(&db);
     crate::Kernel::open(
@@ -1409,7 +1416,7 @@ fn m2_kernel(tag: &str) -> crate::Kernel {
 fn m2_put(k: &crate::Kernel, ty: &str, tenant: Option<&str>) {
     let mut a = serde_json::json!({
         "subject": "admin", "roles": ["admin"], "type_name": ty,
-        "properties": {"case_id": ty},
+        "properties": {"case_id": ty}, "visibility": "shared",
     });
     if let Some(t) = tenant {
         a["tenant"] = serde_json::json!(t);
@@ -1678,9 +1685,15 @@ fn reopen(db: &str) -> crate::Kernel {
 fn canary_rows(k: &crate::Kernel, tenant: &str) -> usize {
     let subject = crate::Subject::scoped("admin".into(), vec!["admin".into()], Some(tenant.into()));
     let empty = crate::OntologyRegistry::empty();
-    let out =
-        crate::http::aikoql_endpoint(k, "MATCH GlobalCanary RETURN *", &subject, None, &empty)
-            .unwrap_or_else(|e| format!("{{\"error\": {:?}}}", e));
+    let out = crate::http::aikoql_endpoint(
+        k,
+        "MATCH GlobalCanary RETURN *",
+        &subject,
+        None,
+        &empty,
+        crate::semantic_query::Mode::Semantic,
+    )
+    .unwrap_or_else(|e| format!("{{\"error\": {:?}}}", e));
     out.matches("tenant_rows").count()
 }
 
@@ -1741,6 +1754,361 @@ fn tenant_with_broken_ontology_never_uses_global() {
 }
 
 #[test]
+fn a_tenant_whose_activated_version_is_lost_never_uses_global() {
+    let _serial = crate::http::ontology_serial();
+    let (k, db) = scope_store("scope-lost", &["lost", "plain"]);
+    let k = k
+        .with_unvalidated_ontology_writes(true)
+        .with_ungoverned_ontology_writes(true);
+    let stored = crate::tools::tool_remember(
+        &k,
+        &serde_json::json!({
+            "subject": "admin", "roles": ["admin"], "type_name": "Ontology", "tenant": "lost",
+            "properties": {"namespace": "l", "version": "1", "classes": [{"name": "A"}]},
+        }),
+    )
+    .expect("stored");
+    let koid = stored["koid"].as_str().expect("a koid").to_string();
+    // the record activates a version of it that the store no longer holds (restored, or cut)
+    crate::tools::tool_remember(
+        &k,
+        &serde_json::json!({
+            "subject": "admin", "roles": ["admin"], "type_name": "aikoql:active-ontology",
+            "tenant": "lost",
+            "properties": {"ontology": koid, "namespace": "l", "version": 7,
+                           "semantic_version": "1.0.0", "transition": "publish",
+                           "decision": koid},
+        }),
+    )
+    .expect("stored");
+    let check = |k: &crate::Kernel, when: &str| {
+        crate::http::refresh_ontologies(k);
+        assert_eq!(
+            canary_rows(k, "lost"),
+            0,
+            "{when}: a tenant with an ontology of its own compiled against the global one"
+        );
+        assert!(canary_rows(k, "plain") > 0, "{when}");
+    };
+    check(&k, "before a restart");
+    drop(k);
+    check(&reopen(&db), "after a restart");
+}
+
+#[test]
+fn a_lost_activated_version_never_hands_the_tenant_an_ontology_nobody_activated() {
+    let _serial = crate::http::ontology_serial();
+    let (k, _db) = scope_store("scope-lost-other", &["lost", "plain"]);
+    let k = k
+        .with_unvalidated_ontology_writes(true)
+        .with_ungoverned_ontology_writes(true);
+    let remember = |props: serde_json::Value, ty: &str| {
+        crate::tools::tool_remember(
+            &k,
+            &serde_json::json!({"subject": "admin", "roles": ["admin"], "type_name": ty,
+                                "tenant": "lost", "properties": props}),
+        )
+        .expect("stored")
+    };
+    let activated = remember(
+        serde_json::json!({"namespace": "l", "version": "1", "classes": [{"name": "A"}]}),
+        "Ontology",
+    );
+    let koid = activated["koid"].as_str().unwrap().to_string();
+    remember(
+        serde_json::json!({"ontology": koid, "namespace": "l", "version": 7,
+                           "semantic_version": "1.0.0", "transition": "publish", "decision": koid}),
+        "aikoql:active-ontology",
+    );
+    // another ontology of the tenant that no publication ever activated
+    remember(
+        serde_json::json!({"namespace": "o", "version": "1", "classes": [{"name": "Unactivated"}]}),
+        "Ontology",
+    );
+    crate::http::refresh_ontologies(&k);
+    let reg = crate::http::registry_for(Some("lost")).expect("a registry");
+    assert!(
+        reg.resolve_class("Unactivated").is_none(),
+        "the tenant compiles against an ontology nobody activated"
+    );
+    assert_eq!(canary_rows(&k, "lost"), 0);
+}
+
+/// Stores, as a restore might leave it, an ontology of `tenant` whose activation record names a
+/// version the store no longer holds.
+fn lose_an_activated_version(k: &crate::Kernel, tenant: &str, tags: &[&str]) {
+    let raw = k
+        .clone_handle()
+        .with_unvalidated_ontology_writes(true)
+        .with_ungoverned_ontology_writes(true);
+    let stored = crate::tools::tool_remember(
+        &raw,
+        &serde_json::json!({"subject": "admin", "roles": ["admin"], "type_name": "Ontology",
+            "tenant": tenant, "tags": tags,
+            "properties": {"namespace": "lost", "version": "1", "classes": [{"name": "Lost"}]}}),
+    )
+    .expect("stored");
+    let koid = stored["koid"].as_str().unwrap().to_string();
+    crate::tools::tool_remember(
+        &raw,
+        &serde_json::json!({"subject": "admin", "roles": ["admin"],
+            "type_name": "aikoql:active-ontology", "tenant": tenant,
+            "properties": {"ontology": koid, "namespace": "lost", "version": 7,
+                           "semantic_version": "1.0.0", "transition": "publish", "decision": koid}}),
+    )
+    .expect("stored");
+}
+
+fn save_for(k: &crate::Kernel, tenant: &str, class: &str) {
+    crate::tools::tool_save_ontology(
+        k,
+        &serde_json::json!({"subject": "admin", "roles": ["admin"], "tenant": tenant,
+            "definition": {"namespace": "saved", "version": "1", "classes": [{"name": class}]}}),
+    )
+    .expect("saved");
+}
+
+#[test]
+fn a_save_recovers_a_tenant_whose_activated_version_was_lost() {
+    let _serial = crate::http::ontology_serial();
+    let (k, _db) = scope_store("scope-recover", &["lost", "plain"]);
+    lose_an_activated_version(&k, "lost", &[]);
+    crate::http::refresh_ontologies(&k);
+    assert!(crate::http::registry_for(Some("lost"))
+        .unwrap()
+        .resolve_class("Lost")
+        .is_none());
+    save_for(&k, "lost", "Recovered");
+    crate::http::refresh_ontologies(&k);
+    assert!(
+        crate::http::registry_for(Some("lost"))
+            .unwrap()
+            .resolve_class("Recovered")
+            .is_some(),
+        "a saved ontology does not bring the tenant back"
+    );
+}
+
+#[test]
+fn a_lost_discovered_version_leaves_a_readable_manual_one_served() {
+    let _serial = crate::http::ontology_serial();
+    let (k, _db) = scope_store("scope-mixed", &["mixed", "plain"]);
+    save_for(&k, "mixed", "Manual");
+    lose_an_activated_version(&k, "mixed", &["auto-discovered"]);
+    crate::http::refresh_ontologies(&k);
+    assert!(
+        crate::http::registry_for(Some("mixed"))
+            .unwrap()
+            .resolve_class("Manual")
+            .is_some(),
+        "a lost discovered version darkened the readable manual ontology"
+    );
+}
+
+#[test]
+fn the_active_ontology_is_the_version_the_kernel_activated() {
+    let _serial = crate::http::ontology_serial();
+    for tenant in [None, Some("acme")] {
+        let k = m2_kernel(&format!("kernel-active-{}", tenant.unwrap_or("global")));
+        let def = |class: &str| {
+            serde_json::json!({"namespace": "shop", "version": "1",
+                "classes": [{"name": class}]})
+        };
+        let mut save = serde_json::json!({"subject": "admin", "roles": ["admin"],
+            "definition": def("Order")});
+        if let Some(t) = tenant {
+            save["tenant"] = t.into();
+        }
+        crate::tools::tool_save_ontology(&k, &save).expect("published");
+        let (published, _) = crate::http::active_ontology_for(&k, tenant).expect("active");
+        // writes publication never made: a newer version of the same ontology, and a newer
+        // ontology with no activation at all; neither becomes active
+        let raw = k.clone_handle().with_ungoverned_ontology_writes(true);
+        let mut later = serde_json::json!({"subject": "admin", "roles": ["admin"],
+            "type_name": "Ontology", "koid": published.koid.to_hex(),
+            "properties": {"namespace": "shop", "version": "2", "classes": [{"name": "Later"}]}});
+        let mut other = serde_json::json!({"subject": "admin", "roles": ["admin"],
+            "type_name": "Ontology",
+            "properties": {"namespace": "other", "version": "1", "classes": [{"name": "Other"}]}});
+        if let Some(t) = tenant {
+            later["tenant"] = t.into();
+            other["tenant"] = t.into();
+        }
+        crate::tools::tool_remember(&raw, &later).expect("stored");
+        crate::tools::tool_remember(&raw, &other).expect("stored");
+        let (got, source) = crate::http::active_ontology_for(&k, tenant).expect("active");
+        assert_eq!(
+            (got.koid, got.version, source),
+            (published.koid, published.version, "manual"),
+            "{tenant:?}"
+        );
+    }
+}
+
+/// R68-06: a wire call never gets the process's internal subject (held to no property rule),
+/// whatever it sends: only `Subject::internal`, called by the server's own services, sets it.
+/// R60-01: the write surfaces the kernel matrix (ontology_governed_writes.rs) does not drive
+/// directly - relate, a staged transaction and a query CREATE - cannot forge an ontology's
+/// origin or write one at all: each is refused with ONT-GOV-009 and the stored origin stays.
+#[test]
+fn no_generic_write_surface_forges_an_ontology_origin() {
+    let _serial = crate::http::ontology_serial();
+    let k = m2_kernel("origin-forgery");
+    let admin = serde_json::json!({"subject": "admin", "roles": ["admin"]});
+    let with = |extra: serde_json::Value| {
+        let mut a = admin.clone();
+        a.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        a
+    };
+    crate::tools::tool_save_ontology(
+        &k,
+        &with(
+            serde_json::json!({"definition": {"namespace": "n", "version": "1",
+            "classes": [{"name": "A"}]}}),
+        ),
+    )
+    .expect("published");
+    let (onto, _) = crate::http::active_ontology_for(&k, None).unwrap();
+    let origin = |k: &crate::Kernel| {
+        let (ko, _) = crate::http::active_ontology_for(k, None).unwrap();
+        (ko.version, ko.properties.get("origin").cloned())
+    };
+    let before = origin(&k);
+    let note = crate::tools::tool_remember(
+        &k,
+        &with(serde_json::json!({"type_name": "Note",
+        "properties": {"t": "x"}})),
+    )
+    .unwrap()["koid"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let gov = |r: Result<serde_json::Value, String>, what: &str| {
+        let e = r.expect_err(what);
+        assert!(e.contains("ONT-GOV-009"), "{what}: {e}");
+    };
+    gov(
+        crate::tools::knowledge::tool_relate(
+            &k,
+            &with(serde_json::json!({"from": onto.koid.to_hex(), "to": note, "rel_type": "r"})),
+        ),
+        "relate",
+    );
+    let mut session = crate::session::McpSession::default();
+    let txns: crate::tools::txn::TxnRegistry = Default::default();
+    let mut call = |name: &str, args: serde_json::Value| {
+        crate::tool_registry::call_tool(&k, name, &with(args), "", &mut session, None, &txns)
+            .expect("dispatched")
+    };
+    call("txn_begin", serde_json::json!({"txn_id": "forge"}));
+    call(
+        "txn_stage",
+        serde_json::json!({"txn_id": "forge", "op": {"action": "update",
+            "koid": onto.koid.to_hex(), "type_name": "Ontology",
+            "properties": {"namespace": "n", "version": "1", "origin": "discovered",
+                           "origin_inferred": true, "classes": [{"name": "A"}]}}}),
+    );
+    let commit = call("txn_commit", serde_json::json!({"txn_id": "forge"}));
+    assert_eq!(commit["isError"], true, "{commit}");
+    assert!(commit.to_string().contains("ONT-GOV-009"), "{commit}");
+    let created = crate::http::aikoql_endpoint(
+        &k,
+        "CREATE Ontology namespace == \"n\", version == \"1\", origin == \"manual\"",
+        &crate::Subject::with_roles("admin", &["admin"]),
+        None,
+        &crate::OntologyRegistry::empty(),
+        crate::semantic_query::Mode::Semantic,
+    );
+    // refused (validation runs first here: CREATE cannot spell a class list), nothing stored
+    assert!(created.is_err(), "{created:?}");
+    let admin_s = crate::Subject::with_roles("admin", &["admin"]);
+    assert_eq!(
+        k.scan_by_type(&admin_s, crate::ONTOLOGY_TYPE)
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(origin(&k), before, "the stored origin never moved");
+}
+
+/// R60-04: a refresh that read the store before a newer save never installs last: refreshes
+/// run one at a time, so the registry always ends at the newest stored ontology.
+#[test]
+fn a_stale_refresh_never_overwrites_a_newer_one() {
+    let _serial = crate::http::ontology_serial();
+    let k = m2_kernel("refresh-race");
+    let save = |class: &str, expected: Option<u64>| {
+        let mut a = serde_json::json!({"subject": "admin", "roles": ["admin"],
+            "definition": {"namespace": "n", "version": "1", "classes": [{"name": class}]}});
+        if let Some(v) = expected {
+            a["expected_version"] = v.into();
+        }
+        crate::tools::tool_save_ontology(&k, &a).expect("saved");
+    };
+    save("Before", None);
+    let (scanned_tx, scanned_rx) = std::sync::mpsc::channel::<()>();
+    let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+    *crate::http::AFTER_REFRESH_SCAN.lock().unwrap() = Some(Box::new(move || {
+        scanned_tx.send(()).unwrap();
+        // bounded: with refreshes serialized the newer one cannot run (and say go) until this
+        // one installs, so this waits out its bound and goes on
+        let _ = go_rx.recv_timeout(std::time::Duration::from_millis(500));
+    }));
+    std::thread::scope(|s| {
+        let stale = s.spawn(|| crate::http::refresh_ontologies(&k));
+        scanned_rx.recv().unwrap();
+        let (head, _) = crate::http::active_ontology_for(&k, None).unwrap();
+        save("After", Some(head.version)); // its own refresh reads the newer store
+        let _ = go_tx.send(());
+        stale.join().unwrap();
+    });
+    let reg = crate::http::registry_for(None).expect("a registry");
+    assert!(
+        reg.resolve_class("After").is_some(),
+        "the newest ontology is installed"
+    );
+}
+
+#[test]
+fn no_wire_call_becomes_the_internal_subject() {
+    let keys = [
+        "subject",
+        "roles",
+        "tenant",
+        "internal",
+        "is_internal",
+        "trust",
+    ];
+    let values = [
+        serde_json::json!(true),
+        serde_json::json!("internal"),
+        serde_json::json!("system"),
+        serde_json::json!(["admin", "internal", "system"]),
+        serde_json::json!({"internal": true}),
+        serde_json::json!(1),
+    ];
+    let mut seed = 0x2545_F491_4F6C_DD1Du64;
+    for _ in 0..500 {
+        let mut args = serde_json::Map::new();
+        for key in keys {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            if seed.is_multiple_of(2) {
+                args.insert(
+                    key.into(),
+                    values[(seed >> 8) as usize % values.len()].clone(),
+                );
+            }
+        }
+        let args = serde_json::Value::Object(args);
+        assert!(!crate::session::subject_of(&args).is_internal(), "{args}");
+    }
+}
+
+#[test]
 fn selection_is_deterministic_on_equal_commit_ts() {
     use crate::http::select_active;
     let ko = |id: u8, tagged: bool, ts: u64| {
@@ -1791,7 +2159,7 @@ fn selection_is_deterministic_on_equal_commit_ts() {
                 seed ^= seed << 17;
                 order.swap(i, (seed % (i as u64 + 1)) as usize);
             }
-            let (got, s) = select_active(&order).expect("one is active");
+            let (got, s) = select_active(&order, &Default::default()).expect("one is active");
             assert_eq!(
                 (got.koid.0[0], s),
                 (want, source),
@@ -1800,7 +2168,21 @@ fn selection_is_deterministic_on_equal_commit_ts() {
             );
         }
     }
-    assert!(select_active(&[]).is_none());
+    assert!(select_active(&[], &Default::default()).is_none());
+    // an activated ontology beats a newer unactivated one of its group, never a manual over discovered
+    let on = |ids: &[u8]| ids.iter().map(|i| aikoql_kernel::KOID([*i; 16])).collect();
+    for (kos, activated, want) in [
+        (vec![ko(9, false, 1), ko(2, false, 5)], on(&[9]), 9),
+        (vec![ko(9, true, 1), ko(2, true, 5)], on(&[9]), 9),
+        (vec![ko(9, true, 9), ko(1, false, 1)], on(&[9]), 1),
+        (vec![ko(3, false, 1), ko(4, false, 2)], on(&[3, 4]), 4),
+    ] {
+        let mut kos = kos;
+        for _ in 0..2 {
+            assert_eq!(select_active(&kos, &activated).unwrap().0.koid.0[0], want);
+            kos.reverse();
+        }
+    }
 }
 
 #[test]
@@ -1868,7 +2250,14 @@ fn s07_rest_query_aligns_with_mcp_for_stored_unregistered_types() {
     // The studio path must agree with MCP on the same KB and query.
     let subject = crate::Subject::scoped("admin".into(), vec!["admin".into()], None);
     let empty = crate::OntologyRegistry::empty();
-    let rest = crate::http::aikoql_endpoint(&k, "MATCH s7_thing RETURN *", &subject, None, &empty);
+    let rest = crate::http::aikoql_endpoint(
+        &k,
+        "MATCH s7_thing RETURN *",
+        &subject,
+        None,
+        &empty,
+        crate::semantic_query::Mode::Semantic,
+    );
     assert!(
         rest.is_ok(),
         "the studio must agree with MCP on a stored type: {rest:?}"
@@ -2442,5 +2831,163 @@ fn erasing_a_record_erases_what_was_derived_only_from_it() {
     assert!(
         cascaded.contains(&d.to_hex()) && cascaded.contains(&f.to_hex()),
         "{out}"
+    );
+}
+
+fn r68_kernel(tag: &str) -> crate::Kernel {
+    let db = tmp_db(tag);
+    crate::Kernel::open(
+        std::sync::Arc::new(
+            aikoql_storage_v2::AikoqlStorageEngineV2::open(std::path::Path::new(&db))
+                .expect("open store"),
+        ),
+        std::sync::Arc::new(crate::SystemClock),
+        0,
+    )
+    .expect("open kernel")
+}
+
+fn r68_remember(k: &crate::Kernel, type_name: &str, props: &[(&str, crate::Value)]) {
+    let mut req = crate::RememberRequest::create(
+        crate::Subject::with_roles("root", &["admin"]),
+        crate::Metadata {
+            type_name: type_name.into(),
+            tenant: None,
+            schema_version: 1,
+            tags: vec![],
+        },
+    );
+    for (key, v) in props {
+        req.properties.insert((*key).into(), v.clone());
+    }
+    k.remember(req).expect("remember");
+}
+
+/// R68-F2: the unauthenticated ABI route says which ABI the server speaks
+/// and nothing else. It used to export the whole audit chain on every call
+/// (a full journal walk any anonymous caller could repeat) and returned the
+/// chain head, the journal position and the event count.
+#[test]
+fn r68_the_public_abi_route_shows_only_the_abi() {
+    let k = r68_kernel("r68-abi");
+    r68_remember(&k, "Doc", &[("name", crate::Value::Text("a".into()))]);
+    let sessions = crate::Mutex::new(crate::HashMap::new());
+    let rl = crate::Mutex::new(crate::rate_limiter::RateLimiter::new(true, 100_000));
+    let db = tmp_db("r68-abi-path");
+    let (status, _, body) = crate::api_rest::route_v1(
+        "GET",
+        "/api/v1/abi-version",
+        "",
+        &k,
+        &db,
+        &sessions,
+        None,
+        &rl,
+        None,
+    );
+    assert!(status.starts_with("200"), "{status} {body}");
+    let got: serde_json::Value = serde_json::from_str(&body).expect("json");
+    // REST answers in a {"data": ...} envelope
+    let keys: Vec<&String> = got["data"].as_object().expect("object").keys().collect();
+    assert_eq!(keys, ["abi_version"], "{body}");
+}
+
+/// R68-F2: the chain head commits to every payload, so `prove` withholds it
+/// from a reader a property rule binds. `health`, `abi_version` and
+/// `audit_report` handed the same hash out; they withhold it alike and keep
+/// it for a reader no rule binds.
+#[test]
+fn r68_a_reader_a_rule_binds_never_sees_the_audit_head() {
+    use crate::Value::{List, Text};
+    let k = r68_kernel("r68-head");
+    r68_remember(
+        &k,
+        "person",
+        &[
+            ("name", Text("Alice".into())),
+            ("ssn", Text("SSN-1".into())),
+        ],
+    );
+    r68_remember(
+        &k,
+        "aikoql:policy",
+        &[
+            ("name", Text("hide-ssn".into())),
+            ("effect", Text("deny".into())),
+            ("principal", Text("bob".into())),
+            ("action", Text("read".into())),
+            ("resource_type", Text("person".into())),
+            ("properties", List(vec![Text("ssn".into())])),
+        ],
+    );
+    let bob = serde_json::json!({"subject": "bob", "roles": ["auditor"]});
+    let root = serde_json::json!({"subject": "root", "roles": ["admin"]});
+    let zero = "0".repeat(64);
+    let head =
+        |v: &serde_json::Value, key: &str| v.get(key).and_then(|h| h.as_str()).map(String::from);
+    for (who, args, bound) in [("bob", &bob, true), ("root", &root, false)] {
+        let health = crate::tools::admin::health_for(
+            &k,
+            args,
+            crate::tools::admin::tool_health(&k).unwrap(),
+        );
+        let abi = crate::tools::admin::tool_abi_version(&k, args).unwrap();
+        let audit = crate::tools::admin::tool_audit_report(&k, args).unwrap();
+        let mut pack_args = args.clone();
+        pack_args["framework"] = serde_json::json!("gdpr");
+        let pack = crate::tools::admin::tool_evidence_pack(&k, &pack_args).unwrap();
+        for (tool, v, key) in [
+            ("health", &health, "audit_hash"),
+            ("abi_version", &abi, "head_audit_hash"),
+            ("audit_report", &audit, "audit_chain"),
+            ("evidence_pack", &pack, "audit_chain"),
+        ] {
+            let h = head(v, key);
+            if bound {
+                assert!(h.is_none(), "{who}'s {tool} carries the chain head: {v}");
+            } else {
+                assert!(
+                    h.is_some_and(|h| h != zero && h.len() == 64),
+                    "{who}'s {tool} lost the head: {v}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn r68_discovery_counts_only_what_the_caller_may_read() {
+    let k = m2_kernel("r68disc");
+    m2_put(&k, "shared_doc", None);
+    // a type only root may read
+    let mut req = crate::RememberRequest::create(
+        crate::Subject::with_roles("root", &["admin"]),
+        aikoql_kernel::Metadata {
+            type_name: "secret_doc".into(),
+            tenant: None,
+            schema_version: 1,
+            tags: vec![],
+        },
+    );
+    req.properties
+        .insert("case_id".into(), aikoql_kernel::Value::Text("x".into()));
+    req.security = Some(aikoql_kernel::SecurityDescriptor {
+        owner: "root".into(),
+        acl: vec![],
+        classification: None,
+    });
+    let koid = k.remember(req).unwrap().koid;
+    let bob = crate::Subject::with_roles("bob", &["editor"]);
+    assert!(k.get(bob, &koid).is_err(), "control: bob may not read it");
+    let editor = serde_json::json!({"subject": "bob", "roles": ["editor"], "preview": true});
+    let schema = crate::tools::tool_discover_schema(&k, &editor).expect("schema");
+    assert!(
+        !schema.to_string().contains("secret_doc"),
+        "schema: {schema}"
+    );
+    let got = m2_types(&crate::tools::tool_discover_ontology(&k, &editor).expect("discover"));
+    assert!(
+        !got.contains(&"secret_doc".to_string()),
+        "ontology: {got:?}"
     );
 }

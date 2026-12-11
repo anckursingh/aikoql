@@ -12,6 +12,7 @@
 
 use super::import::key_text;
 use super::{args_obj, audit, tenant_arg, INVALID};
+use crate::derived_ids::match_key;
 use crate::derived_ids::{identity_koid, live_koid};
 use crate::imports::{fresh_run_id, ImportSink};
 use crate::{
@@ -37,18 +38,27 @@ struct Claim {
     container: String,
     object: KOID,
     rank: u32,
+    /// the key as it prints (what a person reads)
     key: String,
+    /// the key with its type (what decides which entity a row is about)
+    id: String,
+    key_type: &'static str,
     /// canonical property -> asserted value (nulls omitted)
     values: BTreeMap<String, Value>,
 }
 
-/// The `g`th generation of a derived object's id (0 = the first; later ones only after a tombstone).
-fn gen_koid(ty: &str, scope: &str, parts: &[String], g: u32) -> KOID {
-    let mut p = parts.to_vec();
+/// The `g`th generation of a derived object's id (0 = the first; later ones only after a
+/// tombstone), in `tenant` (each its own field: no tenant, class or key can run into another).
+fn gen_koid(ty: &str, tenant: Option<&str>, scope: &str, parts: &[String], g: u32) -> KOID {
+    let mut p = vec![
+        tenant.map_or_else(String::new, |t| format!("tenant {t}")),
+        scope.to_string(),
+    ];
+    p.extend_from_slice(parts);
     if g > 0 {
         p.push(format!("generation {g}"));
     }
-    identity_koid(ty, scope, &p)
+    identity_koid(ty, "resolution", &p)
 }
 
 /// `POST /api/v1/sources/resolve {class, tenant?}`.
@@ -143,7 +153,7 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
                 no_key += 1;
                 continue;
             };
-            let key = key_text(key);
+            let (id, key, key_type) = (match_key(key), key_text(key), key.type_name());
             let values = a
                 .properties
                 .iter()
@@ -154,13 +164,19 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
                         .map(|v| (canon.clone(), v.clone()))
                 })
                 .collect();
-            per_key.entry(key.clone()).or_default().push(Claim {
-                label: format!("{}.{}", m.source, m.physical_type),
+            per_key.entry(id.clone()).or_default().push(Claim {
+                label: format!(
+                    "{}.{}",
+                    m.source,
+                    super::container_of(&m.source, &m.physical_type)
+                ),
                 kind: m.source.clone(),
                 container: m.physical_type.clone(),
                 object: ko.koid,
                 rank: a.rank,
                 key,
+                id,
+                key_type,
                 values,
             });
         }
@@ -175,7 +191,7 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
     }
     let mut by_key: BTreeMap<String, Vec<&Claim>> = BTreeMap::new();
     for c in &claims {
-        by_key.entry(c.key.clone()).or_default().push(c);
+        by_key.entry(c.id.clone()).or_default().push(c);
     }
 
     // ---- build what the claims say ---------------------------------------------------
@@ -185,10 +201,7 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
     }
     let sink = ImportSink::new(k, fresh_run_id(), subject.clone(), vec![]);
     // ids are tenant-scoped: two tenants with identical data must not share an object
-    let scoped = |scope: &str| match &tenant {
-        Some(t) => format!("{t}\u{1f}{scope}"),
-        None => scope.to_string(),
-    };
+    let tenant_id = tenant.as_deref();
     let build = |ty: &str,
                  koid: KOID,
                  props: BTreeMap<String, Value>,
@@ -220,10 +233,27 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
     let text = |s: &str| Value::Text(s.to_string());
     let (mut present, mut written) = ([HashSet::new(), HashSet::new(), HashSet::new()], 0u64);
     let (mut open, mut resolved) = (0u64, 0u64);
-    for (key, group) in &by_key {
+    for (id, group) in &by_key {
+        let key = &group[0].key;
         let canonical = live_koid(k, |g| {
-            gen_koid(T_CANONICAL, &scoped(&class), std::slice::from_ref(key), g)
+            gen_koid(T_CANONICAL, tenant_id, &class, std::slice::from_ref(id), g)
         });
+        // each claim's id, by the source row it is: a chosen value names the claim it came from
+        let claim_id: HashMap<KOID, KOID> = group
+            .iter()
+            .map(|c| {
+                let koid = live_koid(k, |g| {
+                    gen_koid(
+                        T_CLAIM,
+                        tenant_id,
+                        &c.label,
+                        &[class.clone(), id.clone()],
+                        g,
+                    )
+                });
+                (c.object, koid)
+            })
+            .collect();
         // per canonical property, who says what
         let mut said: BTreeMap<&str, Vec<(&Claim, &Value)>> = BTreeMap::new();
         for c in group {
@@ -231,16 +261,24 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
                 said.entry(p.as_str()).or_default().push((c, v));
             }
         }
-        let mut values = BTreeMap::new();
+        let (mut values, mut chosen) = (BTreeMap::new(), BTreeMap::new());
         for (prop, says) in &said {
-            let distinct: BTreeSet<String> = says.iter().map(|(_, v)| key_text(v)).collect();
+            let distinct: BTreeSet<String> = says.iter().map(|(_, v)| match_key(v)).collect();
             let best = says.iter().map(|(c, _)| c.rank).min().unwrap_or(0);
             let top: Vec<_> = says.iter().filter(|(c, _)| c.rank == best).collect();
-            let top_values: BTreeSet<String> = top.iter().map(|(_, v)| key_text(v)).collect();
+            let top_values: BTreeSet<String> = top.iter().map(|(_, v)| match_key(v)).collect();
             // the value nobody outranks, if the top rank agrees with itself
             let winner = (top_values.len() == 1).then(|| top[0]);
-            if let Some((_, v)) = winner {
+            if let Some((c, v)) = winner {
                 values.insert((*prop).to_string(), (*v).clone());
+                chosen.insert(
+                    (*prop).to_string(),
+                    Value::Map(BTreeMap::from([
+                        ("source".to_string(), text(&c.label)),
+                        ("rank".to_string(), Value::Int(i64::from(c.rank))),
+                        ("claim".to_string(), text(&claim_id[&c.object].to_hex())),
+                    ])),
+                );
             }
             if distinct.len() < 2 {
                 continue;
@@ -248,8 +286,9 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
             let koid = live_koid(k, |g| {
                 gen_koid(
                     T_CONTRADICTION,
-                    &scoped(&class),
-                    &[key.clone(), (*prop).to_string()],
+                    tenant_id,
+                    &class,
+                    &[id.clone(), (*prop).to_string()],
                     g,
                 )
             });
@@ -310,6 +349,7 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
             ("class".to_string(), text(&class)),
             ("key".to_string(), text(key)),
             ("values".to_string(), Value::Map(values)),
+            ("chosen".to_string(), Value::Map(chosen)),
             ("sources".to_string(), Value::List(sources)),
         ]);
         present[0].insert(canonical);
@@ -322,15 +362,14 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
             .map_err(|e| e.to_string())?,
         );
         for c in group {
-            let koid = live_koid(k, |g| {
-                gen_koid(T_CLAIM, &scoped(&c.label), &[class.clone(), key.clone()], g)
-            });
+            let koid = claim_id[&c.object];
             let props = BTreeMap::from([
                 ("class".to_string(), text(&class)),
                 ("key".to_string(), text(key)),
                 ("source".to_string(), text(&c.kind)),
                 ("container".to_string(), text(&c.container)),
                 ("source_object".to_string(), text(&c.object.to_hex())),
+                ("rank".to_string(), Value::Int(i64::from(c.rank))),
                 ("canonical".to_string(), text(&canonical.to_hex())),
                 ("rule".to_string(), text("exact-key")),
                 ("confidence".to_string(), Value::Float(1.0)),
@@ -365,18 +404,27 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
     }
 
     // ---- near matches: proposals, never merges --------------------------------------
-    let mut spellings: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
-    for key in by_key.keys() {
+    // keys that differ only in case, surrounding whitespace or type (the number 1, the text "1")
+    let mut spellings: BTreeMap<String, BTreeSet<(&str, &'static str)>> = BTreeMap::new();
+    for group in by_key.values() {
+        let c = group[0];
         spellings
-            .entry(key.trim().to_lowercase())
+            .entry(c.key.trim().to_lowercase())
             .or_default()
-            .insert(key);
+            .insert((c.key.as_str(), c.key_type));
     }
     let proposals: Vec<J> = spellings
         .values()
         .filter(|v| v.len() > 1)
         .take(100)
-        .map(|v| json!({"class": class, "keys": v, "rule": "case- and whitespace-insensitive key", "confidence": 0.5}))
+        .map(|v| {
+            let keys: Vec<J> = v
+                .iter()
+                .map(|(k, t)| json!({"key": k, "type": t}))
+                .collect();
+            json!({"class": class, "keys": keys,
+                   "rule": "key equal but for case, whitespace or value type", "confidence": 0.5})
+        })
         .collect();
 
     Ok(json!({
@@ -400,7 +448,7 @@ mod tests {
     use crate::sources::service::tool_sources_discover;
     use crate::sources::testkit::*;
     use crate::sources::{with_test_sources, SourceConfig};
-    use aikoql_kernel::{KnowledgeObject, Value};
+    use aikoql_kernel::{KnowledgeObject, Value, KOID};
 
     const ACCOUNTS: &str = "CREATE TABLE accounts (id TEXT PRIMARY KEY, status TEXT);
                             CREATE TABLE account_risk (account_id TEXT PRIMARY KEY, decision TEXT);
@@ -427,6 +475,9 @@ mod tests {
         let p = tool_sources_ontology(k, &args, "x").unwrap();
         args["preview"] = json!(false);
         args["fingerprints"] = p["fingerprints"].clone();
+        if !p["active_version"].is_null() {
+            args["expected_version"] = p["active_version"].clone();
+        }
         let r = tool_sources_ontology(k, &args, "x").unwrap();
         assert_eq!(r["saved"], true, "{r}");
         assert!(
@@ -513,7 +564,7 @@ mod tests {
                 ("acct_77", "status", "Account")
             );
             assert_eq!(text(c, "status"), "resolved");
-            assert_eq!(text(c, "winner"), "sqlite.accounts", "the lower rank wins");
+            assert_eq!(text(c, "winner"), "crm.accounts", "the lower rank wins");
             assert!(text(c, "rule").contains("rank"), "{}", text(c, "rule"));
             let Some(Value::List(values)) = c.properties.get("values") else {
                 panic!("values")
@@ -533,8 +584,8 @@ mod tests {
             assert_eq!(
                 seen,
                 [
-                    ("sqlite.account_risk".into(), "block".into()),
-                    ("sqlite.accounts".into(), "active".into())
+                    ("crm.account_risk".into(), "block".into()),
+                    ("crm.accounts".into(), "active".into())
                 ]
             );
 
@@ -877,7 +928,7 @@ mod tests {
                     );
                     assert_eq!(live(&k, "aikoql:contradiction", Some(t)).len(), 1, "{t}");
                     assert_eq!(
-                        live(&k, "accounts", Some(t)).len(),
+                        live(&k, "crm:accounts", Some(t)).len(),
                         3,
                         "{t} keeps its own imported rows"
                     );
@@ -894,6 +945,143 @@ mod tests {
                 );
             },
         );
+    }
+
+    /// Keys and values are compared with their type: the number 1 and the text "1" are two
+    /// entities (offered as a near match, never merged), and a source saying 1 where another
+    /// says "1" disagrees.
+    #[test]
+    fn a_number_and_its_text_are_two_entities_and_a_disagreement() {
+        let (k, db) = (kernel(), tmp_db("typedresolve"));
+        make(
+            &db,
+            "CREATE TABLE accounts (id PRIMARY KEY, status);
+             CREATE TABLE account_risk (account_id PRIMARY KEY, decision);
+             INSERT INTO accounts VALUES (1, 'active'), ('acct_2', 1);
+             INSERT INTO account_risk VALUES ('1', 'active'), ('acct_2', '1');",
+        );
+        run(sqlite_source("crm", None), &db, || {
+            tool_sources_discover(&k, &json!({"source": "crm"}), "x").unwrap();
+            publish(&k, None, assertions(10, 20));
+            import(&k, &["accounts", "account_risk"], None);
+            let r = resolve(&k, None);
+            assert_eq!(r["entities"], 3, "1, '1' and acct_2: {r}");
+            assert_eq!(r["contradictions"]["resolved"], 1, "1 against '1': {r}");
+            let near = r["proposals"].as_array().unwrap();
+            assert_eq!(near.len(), 1, "{r}");
+            assert!(near[0]["rule"].as_str().unwrap().contains("type"), "{r}");
+            assert_eq!(resolve(&k, None)["written"], 0, "a repeat changes nothing");
+        });
+    }
+
+    const THREE: &str = "CREATE TABLE accounts (id TEXT PRIMARY KEY, status TEXT);
+         CREATE TABLE account_risk (account_id TEXT PRIMARY KEY, decision TEXT);
+         CREATE TABLE account_flags (account_id TEXT PRIMARY KEY, flag TEXT);
+         INSERT INTO accounts VALUES ('a1', 'active'), ('a2', 'active'), ('a3', NULL);
+         INSERT INTO account_risk VALUES ('a1', 'block'), ('a2', 'review'), ('a3', 'review');
+         INSERT INTO account_flags VALUES ('a1', 'watch'), ('a2', 'hold'), ('a3', 'watch');";
+
+    fn three(crm: u64, risk: u64, flags: u64) -> J {
+        json!([
+            {"from": "crm.accounts.id", "class": "Account", "properties": {"status": "status"}, "rank": crm},
+            {"from": "crm.account_risk.account_id", "class": "Account", "properties": {"decision": "status"}, "rank": risk},
+            {"from": "crm.account_flags.account_id", "class": "Account", "properties": {"flag": "status"}, "rank": flags},
+        ])
+    }
+
+    fn entity(k: &Kernel, key: &str) -> KnowledgeObject {
+        live(k, "aikoql:canonical", None)
+            .into_iter()
+            .find(|e| text(e, "key") == key)
+            .unwrap()
+    }
+
+    fn contradiction(k: &Kernel, key: &str) -> KnowledgeObject {
+        live(k, "aikoql:contradiction", None)
+            .into_iter()
+            .find(|c| text(c, "key") == key)
+            .unwrap()
+    }
+
+    /// The value a canonical entity holds for `prop`, and the claim it says chose it.
+    fn chosen(e: &KnowledgeObject, prop: &str) -> (Option<Value>, Option<Value>) {
+        let value = match e.properties.get("values") {
+            Some(Value::Map(m)) => m.get(prop).cloned(),
+            _ => None,
+        };
+        let by = match e.properties.get("chosen") {
+            Some(Value::Map(m)) => m.get(prop).cloned(),
+            _ => None,
+        };
+        (value, by)
+    }
+
+    /// Three sources disagree: the lowest rank wins per property; every claim records its rank,
+    /// and the entity names the claim each value came from. Two at the top rank disagreeing
+    /// leave it open, never falling through to a lower rank; a top rank with no value leaves it
+    /// to the next. Swapping ranks keeps the contradiction and flips its winner.
+    #[test]
+    fn three_sources_the_lowest_rank_wins_and_every_value_names_its_claim() {
+        let (k, db) = (kernel(), tmp_db("three"));
+        make(&db, THREE);
+        run(sqlite_source("crm", None), &db, || {
+            tool_sources_discover(&k, &json!({"source": "crm"}), "x").unwrap();
+            publish(&k, None, three(20, 5, 10));
+            import(&k, &["accounts", "account_risk", "account_flags"], None);
+            resolve(&k, None);
+            // a1: 20 says active, 5 says block, 10 says watch -> block
+            let a1 = entity(&k, "a1");
+            let (v, by) = chosen(&a1, "status");
+            assert_eq!(v, Some(Value::Text("block".into())));
+            let Some(Value::Map(by)) = by else {
+                panic!("no provenance: {a1:?}")
+            };
+            assert_eq!(
+                by.get("source"),
+                Some(&Value::Text("crm.account_risk".into()))
+            );
+            assert_eq!(by.get("rank"), Some(&Value::Int(5)));
+            let claim = match by.get("claim") {
+                Some(Value::Text(h)) => KOID::from_hex(h).unwrap(),
+                o => panic!("claim: {o:?}"),
+            };
+            let claims = live(&k, "aikoql:source-identity", None);
+            let c = claims
+                .iter()
+                .find(|c| c.koid == claim)
+                .expect("the chosen claim exists");
+            assert_eq!(c.properties.get("rank"), Some(&Value::Int(5)), "{c:?}");
+            assert!(claims
+                .iter()
+                .all(|c| matches!(c.properties.get("rank"), Some(Value::Int(_)))));
+            let before = contradiction(&k, "a1");
+            assert_eq!(text(&before, "winner"), "crm.account_risk");
+            // a3: the rank-5 source has a value, the rank-20 one has none -> review
+            assert_eq!(
+                chosen(&entity(&k, "a3"), "status").0,
+                Some(Value::Text("review".into()))
+            );
+
+            // risk and flags share the top rank and disagree about a1 and a2: open, no value,
+            // although rank 20 has one
+            publish(&k, None, three(20, 5, 5));
+            resolve(&k, None);
+            let a1 = entity(&k, "a1");
+            assert_eq!(chosen(&a1, "status"), (None, None), "{a1:?}");
+            assert_eq!(text(&contradiction(&k, "a1"), "status"), "open");
+
+            // swapped: the same contradiction, a new winner
+            publish(&k, None, three(5, 20, 10));
+            resolve(&k, None);
+            let after = contradiction(&k, "a1");
+            assert_eq!(after.koid, before.koid, "one disagreement, one id");
+            assert_eq!(text(&after, "winner"), "crm.accounts");
+            assert_eq!(
+                chosen(&entity(&k, "a1"), "status").0,
+                Some(Value::Text("active".into()))
+            );
+            assert_eq!(resolve(&k, None)["written"], 0, "a repeat changes nothing");
+        });
     }
 
     #[test]

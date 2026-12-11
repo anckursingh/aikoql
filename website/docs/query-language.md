@@ -244,6 +244,26 @@ MATCH Person JOIN Company ON employer == name RETURN *
 MATCH Person LEFT JOIN Company ON employer == name RETURN *
 ```
 
+### Classes and terms
+
+With an ontology published, `MATCH <Class>` reads every source container mapped to the class and
+answers in the class's property names. Each row carries `class`, `source` and the canonical
+`properties`; a column whose own name a canonical name took is kept under `shadowed`. `ORDER BY`
+and `LIMIT` apply once over every source. A JOIN may name a class on either side. A term's label or
+alias names its class (`AIKOQL1050`); a deprecated term, such as the old name of a renamed class,
+still answers and warns `AIKOQL1052`.
+
+```aikoql
+MATCH Customer WHERE email == "ann@crm.io" RETURN *
+MATCH Order JOIN Customer ON customer_key == key RETURN *
+```
+
+`mode` chooses the names: `semantic` (the default) or `raw`, each source's own column names
+(REST `/api/aikoql?query=...&mode=raw`, MCP `{"query": ..., "mode": "raw"}`). Explain
+(`/api/explain`, or `"explain": true` on the MCP tool, which runs nothing) adds a `semantic`
+section: the ontology's id, version and semantic version, the class, and per plan the source,
+container and canonical → physical names.
+
 ### LIMIT / OFFSET
 
 ```aikoql
@@ -343,6 +363,10 @@ Diagnostics have the shape
 | `AIKOQL1033` | unknown relationship in `TRAVERSE` |
 | `AIKOQL1034` | `TRAVERSE` DEPTH must be ≥ 1 |
 | `AIKOQL1035` | security types (`aikoql:role`, `aikoql:policy`) cannot be queried |
+| `AIKOQL1036` | `GROUP BY` or an aggregate over a class mapped to more than one source |
+| `AIKOQL1050` | warning: the class was named through a term |
+| `AIKOQL1051` | warning: a column kept under `shadowed`, its name taken by a canonical name |
+| `AIKOQL1052` | warning: the class was named through a deprecated term (an old name) |
 
 ## Known limits
 

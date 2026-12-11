@@ -9,6 +9,12 @@ on:
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
+  # CI-14: debug builds carry line tables only. Full debug info filled the
+  # Linux runners' disk (linker SIGBUS in Test (Linux), run 48638663963, and
+  # in the connector job, run 48652075525) and is most of the Windows build
+  # and link time; file:line in panics and backtraces is kept. Workflow
+  # level, so every job's rust-cache key includes it.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 # CodeQL actions/missing-workflow-permissions: CI only reads the repo.
 permissions:
@@ -70,7 +76,9 @@ jobs:
         # since the registry landed after the last green Windows run). The
         # command was authored for bash; the Linux job runs it under bash.
         shell: bash
-        timeout-minutes: 60
+        # CI-14: the suite grew past 60 (run 48638663963 was still passing
+        # tests at the cut; the run before took 61 min end to end).
+        timeout-minutes: 75
       # DoD 19 (HLD §52/§53): golden PDF suite with visible per-stage
       # metrics — extraction/fragmentation/semantic/provenance/retrieval.
       - run: cargo test -p aikoql-ingestion --test multimodal_golden -- --nocapture

@@ -38,10 +38,11 @@ fn written_by_discovery(class: &J, mappings: &[J]) -> bool {
     };
     let name = name_of(class);
     keys.split(", ").all(|key| {
-        key.split_once('.').is_some_and(|(_, container)| {
+        key.split_once('.').is_some_and(|(source, container)| {
+            let physical = aikoql_ingestion::physical_type(source, container);
             mappings
                 .iter()
-                .any(|m| m["physical_type"] == container && m["class"] == name.as_str())
+                .any(|m| m["physical_type"] == physical.as_str() && m["class"] == name.as_str())
         })
     })
 }
@@ -122,12 +123,15 @@ fn merge(existing: Option<&J>, draft: &J) -> Merged {
         }
     }
     for r in arr(draft, "relationships") {
-        let ends = |x: &J| (x["domain"].clone(), x["range"].clone());
-        match rels.iter().find(|e| name_of(e) == name_of(&r)) {
+        // a relationship is its name on its domain: one name may connect other classes elsewhere
+        match rels
+            .iter()
+            .find(|e| name_of(e) == name_of(&r) && e["domain"] == r["domain"])
+        {
             None => rels.push(r),
-            // one name is one relationship here, so the one already published stays
-            Some(e) if ends(e) != ends(&r) => warnings.push(format!(
-                "ONT-REL-003: relationship {} from {} to {} was not added; that name already connects {} to {}",
+            // the one already published on that domain stays
+            Some(e) if e["range"] != r["range"] => warnings.push(format!(
+                "ONT-REL-003: relationship {} from {} to {} was not added; {} already has that name to {}",
                 name_of(&r), r["domain"], r["range"], e["domain"], e["range"]
             )),
             Some(_) => {}
@@ -653,7 +657,10 @@ mod tests {
     /// The name rule's links on the crm + shop fixtures at the branch base (`id` to `id` included):
     /// what schema and sample mode must keep showing.
     fn golden_links() -> J {
-        let link = |name: &str, from: &str, to: &str, why: &str| json!({"name": name, "from": from, "to": to, "confidence": 0.7_f32, "evidence": [why]});
+        let link = |name: &str, from: &str, to: &str, why: &str| {
+            json!({"name": name, "from": from, "to": to, "confidence": 0.7_f32, "evidence": [why],
+            "verification": {"status": "unchecked", "reason": "not_checked"}})
+        };
         json!([
             link(
                 "for_order",
@@ -814,7 +821,7 @@ mod tests {
 
     fn onto(class_desc: &str, identity: Option<Vec<&str>>) -> J {
         let mut m =
-            json!({"source": "clickhouse", "physical_type": "t", "class": "T", "property_map": {}});
+            json!({"source": "s", "physical_type": "s:t", "class": "T", "property_map": {}});
         if let Some(cols) = identity {
             m["identity"] = json!(cols);
         }
@@ -1042,7 +1049,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|m| m["physical_type"] == "customers" && m["class"] == "Customer"));
+                .any(|m| m["physical_type"] == "crm:customers" && m["class"] == "Customer"));
             assert!(p["active_version"].is_null());
         });
     }
@@ -1080,13 +1087,55 @@ mod tests {
             let (_, def) = manual(&k).expect("a manual ontology exists");
             assert!(def.classes.contains_key("Customer") && def.classes.contains_key("Order"));
             assert!(def.mappings.iter().any(|m| m.class == "Customer"
-                && m.physical_type == "customers"
-                && m.source == "sqlite"));
+                && m.physical_type == "crm:customers"
+                && m.source == "crm"));
             assert!(def
                 .relationships
                 .values()
                 .any(|r| r.domain.as_deref() == Some("Order")
                     && r.range.as_deref() == Some("Customer")));
+        });
+    }
+
+    /// Two sources with a container of one name: the import writes only one of them into that
+    /// type, so the ontology must not map it to one class two ways. Publishing both either maps
+    /// them alike or is refused with a client error naming ONT-MAP-004, never a server error.
+    #[test]
+    fn two_sources_with_one_container_name_never_map_it_two_ways() {
+        let (k, crm, shop) = (kernel(), crm_db("p3dup"), tmp_db("p3dup-shop"));
+        make(
+            &shop,
+            "CREATE TABLE customers (id INTEGER PRIMARY KEY, mail TEXT NOT NULL);
+             INSERT INTO customers VALUES (7, 'b@y.test');",
+        );
+        two_sources(&crm, &shop, || {
+            discover(&k, "crm");
+            discover(&k, "shop");
+            let p = tool_sources_ontology(
+                &k,
+                &json!({"sources": ["crm", "shop"], "preview": true}),
+                "x",
+            )
+            .unwrap();
+            let mut args = apply_args(&p, json!({}));
+            args["sources"] = json!(["crm", "shop"]);
+            match tool_sources_ontology(&k, &args, "x") {
+                Ok(r) => {
+                    assert_eq!(r["saved"], true, "{r}");
+                    let (_, def) = manual(&k).unwrap();
+                    let mut seen = std::collections::BTreeMap::new();
+                    for m in &def.mappings {
+                        let first = seen
+                            .entry((m.class.clone(), m.physical_type.clone()))
+                            .or_insert_with(|| m.clone());
+                        assert_eq!(first.property_map, m.property_map, "{:?}", def.mappings);
+                    }
+                }
+                Err(e) => {
+                    assert!(e.contains("ONT-MAP-004"), "{e}");
+                    assert_eq!(crate::sources::status_for(&e), Some(400), "{e}");
+                }
+            }
         });
     }
 
@@ -1238,9 +1287,9 @@ mod tests {
             tool_sources_ontology(&k, &apply_args(&p, json!({})), "x").unwrap();
             let (ko, def) = manual(&k).unwrap();
             assert!(
-                def.mappings
-                    .iter()
-                    .any(|m| m.physical_type == "orders" && m.property_map.contains_key("total")),
+                def.mappings.iter().any(
+                    |m| m.physical_type == "crm:orders" && m.property_map.contains_key("total")
+                ),
                 "{:?}",
                 def.mappings
             );
@@ -1284,7 +1333,7 @@ mod tests {
                 .map(|m| m.physical_type.as_str())
                 .collect();
             assert_eq!(maps.len(), 2, "{maps:?}");
-            assert!(maps.contains(&"customers") && maps.contains(&"clients"));
+            assert!(maps.contains(&"crm:customers") && maps.contains(&"shop:clients"));
         });
     }
 
@@ -1846,7 +1895,7 @@ mod tests {
     }
 
     #[test]
-    fn a_link_named_like_one_on_other_classes_is_reported_not_dropped_silently() {
+    fn a_link_name_on_another_class_is_added_and_a_clash_on_one_class_is_reported() {
         let existing = json!({"namespace": "sources", "version": "1.0",
             "classes": [], "property_defs": [], "mappings": [],
             "relationships": [{"name": "owns", "domain": "Account", "range": "Device"}]});
@@ -1855,9 +1904,17 @@ mod tests {
         "relationships": [
             {"name": "owns", "domain": "Account", "range": "Device"},
             {"name": "owns", "domain": "Customer", "range": "Order"},
+            {"name": "owns", "domain": "Account", "range": "Order"},
         ]});
         let m = merge(Some(&existing), &draft);
-        assert_eq!(m.definition["relationships"], existing["relationships"]);
+        assert_eq!(
+            m.definition["relationships"],
+            json!([
+                {"name": "owns", "domain": "Account", "range": "Device"},
+                {"name": "owns", "domain": "Customer", "range": "Order"},
+            ]),
+            "a name on another class is its own relationship"
+        );
         let reported: Vec<&String> = m
             .warnings
             .iter()
@@ -1865,7 +1922,9 @@ mod tests {
             .collect();
         assert_eq!(reported.len(), 1, "{:?}", m.warnings);
         assert!(
-            reported[0].contains("owns") && reported[0].contains("Customer"),
+            reported[0].contains("owns")
+                && reported[0].contains("Account")
+                && reported[0].contains("Order"),
             "{reported:?}"
         );
     }
@@ -1879,13 +1938,13 @@ mod tests {
             "relationships": [], "property_defs": [], "mappings": [],
         });
         if with_mapping {
-            existing["mappings"] = json!([{"source": "sqlite", "physical_type": "customers", "class": "Customer", "property_map": {}}]);
+            existing["mappings"] = json!([{"source": "crm", "physical_type": "crm:customers", "class": "Customer", "property_map": {}}]);
         }
         let draft = json!({
             "namespace": "n", "version": "1",
             "classes": [class("Discovered from crm.customers", json!(["email"]))],
             "relationships": [], "property_defs": [],
-            "mappings": [{"source": "sqlite", "physical_type": "customers", "class": "Customer", "property_map": {}}],
+            "mappings": [{"source": "crm", "physical_type": "crm:customers", "class": "Customer", "property_map": {}}],
         });
         (existing, draft)
     }
@@ -2094,6 +2153,61 @@ mod tests {
             .expect("a discovered ontology");
         let def = aikoql_kernel::OntologyDef::from_ko(&ko).unwrap();
         (ko, def)
+    }
+
+    #[test]
+    fn rediscovery_over_a_discovered_ontology_it_cannot_read_is_refused_and_writes_nothing() {
+        use crate::{ExtensionMap, Origin, ReferentialPolicy, RememberRequest, Value};
+        let _serial = crate::http::ontology_serial();
+        let k = kernel();
+        seed_object(&k, "Widget", "w-1");
+        crate::tools::tool_discover_ontology(&k, &json!({})).unwrap();
+        // the discovered ontology is damaged (a class that is not a map): what it held cannot be read
+        let (ko, _) = discovered(&k);
+        let mut props = ko.properties.clone();
+        props.insert(
+            "classes".into(),
+            Value::List(vec![Value::Text("CANARY-7f3a".into())]),
+        );
+        let raw = k
+            .clone_handle()
+            .with_ungoverned_ontology_writes(true)
+            .with_unvalidated_ontology_writes(true);
+        raw.remember(RememberRequest {
+            context: crate::Subject::with_roles("a", &["admin"]).into(),
+            koid: Some(ko.koid),
+            expected_version: Some(ko.version),
+            idempotency_key: None,
+            metadata: ko.metadata.clone(),
+            properties: props,
+            semantic: None,
+            relationships: vec![],
+            security: None,
+            extensions: ExtensionMap::new(),
+            origin: Origin::Human,
+            note: None,
+            referential_policy: ReferentialPolicy::default(),
+        })
+        .expect("stored as it is");
+        drop(raw);
+        let count = || {
+            k.scan_by_type(
+                &crate::Subject::with_roles("a", &["admin"]),
+                crate::ONTOLOGY_TYPE,
+            )
+            .unwrap()
+            .iter()
+            .map(|ko| (ko.koid, ko.version))
+            .collect::<Vec<_>>()
+        };
+        let before = count();
+        seed_object(&k, "Gadget", "g-1");
+        // replacing it would drop whatever definitions it held, unseen: refused, by code, no value
+        let err = crate::tools::tool_discover_ontology(&k, &json!({}))
+            .expect_err("rediscovery over an unreadable ontology");
+        assert!(err.contains("cannot be read"), "{err}");
+        assert!(!err.contains("CANARY"), "{err}");
+        assert_eq!(count(), before, "a refused rediscovery wrote an ontology");
     }
 
     #[test]

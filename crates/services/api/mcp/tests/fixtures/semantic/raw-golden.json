@@ -1,0 +1,314 @@
+{
+  "MATCH crm_customers RETURN *": {
+    "results": [
+      {
+        "koid": "k0",
+        "type_name": "crm_customers",
+        "version": 1,
+        "tenant": null,
+        "properties": {
+          "cust_id": "c1",
+          "email_address": "ann@crm.io",
+          "full_name": "Ann"
+        }
+      },
+      {
+        "koid": "k1",
+        "type_name": "crm_customers",
+        "version": 1,
+        "tenant": null,
+        "properties": {
+          "cust_id": "c2",
+          "email_address": "bob@crm.io",
+          "full_name": "Bob"
+        }
+      },
+      {
+        "koid": "k2",
+        "type_name": "crm_customers",
+        "version": 1,
+        "tenant": null,
+        "properties": {
+          "cust_id": "c3",
+          "email_address": "cy@crm.io",
+          "full_name": "Cy"
+        }
+      }
+    ]
+  },
+  "MATCH crm_customers WHERE email_address == \"ann@crm.io\" RETURN *": {
+    "results": [
+      {
+        "koid": "k0",
+        "type_name": "crm_customers",
+        "version": 1,
+        "tenant": null,
+        "properties": {
+          "cust_id": "c1",
+          "email_address": "ann@crm.io",
+          "full_name": "Ann"
+        }
+      }
+    ]
+  },
+  "MATCH Customer RETURN *": {
+    "results": [
+      {
+        "koid": "k0",
+        "type_name": "crm_customers",
+        "version": 1,
+        "tenant": null,
+        "properties": {
+          "cust_id": "c1",
+          "email_address": "ann@crm.io",
+          "full_name": "Ann"
+        }
+      },
+      {
+        "koid": "k1",
+        "type_name": "crm_customers",
+        "version": 1,
+        "tenant": null,
+        "properties": {
+          "cust_id": "c2",
+          "email_address": "bob@crm.io",
+          "full_name": "Bob"
+        }
+      },
+      {
+        "koid": "k2",
+        "type_name": "crm_customers",
+        "version": 1,
+        "tenant": null,
+        "properties": {
+          "cust_id": "c3",
+          "email_address": "cy@crm.io",
+          "full_name": "Cy"
+        }
+      },
+      {
+        "koid": "k3",
+        "type_name": "shop_clients",
+        "version": 1,
+        "tenant": null,
+        "properties": {
+          "client_no": "s1",
+          "mail": "ann@shop.io",
+          "name": "Ann S"
+        }
+      },
+      {
+        "koid": "k4",
+        "type_name": "shop_clients",
+        "version": 1,
+        "tenant": null,
+        "properties": {
+          "client_no": "s2",
+          "mail": "di@shop.io",
+          "name": "Di"
+        }
+      }
+    ]
+  },
+  "MATCH Customer WHERE email == \"ann@crm.io\" RETURN *": {
+    "results": [
+      {
+        "koid": "k0",
+        "type_name": "crm_customers",
+        "version": 1,
+        "tenant": null,
+        "properties": {
+          "cust_id": "c1",
+          "email_address": "ann@crm.io",
+          "full_name": "Ann"
+        }
+      }
+    ]
+  },
+  "MATCH Customer ORDER BY name LIMIT 2 RETURN *": {
+    "results": [
+      {
+        "koid": "k0",
+        "type_name": "crm_customers",
+        "version": 1,
+        "tenant": null,
+        "properties": {
+          "cust_id": "c1",
+          "email_address": "ann@crm.io",
+          "full_name": "Ann"
+        }
+      },
+      {
+        "koid": "k3",
+        "type_name": "shop_clients",
+        "version": 1,
+        "tenant": null,
+        "properties": {
+          "client_no": "s1",
+          "mail": "ann@shop.io",
+          "name": "Ann S"
+        }
+      }
+    ]
+  },
+  "MATCH Customer RETURN name": {
+    "results": [
+      {
+        "koid": "k0",
+        "type_name": "crm_customers",
+        "version": 1,
+        "tenant": null,
+        "properties": {
+          "full_name": "Ann"
+        }
+      },
+      {
+        "koid": "k1",
+        "type_name": "crm_customers",
+        "version": 1,
+        "tenant": null,
+        "properties": {
+          "full_name": "Bob"
+        }
+      },
+      {
+        "koid": "k2",
+        "type_name": "crm_customers",
+        "version": 1,
+        "tenant": null,
+        "properties": {
+          "full_name": "Cy"
+        }
+      },
+      {
+        "koid": "k3",
+        "type_name": "shop_clients",
+        "version": 1,
+        "tenant": null,
+        "properties": {
+          "name": "Ann S"
+        }
+      },
+      {
+        "koid": "k4",
+        "type_name": "shop_clients",
+        "version": 1,
+        "tenant": null,
+        "properties": {
+          "name": "Di"
+        }
+      }
+    ]
+  },
+  "MATCH Customer GROUP BY COUNT(*) RETURN *": {
+    "error": "AIKOQL1036: GROUP BY or an aggregate over class 'Customer' reads 2 sources and would give one group per source; query one source's type, or each source separately"
+  },
+  "MATCH crm_orders JOIN crm_customers ON buyer == cust_id RETURN *": {
+    "results": [
+      {
+        "koid": "k5",
+        "type_name": "crm_orders",
+        "version": 1,
+        "properties": {
+          "buyer": "c1",
+          "order_no": "o1"
+        },
+        "joined": {
+          "koid": "k0",
+          "type_name": "crm_customers",
+          "version": 1,
+          "properties": {
+            "cust_id": "c1",
+            "email_address": "ann@crm.io",
+            "full_name": "Ann"
+          }
+        }
+      }
+    ]
+  },
+  "MATCH crm_orders LEFT JOIN crm_customers ON buyer == cust_id RETURN *": {
+    "results": [
+      {
+        "koid": "k5",
+        "type_name": "crm_orders",
+        "version": 1,
+        "properties": {
+          "buyer": "c1",
+          "order_no": "o1"
+        },
+        "joined": {
+          "koid": "k0",
+          "type_name": "crm_customers",
+          "version": 1,
+          "properties": {
+            "cust_id": "c1",
+            "email_address": "ann@crm.io",
+            "full_name": "Ann"
+          }
+        }
+      },
+      {
+        "koid": "k6",
+        "type_name": "crm_orders",
+        "version": 1,
+        "properties": {
+          "buyer": "s2",
+          "order_no": "o2"
+        },
+        "joined": null
+      },
+      {
+        "koid": "k7",
+        "type_name": "crm_orders",
+        "version": 1,
+        "properties": {
+          "buyer": "c9",
+          "order_no": "o3"
+        },
+        "joined": null
+      }
+    ]
+  },
+  "MATCH Order JOIN Customer ON customer_key == key RETURN *": {
+    "results": [
+      {
+        "koid": "k5",
+        "type_name": "crm_orders",
+        "version": 1,
+        "properties": {
+          "buyer": "c1",
+          "order_no": "o1"
+        },
+        "joined": {
+          "koid": "k0",
+          "type_name": "crm_customers",
+          "version": 1,
+          "properties": {
+            "cust_id": "c1",
+            "email_address": "ann@crm.io",
+            "full_name": "Ann"
+          }
+        }
+      },
+      {
+        "koid": "k6",
+        "type_name": "crm_orders",
+        "version": 1,
+        "properties": {
+          "buyer": "s2",
+          "order_no": "o2"
+        },
+        "joined": {
+          "koid": "k4",
+          "type_name": "shop_clients",
+          "version": 1,
+          "properties": {
+            "client_no": "s2",
+            "mail": "di@shop.io",
+            "name": "Di"
+          }
+        }
+      }
+    ]
+  }
+}

@@ -8,8 +8,8 @@ use crate::{
     api_rest, error, graph_ui, info, json, studio, thread, warn, Arc, Direction, ExtensionMap,
     GraphEngineApi, HashMap, HashSet, HttpSession, Instant, Kernel, KnowledgeContext,
     KnowledgeObject, LifecycleState, Metadata, Mutex, OnceLock, OntologyDef, OntologyRegistry,
-    Origin, PropertyMap, Read, ReferentialPolicy, RememberRequest, SchemaRegistry, Subject,
-    TcpListener, TcpStream, TraverseQuery, Value, Write, J, KOID, ONTOLOGY_TYPE, SERVER_START,
+    Origin, PropertyMap, Read, ReferentialPolicy, RememberRequest, Subject, TcpListener, TcpStream,
+    TraverseQuery, Value, Write, J, KOID, ONTOLOGY_TYPE, SERVER_START,
 };
 use std::net::IpAddr;
 use std::path::PathBuf;
@@ -64,13 +64,17 @@ fn decode_registry(ko: &KnowledgeObject, tenant: &str) -> Option<Arc<OntologyReg
     OntologyRegistry::new(def)
         .inspect_err(|e| warn!(tenant = %tenant, error = %e, "tenant ontology registry failed to initialize"))
         .ok()
-        .map(Arc::new)
+        .map(|r| Arc::new(r.with_identity(aikoql_kernel::knowledge::ontology::OntologyIdentity::of(ko))))
 }
 
 /// Republish every compile registry from the stored Ontology KOs: the global
 /// one and each tenant's own. Called at startup and after any ontology write.
 pub(crate) fn refresh_ontologies(k: &Kernel) {
-    install_ontology(load_ontology_registry(k));
+    // one at a time, reading and installing under one lock: a refresh that read the store before
+    // a newer save would otherwise install after the newer one's refresh and hide that save
+    static REFRESH: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one_refresh_at_a_time = REFRESH.lock().unwrap_or_else(|e| e.into_inner());
+    let global = load_ontology_registry(k);
     let subj = Subject::with_roles("system", &["admin"]).internal();
     let tenants: std::collections::BTreeSet<String> = k
         .scan_by_type(&subj, ONTOLOGY_TYPE)
@@ -82,17 +86,32 @@ pub(crate) fn refresh_ontologies(k: &Kernel) {
         .unwrap_or_default();
     let mut map = HashMap::new();
     for t in tenants {
-        if let Some((ko, _)) = active_ontology_for(k, Some(&t)) {
-            // a tenant whose own ontology is refused compiles against an empty one, never the
-            // global one: its queries must not silently change meaning
-            let reg =
-                decode_registry(&ko, &t).unwrap_or_else(|| Arc::new(OntologyRegistry::empty()));
-            map.insert(t, reg);
+        // a tenant with an ontology of its own that is refused, or whose activated version is gone,
+        // compiles against an empty one, never the global one: its queries must not silently change
+        // meaning
+        let reg = active_ontology_for(k, Some(&t))
+            .and_then(|(ko, _)| decode_registry(&ko, &t))
+            .unwrap_or_else(|| {
+                warn!(tenant = %t, "tenant ontology has no readable active version — the tenant compiles against an empty ontology until it is fixed");
+                Arc::new(OntologyRegistry::empty())
+            });
+        map.insert(t, reg);
+    }
+    #[cfg(test)]
+    {
+        let hook = AFTER_REFRESH_SCAN.lock().unwrap().take(); // released before it runs
+        if let Some(hook) = hook {
+            hook();
         }
     }
+    install_ontology(global);
     let slot = TENANT_ONTOLOGIES.get_or_init(|| RwLock::new(HashMap::new()));
     *slot.write().unwrap() = map; // justified: RwLock poison is unrecoverable
 }
+
+/// Runs once, in the next refresh, between reading the stored ontologies and installing them.
+#[cfg(test)]
+pub(crate) static AFTER_REFRESH_SCAN: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
 
 /// The registry a query for `tenant` compiles against: that tenant's own
 /// ontology when it has saved one (an empty one if its own is refused), else
@@ -128,28 +147,76 @@ pub(crate) fn active_ontology(k: &Kernel) -> Option<(KnowledgeObject, &'static s
 }
 
 /// The same selection within one scope: `None` = the untenanted (global)
-/// ontologies, `Some(t)` = tenant `t`'s own.
+/// ontologies, `Some(t)` = tenant `t`'s own. An ontology publication activated counts only at
+/// the exact version the kernel's active record names, never a later one written around it.
 pub(crate) fn active_ontology_for(
     k: &Kernel,
     tenant: Option<&str>,
 ) -> Option<(KnowledgeObject, &'static str)> {
+    use aikoql_kernel::knowledge::governance::{ActiveOntology, ACTIVE_ONTOLOGY_TYPE};
     let subj = Subject::with_roles("system", &["admin"]).internal();
-    let scoped: Vec<KnowledgeObject> = k
+    let records: Vec<ActiveOntology> = k
+        .scan_by_type(&subj, ACTIVE_ONTOLOGY_TYPE)
+        .ok()?
+        .into_iter()
+        .filter(|r| r.metadata.tenant.as_deref() == tenant)
+        .filter_map(|r| ActiveOntology::of(&r).ok())
+        .collect();
+    // from the records, not from what loads: an activated ontology whose version cannot be read is
+    // left out, never brought back at its head
+    let activated: std::collections::BTreeSet<KOID> = records.iter().map(|a| a.ontology).collect();
+    let mut heads: std::collections::BTreeMap<KOID, KnowledgeObject> = k
         .scan_by_type(&subj, ONTOLOGY_TYPE)
         .ok()?
         .into_iter()
         .filter(|ko| ko.metadata.tenant.as_deref() == tenant)
+        .map(|ko| (ko.koid, ko))
         .collect();
-    select_active(&scoped).map(|(ko, source)| (ko.clone(), source))
+    let mut kos: Vec<KnowledgeObject> = Vec::with_capacity(records.len());
+    let mut lost = false;
+    for a in &records {
+        let found = match heads.remove(&a.ontology) {
+            // publication moves the record with every version, so the head is the usual answer
+            Some(head) if head.version == a.version => Some(head),
+            _ => k.history(subj.clone(), &a.ontology).ok().and_then(|h| {
+                h.into_iter()
+                    .map(|(_, ko)| ko)
+                    .find(|ko| ko.version == a.version && ko.metadata.tenant.as_deref() == tenant)
+            }),
+        };
+        match found {
+            Some(ko) => kos.push(ko),
+            None => lost = true,
+        }
+    }
+    // an activated version that is gone is never stood in for by an ontology no publication
+    // activated; a readable activated one (a later save) still serves the scope
+    if !lost {
+        kos.extend(
+            heads
+                .into_values()
+                .filter(|ko| !activated.contains(&ko.koid)),
+        );
+    }
+    select_active(&kos, &activated).map(|(ko, source)| (ko.clone(), source))
 }
 
 /// The active ontology among one scope's Ontology KOs: a manual one (no `auto-discovered` tag) before
-/// a discovered one, then the newest commit, then the highest KOID, so the scan order never decides.
-pub(crate) fn select_active(kos: &[KnowledgeObject]) -> Option<(&KnowledgeObject, &'static str)> {
+/// a discovered one, then one publication activated before one it never did, then the newest
+/// commit, then the highest KOID, so the scan order never decides.
+pub(crate) fn select_active<'a>(
+    kos: &'a [KnowledgeObject],
+    activated: &std::collections::BTreeSet<KOID>,
+) -> Option<(&'a KnowledgeObject, &'static str)> {
     let manual = |ko: &KnowledgeObject| !ko.metadata.tags.iter().any(|t| t == "auto-discovered");
-    let ko = kos
-        .iter()
-        .max_by_key(|ko| (manual(ko), ko.commit_ts, ko.koid))?;
+    let ko = kos.iter().max_by_key(|ko| {
+        (
+            manual(ko),
+            activated.contains(&ko.koid),
+            ko.commit_ts,
+            ko.koid,
+        )
+    })?;
     Some((
         ko,
         if manual(ko) {
@@ -196,7 +263,9 @@ pub(crate) fn load_ontology_registry(k: &Kernel) -> Arc<OntologyRegistry> {
                   source = source,
                   "ontology loaded");
             match OntologyRegistry::new(def) {
-                Ok(r) => Arc::new(r),
+                Ok(r) => Arc::new(r.with_identity(
+                    aikoql_kernel::knowledge::ontology::OntologyIdentity::of(&candidate),
+                )),
                 Err(e) => {
                     warn!(error = %e, "ontology registry failed to initialize — using empty registry");
                     Arc::new(OntologyRegistry::empty())
@@ -1169,6 +1238,7 @@ pub(crate) fn aikoql_endpoint(
     subject: &Subject,
     tenant: Option<&str>,
     ontology: &OntologyRegistry,
+    mode: crate::semantic_query::Mode,
 ) -> Result<String, String> {
     if query.trim().is_empty() {
         return Err("empty query".into());
@@ -1213,99 +1283,24 @@ pub(crate) fn aikoql_endpoint(
         );
     }
 
-    // Query: MATCH, TRAVERSE, etc. — ontology-aware compilation.
-    // R9: compile scoped so the plan carries the caller's roles + tenant.
-    let schema = SchemaRegistry::new(); // ponytail: empty registry; ontology handles resolution
-                                        // S-8 (POC-4): prefer the hot-reloaded registry (published by
-                                        // Auto-Discover / REST Ontology remembers) over the startup snapshot.
-                                        // Per-tenant: the caller's tenant (its session scope, else the requested
-                                        // one) compiles against its own ontology, falling back to the global.
-    let hot = registry_for(subject.tenant.as_deref().or(tenant));
-    let ont = hot.as_deref().unwrap_or(ontology);
-    let plans = match aikoql_compiler::parser::compile_with_ontology_scoped(
-        query,
-        &subject.name,
-        &subject.roles,
-        subject.tenant.as_deref(),
-        &schema,
-        Some(ont),
-    ) {
-        Ok(plans) => plans,
-        // S-7 (POC-4): the strict compile rejects a stored-but-unregistered
-        // type with AIKOQL1030 (stable code, MRFC-0010 §10) while the MCP
-        // tool compiles without schema validation — the studio must agree
-        // with MCP on the same KB. Any other error stays fail-closed.
-        Err(e) if e.starts_with("AIKOQL1030") => {
-            vec![aikoql_compiler::parser::compile_scoped(
-                query,
-                &subject.name,
-                &subject.roles,
-                subject.tenant.as_deref(),
-            )
-            .map_err(|e| e.to_string())?]
-        }
-        Err(e) => return Err(e),
-    };
-    // Execute all plans and merge results.
-    let mut all_kos: Vec<serde_json::Value> = Vec::new();
-    for plan in &plans {
-        match aikoql_runtime::Interpreter::execute(k, plan).map_err(|e| e.to_string())? {
-            aikoql_runtime::RowSet::Objects(kos) => {
-                for ko in kos {
-                    all_kos.push(json!({
-                        "koid": ko.koid.to_hex(),
-                        "type_name": ko.metadata.type_name,
-                        "version": ko.version,
-                        // T-69: the row's tenant (null for tenantless) — the
-                        // REST query surface mirrors the MCP tool.
-                        "tenant": ko.metadata.tenant,
-                        "properties": ko.properties.iter().map(|(k, v)| (k.clone(), value_to_json(v))).collect::<serde_json::Map<_,_>>()
-                    }));
-                }
-            }
-            aikoql_runtime::RowSet::Scored(scored) => {
-                for (koid, score, tn, ver) in scored {
-                    all_kos.push(json!({
-                        "koid": koid.to_hex(), "score": score, "type_name": tn, "version": ver
-                    }));
-                }
-            }
-            aikoql_runtime::RowSet::Traversal(hits) => {
-                for (koid, rt, depth) in hits {
-                    all_kos.push(json!({
-                        "koid": koid.to_hex(), "rel_type": rt, "depth": depth
-                    }));
-                }
-            }
-            // P5-M5: group rows carry properties only (no KO identity).
-            aikoql_runtime::RowSet::Grouped(groups) => {
-                for g in groups {
-                    all_kos.push(json!({
-                        "properties": g.iter().map(|(k, v)| (k.clone(), value_to_json(v))).collect::<serde_json::Map<_,_>>()
-                    }));
-                }
-            }
-            // P5-M6: one row per pair — left object plus the right match
-            // (or null on an unmatched LEFT row).
-            aikoql_runtime::RowSet::Joined(pairs) => {
-                for (l, r) in pairs {
-                    all_kos.push(json!({
-                        "koid": l.koid.to_hex(),
-                        "type_name": l.metadata.type_name,
-                        "version": l.version,
-                        "properties": l.properties.iter().map(|(k, v)| (k.clone(), value_to_json(v))).collect::<serde_json::Map<_,_>>(),
-                        "joined": r.map(|ro| json!({
-                            "koid": ro.koid.to_hex(),
-                            "type_name": ro.metadata.type_name,
-                            "version": ro.version,
-                            "properties": ro.properties.iter().map(|(k, v)| (k.clone(), value_to_json(v))).collect::<serde_json::Map<_,_>>()
-                        }))
-                    }));
-                }
-            }
-        }
+    // Query: MATCH, TRAVERSE, etc. — compiled against the caller's tenant's ontology (R9: the
+    // plan carries the caller's roles and tenant), answered in canonical names unless raw.
+    let compiled = crate::semantic_query::compile(query, subject, tenant, ontology)?;
+    let masked_before = aikoql_kernel::masked_on_this_thread();
+    let answer = crate::semantic_query::run(
+        k,
+        &compiled,
+        mode,
+        crate::semantic_query::Shape { extensions: false },
+    )?;
+    let mut out = answer.to_json();
+    // how many objects the answer read with properties hidden by policy (counted per object of
+    // a type the reader's rules cover, never by what it holds): Studio marks the answer partial
+    let masked = aikoql_kernel::masked_on_this_thread() - masked_before;
+    if masked > 0 {
+        out["masked"] = json!(masked);
     }
-    Ok(json!({"results": all_kos}).to_string())
+    Ok(out.to_string())
 }
 
 pub(crate) fn parse_query_param(path: &str, key: &str) -> String {
@@ -1428,7 +1423,15 @@ pub(crate) fn schema_endpoint(k: &Kernel, subject: &Subject) -> Result<String, S
 // ---------------------------------------------------------------------------
 
 /// `with_cost`: the cost lines, from statistics over every tenant, which only an admin is shown.
-pub(crate) fn explain_endpoint(query: &str, k: &Kernel, with_cost: bool) -> Result<String, String> {
+pub(crate) fn explain_endpoint(
+    query: &str,
+    k: &Kernel,
+    subject: &Subject,
+    tenant: Option<&str>,
+    ontology: &OntologyRegistry,
+    with_cost: bool,
+) -> Result<String, String> {
+    let compiled = crate::semantic_query::compile(query, subject, tenant, ontology)?;
     // P5-M3: EXPLAIN shows the logical pipeline plus each operator's
     // physical strategy (qm002) — one line per op via PhysicalPlan::summary.
     let plan = aikoql_compiler::parser::compile_physical(query).map_err(|e| e.to_string())?;
@@ -1438,6 +1441,7 @@ pub(crate) fn explain_endpoint(query: &str, k: &Kernel, with_cost: bool) -> Resu
         "query": query,
         "operators": plan.summary(),
         "operator_count": plan.operators.len(),
+        "semantic": crate::semantic_query::explain(&compiled),
     });
     if with_cost {
         out["cost"] =
@@ -1521,6 +1525,23 @@ pub(crate) fn handle_http(
                 "text/plain; charset=utf-8",
                 format!(
                     "an MCP request is at most {} bytes",
+                    crate::mcp_http::MAX_BODY
+                ),
+            ),
+        );
+        return;
+    }
+    // every other body is read whole into memory too: capped as MCP's is, before it is read
+    if route != "/api/v1/documents" && content_len.is_some_and(|cl| cl > crate::mcp_http::MAX_BODY)
+    {
+        crate::mcp_http::write_reply(
+            stream,
+            (
+                "413 Payload Too Large",
+                vec![],
+                "text/plain; charset=utf-8",
+                format!(
+                    "a request body is at most {} bytes",
                     crate::mcp_http::MAX_BODY
                 ),
             ),
@@ -1862,25 +1883,28 @@ pub(crate) fn handle_http(
                 ),
             }
         }
-        _p if route.starts_with("/api/explain") => match validate_token(token.as_deref(), sessions)
-        {
-            Some(s) => {
-                let query = parse_query_param(path, "query");
-                match explain_endpoint(&query, k, s.roles.iter().any(|r| r == "admin")) {
-                    Ok(b) => ("200 OK", "application/json", b),
-                    Err(e) => (
-                        "400 Bad Request",
-                        "application/json",
-                        json!({"error": e, "code": "PARSE_ERROR"}).to_string(),
-                    ),
+        _p if route.starts_with("/api/explain") => {
+            match scoped(validate_token(token.as_deref(), sessions)) {
+                Some(s) => {
+                    let query = parse_query_param(path, "query");
+                    let tenant_deref = legacy_tenant.as_ref().ok().and_then(|t| t.as_deref());
+                    let with_cost = s.roles.iter().any(|r| r == "admin");
+                    match explain_endpoint(&query, k, &s, tenant_deref, ontology, with_cost) {
+                        Ok(b) => ("200 OK", "application/json", b),
+                        Err(e) => (
+                            "400 Bad Request",
+                            "application/json",
+                            json!({"error": e, "code": "PARSE_ERROR"}).to_string(),
+                        ),
+                    }
                 }
+                None => (
+                    "401 Unauthorized",
+                    "application/json",
+                    json!({"error": "login required"}).to_string(),
+                ),
             }
-            None => (
-                "401 Unauthorized",
-                "application/json",
-                json!({"error": "login required"}).to_string(),
-            ),
-        },
+        }
         _p if route.starts_with("/api/aikoql") => {
             // R9: the REST subject is scoped to the checked tenant — the kernel confines every
             // read/write to that tenant's objects
@@ -1888,7 +1912,10 @@ pub(crate) fn handle_http(
             if let Some(session) = session {
                 let query = parse_query_param(path, "query");
                 let tenant_deref = legacy_tenant.as_ref().ok().and_then(|t| t.as_deref());
-                match aikoql_endpoint(k, &query, &session, tenant_deref, ontology) {
+                let mode = parse_query_param(path, "mode");
+                match crate::semantic_query::Mode::parse(Some(&mode)).and_then(|mode| {
+                    aikoql_endpoint(k, &query, &session, tenant_deref, ontology, mode)
+                }) {
                     Ok(b) => ("200 OK", "application/json", b),
                     Err(e) => (
                         "400 Bad Request",

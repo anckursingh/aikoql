@@ -1,0 +1,9 @@
+{
+  "id": "class-resolution",
+  "pre_fix_commit": "3e4ae4ef4229b64542680e5db4ca8245dc61a8d2",
+  "command": "cargo test -p aikoql-kernel --test ontology_resolution",
+  "captured_at": "2026-12-09T16:56:36Z",
+  "captured_head": "3e4ae4ef4229b64542680e5db4ca8245dc61a8d2",
+  "exit_code": 101,
+  "note": "A term's label or alias did not name its class yet, ONT-STRUCT-009 was never reported, and the fuzz oracle disagreed on round 0; only the version identity test passed."
+}

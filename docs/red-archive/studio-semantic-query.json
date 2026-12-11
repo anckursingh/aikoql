@@ -1,0 +1,9 @@
+{
+  "id": "studio-semantic-query",
+  "pre_fix_commit": "7049517040d9f72295ddd037c0e368f6888449a8",
+  "command": "node tests/e2e/studio/run.js",
+  "captured_at": "2026-12-09T17:48:46Z",
+  "captured_head": "7049517040d9f72295ddd037c0e368f6888449a8",
+  "exit_code": 1,
+  "note": "Studio had no raw-names toggle and its explain showed only operators. GREEN: a Raw names checkbox sends mode=raw, warnings show above the results, and explain (now with the panel's tenant) shows the ontology version, the class and each plan's mapping."
+}

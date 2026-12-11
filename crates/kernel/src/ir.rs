@@ -152,6 +152,13 @@ pub enum AggFunc {
     Max,
 }
 
+/// One more right-hand source of a join, and the column its rows match on.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct JoinSide {
+    pub right_type: String,
+    pub on_right: String,
+}
+
 /// Join kind (P5-M6, ND-06): INNER drops unmatched left rows, LEFT keeps
 /// them with a None right side.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -247,6 +254,10 @@ pub enum IrOp {
         on_left: String,
         on_right: String,
         kind: JoinKind,
+        /// More right-hand sources, each matched on its own column: an ontology class mapped
+        /// to several sources. A LEFT row is unmatched only when no source matches it.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        also: Vec<JoinSide>,
     },
     /// Ingest an artifact into the knowledge base via the ingestion pipeline
     /// (§62): the runtime reads the artifact at `artifact_ref`, hashes it, and

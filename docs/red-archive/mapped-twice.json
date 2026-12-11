@@ -1,0 +1,9 @@
+{
+  "id": "mapped-twice",
+  "pre_fix_commit": "6b475266f019af252a61116e0a03c636c00de4b5",
+  "command": "cargo test -p aikoql-compiler --test semantic_resolution a_physical_type_mapped_twice",
+  "captured_at": "2026-12-09T18:11:29Z",
+  "captured_head": "6b475266f019af252a61116e0a03c636c00de4b5",
+  "exit_code": 101,
+  "note": "A physical type mapped to one class twice was scanned once per mapping, duplicating rows. GREEN: a class is read through one mapping per physical type, the first in definition order, on either side of a JOIN."
+}

@@ -478,3 +478,54 @@ fn cst007_disabled_zero_overhead_no_evaluator_invoked() {
     assert_eq!(k.constraint_stats().skipped_disabled, 0);
     assert!(k.violation_events().is_empty());
 }
+
+// ---------------------------------------------------------------------------
+// An enforced unique holds under concurrent writers: of many writes of one value at once,
+// exactly one lands, through a single write and through a transaction alike.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn an_enforced_unique_admits_one_of_many_concurrent_writers() {
+    let k = std::sync::Arc::new(mk());
+    k.register_schema(
+        Schema::new("Person", 1).unique_constraint(UniqueConstraint {
+            properties: vec!["email".into()],
+            scope: UniquenessScope::Type,
+            timing: ConstraintTiming::Immediate,
+            mode: EnforcementMode::Enforced,
+            severity: ViolationSeverity::Error,
+        }),
+    )
+    .unwrap();
+    for (round, email) in ["a@b", "c@d"].into_iter().enumerate() {
+        let gate = std::sync::Arc::new(std::sync::Barrier::new(8));
+        let landed: usize = (0..8)
+            .map(|i| {
+                let (k, gate) = (k.clone(), gate.clone());
+                std::thread::spawn(move || {
+                    let mut r = RememberRequest::create(alice(), meta("Person"));
+                    r.properties
+                        .insert("email".into(), Value::Text(email.into()));
+                    gate.wait();
+                    let ok = if (round + i) % 2 == 0 {
+                        k.remember(r).is_ok()
+                    } else {
+                        k.transact(vec![TransactionOp::new(alice(), r)]).is_ok()
+                    };
+                    ok as usize
+                })
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|h| h.join().unwrap())
+            .sum();
+        assert_eq!(landed, 1, "{email}: one writer lands");
+        let stored = k
+            .scan_by_type(&Subject::with_roles("alice", &["admin"]), "Person")
+            .unwrap()
+            .into_iter()
+            .filter(|ko| ko.properties.get("email") == Some(&Value::Text(email.into())))
+            .count();
+        assert_eq!(stored, 1, "{email}: one object holds it");
+    }
+}

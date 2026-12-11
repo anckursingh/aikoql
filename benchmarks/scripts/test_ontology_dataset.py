@@ -33,8 +33,15 @@ class Split(unittest.TestCase):
                                capture_output=True, text=True, check=True).stdout for s in ("1", "2", "12345")}
         self.assertEqual(len(outs), 1)
 
+    def test_a_family_of_near_duplicate_databases_never_crosses_the_split(self):
+        # flight_1, flight_2 and flight_4 are one schema family: tuning on one would leak into another
+        for fam in ("flight", "network", "college", "soccer", "car", "pets", "wta"):
+            members = {od.split_of(f"{fam}_{n}") for n in range(1, 8)}
+            self.assertEqual(len(members), 1, fam)
+        self.assertEqual(od.split_of("flight"), od.split_of("flight_3"))
+
     def test_about_a_fifth_is_held_out(self):
-        held = sum(od.split_of(f"db_{i}") == "heldout" for i in range(2000))
+        held = sum(od.split_of(f"db{i}x") == "heldout" for i in range(2000))
         self.assertTrue(300 < held < 500, held)
 
 
@@ -142,9 +149,7 @@ class TuningGuard(unittest.TestCase):
 
 
 # frozen: a change here moves cases between dev and heldout, so it must come with a SPLIT_VERSION bump
-PINNED = {"concert_singer": "dev", "pets_1": "dev", "car_1": "dev", "flight_2": "heldout", "employee_hire_evaluation": "dev",
-          "cre_Doc_Template_Mgt": "dev", "course_teach": "heldout", "museum_visit": "dev", "wta_1": "heldout",
-          "battle_death": "dev"}
+PINNED = {"concert_singer": "dev", "pets_1": "dev", "car_1": "heldout", "flight_2": "heldout", "employee_hire_evaluation": "heldout", "cre_Doc_Template_Mgt": "dev", "course_teach": "dev", "museum_visit": "dev", "wta_1": "dev", "battle_death": "dev"}
 
 if __name__ == "__main__":
     unittest.main()

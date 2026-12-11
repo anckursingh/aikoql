@@ -397,7 +397,9 @@ fn only_discovery_writes_records() {
         assert!(!e.contains(CANARY), "{what}: {e}");
     }
     assert_eq!(k.journal_head().unwrap(), before, "a refused write landed");
-    let stored = k.get(ctx(None), &p_id).unwrap();
+    let mut stored = k.get(ctx(None), &p_id).unwrap();
+    // the kernel adds the review policy in force when the proposal was made
+    assert!(stored.properties.remove("governance_policy").is_some());
     assert_eq!((stored.version, stored.properties), (1, p_props));
 
     // discovery's path still updates it

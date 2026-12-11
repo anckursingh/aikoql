@@ -1,0 +1,53 @@
+   Compiling aikoql-kernel v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/governance/crates/kernel)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.69s
+     Running tests/ontology_resolution.rs (target/debug/deps/ontology_resolution-4e565c5f8177f227)
+
+running 5 tests
+test the_registry_names_the_version_it_was_built_from ... ok
+test a_class_name_always_wins_over_a_term ... FAILED
+test a_term_names_its_class ... FAILED
+test class_resolution_matches_the_oracle ... FAILED
+test one_text_naming_two_classes_is_refused ... FAILED
+
+failures:
+
+---- a_class_name_always_wins_over_a_term stdout ----
+
+thread 'a_class_name_always_wins_over_a_term' (33492162) panicked at crates/kernel/tests/ontology_resolution.rs:70:5:
+assertion `left == right` failed
+  left: []
+ right: [Some(2)]
+
+---- a_term_names_its_class stdout ----
+
+thread 'a_term_names_its_class' (33492163) panicked at crates/kernel/tests/ontology_resolution.rs:54:5:
+assertion `left == right` failed
+  left: None
+ right: Some(("Customer", Some("client")))
+
+---- class_resolution_matches_the_oracle stdout ----
+
+thread 'class_resolution_matches_the_oracle' (33492164) panicked at crates/kernel/tests/ontology_resolution.rs:159:9:
+assertion `left == right` failed: round 0: [TermDef { id: "t0", label: "Order", aliases: [TermAlias { text: "Buyer", locale: None, preferred: false, source: None }, TermAlias { text: "Buyer", locale: None, preferred: false, source: None }], description: None, refers_to: Class("Order"), locale: None, domain: None, evidence_refs: [], status: Draft }, TermDef { id: "t1", label: "Customer", aliases: [], description: None, refers_to: Class("Customer"), locale: None, domain: None, evidence_refs: [], status: Draft }, TermDef { id: "t2", label: "Buyer", aliases: [], description: None, refers_to: Class("Customer"), locale: None, domain: None, evidence_refs: [], status: Draft }, TermDef { id: "t3", label: "Client", aliases: [TermAlias { text: "Account", locale: None, preferred: false, source: None }], description: None, refers_to: Class("Customer"), locale: None, domain: None, evidence_refs: [], status: Draft }]
+  left: false
+ right: true
+
+---- one_text_naming_two_classes_is_refused stdout ----
+
+thread 'one_text_naming_two_classes_is_refused' (33492165) panicked at crates/kernel/tests/ontology_resolution.rs:82:5:
+assertion `left == right` failed
+  left: []
+ right: [Some(2)]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    a_class_name_always_wins_over_a_term
+    a_term_names_its_class
+    class_resolution_matches_the_oracle
+    one_text_naming_two_classes_is_refused
+
+test result: FAILED. 1 passed; 4 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test ontology_resolution`
+EXIT=101

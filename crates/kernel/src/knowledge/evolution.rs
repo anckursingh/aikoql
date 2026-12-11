@@ -8,8 +8,10 @@
 //! A change names its section, its element and the fields that changed, never a stored value, so a
 //! report can be shown to any reader of the ontology.
 
+use super::definitions::{ConstraintCheck, SemanticRef};
 use super::diagnostics::Diagnostic;
-use super::ontology::OntologyDef;
+use super::metric::MetricExpr;
+use super::ontology::{class_terms, OntologyDef};
 use crate::{PropertyMap, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -91,7 +93,202 @@ const ADDITIVE_LISTS: &[(&str, &str)] = &[
 ];
 
 /// Compare two versions of one ontology.
+///
+/// A class renamed with its old name kept by a term (a class `X` gone, a new class `Y`, and a term
+/// whose label or alias is `X` meaning `Y`) is graded by what else changed: the old version with
+/// every reference to `X` moved to `Y` is compared with the new one, and a change the move
+/// accounts for grades minor. The old class stays among the changes, so its readers are found.
 pub fn classify(old: &OntologyDef, new: &OntologyDef) -> Evolution {
+    let real = compare(old, new);
+    let renames = renames(old, new);
+    if renames.is_empty() {
+        return still_named(real, old, new);
+    }
+    let mut moved = old.clone();
+    for (from, to) in &renames {
+        rename_class(&mut moved, from, to);
+    }
+    let left = still_named(compare(&moved, new), &moved, new);
+    let key = |c: &Change| (c.section, c.element.clone());
+    let residual: BTreeSet<_> = left.changes.iter().map(key).collect();
+    let mut changes = left.changes;
+    changes.extend(
+        real.changes
+            .into_iter()
+            .filter(|c| !residual.contains(&key(c)))
+            .map(|c| Change {
+                level: c.level.min(Level::Minor),
+                ..c
+            }),
+    );
+    sorted(changes)
+}
+
+/// A removed class term every text of which still names the same class in `new` (as that class's
+/// own name or another term's) breaks no query: graded minor.
+fn still_named(mut e: Evolution, old: &OntologyDef, new: &OntologyDef) -> Evolution {
+    let terms = class_terms(new);
+    let class_named = |text: &str| match new.classes.get_key_value(text) {
+        Some((name, _)) => Some(name.as_str()),
+        None => terms.get(text).map(|(class, _)| class.as_str()),
+    };
+    let mut changed = false;
+    for c in &mut e.changes {
+        if c.section != "terms" || c.kind != ChangeKind::Removed {
+            continue;
+        }
+        let mut same_id = old.terms.iter().filter(|t| t.id == c.element);
+        let (Some(t), None) = (same_id.next(), same_id.next()) else {
+            continue;
+        };
+        let SemanticRef::Class(class) = &t.refers_to else {
+            continue;
+        };
+        let mut texts = std::iter::once(&t.label).chain(t.aliases.iter().map(|a| &a.text));
+        if texts.all(|x| class_named(x) == Some(class.as_str())) {
+            c.level = Level::Minor;
+            c.alias_removed = false;
+            changed = true;
+        }
+    }
+    if changed {
+        e.level = e.changes.iter().map(|c| c.level).max();
+    }
+    e
+}
+
+/// `(old name, new name)` of every mapped class renamed with a term keeping its old name. A class
+/// folded into one that already existed, or two folded into one, is no rename.
+fn renames(old: &OntologyDef, new: &OntologyDef) -> Vec<(String, String)> {
+    let mut found: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for t in &new.terms {
+        let SemanticRef::Class(to) = &t.refers_to else {
+            continue;
+        };
+        let texts = std::iter::once(&t.label).chain(t.aliases.iter().map(|a| &a.text));
+        for from in texts {
+            // a class no source is mapped to keeps its objects under its own name: renamed, the
+            // old name would resolve to a type holding none of them
+            let mapped = old.mappings.iter().any(|m| m.class == *from);
+            if mapped && old.classes.contains_key(from) && !new.classes.contains_key(from) {
+                found.entry(from).or_default().insert(to);
+            }
+        }
+    }
+    let mut targets: BTreeMap<&str, usize> = BTreeMap::new();
+    for to in found.values().flatten() {
+        *targets.entry(to).or_default() += 1;
+    }
+    found
+        .into_iter()
+        .filter_map(|(from, to)| {
+            let [to] = to.into_iter().collect::<Vec<_>>()[..] else {
+                return None;
+            };
+            let fresh = new.classes.contains_key(to) && !old.classes.contains_key(to);
+            (fresh && targets[to] == 1).then(|| (from.to_string(), to.to_string()))
+        })
+        .collect()
+}
+
+/// Every reference to class `from` in `d` made to `to`.
+fn rename_class(d: &mut OntologyDef, from: &str, to: &str) {
+    let fix = |c: &mut String| {
+        if c == from {
+            *c = to.to_string();
+        }
+    };
+    let fix_opt = |c: &mut Option<String>| {
+        if let Some(c) = c {
+            fix(c);
+        }
+    };
+    if let Some(mut c) = d.classes.remove(from) {
+        c.name = to.to_string();
+        d.classes.insert(to.to_string(), c);
+    }
+    for c in d.classes.values_mut() {
+        fix_opt(&mut c.parent);
+    }
+    d.relationships = std::mem::take(&mut d.relationships)
+        .into_values()
+        .map(|mut r| {
+            fix_opt(&mut r.domain);
+            fix_opt(&mut r.range);
+            ((r.name.clone(), r.domain.clone()), r)
+        })
+        .collect();
+    for m in &mut d.mappings {
+        fix(&mut m.class);
+        m.asserts.iter_mut().for_each(|a| fix(&mut a.class));
+    }
+    let fix_ref = |r: &mut SemanticRef| match r {
+        SemanticRef::Class(c) | SemanticRef::Property { class: c, .. } => fix(c),
+        SemanticRef::Relationship { domain, .. } => fix_opt(domain),
+        SemanticRef::Metric(_) | SemanticRef::Dimension(_) => {}
+    };
+    for t in &mut d.terms {
+        fix_ref(&mut t.refers_to);
+    }
+    for m in &mut d.metrics {
+        fix_expr(&mut m.expression, &fix);
+        m.filters.iter_mut().for_each(|e| fix_expr(e, &fix));
+        m.grain.iter_mut().for_each(fix_ref);
+        if let Some(t) = &mut m.time {
+            fix_ref(&mut t.time);
+        }
+    }
+    for dim in &mut d.dimensions {
+        fix_ref(&mut dim.property);
+        dim.levels.iter_mut().for_each(|l| fix_ref(&mut l.property));
+    }
+    for r in &mut d.rules {
+        fix_ref(&mut r.applies_to);
+    }
+    for c in &mut d.constraints {
+        match &mut c.check {
+            ConstraintCheck::AllowedValues { property, .. }
+            | ConstraintCheck::Required { property }
+            | ConstraintCheck::Range { property, .. } => fix_ref(property),
+            ConstraintCheck::MaxCardinality { relationship, .. } => fix_ref(relationship),
+            ConstraintCheck::Unique { class, .. } | ConstraintCheck::RequiresMapping { class } => {
+                fix(class)
+            }
+        }
+    }
+}
+
+fn fix_expr(e: &mut MetricExpr, fix: &impl Fn(&mut String)) {
+    match e {
+        MetricExpr::Property { class, .. } => fix(class),
+        MetricExpr::Literal { .. } | MetricExpr::Metric(_) => {}
+        MetricExpr::Arith { left, right, .. } | MetricExpr::Compare { left, right, .. } => {
+            fix_expr(left, fix);
+            fix_expr(right, fix);
+        }
+        MetricExpr::And(xs) | MetricExpr::Or(xs) => xs.iter_mut().for_each(|x| fix_expr(x, fix)),
+        MetricExpr::Not(x) => fix_expr(x, fix),
+        MetricExpr::If {
+            cond,
+            then,
+            otherwise,
+        } => {
+            fix_expr(cond, fix);
+            fix_expr(then, fix);
+            fix_expr(otherwise, fix);
+        }
+        MetricExpr::Agg { arg, filter, .. } => {
+            fix_expr(arg, fix);
+            if let Some(f) = filter {
+                fix_expr(f, fix);
+            }
+        }
+        MetricExpr::Call { args, .. } => args.iter_mut().for_each(|x| fix_expr(x, fix)),
+    }
+}
+
+/// Every change between two versions, element by element.
+fn compare(old: &OntologyDef, new: &OntologyDef) -> Evolution {
     let (old, new) = (old.to_property_map(), new.to_property_map());
     let mut changes = Vec::new();
     for (key, level) in SCALARS {
@@ -119,7 +316,7 @@ pub fn classify(old: &OntologyDef, new: &OntologyDef) -> Evolution {
                     kind: ChangeKind::Removed,
                     level: Level::Major,
                     fields: vec![],
-                    alias_removed: has_aliases(was),
+                    alias_removed: has_aliases(was) || names_a_class(section, was),
                 }),
                 Some(now) if now != was => changes.push(changed(section, id, was, now)),
                 Some(_) => {}
@@ -159,7 +356,12 @@ pub fn classify(old: &OntologyDef, new: &OntologyDef) -> Evolution {
             alias_removed: false,
         });
     }
-    // report order: the scalars, the sections, then unknown keys; by element within each
+    sorted(changes)
+}
+
+/// The changes in report order (the scalars, the sections, then unknown keys; by element within
+/// each), and the largest level among them.
+fn sorted(mut changes: Vec<Change>) -> Evolution {
     let rank = |c: &Change| {
         let scalar = SCALARS.iter().position(|(k, _)| *k == c.section);
         let section = SECTIONS.iter().position(|(k, _)| *k == c.section);
@@ -216,6 +418,13 @@ pub(crate) fn section_elements(
     Some(elements(m, section, id_keys))
 }
 
+/// Whether `fields` is a term meaning a class, whose label names that class in queries.
+fn names_a_class(section: &str, fields: &PropertyMap) -> bool {
+    section == "terms"
+        && matches!(fields.get("refers_to"), Some(Value::Map(r))
+            if r.get("kind") == Some(&Value::Text("class".into())))
+}
+
 fn has_aliases(fields: &PropertyMap) -> bool {
     matches!(fields.get("aliases"), Some(Value::List(l)) if !l.is_empty())
 }
@@ -232,7 +441,11 @@ fn changed(section: &'static str, id: &str, was: &PropertyMap, now: &PropertyMap
             continue;
         }
         let k = key.as_str();
-        let l = if DOC_FIELDS.contains(&k) || (k == "name" && NAMED_BY_ID.contains(&section)) {
+        let l = if k == "label" && names_a_class(section, was) {
+            // a class term's label names its class in queries: the old label stops resolving
+            alias_removed = true;
+            Level::Major
+        } else if DOC_FIELDS.contains(&k) || (k == "name" && NAMED_BY_ID.contains(&section)) {
             Level::Patch
         } else if k == "status" {
             match b {

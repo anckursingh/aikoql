@@ -1,0 +1,56 @@
+   Compiling aikoql-compiler v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/governance/crates/compiler)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.34s
+     Running tests/semantic_resolution.rs (target/debug/deps/semantic_resolution-18887b0d11fb2c28)
+
+running 16 tests
+test each_plan_reports_the_mapping_it_reads ... ok
+test a_physical_type_compiles_as_written ... ok
+test an_unmapped_name_passes_through ... ok
+test filter_names_are_physical ... ok
+test grouped_names_are_physical ... ok
+test one_source_keeps_its_limit ... ok
+test aggregates_over_several_sources_are_refused ... ok
+test a_term_compiles_like_its_class ... ok
+test projected_names_are_physical ... ok
+test a_row_reads_in_canonical_names ... FAILED
+test a_column_a_canonical_name_shadows_is_kept_apart ... FAILED
+test sort_names_are_physical ... ok
+test projection_keeps_every_value ... FAILED
+test several_sources_share_one_order_and_limit ... ok
+test the_left_join_key_is_physical ... ok
+test the_compile_names_the_ontology_version ... ok
+
+failures:
+
+---- a_row_reads_in_canonical_names stdout ----
+
+thread 'a_row_reads_in_canonical_names' (33530774) panicked at crates/compiler/tests/semantic_resolution.rs:423:5:
+assertion `left == right` failed
+  left: {"cust_id": Text("c1"), "email_address": Text("ann@crm.io"), "email_old": Text("ann@old.io"), "full_name": Text("Ann"), "region": Text("eu")}
+ right: {"email": Text("ann@crm.io"), "email_old": Text("ann@old.io"), "key": Text("c1"), "name": Text("Ann"), "region": Text("eu")}
+
+---- a_column_a_canonical_name_shadows_is_kept_apart stdout ----
+
+thread 'a_column_a_canonical_name_shadows_is_kept_apart' (33530772) panicked at crates/compiler/tests/semantic_resolution.rs:445:5:
+assertion `left == right` failed
+  left: {"full_name": Text("Ann"), "key": Text("k-raw"), "name": Text("legacy")}
+ right: {"name": Text("Ann")}
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- projection_keeps_every_value stdout ----
+
+thread 'projection_keeps_every_value' (33530783) panicked at crates/compiler/tests/semantic_resolution.rs:497:13:
+assertion `left == right` failed: round 0: email
+  left: false
+ right: true
+
+
+failures:
+    a_column_a_canonical_name_shadows_is_kept_apart
+    a_row_reads_in_canonical_names
+    projection_keeps_every_value
+
+test result: FAILED. 13 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql-compiler --test semantic_resolution`
+EXIT=101

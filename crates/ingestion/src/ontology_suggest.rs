@@ -280,38 +280,51 @@ pub fn suggest_identities(sources: &[SourceInput]) -> Vec<IdentitySuggestion> {
                 });
                 continue;
             }
-            let has = |n: &str| c.fields.iter().any(|f| f.name == n);
+            // a name read in any case or style (`Cinema_ID`, `ID`, `circuitId`): the physical
+            // columns whose snake-case form is `n`
+            let named = |n: &str| -> Vec<String> {
+                c.fields
+                    .iter()
+                    .filter(|f| crate::ontology_draft::canonical_property(&f.name) == n)
+                    .map(|f| f.name.clone())
+                    .collect()
+            };
             let tokens = class_tokens(&c.name);
             let last = tokens.last().cloned().unwrap_or_default();
             let own_id = format!("{last}_id");
-            let guess = if !last.is_empty() && has(&own_id) {
-                Some((
-                    vec![own_id.clone()],
-                    0.8,
-                    vec![format!("{own_id} is named for this container")],
-                ))
-            } else if has("id") {
-                Some((
-                    vec!["id".to_string()],
-                    0.6,
-                    vec!["a column named id".to_string()],
-                ))
-            } else {
-                keys.iter()
-                    .find(|(class, col, owner)| {
-                        owner != &c.name
-                            && has(col)
-                            && class_tokens(class).len() < tokens.len()
-                            && tokens.starts_with(&class_tokens(class))
-                    })
-                    .map(|(class, col, owner)| {
-                        (
-                            vec![col.clone()],
-                            0.7,
-                            vec![format!("{col} is the key of {class} ({owner}); this container is per-{class}")],
-                        )
-                    })
+            let pick = |cols: Vec<String>, confidence: f32, why: String| match &cols[..] {
+                [] => None,
+                [one] => Some((vec![one.clone()], confidence, vec![why])),
+                many => Some((
+                    Vec::new(),
+                    0.0,
+                    vec![format!(
+                        "columns {} all read as one name; declare which one is the key",
+                        many.join(" and ")
+                    )],
+                )),
             };
+            let guess = (!last.is_empty())
+                .then(|| pick(named(&own_id), 0.8, format!("{own_id} is named for this container")))
+                .flatten()
+                .or_else(|| pick(named("id"), 0.6, "a column named id".to_string()))
+                .or_else(|| {
+                    keys.iter()
+                        .find(|(class, col, owner)| {
+                            owner != &c.name
+                                && named(&crate::ontology_draft::canonical_property(col)).len() == 1
+                                && class_tokens(class).len() < tokens.len()
+                                && tokens.starts_with(&class_tokens(class))
+                        })
+                        .map(|(class, col, owner)| {
+                            let own = named(&crate::ontology_draft::canonical_property(col));
+                            (
+                                own,
+                                0.7,
+                                vec![format!("{col} is the key of {class} ({owner}); this container is per-{class}")],
+                            )
+                        })
+                });
             match guess {
                 Some((columns, confidence, evidence)) => out.push(IdentitySuggestion {
                     container,
@@ -348,6 +361,9 @@ pub struct LinkSuggestion {
     /// What a check against the source's values found. Absent for a link read from names alone
     /// (schema and sample mode), whose output stays exactly the name rule's.
     pub detail: Option<LinkDetail>,
+    /// Why no check stands behind a link read from names alone: `incompatible` when the engine
+    /// could not compare its columns (text against an integer key), else `not_checked`.
+    pub unchecked: Option<String>,
 }
 
 /// The policy of a link checked against its source's values.
@@ -436,6 +452,10 @@ pub fn link_json(l: &LinkSuggestion) -> serde_json::Value {
         j["policy_version"] = LINKS_POLICY.into();
         j["verification"] = serde_json::json!({"status": d.status.as_str(), "reason": d.reason,
             "method": d.method, "checked": d.checked, "found": d.found, "observed_at": d.observed_at});
+    } else {
+        // a link nothing checked says so: being proposed is never being verified
+        j["verification"] = serde_json::json!({"status": "unchecked",
+            "reason": l.unchecked.as_deref().unwrap_or("not_checked")});
     }
     j
 }
@@ -445,7 +465,13 @@ pub fn link_from_json(j: &serde_json::Value) -> Option<LinkSuggestion> {
     let text = |v: &serde_json::Value| v.as_str().map(str::to_string);
     let texts =
         |v: &serde_json::Value| -> Option<Vec<String>> { v.as_array()?.iter().map(text).collect() };
-    let detail = match j.get("verification") {
+    let unchecked = j
+        .get("verification")
+        .filter(|v| v["status"] == "unchecked")
+        .map(|v| text(&v["reason"]))
+        .map_or(Ok(None), |r| r.map(Some).ok_or(()))
+        .ok()?;
+    let detail = match j.get("verification").filter(|_| unchecked.is_none()) {
         None => None,
         Some(v) => {
             let status = match v["status"].as_str()? {
@@ -498,6 +524,7 @@ pub fn link_from_json(j: &serde_json::Value) -> Option<LinkSuggestion> {
         confidence: j["confidence"].as_f64()? as f32,
         evidence: texts(&j["evidence"])?,
         detail,
+        unchecked,
     })
 }
 
@@ -525,6 +552,13 @@ pub fn suggest_links(
             }
         }
     }
+    let field_of = |container: &str, col: &str| {
+        sources
+            .iter()
+            .flat_map(|s| s.meta.containers.iter().map(move |c| (s, c)))
+            .find(|(s, c)| format!("{}.{}", s.name, c.name) == container)
+            .and_then(|(_, c)| c.fields.iter().find(|f| f.name == col))
+    };
     let mut out: Vec<LinkSuggestion> = Vec::new();
     for s in sources {
         for c in &s.meta.containers {
@@ -559,6 +593,8 @@ pub fn suggest_links(
                     name = format!("for_{snake}_{}", f.name);
                     used.insert(name.clone());
                 }
+                let incompatible = field_of(to_key, to_col)
+                    .is_some_and(|k| !crate::link_candidates::comparable(f, k));
                 out.push(LinkSuggestion {
                     name,
                     from: format!("{from_key}.{}", f.name),
@@ -566,6 +602,14 @@ pub fn suggest_links(
                     confidence: NAME_RULE_CONFIDENCE,
                     evidence: vec![why],
                     detail: None,
+                    unchecked: Some(
+                        if incompatible {
+                            "incompatible"
+                        } else {
+                            "not_checked"
+                        }
+                        .into(),
+                    ),
                 });
             }
         }
@@ -665,20 +709,26 @@ pub fn published_view(existing: Option<&Value>, inputs: &[SourceInput]) -> Value
     let mappings = existing
         .and_then(|o| o["mappings"].as_array())
         .unwrap_or(&empty);
-    let key_of = |kind: &str, ty: &str| {
+    let key_of = |source: &str, ty: &str| {
         inputs
             .iter()
-            .find(|s| s.kind == kind && s.meta.containers.iter().any(|c| c.name == ty))
-            .map(|s| format!("{}.{}", s.name, ty))
+            .find(|s| s.name == source)
+            .and_then(|s| {
+                s.meta
+                    .containers
+                    .iter()
+                    .find(|c| crate::physical_type(s.name, &c.name) == ty)
+            })
+            .map(|c| format!("{source}.{}", c.name))
     };
     let (mut identities, mut links, mut assertions) =
         (serde_json::Map::new(), Vec::new(), Vec::new());
     for s in inputs {
         for c in &s.meta.containers {
-            let Some(m) = mappings
-                .iter()
-                .find(|m| m["source"] == s.kind && m["physical_type"] == c.name.as_str())
-            else {
+            let Some(m) = mappings.iter().find(|m| {
+                m["source"] == s.name
+                    && m["physical_type"] == crate::physical_type(s.name, &c.name).as_str()
+            }) else {
                 continue;
             };
             let here = format!("{}.{}", s.name, c.name);
@@ -1017,6 +1067,59 @@ mod tests {
         assert!(
             !v.columns.contains(&"visitor_id".to_string()),
             "visitor_id is not unique in visits"
+        );
+    }
+
+    /// A key named in any case or style is found (`Cinema_ID`, `ID`, `circuitId`), named by its
+    /// physical column, and stays a proposal; two columns that read as one name (`_id` and
+    /// `id`) are not guessed between.
+    #[test]
+    fn key_names_are_read_in_any_case_and_style() {
+        let m = meta(
+            "clickhouse",
+            "olap",
+            &[
+                (
+                    "cinema",
+                    &[
+                        ("Cinema_ID", "String", false, false, false),
+                        ("name", "String", false, true, false),
+                    ],
+                ),
+                ("circuits", &[("circuitId", "String", false, false, false)]),
+                ("things", &[("ID", "String", false, false, false)]),
+                (
+                    "docs",
+                    &[
+                        ("_id", "String", false, false, false),
+                        ("id", "String", false, true, false),
+                    ],
+                ),
+            ],
+        );
+        let s = id_sug(&m);
+        for (c, col) in [
+            ("olap.cinema", "Cinema_ID"),
+            ("olap.circuits", "circuitId"),
+            ("olap.things", "ID"),
+        ] {
+            let g = &s[c];
+            assert_eq!(g.columns, [col], "{g:?}");
+            assert!(
+                !g.declared && g.confidence < 1.0,
+                "a name is a guess: {g:?}"
+            );
+        }
+        let d = &s["olap.docs"];
+        assert!(
+            d.columns.is_empty(),
+            "two columns read as id: no guess: {d:?}"
+        );
+        assert!(
+            d.evidence
+                .iter()
+                .any(|e| e.contains("_id") && e.contains("id")),
+            "{d:?}"
         );
     }
 

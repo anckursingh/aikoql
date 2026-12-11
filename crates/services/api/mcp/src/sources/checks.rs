@@ -5,9 +5,9 @@
 //! seen is unknown, not absent.
 
 use crate::Kernel;
-use aikoql_ingestion::{ConnectorMetadata, ContainerInfo};
+use aikoql_ingestion::{ConnectorMetadata, ContainerInfo, FieldInfo};
 use aikoql_kernel::knowledge::diagnostics::Diagnostic;
-use aikoql_kernel::knowledge::ontology::{Cardinality, MappingEntry};
+use aikoql_kernel::knowledge::ontology::{Cardinality, MappingEntry, PropertyDef};
 use aikoql_kernel::{OntologyDef, PropertyMask, Subject};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -25,15 +25,17 @@ pub(crate) fn check(
     } else {
         Schemas {
             by_kind: BTreeMap::new(),
+            by_source: BTreeMap::new(),
         }
     };
     let mut out = Vec::new();
+    let mixed = schemas.mixed_text(def);
     for (i, m) in def.mappings.iter().enumerate() {
         // objects written to this server directly: no source schema describes them
         if m.source == "native" {
             continue;
         }
-        for code in schemas.mapping_codes(def, m) {
+        for code in schemas.mapping_codes(def, m, &mixed) {
             out.push(diagnostic(code, "mappings").at(i));
         }
     }
@@ -92,6 +94,8 @@ fn hidden(
 /// The recorded schemas of the scope's sources, by source kind.
 struct Schemas {
     by_kind: BTreeMap<&'static str, Kind>,
+    /// Each configured source's own recorded schema, by its name.
+    by_source: BTreeMap<String, Kind>,
 }
 
 #[derive(Default)]
@@ -112,6 +116,7 @@ impl Schemas {
     /// Only the scope's own sources: another tenant's schema must never decide a finding.
     fn load(k: &Kernel, tenant: Option<&str>) -> Result<Self, String> {
         let mut by_kind: BTreeMap<&'static str, Kind> = BTreeMap::new();
+        let mut by_source: BTreeMap<String, Kind> = BTreeMap::new();
         for src in super::configured()
             .iter()
             .filter(|s| s.tenant.as_deref() == tenant)
@@ -120,20 +125,43 @@ impl Schemas {
                 complete: true,
                 recorded: Vec::new(),
             });
+            let mut own = Kind {
+                complete: true,
+                recorded: Vec::new(),
+            };
             match super::store::latest_snapshot(k, src)? {
                 Some(meta) => {
                     kind.complete &= !meta.truncated;
-                    kind.recorded.push(meta);
+                    own.complete = !meta.truncated;
+                    kind.recorded.push(meta.clone());
+                    own.recorded.push(meta);
                 }
-                None => kind.complete = false,
+                None => {
+                    kind.complete = false;
+                    own.complete = false;
+                }
             }
+            by_source.insert(src.name.clone(), own);
         }
-        Ok(Schemas { by_kind })
+        Ok(Schemas { by_kind, by_source })
     }
 
-    fn container(&self, kind: &str, name: &str) -> Seen<'_> {
-        let Some(k) = self.by_kind.get(kind) else {
-            return Seen::Unknown;
+    /// The container a mapping reads: in the schema of the source it names, its physical type
+    /// being `<source>:<container>`; a mapping naming a source kind instead is looked up across
+    /// every source of that kind.
+    fn container(&self, source: &str, physical: &str) -> Seen<'_> {
+        let (k, name) = match self.by_source.get(source) {
+            Some(own) => match physical
+                .strip_prefix(source)
+                .and_then(|r| r.strip_prefix(':'))
+            {
+                Some(container) => (own, container),
+                None => return Seen::Absent,
+            },
+            None => match self.by_kind.get(source) {
+                Some(k) => (k, physical),
+                None => return Seen::Unknown,
+            },
         };
         let found: Vec<&ContainerInfo> = k
             .recorded
@@ -184,8 +212,76 @@ impl Schemas {
         }
     }
 
+    /// How each column the mapping fills a property from holds that property's type, in every
+    /// recorded copy of its container: a renamed column, or one passing through under its name.
+    fn type_codes(
+        seen: &Seen<'_>,
+        def: &OntologyDef,
+        m: &MappingEntry,
+        mixed: &BTreeSet<String>,
+    ) -> Vec<&'static str> {
+        let Seen::Found(found) = seen else {
+            return vec![];
+        };
+        Self::filled(found, def, m)
+            .filter_map(|(f, prop, pd)| match fit(&f.data_type, pd) {
+                Fit::Fits => None,
+                // a text property also filled from text holds mixed values: the values decide
+                Fit::Breaks if mixed.contains(prop) => Some("ONT-MAP-006"),
+                Fit::Breaks => Some("ONT-MAP-005"),
+                Fit::Unknown => Some("ONT-MAP-006"),
+            })
+            .collect()
+    }
+
+    /// Each column of the found container that fills a property of the mapping's class, with
+    /// that property's name and definition.
+    fn filled<'a>(
+        found: &'a [&'a ContainerInfo],
+        def: &'a OntologyDef,
+        m: &'a MappingEntry,
+    ) -> impl Iterator<Item = (&'a FieldInfo, &'a String, &'a PropertyDef)> + 'a {
+        let class = def.classes.get(&m.class);
+        found.iter().flat_map(|c| &c.fields).filter_map(move |f| {
+            let prop = m.property_map.get(&f.name).unwrap_or(&f.name);
+            if !class?.properties.contains(prop) {
+                return None;
+            }
+            Some((f, prop, def.property_defs.get(prop)?))
+        })
+    }
+
+    /// The text properties whose columns disagree: filled from text (or from a column whose
+    /// type does not say), or from columns of more than one type. A number or a flag mapped to
+    /// one of these is one of mixed values, as a draft widening sources that disagree makes it,
+    /// not a mistyped mapping. A text property filled only from integers is not mixed.
+    fn mixed_text(&self, def: &OntologyDef) -> BTreeSet<String> {
+        let mut kinds: BTreeMap<String, (BTreeSet<String>, bool)> = BTreeMap::new();
+        for m in def.mappings.iter().filter(|m| m.source != "native") {
+            if let Seen::Found(found) = self.container(&m.source, &m.physical_type) {
+                for (f, prop, pd) in Self::filled(&found, def, m) {
+                    if pd.value_type == "Text" {
+                        let (families, holds) = kinds.entry(prop.clone()).or_default();
+                        families.insert(format!("{:?}", family(&f.data_type)));
+                        *holds |= fit(&f.data_type, pd) != Fit::Breaks;
+                    }
+                }
+            }
+        }
+        kinds
+            .into_iter()
+            .filter(|(_, (families, holds))| *holds || families.len() > 1)
+            .map(|(p, _)| p)
+            .collect()
+    }
+
     /// The codes one mapping earns, once each, in code order.
-    fn mapping_codes(&self, def: &OntologyDef, m: &MappingEntry) -> BTreeSet<&'static str> {
+    fn mapping_codes(
+        &self,
+        def: &OntologyDef,
+        m: &MappingEntry,
+        mixed: &BTreeSet<String>,
+    ) -> BTreeSet<&'static str> {
         let mut codes: BTreeSet<&'static str> = self
             .own_container(m)
             .into_iter()
@@ -195,6 +291,12 @@ impl Schemas {
                 Missing::Unknown => "ONT-MAP-003",
             })
             .collect();
+        codes.extend(Self::type_codes(
+            &self.container(&m.source, &m.physical_type),
+            def,
+            m,
+            mixed,
+        ));
         for l in &m.links {
             match self.container(&l.target_source, &l.target_type) {
                 Seen::Absent => {
@@ -266,7 +368,7 @@ pub(crate) fn drift(k: &Kernel, tenant: Option<&str>, def: &OntologyDef) -> Resu
             gone.insert(Gone {
                 class: m.class.clone(),
                 source: m.source.clone(),
-                container: m.physical_type.clone(),
+                container: super::container_of(&m.source, &m.physical_type).to_string(),
                 field,
                 code,
             });
@@ -283,6 +385,213 @@ enum Missing<'m> {
     Container,
     Column(&'m str),
     Unknown,
+}
+
+/// How a column of `data_type` (as its provider records it) holds a property of `pd`'s type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Fit {
+    /// Every value of the column is a value of the property, exactly.
+    Fits,
+    /// Some value of the column is not one of the property, or not exactly (`ONT-MAP-005`).
+    Breaks,
+    /// The column's type does not say (`ONT-MAP-006`).
+    Unknown,
+}
+
+pub(crate) fn fit(data_type: &str, pd: &aikoql_kernel::knowledge::ontology::PropertyDef) -> Fit {
+    use Family::*;
+    let Some(want) = Want::of(pd) else {
+        // a property type this server does not know is not judged
+        return Fit::Fits;
+    };
+    let fits = |ok: bool| if ok { Fit::Fits } else { Fit::Breaks };
+    match (family(data_type), want) {
+        (Unknown, _) => Fit::Unknown,
+        // a text property holds what arrives as exact text: documents, arrays, decimals, dates.
+        // A number or a flag is stored as it arrives, not as text (see `mixed_text`)
+        (Int | WideInt | Float | Bool, Want::Text) => Fit::Breaks,
+        (Bytes, Want::Text) => Fit::Unknown,
+        (_, Want::Text) => Fit::Fits,
+        // dates kept as text (SQLite has no date type): the values decide, not the column
+        (Text, Want::Timestamp) => Fit::Unknown,
+        (Text, _) => Fit::Breaks,
+        (Int, w) => fits(match w {
+            Want::Int | Want::Float => true,
+            Want::Decimal(p, s) => p.saturating_sub(s) >= 19,
+            _ => false,
+        }),
+        // an unsigned 64-bit (or a 128/256-bit) integer may pass what a signed 64-bit one holds
+        (WideInt, Want::Int) => Fit::Unknown,
+        (WideInt, w) => fits(match w {
+            Want::Float => true,
+            Want::Decimal(p, s) => p.saturating_sub(s) >= 39,
+            _ => false,
+        }),
+        (Float, w) => fits(w == Want::Float),
+        (Decimal(Some((p, s))), Want::Decimal(wp, ws)) => fits(ws >= s && wp - ws >= p - s),
+        (Decimal(Some((p, s))), Want::Int) => fits(s == 0 && p <= 18),
+        (Decimal(None), Want::Decimal(..) | Want::Int) => Fit::Unknown,
+        // a float property declares the value approximate; a decimal-shaped one keeps it exact
+        (Decimal(_), Want::Float) => Fit::Fits,
+        (Decimal(_), _) => Fit::Breaks,
+        (Bool, w) => fits(w == Want::Bool),
+        (Date | Timestamp, w) => fits(w == Want::Timestamp),
+        (Json, w) => fits(w == Want::Json),
+        (Bytes, _) => Fit::Breaks,
+    }
+}
+
+/// What a property's type takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Want {
+    Int,
+    Float,
+    /// `(precision, scale)`.
+    Decimal(u32, u32),
+    Text,
+    Bool,
+    Timestamp,
+    Json,
+}
+
+impl Want {
+    fn of(pd: &aikoql_kernel::knowledge::ontology::PropertyDef) -> Option<Want> {
+        Some(match (pd.value_type.as_str(), pd.decimal) {
+            ("Int" | "Float", Some((p, s))) => Want::Decimal(p, s.min(p)),
+            ("Int", None) => Want::Int,
+            ("Float", None) => Want::Float,
+            ("Text", _) => Want::Text,
+            ("Bool", _) => Want::Bool,
+            ("DateTime", _) => Want::Timestamp,
+            ("Json", _) => Want::Json,
+            _ => return None,
+        })
+    }
+}
+
+/// What a provider's column type holds, from how the provider spells it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Family {
+    /// Fits a signed 64-bit integer.
+    Int,
+    /// An unsigned 64-bit or a 128/256-bit integer.
+    WideInt,
+    Float,
+    /// `(precision, scale)` when the type states them.
+    Decimal(Option<(u32, u32)>),
+    Text,
+    Bool,
+    Date,
+    Timestamp,
+    /// Documents, maps and arrays.
+    Json,
+    Bytes,
+    /// Several types (a schemaless field), none, or one this server does not know.
+    Unknown,
+}
+
+fn family(data_type: &str) -> Family {
+    let t = data_type.trim().to_ascii_lowercase();
+    let members: Vec<Family> = t.split('|').map(|m| scalar(m.trim())).collect();
+    match members.split_first() {
+        Some((first, rest)) if rest.iter().all(|m| m == first) => *first,
+        _ => Family::Unknown,
+    }
+}
+
+fn scalar(t: &str) -> Family {
+    use Family::*;
+    // ClickHouse wrappers say nothing about what a value is
+    for wrapper in ["nullable(", "lowcardinality("] {
+        if let Some(inner) = t.strip_prefix(wrapper).and_then(|r| r.strip_suffix(')')) {
+            return scalar(inner.trim());
+        }
+    }
+    let starts = |ps: &[&str]| ps.iter().any(|p| t.starts_with(p));
+    if t.is_empty() || t == "null" || t == "any" || t.starts_with("interval") {
+        Unknown
+    } else if t == "objectid" {
+        Text
+    } else if starts(&["array", "json", "object", "map(", "tuple(", "document"])
+        || t.ends_with("[]")
+        || t.ends_with("array")
+        || t == "list"
+    {
+        Json
+    } else if starts(&["bytea", "blob", "binary", "varbinary", "bytes", "bindata"]) {
+        Bytes
+    } else if starts(&["bool"]) {
+        Bool
+    } else if starts(&["numeric", "decimal"]) {
+        Decimal(precision(t))
+    } else if starts(&["double", "float", "real"]) {
+        Float
+    } else if starts(&[
+        "uint64", "uint128", "uint256", "int128", "int256", "hugeint",
+    ]) {
+        WideInt
+    } else if starts(&[
+        "int",
+        "uint",
+        "bigint",
+        "smallint",
+        "tinyint",
+        "mediumint",
+        "serial",
+        "bigserial",
+        "smallserial",
+        "long",
+    ]) {
+        Int
+    } else if starts(&["timestamp", "datetime", "localdatetime", "zoneddatetime"]) {
+        Timestamp
+    } else if t == "date" || t == "date32" {
+        Date
+    } else if starts(&[
+        "text",
+        "varchar",
+        "character",
+        "char",
+        "nvarchar",
+        "string",
+        "fixedstring",
+        "uuid",
+        "enum",
+        "citext",
+        "clob",
+        "tinytext",
+        "mediumtext",
+        "longtext",
+        "objectid",
+    ]) {
+        Text
+    } else {
+        Unknown
+    }
+}
+
+/// `(precision, scale)` of `numeric(p, s)` / `decimal(p)`, and of ClickHouse's `Decimal32(s)`
+/// (precision 9; 64: 18, 128: 38, 256: 76), when stated.
+fn precision(t: &str) -> Option<(u32, u32)> {
+    let (name, rest) = t.split_once('(')?;
+    let args = rest.strip_suffix(')')?;
+    let bits = [
+        ("decimal32", 9),
+        ("decimal64", 18),
+        ("decimal128", 38),
+        ("decimal256", 76),
+    ];
+    if let Some((_, p)) = bits.iter().find(|(n, _)| name.trim() == *n) {
+        let s = args.trim().parse::<u32>().ok()?;
+        return (s <= *p).then_some((*p, s));
+    }
+    let mut nums = args.split(',').map(|n| n.trim().parse::<u32>());
+    let p = nums.next()?.ok()?;
+    let s = match nums.next() {
+        Some(n) => n.ok()?,
+        None => 0,
+    };
+    (nums.next().is_none() && s <= p).then_some((p, s))
 }
 
 /// Whether the column is known to be unique in some recorded copy of the container. Where the
@@ -334,14 +643,21 @@ mod tests {
         }
     }
 
-    /// crm: customers(id unique, email), orders(id, customer_id, total).
+    /// crm: customers(id unique, email), orders(id, customer_id, total); ids and the total are
+    /// integers, the email text.
     fn crm() -> ConnectorMetadata {
         let mut customers = table("customers", &["email"]);
         customers.fields.insert(0, field("id", true));
+        let mut orders = table("orders", &["id", "customer_id", "total"]);
+        for f in customers.fields.iter_mut().chain(orders.fields.iter_mut()) {
+            if f.name != "email" {
+                f.data_type = "INTEGER".into();
+            }
+        }
         ConnectorMetadata {
             connector_type: "sqlite".into(),
             label: "crm".into(),
-            containers: vec![customers, table("orders", &["id", "customer_id", "total"])],
+            containers: vec![customers, orders],
             ..Default::default()
         }
     }
@@ -390,6 +706,7 @@ mod tests {
         };
         class(&mut def, "Order", &["amount", "customer"]);
         class(&mut def, "Customer", &["email"]);
+        def.property_defs.get_mut("email").unwrap().value_type = "Text".into();
         def.insert_relationship(RelDef {
             name: "placed_by".into(),
             domain: Some("Order".into()),
@@ -472,6 +789,440 @@ mod tests {
 
     fn at(code: &str, i: usize) -> (String, String, Option<usize>) {
         (code.into(), "mappings".into(), Some(i))
+    }
+
+    fn prop(value_type: &str, decimal: Option<(u32, u32)>) -> PropertyDef {
+        PropertyDef {
+            name: "p".into(),
+            value_type: value_type.into(),
+            decimal,
+            ..Default::default()
+        }
+    }
+
+    /// The compatibility matrix: each provider's spelling of a column type against each property
+    /// type. Exact or widening is a fit; narrowing, inexact or another kind breaks; a type the
+    /// column does not state (or several) is unknown.
+    #[test]
+    fn a_column_type_fits_breaks_or_is_unknown_for_each_property_type() {
+        use Fit::*;
+        let int = prop("Int", None);
+        let float = prop("Float", None);
+        let text = prop("Text", None);
+        let boolean = prop("Bool", None);
+        let ts = prop("DateTime", None);
+        let json = prop("Json", None);
+        let money = prop("Float", Some((12, 2)));
+        let cases: &[(&str, &PropertyDef, Fit)] = &[
+            // integers: every provider's spelling
+            ("integer", &int, Fits),
+            ("INTEGER", &int, Fits),
+            ("bigint", &int, Fits),
+            ("Int64", &int, Fits),
+            ("Nullable(Int32)", &int, Fits),
+            ("UInt8", &int, Fits),
+            ("int", &int, Fits),
+            ("long", &int, Fits),
+            ("Long", &int, Fits),
+            ("serial", &int, Fits),
+            // widening
+            ("integer", &float, Fits),
+            ("bigint", &money, Breaks), // 19 digits do not fit 10 before the point
+            ("integer", &prop("Int", Some((20, 0))), Fits),
+            ("numeric(10,2)", &money, Fits),
+            ("numeric(12,2)", &money, Fits),
+            ("Decimal(9, 1)", &money, Fits),
+            ("numeric(14,2)", &money, Breaks), // more digits before the point
+            ("numeric(10,4)", &money, Breaks), // more after it: rounded
+            ("numeric", &money, Unknown),      // no stated precision
+            ("decimal", &money, Unknown),
+            ("numeric(10,0)", &int, Fits),
+            ("numeric(10,2)", &int, Breaks),
+            ("numeric(30,0)", &int, Breaks),
+            ("date", &ts, Fits),
+            ("timestamp with time zone", &ts, Fits),
+            ("DateTime64(3)", &ts, Fits),
+            ("Date", &ts, Fits),
+            // inexact or another kind
+            ("double precision", &money, Breaks),
+            ("REAL", &money, Breaks),
+            ("numeric(10,2)", &float, Fits), // a float property declares the value approximate
+            ("double precision", &int, Breaks),
+            ("double", &float, Fits),
+            ("Float64", &float, Fits),
+            ("text", &int, Breaks),
+            ("varchar(20)", &float, Breaks),
+            ("String", &money, Breaks),
+            ("LowCardinality(String)", &boolean, Breaks),
+            ("boolean", &boolean, Fits),
+            ("Bool", &boolean, Fits),
+            ("boolean", &int, Breaks),
+            ("integer", &text, Breaks),
+            ("text", &text, Fits),
+            ("character varying(40)", &text, Fits),
+            ("string", &text, Fits),
+            ("uuid", &text, Fits),
+            ("Enum8('a' = 1, 'b' = 2)", &text, Fits),
+            ("bytea", &text, Unknown), // no property type holds bytes
+            ("BLOB", &text, Unknown),
+            ("bytea", &int, Breaks),
+            ("jsonb", &json, Fits),
+            ("object", &json, Fits),
+            ("ObjectId", &text, Fits),
+            ("jsonb", &text, Fits), // documents and arrays arrive as their text
+            ("text[]", &text, Fits),
+            ("numeric(40,10)", &text, Fits), // an exact decimal kept as text
+            ("timestamp", &text, Fits),
+            ("double precision", &text, Breaks),
+            ("boolean", &text, Breaks),
+            // ClickHouse: DecimalN(scale), wide integers
+            ("Decimal32(2)", &prop("Float", Some((9, 2))), Fits),
+            ("Decimal64(4)", &money, Breaks), // scale 4 into 2
+            ("Decimal128(2)", &prop("Float", Some((38, 2))), Fits),
+            ("Decimal32(2)", &money, Fits),
+            ("UInt64", &int, Unknown),
+            ("UInt64", &float, Fits),
+            ("Int128", &int, Unknown),
+            ("UInt32", &int, Fits),
+            ("timestamp", &int, Breaks),
+            // dates kept as text (SQLite has no date type): the values decide, not the column
+            ("TEXT", &ts, Unknown),
+            // schemaless: several types, or none
+            ("string|int", &int, Unknown),
+            ("int|long", &int, Fits),
+            ("Null", &int, Unknown),
+            ("Any", &text, Unknown),
+            ("", &int, Unknown),
+            ("Array(Int32)", &int, Breaks),
+            ("geometry", &text, Unknown),
+            // a property type this server does not know is not judged
+            ("text", &prop("Point", None), Fits),
+        ];
+        let wrong: Vec<String> = cases
+            .iter()
+            .filter(|(t, p, want)| fit(t, p) != *want)
+            .map(|(t, p, want)| {
+                format!(
+                    "{t} -> {} {:?}: want {want:?}, got {:?}",
+                    p.value_type,
+                    p.decimal,
+                    fit(t, p)
+                )
+            })
+            .collect();
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// Seeded: any spelling (hostile pieces, wrappers, unions, odd precisions) classifies
+    /// without panicking, the same way every time; a decimal column that fits a decimal property
+    /// fits every wider one; and a union of one type reads as that type.
+    #[test]
+    fn column_types_classify_soundly_whatever_the_spelling_fuzz() {
+        use crate::params::fuzz_support::{Rng, NASTY};
+        let parts = [
+            "int",
+            "numeric",
+            "decimal",
+            "text",
+            "Nullable(",
+            "LowCardinality(",
+            ")",
+            "(",
+            ",",
+            "|",
+            " ",
+            "array",
+            "[]",
+            "18",
+            "38",
+            "0",
+            "-1",
+            "4294967296",
+            "date",
+            "time",
+            "interval",
+            "json",
+            "bool",
+            "double",
+            "uuid",
+            "Point",
+            "any",
+            "null",
+        ];
+        let props = [
+            prop("Int", None),
+            prop("Float", None),
+            prop("Text", None),
+            prop("Bool", None),
+            prop("DateTime", None),
+            prop("Json", None),
+            prop("Float", Some((10, 2))),
+            prop("Int", Some((38, 0))),
+            prop("Float", Some((0, 0))),
+            prop("Float", Some((3, 9))),
+        ];
+        let mut r = Rng(0x7e5_c01d);
+        for _ in 0..20_000 {
+            let mut t = String::new();
+            for _ in 0..r.below(6) {
+                if r.below(4) == 0 {
+                    t.push_str(NASTY[r.below(NASTY.len())]);
+                } else {
+                    t.push_str(parts[r.below(parts.len())]);
+                }
+            }
+            for p in &props {
+                assert_eq!(fit(&t, p), fit(&t, p), "{t:?}");
+            }
+            assert_eq!(
+                fit(&format!("{t}|{t}"), &props[0]),
+                fit(&t, &props[0]),
+                "{t:?}"
+            );
+        }
+        for _ in 0..5_000 {
+            let (p, s) = (r.below(40) as u32, r.below(40) as u32);
+            let (dp, ds) = (r.below(10) as u32, r.below(10) as u32);
+            let col = format!("numeric({p},{s})");
+            if fit(&col, &prop("Float", Some((p, s)))) == Fit::Fits {
+                let wider = prop("Float", Some((p + dp + ds, s + ds)));
+                assert_eq!(fit(&col, &wider), Fit::Fits, "{col} -> {:?}", wider.decimal);
+            }
+        }
+    }
+
+    /// Column types as providers spell them, declared and observed.
+    const DRAFT_TYPES: &[&str] = &[
+        "integer",
+        "bigint",
+        "smallint",
+        "numeric(10,2)",
+        "numeric",
+        "double precision",
+        "real",
+        "text",
+        "character varying(40)",
+        "boolean",
+        "date",
+        "timestamp with time zone",
+        "timestamp without time zone",
+        "jsonb",
+        "json",
+        "uuid",
+        "bytea",
+        "text[]",
+        "integer[]",
+        "interval",
+        "INTEGER",
+        "TEXT",
+        "REAL",
+        "BLOB",
+        "NUMERIC",
+        "Int64",
+        "UInt8",
+        "Float64",
+        "Decimal(18, 4)",
+        "String",
+        "Nullable(String)",
+        "LowCardinality(String)",
+        "DateTime",
+        "DateTime64(3)",
+        "Date",
+        "Array(Int32)",
+        "Bool",
+        "Enum8('a' = 1)",
+        "Decimal64(4)",
+        "UInt64",
+        // the MongoDB and Neo4j spellings from here on are observed, not declared
+        "Int32",
+        "Int64|String",
+        "String",
+        "Double",
+        "Decimal128",
+        "Boolean",
+        "ObjectId",
+        "Timestamp",
+        "Object",
+        "Array",
+        "Long",
+        "Double|Long",
+        "StringArray",
+        "LocalDateTime",
+        "Point",
+        "Null",
+        "Any",
+    ];
+
+    /// What the draft makes of a source is never refused by the column-type check: for every
+    /// type spelling a provider records, the property type the draft gives the column holds it.
+    #[test]
+    fn a_drafted_ontology_never_breaks_its_own_column_types() {
+        let types = DRAFT_TYPES;
+        let schemaless = types.iter().position(|t| *t == "Int32").unwrap();
+        let meta = ConnectorMetadata {
+            connector_type: "postgres".into(),
+            label: "crm".into(),
+            containers: vec![ContainerInfo {
+                name: "everything".into(),
+                fields: types
+                    .iter()
+                    .enumerate()
+                    .map(|(i, t)| FieldInfo {
+                        name: format!("c{i}"),
+                        data_type: t.to_string(),
+                        nullable: true,
+                        provenance: if i >= schemaless {
+                            aikoql_ingestion::Provenance::Observed
+                        } else {
+                            Default::default()
+                        },
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let draft = aikoql_ingestion::definition_from_sources(
+            &[aikoql_ingestion::SourceInput {
+                name: "crm",
+                kind: "postgres",
+                meta: &meta,
+            }],
+            &[],
+        );
+        let props =
+            crate::helpers::parse_properties(&json!({"properties": draft.definition})).unwrap();
+        let def = OntologyDef::from_property_map(&props).unwrap();
+        let broken: Vec<String> = meta.containers[0]
+            .fields
+            .iter()
+            .filter_map(|f| {
+                let pd = def.property_defs.get(&f.name)?;
+                (fit(&f.data_type, pd) == Fit::Breaks)
+                    .then(|| format!("{} -> {} {:?}", f.data_type, pd.value_type, pd.decimal))
+            })
+            .collect();
+        assert!(broken.is_empty(), "{broken:#?}");
+        let found = run(vec![(sqlite_source("crm", None), Some(meta))], None, &def);
+        assert!(
+            !found.iter().any(|(c, _, _)| c == "ONT-MAP-005"),
+            "{found:?}"
+        );
+    }
+
+    /// Seeded: two sources with a same-named column of different types (an integer `id` in one, a
+    /// text one in the other). The draft gives the property one type, widening with a warning;
+    /// its own mappings never break that type, so drafting from several sources still publishes.
+    #[test]
+    fn a_draft_from_sources_that_disagree_never_breaks_its_own_types() {
+        let mut rng = crate::params::fuzz_support::Rng(0x0d5_c0de);
+        let mut pairs = vec![
+            ("integer", "ObjectId"),
+            ("Long", "String"),
+            ("integer", "text"),
+        ];
+        for _ in 0..300 {
+            let a = DRAFT_TYPES[rng.below(DRAFT_TYPES.len())];
+            let b = DRAFT_TYPES[rng.below(DRAFT_TYPES.len())];
+            pairs.push((a, b));
+        }
+        let meta = |kind: &str, t: &str| ConnectorMetadata {
+            connector_type: kind.into(),
+            label: kind.into(),
+            containers: vec![ContainerInfo {
+                name: format!("{kind}_things"),
+                fields: vec![FieldInfo {
+                    name: "id".into(),
+                    data_type: t.to_string(),
+                    nullable: true,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut checked = 0;
+        for (a, b) in pairs {
+            let (ma, mb) = (meta("postgres", a), meta("mongodb", b));
+            let draft = aikoql_ingestion::definition_from_sources(
+                &[
+                    aikoql_ingestion::SourceInput {
+                        name: "pg",
+                        kind: "postgres",
+                        meta: &ma,
+                    },
+                    aikoql_ingestion::SourceInput {
+                        name: "mongo",
+                        kind: "mongodb",
+                        meta: &mb,
+                    },
+                ],
+                &[],
+            );
+            let props =
+                crate::helpers::parse_properties(&json!({"properties": draft.definition})).unwrap();
+            let def = OntologyDef::from_property_map(&props).unwrap();
+            let Some(pd) = def.property_defs.get("id") else {
+                continue;
+            };
+            if (a, b) == ("integer", "text") {
+                assert_eq!(pd.value_type, "Text", "disagreeing types widen to text");
+            }
+            let found = run(
+                vec![
+                    (sqlite_source("pg", None), Some(ma.clone())),
+                    (sqlite_source("mongo", None), Some(mb.clone())),
+                ],
+                None,
+                &def,
+            );
+            assert!(
+                !found.iter().any(|(c, _, _)| c == "ONT-MAP-005"),
+                "{a} + {b} as {} {:?}: {found:?}",
+                pd.value_type,
+                pd.decimal
+            );
+            checked += 1;
+        }
+        assert!(checked >= 280, "only {checked} pairs drafted an id");
+    }
+
+    /// A save refuses a new mapping whose column cannot hold the property, and warns where the
+    /// column's type does not say; a renamed and a passed-through column are both read.
+    #[test]
+    fn a_mapped_column_of_another_type_is_found() {
+        let mut def = shop();
+        let mut crm = crm();
+        crm.containers[1].fields[2].data_type = "text".into(); // orders.total
+        let src = || vec![(sqlite_source("crm", None), Some(crm.clone()))];
+        assert_eq!(run(src(), None, &def), vec![at("ONT-MAP-005", 1)]);
+        crm.containers[1].fields[2].data_type = "string|int".into();
+        let src = || vec![(sqlite_source("crm", None), Some(crm.clone()))];
+        assert_eq!(run(src(), None, &def), vec![at("ONT-MAP-006", 1)]);
+        // a column the map does not rename is read under its own name
+        def.classes
+            .get_mut("Order")
+            .unwrap()
+            .properties
+            .push("total".into());
+        def.property_defs.insert("total".into(), prop("Bool", None));
+        def.mappings[1].property_map.remove("total");
+        assert_eq!(run(crm_source(), None, &def), vec![at("ONT-MAP-005", 1)]);
+        // an integer column alone in a text property: stored as a number, so refused
+        def.property_defs.insert("total".into(), prop("Text", None));
+        assert_eq!(run(crm_source(), None, &def), vec![at("ONT-MAP-005", 1)]);
+        // the property also filled from a text column holds mixed values, as a draft widening
+        // disagreeing sources to text makes it: the values decide
+        def.classes
+            .get_mut("Customer")
+            .unwrap()
+            .properties
+            .push("total".into());
+        def.mappings[0]
+            .property_map
+            .insert("email".into(), "total".into());
+        assert_eq!(run(crm_source(), None, &def), vec![at("ONT-MAP-006", 1)]);
     }
 
     #[test]
@@ -590,8 +1341,10 @@ mod tests {
 
     #[test]
     fn any_source_of_the_kind_may_hold_the_container() {
+        let mut invoices = table("invoices", &["id"]);
+        invoices.fields[0].data_type = "integer".into();
         let shop_db = ConnectorMetadata {
-            containers: vec![table("invoices", &["id"])],
+            containers: vec![invoices],
             ..crm()
         };
         let mut def = shop();
@@ -759,6 +1512,110 @@ mod tests {
             });
             let out = save(&k, &unknown, None).expect("saved");
             assert!(warnings(&out).contains("ONT-MAP-003"), "{out}");
+        });
+    }
+
+    /// A mapping the save leaves as it was is still judged anew when the property it fills
+    /// changes type: retyping `customer` to a boolean under an integer column is refused.
+    #[test]
+    fn retyping_a_mapped_property_is_checked_against_its_column() {
+        let _serial = crate::http::ontology_serial();
+        let k = kernel();
+        with_test_sources(vec![sqlite_source("crm", None)], vec![], || {
+            record_snapshot(&k, &sqlite_source("crm", None), &crm()).unwrap();
+            let out = save(&k, &shop(), None).expect("saved");
+            let v = out["version"].as_u64().unwrap();
+            let mut retyped = shop();
+            retyped
+                .property_defs
+                .get_mut("customer")
+                .unwrap()
+                .value_type = "Bool".into();
+            let err = save(&k, &retyped, Some(v)).expect_err("refused");
+            assert!(err.contains("ONT-MAP-005"), "{err}");
+            // an unrelated edit under the same columns still saves
+            let mut edited = shop();
+            edited.classes.get_mut("Order").unwrap().description = Some("an order".into());
+            save(&k, &edited, Some(v)).expect("an unrelated edit saves");
+        });
+    }
+
+    /// A metric is defined and checked, not computed: a query that names one where a class goes
+    /// is refused with a code that says so, never answered with no rows.
+    #[test]
+    fn a_query_naming_a_metric_is_refused_not_answered_empty() {
+        let _serial = crate::http::ontology_serial();
+        let k = kernel();
+        use aikoql_kernel::knowledge::definitions::{TermAlias, TermDef};
+        let mut def = shop();
+        def.metrics[0].aliases.push(TermAlias {
+            text: "Sales".into(),
+            ..Default::default()
+        });
+        def.terms.push(TermDef {
+            id: "turnover".into(),
+            label: "Turnover".into(),
+            aliases: vec![],
+            description: None,
+            refers_to: SemanticRef::Metric("revenue".into()),
+            locale: None,
+            domain: None,
+            evidence_refs: vec![],
+            status: DefinitionStatus::Draft,
+        });
+        save(&k, &def, None).expect("saved");
+        let empty = crate::OntologyRegistry::empty();
+        let alice = Subject::with_roles("alice", &["admin"]);
+        let ask = |q: &str| {
+            crate::http::aikoql_endpoint(
+                &k,
+                q,
+                &alice,
+                None,
+                &empty,
+                crate::semantic_query::Mode::Semantic,
+            )
+        };
+        let e = ask("MATCH revenue RETURN *").expect_err("a metric is not a class");
+        assert!(e.contains("AIKOQL1053") && e.contains("revenue"), "{e}");
+        assert!(e.contains("not computed"), "{e}");
+        // by its name, an alias, or a term that means it
+        for name in ["Revenue", "Sales", "Turnover"] {
+            let e = ask(&format!("MATCH {name} RETURN *")).expect_err(name);
+            assert!(e.contains("AIKOQL1053") && e.contains(name), "{e}");
+        }
+        // a type nothing names is still read by its name, as before
+        assert!(ask("MATCH some_table RETURN *").is_ok());
+    }
+
+    /// Rediscovery publishes through the same server checks a save runs: a discovered mapping to
+    /// a container the source's recorded schema does not have is reported. Discovery describes
+    /// what is stored, so it is a warning there, never a refusal.
+    #[test]
+    fn rediscovery_reports_what_the_server_checks_find() {
+        let _serial = crate::http::ontology_serial();
+        let k = kernel();
+        with_test_sources(vec![sqlite_source("crm", None)], vec![], || {
+            record_snapshot(&k, &sqlite_source("crm", None), &crm()).unwrap();
+            let mut r = aikoql_kernel::RememberRequest::create(
+                aikoql_kernel::KnowledgeContext::new(Subject::with_roles("alice", &["admin"])),
+                aikoql_kernel::Metadata {
+                    type_name: "invoices".into(),
+                    tenant: None,
+                    schema_version: 1,
+                    tags: vec!["source:crm".into()],
+                },
+            );
+            r.properties
+                .insert("total".into(), aikoql_kernel::Value::Int(3));
+            k.remember(r).unwrap();
+            let out = crate::tools::tool_discover_ontology(
+                &k,
+                &json!({"subject": "alice", "roles": ["admin"]}),
+            )
+            .expect("rediscovery publishes");
+            assert_eq!(out["saved"], true, "{out}");
+            assert!(warnings(&out).contains("ONT-MAP-001"), "{out}");
         });
     }
 
@@ -1257,8 +2114,19 @@ mod tests {
                 review(admin(None), ReviewKind::RequestReview).unwrap(),
                 "review_required"
             );
+            let before = governed(&k);
+            let (head, _) = crate::http::active_ontology_for(&k, None).unwrap();
             let bob = Subject::with_roles("bob", &["ontology-reviewer"]);
             assert_eq!(review(bob, ReviewKind::Approve).unwrap(), "approved");
+            // an approved mapping proposal is recorded, never published: no version, impact or
+            // publication decision follows from it
+            let (after, _) = crate::http::active_ontology_for(&k, None).unwrap();
+            assert_eq!(
+                (after.version, &after.properties),
+                (head.version, &head.properties)
+            );
+            let now = governed(&k);
+            assert_eq!((now[0], now[1]), (before[0], before[1]));
         });
     }
 

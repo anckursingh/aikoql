@@ -1,0 +1,86 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.50s
+     Running tests/semantic_join.rs (target/debug/deps/semantic_join-aabe2731fcc1e11b)
+
+running 3 tests
+test every_right_source_matches_on_its_own_column ... FAILED
+test a_left_row_is_unmatched_only_when_no_source_matches ... FAILED
+test a_hidden_column_in_any_right_source_refuses_the_join ... FAILED
+
+failures:
+
+---- every_right_source_matches_on_its_own_column stdout ----
+
+thread 'every_right_source_matches_on_its_own_column' (33551269) panicked at crates/runtime/tests/semantic_join.rs:117:5:
+assertion `left == right` failed
+  left: [("o1", Some("crm_customers")), ("o4", Some("crm_customers"))]
+ right: [("o1", Some("crm_customers")), ("o2", Some("shop_clients")), ("o4", Some("crm_customers")), ("o4", Some("shop_clients"))]
+
+---- a_left_row_is_unmatched_only_when_no_source_matches stdout ----
+
+thread 'a_left_row_is_unmatched_only_when_no_source_matches' (33551268) panicked at crates/runtime/tests/semantic_join.rs:134:5:
+assertion `left == right` failed
+  left: [("o1", Some("crm_customers")), ("o2", None), ("o3", None), ("o4", Some("crm_customers"))]
+ right: [("o1", Some("crm_customers")), ("o2", Some("shop_clients")), ("o3", None), ("o4", Some("crm_customers")), ("o4", Some("shop_clients"))]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- a_hidden_column_in_any_right_source_refuses_the_join stdout ----
+
+thread 'a_hidden_column_in_any_right_source_refuses_the_join' (33551267) panicked at crates/runtime/tests/semantic_join.rs:176:18:
+Ok(Joined([(KnowledgeObject { koid: KOID(00000000271000000005000000c0ffee), version: 1, commit_ts: 655360005, metadata: Metadata { type_name: "crm_orders", tenant: None, schema_version: 1, tags: [] }, properties: {"buyer": Text("c1"), "order_no": Text("o1")}, semantic: None, relationships: [], event_refs: [EventRef { seq: 6, kind: Created, commit_ts: 655360005 }], security: SecurityDescriptor { owner: "root", acl: [AclEntry { principal: "bob", action: Read, effect: Allow }], classification: None }, lifecycle: Lifecycle { state: Draft, origin: Human }, extensions: {"authority": Text("human_approved"), "epistemic_status": Text("asserted"), "salience": Float(1.0), "scope": Text("user")} }, Some(KnowledgeObject { koid: KOID(00000000271000000001000000c0ffee), version: 1, commit_ts: 655360001, metadata: Metadata { type_name: "crm_customers", tenant: None, schema_version: 1, tags: [] }, properties: {"cust_id": Text("c1"), "full_name": Text("Ann")}, semantic: None, relationships: [], event_refs: [EventRef { seq: 2, kind: Created, commit_ts: 655360001 }], security: SecurityDescriptor { owner: "root", acl: [AclEntry { principal: "bob", action: Read, effect: Allow }], classification: None }, lifecycle: Lifecycle { state: Draft, origin: Human }, extensions: {"authority": Text("human_approved"), "epistemic_status": Text("asserted"), "salience": Float(1.0), "scope": Text("user")} })), (KnowledgeObject { koid: KOID(00000000271000000006000000c0ffee), version: 1, commit_ts: 655360006, metadata: Metadata { type_name: "crm_orders", tenant: None, schema_version: 1, tags: [] }, properties: {"buyer": Text("s2"), "order_no": Text("o2")}, semantic: None, relationships: [], event_refs: [EventRef { seq: 7, kind: Created, commit_ts: 655360006 }], security: SecurityDescriptor { owner: "root", acl: [AclEntry { principal: "bob", action: Read, effect: Allow }], classification: None }, lifecycle: Lifecycle { state: Draft, origin: Human }, extensions: {"authority": Text("human_approved"), "epistemic_status": Text("asserted"), "salience": Float(1.0), "scope": Text("user")} }, None), (KnowledgeObject { koid: KOID(00000000271000000007000000c0ffee), version: 1, commit_ts: 655360007, metadata: Metadata { type_name: "crm_orders", tenant: None, schema_version: 1, tags: [] }, properties: {"buyer": Text("c9"), "order_no": Text("o3")}, semantic: None, relationships: [], event_refs: [EventRef { seq: 8, kind: Created, commit_ts: 655360007 }], security: SecurityDescriptor { owner: "root", acl: [AclEntry { principal: "bob", action: Read, effect: Allow }], classification: None }, lifecycle: Lifecycle { state: Draft, origin: Human }, extensions: {"authority": Text("human_approved"), "epistemic_status": Text("asserted"), "salience": Float(1.0), "scope": Text("user")} }, None), (KnowledgeObject { koid: KOID(00000000271000000008000000c0ffee), version: 1, commit_ts: 655360008, metadata: Metadata { type_name: "crm_orders", tenant: None, schema_version: 1, tags: [] }, properties: {"buyer": Text("both"), "order_no": Text("o4")}, semantic: None, relationships: [], event_refs: [EventRef { seq: 9, kind: Created, commit_ts: 655360008 }], security: SecurityDescriptor { owner: "root", acl: [AclEntry { principal: "bob", action: Read, effect: Allow }], classification: None }, lifecycle: Lifecycle { state: Draft, origin: Human }, extensions: {"authority": Text("human_approved"), "epistemic_status": Text("asserted"), "salience": Float(1.0), "scope": Text("user")} }, Some(KnowledgeObject { koid: KOID(00000000271000000002000000c0ffee), version: 1, commit_ts: 655360002, metadata: Metadata { type_name: "crm_customers", tenant: None, schema_version: 1, tags: [] }, properties: {"cust_id": Text("both"), "full_name": Text("Crm twin")}, semantic: None, relationships: [], event_refs: [EventRef { seq: 3, kind: Created, commit_ts: 655360002 }], security: SecurityDescriptor { owner: "root", acl: [AclEntry { principal: "bob", action: Read, effect: Allow }], classification: None }, lifecycle: Lifecycle { state: Draft, origin: Human }, extensions: {"authority": Text("human_approved"), "epistemic_status": Text("asserted"), "salience": Float(1.0), "scope": Text("user")} }))]))
+
+
+failures:
+    a_hidden_column_in_any_right_source_refuses_the_join
+    a_left_row_is_unmatched_only_when_no_source_matches
+    every_right_source_matches_on_its_own_column
+
+test result: FAILED. 0 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+error: test failed, to rerun pass `-p aikoql-runtime --test semantic_join`
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.09s
+     Running tests/semantic_resolution.rs (target/debug/deps/semantic_resolution-18887b0d11fb2c28)
+
+running 18 tests
+test each_plan_reports_the_mapping_it_reads ... ok
+test filter_names_are_physical ... ok
+test an_unmapped_name_passes_through ... ok
+test a_row_reads_in_canonical_names ... ok
+test a_column_a_canonical_name_shadows_is_kept_apart ... ok
+test a_physical_type_compiles_as_written ... ok
+test aggregates_over_several_sources_are_refused ... ok
+test projected_names_are_physical ... ok
+test grouped_names_are_physical ... ok
+test sort_names_are_physical ... ok
+test a_term_compiles_like_its_class ... ok
+test the_compile_names_the_ontology_version ... ok
+test the_left_join_key_is_physical ... ok
+test one_source_keeps_its_limit ... ok
+test several_sources_share_one_order_and_limit ... ok
+test a_class_on_both_sides ... FAILED
+test a_class_on_the_right_joins_every_source ... FAILED
+test projection_keeps_every_value ... ok
+
+failures:
+
+---- a_class_on_both_sides stdout ----
+
+thread 'a_class_on_both_sides' (33551290) panicked at crates/compiler/tests/semantic_resolution.rs:570:9:
+[Scan { type_name: "crm_customers", subject: "alice", roles: ["viewer"], tenant: Some("acme") }, Join { right_type: "Customer", on_left: "cust_id", on_right: "key", kind: Inner, also: [] }]
+
+---- a_class_on_the_right_joins_every_source stdout ----
+
+thread 'a_class_on_the_right_joins_every_source' (33551291) panicked at crates/compiler/tests/semantic_resolution.rs:536:9:
+assertion `left == right` failed: MATCH crm_orders JOIN Customer ON buyer == key RETURN *
+  left: ("Customer", "key", [])
+ right: ("crm_customers", "cust_id", [("shop_clients", "client_no")])
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    a_class_on_both_sides
+    a_class_on_the_right_joins_every_source
+
+test result: FAILED. 16 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p aikoql-compiler --test semantic_resolution`
+EXIT=101

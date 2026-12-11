@@ -59,11 +59,14 @@ fn publish(
             policy_version: 1,
             rationale: Some("acme's own reasons".into()),
             evidence: vec![],
+            evidence_versions: Default::default(),
+            expected_policy_generation: None,
             proposal: None,
         },
         dependents: vec![],
         dependents_truncated: false,
         rolled_back_from: None,
+        idempotency_key: None,
     })
     .unwrap()
 }

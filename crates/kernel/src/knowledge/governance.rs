@@ -24,12 +24,166 @@ pub const DECISION_TYPE: &str = "aikoql:decision";
 /// A certification of one ontology element.
 pub const CERTIFICATION_TYPE: &str = "aikoql:certification";
 
-/// Whether objects of `ty` are written only by publication.
+/// A governance policy: the rules a decision is made under, one immutable version at a time.
+pub const GOVERNANCE_POLICY_TYPE: &str = "aikoql:governance-policy";
+
+/// The authoritative active version of one ontology: one record per (tenant, namespace,
+/// ontology), moved only by publication. Its history is the ontology's activation log.
+pub const ACTIVE_ONTOLOGY_TYPE: &str = "aikoql:active-ontology";
+
+/// Whether objects of `ty` are written only by publication (or, for governance policies, only by
+/// the kernel's policy operations).
 pub fn is_governed_type(ty: &str) -> bool {
     matches!(
         ty,
-        ONTOLOGY_TYPE | IMPACT_TYPE | DECISION_TYPE | CERTIFICATION_TYPE
+        ONTOLOGY_TYPE
+            | IMPACT_TYPE
+            | DECISION_TYPE
+            | CERTIFICATION_TYPE
+            | GOVERNANCE_POLICY_TYPE
+            | ACTIVE_ONTOLOGY_TYPE
     )
+}
+
+/// The id of the active-version record of `ontology` in `namespace` and `tenant`: the canonical
+/// identity `tenant + namespace + ontology`.
+pub fn active_pointer_koid(tenant: Option<&str>, namespace: &str, ontology: &KOID) -> KOID {
+    super::proposal::content_koid(
+        "aikoql:active-ontology/1",
+        &[
+            &super::proposal::tenant_bytes(tenant),
+            namespace.as_bytes(),
+            &ontology.0,
+        ],
+    )
+}
+
+/// The authoritative active version of an ontology, as its active-version record names it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActiveOntology {
+    pub pointer: KOID,
+    pub ontology: KOID,
+    pub namespace: String,
+    pub version: u64,
+    pub semantic_version: String,
+    /// How the version became active: "publish" or "rollback".
+    pub transition: String,
+    pub decision: KOID,
+    /// The record's own version: one per activation.
+    pub generation: u64,
+}
+
+impl ActiveOntology {
+    /// The active version a stored active-version record names; a malformed record is refused.
+    pub fn of(ko: &KnowledgeObject) -> KResult<ActiveOntology> {
+        let p = &ko.properties;
+        let bad = || refusal(&ko.koid);
+        let id = |k: &str| {
+            text(p, k)
+                .and_then(|h| KOID::from_hex(&h).ok())
+                .ok_or_else(bad)
+        };
+        Ok(ActiveOntology {
+            pointer: ko.koid,
+            ontology: id("ontology")?,
+            namespace: text(p, "namespace").ok_or_else(bad)?,
+            version: match p.get("version") {
+                Some(Value::Int(v)) if *v > 0 => *v as u64,
+                _ => return Err(bad()),
+            },
+            semantic_version: text(p, "semantic_version").ok_or_else(bad)?,
+            transition: text(p, "transition").ok_or_else(bad)?,
+            decision: id("decision")?,
+            generation: ko.version,
+        })
+    }
+}
+
+/// One governance policy version, as a decision or a proposal names it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PolicyRef {
+    pub policy_id: String,
+    /// The tenant the policy belongs to; `None` is the untenanted scope.
+    pub scope: Option<String>,
+    /// Assigned by the kernel; it rises only when the definition changes.
+    pub policy_version: u64,
+    /// SHA-256 of the canonical definition.
+    pub policy_digest: String,
+    /// The policy record's version: it rises on every change, retirement included. 0 is a
+    /// built-in policy no one has deployed in this scope.
+    pub generation: u64,
+}
+
+impl PolicyRef {
+    pub(crate) fn to_value(&self) -> Value {
+        let mut m = BTreeMap::new();
+        m.insert("policy_id".into(), Value::Text(self.policy_id.clone()));
+        m.insert(
+            "policy_version".into(),
+            Value::Int(self.policy_version as i64),
+        );
+        m.insert(
+            "policy_digest".into(),
+            Value::Text(self.policy_digest.clone()),
+        );
+        m.insert(
+            "expected_policy_generation".into(),
+            Value::Int(self.generation as i64),
+        );
+        Value::Map(m)
+    }
+
+    /// The policy a stored map names: `None` unless every field is well formed.
+    pub fn from_value(v: &Value, scope: Option<&str>) -> Option<PolicyRef> {
+        let Value::Map(m) = v else { return None };
+        let int = |k: &str| match m.get(k) {
+            Some(Value::Int(i)) if *i >= 0 => Some(*i as u64),
+            _ => None,
+        };
+        Some(PolicyRef {
+            policy_id: match m.get("policy_id") {
+                Some(Value::Text(t)) => t.clone(),
+                _ => return None,
+            },
+            scope: scope.map(String::from),
+            policy_version: int("policy_version")?,
+            policy_digest: match m.get("policy_digest") {
+                Some(Value::Text(t)) => t.clone(),
+                _ => return None,
+            },
+            generation: int("expected_policy_generation")?,
+        })
+    }
+}
+
+/// The stable id of the policy `policy_id` in `scope`.
+pub fn policy_koid(scope: Option<&str>, policy_id: &str) -> KOID {
+    super::proposal::content_koid(
+        "aikoql:governance-policy/1",
+        &[&super::proposal::tenant_bytes(scope), policy_id.as_bytes()],
+    )
+}
+
+/// SHA-256 of a policy definition's canonical encoding (maps are key-ordered).
+pub fn policy_digest(definition: &Value) -> String {
+    Sha256::digest(super::codec::encode_value(definition))
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// The definition of a built-in policy, in force wherever no one deployed its id.
+pub(crate) fn builtin_policy(policy_id: &str) -> Option<Value> {
+    match policy_id {
+        DIRECT_POLICY | REVIEW_POLICY | CERTIFICATION_POLICY | DISCOVERY_POLICY => {
+            Some(Value::Map(
+                [("builtin".to_string(), Value::Text(policy_id.into()))]
+                    .into_iter()
+                    .collect(),
+            ))
+        }
+        _ => None,
+    }
 }
 
 /// Something outside the ontology that uses it: a saved query, view, report, agent or program.
@@ -53,6 +207,14 @@ pub struct DecisionInput {
     pub rationale: Option<String>,
     /// The objects the decision rests on (proposals, evidence, a prior version).
     pub evidence: Vec<KOID>,
+    /// The version each piece of evidence was checked at, where the caller checked it earlier; a
+    /// publication is refused (`ONT-GOV-010`) if it is no longer the current one. Evidence not
+    /// named here is pinned when the publication starts.
+    pub evidence_versions: BTreeMap<KOID, u64>,
+    /// The policy generation the decision was validated against; a publication is refused
+    /// (`ONT-GOV-011`) once the policy changed. `None` takes the generation current when the
+    /// publication starts; the kernel checks it again under the write lock.
+    pub expected_policy_generation: Option<u64>,
     /// The term proposal an `adopt` decision puts into the ontology.
     pub proposal: Option<KOID>,
 }
@@ -75,6 +237,9 @@ pub struct Publication {
     pub dependents_truncated: bool,
     /// The version whose content a rollback reinstates.
     pub rolled_back_from: Option<u64>,
+    /// A retry of a publication under the same key and body returns the first outcome; under the
+    /// same key with another body it is refused.
+    pub idempotency_key: Option<String>,
 }
 
 impl Publication {
@@ -100,17 +265,22 @@ impl Publication {
                 policy_version: 1,
                 rationale: None,
                 evidence: vec![],
+                evidence_versions: BTreeMap::new(),
+                expected_policy_generation: None,
                 proposal: None,
             },
             dependents: vec![],
             dependents_truncated: false,
             rolled_back_from: None,
+            idempotency_key: None,
         }
     }
 }
 
 /// The policy of a save that takes effect at once.
 pub const DIRECT_POLICY: &str = "direct";
+/// The policy of a version discovery publishes from the stored objects.
+pub const DISCOVERY_POLICY: &str = "discovery";
 
 /// What a publication stored.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -120,6 +290,8 @@ pub struct Published {
     pub semantic_version: String,
     pub impact: KOID,
     pub decision: KOID,
+    /// The ontology's active-version record, which this publication moved.
+    pub active: KOID,
 }
 
 /// The edge from a decision or a certification to the object it is about.
@@ -333,6 +505,83 @@ pub(crate) trait SealReads {
     fn referrers(&self, koid: &KOID, rel: &str) -> KResult<Vec<KOID>>;
 }
 
+fn policy_not_in_force(koid: &KOID) -> KError {
+    diagnostic_at("ONT-GOV-011", Some(koid), "record")
+}
+
+/// The version of the governance policy `policy_id` in force in `scope`: its deployed active
+/// version, or its built-in definition (generation 0) where no one deployed that id. A retired or
+/// unknown policy is not in force (`ONT-GOV-011`).
+pub(crate) fn policy_in_force(
+    reads: &dyn SealReads,
+    scope: Option<&str>,
+    policy_id: &str,
+) -> KResult<PolicyRef> {
+    let koid = policy_koid(scope, policy_id);
+    match reads.head(&koid)? {
+        Some(h) => {
+            let active = h.lifecycle.state != crate::LifecycleState::Deleted
+                && text(&h.properties, "state").as_deref() == Some(POLICY_ACTIVE)
+                && h.metadata.tenant.as_deref() == scope;
+            let version = match h.properties.get("policy_version") {
+                Some(Value::Int(v)) if *v > 0 => *v as u64,
+                _ => return Err(policy_not_in_force(&koid)),
+            };
+            match (active, text(&h.properties, "policy_digest")) {
+                (true, Some(digest)) => Ok(PolicyRef {
+                    policy_id: policy_id.into(),
+                    scope: scope.map(String::from),
+                    policy_version: version,
+                    policy_digest: digest,
+                    generation: h.version,
+                }),
+                _ => Err(policy_not_in_force(&koid)),
+            }
+        }
+        None => builtin_policy(policy_id)
+            .map(|d| PolicyRef {
+                policy_id: policy_id.into(),
+                scope: scope.map(String::from),
+                policy_version: 1,
+                policy_digest: policy_digest(&d),
+                generation: 0,
+            })
+            .ok_or_else(|| policy_not_in_force(&koid)),
+    }
+}
+
+/// The state of a policy version decisions may be made under.
+pub(crate) const POLICY_ACTIVE: &str = "active";
+/// The state of a retired policy.
+pub(crate) const POLICY_RETIRED: &str = "retired";
+
+/// Stamps the policy in force on a decision or certification sealed now, refusing it
+/// (`ONT-GOV-011`) when the caller validated against another generation.
+fn stamp_policy(
+    props: &mut PropertyMap,
+    reads: &dyn SealReads,
+    scope: Option<&str>,
+    policy_id: &str,
+) -> KResult<()> {
+    let now = policy_in_force(reads, scope, policy_id)?;
+    match props.remove("expected_policy_generation") {
+        None => {}
+        Some(Value::Int(g)) if g >= 0 && g as u64 == now.generation => {}
+        Some(_) => return Err(policy_not_in_force(&policy_koid(scope, policy_id))),
+    }
+    props.insert("policy".into(), Value::Text(policy_id.into()));
+    props.insert(
+        "policy_version".into(),
+        Value::Int(now.policy_version as i64),
+    );
+    props.insert("policy_digest".into(), Value::Text(now.policy_digest));
+    props.insert(
+        "policy_generation".into(),
+        Value::Int(now.generation as i64),
+    );
+    Ok(())
+}
+
 fn text(props: &PropertyMap, key: &str) -> Option<String> {
     match props.get(key) {
         Some(Value::Text(t)) => Some(t.clone()),
@@ -386,7 +635,8 @@ pub(crate) fn seal(
         }
     };
     let (o, i, d) = (one(ONTOLOGY_TYPE)?, one(IMPACT_TYPE)?, one(DECISION_TYPE)?);
-    if batch.len() != 3 || batch[i].head.is_some() || batch[d].head.is_some() {
+    let a = one(ACTIVE_ONTOLOGY_TYPE)?;
+    if batch.len() != 4 || batch[i].head.is_some() || batch[d].head.is_some() {
         return Err(refusal(&first));
     }
     let (koid, cur_v, version) = (batch[o].koid, batch[o].cur_v, batch[o].cur_v + 1);
@@ -399,6 +649,23 @@ pub(crate) fn seal(
 
     // the change, from the head read under the write lock
     let mut new = OntologyDef::from_property_map(batch[o].props)?;
+    // the canonical identity is tenant + namespace + ontology: one active-version record each
+    let namespace = new.namespace.clone();
+    if batch[a].koid != active_pointer_koid(batch[o].tenant, &namespace, &koid)
+        || batch[a].tenant != batch[o].tenant
+    {
+        return Err(refusal(&koid));
+    }
+    if let Some(h) = batch[o].head {
+        let stored = text(&h.properties, "namespace");
+        if stored
+            .as_deref()
+            .unwrap_or(crate::knowledge::ontology::DEFAULT_NAMESPACE)
+            != namespace
+        {
+            return Err(diagnostic_at("ONT-GOV-012", Some(&koid), "namespace"));
+        }
+    }
     // certification is recorded by a reviewer (`Kernel::certify`), never claimed in a definition
     if new.metrics.iter().any(|m| m.certification.is_some()) {
         for m in &mut new.metrics {
@@ -483,7 +750,10 @@ pub(crate) fn seal(
     impact.insert("diagnostics".into(), Value::List(codes));
 
     let actor = batch[d].actor.to_string();
+    let scope = batch[d].tenant;
     let decision = &mut *batch[d].props;
+    let policy = text(decision, "policy").ok_or_else(|| refusal(&koid))?;
+    stamp_policy(decision, reads, scope, &policy)?;
     decision.insert("actor".into(), Value::Text(actor));
     decision.insert("target_version".into(), Value::Int(version as i64));
     decision.insert("semantic_version".into(), semantic_text);
@@ -499,6 +769,14 @@ pub(crate) fn seal(
             .collect::<KResult<_>>()?,
         Some(_) => return Err(refusal(&koid)),
     };
+    // the digest names each piece of evidence at the version the decision pinned
+    if let Some(Value::Map(pins)) = decision.get("evidence_versions") {
+        for id in evidence.iter_mut() {
+            if let Some(Value::Int(v)) = pins.get(id.as_str()) {
+                *id = format!("{id}@{v}");
+            }
+        }
+    }
     evidence.sort();
     let mut h = Sha256::new();
     for part in [hex.as_str(), &version.to_string(), &semantic.to_string()] {
@@ -511,6 +789,21 @@ pub(crate) fn seal(
     }
     let digest: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
     decision.insert("evidence_digest".into(), Value::Text(digest));
+
+    let rollback = text(batch[d].props, "kind").as_deref() == Some("rollback")
+        || batch[i].props.contains_key("rolled_back_from");
+    let decision_hex = batch[d].koid.to_hex();
+    let active = &mut *batch[a].props;
+    active.insert("ontology".into(), Value::Text(hex));
+    active.insert("namespace".into(), Value::Text(namespace));
+    active.insert("version".into(), Value::Int(version as i64));
+    active.insert("semantic_version".into(), Value::Text(semantic.to_string()));
+    active.insert(
+        "transition".into(),
+        Value::Text(if rollback { "rollback" } else { "publish" }.into()),
+    );
+    active.insert("decision".into(), Value::Text(decision_hex));
+    active.insert("activated_at".into(), Value::Int(now_millis as i64));
     Ok(())
 }
 
@@ -709,8 +1002,7 @@ fn seal_review(d: &mut Sealing<'_>, now_millis: u64, reads: &dyn SealReads) -> K
     let sum = digest(&[&hex, &version, kind.as_str()], &evidence);
     let props = &mut *d.props;
     props.insert("actor".into(), Value::Text(d.actor.to_string()));
-    props.insert("policy".into(), Value::Text(REVIEW_POLICY.into()));
-    props.insert("policy_version".into(), Value::Int(1));
+    stamp_policy(props, reads, d.tenant, REVIEW_POLICY)?;
     props.insert("target_version".into(), Value::Int(proposal.version as i64));
     props.insert("state".into(), Value::Text(state_after(kind).into()));
     props.insert("decided_at".into(), Value::Int(now_millis as i64));
@@ -962,8 +1254,7 @@ fn seal_certification(c: &mut Sealing<'_>, now_millis: u64, reads: &dyn SealRead
         &evidence,
     );
     props.insert("actor".into(), Value::Text(c.actor.to_string()));
-    props.insert("policy".into(), Value::Text(CERTIFICATION_POLICY.into()));
-    props.insert("policy_version".into(), Value::Int(1));
+    stamp_policy(props, reads, c.tenant, CERTIFICATION_POLICY)?;
     props.insert("ontology_version".into(), Value::Int(head.version as i64));
     props.insert("sequence".into(), Value::Int(sequence));
     props.insert("certified_at".into(), Value::Int(now_millis as i64));

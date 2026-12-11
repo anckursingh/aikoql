@@ -1,0 +1,9 @@
+{
+  "id": "merged-sources",
+  "pre_fix_commit": "c96662b56c89c1f440d24ff9422ab8f3eb2acc28",
+  "command": "cargo test -p aikoql-compiler --test semantic_resolution",
+  "captured_at": "2026-12-09T17:04:47Z",
+  "captured_head": "c96662b56c89c1f440d24ff9422ab8f3eb2acc28",
+  "exit_code": 101,
+  "note": "Each source kept LIMIT 2 OFFSET 1 itself and no merge was reported; GROUP BY over a two-source class compiled and gave a group per source."
+}

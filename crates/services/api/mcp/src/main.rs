@@ -50,6 +50,7 @@ mod replication;
 mod resources;
 mod s3;
 mod sampling;
+mod semantic_query;
 mod session;
 mod shell;
 mod shutdown;
@@ -84,7 +85,6 @@ pub(crate) use aikoql_kernel::ir::*;
 pub(crate) use aikoql_kernel::knowledge::ontology::{
     discover_ontology, OntologyDef, OntologyRegistry, ONTOLOGY_TYPE,
 };
-pub(crate) use aikoql_kernel::lifecycle::schema::SchemaRegistry;
 pub(crate) use aikoql_kernel::*;
 pub(crate) use aikoql_scheduler::Scheduler;
 #[cfg(feature = "embedding-openai")]
@@ -1651,5 +1651,9 @@ fn remote_http_requires_auth(allow_remote: bool, auth_configured: bool) -> Resul
 
 #[cfg(test)]
 mod property_sweep;
+#[cfg(test)]
+mod semantic_query_real_world;
+#[cfg(test)]
+mod semantic_query_tests;
 #[cfg(test)]
 mod tests;

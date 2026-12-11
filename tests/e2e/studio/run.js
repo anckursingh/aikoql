@@ -366,13 +366,31 @@ async function main() {
     const onto = ((await (await fetch(BASE + '/api/v1/ontology', { headers: H })).json()).data || {}).properties || {};
     const classNames = (onto.classes || []).map(c => c.name);
     ok('the published ontology has Customer (not Client) mapped to both tables', classNames.includes('Customer') && !classNames.includes('Client') && (onto.mappings || []).filter(m => m.class === 'Customer').length === 2, JSON.stringify(classNames));
-    ok('the published mapping carries the key and the authority', (onto.mappings || []).some(m => m.physical_type === 'customers' && (m.identity || []).join() === 'id' && (m.asserts || []).some(a => a.class === 'Customer' && a.rank === 10)), JSON.stringify(onto.mappings));
+    ok('the published mapping carries the key and the authority', (onto.mappings || []).some(m => m.physical_type === 'crm:customers' && (m.identity || []).join() === 'id' && (m.asserts || []).some(a => a.class === 'Customer' && a.rank === 10)), JSON.stringify(onto.mappings));
     await page.locator('.imp-pick[data-source="crm"][data-name="customers"]').check({ timeout: 2000 }).catch(() => {});
     await tryClick('[data-click="importSource"][data-name="crm"]');
     await page.locator('.imp-pick[data-source="shop"][data-name="clients"]').check({ timeout: 2000 }).catch(() => {});
     await tryClick('[data-click="importSource"][data-name="shop"]');
     const matched = await (await fetch(BASE + '/api/aikoql?query=' + encodeURIComponent('MATCH Customer RETURN *'), { headers: H })).text();
     ok('MATCH Customer returns the rows of both sources', (matched.match(/"koid"/g) || []).length >= 2, matched.slice(0, 200));
+    // ---- Query panel over a class: canonical columns, the raw toggle, explain names the mappings ----
+    await tryClick('button[data-panel="query"]'); await page.waitForTimeout(300);
+    await page.evaluate(() => window.__cmSetValue('MATCH Customer RETURN *'));
+    if (await page.isChecked('#query-raw').catch(() => false)) await page.uncheck('#query-raw');
+    await tryClick('[data-click="runQuery"]'); await page.waitForTimeout(900);
+    const heads = async () => (await page.locator('#query-results th').allInnerTexts()).map(t => t.replace(/[▲▼]/g, '').trim());
+    const semanticHeads = await heads();
+    ok('a class query shows the class and source of each row', semanticHeads.includes('class') && semanticHeads.includes('source'), semanticHeads.join());
+    ok('a raw-names toggle is offered', await page.locator('#query-raw').count() === 1);
+    await page.check('#query-raw').catch(() => {});
+    await tryClick('[data-click="runQuery"]'); await page.waitForTimeout(900);
+    const rawHeads = await heads();
+    ok('raw names show each source\'s own columns, with no class column', rawHeads.length > 0 && !rawHeads.includes('class'), rawHeads.join());
+    await page.uncheck('#query-raw').catch(() => {});
+    await tryClick('[data-click="explainQuery"]'); await page.waitForTimeout(800);
+    const plan = await page.innerText('#query-results').catch(() => '');
+    ok('explain names the ontology version, the class and each mapping it reads', /Ontology v\d+/.test(plan) && /Class: Customer/.test(plan) && /customers/.test(plan) && /clients/.test(plan), plan.slice(0, 400));
+    ok('explain shows the operators each source runs, and labels the plan as written', /as written/.test(plan) && /Scan[^\n]*clients/.test(plan) && /Scan[^\n]*customers/.test(plan), plan.slice(0, 800));
     // ---- Ontology panel: the class cards show keys and authority; Resolve reconciles ----
     await tryClick('button[data-panel="ontology"]'); await page.waitForTimeout(700);
     const ontoText = await page.innerText('#ontology-mappings').catch(() => '');
@@ -383,7 +401,7 @@ async function main() {
     const rec = await page.innerText('#reconcile-result').catch(() => '');
     ok('Resolve reports entities and claims', /2 entities from 3 claims/.test(rec) && /1 disagreements settled by authority, 0 open/.test(rec), rec.slice(0, 300));
     const row = page.locator('#reconcile-result tbody tr');
-    ok('the disagreement is a row naming both values, the winner and the rule', await row.count() === 1 && /a@x\.test/.test(await row.innerText()) && /changed@y\.test/.test(await row.innerText()) && /resolved/.test(await row.innerText()) && /sqlite\.customers/.test(await row.innerText()) && /rank/.test(await row.innerText()), await row.first().innerText().catch(() => 'no row'));
+    ok('the disagreement is a row naming both values, the winner and the rule', await row.count() === 1 && /a@x\.test/.test(await row.innerText()) && /changed@y\.test/.test(await row.innerText()) && /resolved/.test(await row.innerText()) && /crm\.customers/.test(await row.innerText()) && /rank/.test(await row.innerText()), await row.first().innerText().catch(() => 'no row'));
     await tryClick('#reconcile-result [data-click="openInInspector"]'); await page.waitForTimeout(800);
     ok('Inspect opens the contradiction in the Inspector', /aikoql:contradiction/.test(await page.innerText('#inspector-detail').catch(() => '')) || /KOID/.test(await page.innerText('#inspector-detail').catch(() => '')), (await page.innerText('#inspector-detail').catch(() => '')).slice(0, 200));
     ok('a reload of the preview reports published keys and authority as published, with no Remove', await (async () => {

@@ -445,3 +445,44 @@ fn graphql_legacy_implements_lists() {
         assert_eq!(shape(&m), ["Film: id", "Person: name"], "{sdl}");
     }
 }
+
+#[test]
+fn openapi_unions_name_their_members_and_nothing_vanishes() {
+    let doc = r##"{"openapi": "3.1.0", "components": {"schemas": {
+        "Owner": {"type": "object", "properties": {"name": {"type": "string"}}},
+        "Pet": {"type": "object", "properties": {
+            "either": {"oneOf": [{"type": "string"}, {"$ref": "#/components/schemas/Owner"}]},
+            "any": {"anyOf": [{"type": "integer"}, {"type": "null"}]},
+            "listed": {"type": ["string", "null"]},
+            "far": {"$ref": "https://example.test/schemas/Remote.json"}
+        }}}}}"##;
+    let m = openapi_metadata("u", doc).unwrap();
+    // a union reads like a listed type: each member, in order; an external reference is named, never fetched
+    assert_eq!(field(&m, "Pet", "either").data_type, "string|Owner");
+    assert_eq!(field(&m, "Pet", "any").data_type, "integer|null");
+    assert_eq!(field(&m, "Pet", "listed").data_type, "string|null");
+    assert_eq!(
+        field(&m, "Pet", "far").data_type,
+        "https://example.test/schemas/Remote.json"
+    );
+}
+
+#[test]
+fn openapi_a_required_field_that_may_be_null_is_nullable() {
+    let doc = r##"{"openapi": "3.1.0", "components": {"schemas": {
+        "Pet": {"type": "object", "required": ["a", "b", "c", "d", "e"], "properties": {
+            "a": {"type": "string", "nullable": true},
+            "b": {"type": ["string", "null"]},
+            "c": {"anyOf": [{"type": "integer"}, {"type": "null"}]},
+            "d": {"type": "string"},
+            "e": {"oneOf": [{"type": ["string", "null"]}]}
+        }}}}}"##;
+    let m = openapi_metadata("n", doc).unwrap();
+    for f in ["a", "b", "c", "e"] {
+        assert!(
+            field(&m, "Pet", f).nullable,
+            "{f}: required, but it may be null"
+        );
+    }
+    assert!(!field(&m, "Pet", "d").nullable);
+}

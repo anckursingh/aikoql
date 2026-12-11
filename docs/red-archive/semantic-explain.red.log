@@ -1,0 +1,25 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.37s
+     Running unittests src/main.rs (target/debug/deps/aikoql-b437100c8b8cee05)
+
+running 2 tests
+test semantic_query_tests::explain_names_the_ontology_version_and_mappings ... FAILED
+test semantic_query_tests::explain_never_names_another_tenants_ontology ... ok
+
+failures:
+
+---- semantic_query_tests::explain_names_the_ontology_version_and_mappings stdout ----
+
+thread 'semantic_query_tests::explain_names_the_ontology_version_and_mappings' (33618374) panicked at crates/services/api/mcp/src/semantic_query_tests.rs:487:5:
+assertion `left == right` failed: {"query":"MATCH Client WHERE email == \"ann@crm.io\" ORDER BY name LIMIT 2 RETURN *","operators":[" 0: Scan                   [FullScan]"," 1: Filter                 [Inline]"," 2: Sort                   [Inline]"," 3: Limit                  [Inline]"],"operator_count":4}
+  left: Null
+ right: "01a25bd9cbc200000000000000000000"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    semantic_query_tests::explain_names_the_ontology_version_and_mappings
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 758 filtered out; finished in 0.21s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

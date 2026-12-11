@@ -40,6 +40,8 @@ fn decision() -> DecisionInput {
         policy_version: 1,
         rationale: Some("first cut".into()),
         evidence: vec![],
+        evidence_versions: Default::default(),
+        expected_policy_generation: None,
         proposal: None,
     }
 }
@@ -57,6 +59,7 @@ fn publication(koid: Option<KOID>, expected: u64, def: &OntologyDef) -> Publicat
         dependents: vec![],
         dependents_truncated: false,
         rolled_back_from: None,
+        idempotency_key: None,
     }
 }
 
@@ -314,5 +317,99 @@ fn a_publication_stays_in_its_tenant() {
     for koid in [out.impact, out.decision] {
         let ko = k.get(same.clone(), &koid).expect("the tenant reads it");
         assert_eq!(ko.metadata.tenant.as_deref(), Some("acme"));
+    }
+}
+
+/// Every other write path refuses a governed record the same way: neither one made of that
+/// type, nor one that replaces, splits, invalidates or verifies a published one. A merge or a
+/// contradiction that reads one writes a new, ordinary record that names it: the governed record
+/// is left as it was.
+#[test]
+fn no_other_write_path_makes_or_changes_a_governed_record() {
+    let k = kernel();
+    let p = publish(&k, None, 0, &shop());
+    let ev = || {
+        vec![Evidence::new(
+            "doc/governed.md",
+            EvidenceMethod::HumanProvided,
+        )]
+    };
+    let new_note = || {
+        k.remember(RememberRequest::create(ctx(), meta("Note")))
+            .unwrap()
+            .koid
+    };
+    let (note, other) = (new_note(), new_note());
+    let before: Vec<KnowledgeObject> = [p.koid, p.impact, p.decision]
+        .iter()
+        .map(|id| get(&k, id))
+        .collect();
+    for ty in [
+        ONTOLOGY_TYPE,
+        IMPACT_TYPE,
+        DECISION_TYPE,
+        CERTIFICATION_TYPE,
+    ] {
+        let props = shop().to_property_map();
+        let mut o = ObservationRequest::new(ctx(), ty);
+        o.properties = props.clone();
+        o.evidence = ev();
+        refused(&format!("observe {ty}"), k.observe(o));
+        let mut i = IngestRequest::new(ctx(), ty);
+        i.properties = props.clone();
+        i.evidence = ev();
+        refused(&format!("ingest {ty}"), k.ingest_observation(i));
+        let mut a = AssertionRequest::new(ctx(), ty);
+        a.properties = props.clone();
+        a.evidence = ev();
+        a.authority = Some("source_code".into());
+        refused(&format!("assert {ty}"), k.assert_knowledge(a));
+        let mut s = SupersedeRequest::new(ctx(), note, ty);
+        s.properties = props.clone();
+        s.evidence = ev();
+        refused(&format!("supersede a note with {ty}"), k.supersede(s));
+        let mut m = MergeRequest::new(ctx(), ty, vec![note, other]);
+        m.properties = Some(props.clone());
+        m.evidence = ev();
+        refused(&format!("merge into {ty}"), k.merge(m));
+    }
+    for koid in [p.koid, p.impact, p.decision] {
+        let mut s = SupersedeRequest::new(ctx(), koid, "Note");
+        s.evidence = ev();
+        refused("supersede a governed record", k.supersede(s));
+        let mut m = MergeRequest::new(ctx(), "Note", vec![koid, note]);
+        m.properties = Some(PropertyMap::new());
+        m.evidence = ev();
+        let merged = k.merge(m).expect("a merge reading a governed record").koid;
+        assert_eq!(get(&k, &merged).metadata.type_name, "Note");
+        // an ontology's halves fail validation before anything else; an impact report's or a
+        // decision's do not, so there only governance can refuse the split
+        let mut sp = SplitRequest::new(ctx(), koid);
+        sp.reason = "two things".into();
+        let props = get(&k, &koid).properties;
+        let key = props.keys().next().unwrap().clone();
+        sp.b_properties.insert(key.clone(), props[&key].clone());
+        let split = k.split(sp).map(|_| ());
+        if koid == p.koid {
+            assert!(split.is_err(), "split an ontology");
+        } else {
+            refused("split a governed record", split);
+        }
+        let mut inv = InvalidationRequest::new(ctx(), koid);
+        inv.evidence = ev();
+        refused("invalidate a governed record", k.invalidate(inv));
+        let mut v = VerificationRequest::new(ctx(), koid);
+        v.evidence = ev();
+        refused("verify a governed record", k.verify_knowledge(v));
+        let mut c = ContradictionRequest::new(ctx(), koid);
+        c.evidence = ev();
+        c.authority = Some("source_code".into());
+        c.counter_props
+            .insert("disputes".into(), Value::Text("this record".into()));
+        k.contradict(c)
+            .expect("a claim against a governed record is its own record");
+    }
+    for b in before {
+        assert_eq!(get(&k, &b.koid), b, "left as it was");
     }
 }

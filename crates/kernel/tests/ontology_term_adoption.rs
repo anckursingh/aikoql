@@ -68,11 +68,14 @@ fn publication(tenant: Option<&str>, koid: Option<KOID>, expected: u64) -> Publi
             policy_version: 1,
             rationale: None,
             evidence: vec![],
+            evidence_versions: Default::default(),
+            expected_policy_generation: None,
             proposal: None,
         },
         dependents: vec![],
         dependents_truncated: false,
         rolled_back_from: None,
+        idempotency_key: None,
     }
 }
 
@@ -400,4 +403,213 @@ fn an_adoption_stays_in_its_tenant() {
             .unwrap(),
         "approved"
     );
+}
+
+/// An approval is of the proposal as it was reviewed. A proposal is stored under the id its
+/// content names, so it cannot be changed in place; the changed content is another proposal,
+/// with no review, and the first approval does not reach it.
+#[test]
+fn a_proposal_changed_after_its_approval_is_not_adopted() {
+    let k = kernel();
+    let o = publish(&k, None);
+    let p = proposal(&k, None, ProposalKind::Term, "customer id");
+    approve(&k, None, p);
+    let mut changed = ProposalDef::from_property_map(&head(&k, &p).properties).unwrap();
+    changed.candidate = Value::Map(
+        [("term".to_string(), Value::Text("order total".into()))]
+            .into_iter()
+            .collect(),
+    );
+    let write = |koid: KOID, expected: Option<u64>| {
+        let mut r = RememberRequest::update(
+            who("discovery", &["admin"], None),
+            koid,
+            Metadata {
+                type_name: PROPOSAL_TYPE.into(),
+                tenant: None,
+                schema_version: 1,
+                tags: vec![],
+            },
+        );
+        r.expected_version = expected;
+        r.properties = changed.to_property_map();
+        r.security = everyone();
+        k.transact_records(vec![TransactionOp::new(r.context.clone(), r)])
+    };
+    refused(write(p, None).map(|_| ()), "ONT-STRUCT-002");
+    // the changed content is its own proposal: not approved, so not adopted
+    let other = changed.id(None).unwrap();
+    assert_ne!(other, p);
+    write(other, Some(0)).unwrap();
+    assert_eq!(
+        k.review_state(&who("admin", &["admin"], None), &other)
+            .unwrap(),
+        "proposed"
+    );
+    refused(adopt(&k, None, o.koid, other), "ONT-GOV-008");
+    assert_eq!(
+        head(&k, &o.koid).version,
+        o.version,
+        "nothing was published"
+    );
+    // the reviewed proposal is unchanged and still adoptable on its approval
+    adopt(&k, None, o.koid, p).unwrap();
+    let def = OntologyDef::from_property_map(&head(&k, &o.koid).properties).unwrap();
+    assert!(def.terms.iter().any(|t| t.label == "customer id"));
+    assert!(!def.terms.iter().any(|t| t.label == "order total"));
+}
+
+// ---------------------------------------------------------------------------
+// Evidence integrity: a decision names the exact versions of its evidence, and a publication whose
+// evidence changed after it was checked is refused (`ONT-GOV-010`)
+// ---------------------------------------------------------------------------
+
+/// A plain record anyone may read, to cite as evidence.
+fn evidence(k: &Kernel, tenant: Option<&str>, text: &str) -> KOID {
+    let mut r = RememberRequest::create(
+        who("alice", &["editor"], tenant),
+        Metadata {
+            type_name: "note".into(),
+            tenant: tenant.map(String::from),
+            schema_version: 1,
+            tags: vec![],
+        },
+    );
+    r.properties.insert("text".into(), Value::Text(text.into()));
+    r.security = everyone();
+    k.remember(r).unwrap().koid
+}
+
+fn rewrite(k: &Kernel, e: KOID, text: &str) {
+    let mut r = RememberRequest::update(
+        who("alice", &["editor"], None),
+        e,
+        Metadata {
+            type_name: "note".into(),
+            tenant: None,
+            schema_version: 1,
+            tags: vec![],
+        },
+    );
+    r.properties.insert("text".into(), Value::Text(text.into()));
+    k.remember(r).unwrap();
+}
+
+fn pins(k: &Kernel, decision: &KOID) -> Option<Value> {
+    head(k, decision)
+        .properties
+        .get("evidence_versions")
+        .cloned()
+}
+
+#[test]
+fn a_decision_names_the_exact_version_of_its_evidence() {
+    let k = kernel();
+    let e = evidence(&k, None, "seen in crm");
+    rewrite(&k, e, "seen in crm and shop");
+    let mut p = publication(None, None, 0);
+    p.decision.evidence = vec![e];
+    let out = k.publish_ontology(p).unwrap();
+    let want: std::collections::BTreeMap<String, Value> =
+        [(e.to_hex(), Value::Int(2))].into_iter().collect();
+    assert_eq!(pins(&k, &out.decision), Some(Value::Map(want)));
+}
+
+#[test]
+fn evidence_changed_after_the_approval_blocks_the_adoption() {
+    for forget in [false, true] {
+        let k = kernel();
+        let o = publish(&k, None);
+        let p = proposal(&k, None, ProposalKind::Term, "customer id");
+        review(
+            &k,
+            who("alice", &["editor"], None),
+            p,
+            ReviewKind::RequestReview,
+        )
+        .unwrap();
+        let e = evidence(&k, None, "seen in crm");
+        k.review(Review {
+            context: who("bob", &["ontology-reviewer"], None).into(),
+            target: p,
+            kind: ReviewKind::Approve,
+            rationale: None,
+            evidence: vec![e],
+        })
+        .unwrap();
+        if forget {
+            k.forget(
+                who("alice", &["editor"], None),
+                &e,
+                ForgetMode::Tombstone,
+                None,
+                None,
+            )
+            .unwrap();
+        } else {
+            rewrite(&k, e, "never seen");
+        }
+        refused(adopt(&k, None, o.koid, p), "ONT-GOV-010");
+        assert_eq!(
+            head(&k, &o.koid).version,
+            o.version,
+            "nothing was published"
+        );
+    }
+}
+
+#[test]
+fn evidence_of_another_tenant_is_never_cited() {
+    let k = kernel();
+    let theirs = evidence(&k, Some("tenant-b"), "theirs");
+    let mut p = publication(Some("tenant-a"), None, 0);
+    p.decision.evidence = vec![theirs];
+    assert!(k.publish_ontology(p).is_err());
+}
+
+// ---------------------------------------------------------------------------
+// Governance policy: a proposal and its approval name the review policy they were made under, and
+// an adoption after that policy changed is refused until the proposal is reviewed again
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_proposal_names_the_review_policy_in_force_when_it_was_made() {
+    let k = kernel();
+    let p = proposal(&k, None, ProposalKind::Term, "customer id");
+    let Some(Value::Map(m)) = head(&k, &p).properties.get("governance_policy").cloned() else {
+        panic!("no governance_policy on {:?}", head(&k, &p).properties)
+    };
+    assert_eq!(m.get("policy_id"), Some(&Value::Text("review".into())));
+    assert_eq!(m.get("expected_policy_generation"), Some(&Value::Int(0)));
+}
+
+#[test]
+fn a_policy_changed_after_the_approval_needs_a_new_review() {
+    let k = kernel();
+    let o = publish(&k, None);
+    let p = proposal(&k, None, ProposalKind::Term, "customer id");
+    approve(&k, None, p);
+    let review_policy = Value::Map(
+        [("approvals".to_string(), Value::Text("2".into()))]
+            .into_iter()
+            .collect(),
+    );
+    k.deploy_governance_policy(&who("root", &["admin"], None), "review", review_policy)
+        .unwrap();
+    refused(adopt(&k, None, o.koid, p), "ONT-GOV-011");
+    assert_eq!(
+        head(&k, &o.koid).version,
+        o.version,
+        "nothing was published"
+    );
+    // reviewed again under the policy now in force: adopted
+    review(
+        &k,
+        who("bob", &["ontology-reviewer"], None),
+        p,
+        ReviewKind::Reject,
+    )
+    .unwrap();
+    approve(&k, None, p);
+    adopt(&k, None, o.koid, p).unwrap();
 }

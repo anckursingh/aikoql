@@ -81,7 +81,8 @@ fn field_text(props: &crate::PropertyMap, key: &str) -> Option<String> {
 
 /// The saved views, reports, agents, programs, workflows, triggers and benchmarks `subject` can
 /// read in the ontology's scope `tenant` (or shared, untenanted) that use an element `changes`
-/// removed or changed, and whether the list was cut. The impact report is readable throughout the
+/// removed or changed, and whether the list may be incomplete: cut at its bound, or a text read
+/// only in part. Uses are found by name, so one can be missed. The impact report is readable throughout the
 /// scope, so it never names another scope's objects, whoever saves. A name is matched as the
 /// query language reads it, ignoring case, so a use is reported rather than missed.
 pub(crate) fn dependents(
@@ -109,6 +110,8 @@ pub(crate) fn dependents(
         return Ok((vec![], false));
     }
     let mut found = Vec::new();
+    // a text longer than the scan reads may name a changed element past the cut
+    let mut read_in_part = false;
     let mut record = |kind: &str, ko: &crate::KnowledgeObject, names: &BTreeSet<String>| {
         let uses: BTreeSet<String> = names
             .iter()
@@ -132,6 +135,7 @@ pub(crate) fn dependents(
             let mut names = BTreeSet::new();
             for f in *fields {
                 if let Some(t) = field_text(&ko.properties, f) {
+                    read_in_part |= t.len() > MAX_TEXT;
                     words(&t, &mut names);
                 }
             }
@@ -148,7 +152,7 @@ pub(crate) fn dependents(
         }
     }
     found.sort_by(|a, b| (&a.kind, a.koid).cmp(&(&b.kind, b.koid)));
-    let cut = found.len() > MAX_DEPENDENTS;
+    let cut = found.len() > MAX_DEPENDENTS || read_in_part;
     found.truncate(MAX_DEPENDENTS);
     Ok((found, cut))
 }
@@ -363,6 +367,10 @@ pub(crate) fn tool_ontology_history(k: &Kernel, args: &crate::J) -> Result<crate
                 "impact": impacts.remove(&ko.version).as_ref().map(record_json),
                 "decision": decisions.remove(&ko.version).as_ref().map(record_json),
             });
+            if entry["impact"].is_object() {
+                // uses are matched by the names a text holds, not by compiling it
+                entry["impact"]["dependents_found_by"] = serde_json::json!("name");
+            }
             if only.is_some() {
                 entry["definition"] = crate::helpers::value_to_json(&Value::Map(ko.properties));
             }
@@ -635,6 +643,37 @@ mod tests {
         (deps, cut)
     }
 
+    /// A save over a version this build cannot read cannot tell what it changes: its impact report
+    /// says the dependents are unknown, never that nothing depends on it.
+    #[test]
+    fn a_save_over_an_unreadable_version_reports_its_dependents_unknown() {
+        let _serial = crate::http::ontology_serial();
+        let k = kernel();
+        view(&k, None, "big_customers", "MATCH Customer RETURN *");
+        // the scope's ontology, as a restore left it: one this build cannot read
+        let raw = k
+            .clone_handle()
+            .with_ungoverned_ontology_writes(true)
+            .with_unvalidated_ontology_writes(true);
+        let stored = crate::tools::tool_remember(
+            &raw,
+            &json!({
+                "subject": "admin", "roles": ["admin"], "type_name": "Ontology",
+                "properties": {"namespace": "shop", "version": "1",
+                               "classes": ["CANARY-5d1e"]},
+            }),
+        )
+        .expect("stored as it is");
+        drop(raw);
+        let v = stored["version"].as_u64().unwrap();
+        let out = save(&k, None, &["Order"], Some(v));
+        let (deps, unknown) = reported(&k, &out);
+        assert!(
+            unknown,
+            "the dependents of a change from an unreadable version were reported as known: {deps:?}"
+        );
+    }
+
     /// A view and a trigger that use a removed class are named in the impact report; a view that
     /// does not, or that only mentions the name inside a string, is not.
     #[test]
@@ -743,35 +782,54 @@ mod tests {
         );
     }
 
-    /// A rename keeps the old name as an alias, but queries do not resolve aliases yet: the view
-    /// that reads the old name is still reported as broken.
+    /// A rename of a mapped class keeps the old name resolving through a term, so it is not
+    /// breaking; the view that reads the old name is still named, for its owner to move to the new
+    /// one. A class no source is mapped to stores its objects under its own name, so renaming it
+    /// breaks its readers.
     #[test]
     fn a_rename_still_names_the_readers_of_the_old_name() {
         let _serial = crate::http::ontology_serial();
-        let k = kernel();
-        let first = save(&k, None, &["Customer", "Order"], None);
-        let uses = view(&k, None, "big_customers", "MATCH Customer RETURN *");
-        let a = with(
-            &admin(None),
-            json!({"expected_version": first["version"], "definition": {
-                "namespace": "shop", "version": "1",
-                "classes": [{"name": "Client"}, {"name": "Order"}],
-                "terms": [{"id": "customer", "label": "Customer", "refers_to": {"kind": "class", "class": "Client"},
-                           "status": "deprecated"}]}}),
-        );
-        let next = tool_save_ontology(&k, &a).unwrap();
-        assert!(
-            next["semantic_version"]
-                .as_str()
-                .is_some_and(|v| v.starts_with("2.")),
-            "{next}"
-        );
-        let (deps, _) = reported(&k, &next);
-        assert!(
-            deps.iter()
-                .any(|(kind, koid, _)| kind == "view" && *koid == uses),
-            "{deps:?}"
-        );
+        for (mapped, want) in [(true, "1."), (false, "2.")] {
+            let k = kernel();
+            let def = |class: &str, terms: serde_json::Value| {
+                let mappings = if mapped {
+                    json!([{"source": "kernel", "physical_type": "crm_customers", "class": class}])
+                } else {
+                    json!([])
+                };
+                json!({"namespace": "shop", "version": "1",
+                       "classes": [{"name": class}, {"name": "Order"}],
+                       "terms": terms, "mappings": mappings})
+            };
+            let first = tool_save_ontology(
+                &k,
+                &with(
+                    &admin(None),
+                    json!({"definition": def("Customer", json!([]))}),
+                ),
+            )
+            .unwrap();
+            let uses = view(&k, None, "big_customers", "MATCH Customer RETURN *");
+            let a = with(
+                &admin(None),
+                json!({"expected_version": first["version"], "definition": def("Client", json!([
+                    {"id": "customer", "label": "Customer",
+                     "refers_to": {"kind": "class", "class": "Client"}, "status": "deprecated"}]))}),
+            );
+            let next = tool_save_ontology(&k, &a).unwrap();
+            assert!(
+                next["semantic_version"]
+                    .as_str()
+                    .is_some_and(|v| v.starts_with(want)),
+                "mapped {mapped}: {next}"
+            );
+            let (deps, _) = reported(&k, &next);
+            assert!(
+                deps.iter()
+                    .any(|(kind, koid, _)| kind == "view" && *koid == uses),
+                "mapped {mapped}: {deps:?}"
+            );
+        }
     }
 
     /// A tenant's impact report never names another tenant's views.
@@ -830,6 +888,24 @@ mod tests {
         let (deps, cut) = reported(&k, &next);
         assert_eq!(deps.len(), super::MAX_DEPENDENTS);
         assert!(cut);
+    }
+
+    /// A field longer than the scan reads may use a changed element past the cut: the report
+    /// says the list may be incomplete, and history says how uses are found.
+    #[test]
+    fn a_text_read_only_in_part_marks_the_list_incomplete() {
+        let _serial = crate::http::ontology_serial();
+        let k = kernel();
+        let first = save(&k, None, &["Customer", "Order"], None);
+        let long = format!("MATCH {}Customer RETURN *", " ".repeat(super::MAX_TEXT));
+        view(&k, None, "long", &long);
+        let next = save(&k, None, &["Order"], first["version"].as_u64());
+        let (deps, cut) = reported(&k, &next);
+        assert!(deps.is_empty(), "{deps:?}");
+        assert!(cut, "the long view was read only in part");
+        let h = super::tool_ontology_history(&k, &admin(None)).unwrap();
+        let im = &h["versions"][0]["impact"];
+        assert_eq!(im["dependents_found_by"], "name", "{h}");
     }
 
     /// Every stored version of `koids`, as it reads back: what no later operation may change.

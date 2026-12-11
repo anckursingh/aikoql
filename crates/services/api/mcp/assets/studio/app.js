@@ -312,14 +312,23 @@ function loadTenants() {
 // ═══════════════════════════════════════════
 // Panel: Query Editor
 // ═══════════════════════════════════════════
+// The query panel's request: its tenant, and raw names when asked for.
+function queryUrl(path, query) {
+  let url = path + '?query=' + encodeURIComponent(query);
+  const tenant = document.getElementById('query-tenant').value;
+  if (tenant) url += '&tenant=' + encodeURIComponent(tenant);
+  if (document.getElementById('query-raw').checked) url += '&mode=raw';
+  return url;
+}
+function warningsHtml(warnings) {
+  return (warnings || []).map(w => '<div class="error-text" style="color:var(--muted);">'+esc(w.code)+': '+esc(w.message)+'</div>').join('');
+}
 async function runQuery() {
   const query = window.__cmGetValue().trim();
   if (!query) return;
   const resDiv = document.getElementById('query-results');
   resDiv.innerHTML = '<div class="loading">Running...</div>';
-  const tenant = document.getElementById('query-tenant').value;
-  let url = '/api/aikoql?query=' + encodeURIComponent(query);
-  if (tenant) url += '&tenant=' + encodeURIComponent(tenant);
+  const url = queryUrl('/api/aikoql', query);
   const started = performance.now();
   try {
     const data = await api(url);
@@ -334,6 +343,9 @@ async function runQuery() {
     if (data.results && data.results.length > 0) {
       renderResults(resDiv, data.results, Math.round(performance.now() - started));
     } else { resDiv.innerHTML = '<div class="empty-state">Query returned 0 results.</div>'; }
+    if (data.warnings && data.warnings.length) resDiv.insertAdjacentHTML('afterbegin', warningsHtml(data.warnings));
+    // a policy hid some properties of what this answer read: the rows are partial, not complete
+    if (data.masked) resDiv.insertAdjacentHTML('afterbegin', '<div class="error-text" style="color:var(--orange);"><span class="badge badge-orange">partial</span> Policy hid some properties of '+esc(data.masked.toLocaleString())+' objects this query read. Their hidden columns are left out.</div>');
   } catch(e) { pushHistory(query, false); resDiv.innerHTML = '<div class="error-text">'+esc(e.message)+'</div>'; }
 }
 window.runQuery = runQuery;
@@ -343,15 +355,38 @@ async function explainQuery() {
   const resDiv = document.getElementById('query-results');
   resDiv.innerHTML = '<div class="loading">Explaining...</div>';
   try {
-    const data = await api('/api/explain?query=' + encodeURIComponent(query));
+    const data = await api(queryUrl('/api/explain', query));
     if (data.error) { resDiv.innerHTML = '<div class="error-text">'+esc(data.error)+'</div>'; return; }
-    let html = '<div class="card"><h3>Query Plan — '+esc(data.operator_count||0)+' operators</h3>';
+    // what the ontology made of the query first: it is what a reader of a class query needs
+    let html = semanticPlanHtml(data.semantic);
+    // over a class this is the query as written; each source's own operators are in the plans above
+    const written = data.semantic && data.semantic.class ? 'Query Plan as written' : 'Query Plan';
+    html += '<div class="card"><h3>'+esc(written)+' — '+esc(data.operator_count||0)+' operators</h3>';
     html += '<div class="mono" style="color:var(--muted);margin-bottom:8px;">'+esc(data.query)+'</div>';
     html += '<table><thead><tr><th>#</th><th>Operator</th></tr></thead><tbody>';
     (data.operators||[]).forEach((op,i) => { html += '<tr><td style="color:var(--muted);">'+esc(i+1)+'</td><td class="mono">'+esc(op)+'</td></tr>'; });
     html += '</tbody></table></div>';
     resDiv.innerHTML = html;
   } catch(e) { resDiv.innerHTML = '<div class="error-text">'+esc(e.message)+'</div>'; }
+}
+// What explain says about the ontology: its version, the class named, and the mapping each plan reads.
+function semanticPlanHtml(sem) {
+  if (!sem) return '';
+  const o = sem.ontology;
+  const title = o ? 'Ontology v' + o.version + (o.semantic_version ? ' (' + o.semantic_version + ')' : '') : 'No ontology';
+  let html = '<div class="card" style="font-size:12px;"><h3>'+esc(title)+'</h3>';
+  if (o) html += '<div class="mono" style="color:var(--muted);">'+esc(o.koid)+'</div>';
+  html += '<div style="margin-top:4px;">Class: <b>'+esc(sem.class || 'none (a physical type)')+'</b></div>';
+  html += warningsHtml(sem.warnings);
+  const names = m => Object.entries(m.names || {}).map(([c, p]) => c + ' ← ' + p).join(', ');
+  (sem.plans || []).forEach((p, i) => {
+    html += '<div style="margin-top:8px;"><b>Plan '+esc(i+1)+'</b> <span class="mono">'+esc(p.description || '')+'</span></div>';
+    if (p.physical_type) html += '<div class="mono">'+esc(p.source)+' · '+esc(p.physical_type)+' as '+esc(p.class)+': '+esc(names(p))+'</div>';
+    if (p.physical_type) (p.operators || []).forEach(op => { html += '<div class="mono" style="color:var(--muted);">'+esc(op)+'</div>'; });
+    (p.joined || []).forEach(j => { html += '<div class="mono">joins '+esc(j.source)+' · '+esc(j.physical_type)+' as '+esc(j.class)+': '+esc(names(j))+'</div>'; });
+  });
+  if (sem.merge) html += '<div style="margin-top:8px;color:var(--muted);">Rows of every source are merged, then ordered and limited once.</div>';
+  return html + '</div>';
 }
 // ── Results table: ONE component for every query result ──────────────────
 // Sortable, copyable as JSON/CSV, downloadable, each row linked to its object.
@@ -495,7 +530,7 @@ async function streamQuery() {
   // True MCP notifications/notify streaming requires a WebSocket or SSE transport on the REST side.
   // For now: run the query and chunk the results client-side.
   try {
-    const data = await api('/api/aikoql?query=' + encodeURIComponent(query));
+    const data = await api(queryUrl('/api/aikoql', query));
     if (data.error) { resDiv.innerHTML = '<div class="error-text">'+esc(data.error)+'</div>'; return; }
     if (!data.results || data.results.length === 0) { resDiv.innerHTML = '<div class="empty-state">0 results.</div>'; return; }
     const all = data.results;
@@ -1155,7 +1190,7 @@ async function loadOntologyPanel(fill) {
         const mine = (props.mappings || []).filter(m => m && m.class === cm.name);
         h += '<div class="card" style="padding:8px 12px;"><span style="color:var(--accent);font-weight:600;">'+ esc(cm.name||'?') +'</span>';
         mine.forEach(m => {
-          h += '<div style="font-size:10px;margin-top:3px;"><span class="mono">'+esc(m.source)+'.'+esc(m.physical_type)+'</span> ';
+          h += '<div style="font-size:10px;margin-top:3px;"><span class="mono">'+esc(String(m.physical_type||'').startsWith(m.source+':') ? m.physical_type : m.source+'.'+m.physical_type)+'</span> ';
           if ((m.identity || []).length) h += '<span class="badge badge-green">key: '+esc(m.identity.join(', '))+'</span>';
           else h += '<span class="badge badge-orange">no key</span>';
           h += '</div>';
@@ -1297,7 +1332,12 @@ function ontologyHistoryDetail(el) {
     h += '<table><thead><tr><th>Breaks</th><th>Uses</th><th></th></tr></thead><tbody>';
     deps.forEach(x => { h += '<tr><td>'+esc(x.kind)+'</td><td class="mono" style="font-size:10px;">'+esc((x.uses || []).join(', '))+'</td><td><button class="btn btn-sec btn-sm" data-click="openInInspector" data-koid="'+esc(x.koid)+'">Inspect</button></td></tr>'; });
     h += '</tbody></table>';
-    if (im.dependents_truncated) h += '<div style="font-size:10px;color:var(--muted);">More objects use the changed elements than are listed.</div>';
+  }
+  if (im.dependents_truncated) h += '<div style="font-size:10px;color:var(--muted);">The list may be incomplete: more objects use the changed elements than are listed, or a long text was read only in part.</div>';
+  if (changes.some(c => c.kind !== 'added')) {
+    h += '<div style="font-size:10px;color:var(--muted);">'
+      + (deps.length ? '' : 'No saved object names a changed element. ')
+      + 'Uses are found by the names saved objects hold, not by compiling them, so one can be missed.</div>';
   }
   out.innerHTML = h;
 }

@@ -11,7 +11,14 @@ use crate::knowledge::ontology::OntologyDef;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The sections in their reporting order.
-const ORDER: [&str; 5] = ["terms", "metrics", "dimensions", "rules", "constraints"];
+const ORDER: [&str; 6] = [
+    "mappings",
+    "terms",
+    "metrics",
+    "dimensions",
+    "rules",
+    "constraints",
+];
 
 /// Collects findings, one per (code, section, item).
 struct Findings(BTreeSet<(usize, usize, &'static str)>);
@@ -30,6 +37,7 @@ impl Findings {
 pub(crate) fn diagnostics(def: &OntologyDef) -> Vec<Diagnostic> {
     let mut f = Findings(BTreeSet::new());
     let idx = Index::of(def);
+    mappings(def, &mut f);
     structure(def, &idx, &mut f);
     let checked = crate::knowledge::metric_check::check(def);
     for (i, code) in checked.codes {
@@ -207,6 +215,65 @@ fn ids<'a>(f: &mut Findings, section: &str, ids: impl Iterator<Item = &'a str>) 
     }
 }
 
+/// A physical type holds one set of rows (an import never writes another source's type), so a
+/// class reads it one way: a later mapping of the same class and physical type must equal the
+/// first apart from its source.
+fn mappings(def: &OntologyDef, f: &mut Findings) {
+    let mut first: std::collections::BTreeMap<(&str, &str), &crate::MappingEntry> =
+        std::collections::BTreeMap::new();
+    for (i, m) in def.mappings.iter().enumerate() {
+        let seen = *first
+            .entry((m.class.as_str(), m.physical_type.as_str()))
+            .or_insert(m);
+        let same = crate::MappingEntry {
+            source: m.source.clone(),
+            ..seen.clone()
+        };
+        if same != *m {
+            f.add("ONT-MAP-004", "mappings", i);
+        }
+    }
+}
+
+/// A text two terms of one domain and locale give two meanings (compared without case or
+/// surrounding space; a text with no locale is in every locale), and a term with two preferred
+/// aliases in one locale: each reported on the later term. Nothing picks one of the meanings.
+fn ambiguous_texts(def: &OntologyDef, f: &mut Findings) {
+    use std::collections::BTreeMap;
+    // per text: each locale's first two meanings (a third adds nothing: any new meaning already
+    // differs from one of two), so a text many terms share costs its locales, not its terms
+    type Seen<'a> = BTreeMap<Option<&'a str>, Vec<&'a SemanticRef>>;
+    let mut seen: BTreeMap<(Option<&str>, String), Seen<'_>> = BTreeMap::new();
+    for (i, t) in def.terms.iter().enumerate() {
+        let own = t.locale.as_deref();
+        let texts = std::iter::once((t.label.as_str(), own)).chain(
+            t.aliases
+                .iter()
+                .map(|a| (a.text.as_str(), a.locale.as_deref().or(own))),
+        );
+        let mut flagged = false;
+        for (text, locale) in texts {
+            let key = (t.domain.as_deref(), text.trim().to_lowercase());
+            let earlier = seen.entry(key).or_default();
+            let overlaps = |l: Option<&str>| l.is_none() || locale.is_none() || l == locale;
+            flagged |= earlier
+                .iter()
+                .any(|(l, means)| overlaps(*l) && means.iter().any(|m| *m != &t.refers_to));
+            let here = earlier.entry(locale).or_default();
+            if here.len() < 2 && !here.contains(&&t.refers_to) {
+                here.push(&t.refers_to);
+            }
+        }
+        let mut preferred: BTreeMap<Option<&str>, u32> = BTreeMap::new();
+        for a in t.aliases.iter().filter(|a| a.preferred) {
+            *preferred.entry(a.locale.as_deref().or(own)).or_default() += 1;
+        }
+        if flagged || preferred.values().any(|n| *n > 1) {
+            f.add("ONT-STRUCT-010", "terms", i);
+        }
+    }
+}
+
 fn structure(def: &OntologyDef, idx: &Index, f: &mut Findings) {
     let dim = |id: &String| idx.dimensions.contains(id.as_str());
     let missing = |r: &SemanticRef| !resolves(def, idx, r);
@@ -220,6 +287,26 @@ fn structure(def: &OntologyDef, idx: &Index, f: &mut Findings) {
             f.add("ONT-STRUCT-007", "terms", i);
         }
     }
+    // a text means one class: the class of that name, or the one every class term using it means
+    let mut named: std::collections::BTreeMap<&str, &str> = std::collections::BTreeMap::new();
+    for (i, t) in def.terms.iter().enumerate() {
+        let Some((class, texts)) = crate::knowledge::ontology::class_term(t) else {
+            continue;
+        };
+        let mut clash = false;
+        for text in texts {
+            let means = match def.classes.get_key_value(text) {
+                Some((own, _)) => own.as_str(),
+                None => named.entry(text).or_insert(class),
+            };
+            clash |= means != class;
+        }
+        if clash {
+            f.add("ONT-STRUCT-009", "terms", i);
+        }
+    }
+
+    ambiguous_texts(def, f);
 
     ids(f, "metrics", def.metrics.iter().map(|m| m.id.as_str()));
     for (i, m) in def.metrics.iter().enumerate() {

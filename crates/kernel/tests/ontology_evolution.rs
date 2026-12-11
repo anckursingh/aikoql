@@ -4,6 +4,7 @@
 mod ontology_shop;
 use aikoql_kernel::knowledge::evolution::{classify, ChangeKind, Level, SemanticVersion};
 use aikoql_kernel::knowledge::metric::AggFunc;
+use aikoql_kernel::knowledge::ontology::AssertDef;
 use aikoql_kernel::knowledge::ontology::PropertyDef;
 use aikoql_kernel::{
     ClassDef, ConstraintCheck, DefinitionStatus, MappingEntry, MetricExpr, OntologyDef,
@@ -60,23 +61,59 @@ fn diff_classification_table() {
             Level::Major,
         ),
         (
-            // grades minor only once queries resolve the old name through the alias; until then a
-            // query on the old name finds no class, so a rename breaks its readers
-            "class renamed, the old name kept as an alias",
+            "class renamed, the old name kept as a term",
+            |d| renamed(d, Rename::default()),
+            Level::Minor,
+        ),
+        (
+            "class renamed, the new class drops a property",
             |d| {
-                d.classes.remove("Customer");
-                class(d, "Client", &[]);
-                d.terms.push(TermDef {
-                    id: "customer".into(),
-                    label: "Customer".into(),
-                    aliases: vec![],
-                    description: None,
-                    refers_to: SemanticRef::Class("Client".into()),
-                    locale: None,
-                    domain: None,
-                    evidence_refs: vec![],
-                    status: DefinitionStatus::Deprecated,
-                });
+                renamed(
+                    d,
+                    Rename {
+                        drop_property: true,
+                        ..Default::default()
+                    },
+                )
+            },
+            Level::Major,
+        ),
+        (
+            "class renamed, a relationship left on the old name",
+            |d| {
+                renamed(
+                    d,
+                    Rename {
+                        left_on_old: Some(Left::Relationship),
+                        ..Default::default()
+                    },
+                )
+            },
+            Level::Major,
+        ),
+        (
+            "class renamed without a term",
+            |d| {
+                renamed(
+                    d,
+                    Rename {
+                        term: Term::None,
+                        ..Default::default()
+                    },
+                )
+            },
+            Level::Major,
+        ),
+        (
+            "class merged into an existing class",
+            |d| {
+                renamed(
+                    d,
+                    Rename {
+                        term: Term::Existing,
+                        ..Default::default()
+                    },
+                )
             },
             Level::Major,
         ),
@@ -284,7 +321,8 @@ fn diff_classification_table() {
             Level::Patch,
         ),
     ];
-    let base = shop();
+    // a source is mapped to Customer: a rename moves where queries find its data
+    let base = mapped_shop();
     for (name, edit, want) in rows {
         let mut new = base.clone();
         edit(&mut new);
@@ -552,6 +590,578 @@ fn seeded_fuzz_classification_invariants() {
         assert!(
             !shown.contains(&canary),
             "round {round}: a stored value leaked: {shown}"
+        );
+    }
+}
+
+/// What a rename of `Customer` to `Client` keeps the old name through.
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+enum Term {
+    /// A term labelled `Customer`, meaning `Client`.
+    #[default]
+    Label,
+    /// A term with another label and the alias `Customer`, meaning `Client`.
+    Alias,
+    /// No term: the old name stops resolving.
+    None,
+    /// `Customer` is folded into the existing `Order`, with a term `Customer` meaning `Order`.
+    Existing,
+}
+
+/// A reference the rename leaves on the old name.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Left {
+    Relationship,
+    Dimension,
+    Mapping,
+    Assert,
+}
+
+#[derive(Clone, Copy, Default, Debug)]
+struct Rename {
+    term: Term,
+    drop_property: bool,
+    gain_property: bool,
+    parent: bool,
+    deprecated: bool,
+    left_on_old: Option<Left>,
+}
+
+/// The shop with `Customer` renamed as `r` says, every reference written out by hand (never by the
+/// substitution the classifier makes).
+fn renamed(d: &mut OntologyDef, r: Rename) {
+    let to = if r.term == Term::Existing {
+        "Order"
+    } else {
+        "Client"
+    };
+    let mut props: Vec<String> = d.classes.remove("Customer").unwrap().properties;
+    if r.drop_property {
+        props.clear();
+    }
+    if r.gain_property {
+        props.push("status".into());
+    }
+    if to == "Client" {
+        d.classes.insert(
+            "Client".into(),
+            ClassDef {
+                name: "Client".into(),
+                parent: r.parent.then(|| "Order".into()),
+                properties: props,
+                ..Default::default()
+            },
+        );
+    }
+    let left = |l: Left| {
+        if r.left_on_old == Some(l) {
+            "Customer"
+        } else {
+            to
+        }
+    };
+    for rel in d.relationships.values_mut() {
+        rel.range = Some(left(Left::Relationship).into());
+    }
+    d.dimensions[0].property = pref(left(Left::Dimension), "region");
+    for m in &mut d.mappings {
+        if m.class == "Customer" {
+            m.class = left(Left::Mapping).into();
+        }
+        for a in &mut m.asserts {
+            if a.class == "Customer" {
+                a.class = left(Left::Assert).into();
+            }
+        }
+    }
+    let (label, aliases) = match r.term {
+        Term::Alias => ("Patron", vec![alias("Customer")]),
+        _ => ("Customer", vec![]),
+    };
+    if r.term != Term::None {
+        d.terms.push(TermDef {
+            id: "customer".into(),
+            label: label.into(),
+            aliases,
+            description: None,
+            refers_to: SemanticRef::Class(to.into()),
+            locale: None,
+            domain: None,
+            evidence_refs: vec![],
+            status: if r.deprecated {
+                DefinitionStatus::Deprecated
+            } else {
+                DefinitionStatus::Draft
+            },
+        });
+    }
+}
+
+/// The shop with a source mapped to `Customer`.
+fn mapped_shop() -> OntologyDef {
+    let mut d = shop();
+    let mut m = mapping("crm.customers", "Customer");
+    m.property_map.insert("cust_region".into(), "region".into());
+    m.asserts.push(AssertDef {
+        class: "Customer".into(),
+        key_column: "id".into(),
+        properties: [("cust_region".to_string(), "region".to_string())].into(),
+        rank: 10,
+        ..Default::default()
+    });
+    d.mappings.push(m);
+    d
+}
+
+/// A rename keeps the old class among the changes (so its readers are still found), graded minor,
+/// with no compatibility diagnostic; the mapping moves with it.
+#[test]
+fn a_rename_with_a_term_is_minor_and_still_names_the_old_class() {
+    let base = mapped_shop();
+    let mut new = base.clone();
+    renamed(&mut new, Rename::default());
+    let e = classify(&base, &new);
+    assert_eq!(e.level, Some(Level::Minor), "{e:?}");
+    let got = changes(&base, &new);
+    assert!(
+        got.contains(&(
+            "classes".into(),
+            "Customer".into(),
+            ChangeKind::Removed,
+            Level::Minor
+        )),
+        "{got:?}"
+    );
+    assert!(
+        got.contains(&(
+            "mappings".into(),
+            "crm.customers as Customer".into(),
+            ChangeKind::Removed,
+            Level::Minor
+        )),
+        "{got:?}"
+    );
+    assert!(e.diagnostics().is_empty(), "{:?}", e.diagnostics());
+}
+
+/// Once renamed, the term is what keeps the old name resolving: changing its label or dropping it
+/// is major and reports the lost name.
+#[test]
+fn dropping_the_rename_term_loses_the_old_name() {
+    let mut base = mapped_shop();
+    renamed(&mut base, Rename::default());
+    let codes = |new: &OntologyDef| -> (Option<Level>, Vec<String>) {
+        let e = classify(&base, new);
+        let codes = e
+            .diagnostics()
+            .iter()
+            .map(|d| d.code().to_string())
+            .collect();
+        (e.level, codes)
+    };
+    let mut dropped = base.clone();
+    dropped.terms.retain(|t| t.id != "customer");
+    let mut relabelled = base.clone();
+    relabelled.terms.last_mut().unwrap().label = "Patron".into();
+    for new in [dropped, relabelled] {
+        let (level, codes) = codes(&new);
+        assert_eq!(level, Some(Level::Major));
+        assert!(codes.contains(&"ONT-COMPAT-002".to_string()), "{codes:?}");
+    }
+}
+
+/// Seeded fuzz: every combination of how a class is renamed, graded against a direct oracle (the
+/// new class keeps every property and the parent, nothing is left on the old name, and a term
+/// means the new class), with the old class always among the changes.
+#[test]
+fn seeded_fuzz_rename_grades() {
+    use rand::{rngs::StdRng, Rng, SeedableRng};
+    let mut rng = StdRng::seed_from_u64(0x0009_5e7a_u64);
+    let terms = [Term::Label, Term::Alias, Term::None, Term::Existing];
+    let lefts = [
+        None,
+        Some(Left::Relationship),
+        Some(Left::Dimension),
+        Some(Left::Mapping),
+    ];
+    let mut minor = 0;
+    for round in 0..2000 {
+        let r = Rename {
+            term: terms[rng.gen_range(0..terms.len())],
+            drop_property: rng.gen_bool(0.25),
+            gain_property: rng.gen_bool(0.25),
+            parent: rng.gen_bool(0.25),
+            deprecated: rng.gen_bool(0.5),
+            left_on_old: lefts[rng.gen_range(0..lefts.len())],
+        };
+        let base = mapped_shop();
+        let mut new = base.clone();
+        renamed(&mut new, r);
+        let unrelated = rng.gen_bool(0.3);
+        if unrelated {
+            class(&mut new, "Invoice", &[]);
+        }
+        let breaks = matches!(r.term, Term::None | Term::Existing)
+            || r.drop_property
+            || r.parent
+            || r.left_on_old.is_some();
+        let want = if breaks { Level::Major } else { Level::Minor };
+        let e = classify(&base, &new);
+        assert_eq!(e.level, Some(want), "round {round}: {r:?}: {e:?}");
+        minor += usize::from(!breaks);
+        assert!(
+            e.changes
+                .iter()
+                .any(|c| c.section == "classes" && c.element == "Customer"),
+            "round {round}: the old class is not among the changes"
+        );
+        assert_eq!(e, classify(&base, &new), "round {round}: deterministic");
+    }
+    assert!(minor >= 100, "only {minor} rounds were clean renames");
+}
+
+/// A class renamed to the text of a term that meant it: the term goes, the new class name takes
+/// its place, and no query breaks.
+#[test]
+fn a_rename_onto_its_own_term_is_minor() {
+    let mut base = mapped_shop();
+    base.terms.push(TermDef {
+        id: "client".into(),
+        label: "Client".into(),
+        aliases: vec![alias("Kunde")],
+        description: None,
+        refers_to: SemanticRef::Class("Customer".into()),
+        locale: None,
+        domain: None,
+        evidence_refs: vec![],
+        status: DefinitionStatus::Approved,
+    });
+    let mut new = base.clone();
+    renamed(&mut new, Rename::default());
+    let client = new.terms.iter().position(|t| t.id == "client").unwrap();
+    let kept = new.terms.remove(client);
+    assert_eq!(
+        level(&base, &new),
+        Some(Level::Major),
+        "the alias Kunde went"
+    );
+    let mut kunde = new.clone();
+    kunde.terms.last_mut().unwrap().aliases.push(alias("Kunde"));
+    let e = classify(&base, &kunde);
+    assert_eq!(e.level, Some(Level::Minor), "{e:?}");
+    assert!(e.diagnostics().is_empty());
+    // keeping the term, now naming the class by its own name, is minor too
+    let mut both = new.clone();
+    let mut kept = kept;
+    kept.refers_to = SemanticRef::Class("Client".into());
+    both.terms.push(kept);
+    assert_eq!(level(&base, &both), Some(Level::Minor));
+}
+
+/// A class no source is mapped to stores its objects under its own name: renamed, its old name
+/// would resolve to a type that holds none of them, so the rename stays major.
+#[test]
+fn renaming_an_unmapped_class_is_major() {
+    let base = shop();
+    let mut new = base.clone();
+    renamed(&mut new, Rename::default());
+    let e = classify(&base, &new);
+    assert_eq!(e.level, Some(Level::Major), "{e:?}");
+    assert!(e.diagnostics().iter().any(|d| d.code() == "ONT-COMPAT-001"));
+}
+
+/// A small ontology of mapped classes with no other references, for evolution cases.
+fn mapped(classes: &[&str]) -> OntologyDef {
+    let mut d = OntologyDef {
+        namespace: "evo".into(),
+        version: "1".into(),
+        ..Default::default()
+    };
+    for c in classes {
+        class(&mut d, c, &[("code", "Text")]);
+        let mut m = mapping(&format!("src_{}", c.to_lowercase()), c);
+        m.physical_type = format!("t_{}", c.to_lowercase());
+        m.property_map.insert("c".into(), "code".into());
+        d.mappings.push(m);
+    }
+    d
+}
+
+fn rename_term(id: &str, from: &str, to: &str, status: DefinitionStatus) -> TermDef {
+    TermDef {
+        id: id.into(),
+        label: from.into(),
+        aliases: vec![],
+        description: None,
+        refers_to: SemanticRef::Class(to.into()),
+        locale: None,
+        domain: None,
+        evidence_refs: vec![],
+        status,
+    }
+}
+
+/// `d` with mapped class `from` renamed to `to` and a deprecated term keeping `from`.
+fn rename_mapped(d: &mut OntologyDef, from: &str, to: &str) {
+    let c = d.classes.remove(from).unwrap();
+    d.classes.insert(
+        to.into(),
+        ClassDef {
+            name: to.into(),
+            ..c
+        },
+    );
+    for m in &mut d.mappings {
+        if m.class == from {
+            m.class = to.into();
+        }
+    }
+    d.terms.push(rename_term(
+        &from.to_lowercase(),
+        from,
+        to,
+        DefinitionStatus::Deprecated,
+    ));
+}
+
+/// Several renames in one version, and what follows one, each graded by what a reader of the old
+/// version would notice.
+#[test]
+fn rename_evolution_cases() {
+    let base = mapped(&["Alpha", "Beta", "Gamma"]);
+    // two classes renamed at once: both old names still resolve
+    let mut both = base.clone();
+    rename_mapped(&mut both, "Alpha", "Ant");
+    rename_mapped(&mut both, "Beta", "Bee");
+    assert_eq!(level(&base, &both), Some(Level::Minor));
+
+    // two old classes onto one new class: neither is a rename (rows of two types merge)
+    let mut onto_one = base.clone();
+    onto_one.classes.remove("Alpha");
+    onto_one.classes.remove("Beta");
+    class(&mut onto_one, "Merged", &[("code", "Text")]);
+    for m in &mut onto_one.mappings {
+        if m.class == "Alpha" || m.class == "Beta" {
+            m.class = "Merged".into();
+        }
+    }
+    onto_one.terms.push(rename_term(
+        "a",
+        "Alpha",
+        "Merged",
+        DefinitionStatus::Deprecated,
+    ));
+    onto_one.terms.push(rename_term(
+        "b",
+        "Beta",
+        "Merged",
+        DefinitionStatus::Deprecated,
+    ));
+    assert_eq!(level(&base, &onto_one), Some(Level::Major));
+
+    // a rename that also changes how the source is read: the mapping change is major
+    let mut remapped = base.clone();
+    rename_mapped(&mut remapped, "Alpha", "Ant");
+    remapped.mappings[0]
+        .property_map
+        .insert("c2".into(), "code".into());
+    assert_eq!(level(&base, &remapped), Some(Level::Major));
+
+    // after a rename: the deprecated term approved again changes nothing a reader sees
+    let mut renamed_once = base.clone();
+    rename_mapped(&mut renamed_once, "Alpha", "Ant");
+    let mut approved = renamed_once.clone();
+    approved.terms[0].status = DefinitionStatus::Approved;
+    assert_eq!(level(&renamed_once, &approved), Some(Level::Patch));
+    // and dropping it loses the old name
+    let mut dropped = renamed_once.clone();
+    dropped.terms.clear();
+    assert_eq!(level(&renamed_once, &dropped), Some(Level::Major));
+}
+
+/// A canonical name read from a different column is a change in what a reader gets: adding a
+/// column that sorts before the one a canonical name was read from (it would take the name) is
+/// major, as is any property_map change.
+#[test]
+fn a_column_taking_a_canonical_name_is_major() {
+    let base = mapped(&["Alpha"]);
+    let mut earlier = base.clone();
+    earlier.mappings[0]
+        .property_map
+        .insert("a_code".into(), "code".into());
+    assert_eq!(level(&base, &earlier), Some(Level::Major));
+}
+
+/// Every text value anywhere in `v`, so a reference can be moved to another real target.
+fn texts(v: &Value, out: &mut std::collections::BTreeSet<String>) {
+    match v {
+        Value::Text(t) => {
+            out.insert(t.clone());
+        }
+        Value::List(l) => l.iter().for_each(|x| texts(x, out)),
+        Value::Map(m) => m.values().for_each(|x| texts(x, out)),
+        _ => {}
+    }
+}
+
+/// Values of the same shape as `v` with one leaf changed: text to another word the ontology or
+/// its enums use (or grown), a number stepped, a flag flipped, a list shortened.
+fn perturbations(v: &Value, words: &std::collections::BTreeSet<String>) -> Vec<Value> {
+    match v {
+        Value::Text(t) => words
+            .iter()
+            .filter(|w| *w != t)
+            .cloned()
+            .chain([format!("{t}x")])
+            .map(Value::Text)
+            .collect(),
+        Value::Int(i) => vec![Value::Int(i.wrapping_add(1))],
+        Value::Float(f) => vec![Value::Float(f + 1.0)],
+        Value::Bool(b) => vec![Value::Bool(!b)],
+        Value::List(l) => {
+            let mut out = vec![];
+            if !l.is_empty() {
+                out.push(Value::List(l[..l.len() - 1].to_vec()));
+            }
+            for (i, x) in l.iter().enumerate() {
+                for p in perturbations(x, words) {
+                    let mut l = l.clone();
+                    l[i] = p;
+                    out.push(Value::List(l));
+                }
+            }
+            out
+        }
+        Value::Map(m) => {
+            let mut out = vec![];
+            for (k, x) in m {
+                for p in perturbations(x, words) {
+                    let mut m = m.clone();
+                    m.insert(k.clone(), p);
+                    out.push(Value::Map(m));
+                }
+            }
+            out
+        }
+        _ => vec![],
+    }
+}
+
+/// Completeness: every field the encoder writes, in every section, changed on its own to any
+/// value the decoder accepts, gets the grade this table gives it, and a field the table does not
+/// name grades major. A new field therefore cannot grade patch by being left out of the
+/// classifier.
+#[test]
+fn every_stored_field_has_its_grade() {
+    let base = mapped_shop();
+    let map = base.to_property_map();
+    let mut words = std::collections::BTreeSet::new();
+    texts(&Value::Map(map.clone()), &mut words);
+    for w in [
+        "deprecated",
+        "active",
+        "draft",
+        "additive",
+        "non_additive",
+        "derived",
+        "null",
+        "zero",
+        "error",
+        "warning",
+        "sum",
+        "count",
+        "avg",
+        "min",
+        "max",
+    ] {
+        words.insert(w.to_string());
+    }
+    let expected = |section: &str, key: &str, now: &Value| -> Level {
+        match key {
+            "description" | "evidence_refs" | "certification" => Level::Patch,
+            "label" => Level::Patch,
+            "name" if matches!(section, "metrics" | "dimensions" | "rules") => Level::Patch,
+            "status" => match now {
+                Value::Text(t) if t == "deprecated" => Level::Minor,
+                _ => Level::Patch,
+            },
+            "required" if section == "property_defs" => match now {
+                Value::Bool(false) => Level::Minor,
+                _ => Level::Major,
+            },
+            _ => Level::Major,
+        }
+    };
+    let mut checked = std::collections::BTreeSet::new();
+    let mut tried = std::collections::BTreeSet::new();
+    for (section, v) in &map {
+        let Value::List(items) = v else { continue };
+        for (i, item) in items.iter().enumerate() {
+            let Value::Map(fields) = item else { continue };
+            for (key, value) in fields {
+                tried.insert(format!("{section}.{key}"));
+                for now in perturbations(value, &words) {
+                    let mut m = map.clone();
+                    let Some(Value::List(l)) = m.get_mut(section) else {
+                        unreachable!()
+                    };
+                    let Value::Map(f) = &mut l[i] else {
+                        unreachable!()
+                    };
+                    f.insert(key.clone(), now.clone());
+                    let Ok(new) = OntologyDef::from_property_map(&m) else {
+                        continue;
+                    };
+                    if new == base {
+                        continue;
+                    }
+                    let class_term = matches!(fields.get("refers_to"),
+                        Some(Value::Map(r)) if r.get("kind") == Some(&Value::Text("class".into())));
+                    let want = match (section.as_str(), key.as_str()) {
+                        // a class term's label names its class in queries
+                        ("terms", "label") if class_term => Some(Level::Major),
+                        _ => Some(expected(section, key, &now)),
+                    };
+                    assert_eq!(
+                        level(&base, &new),
+                        want,
+                        "{section}[{i}].{key}: {value:?} -> {now:?}"
+                    );
+                    checked.insert(format!("{section}.{key}"));
+                }
+            }
+        }
+    }
+    // an identity key changed is an element removed and another added (the table above) and
+    // breaks what refers to it; a dimension's property has no other valid target in this
+    // fixture. Every other field was graded here.
+    let missed: Vec<_> = tried.difference(&checked).map(String::as_str).collect();
+    assert_eq!(
+        missed,
+        [
+            "classes.name",
+            "constraints.id",
+            "dimensions.id",
+            "dimensions.property",
+            "property_defs.name"
+        ]
+    );
+    for section in [
+        "classes",
+        "property_defs",
+        "relationships",
+        "mappings",
+        "terms",
+        "metrics",
+        "dimensions",
+        "rules",
+        "constraints",
+    ] {
+        assert!(
+            checked
+                .iter()
+                .any(|c| c.starts_with(&format!("{section}."))),
+            "{section} not exercised: {checked:?}"
         );
     }
 }

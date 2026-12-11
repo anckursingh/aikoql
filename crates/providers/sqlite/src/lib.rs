@@ -384,8 +384,8 @@ impl SqliteConnector {
     }
 
     /// At most `limit` rows of `columns`, ordered by `order_by` when it names a key (else first rows).
-    /// Values are cut to `max_chars` in the statement; reading stops once `max_bytes` are kept or after
-    /// `max_ms`, and either budget gives a partial sample, not an error. The byte budget charges each cell
+    /// Values are cut to `max_chars` in the statement; reading stops at a row that would take the kept rows
+    /// past `max_bytes`, or after `max_ms`, and either budget gives a partial sample, not an error. The byte budget charges each cell
     /// at least one byte, so memory stays bounded however wide the rows are.
     #[allow(clippy::too_many_arguments)]
     pub fn sample_rows(
@@ -562,11 +562,7 @@ impl SqliteConnector {
                     }
                     Err(e) => return Err(e),
                 };
-                if charged >= max_bytes {
-                    s.stopped = Some("bytes");
-                    break;
-                }
-                let mut vals = Vec::with_capacity(width);
+                let (mut vals, mut len, mut cost) = (Vec::with_capacity(width), 0u64, 0u64);
                 for i in 0..width {
                     let v = match row.get_ref(i)? {
                         ValueRef::Null => None,
@@ -582,11 +578,18 @@ impl SqliteConnector {
                                 .collect(),
                         ),
                     };
-                    let len = v.as_ref().map_or(0, |v| v.len() as u64);
-                    s.bytes += len;
-                    charged += len.max(1);
+                    let n = v.as_ref().map_or(0, |v| v.len() as u64);
+                    len += n;
+                    cost += n.max(1);
                     vals.push(v);
                 }
+                // a row is kept whole or not at all: one that would pass the budget ends the read
+                if charged.saturating_add(cost) > max_bytes {
+                    s.stopped = Some("bytes");
+                    break;
+                }
+                charged += cost;
+                s.bytes += len;
                 s.rows.push(vals);
             }
         }

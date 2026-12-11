@@ -347,12 +347,30 @@ fn diff_symmetry_and_identity_fuzz() {
 fn draft_fuzz_always_valid() {
     for seed in 1..=iters() {
         let mut r = Rng::new(seed);
-        let metas: Vec<(String, &str, ConnectorMetadata)> = (0..1 + r.below(3))
+        let mut metas: Vec<(String, &str, ConnectorMetadata)> = (0..1 + r.below(3))
             .map(|i| {
                 let kind = r.pick(&["postgres", "mongodb", "sqlite", "neo4j"]);
                 (format!("src{i}"), kind, random_meta(&mut r, kind))
             })
             .collect();
+        // a table of one name in two schemas of one source, and in two sources of one kind
+        if let Some(first) = metas[0].2.containers.first().cloned() {
+            let moved = format!("archive:{}", first.name);
+            if r.below(3) == 0 && metas[0].2.containers.iter().all(|c| c.name != moved) {
+                metas[0].2.containers.push(ContainerInfo {
+                    name: moved,
+                    ..first
+                });
+            }
+        }
+        if r.below(3) == 0 {
+            let twin = (
+                format!("{}-twin", metas[0].0),
+                metas[0].1,
+                metas[0].2.clone(),
+            );
+            metas.push(twin);
+        }
         let inputs: Vec<SourceInput> = metas
             .iter()
             .map(|(n, k, m)| SourceInput {
@@ -445,6 +463,35 @@ fn draft_fuzz_always_valid() {
         // every container is reachable from exactly one class
         let covered: usize = d.classes.iter().map(|c| c.sources.len()).sum();
         assert_eq!(covered, containers, "seed {seed}: container coverage");
+        // each source's container has its own mapping, under the source's own type
+        let mapped: Vec<(String, String)> = d.definition["mappings"]
+            .as_array()
+            .expect("mappings")
+            .iter()
+            .map(|m| {
+                let (src, ty) = (
+                    m["source"].as_str().unwrap(),
+                    m["physical_type"].as_str().unwrap(),
+                );
+                assert!(
+                    ty.strip_prefix(src).is_some_and(|t| t.starts_with(':')),
+                    "seed {seed}: {ty} is not under source {src}"
+                );
+                (src.to_string(), ty.to_string())
+            })
+            .collect();
+        let mut want: Vec<(String, String)> = metas
+            .iter()
+            .flat_map(|(n, _, m)| {
+                m.containers
+                    .iter()
+                    .map(move |c| (n.clone(), aikoql_ingestion::physical_type(n, &c.name)))
+            })
+            .collect();
+        let mut got = mapped.clone();
+        want.sort();
+        got.sort();
+        assert_eq!(got, want, "seed {seed}: one mapping per source container");
     }
 }
 

@@ -11,9 +11,9 @@ aikoql-kernel = { workspace = true }
 aikoql-scheduler = { workspace = true }
 serde_json = "1"
 ureq = { version = "2", optional = true }
-candle-core = { version = "0.9", optional = true }
-candle-nn = { version = "0.9", optional = true }
-candle-transformers = { version = "0.9", optional = true }
+candle-core = { version = "0.11", optional = true }
+candle-nn = { version = "0.11", optional = true }
+candle-transformers = { version = "0.11", optional = true }
 tokenizers = { version = "0.20", optional = true }
 tokio = { version = "1", features = ["rt"], optional = true }
 # R6 (review round 3): install-time integrity records (manifest.json sha256s).
@@ -25,7 +25,7 @@ hf-hub = { version = "0.4.3", optional = true, default-features = false, feature
 # macOS: matrix multiplication through the Accelerate framework (Apple's BLAS), the same library PyTorch uses there.
 # Without it the CPU math is several times slower. Linux and Windows builds are unchanged.
 [target.'cfg(target_os = "macos")'.dependencies]
-candle-core = { version = "0.9", optional = true, features = ["accelerate"] }
+candle-core = { version = "0.11", optional = true, features = ["accelerate"] }
 accelerate-src = { version = "0.3", optional = true }
 
 [features]

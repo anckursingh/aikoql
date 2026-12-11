@@ -8,6 +8,7 @@ use super::{
 use crate::derived_ids::{identity_koid, live_koid};
 use crate::imports::{fresh_run_id, ImportSink};
 use crate::{json, Kernel, Subject, J};
+use aikoql_ingestion::physical_type;
 use aikoql_kernel::{Direction, KnowledgeObject, LinkDef, RelationshipRef, Value, KOID};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -123,45 +124,76 @@ fn fetch_neo4j(
     Ok(by_label)
 }
 
-/// The identity key the published ontology declares for each container of this
-/// source kind, where it differs from what the importer already derives (the
-/// source's own key): only those need their objects re-keyed. An empty map when
-/// no ontology is active or none declares a key.
-fn declared_keys(
-    k: &Kernel,
+/// The identity key of each container: the one the published ontology declares, else the
+/// source's own (primary key, unique constraint, replacing engine's sorting key). The import
+/// derives every keyed row's id from it, typed, so how a provider prints a key never decides
+/// which row is which. A graph's nodes keep their element ids unless the ontology declares a
+/// key: its edges are drawn between those ids in the same read.
+fn identity_keys(
     src: &super::SourceConfig,
     snapshot: &aikoql_ingestion::ConnectorMetadata,
+    mappings: &[aikoql_kernel::MappingEntry],
 ) -> BTreeMap<String, Vec<String>> {
-    active_mappings(k, src)
-        .into_iter()
+    let published: BTreeMap<String, Vec<String>> = mappings
+        .iter()
         .filter(|m| !m.identity.is_empty())
-        .filter(|m| {
-            snapshot
-                .containers
-                .iter()
-                .find(|c| c.name == m.physical_type)
-                .is_some_and(|c| aikoql_ingestion::declared_identity(c) != m.identity)
+        .map(|m| (m.physical_type.clone(), m.identity.clone()))
+        .collect();
+    snapshot
+        .containers
+        .iter()
+        .filter_map(|c| {
+            let cols = match published.get(&physical_type(&src.name, &c.name)) {
+                Some(cols) => cols.clone(),
+                None if src.kind == SourceKind::Neo4j => return None,
+                None => aikoql_ingestion::declared_identity(c),
+            };
+            (!cols.is_empty()).then(|| (c.name.clone(), cols))
         })
-        .map(|m| (m.physical_type, m.identity))
         .collect()
 }
 
-/// The mappings of the active ontology that belong to this source's kind.
-fn active_mappings(k: &Kernel, src: &super::SourceConfig) -> Vec<aikoql_kernel::MappingEntry> {
+/// The mappings of the active ontology that read this source (by its configured name). One this
+/// build cannot read is an error: its keys decide which row is which, so importing without them
+/// would key rows another way.
+fn active_mappings(
+    k: &Kernel,
+    src: &super::SourceConfig,
+) -> Result<Vec<aikoql_kernel::MappingEntry>, String> {
     let Some((ko, _)) = crate::http::active_ontology_for(k, src.tenant.as_deref()) else {
-        return Vec::new();
+        // no ontology at all: the source's own keys; ontologies with no readable active version: refused
+        let subject = crate::Subject::with_roles("system", &["admin"]).internal();
+        let held = k
+            .scan_by_type(&subject, crate::ONTOLOGY_TYPE)
+            .map_err(|e| e.to_string())?
+            .iter()
+            .any(|ko| ko.metadata.tenant == src.tenant);
+        return if held {
+            Err("the active ontology cannot be read (its activated version is missing); fix it before importing".into())
+        } else {
+            Ok(Vec::new())
+        };
     };
-    let Ok(def) = aikoql_kernel::OntologyDef::from_property_map(&ko.properties) else {
-        return Vec::new();
-    };
-    def.mappings
+    let def = aikoql_kernel::OntologyDef::from_property_map(&ko.properties).map_err(|e| {
+        format!(
+            "the active ontology {} cannot be read ({e}); fix it before importing",
+            ko.koid.to_hex()
+        )
+    })?;
+    Ok(def
+        .mappings
         .into_iter()
-        .filter(|m| m.source == src.kind.as_str())
-        .collect()
+        .filter(|m| m.source == src.name)
+        .collect())
 }
 
-/// Target rows by the text of their key column: `value -> every live row with it`.
-type TargetIndex = std::collections::HashMap<String, Vec<KOID>>;
+/// Target rows by their key column: `match key -> every live row with it`, and the printed
+/// keys, to tell a reference of another type ("1" for the number 1) from one to no row.
+#[derive(Default)]
+struct TargetIndex {
+    rows: std::collections::HashMap<String, Vec<KOID>>,
+    printed: HashSet<String>,
+}
 
 fn target_index(k: &Kernel, tenant: Option<&str>, d: &LinkDef) -> TargetIndex {
     // the importer's own subject may not see another source's objects: read as the system
@@ -170,7 +202,7 @@ fn target_index(k: &Kernel, tenant: Option<&str>, d: &LinkDef) -> TargetIndex {
         Some(t) => subject.in_tenant(t),
         None => subject,
     };
-    let mut index = TargetIndex::new();
+    let mut index = TargetIndex::default();
     for ko in k.scan_by_type(&subject, &d.target_type).unwrap_or_default() {
         if ko.metadata.tenant.as_deref() != tenant {
             continue;
@@ -180,18 +212,35 @@ fn target_index(k: &Kernel, tenant: Option<&str>, d: &LinkDef) -> TargetIndex {
             .get(&d.target_column)
             .filter(|v| !matches!(v, Value::Null))
         {
-            index.entry(key_text(v)).or_default().push(ko.koid);
+            index
+                .rows
+                .entry(crate::derived_ids::match_key(v))
+                .or_default()
+                .push(ko.koid);
+            index.printed.insert(key_text(v));
         }
     }
     index
 }
 
 /// Give each object a relationship `d.name` to the one target row whose key equals its
-/// column. A reference to no row (dangling), to a NULL (no_value) or to a value more
-/// than one row has (ambiguous) gets no edge: an edge is never guessed. Edges are
-/// rebuilt from the fresh row each import, so a changed reference moves its edge.
+/// column, compared with its type (a number equals the same number; text never equals a
+/// number). A reference to no row (dangling), to a row only by how it prints
+/// (type_mismatch), to a NULL (no_value) or to a value more than one row has (ambiguous)
+/// gets no edge: an edge is never guessed. Edges are rebuilt from the fresh row each import,
+/// so a changed reference moves its edge.
 fn link_objects(objects: &mut [KnowledgeObject], d: &LinkDef, index: &TargetIndex) -> J {
     let (mut linked, mut dangling, mut ambiguous, mut no_value) = (0u64, 0u64, 0u64, 0u64);
+    let mut type_mismatch = 0u64;
+    // which rows are unresolved and why, a bounded sample: what the counts are made of
+    let mut unresolved: Vec<J> = Vec::new();
+    let mut note = |ko: &KnowledgeObject, v: Option<&Value>, reason: &str| {
+        if unresolved.len() < UNRESOLVED_SAMPLE {
+            unresolved.push(
+                json!({"object": ko.koid.to_hex(), "value": v.map(key_text), "reason": reason}),
+            );
+        }
+    };
     for ko in objects.iter_mut() {
         let Some(v) = ko
             .properties
@@ -199,10 +248,22 @@ fn link_objects(objects: &mut [KnowledgeObject], d: &LinkDef, index: &TargetInde
             .filter(|v| !matches!(v, Value::Null))
         else {
             no_value += 1;
+            note(ko, None, "no_value");
             continue;
         };
-        match index.get(&key_text(v)).map(Vec::as_slice) {
-            None | Some([]) => dangling += 1,
+        match index
+            .rows
+            .get(&crate::derived_ids::match_key(v))
+            .map(Vec::as_slice)
+        {
+            None | Some([]) if index.printed.contains(&key_text(v)) => {
+                type_mismatch += 1;
+                note(ko, Some(v), "type_mismatch");
+            }
+            None | Some([]) => {
+                dangling += 1;
+                note(ko, Some(v), "dangling");
+            }
             Some([target]) => {
                 let already = ko
                     .relationships
@@ -217,10 +278,94 @@ fn link_objects(objects: &mut [KnowledgeObject], d: &LinkDef, index: &TargetInde
                 }
                 linked += 1;
             }
-            Some(_) => ambiguous += 1,
+            Some(_) => {
+                ambiguous += 1;
+                note(ko, Some(v), "ambiguous");
+            }
         }
     }
-    json!({"linked": linked, "dangling": dangling, "ambiguous": ambiguous, "no_value": no_value})
+    json!({"linked": linked, "dangling": dangling, "type_mismatch": type_mismatch,
+           "ambiguous": ambiguous, "no_value": no_value, "unresolved": unresolved})
+}
+
+/// Unresolved references a link report lists by row (the counts cover all of them).
+const UNRESOLVED_SAMPLE: usize = 20;
+/// More referring rows than this for one link: report it rather than re-link them all at once.
+const MAX_RELINK: usize = 200_000;
+
+/// An object's edges in one order (type, then target), so the same edges are the same object.
+fn sort_edges(ko: &mut KnowledgeObject) {
+    ko.relationships
+        .sort_by(|a, b| (&a.rel_type, a.target.0).cmp(&(&b.rel_type, b.target.0)));
+}
+
+/// Link again the rows, of any source in `tenant`, whose links point at a type this import
+/// wrote (`written`): a reference that was dangling finds the row that arrived, and an edge
+/// to a row that was retired or changed its key goes. Each row keeps its own tags and owner,
+/// and a row whose edges come out the same is not written.
+fn relink(
+    k: &Kernel,
+    sink: &ImportSink,
+    tenant: Option<&str>,
+    written: &HashSet<String>,
+) -> BTreeMap<String, BTreeMap<String, J>> {
+    let mut report: BTreeMap<String, BTreeMap<String, J>> = BTreeMap::new();
+    let Some(def) = crate::http::active_ontology_for(k, tenant)
+        .and_then(|(ko, _)| aikoql_kernel::OntologyDef::from_property_map(&ko.properties).ok())
+    else {
+        return report;
+    };
+    let reader = Subject::with_roles("system", &["admin"]).internal();
+    let reader = match tenant {
+        Some(t) => reader.in_tenant(t),
+        None => reader,
+    };
+    for m in &def.mappings {
+        for d in m.links.iter().filter(|d| written.contains(&d.target_type)) {
+            let entry = report.entry(m.physical_type.clone()).or_default();
+            let mut rows: Vec<KnowledgeObject> = match k.scan_by_type(&reader, &m.physical_type) {
+                Ok(rows) => rows
+                    .into_iter()
+                    .filter(|ko| ko.metadata.tenant.as_deref() == tenant)
+                    .collect(),
+                Err(e) => {
+                    entry.insert(d.name.clone(), json!({"error": e.to_string()}));
+                    continue;
+                }
+            };
+            if rows.len() > MAX_RELINK {
+                entry.insert(
+                    d.name.clone(),
+                    json!({"relink_truncated": true, "rows": rows.len(), "max": MAX_RELINK}),
+                );
+                continue;
+            }
+            let index = target_index(k, tenant, d);
+            for ko in &mut rows {
+                ko.relationships.retain(|r| r.rel_type != d.name);
+            }
+            let mut stats = link_objects(&mut rows, d, &index);
+            let mut changed = 0u64;
+            for mut ko in rows {
+                sort_edges(&mut ko);
+                // written as an import writes it: what the kernel manages is the kernel's
+                for key in Kernel::KERNEL_MANAGED_EXTENSIONS {
+                    ko.extensions.remove(*key);
+                }
+                match sink.put(ko, "linker", "links re-resolved") {
+                    Ok(true) => changed += 1,
+                    Ok(false) => {}
+                    Err(e) => {
+                        stats["error"] = json!(e.to_string());
+                        break;
+                    }
+                }
+            }
+            stats["relinked"] = json!(changed);
+            entry.insert(d.name.clone(), stats);
+        }
+    }
+    report
 }
 
 /// A stable text for a key value (what identifies the row, not how it prints).
@@ -231,6 +376,69 @@ pub(super) fn key_text(v: &Value) -> String {
         Value::Float(f) => f.to_string(),
         Value::Bool(b) => b.to_string(),
         other => format!("{other:?}"),
+    }
+}
+
+/// Rows of `source`'s `container` as that source's own objects: typed `<source>:<container>`, and
+/// with ids scoped to the source, so a same-named container of another source (same table name,
+/// same keys) is other objects. The scoping is a function of the id alone, so the edges and
+/// `rel:*` targets a graph import set between this batch's objects move with them.
+fn own(objects: &mut [KnowledgeObject], source: &str, container: &str) {
+    let scoped = |id: KOID| identity_koid("source", source, &[id.to_hex()]);
+    let ty = physical_type(source, container);
+    for ko in objects.iter_mut() {
+        ko.metadata.type_name.clone_from(&ty);
+        ko.koid = scoped(ko.koid);
+        for r in &mut ko.relationships {
+            r.target = scoped(r.target);
+        }
+        for (key, v) in &mut ko.properties {
+            let (true, Value::List(list)) = (key.starts_with("rel:"), v) else {
+                continue;
+            };
+            for item in list.iter_mut() {
+                if let Value::Map(m) = item {
+                    if let Some(Value::Text(t)) = m.get_mut("target") {
+                        if let Ok(id) = KOID::from_hex(t) {
+                            *t = scoped(id).to_hex();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Point every edge (and the `rel:*` map that carries its properties) at the id the import gave
+/// its target. An edge to a node the import does not write (its label was skipped) goes:
+/// nothing may point at an object that was not imported.
+fn retarget(objects: &mut [KnowledgeObject], moved: &HashMap<KOID, KOID>) {
+    for ko in objects {
+        ko.relationships.retain_mut(|r| match moved.get(&r.target) {
+            Some(to) => {
+                r.target = *to;
+                true
+            }
+            None => false,
+        });
+        for (key, v) in &mut ko.properties {
+            let (true, Value::List(list)) = (key.starts_with("rel:"), v) else {
+                continue;
+            };
+            list.retain_mut(|item| {
+                let Value::Map(m) = item else { return false };
+                let Some(Value::Text(t)) = m.get_mut("target") else {
+                    return false;
+                };
+                match KOID::from_hex(t).ok().and_then(|id| moved.get(&id)) {
+                    Some(to) => {
+                        *t = to.to_hex();
+                        true
+                    }
+                    None => false,
+                }
+            });
+        }
     }
 }
 
@@ -270,7 +478,7 @@ fn rekey(
                 None | Some(Value::Null) => {
                     return Err(format!("a row has no value for the identity column {c}"))
                 }
-                Some(v) => parts.push(key_text(v)),
+                Some(v) => parts.push(crate::derived_ids::identity_part(v)),
             }
         }
         let koid = identity_koid(source, container, &parts);
@@ -357,11 +565,16 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
             ));
         }
     }
-    let keys = declared_keys(k, &src, &snapshot);
+    let mappings = active_mappings(k, &src)?;
+    let keys = identity_keys(&src, &snapshot, &mappings);
     let mut links: BTreeMap<String, Vec<LinkDef>> = BTreeMap::new();
-    for m in active_mappings(k, &src) {
-        if !m.links.is_empty() {
-            links.insert(m.physical_type, m.links);
+    for m in mappings {
+        let container = m
+            .physical_type
+            .strip_prefix(&format!("{}:", src.name))
+            .map(str::to_string);
+        if let (Some(c), false) = (container, m.links.is_empty()) {
+            links.insert(c, m.links);
         }
     }
     let mut link_report: BTreeMap<String, BTreeMap<String, J>> = BTreeMap::new();
@@ -382,7 +595,7 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
     let mut active: Vec<&String> = Vec::new();
     for c in &containers {
         let foreign = k
-            .scan_by_type(&subject, c)
+            .scan_by_type(&subject, &physical_type(&src.name, c))
             .map_err(|e| e.to_string())?
             .iter()
             .any(|ko| {
@@ -424,6 +637,44 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
             fetch_neo4j(&conn_g, ms, &labels, &rel_types, tenant_g.as_deref(), cap)
         }));
     }
+    // a graph's rows are written once every label has its final ids: an edge to another label
+    // follows its target to the id the import gave it (key, tenant, returning generation)
+    let mut ready: Vec<(&String, Vec<KnowledgeObject>, bool, bool)> = Vec::new();
+    let mut moved: HashMap<KOID, KOID> = HashMap::new();
+    let store = |objects: Vec<KnowledgeObject>, c: &str, prune: bool| -> Result<_, String> {
+        let present: HashSet<KOID> = objects.iter().map(|o| o.koid).collect();
+        let (mut wrote, mut same) = (0u64, 0u64);
+        for mut ko in objects {
+            ko.metadata.tags.push(tag.clone());
+            sort_edges(&mut ko);
+            match sink.put(ko, importer, "imported by source discovery") {
+                Ok(true) => wrote += 1,
+                Ok(false) => same += 1,
+                Err(e) => {
+                    let e = scrub(&e.to_string(), &conn);
+                    return Err(format!("failed after {} rows: {e}", wrote + same));
+                }
+            }
+        }
+        // a complete import of a keyed container is the whole picture of the source:
+        // what is no longer there is retired (this also retires the content-keyed
+        // twins an earlier import left behind)
+        let gone = if prune {
+            let n = sink
+                .prune_missing(&physical_type(&src.name, c), &present)
+                .map_err(|e| {
+                    format!(
+                        "could not retire vanished rows: {}",
+                        scrub(&e.to_string(), &conn)
+                    )
+                })?;
+            Some(n)
+        } else {
+            None
+        };
+        Ok((wrote, same, gone))
+    };
+    let mut done = Vec::new();
     for c in active {
         let fetched = match (&mut graph, src.kind) {
             (Some(Ok(by_label)), _) => Ok(by_label.remove(c).unwrap_or_default()),
@@ -453,6 +704,8 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
                 continue;
             }
         };
+        own(&mut objects, &src.name, c);
+        let before: Vec<KOID> = objects.iter().map(|o| o.koid).collect();
         // an identity key the owner declared decides what "the same row" means
         let keyed = keys.get(c.as_str());
         if let Some(cols) = keyed {
@@ -472,53 +725,44 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
             }
         }
         scope_koids(k, src.tenant.as_deref(), &mut objects);
-        let present: HashSet<KOID> = objects.iter().map(|o| o.koid).collect();
-        let (mut wrote, mut same) = (0u64, 0u64);
-        let mut failure = None;
-        for mut ko in objects {
-            ko.metadata.tags.push(tag.clone());
-            match sink.put(ko, importer, "imported by source discovery") {
-                Ok(true) => wrote += 1,
-                Ok(false) => same += 1,
-                Err(e) => {
-                    failure = Some(scrub(&e.to_string(), &conn));
-                    break;
-                }
-            }
-        }
-        if let Some(e) = failure {
-            skipped.push(skip(c, format!("failed after {} rows: {e}", wrote + same)));
-            continue;
-        }
-        // a complete import of a keyed container is the whole picture of the source:
-        // what is no longer there is retired (this also retires the content-keyed
-        // twins an earlier import left behind)
-        if keyed.is_some() && !cut {
-            match sink.prune_missing(c, &present) {
-                Ok(n) => {
-                    pruned.insert(c.clone(), n);
-                }
-                Err(e) => {
-                    skipped.push(skip(
-                        c,
-                        format!(
-                            "could not retire vanished rows: {}",
-                            scrub(&e.to_string(), &conn)
-                        ),
-                    ));
-                    continue;
-                }
-            }
-        }
-        imported.insert(c.clone(), wrote);
-        unchanged.insert(c.clone(), same);
-        if cut {
-            truncated.push(c.clone());
+        let prune = keyed.is_some() && !cut;
+        if graph.is_some() {
+            moved.extend(before.into_iter().zip(objects.iter().map(|o| o.koid)));
+            ready.push((c, objects, cut, prune));
+        } else {
+            done.push((c, store(objects, c, prune), cut));
         }
     }
+    for (c, mut objects, cut, prune) in ready {
+        retarget(&mut objects, &moved);
+        done.push((c, store(objects, c, prune), cut));
+    }
+    for (c, outcome, cut) in done {
+        match outcome {
+            Err(why) => skipped.push(skip(c, why)),
+            Ok((wrote, same, gone)) => {
+                if let Some(n) = gone {
+                    pruned.insert(c.clone(), n);
+                }
+                imported.insert(c.clone(), wrote);
+                unchanged.insert(c.clone(), same);
+                if cut {
+                    truncated.push(c.clone());
+                }
+            }
+        }
+    }
+    // rows (of any source) that refer to what this import wrote are linked again, so the order
+    // containers are imported in does not change the graph
+    let written: HashSet<String> = imported
+        .keys()
+        .map(|c| physical_type(&src.name, c))
+        .collect();
+    let relinked = relink(k, &sink, src.tenant.as_deref(), &written);
     Ok(json!({
         "run_id": run_id, "imported": imported, "unchanged": unchanged,
-        "pruned": pruned, "links": link_report, "truncated": truncated, "skipped": skipped,
+        "pruned": pruned, "links": link_report, "relinked": relinked,
+        "truncated": truncated, "skipped": skipped,
     }))
 }
 
@@ -645,7 +889,7 @@ mod tests {
             let r = import(&k, &["customers"]).unwrap();
             assert_eq!(r["imported"]["customers"], 1);
             assert_eq!(r["truncated"], json!([]));
-            let kos = live(&k, "customers", None);
+            let kos = live(&k, "crm:customers", None);
             assert_eq!(kos.len(), 1);
             assert_eq!(
                 kos[0].properties.get("email"),
@@ -660,6 +904,78 @@ mod tests {
     }
 
     #[test]
+    fn an_import_under_an_ontology_it_cannot_read_is_refused_and_writes_nothing() {
+        let (k, db) = (kernel(), crm_db("imp-unreadable"));
+        run(sqlite_source("crm", None), &db, || {
+            tool_sources_discover(&k, &json!({"source": "crm"}), "x").unwrap();
+            // the active ontology (its keys and links decide which row is which) cannot be read
+            let raw = k
+                .clone_handle()
+                .with_ungoverned_ontology_writes(true)
+                .with_unvalidated_ontology_writes(true);
+            crate::tools::tool_remember(
+                &raw,
+                &json!({
+                    "subject": "admin", "roles": ["admin"], "type_name": "Ontology",
+                    "properties": {"version": "1.0", "classes": ["CANARY-91c2"]},
+                }),
+            )
+            .expect("stored as it is");
+            drop(raw);
+            let before = head(&k);
+            let e = import(&k, &["customers"]).unwrap_err();
+            assert!(e.contains("cannot be read"), "{e}");
+            assert!(!e.contains("CANARY"), "{e}");
+            assert!(live(&k, "crm:customers", None).is_empty(), "{e}");
+            assert_eq!(head(&k), before, "a refused import wrote");
+        });
+    }
+
+    #[test]
+    fn an_import_whose_activated_ontology_version_is_lost_is_refused_and_writes_nothing() {
+        let (k, db) = (kernel(), crm_db("imp-lost"));
+        run(sqlite_source("crm", Some("acme")), &db, || {
+            tool_sources_discover(&k, &json!({"source": "crm", "tenant": "acme"}), "x").unwrap();
+            let raw = k
+                .clone_handle()
+                .with_ungoverned_ontology_writes(true)
+                .with_unvalidated_ontology_writes(true);
+            let stored = crate::tools::tool_remember(
+                &raw,
+                &json!({
+                    "subject": "admin", "roles": ["admin"], "type_name": "Ontology", "tenant": "acme",
+                    "properties": {"namespace": "l", "version": "1", "classes": [{"name": "A"}]},
+                }),
+            )
+            .expect("stored");
+            let koid = stored["koid"].as_str().unwrap().to_string();
+            // the record activates a version the store no longer holds: its keys cannot be known
+            crate::tools::tool_remember(
+                &raw,
+                &json!({
+                    "subject": "admin", "roles": ["admin"], "type_name": "aikoql:active-ontology",
+                    "tenant": "acme",
+                    "properties": {"ontology": koid, "namespace": "l", "version": 7,
+                                   "semantic_version": "1.0.0", "transition": "publish",
+                                   "decision": koid},
+                }),
+            )
+            .expect("stored");
+            drop(raw);
+            let before = head(&k);
+            let e = tool_sources_import(
+                &k,
+                &json!({"source": "crm", "tenant": "acme", "containers": ["customers"]}),
+                "x",
+            )
+            .unwrap_err();
+            assert!(e.contains("cannot be read"), "{e}");
+            assert!(live(&k, "crm:customers", Some("acme")).is_empty(), "{e}");
+            assert_eq!(head(&k), before, "a refused import wrote");
+        });
+    }
+
+    #[test]
     fn a_tenant_sources_objects_land_in_that_tenant_only() {
         let (k, db) = (kernel(), crm_db("imp2"));
         run(sqlite_source("crm", Some("acme")), &db, || {
@@ -670,9 +986,9 @@ mod tests {
                 "x",
             )
             .unwrap();
-            assert_eq!(live(&k, "customers", Some("acme")).len(), 1);
-            assert!(live(&k, "customers", None).is_empty());
-            assert!(live(&k, "customers", Some("globex")).is_empty());
+            assert_eq!(live(&k, "crm:customers", Some("acme")).len(), 1);
+            assert!(live(&k, "crm:customers", None).is_empty());
+            assert!(live(&k, "crm:customers", Some("globex")).is_empty());
         });
     }
 
@@ -696,7 +1012,7 @@ mod tests {
                 assert_eq!(crate::sources::status_for(&e), Some(400), "{bad} -> {e}");
             }
             assert!(
-                live(&k, "customers", None).is_empty(),
+                live(&k, "crm:customers", None).is_empty(),
                 "nothing was written"
             );
         });
@@ -712,7 +1028,7 @@ mod tests {
             let r = import(&k, &["items"]).unwrap();
             assert_eq!(r["imported"]["items"], 2);
             assert_eq!(r["truncated"], json!(["items"]));
-            assert_eq!(live(&k, "items", None).len(), 2);
+            assert_eq!(live(&k, "crm:items", None).len(), 2);
         });
     }
 
@@ -731,7 +1047,7 @@ mod tests {
                 before,
                 "an identical re-import must not move the journal"
             );
-            assert_eq!(live(&k, "items", None).len(), 4);
+            assert_eq!(live(&k, "crm:items", None).len(), 4);
             make(&db, "UPDATE items SET label = 'renamed' WHERE id = 2;");
             let r = import(&k, &["items"]).unwrap();
             assert_eq!(
@@ -741,7 +1057,7 @@ mod tests {
                 ),
                 (json!(1), json!(3))
             );
-            let ko = live(&k, "items", None)
+            let ko = live(&k, "crm:items", None)
                 .into_iter()
                 .find(|ko| ko.properties.get("id") == Some(&Value::Int(2)))
                 .unwrap();
@@ -753,41 +1069,543 @@ mod tests {
         });
     }
 
+    /// Key values that print alike are different rows: the number 1, the text '1' and the bytes
+    /// '1' are three customers, not one row overwritten twice.
     #[test]
-    fn a_type_already_holding_another_sources_objects_is_refused_not_overwritten() {
+    fn keys_that_print_alike_are_different_rows() {
+        let (k, db) = (kernel(), tmp_db("typedkeys"));
+        make(
+            &db,
+            "CREATE TABLE things (k PRIMARY KEY, v TEXT);
+             INSERT INTO things VALUES (1, 'int'), ('1', 'text'), (x'31', 'bytes');",
+        );
+        run(sqlite_source("crm", None), &db, || {
+            tool_sources_discover(&k, &json!({"source": "crm"}), "x").unwrap();
+            let r = import(&k, &["things"]).unwrap();
+            assert_eq!(r["imported"]["things"], 3, "{r}");
+            let mut vs: Vec<_> = live(&k, "crm:things", None)
+                .iter()
+                .map(|ko| format!("{:?}", ko.properties.get("v")))
+                .collect();
+            vs.sort();
+            assert_eq!(vs.len(), 3, "{vs:?}");
+            let again = import(&k, &["things"]).unwrap();
+            assert_eq!(again["imported"]["things"], 0, "{again}");
+        });
+    }
+
+    /// The parts of a composite key never run into each other: a separator byte, a slash, an
+    /// empty string or a non-ASCII letter inside a part keeps every row its own object.
+    #[test]
+    fn composite_keys_with_separators_unicode_and_empty_parts_stay_distinct() {
+        let (k, db) = (kernel(), tmp_db("compositekeys"));
+        make(
+            &db,
+            "CREATE TABLE pairs (a TEXT, b TEXT, v INTEGER, PRIMARY KEY (a, b));
+             INSERT INTO pairs VALUES ('x' || char(30) || 'y', 'z', 1), ('x', 'y' || char(30) || 'z', 2),
+               ('a/', 'b', 3), ('a', '/b', 4), ('', 'é', 5), ('é', '', 6), ('', '', 7), ('e', 'é', 8);",
+        );
+        run(sqlite_source("crm", None), &db, || {
+            tool_sources_discover(&k, &json!({"source": "crm"}), "x").unwrap();
+            let r = import(&k, &["pairs"]).unwrap();
+            assert_eq!(r["imported"]["pairs"], 8, "{r}");
+            assert_eq!(live(&k, "crm:pairs", None).len(), 8);
+        });
+    }
+
+    /// A row deleted from a table with a primary key is retired by the next import, and when it
+    /// comes back it is a new generation: what the old one said stays under its old id.
+    #[test]
+    fn a_deleted_row_is_retired_and_returns_as_a_new_generation() {
+        let (k, db) = (kernel(), items_db("retire", 3));
+        run(sqlite_source("crm", None), &db, || {
+            tool_sources_discover(&k, &json!({"source": "crm"}), "x").unwrap();
+            import(&k, &["items"]).unwrap();
+            let id_of = |k: &Kernel| {
+                live(k, "crm:items", None)
+                    .into_iter()
+                    .find(|ko| ko.properties.get("id") == Some(&Value::Int(2)))
+                    .map(|ko| ko.koid)
+            };
+            let first = id_of(&k).unwrap();
+            make(&db, "DELETE FROM items WHERE id = 2;");
+            let r = import(&k, &["items"]).unwrap();
+            assert_eq!(r["pruned"]["items"], 1, "{r}");
+            assert_eq!(live(&k, "crm:items", None).len(), 2);
+            make(&db, "INSERT INTO items VALUES (2, 'back');");
+            import(&k, &["items"]).unwrap();
+            assert_eq!(live(&k, "crm:items", None).len(), 3);
+            let back = id_of(&k).unwrap();
+            assert_ne!(back, first, "a returning row is a new generation");
+            let again = import(&k, &["items"]).unwrap();
+            assert_eq!(
+                (
+                    again["imported"]["items"].clone(),
+                    again["pruned"]["items"].clone()
+                ),
+                (json!(0), json!(0)),
+                "{again}"
+            );
+        });
+    }
+
+    /// Two configured sources with a table of one name: each imports into its own type, named
+    /// `<source>:<container>`, with its own object ids; neither overwrites, hides or is refused
+    /// for the other, and importing again changes nothing.
+    #[test]
+    fn two_sources_with_one_table_name_import_into_their_own_types() {
         let k = kernel();
         let (a, b) = (crm_db("imp6a"), crm_db("imp6b"));
         with_test_sources(
-            vec![sqlite_source("crm", None), sqlite_source("other", None)],
-            vec![("crm".into(), conn(&a)), ("other".into(), conn(&b))],
+            vec![sqlite_source("crm", None), sqlite_source("crm-prod", None)],
+            vec![("crm".into(), conn(&a)), ("crm-prod".into(), conn(&b))],
             || {
-                for n in ["crm", "other"] {
+                let into = |n: &str| {
                     tool_sources_discover(&k, &json!({"source": n}), "x").unwrap();
-                }
-                import(&k, &["customers"]).unwrap();
-                let r = tool_sources_import(
-                    &k,
-                    &json!({"source": "other", "containers": ["customers"]}),
-                    "x",
-                )
-                .unwrap();
-                assert_eq!(r["imported"].get("customers"), None);
-                let skipped = r["skipped"].as_array().unwrap();
-                assert_eq!(skipped.len(), 1, "{r}");
-                assert!(
-                    skipped[0]["reason"]
-                        .as_str()
+                    tool_sources_import(&k, &json!({"source": n, "containers": ["customers"]}), "x")
                         .unwrap()
-                        .contains("another source"),
-                    "{r}"
+                };
+                for n in ["crm", "crm-prod"] {
+                    let r = into(n);
+                    assert_eq!(r["imported"]["customers"], 1, "{n}: {r}");
+                    assert_eq!(r["skipped"], json!([]), "{n}: {r}");
+                }
+                let (crm, other) = (
+                    live(&k, "crm:customers", None),
+                    live(&k, "crm-prod:customers", None),
                 );
-                assert!(live(&k, "customers", None)[0]
-                    .metadata
-                    .tags
-                    .iter()
-                    .any(|t| t == "src:crm"));
+                assert_eq!((crm.len(), other.len()), (1, 1));
+                assert_ne!(crm[0].koid, other[0].koid);
+                assert!(crm[0].metadata.tags.iter().any(|t| t == "src:crm"));
+                assert!(other[0].metadata.tags.iter().any(|t| t == "src:crm-prod"));
+                assert!(live(&k, "customers", None).is_empty());
+                let again = into("crm");
+                assert_eq!(
+                    (
+                        &again["imported"]["customers"],
+                        &again["unchanged"]["customers"]
+                    ),
+                    (&json!(0), &json!(1)),
+                    "{again}"
+                );
+                assert_eq!(live(&k, "crm:customers", None)[0].koid, crm[0].koid);
+                // a query names each source's type, the hyphenated one too
+                let empty = crate::OntologyRegistry::empty();
+                for ty in ["crm:customers", "crm-prod:customers"] {
+                    let q = format!("MATCH {ty} RETURN *");
+                    let admin = crate::Subject::with_roles("admin", &["admin"]);
+                    let body = crate::http::aikoql_endpoint(
+                        &k,
+                        &q,
+                        &admin,
+                        None,
+                        &empty,
+                        crate::semantic_query::Mode::Semantic,
+                    )
+                    .unwrap_or_else(|e| panic!("{q}: {e}"));
+                    let r: J = serde_json::from_str(&body).unwrap();
+                    assert_eq!(r["results"].as_array().map(Vec::len), Some(1), "{q}: {r}");
+                }
             },
         );
+    }
+
+    /// A view that never answers in time: the source's own timeout ends the statement on the
+    /// server, so the import comes back at its deadline (1s of a 30s sleep), writes nothing and
+    /// leaves no statement running.
+    #[test]
+    fn live_postgres_an_import_past_the_timeout_is_cancelled_by_the_server() {
+        let Ok(admin) = std::env::var("AIKOQL_TEST_PG_DSN") else {
+            return;
+        };
+        let mut c = postgres::Client::connect(&admin, postgres::NoTls).unwrap();
+        c.batch_execute("DROP DATABASE IF EXISTS src_slow_pg WITH (FORCE)")
+            .unwrap();
+        c.batch_execute("CREATE DATABASE src_slow_pg").unwrap();
+        let dsn = admin.replace("dbname=knowledge", "dbname=src_slow_pg");
+        postgres::Client::connect(&dsn, postgres::NoTls)
+            .unwrap()
+            .batch_execute(
+                "CREATE TABLE t (id INT PRIMARY KEY); INSERT INTO t VALUES (1);
+                 CREATE VIEW slow AS SELECT id, pg_sleep(30)::text AS x FROM t;",
+            )
+            .unwrap();
+        let k = kernel();
+        let mut s = sqlite_source("pg", None);
+        s.kind = crate::sources::SourceKind::Postgres;
+        s.timeout_secs = 1;
+        with_test_sources(vec![s], vec![("pg".into(), dsn.clone())], || {
+            tool_sources_discover(&k, &json!({"source": "pg"}), "x").unwrap();
+            let started = std::time::Instant::now();
+            let out =
+                tool_sources_import(&k, &json!({"source": "pg", "containers": ["slow"]}), "x");
+            let took = started.elapsed();
+            // a structural bound, not a timing pin: far inside the 30s the view would take
+            assert!(
+                took < std::time::Duration::from_secs(15),
+                "{took:?}: {out:?}"
+            );
+            let text = format!("{out:?}");
+            assert!(
+                out.as_ref().is_err() || out.as_ref().unwrap()["imported"]["slow"] != 1,
+                "{text}"
+            );
+            assert!(!text.contains("aikoql-dev-only"), "{text}");
+            assert!(live(&k, "pg:slow", None).is_empty(), "{text}");
+        });
+        let busy: i64 = c
+            .query_one(
+                "SELECT count(*) FROM pg_stat_activity WHERE datname = 'src_slow_pg' AND state = 'active'",
+                &[],
+            )
+            .unwrap()
+            .get(0);
+        assert_eq!(busy, 0, "the server stopped the statement");
+        c.batch_execute("DROP DATABASE IF EXISTS src_slow_pg WITH (FORCE)")
+            .unwrap();
+    }
+
+    /// A label, relationship type and property name that each try to leave their identifier:
+    /// the import reads them as names, writes the nodes and the edge, and runs nothing else.
+    #[test]
+    fn live_neo4j_hostile_labels_types_and_properties_import_as_names() {
+        let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+        let (Some(uri), Some(user), Some(pass)) = (
+            env("AIKOQL_TEST_NEO4J_URI"),
+            env("AIKOQL_TEST_NEO4J_USER"),
+            env("AIKOQL_TEST_NEO4J_PASSWORD"),
+        ) else {
+            return;
+        };
+        let auth = format!(
+            "Basic {}",
+            aikoql_neo4j::base64_encode(&format!("{user}:{pass}"))
+        );
+        let cypher = |stmts: Vec<J>| -> J {
+            ureq::post(&format!("{}/db/neo4j/tx/commit", uri.trim_end_matches('/')))
+                .set("Authorization", &auth)
+                .send_json(json!({ "statements": stmts }))
+                .unwrap()
+                .into_json()
+                .unwrap()
+        };
+        let (label, rel, prop) = (
+            "Ho`stile) DETACH DELETE (z //",
+            "R`]-() DETACH DELETE (z //",
+            "we`ird} DETACH DELETE (z //",
+        );
+        let q = |s: &str| s.replace('`', "``");
+        let clean = || {
+            cypher(vec![
+                json!({"statement": format!("MATCH (n:`{}`) DETACH DELETE n", q(label))}),
+                json!({"statement": "MATCH (n:ZzImportCanary) DETACH DELETE n"}),
+            ])
+        };
+        clean();
+        let made = cypher(vec![
+            json!({"statement": "CREATE (:ZzImportCanary {id: 1})"}),
+            json!({"statement": format!(
+                "CREATE (a:`{l}` {{id: 1, `{p}`: 'x'}})-[:`{r}` {{w: 2}}]->(b:`{l}` {{id: 2}})",
+                l = q(label), p = q(prop), r = q(rel))}),
+        ]);
+        assert_eq!(made["errors"], json!([]), "{made}");
+        let k = kernel();
+        let mut s = sqlite_source("g", None);
+        s.kind = crate::sources::SourceKind::Neo4j;
+        let conn = uri.replacen("://", &format!("://{user}:{pass}@"), 1);
+        with_test_sources(vec![s], vec![("g".into(), conn)], || {
+            tool_sources_discover(&k, &json!({"source": "g"}), "x").unwrap();
+            let r = tool_sources_import(&k, &json!({"source": "g", "containers": [label]}), "x")
+                .unwrap();
+            assert_eq!(r["imported"][label], 2, "{r}");
+            let kos = live(&k, &format!("g:{label}"), None);
+            assert_eq!(kos.len(), 2);
+            assert!(
+                kos.iter()
+                    .any(|ko| ko.properties.get(prop) == Some(&Value::Text("x".into()))),
+                "the hostile property is a name: {kos:?}"
+            );
+            assert!(
+                kos.iter()
+                    .any(|ko| ko.properties.contains_key(&format!("rel:{rel}"))),
+                "the hostile type is a name: {kos:?}"
+            );
+        });
+        let left = cypher(vec![
+            json!({"statement": "MATCH (n:ZzImportCanary) RETURN count(n)"}),
+        ]);
+        assert_eq!(
+            left["results"][0]["data"][0]["row"][0], 1,
+            "nothing else ran: {left}"
+        );
+        clean();
+    }
+
+    /// An edge (and its properties map) whose target moved follows it; one to a node the import
+    /// does not write (its label was skipped) goes, so nothing points at a missing object.
+    #[test]
+    fn an_edge_follows_a_moved_target_and_one_to_an_unwritten_node_goes() {
+        let id = |n: u8| KOID::from_bytes([n; 16]);
+        let mut ko = KnowledgeObject::new(
+            id(1),
+            aikoql_kernel::Metadata {
+                type_name: "g:A".into(),
+                tenant: None,
+                schema_version: 1,
+                tags: vec![],
+            },
+            aikoql_kernel::SecurityDescriptor {
+                owner: "test".into(),
+                acl: vec![],
+                classification: None,
+            },
+        );
+        for to in [id(2), id(3)] {
+            ko.relationships.push(RelationshipRef {
+                rel_type: "R".into(),
+                target: to,
+                direction: Direction::Outbound,
+            });
+        }
+        let edge = |to: &str| {
+            let mut m = BTreeMap::new();
+            m.insert("target".to_string(), Value::Text(to.into()));
+            Value::Map(m)
+        };
+        ko.properties.insert(
+            "rel:R".into(),
+            Value::List(vec![
+                edge(&id(2).to_hex()),
+                edge(&id(3).to_hex()),
+                edge("not-an-id"),
+            ]),
+        );
+        ko.properties
+            .insert("note".into(), Value::Text(id(2).to_hex()));
+        let moved = HashMap::from([(id(2), id(9))]);
+        let mut objects = vec![ko];
+        retarget(&mut objects, &moved);
+        let ko = &objects[0];
+        let to: Vec<KOID> = ko.relationships.iter().map(|r| r.target).collect();
+        assert_eq!(to, vec![id(9)]);
+        assert_eq!(
+            ko.properties["rel:R"],
+            Value::List(vec![edge(&id(9).to_hex())])
+        );
+        assert_eq!(
+            ko.properties["note"],
+            Value::Text(id(2).to_hex()),
+            "only rel:* maps move"
+        );
+    }
+
+    /// Edges between two labels land on the node the graph says, whatever moved the nodes' ids:
+    /// the tenant the source imports into, a declared identity key, or a node returning after
+    /// it was retired.
+    #[test]
+    fn live_neo4j_edges_across_labels_point_at_the_imported_node() {
+        let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+        let (Some(uri), Some(user), Some(pass)) = (
+            env("AIKOQL_TEST_NEO4J_URI"),
+            env("AIKOQL_TEST_NEO4J_USER"),
+            env("AIKOQL_TEST_NEO4J_PASSWORD"),
+        ) else {
+            return;
+        };
+        let auth = format!(
+            "Basic {}",
+            aikoql_neo4j::base64_encode(&format!("{user}:{pass}"))
+        );
+        let cypher = |stmt: &str| -> J {
+            let r: J = ureq::post(&format!("{}/db/neo4j/tx/commit", uri.trim_end_matches('/')))
+                .set("Authorization", &auth)
+                .send_json(json!({ "statements": [{"statement": stmt}] }))
+                .unwrap()
+                .into_json()
+                .unwrap();
+            assert_eq!(r["errors"], json!([]), "{r}");
+            r
+        };
+        let clean = || cypher("MATCH (n) WHERE n:ZzEdgePerson OR n:ZzEdgeCar DETACH DELETE n");
+        clean();
+        cypher(
+            "CREATE (:ZzEdgePerson {id: 1})-[:ZZ_OWNS]->(:ZzEdgeCar {id: 10}), \
+             (:ZzEdgePerson {id: 2})-[:ZZ_OWNS]->(:ZzEdgeCar {id: 20})",
+        );
+        let conn = uri.replacen("://", &format!("://{user}:{pass}@"), 1);
+        // every person's one edge (and its properties map) names the live car the graph says;
+        // `owner` of car 20 may have no edge (the car is gone)
+        let check = |k: &Kernel, tenant: Option<&str>, car20: bool| {
+            let cars: HashMap<KOID, Value> = live(k, "g:ZzEdgeCar", tenant)
+                .into_iter()
+                .map(|c| (c.koid, c.properties["id"].clone()))
+                .collect();
+            let people = live(k, "g:ZzEdgePerson", tenant);
+            assert_eq!(
+                (people.len(), cars.len()),
+                (2, 1 + car20 as usize),
+                "{tenant:?}"
+            );
+            for p in &people {
+                let want = match p.properties["id"] {
+                    Value::Int(1) => Value::Int(10),
+                    _ if !car20 => {
+                        assert!(p.relationships.is_empty(), "no car, no edge: {p:?}");
+                        continue;
+                    }
+                    _ => Value::Int(20),
+                };
+                let owns: Vec<_> = p
+                    .relationships
+                    .iter()
+                    .filter(|r| r.rel_type == "ZZ_OWNS")
+                    .collect();
+                assert_eq!(owns.len(), 1, "{tenant:?} {p:?}");
+                assert_eq!(
+                    cars.get(&owns[0].target),
+                    Some(&want),
+                    "{tenant:?}: the edge"
+                );
+                let Some(Value::List(l)) = p.properties.get("rel:ZZ_OWNS") else {
+                    panic!("{p:?}")
+                };
+                let Value::Map(m) = &l[0] else {
+                    panic!("{l:?}")
+                };
+                let Some(Value::Text(t)) = m.get("target") else {
+                    panic!("{m:?}")
+                };
+                assert_eq!(
+                    t,
+                    &owns[0].target.to_hex(),
+                    "{tenant:?}: the edge's properties"
+                );
+            }
+        };
+        let import = |k: &Kernel, tenant: Option<&str>| {
+            let r = tool_sources_import(
+                k,
+                &json!({"source": "g", "tenant": tenant, "containers": ["ZzEdgePerson", "ZzEdgeCar"]}),
+                "x",
+            )
+            .unwrap();
+            assert_eq!(r["skipped"], json!([]), "{r}");
+            r
+        };
+        for tenant in [None, Some("t1")] {
+            let k = kernel();
+            let mut s = sqlite_source("g", tenant);
+            s.kind = crate::sources::SourceKind::Neo4j;
+            with_test_sources(vec![s], vec![("g".into(), conn.clone())], || {
+                tool_sources_discover(&k, &json!({"source": "g", "tenant": tenant}), "x").unwrap();
+                import(&k, tenant);
+                check(&k, tenant, true);
+            });
+        }
+        // a declared key re-ids every node; a car that leaves is retired, and one that comes
+        // back is a new generation its owner's edge follows
+        let k = kernel();
+        let mut s = sqlite_source("g", None);
+        s.kind = crate::sources::SourceKind::Neo4j;
+        with_test_sources(vec![s], vec![("g".into(), conn.clone())], || {
+            tool_sources_discover(&k, &json!({"source": "g"}), "x").unwrap();
+            let p = crate::sources::ontology::tool_sources_ontology(
+                &k,
+                &json!({"sources": ["g"], "preview": true}),
+                "x",
+            )
+            .unwrap();
+            let r = crate::sources::ontology::tool_sources_ontology(
+                &k,
+                &json!({"sources": ["g"], "preview": false, "fingerprints": p["fingerprints"],
+                        "identities": {"g.ZzEdgePerson": ["id"], "g.ZzEdgeCar": ["id"]}}),
+                "x",
+            )
+            .unwrap();
+            assert_eq!(r["saved"], true, "{r}");
+            import(&k, None);
+            check(&k, None, true);
+            let first: Vec<KOID> = live(&k, "g:ZzEdgeCar", None)
+                .iter()
+                .map(|c| c.koid)
+                .collect();
+            cypher("MATCH (c:ZzEdgeCar {id: 20}) DETACH DELETE c");
+            let r = import(&k, None);
+            assert_eq!(r["pruned"]["ZzEdgeCar"], 1, "{r}");
+            check(&k, None, false);
+            cypher("MATCH (p:ZzEdgePerson {id: 2}) CREATE (p)-[:ZZ_OWNS]->(:ZzEdgeCar {id: 20})");
+            import(&k, None);
+            check(&k, None, true);
+            let back = live(&k, "g:ZzEdgeCar", None);
+            assert!(
+                back.iter().any(|c| !first.contains(&c.koid)),
+                "the returning car is a new generation: {back:?}"
+            );
+        });
+        clean();
+    }
+
+    /// A source that refuses the connection, and one that works: neither the replies nor the
+    /// audit lines carry the connection string or its password.
+    #[test]
+    fn no_reply_or_audit_line_carries_the_connection_secret() {
+        let dir = std::env::temp_dir().join(format!("aikoql-scrub-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("store").to_string_lossy().to_string();
+        let (secret, user) = ("zzSecretPw-41", "zzuser");
+        // nothing listens on port 1: the driver's error names the target it tried
+        let dead = format!(
+            "host=127.0.0.1 port=1 user={user} password={secret} dbname=nope connect_timeout=2"
+        );
+        let mut pg = sqlite_source("pg", None);
+        pg.kind = crate::sources::SourceKind::Postgres;
+        let k = kernel();
+        let crm = crm_db("scrub");
+        with_test_sources(
+            vec![pg, sqlite_source("crm", None)],
+            vec![("pg".into(), dead.clone()), ("crm".into(), conn(&crm))],
+            || {
+                let mut replies = vec![];
+                for args in [
+                    json!({"source": "pg"}),
+                    json!({"source": "pg", "mode": "profile"}),
+                ] {
+                    replies.push(format!("{:?}", tool_sources_discover(&k, &args, &db_path)));
+                }
+                replies.push(format!(
+                    "{:?}",
+                    tool_sources_import(
+                        &k,
+                        &json!({"source": "pg", "containers": ["t"]}),
+                        &db_path
+                    )
+                ));
+                replies.push(format!(
+                    "{:?}",
+                    tool_sources_discover(&k, &json!({"source": "crm"}), &db_path)
+                ));
+                replies.push(format!(
+                    "{:?}",
+                    tool_sources_import(
+                        &k,
+                        &json!({"source": "crm", "containers": ["customers"]}),
+                        &db_path
+                    )
+                ));
+                let audit = std::fs::read_to_string(crate::audit::audit_log_path(&db_path))
+                    .unwrap_or_default();
+                assert!(audit.lines().count() >= 4, "every call is audited: {audit}");
+                for text in replies.iter().chain([&audit]) {
+                    assert!(!text.contains(secret), "secret leaked: {text}");
+                    assert!(!text.contains(&dead), "conn string leaked: {text}");
+                    assert!(
+                        !text.contains(&crm.to_string_lossy().to_string()),
+                        "path leaked: {text}"
+                    );
+                }
+            },
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // ---- declared identity keys (docs/ONTOLOGY-IN-PRACTICE.md, Phase A) ----
@@ -810,7 +1628,7 @@ mod tests {
     }
 
     fn visits_of(k: &Kernel, who: &str) -> Option<(i64, u64)> {
-        live(k, "activity", None)
+        live(k, "crm:activity", None)
             .into_iter()
             .find(|ko| ko.properties.get("visitor") == Some(&Value::Text(who.into())))
             .and_then(|ko| match ko.properties.get("visits") {
@@ -833,7 +1651,11 @@ mod tests {
             publish_with_identity(&k, "crm.activity", &["visitor"]);
             let r = import(&k, &["activity"]).unwrap();
             assert_eq!(r["imported"]["activity"], 2, "{r}");
-            assert_eq!(live(&k, "activity", None).len(), 2, "two rows, two objects");
+            assert_eq!(
+                live(&k, "crm:activity", None).len(),
+                2,
+                "two rows, two objects"
+            );
 
             // the source changes one row: the SAME object gets a second version
             make(&db, "UPDATE activity SET visits = 5 WHERE visitor = 'a';");
@@ -846,7 +1668,11 @@ mod tests {
                 (json!(1), json!(1)),
                 "{r}"
             );
-            assert_eq!(live(&k, "activity", None).len(), 2, "no duplicate object");
+            assert_eq!(
+                live(&k, "crm:activity", None).len(),
+                2,
+                "no duplicate object"
+            );
             assert_eq!(
                 visits_of(&k, "a"),
                 Some((5, 2)),
@@ -911,7 +1737,7 @@ mod tests {
             make(&db, "UPDATE activity SET visits = 5 WHERE visitor = 'a';");
             import(&k, &["activity"]).unwrap();
             assert_eq!(
-                live(&k, "activity", None).len(),
+                live(&k, "crm:activity", None).len(),
                 3,
                 "the old way: a change makes a twin"
             );
@@ -936,7 +1762,7 @@ mod tests {
                 "every content-keyed object is retired and replaced: {r}"
             );
             assert_eq!(
-                live(&k, "activity", None).len(),
+                live(&k, "crm:activity", None).len(),
                 2,
                 "one object per visitor"
             );
@@ -947,8 +1773,15 @@ mod tests {
     // ---- links: relationships declared by column values (Phase B) ----
 
     fn publish_with_link(k: &Kernel) {
-        let args = json!({"sources": ["crm"], "preview": true, "relationships":
+        publish_with_link_in(k, None);
+    }
+
+    fn publish_with_link_in(k: &Kernel, tenant: Option<&str>) {
+        let mut args = json!({"sources": ["crm"], "preview": true, "relationships":
             [{"name": "placed_by", "from": "crm.orders.customer_ref", "to": "crm.customers.id"}]});
+        if let Some(t) = tenant {
+            args["tenant"] = json!(t);
+        }
         let p = crate::sources::ontology::tool_sources_ontology(k, &args, "x").unwrap();
         let mut apply = args.clone();
         apply["preview"] = json!(false);
@@ -962,7 +1795,7 @@ mod tests {
     }
 
     fn edges_of(k: &Kernel, order_id: i64) -> Vec<(String, aikoql_kernel::KOID)> {
-        live(k, "orders", None)
+        live(k, "crm:orders", None)
             .into_iter()
             .find(|ko| ko.properties.get("id") == Some(&Value::Int(order_id)))
             .map(|ko| {
@@ -1001,7 +1834,7 @@ mod tests {
                 (json!(2), json!(1), json!(1)),
                 "{r}"
             );
-            let ann = live(&k, "customers", None)
+            let ann = live(&k, "crm:customers", None)
                 .into_iter()
                 .find(|c| c.properties.get("id") == Some(&Value::Text("c1".into())))
                 .unwrap();
@@ -1019,16 +1852,354 @@ mod tests {
                 "a NULL reference is not an edge"
             );
 
-            // the missing customer arrives later: re-importing the orders links the dangling one
+            // the missing customer arrives later: importing it links the dangling order at once
             make(&db, "INSERT INTO customers VALUES ('nobody', 'Late');");
-            import(&k, &["customers"]).unwrap();
-            let r = import(&k, &["orders"]).unwrap();
+            let r = import(&k, &["customers"]).unwrap();
             assert_eq!(
-                r["imported"]["orders"], 1,
+                r["relinked"]["crm:orders"]["placed_by"]["relinked"], 1,
                 "only the order that gained an edge changed: {r}"
             );
+            let r = import(&k, &["orders"]).unwrap();
+            assert_eq!(r["imported"]["orders"], 0, "{r}");
             assert_eq!(edges_of(&k, 3).len(), 1);
             assert_eq!(edges_of(&k, 1).len(), 1, "the others keep theirs");
+        });
+    }
+
+    /// A reference matches a key of its own kind: a number matches the number (1 and 1.0 are
+    /// one value), the text "1" never matches the number 1, and that miss is named as such.
+    #[test]
+    fn a_reference_matches_only_a_key_of_its_own_kind() {
+        let (k, db) = (kernel(), tmp_db("linktyped"));
+        make(
+            &db,
+            "CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT);
+             CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_ref);
+             INSERT INTO customers VALUES (1, 'Ann'), (2, 'Bob');
+             INSERT INTO orders VALUES (1, 1), (2, '1'), (3, 1.0), (4, 2.5);",
+        );
+        run(sqlite_source("crm", None), &db, || {
+            tool_sources_discover(&k, &json!({"source": "crm"}), "x").unwrap();
+            publish_with_link(&k);
+            import(&k, &["customers"]).unwrap();
+            let r = import(&k, &["orders"]).unwrap();
+            let stats = &r["links"]["orders"]["placed_by"];
+            assert_eq!(
+                (
+                    stats["linked"].clone(),
+                    stats["type_mismatch"].clone(),
+                    stats["dangling"].clone()
+                ),
+                (json!(2), json!(1), json!(1)),
+                "{r}"
+            );
+            assert!(edges_of(&k, 2).is_empty(), "the text '1' is not customer 1");
+            assert_eq!(edges_of(&k, 3).len(), 1, "1.0 is customer 1");
+        });
+    }
+
+    const SHOP: &str = "CREATE TABLE customers (id TEXT PRIMARY KEY, name TEXT);
+         CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_ref TEXT);
+         INSERT INTO customers VALUES ('c1', 'Ann'), ('c2', 'Bob');
+         INSERT INTO orders VALUES (1, 'c1'), (2, 'c2'), (3, 'nobody'), (4, NULL);";
+
+    /// Every order's `placed_by` edges, by order id, with the target's key.
+    fn graph(k: &Kernel, tenant: Option<&str>) -> BTreeMap<i64, Vec<String>> {
+        let key_of: std::collections::HashMap<KOID, String> = live(k, "crm:customers", tenant)
+            .into_iter()
+            .map(|c| (c.koid, format!("{:?}", c.properties.get("id"))))
+            .collect();
+        live(k, "crm:orders", tenant)
+            .into_iter()
+            .map(|o| {
+                let Some(Value::Int(id)) = o.properties.get("id") else {
+                    panic!("order id")
+                };
+                let to = o
+                    .relationships
+                    .iter()
+                    .filter(|r| r.rel_type == "placed_by")
+                    .map(|r| {
+                        key_of
+                            .get(&r.target)
+                            .cloned()
+                            .unwrap_or_else(|| format!("gone {}", r.target))
+                    })
+                    .collect();
+                (*id, to)
+            })
+            .collect()
+    }
+
+    /// Importing the orders before or after their customers, or both in one call, ends in one
+    /// graph: when the customers arrive, the orders that named them are linked; a second run
+    /// writes nothing, and the orders' own source still owns them.
+    #[test]
+    fn the_import_order_does_not_change_the_graph() {
+        let mut graphs = Vec::new();
+        for (n, order) in [
+            &[&["customers"][..], &["orders"]][..],
+            &[&["orders"], &["customers"]],
+            &[&["orders", "customers"]],
+        ]
+        .iter()
+        .enumerate()
+        {
+            let (k, db) = (kernel(), tmp_db(&format!("linkorder{n}")));
+            make(&db, SHOP);
+            run(sqlite_source("crm", None), &db, || {
+                tool_sources_discover(&k, &json!({"source": "crm"}), "x").unwrap();
+                publish_with_link(&k);
+                for names in order.iter() {
+                    let r = import(&k, names).unwrap();
+                    assert_eq!(r["skipped"], json!([]), "{r}");
+                }
+                graphs.push(graph(&k, None));
+                let again = import(&k, &["orders", "customers"]).unwrap();
+                assert_eq!(
+                    (
+                        again["imported"]["orders"].clone(),
+                        again["imported"]["customers"].clone(),
+                        again["skipped"].clone()
+                    ),
+                    (json!(0), json!(0), json!([])),
+                    "a second run writes nothing: {again}"
+                );
+            });
+        }
+        assert_eq!(graphs[0][&1], ["Some(Text(\"c1\"))"], "{:?}", graphs[0]);
+        assert_eq!(graphs[1], graphs[0], "orders first");
+        assert_eq!(graphs[2], graphs[0], "both in one call");
+    }
+
+    /// A target row that is retired drops the edges to it at once (the orders are not
+    /// re-imported); when it comes back the edges go to its new generation.
+    #[test]
+    fn a_retired_target_drops_its_edges_and_a_returning_one_gets_them_back() {
+        let (k, db) = (kernel(), tmp_db("linkretire"));
+        make(&db, SHOP);
+        run(sqlite_source("crm", None), &db, || {
+            tool_sources_discover(&k, &json!({"source": "crm"}), "x").unwrap();
+            publish_with_link(&k);
+            import(&k, &["customers"]).unwrap();
+            import(&k, &["orders"]).unwrap();
+            make(&db, "DELETE FROM customers WHERE id = 'c1';");
+            let r = import(&k, &["customers"]).unwrap();
+            assert_eq!(r["pruned"]["customers"], 1, "{r}");
+            assert!(
+                graph(&k, None)[&1].is_empty(),
+                "no edge to a retired row: {:?}",
+                graph(&k, None)
+            );
+            make(&db, "INSERT INTO customers VALUES ('c1', 'Ann again');");
+            import(&k, &["customers"]).unwrap();
+            assert_eq!(
+                graph(&k, None)[&1],
+                ["Some(Text(\"c1\"))"],
+                "{:?}",
+                graph(&k, None)
+            );
+        });
+    }
+
+    /// One source configured in two tenants: customers arriving in one tenant never link the
+    /// other tenant's orders, even with the same keys.
+    #[test]
+    fn customers_arriving_in_one_tenant_never_link_another_tenants_orders() {
+        let (k, db) = (kernel(), tmp_db("linktenant"));
+        make(&db, SHOP);
+        with_test_sources(
+            vec![
+                sqlite_source("crm", Some("t1")),
+                sqlite_source("crm", Some("t2")),
+            ],
+            vec![("crm".into(), conn(&db))],
+            || {
+                for t in ["t1", "t2"] {
+                    tool_sources_discover(&k, &json!({"source": "crm", "tenant": t}), "x").unwrap();
+                    publish_with_link_in(&k, Some(t));
+                }
+                tool_sources_import(
+                    &k,
+                    &json!({"source": "crm", "tenant": "t1", "containers": ["orders"]}),
+                    "x",
+                )
+                .unwrap();
+                tool_sources_import(
+                    &k,
+                    &json!({"source": "crm", "tenant": "t2", "containers": ["customers"]}),
+                    "x",
+                )
+                .unwrap();
+                assert!(
+                    graph(&k, Some("t1")).values().all(Vec::is_empty),
+                    "{:?}",
+                    graph(&k, Some("t1"))
+                );
+                tool_sources_import(
+                    &k,
+                    &json!({"source": "crm", "tenant": "t1", "containers": ["customers"]}),
+                    "x",
+                )
+                .unwrap();
+                assert_eq!(graph(&k, Some("t1"))[&1], ["Some(Text(\"c1\"))"]);
+                let t2_customers: HashSet<KOID> = live(&k, "crm:customers", Some("t2"))
+                    .iter()
+                    .map(|c| c.koid)
+                    .collect();
+                assert!(
+                    live(&k, "crm:orders", Some("t1"))
+                        .iter()
+                        .flat_map(|o| &o.relationships)
+                        .all(|r| !t2_customers.contains(&r.target)),
+                    "an edge crossed tenants"
+                );
+            },
+        );
+    }
+
+    /// Seeded: imports in any order, customers deleted and coming back, references changed. After
+    /// importing both containers the graph is exactly what the source says (an order links the one
+    /// customer whose id equals its reference), and importing again writes nothing.
+    #[test]
+    fn links_follow_the_source_whatever_the_order_fuzz() {
+        let mut seed = 0x0bad_5eedu64;
+        let mut next = |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % n
+        };
+        for round in 0..4 {
+            let (k, db) = (kernel(), tmp_db(&format!("linkfuzz{round}")));
+            make(&db, SHOP);
+            run(sqlite_source("crm", None), &db, || {
+                tool_sources_discover(&k, &json!({"source": "crm"}), "x").unwrap();
+                publish_with_link(&k);
+                for _ in 0..25 {
+                    let c = format!("c{}", next(4));
+                    match next(6) {
+                        0 => make(&db, &format!("DELETE FROM customers WHERE id = '{c}';")),
+                        1 => make(
+                            &db,
+                            &format!("INSERT OR IGNORE INTO customers VALUES ('{c}', 'x');"),
+                        ),
+                        2 => make(
+                            &db,
+                            &format!(
+                                "UPDATE orders SET customer_ref = '{c}' WHERE id = {};",
+                                next(4) + 1
+                            ),
+                        ),
+                        3 => drop(import(&k, &["orders"]).unwrap()),
+                        4 => drop(import(&k, &["customers"]).unwrap()),
+                        _ => drop(import(&k, &["customers", "orders"]).unwrap()),
+                    }
+                }
+                import(&k, &["orders"]).unwrap();
+                import(&k, &["customers"]).unwrap();
+                // what the source says, straight from the file
+                let conn = rusqlite::Connection::open(&db).unwrap();
+                let customers: HashSet<String> = conn
+                    .prepare("SELECT id FROM customers")
+                    .unwrap()
+                    .query_map([], |r| r.get::<_, String>(0))
+                    .unwrap()
+                    .map(Result::unwrap)
+                    .collect();
+                let want: BTreeMap<i64, Vec<String>> = conn
+                    .prepare("SELECT id, customer_ref FROM orders")
+                    .unwrap()
+                    .query_map([], |r| {
+                        Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?))
+                    })
+                    .unwrap()
+                    .map(Result::unwrap)
+                    .map(|(id, to)| {
+                        let to = to.filter(|t| customers.contains(t));
+                        (
+                            id,
+                            to.map(|t| format!("{:?}", Some(Value::Text(t))))
+                                .into_iter()
+                                .collect(),
+                        )
+                    })
+                    .collect();
+                assert_eq!(graph(&k, None), want, "round {round}");
+                let again = import(&k, &["customers", "orders"]).unwrap();
+                assert_eq!(
+                    (
+                        again["imported"]["orders"].clone(),
+                        again["imported"]["customers"].clone()
+                    ),
+                    (json!(0), json!(0)),
+                    "round {round}: {again}"
+                );
+            });
+        }
+    }
+
+    /// One relationship name on two domains: orders are `owner`-linked to customers and invoices
+    /// to accounts, with the same key value on both targets. TRAVERSE from each reaches only its
+    /// own target: a relationship is identified by its name and its domain.
+    #[test]
+    fn one_link_name_on_two_domains_traverses_to_each_ones_own_target() {
+        let (k, db) = (kernel(), tmp_db("twodomains"));
+        make(
+            &db,
+            "CREATE TABLE customers (id TEXT PRIMARY KEY, name TEXT);
+             CREATE TABLE accounts (id TEXT PRIMARY KEY, plan TEXT);
+             CREATE TABLE orders (id INTEGER PRIMARY KEY, ref TEXT);
+             CREATE TABLE invoices (id INTEGER PRIMARY KEY, ref TEXT);
+             INSERT INTO customers VALUES ('k1', 'Ann');
+             INSERT INTO accounts VALUES ('k1', 'gold');
+             INSERT INTO orders VALUES (1, 'k1');
+             INSERT INTO invoices VALUES (1, 'k1');",
+        );
+        run(sqlite_source("crm", None), &db, || {
+            tool_sources_discover(&k, &json!({"source": "crm"}), "x").unwrap();
+            let mut args = json!({"sources": ["crm"], "preview": true, "relationships": [
+                {"name": "owner", "from": "crm.orders.ref", "to": "crm.customers.id"},
+                {"name": "owner", "from": "crm.invoices.ref", "to": "crm.accounts.id"}]});
+            let p = crate::sources::ontology::tool_sources_ontology(&k, &args, "x").unwrap();
+            args["preview"] = json!(false);
+            args["fingerprints"] = p["fingerprints"].clone();
+            let r = crate::sources::ontology::tool_sources_ontology(&k, &args, "x").unwrap();
+            assert_eq!(r["saved"], true, "{r}");
+            import(&k, &["customers", "accounts", "orders", "invoices"]).unwrap();
+            let admin = crate::Subject::with_roles("test", &["admin"]);
+            let reached = |q: &str| -> Vec<String> {
+                let c = crate::semantic_query::compile(
+                    q,
+                    &admin,
+                    None,
+                    &crate::OntologyRegistry::empty(),
+                )
+                .unwrap();
+                let a = crate::semantic_query::run(
+                    &k,
+                    &c,
+                    crate::semantic_query::Mode::Semantic,
+                    crate::semantic_query::Shape { extensions: false },
+                )
+                .unwrap();
+                let rows = a.to_json();
+                rows["results"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter_map(|r| r["koid"].as_str().map(String::from))
+                    .collect()
+            };
+            let one = |ty: &str| live(&k, ty, None)[0].koid.to_hex();
+            assert_eq!(
+                reached("MATCH crm:orders TRAVERSE owner RETURN *"),
+                [one("crm:customers")]
+            );
+            assert_eq!(
+                reached("MATCH crm:invoices TRAVERSE owner RETURN *"),
+                [one("crm:accounts")]
+            );
         });
     }
 
@@ -1083,7 +2254,7 @@ mod tests {
             make(&db, "DELETE FROM activity WHERE visitor = 'b';");
             let r = import(&k, &["activity"]).unwrap();
             assert_eq!(r["pruned"]["activity"], 1, "{r}");
-            assert_eq!(live(&k, "activity", None).len(), 1);
+            assert_eq!(live(&k, "crm:activity", None).len(), 1);
             // 'b' returns: its id was tombstoned, and the kernel never revives a tombstone
             make(&db, "INSERT INTO activity VALUES ('b', 9);");
             import(&k, &["activity"]).unwrap();
@@ -1092,11 +2263,11 @@ mod tests {
                 Some(9),
                 "the returning row must be visible"
             );
-            assert_eq!(live(&k, "activity", None).len(), 2);
+            assert_eq!(live(&k, "crm:activity", None).len(), 2);
             // and a quiet re-import changes nothing
             let r = import(&k, &["activity"]).unwrap();
             assert_eq!(r["imported"]["activity"], 0, "{r}");
-            assert_eq!(live(&k, "activity", None).len(), 2);
+            assert_eq!(live(&k, "crm:activity", None).len(), 2);
         });
     }
 
@@ -1121,7 +2292,7 @@ mod tests {
             assert_eq!(r["imported"]["we\"ird name"], 1);
             assert_eq!(r["imported"]["order"], 1);
             assert_eq!(
-                live(&k, "we\"ird name", None)[0].properties.get("it's"),
+                live(&k, "crm:we\"ird name", None)[0].properties.get("it's"),
                 Some(&Value::Text("x".into()))
             );
         });
@@ -1179,7 +2350,7 @@ mod tests {
                     .unwrap_or_else(|e| panic!("seed {seed}: {e}"));
                 let r1 = import(&k, &["f"]).unwrap_or_else(|e| panic!("seed {seed}: {e}"));
                 assert_eq!(r1["imported"]["f"], rows, "seed {seed}");
-                assert_eq!(live(&k, "f", None).len() as u64, rows, "seed {seed}");
+                assert_eq!(live(&k, "crm:f", None).len() as u64, rows, "seed {seed}");
                 let before = head(&k);
                 let r2 = import(&k, &["f"]).unwrap();
                 assert_eq!(
@@ -1270,8 +2441,8 @@ mod tests {
             import(&k, &["customers"]).unwrap();
             import(&k, &["orders"]).unwrap();
             assert_eq!(edges_of(&k, 1).len(), 1);
-            hide_from_everyone(&k, Some("customers"), Some(&["id"]));
-            hide_from_everyone(&k, Some("orders"), Some(&["customer_ref"]));
+            hide_from_everyone(&k, Some("crm:customers"), Some(&["id"]));
+            hide_from_everyone(&k, Some("crm:orders"), Some(&["customer_ref"]));
             let before = head(&k);
             let a = import(&k, &["customers"]).unwrap();
             let b = import(&k, &["orders"]).unwrap();
@@ -1292,7 +2463,7 @@ mod tests {
                 edges_of(&k, 1),
                 "order 2 now points at Ann"
             );
-            let o2 = live(&k, "orders", None)
+            let o2 = live(&k, "crm:orders", None)
                 .into_iter()
                 .find(|ko| ko.properties.get("id") == Some(&Value::Int(2)))
                 .unwrap();

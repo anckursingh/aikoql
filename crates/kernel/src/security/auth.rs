@@ -212,8 +212,59 @@ impl Masker {
         // an edge is a property that names another object: hidden alike
         ko.relationships.retain(|r| !mask.hides(&r.rel_type));
         ko.semantic = None;
+        // the kernel's own extensions keep their ids, links and times; free text goes
+        ko.extensions
+            .retain(|k, _| SHOWN_EXTENSIONS.contains(&k.as_str()));
+        ko.extensions.values_mut().for_each(drop_free_text);
         self.served.fetch_add(1, Ordering::Relaxed);
         MASKED_HERE.with(|c| c.set(c.get() + 1));
+    }
+}
+
+/// Extensions a bound reader still sees: only keys the kernel writes. A caller's own extension
+/// is opaque text, so it is withheld whole.
+const SHOWN_EXTENSIONS: &[&str] = &[
+    KnowledgeObject::EXT_AUTHORITY,
+    KnowledgeObject::EXT_SCOPE,
+    KnowledgeObject::EXT_CONTENT_TRUST,
+    KnowledgeObject::EXT_TRUST,
+    KnowledgeObject::EXT_EPISTEMIC_STATUS,
+    KnowledgeObject::EXT_EPISTEMIC_HISTORY,
+    KnowledgeObject::EXT_EVIDENCE,
+    KnowledgeObject::EXT_LIFECYCLE_HISTORY,
+    KnowledgeObject::EXT_VALID_FROM,
+    KnowledgeObject::EXT_VALID_TO,
+    KnowledgeObject::EXT_VALID_TO_ASSERTED,
+    KnowledgeObject::EXT_VERIFIED_EVENT,
+    KnowledgeObject::EXT_DERIVATION,
+    KnowledgeObject::EXT_CONFIDENCE,
+    KnowledgeObject::EXT_SALIENCE,
+    KnowledgeObject::EXT_INVALIDATION,
+    "claim_holder",
+    "claim_until",
+    "resolution",
+    "replacement",
+    "resolution_split_at",
+];
+
+/// The written-out text inside the kernel's extensions: reasons, evidence locations and a
+/// derivation's caller-named operation and model. Each reads `withheld`, so the record still
+/// parses (an invalidation needs its reason) and never looks absent.
+const FREE_TEXT: &[&str] = &["reason", "location", "operation", "model"];
+
+fn drop_free_text(v: &mut Value) {
+    match v {
+        Value::Map(m) => {
+            for (k, x) in m.iter_mut() {
+                if FREE_TEXT.contains(&k.as_str()) {
+                    *x = Value::Text("withheld".into());
+                } else {
+                    drop_free_text(x);
+                }
+            }
+        }
+        Value::List(xs) => xs.iter_mut().for_each(drop_free_text),
+        _ => {}
     }
 }
 

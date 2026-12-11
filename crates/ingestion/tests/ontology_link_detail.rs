@@ -38,6 +38,7 @@ fn name_rule() -> LinkSuggestion {
         confidence: 0.7,
         evidence: vec!["customer_id names the key of Customer (shop.customers.id)".into()],
         detail: None,
+        unchecked: Some("not_checked".into()),
     }
 }
 
@@ -58,6 +59,7 @@ fn checked(checked: u64, found: u64) -> LinkSuggestion {
             found: Some(found),
             observed_at: 5_000,
         }),
+        unchecked: None,
         ..name_rule()
     }
 }
@@ -161,12 +163,26 @@ fn a_checked_links_evidence_holds_counts_never_values() {
 }
 
 #[test]
-fn the_preview_shape_of_a_name_rule_link_is_unchanged() {
+fn the_preview_shape_of_a_name_rule_link_adds_only_that_nothing_checked_it() {
     let j = link_json(&name_rule());
     // as a set: a workspace build orders JSON keys as written (serde_json preserve_order)
     let mut keys: Vec<&str> = j.as_object().unwrap().keys().map(String::as_str).collect();
     keys.sort_unstable();
-    assert_eq!(keys, ["confidence", "evidence", "from", "name", "to"]);
+    assert_eq!(
+        keys,
+        [
+            "confidence",
+            "evidence",
+            "from",
+            "name",
+            "to",
+            "verification"
+        ]
+    );
+    assert_eq!(
+        j["verification"],
+        serde_json::json!({"status": "unchecked", "reason": "not_checked"})
+    );
     let j = link_json(&checked(10, 9));
     assert_eq!(j["join"]["from"][0], "shop.orders.customer_id");
     assert_eq!(j["join"]["cardinality"], "many_to_one");
@@ -196,4 +212,99 @@ fn a_stored_link_reads_back_as_it_was_shown() {
     bad["verification"]["status"] = "maybe".into();
     assert!(link_from_json(&bad).is_none());
     assert!(link_from_json(&serde_json::json!({"name": "x"})).is_none());
+}
+
+#[test]
+fn every_name_rule_link_says_no_check_stands_behind_it_and_why() {
+    let meta = discover_connector_schema(
+        "sqlite",
+        "db",
+        &[
+            ("customers", &[("id", "integer", true, false, true)][..]),
+            (
+                "orders",
+                &[
+                    ("id", "integer", true, false, true),
+                    ("customer_id", "text", false, true, false),
+                ][..],
+            ),
+            (
+                "returns",
+                &[
+                    ("id", "integer", true, false, true),
+                    ("customer_id", "integer", false, true, false),
+                ][..],
+            ),
+        ],
+        &[],
+    );
+    let inputs = [SourceInput {
+        name: "shop",
+        kind: "sqlite",
+        meta: &meta,
+    }];
+    let links = aikoql_ingestion::suggest_links(&inputs, &BTreeMap::new());
+    let verification = |from: &str| {
+        let l = links.iter().find(|l| l.from == from).expect(from);
+        link_json(l)["verification"].clone()
+    };
+    // text against an integer key ('1' against 1) is never compared, and says so: not a miss
+    assert_eq!(
+        verification("shop.orders.customer_id"),
+        serde_json::json!({"status": "unchecked", "reason": "incompatible"})
+    );
+    assert_eq!(
+        verification("shop.returns.customer_id"),
+        serde_json::json!({"status": "unchecked", "reason": "not_checked"})
+    );
+    // and what link_json writes reads back as the same link
+    for l in &links {
+        let j = link_json(l);
+        let back = aikoql_ingestion::link_from_json(&j).map(|x| link_json(&x));
+        assert_eq!(back, Some(j));
+    }
+}
+
+#[test]
+fn a_recorded_link_says_why_it_was_not_verified_and_every_reason_stays_its_own() {
+    // what a reviewer reads in the proposal: its status and reason, one evidence item that says so
+    let said = |l: LinkSuggestion| {
+        let got = &propose(&[l])[0];
+        let e: Vec<_> = got
+            .evidence
+            .iter()
+            .filter(|e| e.verification.is_some())
+            .collect();
+        assert_eq!(e.len(), 1, "{:?}", got.evidence);
+        (
+            e[0].verification.clone().unwrap(),
+            e[0].summary.get("reason").cloned(),
+        )
+    };
+    let unchecked = |why: &str| LinkSuggestion {
+        unchecked: Some(why.into()),
+        ..name_rule()
+    };
+    let unverified = |why: &str| {
+        let mut l = checked(3, 0);
+        let d = l.detail.as_mut().unwrap();
+        d.status = LinkStatus::Unverified;
+        d.reason = Some(why.into());
+        d.found = None;
+        d.cardinality = None;
+        l
+    };
+    let mut seen = std::collections::BTreeSet::new();
+    for (l, status, why) in [
+        (unchecked("not_checked"), "unchecked", "not_checked"),
+        (unchecked("incompatible"), "unchecked", "incompatible"),
+        (unverified("empty_parent"), "unverified", "empty_parent"),
+        (unverified("unsupported"), "unverified", "unsupported"),
+        (unverified("budget"), "unverified", "budget"),
+        (unverified("few_values"), "unverified", "few_values"),
+    ] {
+        let got = said(l);
+        assert_eq!(got, (status.to_string(), Some(Value::Text(why.into()))));
+        assert!(seen.insert(format!("{got:?}")), "two reasons read the same");
+    }
 }

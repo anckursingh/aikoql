@@ -96,13 +96,19 @@ fn values_are_cut_in_the_query_and_the_byte_budget_stops_the_read() {
         .sample_rows(None, "t", &["note"], &["id"], 5_000, 64, 2_000, 60_000)
         .unwrap();
     assert_eq!(s.stopped, Some("bytes"));
-    assert!(s.bytes >= 2_000 && s.bytes < 2_000 + 64, "{}", s.bytes);
+    // a row that would pass the budget is not kept: the budget is never exceeded
+    assert!(s.bytes <= 2_000 && s.bytes > 2_000 - 64, "{}", s.bytes);
     // the cursor fetches in small batches: the server stopped near the budget, not at the limit
     assert!(
         s.server_reads.unwrap() < 1_000,
         "{:?} tuples read",
         s.server_reads
     );
+    // one row larger than the whole budget: nothing is kept
+    let s = c
+        .sample_rows(None, "t", &["note"], &["id"], 5_000, 64, 63, 60_000)
+        .unwrap();
+    assert_eq!((s.rows.len(), s.bytes, s.stopped), (0, 0, Some("bytes")));
 }
 
 #[test]
@@ -225,6 +231,38 @@ fn a_time_budget_spent_before_the_read_is_still_a_time_stop() {
     assert!(s.rows.is_empty());
     lock.rollback().unwrap();
     assert!(c.list_tables().is_ok(), "the session is usable afterwards");
+}
+
+#[test]
+fn time_spent_waiting_on_a_lock_comes_out_of_the_read_budget() {
+    // each row's text form costs ~10 ms to build: the read alone runs past the budget
+    let Some(dsn) = db(
+        "deadline",
+        "CREATE TABLE t (id INT PRIMARY KEY, a INT[]);
+         INSERT INTO t SELECT i, array(SELECT generate_series(1, 500000)) FROM generate_series(1, 60) i;",
+    ) else {
+        return;
+    };
+    let mut holder = Client::connect(&dsn, NoTls).unwrap();
+    let mut lock = holder.transaction().unwrap();
+    lock.batch_execute("LOCK TABLE t IN ACCESS EXCLUSIVE MODE")
+        .unwrap();
+    let mut c = connect(&dsn);
+    let budget = 600u64;
+    let started = std::time::Instant::now();
+    let s = std::thread::scope(|scope| {
+        let read = scope.spawn(|| {
+            c.sample_rows(None, "t", &["a"], &["id"], 60, 64, 1 << 20, budget)
+                .unwrap()
+        });
+        // the lock is let go two thirds into the budget: the read gets only what is left
+        std::thread::sleep(std::time::Duration::from_millis(budget * 2 / 3));
+        lock.rollback().unwrap();
+        read.join().unwrap()
+    });
+    let took = started.elapsed().as_millis() as u64;
+    assert_eq!(s.stopped, Some("time"));
+    assert!(took < budget * 4 / 3, "{took} ms for a {budget} ms budget");
 }
 
 #[test]

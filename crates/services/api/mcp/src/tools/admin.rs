@@ -2,6 +2,7 @@
 //! No behavior changes.
 
 use crate::helpers::commit_ts_millis;
+use crate::session::subject_of;
 use crate::{json, Kernel, LifecycleState, Ordering, Subject, ACTIVE_CONNECTIONS, J, SERVER_START};
 
 // ---------------------------------------------------------------------------
@@ -221,17 +222,29 @@ pub(crate) fn tool_verify_backup(args: &J, db_path: &str) -> Result<J, String> {
 // HTTP metrics server — minimal std-based HTTP/1.0 handler
 // ---------------------------------------------------------------------------
 
-pub(crate) fn tool_abi_version(k: &Kernel) -> Result<J, String> {
-    let version = k.abi_version();
-    // Also export the full audit chain for offline verification.
-    let proof = k.prove_export().map_err(|e| e.to_string())?;
-    Ok(json!({
-        "abi_version": version,
-        "journal_seq": proof.journal_seq,
-        "head_audit_hash": proof.head_audit_hash.iter().map(|b| format!("{:02x}", b)).collect::<Vec<_>>().join(""),
-        "event_count": proof.events.len(),
+/// R68-F2: what the unauthenticated `GET /api/v1/abi-version` answers: the
+/// ABI and nothing about the store (no chain head, no journal walk).
+pub(crate) fn public_abi_version(k: &Kernel) -> Result<J, String> {
+    Ok(json!({"abi_version": k.abi_version()}))
+}
+
+/// The chain head as hex, or None for a reader a property rule binds: the
+/// head commits to every payload, so it could check a guess at a hidden value.
+fn audit_head_for(k: &Kernel, args: &J, head: &[u8; 32]) -> Option<String> {
+    (!k.reader_bound(&subject_of(args))).then(|| head.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+pub(crate) fn tool_abi_version(k: &Kernel, args: &J) -> Result<J, String> {
+    let (seq, audit) = k.journal_head().map_err(|e| e.to_string())?;
+    let mut out = json!({
+        "abi_version": k.abi_version(),
+        "journal_seq": seq,
         "audit_chain_exportable": true,
-    }))
+    });
+    if let Some(h) = audit_head_for(k, args, &audit) {
+        out["head_audit_hash"] = json!(h);
+    }
+    Ok(out)
 }
 
 pub(crate) fn tool_health(k: &Kernel) -> Result<J, String> {
@@ -263,7 +276,12 @@ pub(crate) fn tool_health(k: &Kernel) -> Result<J, String> {
 /// `health` for the caller's tenant: a tenant-scoped caller does not get the store-wide object count (every tenant's data volume). The journal sequence and
 /// the audit hash stay: `AS_OF JOURNAL <n>` and a client's "knowledge revision" are built from them. They are opaque store-wide counters (all tenants' write
 /// activity and the head of the whole audit chain), a documented residual.
-pub(crate) fn health_for(args: &J, mut health: J) -> J {
+pub(crate) fn health_for(k: &Kernel, args: &J, mut health: J) -> J {
+    if k.reader_bound(&subject_of(args)) {
+        if let Some(o) = health.as_object_mut() {
+            o.remove("audit_hash");
+        }
+    }
     let tenant = args
         .get("tenant")
         .and_then(|v| v.as_str())
@@ -392,7 +410,7 @@ pub(crate) fn tool_list_backups(db_path: &str) -> Result<J, String> {
     Ok(json!({"backups": backups}))
 }
 
-pub(crate) fn tool_audit_report(k: &Kernel) -> Result<J, String> {
+pub(crate) fn tool_audit_report(k: &Kernel, args: &J) -> Result<J, String> {
     let (seq, audit) = k.journal_head().map_err(|e| e.to_string())?;
     let heads = k.scan_heads().map_err(|e| e.to_string())?;
     let total = heads.len();
@@ -404,13 +422,16 @@ pub(crate) fn tool_audit_report(k: &Kernel) -> Result<J, String> {
         .collect();
     let events = k.journal().map_err(|e| e.to_string())?;
     let event_count = events.len();
-    Ok(json!({
-        "audit_chain": audit.iter().map(|b| format!("{:02x}", b)).collect::<Vec<_>>().join(""),
+    let mut out = json!({
         "journal_seq": seq,
         "journal_events": event_count,
         "total_objects": total,
         "objects": by_state,
-    }))
+    });
+    if let Some(h) = audit_head_for(k, args, &audit) {
+        out["audit_chain"] = json!(h);
+    }
+    Ok(out)
 }
 
 pub(crate) fn tool_compliance_report(k: &Kernel) -> Result<J, String> {
@@ -472,7 +493,6 @@ pub(crate) fn tool_evidence_pack(k: &Kernel, args: &J) -> Result<J, String> {
     let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
     let mut pack = json!({
         "framework": framework,
-        "audit_chain": hex(&audit),
         "journal_seq": seq,
         "object_inventory": {
             "total": heads.len(),
@@ -500,7 +520,10 @@ pub(crate) fn tool_evidence_pack(k: &Kernel, args: &J) -> Result<J, String> {
     // key alone (the message is the 32 audit-chain bytes). A signing server
     // also chains a signature onto every committed journal event — the
     // per-commit stream the auditor replays against the same public key.
-    if let Some(signer) = crate::AUDIT_SIGNER.get() {
+    // R68-F2: the signatures commit to the chain head and each event's hash,
+    // so a reader a property rule binds gets neither (as with the head itself)
+    let head_shown = !k.reader_bound(&subject_of(args));
+    if let Some(signer) = crate::AUDIT_SIGNER.get().filter(|_| head_shown) {
         if let Some(sig) = signer.sign(&audit).map_err(|e| e.to_string())? {
             pack["audit_signature"] = json!({
                 "algorithm": "ed25519",
@@ -525,6 +548,9 @@ pub(crate) fn tool_evidence_pack(k: &Kernel, args: &J) -> Result<J, String> {
         if !chain.is_empty() {
             pack["journal_signatures"] = json!(chain);
         }
+    }
+    if let Some(h) = audit_head_for(k, args, &audit) {
+        pack["audit_chain"] = json!(h);
     }
     Ok(pack)
 }
@@ -598,7 +624,13 @@ mod health_tests {
     fn a_tenant_scoped_caller_does_not_see_the_store_wide_object_count() {
         let full = json!({"status": "healthy", "ready": true, "journal_seq": 9, "journal_lag_ms": 0, "object_count": 5, "audit_hash": "ab", "uptime_seconds": 1.5,
             "connection_pool": "0/1", "semantic": {"state": "ready", "detail": ""}});
-        let t = health_for(&json!({"tenant": "acme"}), full.clone());
+        let kern = Kernel::open(
+            std::sync::Arc::new(aikoql_kernel::MemoryEngine::new()),
+            std::sync::Arc::new(aikoql_kernel::ManualClock::new(0)),
+            0,
+        )
+        .unwrap();
+        let t = health_for(&kern, &json!({"tenant": "acme"}), full.clone());
         assert!(
             t.get("object_count").is_none(),
             "the store-wide object count must not reach a tenant: {t}"
@@ -618,10 +650,13 @@ mod health_tests {
             );
         }
         assert_eq!(
-            health_for(&json!({}), full.clone()),
+            health_for(&kern, &json!({}), full.clone()),
             full,
             "an untenanted caller (the operator) sees everything"
         );
-        assert_eq!(health_for(&json!({"tenant": ""}), full.clone()), full);
+        assert_eq!(
+            health_for(&kern, &json!({"tenant": ""}), full.clone()),
+            full
+        );
     }
 }

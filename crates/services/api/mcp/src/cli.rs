@@ -918,7 +918,7 @@ pub(crate) fn dispatch(args: &[String], subcmd: Option<&str>, subcmd_idx: Option
             run_verb(db, |k, _admin| {
                 let health = crate::tools::admin::tool_health(k)?;
                 let metrics = crate::tools::admin::tool_metrics(k, &json!({}))?;
-                let abi = crate::tools::admin::tool_abi_version(k)?;
+                let abi = crate::tools::admin::tool_abi_version(k, &J::Null)?;
                 Ok(json!({"health": health, "metrics": metrics, "abi_version": abi}))
             });
             true

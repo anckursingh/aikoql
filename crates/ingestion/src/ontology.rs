@@ -313,11 +313,18 @@ fn parse_connector_schema_fact(statement: &str) -> Option<(String, String, bool)
 /// Map a connector data type to an aikoql value type.
 pub(crate) fn connector_type_to_value_type(data_type: &str) -> &'static str {
     let t = data_type.to_lowercase();
-    if t.contains("date") || t.contains("time") || t.contains("timestamp") {
+    // an array (`integer[]`, `Array(Int32)`, Neo4j's `LongArray`) is imported as its text
+    if t.ends_with("[]") || t.starts_with("array") || t.ends_with("array") {
+        "Text"
+    } else if t.contains("date") || t.contains("time") || t.contains("timestamp") {
         "DateTime"
     } else if t.contains("bool") {
         "Bool"
-    } else if t.contains("int") || t.contains("serial") {
+    } else if t == "long"
+        || t.contains("serial")
+        // `point` and `interval` hold "int" in their names, not integers
+        || (t.contains("int") && !t.contains("point") && !t.starts_with("interval"))
+    {
         "Int"
     } else if t.contains("float")
         || t.contains("double")

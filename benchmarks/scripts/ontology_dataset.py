@@ -19,12 +19,18 @@ from ontology_score import ScoreError, score
 # Bump either when its output changes: the dataset hash moves, so old predictions are refused by the scorer.
 STRIPPER_VERSION = 1
 KEY_STRIPPER_VERSION = 1
-SPLIT_VERSION = 1
+SPLIT_VERSION = 2
 PLAIN_ID = re.compile(r"^[A-Za-z0-9_]+$")
 
 
+def family_of(db_id):
+    """A database's schema family: its name without a trailing _<n> (flight_1, flight_2 -> flight)."""
+    return re.sub(r"_\d+$", "", db_id)
+
+
 def split_of(db_id):
-    h = hashlib.sha256(f"split-v{SPLIT_VERSION}:{db_id}".encode()).hexdigest()
+    # by family (v2): near-duplicate schemas (flight_1, flight_2) are one draw, so none leaks across
+    h = hashlib.sha256(f"split-v{SPLIT_VERSION}:{family_of(db_id)}".encode()).hexdigest()
     return "heldout" if int(h[:8], 16) % 5 == 0 else "dev"
 
 

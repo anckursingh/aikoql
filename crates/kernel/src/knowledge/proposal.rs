@@ -260,7 +260,7 @@ const SIGNAL_KEYS: &[&str] = &["name", "version", "score"];
 
 /// 128 bits of SHA-256 over length-prefixed parts, under a domain name so two kinds of id never
 /// collide on the same parts.
-fn content_koid(domain: &str, parts: &[&[u8]]) -> KOID {
+pub(crate) fn content_koid(domain: &str, parts: &[&[u8]]) -> KOID {
     let mut h = Sha256::new();
     for part in std::iter::once(domain.as_bytes()).chain(parts.iter().copied()) {
         h.update((part.len() as u64).to_be_bytes());
@@ -273,7 +273,7 @@ fn content_koid(domain: &str, parts: &[&[u8]]) -> KOID {
 }
 
 /// The tenant as id bytes: no tenant and an empty tenant name are different scopes.
-fn tenant_bytes(tenant: Option<&str>) -> Vec<u8> {
+pub(crate) fn tenant_bytes(tenant: Option<&str>) -> Vec<u8> {
     match tenant {
         None => vec![0],
         Some(t) => std::iter::once(1).chain(t.bytes()).collect(),

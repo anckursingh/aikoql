@@ -1,0 +1,63 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.38s
+     Running unittests src/main.rs (target/debug/deps/aikoql-b437100c8b8cee05)
+
+running 8 tests
+test semantic_query_tests::a_hidden_column_stays_hidden_under_its_canonical_name ... ok
+test semantic_query_tests::a_physical_type_answers_alike_in_both_modes ... ok
+test semantic_query_tests::another_tenants_terms_and_mappings_are_never_used ... FAILED
+test semantic_query_tests::one_order_and_limit_over_every_source ... FAILED
+test semantic_query_tests::semantic_mode_returns_canonical_names ... FAILED
+test semantic_query_tests::a_term_answers_as_its_class ... FAILED
+test semantic_query_tests::raw_mode_unchanged ... ok
+test semantic_query_tests::every_surface_answers_alike ... FAILED
+
+failures:
+
+---- semantic_query_tests::another_tenants_terms_and_mappings_are_never_used stdout ----
+
+thread 'semantic_query_tests::another_tenants_terms_and_mappings_are_never_used' (33568593) panicked at crates/services/api/mcp/src/semantic_query_tests.rs:376:5:
+assertion `left == right` failed
+  left: [("acme_people", Object {"mail": String("x@acme.io")})]
+ right: [("acme_people", Object {"email": String("x@acme.io")})]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- semantic_query_tests::one_order_and_limit_over_every_source stdout ----
+
+thread 'semantic_query_tests::one_order_and_limit_over_every_source' (33568595) panicked at crates/services/api/mcp/src/semantic_query_tests.rs:285:9:
+assertion `left == right` failed: Semantic
+  left: ["c3", "c2", "c1", "s2", "s1"]
+ right: ["c3", "c2"]
+
+---- semantic_query_tests::semantic_mode_returns_canonical_names stdout ----
+
+thread 'semantic_query_tests::semantic_mode_returns_canonical_names' (33568597) panicked at crates/services/api/mcp/src/semantic_query_tests.rs:185:5:
+assertion `left == right` failed
+  left: ("crm_customers", Object {"cust_id": String("c1"), "email_address": String("ann@crm.io"), "full_name": String("Ann")})
+ right: ("crm_customers", Object {"key": String("c1"), "email": String("ann@crm.io"), "name": String("Ann")})
+
+---- semantic_query_tests::a_term_answers_as_its_class stdout ----
+
+thread 'semantic_query_tests::a_term_answers_as_its_class' (33568592) panicked at crates/services/api/mcp/src/semantic_query_tests.rs:297:5:
+assertion `left == right` failed: {"results":[{"koid":"01a25bcd65b000000000000000000000","type_name":"crm_customers","version":1,"tenant":null,"properties":{"cust_id":"c1","email_address":"ann@crm.io","full_name":"Ann"}},{"koid":"01a25bcd65b400000000000000000000","type_name":"crm_customers","version":1,"tenant":null,"properties":{"cust_id":"c2","email_address":"bob@crm.io","full_name":"Bob"}},{"koid":"01a25bcd65b800000000000000000000","type_name":"crm_customers","version":1,"tenant":null,"properties":{"cust_id":"c3","email_address":"cy@crm.io","full_name":"Cy"}},{"koid":"01a25bcd65bc00000000000000000000","type_name":"shop_clients","version":1,"tenant":null,"properties":{"client_no":"s1","mail":"ann@shop.io","name":"Ann S"}},{"koid":"01a25bcd65c000000000000000000000","type_name":"shop_clients","version":1,"tenant":null,"properties":{"client_no":"s2","mail":"di@shop.io","name":"Di"}}]}
+  left: Null
+ right: "AIKOQL1050"
+
+---- semantic_query_tests::every_surface_answers_alike stdout ----
+
+thread 'semantic_query_tests::every_surface_answers_alike' (33568594) panicked at crates/services/api/mcp/src/semantic_query_tests.rs:344:9:
+assertion `left == right` failed: mcp: MATCH Customer RETURN *
+  left: Array []
+ right: Array [Object {"koid": String("01a25bcd662800000000000000000000"), "type_name": String("crm_customers"), "version": Number(1), "tenant": Null, "properties": Object {"cust_id": String("c1"), "email_address": String("ann@crm.io"), "full_name": String("Ann")}}, Object {"koid": String("01a25bcd662c00000000000000000000"), "type_name": String("crm_customers"), "version": Number(1), "tenant": Null, "properties": Object {"cust_id": String("c2"), "email_address": String("bob@crm.io"), "full_name": String("Bob")}}, Object {"koid": String("01a25bcd663000000000000000000000"), "type_name": String("crm_customers"), "version": Number(1), "tenant": Null, "properties": Object {"cust_id": String("c3"), "email_address": String("cy@crm.io"), "full_name": String("Cy")}}, Object {"koid": String("01a25bcd663400000000000000000000"), "type_name": String("shop_clients"), "version": Number(1), "tenant": Null, "properties": Object {"client_no": String("s1"), "mail": String("ann@shop.io"), "name": String("Ann S")}}, Object {"koid": String("01a25bcd663800000000000000000000"), "type_name": String("shop_clients"), "version": Number(1), "tenant": Null, "properties": Object {"client_no": String("s2"), "mail": String("di@shop.io"), "name": String("Di")}}]
+
+
+failures:
+    semantic_query_tests::a_term_answers_as_its_class
+    semantic_query_tests::another_tenants_terms_and_mappings_are_never_used
+    semantic_query_tests::every_surface_answers_alike
+    semantic_query_tests::one_order_and_limit_over_every_source
+    semantic_query_tests::semantic_mode_returns_canonical_names
+
+test result: FAILED. 3 passed; 5 failed; 0 ignored; 0 measured; 749 filtered out; finished in 0.56s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

@@ -1426,3 +1426,232 @@ fn masked_answers_are_counted_never_named() {
     k.get(admin(), &id).unwrap();
     assert_eq!(k.masked_objects_served(), 2);
 }
+
+/// R68-02: a policy redeployed in place (the same object, updated) is in
+/// force as its latest version only: the old property list stops hiding,
+/// the new one starts, and an update to a malformed list fails closed.
+#[test]
+fn a_redeployed_policy_is_in_force_as_its_latest_version_only() {
+    let k = mk();
+    let fields = |props: Value| {
+        vec![
+            ("name", text("p")),
+            ("effect", text("deny")),
+            ("principal", text("bob")),
+            ("action", text("read")),
+            ("resource_type", text("person")),
+            ("properties", props),
+        ]
+    };
+    let mut req = RememberRequest::create(admin(), meta("aikoql:policy", None));
+    for (key, v) in fields(names(&["ssn"])) {
+        req.properties.insert(key.into(), v);
+    }
+    let p = k.remember(req).unwrap().koid;
+    let bob = Subject::new("bob");
+    let mask = |k: &Kernel| k.property_mask(&bob, None, "person").unwrap();
+    assert!(mask(&k).hides("ssn") && !mask(&k).hides("dob"));
+
+    let redeploy = |props: Value| {
+        let mut up = RememberRequest::update(admin(), p, meta("aikoql:policy", None));
+        for (key, v) in fields(props) {
+            up.properties.insert(key.into(), v);
+        }
+        k.remember(up).unwrap();
+    };
+    redeploy(names(&["dob"]));
+    assert!(
+        mask(&k).hides("dob") && !mask(&k).hides("ssn"),
+        "the old list must stop hiding once the policy is redeployed"
+    );
+    redeploy(Value::List(vec![]));
+    assert!(
+        mask(&k).hides("name") && mask(&k).hides("ssn"),
+        "an update to a malformed list hides every property of the type"
+    );
+}
+
+#[test]
+fn a_bound_reader_sees_extension_ids_and_links_but_no_free_text() {
+    let k = mk();
+    let id = readable_by_bob(&k, &[("name", text("Alice"))]);
+    // a caller's own extension is opaque text; the kernel's keep their shape
+    let mut up = RememberRequest::create(admin(), meta("person", None));
+    up.koid = Some(id);
+    up.expected_version = Some(1);
+    up.properties.insert("name".into(), text("Alice"));
+    up.extensions
+        .insert("comment".into(), text(&format!("comment {CANARY}")));
+    up.extensions.insert(
+        "resolution_rationale".into(),
+        text(&format!("ruled {CANARY}")),
+    );
+    k.remember(up).unwrap();
+    let mut inv = InvalidationRequest::new(admin(), id);
+    inv.evidence = vec![Evidence::new("src/hr.rs", EvidenceMethod::AgentAnalysis)
+        .with_location(format!("line of {CANARY}"))];
+    inv.reason = Some(format!("because {CANARY}"));
+    k.invalidate(inv).unwrap();
+    // unbound: the text is there to hide
+    assert!(format!("{:?}", k.get(admin(), &id).unwrap().extensions).contains(CANARY));
+    deny(&k, "bob", "person", "properties", &["ssn"]);
+    let ext = k.get(bob(), &id).unwrap().extensions;
+    assert!(!format!("{ext:?}").contains(CANARY), "{ext:?}");
+    let shown = format!("{ext:?}");
+    assert!(
+        shown.contains("src/hr.rs"),
+        "the evidence link stays: {ext:?}"
+    );
+    assert!(ext.contains_key("invalidation"), "{ext:?}");
+    assert!(ext.contains_key("authority"), "{ext:?}");
+    assert!(!ext.contains_key("comment"), "{ext:?}");
+    assert!(!ext.contains_key("resolution_rationale"), "{ext:?}");
+    // the kernel's records still read as records: an invalidated object never looks live
+    let (seen, full) = (k.get(bob(), &id).unwrap(), k.get(admin(), &id).unwrap());
+    assert!(seen.invalidation().is_some(), "{ext:?}");
+    let hist = |ko: &KnowledgeObject| match ko.extensions.get("epistemic_history") {
+        Some(Value::List(xs)) => xs.len(),
+        _ => 0,
+    };
+    assert_eq!(hist(&seen), hist(&full));
+    assert_eq!(seen.evidence().len(), full.evidence().len());
+    assert!(!format!("{:?}", k.prove(bob(), &id).unwrap()).contains(CANARY));
+}
+
+#[test]
+fn explain_and_trace_give_a_bound_reader_no_free_text() {
+    let k = mk();
+    let src = readable_by_bob(&k, &[("name", text("Alice"))]);
+    let mut d = DeriveRequest::new(bob(), "person");
+    d.properties.insert("name".into(), text("Alice"));
+    d.sources = vec![src];
+    d.operation = format!("op {CANARY}");
+    d.model = Some(format!("model {CANARY}"));
+    d.reason = Some(format!("why {CANARY}"));
+    d.evidence = vec![Evidence::new("src/hr.rs", EvidenceMethod::AgentAnalysis)
+        .with_location(format!("line of {CANARY}"))];
+    let id = k.derive(d).unwrap().koid;
+    let mut up = RememberRequest::create(bob(), meta("person", None));
+    up.koid = Some(id);
+    up.expected_version = Some(1);
+    up.properties.insert("name".into(), text("Alice"));
+    up.note = Some(format!("note {CANARY}"));
+    k.remember(up).unwrap();
+    deny(&k, "bob", "person", "properties", &["ssn"]);
+    let got = k.get(bob(), &id).unwrap();
+    assert!(!format!("{:?}", got.extensions).contains(CANARY), "{got:?}");
+    assert!(got.derivation().is_some_and(|d| d.sources == vec![src]));
+    let ex = k.explain(bob(), &id, None).unwrap();
+    assert!(!format!("{ex:?}").contains(CANARY), "explain: {ex:?}");
+    assert_eq!(ex.source.as_deref(), Some("src/hr.rs"));
+    let tr = k.trace(bob(), &id).unwrap();
+    assert!(!format!("{tr:?}").contains(CANARY), "trace: {tr:?}");
+}
+
+#[test]
+fn similarity_hits_and_scores_do_not_depend_on_a_hidden_value() {
+    let run = |ssn: &str, who: Subject| {
+        let k = mk();
+        readable_by_bob(&k, &[("name", text("Alice")), ("ssn", text(ssn))]);
+        readable_by_bob(&k, &[("name", text("Carol")), ("ssn", text("otter99"))]);
+        deny(&k, "bob", "person", "properties", &["ssn"]);
+        let q = SimilarityQuery::new(who, 5, Fusion::TextOnly).with_text("zebra42 Alice");
+        k.find_similar(q)
+            .unwrap()
+            .iter()
+            .map(|s| format!("{:?} {:.4}", s.ko.properties.get("name"), s.score))
+            .collect::<Vec<_>>()
+    };
+    // control: the hidden value does move an unbound reader's scores
+    assert_ne!(run("zebra42", admin()), run("lynx77", admin()));
+    assert_eq!(run("zebra42", bob()), run("lynx77", bob()));
+}
+
+#[test]
+fn a_job_finished_before_the_rule_is_masked_when_read_after_it() {
+    let k = mk();
+    readable_by_bob(&k, &[("name", text("Alice")), ("ssn", text(CANARY))]);
+    let early = k.infer(&bob(), "person", "Alice").unwrap();
+    wait_done(&k, early.job_id);
+    let target: PropertyMap = [("name".to_string(), text("Alice"))].into_iter().collect();
+    let p_early = k.predict(&bob(), "person", &target, 3).unwrap();
+    wait_done(&k, p_early.job_id);
+    // control: before the rule bob sees the value
+    assert!(format!("{:?}", k.infer_job_result(early.job_id).unwrap()).contains(CANARY));
+    deny(&k, "bob", "person", "properties", &["ssn"]);
+    let got = k.infer_job_result(early.job_id).unwrap();
+    assert!(
+        !format!("{got:?}").contains(CANARY),
+        "stored result read after the rule"
+    );
+    let again = k.infer(&bob(), "person", "Alice").unwrap();
+    wait_done(&k, again.job_id);
+    let got = k.infer_job_result(again.job_id).unwrap();
+    assert!(
+        !format!("{got:?}").contains(CANARY),
+        "re-asked after the rule"
+    );
+    let got = k.predict_job_result(p_early.job_id).unwrap();
+    assert!(
+        !format!("{got:?}").contains(CANARY),
+        "predict read after the rule"
+    );
+    let p_again = k.predict(&bob(), "person", &target, 3).unwrap();
+    wait_done(&k, p_again.job_id);
+    let got = k.predict_job_result(p_again.job_id).unwrap();
+    assert!(
+        !format!("{got:?}").contains(CANARY),
+        "predict re-asked after the rule"
+    );
+}
+
+/// R68-05: a bound reader searches without the indexes, so its search is refused before it
+/// starts when its scope holds more objects than the cap; it never returns a partial answer and
+/// never falls back to an index. Whether it is refused depends only on how many objects there
+/// are, never on what their hidden properties hold.
+#[test]
+fn a_masked_search_past_the_cap_is_refused_before_it_examines_anything() {
+    let persons = PropertyFilter {
+        type_name: Some("person".into()),
+        required: vec![],
+    };
+    let q = |s: Subject| {
+        SimilarityQuery::new(s, 5, Fusion::TextOnly)
+            .with_text("Alice")
+            .with_filter(persons.clone())
+    };
+    let mut outcomes = Vec::new();
+    for hidden in ["first", "second"] {
+        let k = mk().with_masked_scan_cap(3);
+        deny(&k, "bob", "person", "properties", &["ssn"]);
+        for i in 0..3 {
+            readable_by_bob(
+                &k,
+                &[
+                    ("name", text("Alice")),
+                    ("ssn", text(&format!("{hidden}{i}"))),
+                ],
+            );
+        }
+        let at_cap = k.find_similar(q(bob())).unwrap();
+        assert_eq!(at_cap.len(), 3, "at the cap the search is answered");
+        readable_by_bob(&k, &[("name", text("Alice")), ("ssn", text(hidden))]);
+        let before = k.masked_objects_served();
+        let refused = k.find_similar(q(bob())).expect_err("past the cap");
+        let msg = refused.to_string();
+        assert!(matches!(refused, KError::InvalidQuery(_)), "{msg}");
+        assert!(msg.contains("3"), "names the cap: {msg}");
+        assert!(!msg.contains("ssn") && !msg.contains(hidden), "{msg}");
+        assert_eq!(k.masked_objects_served(), before, "nothing was examined");
+        // without a type filter the scope is every object: refused alike
+        let unfiltered = SimilarityQuery::new(bob(), 5, Fusion::TextOnly).with_text("Alice");
+        assert!(k.find_similar(unfiltered).is_err());
+        // a reader no rule binds uses the indexes and is answered
+        assert_eq!(k.find_similar(q(admin())).unwrap().len(), 4);
+        outcomes.push((at_cap.len(), msg));
+    }
+    assert_eq!(
+        outcomes[0], outcomes[1],
+        "hidden values never change the outcome"
+    );
+}

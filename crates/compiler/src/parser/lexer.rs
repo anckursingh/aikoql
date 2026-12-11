@@ -155,20 +155,30 @@ impl Lexer {
         }
     }
 
+    /// The rest of the word, read over letters, digits, '_' and '-', ends at a ':'.
+    fn colon_ahead(&self) -> bool {
+        self.chars[self.pos..]
+            .iter()
+            .find(|c| !(c.is_alphanumeric() || **c == '_' || **c == '-'))
+            == Some(&':')
+    }
+
     fn read_word(&mut self, first: char) -> Token {
         let mut s = String::new();
         s.push(first);
+        // looked up once per word, at its first '-', so a long hyphenated word is read in one pass
+        let mut colon_ends_word = None;
         while let Some(c) = self.peek() {
             // ':' joins ident segments — namespaced types like aikoql:document
             // (P3-M4 follow-up). It appears nowhere else in the grammar.
-            // '-' joins segments of a NAMESPACED name only (aikoql:source-table,
-            // the schema KO types): in plain words it stays an operator error.
+            // '-' joins segments of a NAMESPACED name only (aikoql:source-table, the schema KO
+            // types, crm-prod:customers): in plain words it stays an operator error.
             let hyphen_in_namespace = c == '-'
-                && s.contains(':')
                 && self
                     .chars
                     .get(self.pos + 1)
-                    .is_some_and(|n| n.is_alphanumeric() || *n == '_');
+                    .is_some_and(|n| n.is_alphanumeric() || *n == '_')
+                && (s.contains(':') || *colon_ends_word.get_or_insert_with(|| self.colon_ahead()));
             if c.is_alphanumeric() || c == '_' || c == ':' || hyphen_in_namespace {
                 s.push(c);
                 self.advance();
@@ -361,6 +371,24 @@ mod tests {
         // a trailing or doubled hyphen after a namespace is not swallowed into the name
         let ts = tokens("MATCH ns:a- RETURN *");
         assert_eq!(ts[1], Token::Ident("ns:a".into()), "{ts:?}");
+    }
+
+    #[test]
+    fn a_hyphen_before_the_namespace_joins_the_name_too() {
+        // a source may be named crm-prod; its imported types are crm-prod:<table>
+        let ts = tokens("MATCH crm-prod:customers RETURN *");
+        assert_eq!(ts[1], Token::Ident("crm-prod:customers".into()), "{ts:?}");
+        let ts = tokens("MATCH a-b-c:t-1 RETURN *");
+        assert_eq!(ts[1], Token::Ident("a-b-c:t-1".into()), "{ts:?}");
+        // no ':' ahead in the word: still an operator error
+        let ts = tokens("MATCH a-b RETURN x:y");
+        assert_eq!(ts[1], Token::Ident("a".into()), "{ts:?}");
+        let ts = tokens("MATCH a-:t RETURN *");
+        assert_eq!(ts[1], Token::Ident("a".into()), "{ts:?}");
+        // a long hyphenated name lexes whole (the ':' is looked for once, not per hyphen)
+        let long = format!("{}a:t", "a-".repeat(200_000));
+        let ts = tokens(&format!("MATCH {long} RETURN *"));
+        assert_eq!(ts[1], Token::Ident(long), "a long name");
     }
 
     #[test]

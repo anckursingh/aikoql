@@ -706,8 +706,15 @@ fn discovery_subject(tenant: &Option<String>) -> Subject {
 
 /// May discovery read `ko`? A tenant scope is confined by the kernel; with no tenant named, only the
 /// platform view reads every tenant, and anyone else the untenanted rows.
-fn discovery_sees(args: &J, tenant: &Option<String>, ko: &KnowledgeObject) -> bool {
-    tenant.is_some() || ko.metadata.tenant.is_none() || platform_caller(args)
+/// Anyone but the platform view must also be able to read the object itself: discovery reads
+/// unmasked (for property names), but never counts or names an object its caller may not see.
+fn discovery_sees(k: &Kernel, args: &J, tenant: &Option<String>, ko: &KnowledgeObject) -> bool {
+    if platform_caller(args) {
+        return true;
+    }
+    (tenant.is_some() || ko.metadata.tenant.is_none())
+        && k.get(KnowledgeContext::from(subject_of(args)), &ko.koid)
+            .is_ok()
 }
 
 pub(crate) fn tool_discover_schema(k: &Kernel, args: &J) -> Result<J, String> {
@@ -723,7 +730,7 @@ pub(crate) fn tool_discover_schema(k: &Kernel, args: &J) -> Result<J, String> {
         if let Some(ko) = k
             .get(KnowledgeContext::from(subject.clone()), koid)
             .ok()
-            .filter(|ko| discovery_sees(args, &tenant, ko))
+            .filter(|ko| discovery_sees(k, args, &tenant, ko))
         {
             *type_counts
                 .entry(ko.metadata.type_name.clone())
@@ -765,7 +772,7 @@ pub(crate) fn tool_discover_ontology(k: &Kernel, args: &J) -> Result<J, String> 
             continue;
         }
         if let Ok(ko) = k.get(KnowledgeContext::from(subject.clone()), koid) {
-            if discovery_sees(args, &tenant, &ko) {
+            if discovery_sees(k, args, &tenant, &ko) {
                 kos.push(ko);
             }
         }
@@ -805,19 +812,28 @@ pub(crate) fn tool_discover_ontology(k: &Kernel, args: &J) -> Result<J, String> 
             ko.metadata.tags.iter().any(|t| t == "auto-discovered") && ko.metadata.tenant == tenant
         })
         .max_by_key(|ko| ko.commit_ts);
+    // replacing a discovered ontology this build cannot read would drop whatever definitions it holds,
+    // unseen: discovery refuses, and an explicit publish is the way over it
+    let head = match &existing {
+        Some(ko) => Some(
+            aikoql_kernel::OntologyDef::decode(&ko.properties).map_err(|e| {
+                format!(
+                    "the discovered ontology {} cannot be read ({e}); repair it, or publish over it explicitly, before discovering again",
+                    ko.koid.to_hex()
+                )
+            })?,
+        ),
+        None => None,
+    };
     // definitions someone added to the discovered ontology stay while what they read still exists
     let mut sections_dropped = false;
-    if let Some(head) = existing
-        .as_ref()
-        .and_then(|ko| aikoql_kernel::OntologyDef::decode(&ko.properties).ok())
-        .filter(|h| {
-            !(h.terms.is_empty()
-                && h.metrics.is_empty()
-                && h.dimensions.is_empty()
-                && h.rules.is_empty()
-                && h.constraints.is_empty())
-        })
-    {
+    if let Some(head) = head.clone().filter(|h| {
+        !(h.terms.is_empty()
+            && h.metrics.is_empty()
+            && h.dimensions.is_empty()
+            && h.rules.is_empty()
+            && h.constraints.is_empty())
+    }) {
         def.terms = head.terms;
         def.metrics = head.metrics;
         def.dimensions = head.dimensions;
@@ -852,10 +868,9 @@ pub(crate) fn tool_discover_ontology(k: &Kernel, args: &J) -> Result<J, String> 
         }
     }
     // what the change breaks outside the ontology, against the version it replaces
-    let changes = existing
+    let changes = head
         .as_ref()
-        .and_then(|ko| aikoql_kernel::OntologyDef::from_property_map(&ko.properties).ok())
-        .map(|old| aikoql_kernel::knowledge::evolution::classify(&old, &def).changes)
+        .map(|old| aikoql_kernel::knowledge::evolution::classify(old, &def).changes)
         .unwrap_or_default();
     let (dependents, dependents_truncated) =
         crate::tools::governance::dependents(k, &subject, tenant.as_deref(), &changes)?;
@@ -882,8 +897,19 @@ pub(crate) fn tool_discover_ontology(k: &Kernel, args: &J) -> Result<J, String> 
         classification: None,
     });
     publication.note = Some("Auto-discovered from stored Knowledge Objects".into());
+    // the server checks a save runs, reported: discovery describes what is stored, so what the
+    // sources' schemas or the caller's property rules say about it never refuses it
+    let mut found = def.diagnostics();
+    found.extend(crate::sources::checks::check(
+        k,
+        &subject,
+        tenant.as_deref(),
+        &def,
+    )?);
+    crate::observability::record_ontology_findings(&found);
+    let warnings: Vec<String> = found.iter().map(ToString::to_string).collect();
     publication.decision.kind = "rediscover".into();
-    publication.decision.policy = "discovery".into();
+    publication.decision.policy = aikoql_kernel::knowledge::governance::DISCOVERY_POLICY.into();
     publication.dependents = dependents;
     publication.dependents_truncated = dependents_truncated;
     let r = k.publish_ontology(publication);
@@ -897,6 +923,7 @@ pub(crate) fn tool_discover_ontology(k: &Kernel, args: &J) -> Result<J, String> 
     out["semantic_version"] = json!(r.semantic_version);
     out["impact"] = json!(r.impact.to_hex());
     out["decision"] = json!(r.decision.to_hex());
+    out["warnings"] = json!(warnings);
     Ok(out)
 }
 
@@ -1121,13 +1148,18 @@ pub(crate) fn save_ontology(k: &Kernel, args: &J, op: SaveOp) -> Result<J, Strin
         None => (None, 0),
     };
     // what the change breaks outside the ontology, against the version it replaces
-    let changes = existing
+    // a version this build cannot read cannot say what the change removes: its dependents are
+    // unknown, never "none"
+    let old = existing
         .as_ref()
-        .and_then(|(ko, _)| aikoql_kernel::OntologyDef::from_property_map(&ko.properties).ok())
-        .map(|old| aikoql_kernel::knowledge::evolution::classify(&old, &def).changes)
-        .unwrap_or_default();
-    let (dependents, dependents_truncated) =
+        .map(|(ko, _)| aikoql_kernel::OntologyDef::decode(&ko.properties));
+    let changes = match &old {
+        Some(Ok(old)) => aikoql_kernel::knowledge::evolution::classify(old, &def).changes,
+        _ => Vec::new(),
+    };
+    let (dependents, mut dependents_truncated) =
         crate::tools::governance::dependents(k, &subject, tenant.as_deref(), &changes)?;
+    dependents_truncated |= matches!(old, Some(Err(_)));
     let owner = subject.name.clone();
     let mut publication = aikoql_kernel::knowledge::governance::Publication::direct(
         subject, koid, expected, metadata, props,
@@ -1187,10 +1219,18 @@ fn source_findings(
     active: Option<&(KnowledgeObject, &str)>,
 ) -> Result<Vec<String>, String> {
     use aikoql_kernel::knowledge::diagnostics::Severity;
-    let previous = active
+    let before = active
         .and_then(|(ko, _)| aikoql_kernel::OntologyDef::decode(&ko.properties).ok())
-        .map(|d| d.mappings)
         .unwrap_or_default();
+    let previous = &before.mappings;
+    // a column-type finding also depends on the types of the properties the mapping fills
+    let same_types = |m: &aikoql_kernel::MappingEntry| {
+        def.classes.get(&m.class).is_none_or(|c| {
+            c.properties
+                .iter()
+                .all(|p| before.property_defs.get(p) == def.property_defs.get(p))
+        })
+    };
     let mut found = def.diagnostics();
     found.extend(crate::sources::checks::check(k, subject, tenant, def)?);
     crate::observability::record_ontology_findings(&found);
@@ -1199,7 +1239,9 @@ fn source_findings(
         let unchanged = d.section() == "mappings"
             && d.element()
                 .and_then(|i| def.mappings.get(i))
-                .is_some_and(|m| previous.contains(m));
+                .is_some_and(|m| {
+                    previous.contains(m) && (d.code() != "ONT-MAP-005" || same_types(m))
+                });
         if d.severity() == Severity::Error && !unchanged {
             crate::observability::record_ontology_refusal();
             return Err(format!("invalid ontology: {d}"));

@@ -328,28 +328,23 @@ pub(crate) fn tool_execute_program(k: &Kernel, args: &J) -> Result<J, String> {
     // (a quote that closes a literal, free text where an operand goes) is
     // refused — see params.rs.
     let query = crate::params::substitute_params(&body, &params)?;
-    // R9: program bodies run with the caller's roles + tenant scope.
-    let plan = aikoql_compiler::parser::compile_scoped(
+    // R9: program bodies run with the caller's roles + tenant scope, through its ontology
+    let compiled = crate::semantic_query::compile(
         &query,
-        &exec_subject.name,
-        &exec_subject.roles,
-        exec_subject.tenant.as_deref(),
+        &exec_subject,
+        None,
+        &crate::OntologyRegistry::empty(),
     )
-    .map_err(|e| format!("compile: {}", e))?;
-    let optimized = aikoql_compiler::planner::Planner::optimize(&plan);
-    let result = aikoql_runtime::Interpreter::execute(k, &optimized).map_err(|e| e.to_string())?;
-    let result = match result {
-        aikoql_runtime::RowSet::Objects(kos) => json!({
-            "results": kos.iter().map(|ko| json!({
-                "koid": ko.koid.to_hex(), "type_name": ko.metadata.type_name, "version": ko.version,
-                "properties": ko.properties.iter().map(|(k, v)| (k.clone(), value_to_json(v))).collect::<serde_json::Map<_,_>>()
-            })).collect::<Vec<_>>(), "count": kos.len()
-        }),
-        aikoql_runtime::RowSet::Scored(scored) => json!({
-            "results": scored.iter().map(|(koid, score, tn, ver)| json!({"koid": koid.to_hex(), "score": score, "type_name": tn, "version": ver})).collect::<Vec<_>>(), "count": scored.len()
-        }),
-        other => json!({"results": [], "debug": format!("{:?}", other)}),
-    };
+    .map_err(|e| format!("compile: {e}"))?;
+    let answer = crate::semantic_query::run(
+        k,
+        &compiled,
+        crate::semantic_query::Mode::Semantic,
+        crate::semantic_query::Shape { extensions: false },
+    )?;
+    let count = answer.rows.len();
+    let mut result = answer.to_json();
+    result["count"] = json!(count);
     if let Some(key) = idem_key {
         // Snapshot the result to an execution record; the idempotency key
         // makes the write exactly-once. Read the record back so a concurrent

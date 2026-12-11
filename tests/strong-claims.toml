@@ -65,31 +65,31 @@ evidence = "idx5_001_caught_up_rebuild_is_a_noop_stale_still_rebuilds"
 
 [[claim]]
 file = "crates/kernel/src/knowledge/ontology.rs"
-line = 1160
+line = 1191
 text = "/// Audit counter: one increment per physical-type resolution. Pins O(1):"
 evidence = "comp001_physical_type_index_answers_in_one_probe"
 
 [[claim]]
 file = "crates/kernel/src/knowledge/ontology.rs"
-line = 1294
+line = 1387
 text = "/// TDD-COMP-001 (P4-M7): O(1) via the `by_physical_type` index — one hash"
 evidence = "comp001_physical_type_index_answers_in_one_probe"
 
 [[claim]]
 file = "crates/kernel/src/knowledge/ontology.rs"
-line = 1309
+line = 1402
 text = "/// for O(1) average resolution."
 evidence = "comp001_physical_type_index_answers_in_one_probe"
 
 [[claim]]
 file = "crates/kernel/src/knowledge/ontology.rs"
-line = 2213
+line = 2304
 text = "// TDD-COMP-001 (P4-M7): physical-type index — O(1) resolution"
 evidence = "comp001_physical_type_index_answers_in_one_probe"
 
 [[claim]]
 file = "crates/kernel/src/knowledge/ontology.rs"
-line = 2218
+line = 2309
 text = "// The probe counter pins O(1) average: each lookup costs exactly ONE"
 evidence = "comp001_physical_type_index_answers_in_one_probe"
 
@@ -774,19 +774,19 @@ evidence = "vs_scan_005_a_filtered_query_widens_the_pool_until_k_survive"
 
 [[claim]]
 file = "crates/kernel/src/index/coordinator.rs"
-line = 247
+line = 257
 text = "// AG-20: a bounded pool, widened 4x while the guards leave fewer"
 evidence = "vs_scan_004_a_top_k_query_asks_the_index_for_a_bounded_pool"
 
 [[claim]]
 file = "crates/kernel/src/index/coordinator.rs"
-line = 362
+line = 372
 text = "// AG-20: with indexes, hybrid fusions score the union of a bounded"
 evidence = "vs_scan_008_hybrid_asks_both_indexes_for_a_bounded_pool"
 
 [[claim]]
 file = "crates/kernel/src/index/coordinator.rs"
-line = 363
+line = 373
 text = "// vector pool and a bounded text pool, widened 4x while fewer than k"
 evidence = "vs_scan_008_hybrid_asks_both_indexes_for_a_bounded_pool"
 

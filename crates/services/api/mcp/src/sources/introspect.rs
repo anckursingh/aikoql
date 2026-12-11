@@ -236,6 +236,23 @@ fn map_neo4j(label: &str, props: &[aikoql_neo4j::LabelProp], mode: Mode) -> Cont
 /// Attach a label's indexes and constraints. A uniqueness / node-key
 /// constraint is a guarantee (unique group, unique field); an existence or
 /// node-key constraint makes its properties mandatory; a plain index is not.
+/// What a Neo4j source would not show of its catalog, or `None` when both lists were read. The
+/// uniqueness keys come from the constraints, so either list failing leaves the indexes unknown.
+fn neo4j_catalog_unknown<I, C>(
+    indexes: &Result<I, String>,
+    constraints: &Result<C, String>,
+) -> Option<String> {
+    let e = indexes.as_ref().err().or(constraints.as_ref().err())?;
+    Some(if e.starts_with("Neo.ClientError.Security.") {
+        NOT_PERMITTED.into()
+    } else if e.contains("timed out") {
+        "budget".into()
+    } else {
+        // an older server without SHOW, or any other failure: never read as "none"
+        "unsupported".into()
+    })
+}
+
 fn apply_neo4j_schema(
     container: &mut ContainerInfo,
     indexes: &[aikoql_neo4j::SchemaIndex],
@@ -350,7 +367,7 @@ fn clickhouse_lineage(tables: &[aikoql_clickhouse::TableSchema]) -> Vec<Referenc
 
 fn map_postgres(t: &aikoql_postgres::TableSchema) -> ContainerInfo {
     ContainerInfo {
-        name: t.name.clone(),
+        name: pg_container(&t.schema, &t.name),
         fields: t
             .columns
             .iter()
@@ -392,20 +409,47 @@ fn map_postgres(t: &aikoql_postgres::TableSchema) -> ContainerInfo {
     }
 }
 
+/// A Postgres table's container name: the table in `public` (or an unknown schema), else
+/// `schema:table`, so same-named tables of different schemas never share a name.
+pub(crate) fn pg_container(schema: &str, table: &str) -> String {
+    if schema.is_empty() || schema == "public" {
+        table.to_string()
+    } else {
+        format!("{schema}:{table}")
+    }
+}
+
+/// The Postgres table a container names (its name without the `schema:` it was given).
+pub(crate) fn pg_table(c: &ContainerInfo) -> &str {
+    c.schema
+        .as_deref()
+        .filter(|s| *s != "public")
+        .and_then(|s| c.name.strip_prefix(s))
+        .and_then(|rest| rest.strip_prefix(':'))
+        .unwrap_or(&c.name)
+}
+
 fn map_pg_fks(
     fks: &[aikoql_postgres::ForeignKeyInfo],
     included: &HashSet<String>,
 ) -> Vec<ReferenceInfo> {
     fks.iter()
-        .filter(|f| included.contains(&f.child_table) && included.contains(&f.parent_table))
-        .map(|f| ReferenceInfo {
-            from_container: f.child_table.clone(),
+        .map(|f| {
+            (
+                f,
+                pg_container(&f.child_schema, &f.child_table),
+                pg_container(&f.parent_schema, &f.parent_table),
+            )
+        })
+        .filter(|(_, child, parent)| included.contains(child) && included.contains(parent))
+        .map(|(f, child, parent)| ReferenceInfo {
+            from_container: child,
             from_fields: if f.child_columns.is_empty() {
                 vec![f.child_column.clone()]
             } else {
                 f.child_columns.clone()
             },
-            to_container: f.parent_table.clone(),
+            to_container: parent,
             to_fields: if f.parent_columns.is_empty() {
                 vec![f.parent_column.clone()]
             } else {
@@ -769,7 +813,8 @@ fn probed(r: Result<Option<u64>, String>) -> aikoql_ingestion::Probed {
 /// Asks Postgres itself whether a parent's key holds the child's values.
 struct PostgresProbe<'a> {
     c: &'a mut aikoql_postgres::PostgresConnector,
-    schemas: BTreeMap<String, Option<String>>,
+    /// container -> (schema, table)
+    schemas: BTreeMap<String, (Option<String>, String)>,
 }
 
 impl aikoql_ingestion::KeyProbe for PostgresProbe<'_> {
@@ -781,10 +826,14 @@ impl aikoql_ingestion::KeyProbe for PostgresProbe<'_> {
         ms: u64,
     ) -> aikoql_ingestion::Probed {
         let key: Vec<&str> = key.iter().map(String::as_str).collect();
-        let schema = self.schemas.get(parent).cloned().flatten();
+        let (schema, table) = self
+            .schemas
+            .get(parent)
+            .cloned()
+            .unwrap_or_else(|| (None, parent.to_string()));
         probed(
             self.c
-                .count_present(schema.as_deref(), parent, &key, tuples, ms)
+                .count_present(schema.as_deref(), &table, &key, tuples, ms)
                 .map(|p| p.found),
         )
     }
@@ -1210,13 +1259,19 @@ fn postgres_meta(
     if !c.is_read_only()? {
         return Err("could not make the session read-only".into());
     }
-    let (names, truncated) = cap(c.list_tables()?, max);
+    let tables: BTreeMap<String, (String, String)> = c
+        .list_qualified_tables()?
+        .into_iter()
+        .map(|(schema, table)| (pg_container(&schema, &table), (schema, table)))
+        .collect();
+    let (names, truncated) = cap(tables.keys().cloned().collect(), max);
     let included: HashSet<String> = names.iter().cloned().collect();
     let mut containers = Vec::with_capacity(names.len());
     let mut keys = BTreeMap::new();
     for n in &names {
-        let t = c.introspect_table_with(n, false)?;
-        keys.insert(t.name.clone(), t.primary_keys.clone());
+        let (schema, table) = &tables[n];
+        let t = c.introspect_in(schema, table, false)?;
+        keys.insert(n.clone(), t.primary_keys.clone());
         containers.push(map_postgres(&t));
     }
     let references = map_pg_fks(&c.introspect_foreign_keys()?, &included);
@@ -1231,7 +1286,7 @@ fn postgres_meta(
                 |t, cols, order, ms| {
                     c.sample_rows(
                         t.schema.as_deref(),
-                        &t.name,
+                        pg_table(t),
                         cols,
                         order,
                         a.budget.rows,
@@ -1253,7 +1308,7 @@ fn postgres_meta(
     if let Some(a) = profile {
         let schemas = containers
             .iter()
-            .map(|t| (t.name.clone(), t.schema.clone()))
+            .map(|t| (t.name.clone(), (t.schema.clone(), pg_table(t).to_string())))
             .collect();
         let mut probe = PostgresProbe { c: &mut c, schemas };
         verify_source(&containers, &mut profiles, a, |x, y| x == y, &mut probe);
@@ -1401,16 +1456,19 @@ fn neo4j_meta(
     let c = neo4j_connector(conn, ms)?;
     let (labels, truncated) = cap(c.list_labels()?, max);
     let included: HashSet<String> = labels.iter().cloned().collect();
-    let mut containers = Vec::with_capacity(labels.len());
-    for l in &labels {
-        containers.push(map_neo4j(l, &c.introspect_label_schema(l, sample)?, mode));
-    }
+    let mut containers: Vec<ContainerInfo> = labels
+        .iter()
+        .zip(c.introspect_label_schemas(&labels, sample)?)
+        .map(|(l, props)| map_neo4j(l, &props, mode))
+        .collect();
     // best effort: SHOW needs Neo4j 4.3+ and the privilege to run it, and a
     // source that worked before must not start failing for lacking either
-    let indexes = c.introspect_indexes().unwrap_or_default();
-    let constraints = c.introspect_constraints().unwrap_or_default();
+    let (indexes, constraints) = (c.introspect_indexes(), c.introspect_constraints());
+    let unknown = neo4j_catalog_unknown(&indexes, &constraints);
+    let (indexes, constraints) = (indexes.unwrap_or_default(), constraints.unwrap_or_default());
     for container in &mut containers {
         apply_neo4j_schema(container, &indexes, &constraints);
+        container.indexes_unknown.clone_from(&unknown);
     }
     let references = c
         .introspect_rel_patterns(1_000)?
@@ -1559,7 +1617,8 @@ mod tests {
     use super::*;
     use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+    use std::sync::Arc;
     use std::time::{Duration, Instant};
 
     fn src(name: &str, kind: SourceKind) -> SourceConfig {
@@ -1664,6 +1723,55 @@ mod tests {
     }
 
     #[test]
+    fn a_verdict_speaks_for_the_rows_read_and_says_how_many() {
+        // orders 1-100 point at real customers, 101-300 at none: a key-order read sees only the first 100.
+        // The same rows go in forwards and backwards: key order reads the same rows either way
+        let build = |tag: &str, order: &str| {
+            let p = tmp_db(tag);
+            make(
+                &p,
+                &format!(
+                    "CREATE TABLE customers (customer_id INTEGER PRIMARY KEY, name TEXT);
+                     CREATE TABLE orders (order_id INTEGER PRIMARY KEY, customer_id INTEGER);
+                     WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 50)
+                     INSERT INTO customers SELECT i, 'c' || i FROM n;
+                     WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 300)
+                     INSERT INTO orders SELECT i, CASE WHEN i <= 100 THEN 1 + i % 50 ELSE 900000 + i END
+                     FROM n ORDER BY i {order};"
+                ),
+            );
+            p
+        };
+        let s = src("shop", SourceKind::Sqlite);
+        let run = |p: &PathBuf| {
+            let (_, pr) = profile_with(&s, p.to_str().unwrap()).unwrap();
+            let r = pr.links.as_ref().unwrap();
+            let d = r
+                .verified
+                .links
+                .iter()
+                .find(|l| l.from == "shop.orders.customer_id")
+                .and_then(|l| l.detail.clone())
+                .expect("the link was checked");
+            let o = &pr.containers["orders"].profile;
+            (
+                (o.method.clone(), o.rows_read, o.exhausted.clone()),
+                (d.status.as_str(), d.method, d.checked, d.found),
+            )
+        };
+        let forwards = run(&build("skew-fwd", "ASC"));
+        assert_eq!(
+            forwards,
+            (
+                ("key_order".into(), 100, Some("rows".into())),
+                ("verified", "in_memory".into(), 50, Some(50))
+            ),
+            "the 200 dangling orders past the sample are not seen: the verdict says it checked 50 values"
+        );
+        assert_eq!(run(&build("skew-back", "DESC")), forwards);
+    }
+
+    #[test]
     fn verification_never_changes_profiles() {
         let p = links_db("unchanged");
         let s = src("shop", SourceKind::Sqlite);
@@ -1764,6 +1872,30 @@ mod tests {
             ),
             ("first_rows", 2, None)
         );
+    }
+
+    #[test]
+    fn a_row_budget_of_n_reads_n_and_says_so_only_when_it_may_have_stopped_early() {
+        let p = tmp_db("rowedge");
+        make(
+            &p,
+            "CREATE TABLE under (id INTEGER PRIMARY KEY, v TEXT);
+             CREATE TABLE exact (id INTEGER PRIMARY KEY, v TEXT);
+             CREATE TABLE over (id INTEGER PRIMARY KEY, v TEXT);
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 101)
+             INSERT INTO over SELECT i, 'x' FROM n;
+             INSERT INTO exact SELECT * FROM over WHERE id <= 100;
+             INSERT INTO under SELECT * FROM over WHERE id <= 99;",
+        );
+        let (_, pr) = profile_with(&src("crm", SourceKind::Sqlite), p.to_str().unwrap()).unwrap();
+        let got = |t: &str| {
+            let p = &pr.containers[t].profile;
+            (p.rows_read, p.exhausted.clone())
+        };
+        // the budget is 100 rows: a read of 100 cannot tell "exactly 100" from "more", so it says rows
+        assert_eq!(got("under"), (99, None));
+        assert_eq!(got("exact"), (100, Some("rows".into())));
+        assert_eq!(got("over"), (100, Some("rows".into())));
     }
 
     #[test]
@@ -2550,6 +2682,39 @@ mod tests {
     }
 
     #[test]
+    fn a_neo4j_catalog_it_may_not_read_is_unknown_not_none() {
+        type Indexes = Result<Vec<aikoql_neo4j::SchemaIndex>, String>;
+        type Constraints = Result<Vec<aikoql_neo4j::SchemaConstraint>, String>;
+        let (ok, okc): (Indexes, Constraints) = (Ok(Vec::new()), Ok(Vec::new()));
+        let denied = "Neo.ClientError.Security.Forbidden: Permission denied.".to_string();
+        assert_eq!(
+            neo4j_catalog_unknown(&ok, &okc),
+            None,
+            "read in full: known"
+        );
+        assert_eq!(
+            neo4j_catalog_unknown(&Indexes::Err(denied.clone()), &okc).as_deref(),
+            Some(NOT_PERMITTED)
+        );
+        // the uniqueness keys come from the constraints: a refused list of them is unknown too
+        assert_eq!(
+            neo4j_catalog_unknown(&ok, &Constraints::Err(denied)).as_deref(),
+            Some(NOT_PERMITTED)
+        );
+        let old =
+            Indexes::Err("Neo.ClientError.Statement.SyntaxError: Invalid input 'SHOW'".into());
+        assert_eq!(
+            neo4j_catalog_unknown(&old, &okc).as_deref(),
+            Some("unsupported")
+        );
+        let slow = Indexes::Err("cypher request: timed out reading response".into());
+        assert_eq!(
+            neo4j_catalog_unknown(&slow, &okc).as_deref(),
+            Some("budget")
+        );
+    }
+
+    #[test]
     fn every_connector_names_a_refusal_the_same_way() {
         assert_eq!(aikoql_postgres::NOT_PERMITTED, NOT_PERMITTED);
         assert_eq!(aikoql_clickhouse::NOT_PERMITTED, NOT_PERMITTED);
@@ -3150,6 +3315,119 @@ mod tests {
         assert!(map_mongo("empty", &[], Mode::Sample).fields.is_empty());
     }
 
+    /// A Neo4j HTTP endpoint over a fixed schema: (labels, property, types, mandatory) as
+    /// `db.schema.nodeTypeProperties()` reports it. Counts the schema scans it answers.
+    fn fake_neo4j(
+        labels: &'static [&'static str],
+        schema: &'static [(&'static [&'static str], &'static str, &'static str, bool)],
+    ) -> (String, Arc<AtomicUsize>) {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://u:p@{}", l.local_addr().unwrap());
+        let scans = Arc::new(AtomicUsize::new(0));
+        let seen = scans.clone();
+        std::thread::spawn(move || {
+            for conn in l.incoming() {
+                let Ok(c) = conn else { break };
+                let mut r = BufReader::new(c);
+                let mut len = 0usize;
+                loop {
+                    let mut line = String::new();
+                    if r.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                    if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        len = v.trim().parse().unwrap_or(0);
+                    }
+                }
+                let mut body = vec![0u8; len];
+                let _ = r.read_exact(&mut body);
+                let req: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+                let st = &req["statements"][0];
+                let text = st["statement"].as_str().unwrap_or("");
+                let rows: Vec<serde_json::Value> = if text.contains("db.labels") {
+                    labels.iter().map(|l| serde_json::json!([l])).collect()
+                } else if text.contains("nodeTypeProperties") {
+                    seen.fetch_add(1, Ordering::SeqCst);
+                    let wanted = |ls: &[&str]| match (
+                        st["parameters"]["label"].as_str(),
+                        st["parameters"]["labels"].as_array(),
+                    ) {
+                        (Some(one), _) => ls.contains(&one),
+                        (_, Some(many)) => many
+                            .iter()
+                            .any(|m| m.as_str().is_some_and(|m| ls.contains(&m))),
+                        _ => true,
+                    };
+                    let whole = text.contains("RETURN nodeLabels");
+                    schema
+                        .iter()
+                        .filter(|(ls, ..)| wanted(ls))
+                        .map(|(ls, name, ty, m)| {
+                            if whole {
+                                serde_json::json!([ls, name, [ty], m])
+                            } else {
+                                serde_json::json!([name, [ty], m])
+                            }
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                let out = serde_json::json!({
+                    "results": [{"columns": [], "data": rows.iter().map(|r| serde_json::json!({"row": r})).collect::<Vec<_>>()}],
+                    "errors": []
+                })
+                .to_string();
+                let mut c = r.into_inner();
+                let _ = write!(
+                    c,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{out}",
+                    out.len()
+                );
+            }
+        });
+        (url, scans)
+    }
+
+    #[test]
+    fn neo4j_reads_every_label_schema_in_one_scan() {
+        // each scan reads every node in the database: one per label made a 60-label graph spend
+        // the whole profile budget before a single label was read (CI run 48664358309)
+        let (url, scans) = fake_neo4j(
+            &["A", "B", "C"],
+            &[
+                (&["A"], "x", "Long", true),
+                (&["A", "B"], "name", "String", false),
+                (&["C"], "when", "DateTime", false),
+            ],
+        );
+        let meta = introspect_with(&src("g", SourceKind::Neo4j), &url, Mode::Sample).unwrap();
+        let fields = |c: &str| -> Vec<String> {
+            meta.containers
+                .iter()
+                .find(|x| x.name == c)
+                .unwrap()
+                .fields
+                .iter()
+                .map(|f| f.name.clone())
+                .collect()
+        };
+        assert_eq!(
+            (fields("A"), fields("B"), fields("C")),
+            (
+                vec!["name".to_string(), "x".into()],
+                vec!["name".to_string()],
+                vec!["when".to_string()]
+            )
+        );
+        assert_eq!(
+            scans.load(Ordering::SeqCst),
+            1,
+            "one schema scan for all labels"
+        );
+    }
+
     #[test]
     fn neo4j_properties_map_types_and_mandatory() {
         let props = vec![
@@ -3499,6 +3777,8 @@ mod tests {
                 parent_column: "a".into(),
                 child_columns: vec!["pa".into(), "pb".into()],
                 parent_columns: vec!["a".into(), "b".into()],
+                child_schema: "public".into(),
+                parent_schema: "public".into(),
             },
             aikoql_postgres::ForeignKeyInfo {
                 constraint_name: "to_elsewhere".into(),
@@ -3508,6 +3788,8 @@ mod tests {
                 parent_column: "id".into(),
                 child_columns: vec!["z".into()],
                 parent_columns: vec!["id".into()],
+                child_schema: "public".into(),
+                parent_schema: "public".into(),
             },
         ];
         let included: HashSet<String> = ["child", "parent"].iter().map(|s| s.to_string()).collect();
@@ -3612,6 +3894,73 @@ mod tests {
         assert_eq!(l.to, from("customers", key));
         assert!(pr.kept.is_empty(), "the read rows are dropped once checked");
         assert!(!format!("{:?}", pr.links).contains("zz_canary"));
+    }
+
+    /// Same-named tables in different schemas are different containers, each read from its own
+    /// schema: its own columns, key, uniques, indexes and checks. A table outside `public` is named
+    /// `schema:table`, whatever its schema's case or characters; discovering again changes nothing.
+    #[test]
+    fn live_postgres_same_named_tables_in_two_schemas_are_two_containers() {
+        let Some(admin) = live("AIKOQL_TEST_PG_DSN") else {
+            return;
+        };
+        let mut c = postgres::Client::connect(&admin, postgres::NoTls).unwrap();
+        c.batch_execute("DROP DATABASE IF EXISTS src_schemas_pg WITH (FORCE)")
+            .unwrap();
+        c.batch_execute("CREATE DATABASE src_schemas_pg").unwrap();
+        let dsn = admin.replace("dbname=knowledge", "dbname=src_schemas_pg");
+        postgres::Client::connect(&dsn, postgres::NoTls)
+            .unwrap()
+            .batch_execute(
+                r#"CREATE TABLE orders (id INT PRIMARY KEY, total NUMERIC NOT NULL, CHECK (total >= 0));
+                 CREATE INDEX orders_total ON orders (total);
+                 CREATE SCHEMA archive;
+                 CREATE TABLE archive.orders (ref TEXT PRIMARY KEY, closed DATE, UNIQUE (closed));
+                 CREATE SCHEMA "Sa.le's";
+                 CREATE TABLE "Sa.le's".orders (k BIGINT PRIMARY KEY);
+                 ANALYZE;"#,
+            )
+            .unwrap();
+        let pg = src("pg", SourceKind::Postgres);
+        let meta = introspect_with(&pg, &dsn, Mode::Schema).unwrap();
+        let mut names: Vec<&str> = meta.containers.iter().map(|c| c.name.as_str()).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["Sa.le's:orders", "archive:orders", "orders"]);
+        let get = |n: &str| meta.containers.iter().find(|c| c.name == n).unwrap();
+        let fields = |n: &str| -> Vec<(String, bool)> {
+            let mut f: Vec<_> = get(n)
+                .fields
+                .iter()
+                .map(|f| (f.name.clone(), f.is_primary_key))
+                .collect();
+            f.sort();
+            f
+        };
+        let s = |x: &str, pk: bool| (x.to_string(), pk);
+        assert_eq!(fields("orders"), [s("id", true), s("total", false)]);
+        assert_eq!(
+            fields("archive:orders"),
+            [s("closed", false), s("ref", true)]
+        );
+        assert_eq!(fields("Sa.le's:orders"), [s("k", true)]);
+        assert_eq!(get("orders").schema.as_deref(), Some("public"));
+        assert_eq!(get("archive:orders").schema.as_deref(), Some("archive"));
+        assert_eq!(get("Sa.le's:orders").schema.as_deref(), Some("Sa.le's"));
+        assert_eq!(get("orders").checks.len(), 1);
+        let indexes =
+            |n: &str| -> Vec<&str> { get(n).indexes.iter().map(|i| i.name.as_str()).collect() };
+        assert_eq!(indexes("orders"), ["orders_total"]);
+        assert_eq!(indexes("archive:orders"), ["orders_closed_key"]);
+        assert!(get("archive:orders").checks.is_empty());
+        assert_eq!(
+            get("archive:orders").unique_groups,
+            [vec!["closed".to_string()]]
+        );
+        assert!(get("orders").unique_groups.is_empty());
+        let again = introspect_with(&pg, &dsn, Mode::Schema).unwrap();
+        assert_eq!(again.fingerprint(), meta.fingerprint());
+        c.batch_execute("DROP DATABASE IF EXISTS src_schemas_pg WITH (FORCE)")
+            .unwrap();
     }
 
     #[test]
@@ -3756,7 +4105,7 @@ mod tests {
                GRANT REFERENCES ("SSN") ON hr.staff TO {role};"#,
         );
         let mut s = src("pg", SourceKind::Postgres);
-        s.exclude = BTreeMap::from([("staff".into(), vec!["SSN".into()])]);
+        s.exclude = BTreeMap::from([("hr:staff".into(), vec!["SSN".into()])]);
         let (meta, pr) = profile_with(&s, &reader).unwrap();
         assert!(
             meta.containers[0].fields.iter().any(|f| f.name == "SSN"),
@@ -3767,7 +4116,7 @@ mod tests {
             serde_json::to_string(&introspect_with(&s, &reader, Mode::Sample).unwrap()).unwrap()
         );
         // a denied read would surface only as an unprofiled table, so the read itself must have happened
-        let staff = &pr.containers["staff"];
+        let staff = &pr.containers["hr:staff"];
         assert_eq!(
             (staff.profile.method.as_str(), staff.profile.rows_read),
             ("key_order", 100)
@@ -3780,7 +4129,7 @@ mod tests {
         // without the exclusion the same role is refused: the grant is what proves the column was not read
         s.exclude.clear();
         let (_, open) = profile_with(&s, &reader).unwrap();
-        let staff = &open.containers["staff"].profile;
+        let staff = &open.containers["hr:staff"].profile;
         assert_eq!((staff.method.as_str(), staff.rows_read), ("none", 0));
         assert_eq!(
             staff.unprofiled.get("name"),
@@ -3868,7 +4217,7 @@ mod tests {
              GRANT SELECT ON hr.pairs TO {role};",
         );
         let mut s = src("pg", SourceKind::Postgres);
-        s.reveal = BTreeMap::from([("pairs".into(), vec!["a".into()])]);
+        s.reveal = BTreeMap::from([("hr:pairs".into(), vec!["a".into()])]);
         let (meta, pr) = profile_with(&s, &dsn).unwrap();
         let keys: Vec<&str> = meta.containers[0]
             .fields
@@ -3877,7 +4226,7 @@ mod tests {
             .map(|f| f.name.as_str())
             .collect();
         assert_eq!(keys, ["b", "a"], "both key columns, in column order");
-        let pairs = &pr.containers["pairs"];
+        let pairs = &pr.containers["hr:pairs"];
         assert_eq!(pairs.profile.method, "key_order");
         // key order (a, b): a = 1..=100
         assert_eq!(pairs.fields["a"].max.as_deref(), Some("100"));
@@ -4003,9 +4352,9 @@ mod tests {
             .unwrap();
         let mut s = src("pg", SourceKind::Postgres);
         // quoted Postgres names keep their case: "ssn" is not the column "SSN"
-        s.exclude = BTreeMap::from([("staff".into(), vec!["SSN".into(), "ssn".into()])]);
+        s.exclude = BTreeMap::from([("hr:staff".into(), vec!["SSN".into(), "ssn".into()])]);
         s.reveal = BTreeMap::from([
-            ("staff".into(), vec!["name".into()]),
+            ("hr:staff".into(), vec!["name".into()]),
             ("pairs".into(), vec!["a".into()]),
         ]);
         let (meta, pr) = profile_with(&s, &private).unwrap();
@@ -4018,7 +4367,7 @@ mod tests {
             serde_json::to_string(&meta).unwrap(),
             serde_json::to_string(&introspect_with(&s, &private, Mode::Sample).unwrap()).unwrap()
         );
-        let staff = &pr.containers["staff"];
+        let staff = &pr.containers["hr:staff"];
         assert_eq!(
             (
                 staff.profile.method.as_str(),
@@ -4036,7 +4385,7 @@ mod tests {
         assert!(staff.fields["name"].top_k.is_some(), "revealed");
         assert_eq!(
             pr.unmatched_exclude,
-            vec![("staff".to_string(), "ssn".to_string())]
+            vec![("hr:staff".to_string(), "ssn".to_string())]
         );
         let notes = &pr.containers["notes"].profile;
         assert_eq!((notes.method.as_str(), notes.rows_read), ("first_rows", 2));
@@ -4088,7 +4437,7 @@ mod tests {
         assert_eq!(
             m.containers
                 .iter()
-                .find(|c| c.name == "staff")
+                .find(|c| c.name == "hr:staff")
                 .unwrap()
                 .schema
                 .as_deref(),
@@ -4599,6 +4948,8 @@ mod tests {
         ));
         let conn = uri.replacen("://", &format!("://{user}:{pass}@"), 1);
         let mut s = src("g", SourceKind::Neo4j);
+        // a cap, not a pin: CI's cold, shared Neo4j can take seconds before this label's turn
+        s.timeout_secs = 30;
         s.reveal = BTreeMap::from([(
             lbl.clone(),
             ["f", "big", "uni", "list", "when"]
@@ -4620,7 +4971,10 @@ mod tests {
         let h = &mine.containers[&lbl];
         assert_eq!(
             (h.profile.method.as_str(), h.profile.rows_read),
-            ("first_rows", 3)
+            ("first_rows", 3),
+            "exhausted {:?}, unprofiled {:?}",
+            h.profile.exhausted,
+            h.profile.unprofiled
         );
         assert!(h.fields["f"].outliers.is_none(), "not finite, not a number");
     }
@@ -4649,6 +5003,8 @@ mod tests {
             .unwrap();
         let conn = uri.replacen("://", &format!("://{user}:{pass}@"), 1);
         let mut s = src("g", SourceKind::Neo4j);
+        // a cap, not a pin: CI's cold, shared Neo4j can take seconds before this label's turn
+        s.timeout_secs = 30;
         s.exclude = BTreeMap::from([("ProfPerson".into(), vec!["ssn".into()])]);
         s.reveal = BTreeMap::from([("ProfPerson".into(), vec!["name".into()])]);
         let (meta, pr) = profile_with(&s, &conn).unwrap();
@@ -4668,7 +5024,10 @@ mod tests {
         let p = &pr.containers["ProfPerson"];
         assert_eq!(
             (p.profile.method.as_str(), p.profile.rows_read),
-            ("first_rows", 100)
+            ("first_rows", 100),
+            "exhausted {:?}, unprofiled {:?}",
+            p.profile.exhausted,
+            p.profile.unprofiled
         );
         assert_eq!(
             p.profile.unprofiled.get("ssn"),
@@ -4807,6 +5166,41 @@ mod tests {
         assert!(e.contains("unresponsive"), "{e}");
         for tx in releases {
             tx.send(()).unwrap();
+        }
+    }
+
+    /// Round after round of timeouts fills the gate; once the stragglers come home it serves
+    /// calls again, and the count never drifts.
+    #[test]
+    fn gate_recovers_after_repeated_timeouts() {
+        let g = Gate::new(3);
+        for round in 0..5 {
+            let mut releases = Vec::new();
+            for _ in 0..3 {
+                let (tx, rx) = std::sync::mpsc::channel::<()>();
+                releases.push(tx);
+                let e = g
+                    .run(Duration::from_millis(20), move || {
+                        let _ = rx.recv();
+                        Ok(())
+                    })
+                    .unwrap_err();
+                assert!(e.contains("timed out"), "round {round}: {e}");
+            }
+            assert_eq!(g.stuck(), 3, "round {round}");
+            assert!(
+                g.run(Duration::from_secs(5), || Ok(())).is_err(),
+                "round {round}: full"
+            );
+            for tx in releases {
+                tx.send(()).unwrap();
+            }
+            let bound = Instant::now() + Duration::from_secs(30);
+            while g.stuck() != 0 && Instant::now() < bound {
+                std::thread::yield_now();
+            }
+            assert_eq!(g.stuck(), 0, "round {round}: every straggler uncounted");
+            assert_eq!(g.run(Duration::from_secs(5), move || Ok(round)), Ok(round));
         }
     }
 

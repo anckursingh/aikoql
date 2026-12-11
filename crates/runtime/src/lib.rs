@@ -26,6 +26,22 @@ pub mod streaming;
 
 /// Compare two `Value`s for range predicates. Returns `None` for
 /// incomparable types (e.g., Text vs Int).
+/// The ORDER BY order of two rows: by each key in turn, a missing value first, DESC reversed.
+pub fn compare_by_keys(keys: &[SortKey], x: &PropertyMap, y: &PropertyMap) -> Ordering {
+    for k in keys {
+        let o = match (x.get(&k.field), y.get(&k.field)) {
+            (Some(a), Some(b)) => compare_values(Some(a), Some(b)).unwrap_or(Ordering::Equal),
+            (None, None) => Ordering::Equal,
+            (None, Some(_)) => Ordering::Less,
+            (Some(_), None) => Ordering::Greater,
+        };
+        if o != Ordering::Equal {
+            return if k.desc { o.reverse() } else { o };
+        }
+    }
+    Ordering::Equal
+}
+
 fn compare_values(a: Option<&Value>, b: Option<&Value>) -> Option<Ordering> {
     let (a, b) = match (a, b) {
         (Some(a), Some(b)) => (a, b),
@@ -104,7 +120,7 @@ fn row_matches_one(ko: &KnowledgeObject, p: &Predicate) -> bool {
 
 /// The aggregate-call name in a group row: `count` for COUNT(*), `func(field)`
 /// otherwise (e.g. `sum(age)`).
-fn agg_name(func: &AggFunc, field: &Option<String>) -> String {
+pub fn agg_name(func: &AggFunc, field: &Option<String>) -> String {
     let f = match func {
         AggFunc::Count => "count",
         AggFunc::Sum => "sum",
@@ -915,49 +931,26 @@ impl Interpreter {
             // P5-M5 (ND-05): stable multi-key sort over Objects or Grouped.
             // Missing field = Null-first on ASC; incomparable values compare
             // equal (the stable sort keeps their scan order — ag005).
-            IrOp::Sort { keys } => {
-                let cmp = |x: Option<&Value>, y: Option<&Value>| -> Ordering {
-                    match (x, y) {
-                        (Some(a), Some(b)) => {
-                            compare_values(Some(a), Some(b)).unwrap_or(Ordering::Equal)
-                        }
-                        (None, None) => Ordering::Equal,
-                        (None, Some(_)) => Ordering::Less,
-                        (Some(_), None) => Ordering::Greater,
-                    }
-                };
-                Ok(match input {
-                    RowSet::Objects(mut kos) => {
-                        kos.sort_by(|x, y| {
-                            for k in keys {
-                                let o = cmp(x.properties.get(&k.field), y.properties.get(&k.field));
-                                if o != Ordering::Equal {
-                                    return if k.desc { o.reverse() } else { o };
-                                }
-                            }
-                            Ordering::Equal
-                        });
-                        RowSet::Objects(kos)
-                    }
-                    RowSet::Grouped(mut g) => {
-                        g.sort_by(|x, y| {
-                            for k in keys {
-                                let o = cmp(x.get(&k.field), y.get(&k.field));
-                                if o != Ordering::Equal {
-                                    return if k.desc { o.reverse() } else { o };
-                                }
-                            }
-                            Ordering::Equal
-                        });
-                        RowSet::Grouped(g)
-                    }
-                    _ => {
-                        return Err(KError::InvalidQuery(
-                            "Sort requires Object or Grouped input".into(),
-                        ))
-                    }
-                })
-            }
+            IrOp::Sort { keys } => Ok(match input {
+                RowSet::Objects(mut kos) => {
+                    kos.sort_by(|x, y| compare_by_keys(keys, &x.properties, &y.properties));
+                    RowSet::Objects(kos)
+                }
+                RowSet::Grouped(mut g) => {
+                    g.sort_by(|x, y| compare_by_keys(keys, x, y));
+                    RowSet::Grouped(g)
+                }
+                // joined rows order by the left row's fields; each keeps its match
+                RowSet::Joined(mut p) => {
+                    p.sort_by(|x, y| compare_by_keys(keys, &x.0.properties, &y.0.properties));
+                    RowSet::Joined(p)
+                }
+                _ => {
+                    return Err(KError::InvalidQuery(
+                        "Sort requires Object, Grouped or Joined input".into(),
+                    ))
+                }
+            }),
             // P5-M5 (ND-05): filter-then-aggregate — grouping only ever sees
             // rows that survived Filter (and thus authorization; ag008).
             // Groups keep first-encounter order; a row missing a group key
@@ -966,9 +959,11 @@ impl Interpreter {
             IrOp::Aggregate { keys, aggs } => {
                 let kos = match input {
                     RowSet::Objects(kos) => kos,
+                    // one left row per joined row: groups and aggregates read the left fields
+                    RowSet::Joined(p) => p.into_iter().map(|(l, _)| l).collect(),
                     _ => {
                         return Err(KError::InvalidQuery(
-                            "Aggregate requires Object input".into(),
+                            "Aggregate requires Object or Joined input".into(),
                         ))
                     }
                 };
@@ -1026,6 +1021,7 @@ impl Interpreter {
                 on_left,
                 on_right,
                 kind,
+                also,
             } => {
                 let left = match input {
                     RowSet::Objects(kos) => kos,
@@ -1035,20 +1031,29 @@ impl Interpreter {
                     .cached_subject
                     .clone()
                     .ok_or_else(|| KError::InvalidQuery("Join requires a Scan subject".into()))?;
-                let mut right = kernel.scan_by_type(&subj, right_type)?;
-                if !self.temporal_mode {
-                    let now = kernel.clock_now();
-                    right.retain(|ko| ko.valid_at(now));
+                // every right-hand source, each with the column its rows match on
+                let mut sides = Vec::with_capacity(1 + also.len());
+                for (ty, on) in std::iter::once((right_type, on_right))
+                    .chain(also.iter().map(|s| (&s.right_type, &s.on_right)))
+                {
+                    let mut rows = kernel.scan_by_type(&subj, ty)?;
+                    if !self.temporal_mode {
+                        let now = kernel.clock_now();
+                        rows.retain(|ko| ko.valid_at(now));
+                    }
+                    sides.push((on, rows));
                 }
                 let mut out = Vec::new();
                 for l in &left {
                     let mut matched = false;
-                    for r in &right {
-                        let lk = l.properties.get(on_left);
-                        let rk = r.properties.get(on_right);
-                        if lk.is_some() && rk.is_some() && lk == rk {
-                            out.push((l.clone(), Some(r.clone())));
-                            matched = true;
+                    let lk = l.properties.get(on_left);
+                    for (on, right) in &sides {
+                        for r in right {
+                            let rk = r.properties.get(*on);
+                            if lk.is_some() && rk.is_some() && lk == rk {
+                                out.push((l.clone(), Some(r.clone())));
+                                matched = true;
+                            }
                         }
                     }
                     if !matched && *kind == JoinKind::Left {

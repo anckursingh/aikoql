@@ -11,7 +11,8 @@ const TOP: usize = 5;
 const PATTERN_CHARS: usize = 32;
 
 /// The masked shape of a value: letters become `A`/`a`, digits `9`, ASCII punctuation and spaces stay,
-/// anything else is `?`; runs of one shape character collapse to one; the result is capped.
+/// anything else is `?`; runs of one shape character collapse to one; the result is capped. A value of
+/// punctuation alone is `?`: its shape would be the value itself.
 fn shape(v: &str) -> String {
     let mut out = String::new();
     for ch in v.chars() {
@@ -35,7 +36,11 @@ fn shape(v: &str) -> String {
             }
         }
     }
-    out
+    if out.is_empty() || out.contains(['A', 'a', '9', '?']) {
+        out
+    } else {
+        "?".into()
+    }
 }
 
 /// The `TOP` most frequent keys, most frequent first, ties in key order.
