@@ -30,6 +30,7 @@ McpError = _mcp.McpError
 _parse_version = _mcp._parse_version
 _stream_notify = _mcp._stream_notify
 _decode_tool_envelope = _mcp.decode_tool_envelope
+_decode_session_identity = _mcp.decode_session_identity
 
 CORPUS = ROOT / "sdk-fuzz-corpus" / "corpus.json"
 
@@ -42,9 +43,10 @@ CASE_IDS = [
     "corp-t01", "corp-t02", "corp-t03", "corp-t04", "corp-t05", "corp-t06",
     "corp-t07", "corp-t08", "corp-t09", "corp-t10", "corp-t11", "corp-t12",
     "corp-e06", "corp-k01", "corp-k02", "corp-k03", "corp-k04", "corp-k05",
+    "corp-i01", "corp-i02", "corp-i03", "corp-i04",
 ]
 SURFACES = ["version", "rpc_error", "response_id", "nonfinite", "notify", "correlation",
-            "tool_envelope", "rpc_codes"]
+            "tool_envelope", "rpc_codes", "identity"]
 
 
 def _load():
@@ -65,6 +67,9 @@ def _classify(surface, inp):
         # McpError.from_response (mcp_client.py) — the real error renderer.
         e = McpError.from_rpc_error(err)
         return {"code": e.code, "message": e.message}
+    if surface == "identity":
+        # decode_session_identity (mcp_client.py) — what McpClient.identity() returns
+        return _decode_session_identity(json.loads(inp))
     if surface == "rpc_codes":
         # McpError.from_rpc_error (mcp_client.py) — what _rpc raises
         e = McpError.from_rpc_error(json.loads(inp)["error"])

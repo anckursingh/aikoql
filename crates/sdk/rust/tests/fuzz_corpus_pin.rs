@@ -7,19 +7,20 @@
 //! drift here is a client drift, not a test artifact.
 
 use aikoql_sdk::fuzz::{
-    classify_id, decode_notify, decode_response, decode_tool_envelope, parse_version, Corr,
-    RpcResponse,
+    classify_id, decode_notify, decode_response, decode_session_identity, decode_tool_envelope,
+    parse_version, Corr, RpcResponse,
 };
 use serde_json::{json, Value};
 
-const CASE_IDS: [&str; 38] = [
+const CASE_IDS: [&str; 42] = [
     "corp-v01", "corp-v02", "corp-v03", "corp-v04", "corp-v05", "corp-e01", "corp-e02", "corp-e03",
     "corp-e04", "corp-e05", "corp-r01", "corp-r02", "corp-n01", "corp-s01", "corp-s02", "corp-s03",
     "corp-c01", "corp-c02", "corp-c03", "corp-c04", "corp-t01", "corp-t02", "corp-t03", "corp-t04",
     "corp-t05", "corp-t06", "corp-t07", "corp-t08", "corp-t09", "corp-t10", "corp-t11", "corp-t12",
-    "corp-e06", "corp-k01", "corp-k02", "corp-k03", "corp-k04", "corp-k05",
+    "corp-e06", "corp-k01", "corp-k02", "corp-k03", "corp-k04", "corp-k05", "corp-i01", "corp-i02",
+    "corp-i03", "corp-i04",
 ];
-const SURFACES: [&str; 8] = [
+const SURFACES: [&str; 9] = [
     "version",
     "rpc_error",
     "response_id",
@@ -28,6 +29,7 @@ const SURFACES: [&str; 8] = [
     "correlation",
     "tool_envelope",
     "rpc_codes",
+    "identity",
 ];
 
 /// The §16 stream the notify verdicts run against (the client loop's
@@ -80,6 +82,13 @@ fn evaluate(surface: &str, input: &Value) -> Value {
             let want = input["want"].as_u64().expect("want is a number");
             let got = input["got"].as_u64().expect("got is a number");
             Value::String(corr_name(classify_id(want, got)).into())
+        }
+        "identity" => {
+            // decode_session_identity — what Client::identity returns
+            let result: Value =
+                serde_json::from_str(input.as_str().expect("result input is a string"))
+                    .expect("the result is JSON");
+            serde_json::to_value(decode_session_identity(&result)).expect("identity serializes")
         }
         "rpc_codes" => {
             // decode_response — the request loop's error mapping

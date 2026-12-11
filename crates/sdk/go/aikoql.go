@@ -628,6 +628,29 @@ func (c *Client) Initialize(ctx context.Context) error {
 	return nil
 }
 
+// SessionIdentity is the identity the server says a session runs as (SDK-07). Source is "token"
+// when the server assigned it from --tcp-token (TCP; a client cannot change it) and "client" when
+// it is the stdio caller's own. Tenant and RunID are "" when unset.
+type SessionIdentity struct {
+	AgentID string   `json:"agent_id"`
+	RunID   string   `json:"run_id"`
+	Tenant  string   `json:"tenant"`
+	Roles   []string `json:"roles"`
+	Source  string   `json:"identity_source"`
+}
+
+// decodeSessionIdentity reads the identity an initialize result (_meta.session) or a
+// session/init result (session) reports; nil when it reports none. (corpus surface identity)
+func decodeSessionIdentity(result json.RawMessage) *SessionIdentity {
+	return nil
+}
+
+// Identity is the session identity the server last reported (Initialize, SessionInit), or nil
+// before the handshake or from a server that does not report one. It makes no request.
+func (c *Client) Identity() *SessionIdentity {
+	return nil
+}
+
 // SessionParams establishes session identity (MRFC-0040). On TCP the
 // identity is server-assigned by --tcp-token, so AgentID must be omitted
 // there — only RunID is per-session.

@@ -747,6 +747,34 @@ mod tcp_auth_tests {
         );
     }
 
+    /// SDK-07: a TCP client learns the identity its token gives it from initialize, named as
+    /// token-assigned; an attempt to set identity per session is a coded INVALID_ARGUMENT.
+    #[test]
+    fn sdk07_tcp_identity_is_the_tokens_and_an_override_is_a_coded_refusal() {
+        let addr = spawn_server(&["userA:tenantA:editor"]);
+        let mut c = TcpClient::connect(addr);
+        let resp = c.init("userA");
+        let s = &resp["result"]["_meta"]["session"];
+        assert_eq!(s["tenant"], "tenantA", "{resp}");
+        assert_eq!(s["roles"], json!(["editor"]), "{resp}");
+        assert_eq!(s["identity_source"], "token", "{resp}");
+        for over in [
+            json!({"tenant": "tenantB"}),
+            json!({"roles": ["admin"]}),
+            json!({"agent_id": "mallory"}),
+        ] {
+            let r = c.req("session/init", over.clone());
+            assert_eq!(r["error"]["code"], -32602, "{over}: {r}");
+            assert_eq!(
+                r["error"]["data"]["code"], "INVALID_ARGUMENT",
+                "{over}: {r}"
+            );
+        }
+        let r = c.req("session/init", json!({"run_id": "r1"}));
+        assert_eq!(r["result"]["session"]["tenant"], "tenantA", "{r}");
+        assert_eq!(r["result"]["session"]["identity_source"], "token", "{r}");
+    }
+
     #[test]
     fn tcp_admin_token_allows_privileged_tools() {
         let addr = spawn_server(&["boss::admin", "user1:acme:viewer"]);

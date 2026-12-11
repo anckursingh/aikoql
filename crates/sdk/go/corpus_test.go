@@ -27,13 +27,14 @@ var corpusCaseIDs = []string{
 	"corp-t01", "corp-t02", "corp-t03", "corp-t04", "corp-t05", "corp-t06",
 	"corp-t07", "corp-t08", "corp-t09", "corp-t10", "corp-t11", "corp-t12",
 	"corp-e06", "corp-k01", "corp-k02", "corp-k03", "corp-k04", "corp-k05",
+	"corp-i01", "corp-i02", "corp-i03", "corp-i04",
 }
 
 // The frozen §16 surfaces.
 var corpusSurfaces = map[string]bool{
 	"version": true, "rpc_error": true, "response_id": true,
 	"nonfinite": true, "notify": true, "correlation": true,
-	"tool_envelope": true, "rpc_codes": true,
+	"tool_envelope": true, "rpc_codes": true, "identity": true,
 }
 
 // The §16 stream the notify verdicts run against (the Go loop's
@@ -132,6 +133,30 @@ func corpusEvaluate(surface string, input json.RawMessage) (string, error) {
 		out, err := json.Marshal(map[string]any{
 			"verdict": "yield",
 			"pair":    map[string]any{"stream_id": sid, "done": done},
+		})
+		return string(out), err
+	case "identity":
+		var result string
+		if err := json.Unmarshal(input, &result); err != nil {
+			return "", err
+		}
+		id := decodeSessionIdentity(json.RawMessage(result))
+		if id == nil {
+			return "null", nil
+		}
+		orNull := func(s string) any {
+			if s == "" {
+				return nil
+			}
+			return s
+		}
+		roles := id.Roles
+		if roles == nil {
+			roles = []string{}
+		}
+		out, err := json.Marshal(map[string]any{
+			"agent_id": id.AgentID, "run_id": orNull(id.RunID), "tenant": orNull(id.Tenant),
+			"roles": roles, "identity_source": id.Source,
 		})
 		return string(out), err
 	case "rpc_codes":

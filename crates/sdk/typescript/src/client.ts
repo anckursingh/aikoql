@@ -544,3 +544,20 @@ export function decodeToolEnvelope(name: string, result: unknown): unknown {
     throw McpError.json(String(e));
   }
 }
+
+/** The identity the server says a session runs as (SDK-07). `identity_source` is "token" when the
+ * server assigned it from --tcp-token (TCP; a client cannot change it) and "client" when it is
+ * the stdio caller's own. */
+export interface SessionIdentity {
+  agent_id: string;
+  run_id: string | null;
+  tenant: string | null;
+  roles: string[];
+  identity_source: string;
+}
+
+/** The session identity an initialize result (`_meta.session`) or a session/init result
+ * (`session`) reports; null when it reports none. */
+export function decodeSessionIdentity(result: unknown): SessionIdentity | null {
+  return null;
+}

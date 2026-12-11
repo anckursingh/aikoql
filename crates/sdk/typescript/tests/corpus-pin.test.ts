@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { classifyID, decodeToolEnvelope, parseVersion, rpcError, streamNotify } from "../src/client.ts";
+import { classifyID, decodeSessionIdentity, decodeToolEnvelope, parseVersion, rpcError, streamNotify } from "../src/client.ts";
 import { McpError } from "../src/error.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -25,8 +25,9 @@ const CASE_IDS = [
   "corp-t01", "corp-t02", "corp-t03", "corp-t04", "corp-t05", "corp-t06",
   "corp-t07", "corp-t08", "corp-t09", "corp-t10", "corp-t11", "corp-t12",
   "corp-e06", "corp-k01", "corp-k02", "corp-k03", "corp-k04", "corp-k05",
+  "corp-i01", "corp-i02", "corp-i03", "corp-i04",
 ];
-const SURFACES = ["version", "rpc_error", "response_id", "nonfinite", "notify", "correlation", "tool_envelope", "rpc_codes"];
+const SURFACES = ["version", "rpc_error", "response_id", "nonfinite", "notify", "correlation", "tool_envelope", "rpc_codes", "identity"];
 
 function load(): { cases: Array<{ id: string; surface: string; input: unknown; expected: Record<string, unknown> }> } {
   let raw: string;
@@ -77,6 +78,9 @@ function classify(surface: string, input: unknown): unknown {
       const pair = input as { want: number; got: number };
       return classifyID(pair.want, pair.got);
     }
+    case "identity":
+      // decodeSessionIdentity (client.ts) — what Client.identity() returns
+      return decodeSessionIdentity(JSON.parse(input as string));
     case "rpc_codes": {
       // rpcError (client.ts) — what the request loop throws
       const frame = JSON.parse(input as string) as { error: { code?: unknown; message?: string } };

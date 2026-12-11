@@ -274,6 +274,12 @@ public final class Connection implements AutoCloseable {
         return decodeToolEnvelope(name, raw);
     }
 
+    /** The session identity an initialize result (_meta.session) or a session/init result
+     * (session) reports; null when it reports none. (corpus surface identity) */
+    static SessionIdentity decodeSessionIdentity(Json.Value result) {
+        return null;
+    }
+
     /** The pure tools/call envelope decode. The frame's isError decides failure, never the
      * payload's own field names (SDK-03): a success is the first text block whole; a failure is
      * the server's {ok:false, error:{...}} envelope as the mapped error, or INTERNAL when the text

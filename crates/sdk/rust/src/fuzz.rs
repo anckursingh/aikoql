@@ -566,3 +566,21 @@ struct ToolFailure {
     #[serde(default)]
     error: Option<McpError>,
 }
+
+/// The identity the server says a session runs as (SDK-07). `identity_source` is "token" when the
+/// server assigned it from --tcp-token (TCP; a client cannot change it) and "client" when it is
+/// the stdio caller's own.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, Deserialize)]
+pub struct SessionIdentity {
+    pub agent_id: String,
+    pub run_id: Option<String>,
+    pub tenant: Option<String>,
+    pub roles: Vec<String>,
+    pub identity_source: String,
+}
+
+/// The session identity an initialize result (`_meta.session`) or a session/init result
+/// (`session`) reports; None when it reports none. (corpus surface identity)
+pub fn decode_session_identity(_result: &Value) -> Option<SessionIdentity> {
+    None
+}

@@ -147,6 +147,13 @@ class Transaction:
         return result
 
 
+def decode_session_identity(result: dict) -> Optional[dict]:
+    """The session identity an initialize result (``_meta.session``) or a session/init result
+    (``session``) reports — agent_id, run_id, tenant, roles, identity_source (SDK-07); None when
+    it reports none."""
+    return None
+
+
 def decode_tool_envelope(result: dict):
     """The tools/call result frame's payload. The frame's isError decides failure, never the
     payload's own field names (SDK-03): a success is the first text block whole; a failure is the

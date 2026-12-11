@@ -36,11 +36,12 @@ class CorpusPinTest {
             "corp-c01", "corp-c02", "corp-c03", "corp-c04",
             "corp-t01", "corp-t02", "corp-t03", "corp-t04", "corp-t05", "corp-t06",
             "corp-t07", "corp-t08", "corp-t09", "corp-t10", "corp-t11", "corp-t12",
-            "corp-e06", "corp-k01", "corp-k02", "corp-k03", "corp-k04", "corp-k05");
+            "corp-e06", "corp-k01", "corp-k02", "corp-k03", "corp-k04", "corp-k05",
+            "corp-i01", "corp-i02", "corp-i03", "corp-i04");
 
     private static final Set<String> SURFACES = Set.of(
             "version", "rpc_error", "response_id", "nonfinite", "notify", "correlation",
-            "tool_envelope", "rpc_codes");
+            "tool_envelope", "rpc_codes", "identity");
 
     private static Path repoRoot() {
         Path dir = Path.of(System.getProperty("user.dir")).toAbsolutePath();
@@ -123,6 +124,19 @@ class CorpusPinTest {
                 long want = (long) ((Json.Num) Json.dotGet(input, "want")).v();
                 long got = (long) ((Json.Num) Json.dotGet(input, "got")).v();
                 return corrName(Connection.classifyID(want, got));
+            }
+            case "identity" -> {
+                // Connection.decodeSessionIdentity — what Connection.identity() returns
+                SessionIdentity id =
+                        Connection.decodeSessionIdentity(Json.parse(((Json.Str) input).v()));
+                if (id == null) return null;
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("agent_id", id.agentId());
+                m.put("run_id", id.runId());
+                m.put("tenant", id.tenant());
+                m.put("roles", id.roles());
+                m.put("identity_source", id.identitySource());
+                return m;
             }
             case "rpc_codes" -> {
                 // Connection.rpcError — what the request loop throws; a non-numeric number is 0
