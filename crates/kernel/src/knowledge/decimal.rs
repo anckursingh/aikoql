@@ -90,6 +90,11 @@ impl Decimal {
         self.m < 0
     }
 
+    /// Rounded half away from zero to an integer, if it fits 64 bits.
+    pub fn round_to_i64(&self) -> Result<i64, DecimalError> {
+        i64::try_from(self.rescale(0)?.m).map_err(|_| DecimalError::Overflow)
+    }
+
     /// The nearest f64.
     pub fn to_f64(&self) -> f64 {
         self.to_string().parse().unwrap_or(f64::NAN)

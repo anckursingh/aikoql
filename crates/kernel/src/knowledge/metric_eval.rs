@@ -1,0 +1,848 @@
+//! The metric evaluator: one group's rows in, one value out, of exactly the kind the checker gave
+//! the metric (ADR-O-005). It is pure: no storage, no I/O, no authorization (the planner fetches
+//! and authorizes the rows, PR 11). Only a metric that checked runs.
+//!
+//! - SQL three-valued logic: a filter or a `CASE` condition that is null does not hold;
+//! - aggregates skip nulls, `COUNT` counts non-null values, an empty input gives null (count 0);
+//! - arithmetic with a null is null; a zero divisor at runtime is null and a warning;
+//! - decimals stay exact (see [`Decimal`]); integers never wrap; a float never leaves the finite
+//!   range; anything that does not fit is [`EvalError::Overflow`];
+//! - a stored value is read by its property's declared kind, and anything else is refused by
+//!   class, property and kind, never by its value.
+
+use crate::knowledge::decimal::{Decimal, DecimalError};
+use crate::knowledge::definitions::OnEmpty;
+use crate::knowledge::kom::{PropertyMap, Value};
+use crate::knowledge::metric::{AggFunc, ArithOp, CmpOp, Kind, Literal, MetricExpr, SemType};
+use crate::knowledge::metric_check::typed;
+use crate::knowledge::ontology::OntologyDef;
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+/// One row a metric reads: each class's object, by class name. A missing class or property is
+/// null.
+pub type MetricRow = BTreeMap<String, PropertyMap>;
+
+/// A point in time, UTC.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Instant {
+    pub secs: i64,
+    pub nanos: u32,
+}
+
+/// A computed value.
+#[derive(Clone, Debug, PartialEq)]
+pub enum MetricValue {
+    Null,
+    Bool(bool),
+    Int(i64),
+    Decimal(Decimal),
+    /// Always finite; never -0.0.
+    Float(f64),
+    Text(String),
+    /// Days since 1970-01-01.
+    Date(i64),
+    Timestamp(Instant),
+}
+
+/// Why a metric could not be computed. No variant carries a stored value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EvalError {
+    /// The metric is missing or did not check; nothing ran.
+    NotChecked(String),
+    /// A reference to another metric: the planner inlines those (PR 11).
+    MetricReference(String),
+    /// A stored value is not its property's declared kind.
+    Decode {
+        class: String,
+        property: String,
+        kind: String,
+    },
+    /// A result does not fit its kind.
+    Overflow,
+    /// `COUNT DISTINCT` needs more memory than its budget.
+    DistinctBudget,
+    /// A time zone the zone database does not know.
+    UnknownZone(String),
+    /// A rate table cannot convert `from` into `to`.
+    Rates {
+        table: String,
+        from: String,
+        to: String,
+        problem: &'static str,
+    },
+}
+
+impl std::fmt::Display for EvalError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            EvalError::NotChecked(id) => write!(f, "metric {id} is missing or did not check"),
+            EvalError::MetricReference(id) => {
+                write!(f, "metric reference {id} must be planned first")
+            }
+            EvalError::Decode {
+                class,
+                property,
+                kind,
+            } => write!(f, "{class}.{property} holds a value that is not {kind}"),
+            EvalError::Overflow => f.write_str("a result does not fit its type"),
+            EvalError::DistinctBudget => f.write_str("count distinct is past its memory budget"),
+            EvalError::UnknownZone(z) => write!(f, "unknown time zone {z}"),
+            EvalError::Rates {
+                table,
+                from,
+                to,
+                problem,
+            } => write!(
+                f,
+                "rate table {table} cannot convert {from} to {to}: {problem}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for EvalError {}
+
+/// Something computed but worth saying.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EvalWarning {
+    /// A divisor was zero; that value is null.
+    DivisionByZero,
+}
+
+/// The offset of a named time zone at an instant. The kernel knows `UTC` and `±HH:MM` itself;
+/// the runtime supplies a bundled zone database for `Area/Location` names.
+pub trait TimeZones {
+    /// Seconds east of UTC in `zone` at `utc_secs`, or `None` for a zone it does not know.
+    fn offset_at(&self, zone: &str, utc_secs: i64) -> Option<i32>;
+    /// The zone database's version, for the record.
+    fn version(&self) -> &str;
+}
+
+/// What an evaluation may use.
+pub struct EvalEnv<'a> {
+    pub zones: Option<&'a dyn TimeZones>,
+    /// Rate-table rows by class name, for `convert_currency`.
+    pub rate_tables: Option<&'a BTreeMap<String, Vec<PropertyMap>>>,
+    /// The most memory one `COUNT DISTINCT` may hold.
+    pub distinct_budget_bytes: usize,
+}
+
+impl Default for EvalEnv<'_> {
+    fn default() -> Self {
+        EvalEnv {
+            zones: None,
+            rate_tables: None,
+            distinct_budget_bytes: 64 << 20,
+        }
+    }
+}
+
+/// A metric's value for one group.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Evaluated {
+    pub value: MetricValue,
+    /// The type the checker gave the metric; `value` is of its kind (or null).
+    pub ty: SemType,
+    pub warnings: Vec<EvalWarning>,
+}
+
+/// Compute metric `id` of `def` over one group's `rows`.
+pub fn evaluate(
+    def: &OntologyDef,
+    id: &str,
+    rows: &[MetricRow],
+    env: &EvalEnv,
+) -> Result<Evaluated, EvalError> {
+    let (m, ty, types) = typed(def, id).ok_or_else(|| EvalError::NotChecked(id.to_string()))?;
+    // refused whatever the rows, so an empty group does not hide it
+    if let Some(r) = std::iter::once(&m.expression)
+        .chain(&m.filters)
+        .find_map(first_reference)
+    {
+        return Err(EvalError::MetricReference(r.to_string()));
+    }
+    let mut ev = Ev {
+        types,
+        env,
+        warnings: Vec::new(),
+    };
+    let mut kept: Vec<&MetricRow> = Vec::with_capacity(rows.len());
+    for r in rows {
+        let mut keep = true;
+        for f in &m.filters {
+            keep &= ev.eval(f, Scope::Row(r))? == MetricValue::Bool(true);
+        }
+        if keep {
+            kept.push(r);
+        }
+    }
+    let value = if kept.is_empty() {
+        match m.on_empty {
+            Some(OnEmpty::Zero) => zero(&ty.kind),
+            _ => MetricValue::Null,
+        }
+    } else {
+        let v = ev.eval(&m.expression, Scope::Group(&kept))?;
+        conform(v, &ty.kind)?
+    };
+    Ok(Evaluated {
+        value,
+        ty,
+        warnings: ev.warnings,
+    })
+}
+
+#[derive(Clone, Copy)]
+enum Scope<'r> {
+    Row(&'r MetricRow),
+    Group(&'r [&'r MetricRow]),
+}
+
+struct Ev<'e> {
+    types: HashMap<usize, SemType>,
+    env: &'e EvalEnv<'e>,
+    warnings: Vec<EvalWarning>,
+}
+
+impl Ev<'_> {
+    fn ty(&self, e: &MetricExpr) -> Result<SemType, EvalError> {
+        self.types
+            .get(&(e as *const MetricExpr as usize))
+            .cloned()
+            .ok_or_else(|| EvalError::NotChecked("an expression node".into()))
+    }
+
+    fn eval(&mut self, e: &MetricExpr, at: Scope) -> Result<MetricValue, EvalError> {
+        if let MetricExpr::Metric(id) = e {
+            return Err(EvalError::MetricReference(id.clone()));
+        }
+        let ty = self.ty(e)?;
+        let v = match e {
+            MetricExpr::Property { class, property } => {
+                let Scope::Row(r) = at else {
+                    return Err(EvalError::NotChecked(
+                        "a property outside an aggregate".into(),
+                    ));
+                };
+                let stored = r
+                    .get(class)
+                    .and_then(|p| p.get(property))
+                    .unwrap_or(&Value::Null);
+                decode(stored, &ty.kind).ok_or_else(|| EvalError::Decode {
+                    class: class.clone(),
+                    property: property.clone(),
+                    kind: kind_name(&ty.kind),
+                })?
+            }
+            MetricExpr::Literal { value, .. } => literal(value)?,
+            MetricExpr::Arith { op, left, right } => {
+                let (l, r) = (self.eval(left, at)?, self.eval(right, at)?);
+                self.arith(*op, l, r, &ty.kind)?
+            }
+            MetricExpr::Compare { op, left, right } => {
+                let (l, r) = (self.eval(left, at)?, self.eval(right, at)?);
+                match compare(&l, &r) {
+                    None => MetricValue::Null,
+                    Some(o) => MetricValue::Bool(match op {
+                        CmpOp::Eq => o == Ordering::Equal,
+                        CmpOp::Ne => o != Ordering::Equal,
+                        CmpOp::Lt => o == Ordering::Less,
+                        CmpOp::Le => o != Ordering::Greater,
+                        CmpOp::Gt => o == Ordering::Greater,
+                        CmpOp::Ge => o != Ordering::Less,
+                    }),
+                }
+            }
+            MetricExpr::And(args) | MetricExpr::Or(args) => {
+                let (decisive, other) = match e {
+                    MetricExpr::And(_) => (false, true),
+                    _ => (true, false),
+                };
+                let mut unknown = false;
+                let mut decided = false;
+                for a in args {
+                    match self.eval(a, at)? {
+                        MetricValue::Bool(b) if b == decisive => decided = true,
+                        MetricValue::Bool(_) => {}
+                        _ => unknown = true,
+                    }
+                }
+                if decided {
+                    MetricValue::Bool(decisive)
+                } else if unknown {
+                    MetricValue::Null
+                } else {
+                    MetricValue::Bool(other)
+                }
+            }
+            MetricExpr::Not(a) => match self.eval(a, at)? {
+                MetricValue::Bool(b) => MetricValue::Bool(!b),
+                _ => MetricValue::Null,
+            },
+            MetricExpr::If {
+                cond,
+                then,
+                otherwise,
+            } => {
+                // a CASE evaluates only the branch it takes
+                if self.eval(cond, at)? == MetricValue::Bool(true) {
+                    self.eval(then, at)?
+                } else {
+                    self.eval(otherwise, at)?
+                }
+            }
+            MetricExpr::Agg { func, arg, filter } => {
+                let Scope::Group(rows) = at else {
+                    return Err(EvalError::NotChecked(
+                        "an aggregate inside an aggregate".into(),
+                    ));
+                };
+                self.aggregate(*func, arg, filter.as_deref(), rows, &ty.kind)?
+            }
+            MetricExpr::Call { function, args } => self.call(function, args, at, &ty.kind)?,
+            MetricExpr::Metric(_) => unreachable!("refused above"),
+        };
+        conform(v, &ty.kind)
+    }
+
+    fn arith(
+        &mut self,
+        op: ArithOp,
+        l: MetricValue,
+        r: MetricValue,
+        kind: &Kind,
+    ) -> Result<MetricValue, EvalError> {
+        if l == MetricValue::Null || r == MetricValue::Null {
+            return Ok(MetricValue::Null);
+        }
+        Ok(match kind {
+            Kind::Float => {
+                let (MetricValue::Float(a), MetricValue::Float(b)) = (&l, &r) else {
+                    return Err(EvalError::NotChecked("float arithmetic".into()));
+                };
+                if op == ArithOp::Div && *b == 0.0 {
+                    self.warnings.push(EvalWarning::DivisionByZero);
+                    return Ok(MetricValue::Null);
+                }
+                float(match op {
+                    ArithOp::Add => a + b,
+                    ArithOp::Sub => a - b,
+                    ArithOp::Mul => a * b,
+                    ArithOp::Div => a / b,
+                })?
+            }
+            Kind::Int => {
+                let (MetricValue::Int(a), MetricValue::Int(b)) = (&l, &r) else {
+                    return Err(EvalError::NotChecked("integer arithmetic".into()));
+                };
+                MetricValue::Int(
+                    match op {
+                        ArithOp::Add => a.checked_add(*b),
+                        ArithOp::Sub => a.checked_sub(*b),
+                        ArithOp::Mul => a.checked_mul(*b),
+                        ArithOp::Div => None,
+                    }
+                    .ok_or(EvalError::Overflow)?,
+                )
+            }
+            Kind::Decimal { scale, .. } => {
+                let (Some(a), Some(b)) = (exact(&l), exact(&r)) else {
+                    return Err(EvalError::NotChecked("decimal arithmetic".into()));
+                };
+                if op == ArithOp::Div && b.is_zero() {
+                    self.warnings.push(EvalWarning::DivisionByZero);
+                    return Ok(MetricValue::Null);
+                }
+                MetricValue::Decimal(
+                    match op {
+                        ArithOp::Add => a.add(&b),
+                        ArithOp::Sub => a.sub(&b),
+                        ArithOp::Mul => a.mul(&b),
+                        ArithOp::Div => a.div(&b, *scale),
+                    }
+                    .map_err(overflow)?,
+                )
+            }
+            _ => MetricValue::Null,
+        })
+    }
+
+    fn aggregate(
+        &mut self,
+        func: AggFunc,
+        arg: &MetricExpr,
+        filter: Option<&MetricExpr>,
+        rows: &[&MetricRow],
+        kind: &Kind,
+    ) -> Result<MetricValue, EvalError> {
+        let mut vals = Vec::with_capacity(rows.len());
+        for r in rows {
+            if let Some(f) = filter {
+                if self.eval(f, Scope::Row(r))? != MetricValue::Bool(true) {
+                    continue;
+                }
+            }
+            match self.eval(arg, Scope::Row(r))? {
+                MetricValue::Null => {}
+                v => vals.push(v),
+            }
+        }
+        let n = vals.len();
+        if func == AggFunc::Count {
+            return Ok(MetricValue::Int(n as i64));
+        }
+        if func == AggFunc::CountDistinct {
+            return self.count_distinct(&vals);
+        }
+        if n == 0 {
+            return Ok(MetricValue::Null);
+        }
+        match func {
+            AggFunc::Min | AggFunc::Max => {
+                let mut best = vals[0].clone();
+                for v in &vals[1..] {
+                    let o = compare(v, &best).ok_or_else(|| {
+                        EvalError::NotChecked("min or max over mixed kinds".into())
+                    })?;
+                    if (func == AggFunc::Min && o == Ordering::Less)
+                        || (func == AggFunc::Max && o == Ordering::Greater)
+                    {
+                        best = v.clone();
+                    }
+                }
+                Ok(best)
+            }
+            AggFunc::Sum | AggFunc::Avg => {
+                if let Kind::Float = kind {
+                    let mut fs: Vec<f64> = vals
+                        .iter()
+                        .map(|v| match v {
+                            MetricValue::Float(f) => Ok(*f),
+                            _ => Err(EvalError::NotChecked("a float sum".into())),
+                        })
+                        .collect::<Result<_, _>>()?;
+                    // a fixed order and compensation: the same rows give the same bits
+                    fs.sort_by(f64::total_cmp);
+                    let s = neumaier(&fs);
+                    return float(if func == AggFunc::Avg {
+                        s / n as f64
+                    } else {
+                        s
+                    });
+                }
+                if func == AggFunc::Sum && *kind == Kind::Int {
+                    let mut s: i64 = 0;
+                    for v in &vals {
+                        let MetricValue::Int(i) = v else {
+                            return Err(EvalError::NotChecked("an integer sum".into()));
+                        };
+                        s = s.checked_add(*i).ok_or(EvalError::Overflow)?;
+                    }
+                    return Ok(MetricValue::Int(s));
+                }
+                let mut s = Decimal::ZERO;
+                for v in &vals {
+                    let d =
+                        exact(v).ok_or_else(|| EvalError::NotChecked("a decimal sum".into()))?;
+                    s = s.add(&d).map_err(overflow)?;
+                }
+                if func == AggFunc::Avg {
+                    let scale = match kind {
+                        Kind::Decimal { scale, .. } => *scale,
+                        _ => s.scale(),
+                    };
+                    s = s
+                        .div(&Decimal::from_i64(n as i64), scale)
+                        .map_err(overflow)?;
+                }
+                Ok(MetricValue::Decimal(s))
+            }
+            AggFunc::Count | AggFunc::CountDistinct => unreachable!("returned above"),
+        }
+    }
+
+    fn count_distinct(&self, vals: &[MetricValue]) -> Result<MetricValue, EvalError> {
+        #[derive(PartialEq, Eq, Hash)]
+        enum Key {
+            Num(i128, u32),
+            Float(u64),
+            Text(String),
+            Bool(bool),
+            Day(i64),
+            At(Instant),
+        }
+        let mut seen: HashSet<Key> = HashSet::new();
+        let mut bytes = 0usize;
+        for v in vals {
+            let key = match v {
+                MetricValue::Int(i) => {
+                    let (m, s) = Decimal::from_i64(*i).key();
+                    Key::Num(m, s)
+                }
+                MetricValue::Decimal(d) => {
+                    let (m, s) = d.key();
+                    Key::Num(m, s)
+                }
+                MetricValue::Float(f) => Key::Float(f.to_bits()),
+                MetricValue::Text(t) => Key::Text(t.clone()),
+                MetricValue::Bool(b) => Key::Bool(*b),
+                MetricValue::Date(d) => Key::Day(*d),
+                MetricValue::Timestamp(t) => Key::At(*t),
+                MetricValue::Null => continue,
+            };
+            let size = 64 + if let Key::Text(t) = &key { t.len() } else { 0 };
+            if seen.insert(key) {
+                bytes += size;
+                if bytes > self.env.distinct_budget_bytes {
+                    return Err(EvalError::DistinctBudget);
+                }
+            }
+        }
+        Ok(MetricValue::Int(seen.len() as i64))
+    }
+
+    fn call(
+        &mut self,
+        function: &str,
+        args: &[MetricExpr],
+        at: Scope,
+        kind: &Kind,
+    ) -> Result<MetricValue, EvalError> {
+        match (function, args) {
+            ("cast", [x, _]) => {
+                let v = self.eval(x, at)?;
+                cast(v, kind)
+            }
+            _ => Err(EvalError::NotChecked(function.to_string())),
+        }
+    }
+}
+
+fn first_reference(e: &MetricExpr) -> Option<&str> {
+    match e {
+        MetricExpr::Metric(id) => Some(id),
+        MetricExpr::Property { .. } | MetricExpr::Literal { .. } => None,
+        MetricExpr::Arith { left, right, .. } | MetricExpr::Compare { left, right, .. } => {
+            first_reference(left).or_else(|| first_reference(right))
+        }
+        MetricExpr::And(args) | MetricExpr::Or(args) | MetricExpr::Call { args, .. } => {
+            args.iter().find_map(first_reference)
+        }
+        MetricExpr::Not(a) => first_reference(a),
+        MetricExpr::If {
+            cond,
+            then,
+            otherwise,
+        } => first_reference(cond)
+            .or_else(|| first_reference(then))
+            .or_else(|| first_reference(otherwise)),
+        MetricExpr::Agg { arg, filter, .. } => {
+            first_reference(arg).or_else(|| filter.as_deref().and_then(first_reference))
+        }
+    }
+}
+
+fn overflow(_: DecimalError) -> EvalError {
+    EvalError::Overflow
+}
+
+/// A finite float, with -0.0 read as 0.0.
+fn float(f: f64) -> Result<MetricValue, EvalError> {
+    if !f.is_finite() {
+        return Err(EvalError::Overflow);
+    }
+    Ok(MetricValue::Float(if f == 0.0 { 0.0 } else { f }))
+}
+
+fn neumaier(xs: &[f64]) -> f64 {
+    let (mut s, mut c) = (0.0f64, 0.0f64);
+    for &x in xs {
+        let t = s + x;
+        c += if s.abs() >= x.abs() {
+            (s - t) + x
+        } else {
+            (x - t) + s
+        };
+        s = t;
+    }
+    s + c
+}
+
+/// An Int or Decimal as an exact decimal.
+fn exact(v: &MetricValue) -> Option<Decimal> {
+    match v {
+        MetricValue::Int(i) => Some(Decimal::from_i64(*i)),
+        MetricValue::Decimal(d) => Some(*d),
+        _ => None,
+    }
+}
+
+fn zero(kind: &Kind) -> MetricValue {
+    match kind {
+        Kind::Int => MetricValue::Int(0),
+        Kind::Decimal { scale, .. } => {
+            MetricValue::Decimal(Decimal::ZERO.rescale(*scale).unwrap_or(Decimal::ZERO))
+        }
+        Kind::Float => MetricValue::Float(0.0),
+        _ => MetricValue::Null,
+    }
+}
+
+/// `v` as a value of `kind`: an Int or Decimal is rounded to a decimal kind's scale and checked
+/// against its precision.
+fn conform(v: MetricValue, kind: &Kind) -> Result<MetricValue, EvalError> {
+    match (kind, &v) {
+        (_, MetricValue::Null) => Ok(MetricValue::Null),
+        (Kind::Decimal { precision, scale }, _) => match exact(&v) {
+            Some(d) => Ok(MetricValue::Decimal(
+                d.fit(*precision, *scale).map_err(overflow)?,
+            )),
+            None => Err(EvalError::NotChecked("a decimal of another kind".into())),
+        },
+        _ => Ok(v),
+    }
+}
+
+fn kind_name(k: &Kind) -> String {
+    match k {
+        Kind::Int => "an integer".into(),
+        Kind::Decimal { precision, scale } => format!("a decimal({precision},{scale})"),
+        Kind::Float => "a float".into(),
+        Kind::Text => "text".into(),
+        Kind::Bool => "a boolean".into(),
+        Kind::Date => "a date".into(),
+        Kind::Timestamp => "a timestamp with an offset".into(),
+        Kind::Null => "null".into(),
+    }
+}
+
+/// A stored value as `kind`, or `None` when it is not one.
+fn decode(v: &Value, kind: &Kind) -> Option<MetricValue> {
+    Some(match (kind, v) {
+        (_, Value::Null) => MetricValue::Null,
+        (Kind::Int, Value::Int(i)) => MetricValue::Int(*i),
+        (Kind::Decimal { precision, scale }, _) => {
+            let d = match v {
+                Value::Int(i) => Decimal::from_i64(*i),
+                Value::Float(f) => Decimal::from_f64(*f).ok()?,
+                Value::Text(t) => Decimal::parse(t).ok()?,
+                _ => return None,
+            };
+            MetricValue::Decimal(d.fit(*precision, *scale).ok()?)
+        }
+        (Kind::Float, Value::Float(f)) => float(*f).ok()?,
+        // an integer is a float exactly up to 2^53
+        (Kind::Float, Value::Int(i)) if i.unsigned_abs() <= 1 << 53 => float(*i as f64).ok()?,
+        (Kind::Text, Value::Text(t)) => MetricValue::Text(t.clone()),
+        (Kind::Bool, Value::Bool(b)) => MetricValue::Bool(*b),
+        (Kind::Timestamp, Value::Text(t)) => MetricValue::Timestamp(parse_timestamp(t)?),
+        (Kind::Date, Value::Text(t)) => MetricValue::Date(parse_date(t)?),
+        _ => return None,
+    })
+}
+
+fn literal(l: &Literal) -> Result<MetricValue, EvalError> {
+    let bad = || EvalError::NotChecked("a literal".into());
+    Ok(match l {
+        Literal::Null => MetricValue::Null,
+        Literal::Bool(b) => MetricValue::Bool(*b),
+        Literal::Int(i) => MetricValue::Int(*i),
+        Literal::Decimal(s) => MetricValue::Decimal(Decimal::parse(s).map_err(|_| bad())?),
+        Literal::Text(t) => MetricValue::Text(t.clone()),
+        Literal::Date(d) => MetricValue::Date(parse_date(d).ok_or_else(bad)?),
+        Literal::Timestamp(t) => MetricValue::Timestamp(parse_timestamp(t).ok_or_else(bad)?),
+    })
+}
+
+/// The order of two values of one kind; `None` when either is null.
+fn compare(l: &MetricValue, r: &MetricValue) -> Option<Ordering> {
+    use MetricValue as V;
+    match (l, r) {
+        (V::Null, _) | (_, V::Null) => None,
+        (V::Float(a), V::Float(b)) => a.partial_cmp(b),
+        (V::Text(a), V::Text(b)) => Some(a.cmp(b)),
+        (V::Bool(a), V::Bool(b)) => Some(a.cmp(b)),
+        (V::Date(a), V::Date(b)) => Some(a.cmp(b)),
+        (V::Timestamp(a), V::Timestamp(b)) => Some(a.cmp(b)),
+        _ => Some(exact(l)?.cmp(&exact(r)?)),
+    }
+}
+
+fn cast(v: MetricValue, to: &Kind) -> Result<MetricValue, EvalError> {
+    use MetricValue as V;
+    // text that is not a plain decimal casts to null; a number that does not fit is an error
+    let number = |v: &V| -> Result<Option<Decimal>, EvalError> {
+        Ok(match v {
+            V::Int(i) => Some(Decimal::from_i64(*i)),
+            V::Decimal(d) => Some(*d),
+            V::Float(f) => Some(Decimal::from_f64(*f).map_err(overflow)?),
+            V::Text(t) => match Decimal::parse(t) {
+                Ok(d) => Some(d),
+                Err(DecimalError::Overflow) => return Err(EvalError::Overflow),
+                Err(_) => None,
+            },
+            _ => None,
+        })
+    };
+    if v == V::Null {
+        return Ok(V::Null);
+    }
+    Ok(match to {
+        Kind::Text => V::Text(v.to_string()),
+        Kind::Int => match number(&v)? {
+            Some(d) => V::Int(d.round_to_i64().map_err(overflow)?),
+            None => V::Null,
+        },
+        Kind::Float => match (&v, number(&v)?) {
+            (V::Float(f), _) => V::Float(*f),
+            (_, Some(d)) => float(d.to_f64())?,
+            _ => V::Null,
+        },
+        Kind::Decimal { precision, scale } => match number(&v)? {
+            Some(d) => V::Decimal(d.fit(*precision, *scale).map_err(overflow)?),
+            None => V::Null,
+        },
+        _ => V::Null,
+    })
+}
+
+// ---- dates and times --------------------------------------------------------------------------
+
+/// Days since 1970-01-01 of a proleptic Gregorian date (H. Hinnant's algorithm).
+pub(crate) fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (i64::from(m) + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + i64::from(d) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// `(year, month, day)` of days since 1970-01-01.
+pub(crate) fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (yoe + era * 400 + i64::from(m <= 2), m, d)
+}
+
+fn days_in_month(y: i64, m: u32) -> u32 {
+    match m {
+        2 if (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
+fn digits(s: &[u8]) -> Option<u32> {
+    if s.is_empty() || !s.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    s.iter().try_fold(0u32, |n, c| {
+        n.checked_mul(10)?.checked_add(u32::from(c - b'0'))
+    })
+}
+
+/// `YYYY-MM-DD`.
+pub(crate) fn parse_date(s: &str) -> Option<i64> {
+    let b = s.as_bytes();
+    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
+        return None;
+    }
+    let (y, m, d) = (digits(&b[..4])?, digits(&b[5..7])?, digits(&b[8..])?);
+    let y = i64::from(y);
+    ((1..=12).contains(&m) && (1..=days_in_month(y, m)).contains(&d))
+        .then(|| days_from_civil(y, m, d))
+}
+
+/// RFC 3339 with `Z` or a `±HH:MM` offset (hours below 24); no leap second.
+pub(crate) fn parse_timestamp(s: &str) -> Option<Instant> {
+    let b = s.as_bytes();
+    if b.len() < 20 || !matches!(b[10], b'T' | b't') || b[13] != b':' || b[16] != b':' {
+        return None;
+    }
+    let day = parse_date(s.get(..10)?)?;
+    let (h, mi, se) = (
+        digits(&b[11..13])?,
+        digits(&b[14..16])?,
+        digits(&b[17..19])?,
+    );
+    if h > 23 || mi > 59 || se > 59 {
+        return None;
+    }
+    let mut rest = &b[19..];
+    let mut nanos = 0u32;
+    if rest.first() == Some(&b'.') {
+        let n = rest[1..].iter().take_while(|c| c.is_ascii_digit()).count();
+        if !(1..=9).contains(&n) {
+            return None;
+        }
+        nanos = digits(&rest[1..=n])? * 10u32.pow(9 - n as u32);
+        rest = &rest[n + 1..];
+    }
+    let offset = match rest {
+        [b'Z' | b'z'] => 0i64,
+        [sign @ (b'+' | b'-'), oh1, oh2, b':', om1, om2] => {
+            let (oh, om) = (digits(&[*oh1, *oh2])?, digits(&[*om1, *om2])?);
+            if oh > 23 || om > 59 {
+                return None;
+            }
+            let o = i64::from(oh * 3600 + om * 60);
+            if *sign == b'-' {
+                -o
+            } else {
+                o
+            }
+        }
+        _ => return None,
+    };
+    let local = day * 86_400 + i64::from(h * 3600 + mi * 60 + se);
+    Some(Instant {
+        secs: local - offset,
+        nanos,
+    })
+}
+
+fn format_timestamp(t: &Instant) -> String {
+    let (day, sod) = (t.secs.div_euclid(86_400), t.secs.rem_euclid(86_400));
+    let (y, m, d) = civil_from_days(day);
+    let mut s = format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}",
+        sod / 3600,
+        sod / 60 % 60,
+        sod % 60
+    );
+    if t.nanos > 0 {
+        let frac = format!("{:09}", t.nanos);
+        s.push('.');
+        s.push_str(frac.trim_end_matches('0'));
+    }
+    s.push('Z');
+    s
+}
+
+impl std::fmt::Display for MetricValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            MetricValue::Null => f.write_str("null"),
+            MetricValue::Bool(b) => write!(f, "{b}"),
+            MetricValue::Int(i) => write!(f, "{i}"),
+            MetricValue::Decimal(d) => write!(f, "{d}"),
+            MetricValue::Float(x) => write!(f, "{x}"),
+            MetricValue::Text(t) => f.write_str(t),
+            MetricValue::Date(d) => {
+                let (y, m, dd) = civil_from_days(*d);
+                write!(f, "{y:04}-{m:02}-{dd:02}")
+            }
+            MetricValue::Timestamp(t) => f.write_str(&format_timestamp(t)),
+        }
+    }
+}
