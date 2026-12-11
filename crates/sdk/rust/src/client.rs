@@ -10,7 +10,8 @@
 
 use crate::error::{Error, McpError};
 use crate::fuzz::{
-    decode_notify, decode_response, map_native_error, parse_version, version_less, RpcResponse,
+    decode_notify, decode_response, decode_tool_envelope, map_native_error, parse_version,
+    version_less, RpcResponse,
 };
 use aikoql_native as nat;
 use rustls::pki_types::{pem::PemObject, CertificateDer, ServerName};
@@ -533,31 +534,7 @@ impl Client {
             // request() already unwrapped the {ok:true, data} envelope.
             return Ok(raw);
         }
-        let env: ToolEnvelope = serde_json::from_value(raw).map_err(Error::Json)?;
-        let text = env
-            .content
-            .first()
-            .map(|c| c.text.clone())
-            .unwrap_or_default();
-        let payload: ToolPayload = serde_json::from_str(&text).map_err(Error::Json)?;
-        // Mirrors the Python SDK: an absent "ok" means success; the "data"
-        // field, when present, wraps the payload.
-        if payload.ok == Some(false) {
-            if let Some(e) = payload.error {
-                return Err(Error::Mcp(e));
-            }
-            return Err(Error::Mcp(McpError {
-                code: "INTERNAL".into(),
-                message: format!("tool {name} failed without an error envelope"),
-                retryable: false,
-                suggestion: String::new(),
-                leader: None,
-            }));
-        }
-        if let Some(data) = payload.data {
-            return Ok(data);
-        }
-        serde_json::from_str(&text).map_err(Error::Json)
+        decode_tool_envelope(name, raw)
     }
 
     /// Runs a streaming query. Yields the response frame (the first data
@@ -853,28 +830,6 @@ struct InitResponse {
 struct ServerInfo {
     #[serde(default)]
     version: String,
-}
-
-#[derive(Deserialize)]
-struct ToolEnvelope {
-    #[serde(default)]
-    content: Vec<ToolContent>,
-}
-
-#[derive(Deserialize)]
-struct ToolContent {
-    #[serde(default)]
-    text: String,
-}
-
-#[derive(Deserialize)]
-struct ToolPayload {
-    #[serde(default)]
-    ok: Option<bool>,
-    #[serde(default)]
-    data: Option<Value>,
-    #[serde(default)]
-    error: Option<McpError>,
 }
 
 #[derive(Deserialize)]

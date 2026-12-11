@@ -131,6 +131,15 @@ class Transaction:
         return result
 
 
+def decode_tool_envelope(result: dict):
+    """The tools/call result frame's payload: the first content text block."""
+    text = result.get("content", [{}])[0].get("text", "{}")
+    data = json.loads(text)
+    if not data.get("ok", True):
+        raise McpError.from_response(data.get("error", {}))
+    return data.get("data", data)
+
+
 class McpClient:
     """JSON-RPC 2.0 client for aikoql over TCP."""
 
@@ -388,13 +397,7 @@ class McpClient:
         params: Dict[str, Any] = {"name": name}
         if arguments:
             params["arguments"] = arguments
-        result = self._rpc("tools/call", params)
-        # Unwrap MCP content envelope.
-        text = result.get("content", [{}])[0].get("text", "{}")
-        data = json.loads(text)
-        if not data.get("ok", True):
-            raise McpError.from_response(data.get("error", {}))
-        return data.get("data", data)
+        return decode_tool_envelope(self._rpc("tools/call", params))
 
     # -- Tool wrappers (high-level API) ---------------------------------
 

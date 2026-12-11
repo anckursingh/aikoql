@@ -301,44 +301,7 @@ export class Client {
   ): Promise<unknown> {
     const params: Record<string, unknown> = { name };
     if (args !== undefined) params.arguments = args;
-    const raw = (await this.request("tools/call", params, opts.signal)) as {
-      content?: Array<{ text?: string }>;
-    };
-    const text = raw?.content?.[0]?.text ?? "";
-    let payload: Record<string, unknown>;
-    try {
-      payload = JSON.parse(text) as Record<string, unknown>;
-    } catch (e) {
-      throw McpError.json(String(e));
-    }
-    // Mirrors the Python SDK: an absent "ok" means success; the "data"
-    // field, when present, wraps the payload.
-    if (payload["ok"] === false) {
-      if (payload["error"] !== undefined) {
-        const e = payload["error"] as {
-          code?: string;
-          message?: string;
-          retryable?: boolean;
-          suggestion?: string;
-          leader?: string;
-        };
-        throw new McpError(
-          e.code ?? "INTERNAL",
-          e.message ?? "",
-          e.retryable ?? false,
-          e.suggestion ?? "",
-          e.leader,
-        );
-      }
-      throw new McpError(
-        "INTERNAL",
-        `tool ${name} failed without an error envelope`,
-        false,
-        "",
-      );
-    }
-    if (payload["data"] !== undefined) return payload["data"];
-    return payload;
+    return decodeToolEnvelope(name, await this.request("tools/call", params, opts.signal));
   }
 
   /** Runs a streaming query. Yields the response frame (the first data
@@ -545,4 +508,44 @@ export async function withDeadline<T>(
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** The tools/call result frame's payload: the first content text block. */
+export function decodeToolEnvelope(name: string, result: unknown): unknown {
+  const raw = result as { content?: Array<{ text?: string }> };
+  const text = raw?.content?.[0]?.text ?? "";
+  let payload: Record<string, unknown>;
+  try {
+    payload = JSON.parse(text) as Record<string, unknown>;
+  } catch (e) {
+    throw McpError.json(String(e));
+  }
+  // Mirrors the Python SDK: an absent "ok" means success; the "data"
+  // field, when present, wraps the payload.
+  if (payload["ok"] === false) {
+    if (payload["error"] !== undefined) {
+      const e = payload["error"] as {
+        code?: string;
+        message?: string;
+        retryable?: boolean;
+        suggestion?: string;
+        leader?: string;
+      };
+      throw new McpError(
+        e.code ?? "INTERNAL",
+        e.message ?? "",
+        e.retryable ?? false,
+        e.suggestion ?? "",
+        e.leader,
+      );
+    }
+    throw new McpError(
+      "INTERNAL",
+      `tool ${name} failed without an error envelope`,
+      false,
+      "",
+    );
+  }
+  if (payload["data"] !== undefined) return payload["data"];
+  return payload;
 }
