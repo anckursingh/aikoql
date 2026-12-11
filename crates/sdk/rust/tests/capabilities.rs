@@ -17,6 +17,10 @@ impl Drop for Server {
 }
 
 fn spawn(bin: &str) -> (Server, String) {
+    spawn_with(bin, "--listen")
+}
+
+fn spawn_with(bin: &str, flag: &str) -> (Server, String) {
     for _ in 0..3 {
         let probe = TcpListener::bind("127.0.0.1:0").expect("probe port");
         let addr = probe.local_addr().expect("probe addr").to_string();
@@ -29,7 +33,7 @@ fn spawn(bin: &str) -> (Server, String) {
         std::fs::create_dir_all(&dir).expect("temp dir");
         let child = Command::new(bin)
             .arg("serve")
-            .arg("--listen")
+            .arg(flag)
             .arg(&addr)
             .arg("--tcp-token")
             .arg("rust-sdk02:acme:admin")
@@ -74,4 +78,25 @@ async fn list_tools_and_preflight_on_a_real_server() {
     assert_eq!(missing, ["no_such_tool_sdk02"]);
     assert_eq!(c.identity().and_then(|i| i.tenant).as_deref(), Some("acme"));
     c.call_tool("health", None).await.unwrap();
+}
+
+/// Over the native protocol there is no tools/list: list_tools refuses before sending, the way an
+/// old server answers (rpc_code -32601), never an empty or invented listing.
+#[tokio::test]
+async fn list_tools_over_the_native_protocol_is_a_typed_error() {
+    let Some(bin) = std::env::var_os("AIKOQL_MCP_BIN") else {
+        eprintln!("AIKOQL_MCP_BIN not set — real-server capability test skipped");
+        return;
+    };
+    let (_srv, addr) = spawn_with(&bin.to_string_lossy(), "--native-port");
+    let c = Client::connect_native(&addr)
+        .await
+        .unwrap()
+        .with_token("rust-sdk02");
+    c.initialize().await.unwrap();
+    match c.list_tools().await {
+        Err(aikoql_sdk::Error::Mcp(e)) => assert_eq!(e.rpc_code, -32601, "{e}"),
+        other => panic!("native list_tools: want a typed error, got {other:?}"),
+    }
+    assert!(c.preflight(&["health"]).await.is_err());
 }
