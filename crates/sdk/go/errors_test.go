@@ -1,0 +1,108 @@
+package aikoql
+
+// SDK-11: the protocol (JSON-RPC) code and the AIKOQL application code are separate fields, the
+// application codes are exported constants, and a code this SDK does not know is kept as sent.
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"testing"
+	"time"
+)
+
+func decodeRPCError(t *testing.T, frame string) *McpError {
+	t.Helper()
+	var r rpcResponse
+	if err := json.Unmarshal([]byte(frame), &r); err != nil {
+		t.Fatalf("frame: %v", err)
+	}
+	if r.Error == nil {
+		t.Fatalf("no error in %s", frame)
+	}
+	return r.Error.mcpError()
+}
+
+func TestAProtocolErrorKeepsItsNumberAndNamesItsApplicationCode(t *testing.T) {
+	e := decodeRPCError(t, `{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"unknown tool: x","data":{"code":"UNKNOWN_TOOL"}}}`)
+	if e.Code != CodeUnknownTool || e.RPCCode != RPCInvalidParams {
+		t.Fatalf("got Code=%q RPCCode=%d", e.Code, e.RPCCode)
+	}
+	// a server older than the data.code contract: the number survives in both fields as before
+	e = decodeRPCError(t, `{"jsonrpc":"2.0","id":1,"error":{"code":-32001,"message":"denied"}}`)
+	if e.Code != "-32001" || e.RPCCode != -32001 {
+		t.Fatalf("legacy: Code=%q RPCCode=%d", e.Code, e.RPCCode)
+	}
+	// a string code is an application code with no protocol number
+	e = decodeRPCError(t, `{"jsonrpc":"2.0","id":1,"error":{"code":"VERSION_MISMATCH","message":"old"}}`)
+	if e.Code != CodeVersionMismatch || e.RPCCode != 0 {
+		t.Fatalf("string code: Code=%q RPCCode=%d", e.Code, e.RPCCode)
+	}
+	// a code from a newer server is kept exactly
+	e = decodeRPCError(t, `{"jsonrpc":"2.0","id":1,"error":{"code":-32050,"message":"new","data":{"code":"SOMETHING_NEW"}}}`)
+	if e.Code != "SOMETHING_NEW" || e.RPCCode != -32050 {
+		t.Fatalf("future code: Code=%q RPCCode=%d", e.Code, e.RPCCode)
+	}
+}
+
+func TestAToolFailureIsAnApplicationErrorWithItsRetryAdvice(t *testing.T) {
+	text, _ := json.Marshal(map[string]any{"ok": false, "error": map[string]any{
+		"code": "RATE_LIMITED", "message": "slow down", "retryable": true, "suggestion": "wait",
+	}})
+	raw, _ := json.Marshal(map[string]any{"content": []any{map[string]any{"type": "text", "text": string(text)}}, "isError": true})
+	_, err := decodeToolEnvelope("t", raw)
+	var e *McpError
+	if !errors.As(err, &e) {
+		t.Fatalf("not an McpError: %v", err)
+	}
+	if e.Code != CodeRateLimited || e.RPCCode != 0 || !e.Retryable || e.Suggestion != "wait" {
+		t.Fatalf("got %+v", e)
+	}
+}
+
+func TestTheApplicationCodesAreStableConstants(t *testing.T) {
+	for got, want := range map[string]string{
+		CodeUnknownTool: "UNKNOWN_TOOL", CodeInvalidArgument: "INVALID_ARGUMENT",
+		CodeAccessDenied: "ACCESS_DENIED", CodeNotFound: "NOT_FOUND",
+		CodeValidationError: "VALIDATION_ERROR", CodeVersionConflict: "VERSION_CONFLICT",
+		CodeRateLimited: "RATE_LIMITED", CodeTimeout: "TIMEOUT", CodeRetryable: "RETRYABLE",
+		CodeInternal: "INTERNAL", CodeNotLeader: "NOT_LEADER", CodeVersionMismatch: "VERSION_MISMATCH",
+		CodeCompileError: "COMPILE_ERROR", CodeUnavailable: "UNAVAILABLE",
+	} {
+		if got != want {
+			t.Errorf("%q != %q", got, want)
+		}
+	}
+	if RPCParseError != -32700 || RPCInvalidRequest != -32600 || RPCMethodNotFound != -32601 ||
+		RPCInvalidParams != -32602 || RPCInternalError != -32603 {
+		t.Error("JSON-RPC constants")
+	}
+}
+
+func TestRealServerAnUnknownToolIsUnknownToolNotInternal(t *testing.T) {
+	bin := os.Getenv("AIKOQL_MCP_BIN")
+	if bin == "" {
+		t.Skip("AIKOQL_MCP_BIN not set — real-server integration test skipped")
+	}
+	addr, stop := startRealServer(t, bin)
+	defer stop()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	c, err := Dial(ctx, addr, WithToken("s3cret"))
+	if err != nil {
+		t.Fatalf("Dial: %v", err)
+	}
+	defer c.Close()
+	if err := c.Initialize(ctx); err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
+	_, err = c.CallTool(ctx, "this_tool_does_not_exist", map[string]any{})
+	var e *McpError
+	if !errors.As(err, &e) || e.Code != CodeUnknownTool || e.RPCCode != RPCInvalidParams {
+		t.Fatalf("want UNKNOWN_TOOL / -32602, got %v (%+v)", err, e)
+	}
+	if _, err := c.Health(ctx); err != nil {
+		t.Fatalf("a real tool still runs: %v", err)
+	}
+}
