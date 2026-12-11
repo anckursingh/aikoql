@@ -5561,7 +5561,9 @@ impl Kernel {
     /// Whether `type_name` is a type `subject` may know of: a registered schema, a catalog type,
     /// or a type with at least one object the subject can read, forgotten ones included (deleting
     /// every row never makes a type unknown). Another tenant's dynamic type is unknown, exactly
-    /// like one that never existed.
+    /// like one that never existed. Schemas and catalog types are store-wide declarations only
+    /// the operator makes (`register_schema` is refused to a tenant-scoped caller), so they are
+    /// no signal of what another tenant holds.
     pub fn type_known_to(&self, subject: &Subject, type_name: &str) -> KResult<bool> {
         if self.schemas.read().unwrap().get(type_name).is_some()
             || self.catalog_get_type(type_name)?.is_some()

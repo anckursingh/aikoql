@@ -1280,6 +1280,9 @@ fn an_unknown_match_type_is_an_error_and_a_known_empty_one_is_not() {
         let e = ask("globex", &format!("MATCH {theirs} RETURN *")).unwrap_err();
         assert_eq!(shape(e, theirs), never, "{theirs}");
     }
+    // a registered schema counts as known store-wide; that is no signal only because a tenant
+    // can never register one
+    assert!(crate::authz::check_server_wide(Some("acme"), "register_schema").is_err());
     // the streaming query answers the same
     let streamed = crate::tools::query::execute_stream_query(
         &k,

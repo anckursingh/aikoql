@@ -2296,3 +2296,23 @@ fn hard_kill(child: &std::process::Child) {
             .status();
     }
 }
+
+/// AIKOQL-003: stdio refuses an argument a tool does not declare (-32602, INVALID_ARGUMENT),
+/// while the identity a local caller sends is accepted.
+#[test]
+fn an_undeclared_tool_argument_is_invalid_argument_over_stdio() {
+    let db = tmp_db("a003");
+    let mut c = McpClient::start(&db);
+    c.request("initialize", json!({"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "a003", "version": "0"}}));
+    let r = c.request_frame(
+        "tools/call",
+        json!({"name": "health", "arguments": {"no_such_argument": 1}}),
+    );
+    assert_eq!(r["error"]["code"], -32602, "{r}");
+    assert_eq!(r["error"]["data"]["code"], "INVALID_ARGUMENT", "{r}");
+    let ok = c.request_frame(
+        "tools/call",
+        json!({"name": "health", "arguments": {"subject": "me", "roles": ["admin"]}}),
+    );
+    assert!(ok.get("error").is_none(), "{ok}");
+}

@@ -458,7 +458,10 @@ pub(crate) fn validate_args(name: &str, args: &J) -> Result<(), String> {
         };
         let fits = |t: &str| match t {
             "string" => value.is_string(),
-            "integer" => value.is_i64() || value.is_u64(),
+            // JSON Schema: 1.0 is an integer
+            "integer" => {
+                value.is_i64() || value.is_u64() || value.as_f64().is_some_and(|f| f.fract() == 0.0)
+            }
             "number" => value.is_number(),
             "boolean" => value.is_boolean(),
             "object" => value.is_object(),
@@ -731,6 +734,21 @@ pub(crate) fn call_tool(
 
 #[cfg(test)]
 mod aikoql_tool_help_tests {
+    /// Codex review: JSON Schema counts 1.0 as an integer; 1.5 and "1" are not.
+    #[test]
+    fn an_integral_float_is_an_integer_argument() {
+        let ok = |v: serde_json::Value| {
+            super::validate_args(
+                "memory_search",
+                &serde_json::json!({"query": "q", "max_results": v}),
+            )
+        };
+        assert!(ok(serde_json::json!(1.0)).is_ok());
+        assert!(ok(serde_json::json!(3)).is_ok());
+        assert!(ok(serde_json::json!(1.5)).is_err());
+        assert!(ok(serde_json::json!("1")).is_err());
+    }
+
     /// AIKOQL-010: the aikoql tool states the CREATE form it accepts, with an example that parses.
     #[test]
     fn the_aikoql_tool_shows_a_create_example_that_parses() {

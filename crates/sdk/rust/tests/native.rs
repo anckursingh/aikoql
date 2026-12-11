@@ -817,3 +817,29 @@ fn native_conformance_runner_pin() {
         String::from_utf8_lossy(&out.stderr),
     );
 }
+
+/// AIKOQL-003: the native protocol refuses an argument a tool does not declare, as tools/call
+/// does, and the session survives.
+#[test]
+fn an_undeclared_tool_argument_is_invalid_argument() {
+    let Some(bin) = mcp_bin() else { return };
+    let srv = spawn_native(&bin, "conformance");
+    let mut c = RawConn::connect(&srv.addr);
+    c.hello_auth();
+    c.send(
+        1,
+        EXECUTE,
+        json!({"tool": "health", "args": {"no_such_argument": 1}}),
+    );
+    let e = c.recv_expect(ERROR, 1).json();
+    assert_eq!(e["code"], "INVALID_ARGUMENT", "{e}");
+    assert!(
+        e["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("no_such_argument"),
+        "{e}"
+    );
+    c.send(2, PING, json!({}));
+    assert_eq!(c.recv_expect(PING, 2).json()["pong"], true);
+}

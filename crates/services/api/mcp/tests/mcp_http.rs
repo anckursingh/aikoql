@@ -1309,3 +1309,23 @@ fn h041_a_subscription_id_belongs_to_the_principal_that_chose_it() {
     assert_eq!(ev["params"]["id"], json!("shared"), "{ev}");
     assert!(ev.to_string().contains(&koid), "{ev}");
 }
+
+/// AIKOQL-003: HTTP /mcp refuses an argument a tool does not declare (-32602, INVALID_ARGUMENT).
+#[test]
+fn an_undeclared_tool_argument_is_invalid_argument_over_http() {
+    let srv = serve("a003", &[]);
+    let sid = initialize(srv.port);
+    let r = request(
+        srv.port,
+        "POST",
+        &[BEARER, ("Mcp-Session-Id", &sid)],
+        &rpc(
+            2,
+            "tools/call",
+            json!({"name": "health", "arguments": {"no_such_argument": 1}}),
+        ),
+    );
+    let j = r.json();
+    assert_eq!(j["error"]["code"], -32602, "{}", r.body);
+    assert_eq!(j["error"]["data"]["code"], "INVALID_ARGUMENT", "{}", r.body);
+}
