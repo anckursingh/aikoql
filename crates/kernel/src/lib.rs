@@ -32,6 +32,7 @@ pub mod statistics;
 pub mod knowledge {
     pub mod authority;
     pub mod codec;
+    pub mod decimal;
     pub mod definitions;
     pub mod diagnostics;
     pub mod evidence;
