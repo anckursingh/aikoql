@@ -734,6 +734,47 @@ pub(crate) fn call_tool(
 
 #[cfg(test)]
 mod aikoql_tool_help_tests {
+    /// AIKOQL-003: a batch operation is checked as the tool it calls, before any operation runs —
+    /// one bad operation refuses the whole batch, named by its index, never by its value.
+    #[test]
+    fn a_batch_operation_is_checked_as_the_tool_it_calls() {
+        use serde_json::json;
+        let v =
+            |ops: serde_json::Value| super::validate_args("batch", &json!({ "operations": ops }));
+        let ok = json!({"op": "remember", "type_name": "device", "properties": {"d": "1"},
+                        "idempotency_key": "k", "subject": "s", "roles": ["r"], "tenant": "t"});
+        assert_eq!(v(json!([ok.clone()])), Ok(()));
+        // the operation named by "type" when there is no "op"; a $N reference is a string
+        assert_eq!(
+            v(json!([{"type": "relate", "from": "$1.koid", "to": "x", "rel_type": "r"}])),
+            Ok(())
+        );
+        let e =
+            v(json!([ok, {"op": "remember", "type_name": "device", "zz_unknown": "SECRET-77"}]))
+                .unwrap_err();
+        assert!(
+            e.starts_with(
+                "INVALID_ARGUMENT: batch: operation 1: remember: unknown argument 'zz_unknown'"
+            ),
+            "{e}"
+        );
+        assert!(!e.contains("SECRET-77"), "{e}");
+        let e = v(json!([{"op": "supersede", "old": "x", "evidence": "e"}])).unwrap_err();
+        assert!(e.contains("operation 0") && e.contains("'evidence'"), "{e}");
+        assert!(v(json!(["remember"])).unwrap_err().contains("operation 0"));
+        // an operation the batch does not know keeps its own per-operation answer
+        assert_eq!(v(json!([{"op": "frobnicate", "x": 1}])), Ok(()));
+    }
+
+    /// AIKOQL-003: discover_ontology reads `preview`, so the schema declares it.
+    #[test]
+    fn discover_ontology_declares_preview() {
+        assert_eq!(
+            super::validate_args("discover_ontology", &serde_json::json!({"preview": true})),
+            Ok(())
+        );
+    }
+
     /// Codex review: JSON Schema counts 1.0 as an integer; 1.5 and "1" are not.
     #[test]
     fn an_integral_float_is_an_integer_argument() {

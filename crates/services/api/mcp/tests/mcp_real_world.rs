@@ -1915,6 +1915,42 @@ fn batch_ops_inherit_session_identity() {
     );
 }
 
+/// AIKOQL-003: one operation with an argument its tool does not declare refuses the whole batch —
+/// a -32602 INVALID_ARGUMENT naming the operation — and nothing in it is written.
+#[test]
+fn aikoql003_a_batch_with_one_bad_operation_writes_nothing() {
+    let db = tmp_db("batch-strict");
+    let mut c = McpClient::start(&db);
+    c.session_init("batch-strict", "acme");
+    let out = c.call_raw(
+        "batch",
+        &json!({"operations": [
+            {"op": "remember", "type_name": "device", "properties": {"device_id": "ok1"},
+             "idempotency_key": "strict-ok1"},
+            {"op": "remember", "type_name": "device", "properties": {"device_id": "x"},
+             "zz_unknown": "SECRET-VALUE-77"}
+        ]}),
+    );
+    assert_eq!(out["error"]["code"], json!(-32602), "{out}");
+    assert_eq!(
+        out["error"]["data"]["code"],
+        json!("INVALID_ARGUMENT"),
+        "{out}"
+    );
+    let msg = out["error"]["message"].as_str().unwrap_or("");
+    assert!(
+        msg.contains("operation 1") && msg.contains("'zz_unknown'"),
+        "{out}"
+    );
+    assert!(!out.to_string().contains("SECRET-VALUE-77"), "{out}");
+    let got = c.call_raw("get_by_idem", &json!({"key": "strict-ok1"}));
+    let text = got["result"]["content"][0]["text"].as_str().unwrap_or("");
+    assert!(
+        got["result"]["isError"] == true && text.contains("not found"),
+        "the good operation was written: {got}"
+    );
+}
+
 #[test]
 fn replay_relate_through_batch_is_version_idempotent() {
     // F13: re-applying an identical relate on replay re-versions the source
