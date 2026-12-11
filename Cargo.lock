@@ -232,6 +232,7 @@ dependencies = [
  "chacha20poly1305",
  "criterion",
  "hmac 0.12.1",
+ "num-bigint",
  "proptest",
  "rand 0.8.7",
  "regex",
