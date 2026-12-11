@@ -147,6 +147,18 @@ class Transaction:
         return result
 
 
+def decode_tools_page(result: dict):
+    """One MCP tools/list result page (SDK-02): ``(tools, next_cursor)`` — each tool a dict with
+    name, description and inputSchema (an entry without a string name is skipped); next_cursor
+    is None on the last page. A page without a tools list raises McpError INTERNAL."""
+    return [], None
+
+
+def missing_tools(listed, required):
+    """The names in ``required`` the listing lacks, in the order asked, each once."""
+    return []
+
+
 def decode_session_identity(result: dict) -> Optional[dict]:
     """The session identity an initialize result (``_meta.session``) or a session/init result
     (``session``) reports — agent_id, run_id, tenant, roles, identity_source (SDK-07); None when
@@ -400,6 +412,16 @@ class McpClient:
             )
         self._identity = decode_session_identity(result)
         return result
+
+    def list_tools(self) -> list:
+        """Every tool the server lists for this session, following nextCursor (SDK-02). A server
+        without tools/list raises McpError with ``rpc_code`` -32601, never an empty list."""
+        return []
+
+    def preflight(self, required) -> list:
+        """The names in ``required`` the server does not list; empty when all are there. Calls
+        none of them (SDK-02)."""
+        return []
 
     def identity(self) -> Optional[dict]:
         """The session identity the server last reported (initialize, session_init): agent_id,

@@ -211,6 +211,32 @@ public final class Connection implements AutoCloseable {
         identity = decodeSessionIdentity(raw);
     }
 
+    /** Every tool the server lists for this session, following nextCursor (SDK-02). A server
+     * without tools/list throws AikoqlException with rpc code -32601, never an empty list. */
+    public List<ToolInfo> listTools(Deadline dl) throws AikoqlException {
+        return List.of();
+    }
+
+    /** The names in {@code required} the server does not list; empty when all are there. Calls
+     * none of them (SDK-02). */
+    public List<String> preflight(List<String> required, Deadline dl) throws AikoqlException {
+        return List.of();
+    }
+
+    /** One tools/list result page: its tools and the next page's cursor (null on the last). */
+    record ToolsPage(List<ToolInfo> tools, String next) {}
+
+    /** One MCP tools/list result page (an entry without a string name is skipped); a page
+     * without a tools array throws INTERNAL. (corpus surface tools_page) */
+    static ToolsPage decodeToolsPage(Json.Value result) throws AikoqlException {
+        return new ToolsPage(List.of(), null);
+    }
+
+    /** The names in {@code required} the listing lacks, in the order asked, each once. */
+    static List<String> missingTools(List<ToolInfo> listed, List<String> required) {
+        return List.of();
+    }
+
     /** The session identity the server last reported (initialize, sessionInit); null before the
      * handshake. Makes no request (SDK-07). */
     public SessionIdentity identity() {

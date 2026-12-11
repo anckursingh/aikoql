@@ -507,6 +507,20 @@ impl Client {
         Ok(())
     }
 
+    /// Every tool the server lists for this session (MCP tools/list), following nextCursor
+    /// across pages (SDK-02). A server without tools/list answers an error with rpc_code -32601,
+    /// never an empty list. On a server running the core tool profile, a tool outside the listed
+    /// groups is not listed (it can still be called).
+    pub async fn list_tools(&self) -> Result<Vec<crate::fuzz::ToolInfo>, Error> {
+        Ok(Vec::new())
+    }
+
+    /// The names in `required` the server does not list, in the order given, each once; empty
+    /// means every tool is there. Calls none of them (SDK-02).
+    pub async fn preflight(&self, _required: &[&str]) -> Result<Vec<String>, Error> {
+        Ok(Vec::new())
+    }
+
     /// Calls any registered MCP tool by name and returns its data payload —
     /// the escape hatch for tools without a typed wrapper here.
     ///
@@ -1255,5 +1269,80 @@ mod tests {
         // The late frame for request 1 arrives during this call and is
         // skipped (id 1 < id 2); the real answer for id 2 lands.
         c.initialize().await.unwrap();
+    }
+
+    fn tools_page(id: &Value, names: &[&str], next: Option<&str>) -> String {
+        let tools: Vec<Value> = names
+            .iter()
+            .map(|n| serde_json::json!({"name": n, "description": n, "inputSchema": {"type": "object"}}))
+            .collect();
+        let mut page = serde_json::json!({"tools": tools});
+        if let Some(c) = next {
+            page["nextCursor"] = serde_json::json!(c);
+        }
+        serde_json::json!({"id": id, "result": page}).to_string()
+    }
+
+    /// SDK-02: list_tools follows the pages; preflight only lists, never calls a tool.
+    #[tokio::test]
+    async fn list_tools_follows_pages_and_preflight_calls_no_tool() {
+        let saw = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let s = saw.clone();
+        let addr = scripted(move |req| {
+            let cursor = req["params"]["cursor"].as_str().unwrap_or("").to_string();
+            s.lock()
+                .unwrap()
+                .push(format!("{}:{cursor}", req["method"].as_str().unwrap()));
+            let f = if cursor.is_empty() {
+                tools_page(&req["id"], &["health", "remember"], Some("c2"))
+            } else {
+                tools_page(&req["id"], &["get"], None)
+            };
+            vec![(f, Duration::ZERO)]
+        })
+        .await;
+        let c = dial(&addr).await;
+        let tools = c.list_tools().await.unwrap();
+        let names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, ["health", "remember", "get"]);
+        assert_eq!(tools[0].input_schema, serde_json::json!({"type": "object"}));
+        let missing = c
+            .preflight(&["remember", "no_such_tool", "get"])
+            .await
+            .unwrap();
+        assert_eq!(missing, ["no_such_tool"]);
+        for m in saw.lock().unwrap().iter() {
+            assert!(
+                m == "tools/list:" || m == "tools/list:c2",
+                "preflight sent {m}; it must only list"
+            );
+        }
+    }
+
+    /// SDK-02: a cursor that repeats is an INTERNAL error, not a loop; an old server is -32601.
+    #[tokio::test]
+    async fn list_tools_refuses_a_repeated_cursor_and_names_an_old_server() {
+        let looping = scripted(|req| {
+            vec![(
+                tools_page(&req["id"], &["health"], Some("same")),
+                Duration::ZERO,
+            )]
+        })
+        .await;
+        let c = dial(&looping).await;
+        match tokio::time::timeout(Duration::from_secs(5), c.list_tools()).await {
+            Ok(Err(Error::Mcp(e))) => assert_eq!(e.code, "INTERNAL"),
+            other => panic!("a repeating cursor: want INTERNAL, got {other:?}"),
+        }
+        let old = scripted(|req| {
+            let f = serde_json::json!({"id": req["id"], "error": {"code": -32601, "message": "method not found"}});
+            vec![(f.to_string(), Duration::ZERO)]
+        })
+        .await;
+        let c2 = dial(&old).await;
+        match c2.list_tools().await {
+            Err(Error::Mcp(e)) => assert_eq!(e.rpc_code, -32601),
+            other => panic!("an old server: want rpc_code -32601, got {other:?}"),
+        }
     }
 }

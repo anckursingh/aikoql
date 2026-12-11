@@ -18,7 +18,7 @@ pub mod tx;
 pub use client::{Client, SessionParams, Tls, MIN_SERVER_VERSION};
 pub use embedded::Embedded;
 pub use error::{Error, McpError};
-pub use fuzz::SessionIdentity;
+pub use fuzz::{SessionIdentity, ToolInfo};
 pub use tools::{
     FindSimilarParams, KnowledgeObject, Metrics, RememberParams, Remembered, ScoredKO,
 };

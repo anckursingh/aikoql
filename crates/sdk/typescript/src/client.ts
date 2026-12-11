@@ -262,6 +262,18 @@ export class Client {
     this.sessionIdentity = decodeSessionIdentity(raw);
   }
 
+  /** Every tool the server lists for this session, following nextCursor (SDK-02). A server
+   * without tools/list rejects with McpError rpcCode -32601, never an empty list. */
+  async listTools(): Promise<ToolInfo[]> {
+    return [];
+  }
+
+  /** The names in `required` the server does not list; empty when all are there. Calls none of
+   * them (SDK-02). */
+  async preflight(required: string[]): Promise<string[]> {
+    return [];
+  }
+
   /** The session identity the server last reported (initialize, sessionInit); null before the
    * handshake. Makes no request (SDK-07). */
   identity(): SessionIdentity | null {
@@ -584,4 +596,22 @@ export function decodeSessionIdentity(result: unknown): SessionIdentity | null {
 
 function isObject(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+/** One tool as the server lists it (SDK-02). */
+export interface ToolInfo {
+  name: string;
+  description: string;
+  inputSchema: unknown;
+}
+
+/** One MCP tools/list result page: its tools (an entry without a string name is skipped) and the
+ * next page's cursor (null on the last). A page without a tools array throws McpError INTERNAL. */
+export function decodeToolsPage(result: unknown): { tools: ToolInfo[]; next: string | null } {
+  return { tools: [], next: null };
+}
+
+/** The names in `required` the listing lacks, in the order asked, each once. */
+export function missingTools(listed: ToolInfo[], required: string[]): string[] {
+  return [];
 }

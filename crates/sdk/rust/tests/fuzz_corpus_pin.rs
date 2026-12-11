@@ -8,19 +8,20 @@
 
 use aikoql_sdk::fuzz::{
     classify_id, decode_notify, decode_response, decode_session_identity, decode_tool_envelope,
-    parse_version, Corr, RpcResponse,
+    decode_tools_page, missing_tools, parse_version, Corr, RpcResponse, ToolInfo,
 };
 use serde_json::{json, Value};
 
-const CASE_IDS: [&str; 42] = [
+const CASE_IDS: [&str; 50] = [
     "corp-v01", "corp-v02", "corp-v03", "corp-v04", "corp-v05", "corp-e01", "corp-e02", "corp-e03",
     "corp-e04", "corp-e05", "corp-r01", "corp-r02", "corp-n01", "corp-s01", "corp-s02", "corp-s03",
     "corp-c01", "corp-c02", "corp-c03", "corp-c04", "corp-t01", "corp-t02", "corp-t03", "corp-t04",
     "corp-t05", "corp-t06", "corp-t07", "corp-t08", "corp-t09", "corp-t10", "corp-t11", "corp-t12",
     "corp-e06", "corp-k01", "corp-k02", "corp-k03", "corp-k04", "corp-k05", "corp-i01", "corp-i02",
-    "corp-i03", "corp-i04",
+    "corp-i03", "corp-i04", "corp-p01", "corp-p02", "corp-p03", "corp-p04", "corp-p05", "corp-f01",
+    "corp-f02", "corp-f03",
 ];
-const SURFACES: [&str; 9] = [
+const SURFACES: [&str; 11] = [
     "version",
     "rpc_error",
     "response_id",
@@ -30,6 +31,8 @@ const SURFACES: [&str; 9] = [
     "tool_envelope",
     "rpc_codes",
     "identity",
+    "tools_page",
+    "preflight",
 ];
 
 /// The §16 stream the notify verdicts run against (the client loop's
@@ -107,6 +110,41 @@ fn evaluate(surface: &str, input: &Value) -> Value {
                 Err(aikoql_sdk::Error::Mcp(e)) => json!({"verdict": "error", "code": e.code}),
                 Err(_) => json!({"verdict": "malformed"}),
             }
+        }
+        "tools_page" => {
+            // decode_tools_page — one page of Client::list_tools
+            let result: Value =
+                serde_json::from_str(input.as_str().expect("result input is a string"))
+                    .expect("the result is JSON");
+            match decode_tools_page(&result) {
+                Ok((tools, next)) => json!({
+                    "names": tools.iter().map(|t| t.name.clone()).collect::<Vec<_>>(),
+                    "next": next,
+                }),
+                Err(_) => json!("malformed"),
+            }
+        }
+        "preflight" => {
+            // missing_tools — Client::preflight's verdict over a listing
+            let names = |k: &str| -> Vec<String> {
+                input[k]
+                    .as_array()
+                    .expect("a names list")
+                    .iter()
+                    .map(|n| n.as_str().expect("a name").to_string())
+                    .collect()
+            };
+            let listed: Vec<ToolInfo> = names("listed")
+                .into_iter()
+                .map(|name| ToolInfo {
+                    name,
+                    description: String::new(),
+                    input_schema: Value::Null,
+                })
+                .collect();
+            let required = names("required");
+            let required: Vec<&str> = required.iter().map(String::as_str).collect();
+            json!(missing_tools(&listed, &required))
         }
         other => panic!("unknown surface {other}"),
     }

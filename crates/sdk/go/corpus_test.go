@@ -28,6 +28,8 @@ var corpusCaseIDs = []string{
 	"corp-t07", "corp-t08", "corp-t09", "corp-t10", "corp-t11", "corp-t12",
 	"corp-e06", "corp-k01", "corp-k02", "corp-k03", "corp-k04", "corp-k05",
 	"corp-i01", "corp-i02", "corp-i03", "corp-i04",
+	"corp-p01", "corp-p02", "corp-p03", "corp-p04", "corp-p05",
+	"corp-f01", "corp-f02", "corp-f03",
 }
 
 // The frozen §16 surfaces.
@@ -35,6 +37,7 @@ var corpusSurfaces = map[string]bool{
 	"version": true, "rpc_error": true, "response_id": true,
 	"nonfinite": true, "notify": true, "correlation": true,
 	"tool_envelope": true, "rpc_codes": true, "identity": true,
+	"tools_page": true, "preflight": true,
 }
 
 // The §16 stream the notify verdicts run against (the Go loop's
@@ -134,6 +137,43 @@ func corpusEvaluate(surface string, input json.RawMessage) (string, error) {
 			"verdict": "yield",
 			"pair":    map[string]any{"stream_id": sid, "done": done},
 		})
+		return string(out), err
+	case "tools_page":
+		var result string
+		if err := json.Unmarshal(input, &result); err != nil {
+			return "", err
+		}
+		tools, next, err := decodeToolsPage(json.RawMessage(result))
+		if err != nil {
+			return `"malformed"`, nil
+		}
+		names := []string{}
+		for _, t := range tools {
+			names = append(names, t.Name)
+		}
+		var nextV any
+		if next != "" {
+			nextV = next
+		}
+		out, err := json.Marshal(map[string]any{"names": names, "next": nextV})
+		return string(out), err
+	case "preflight":
+		var in struct {
+			Listed   []string `json:"listed"`
+			Required []string `json:"required"`
+		}
+		if err := json.Unmarshal(input, &in); err != nil {
+			return "", err
+		}
+		var listed []ToolInfo
+		for _, n := range in.Listed {
+			listed = append(listed, ToolInfo{Name: n})
+		}
+		missing := missingTools(listed, in.Required)
+		if missing == nil {
+			missing = []string{}
+		}
+		out, err := json.Marshal(missing)
 		return string(out), err
 	case "identity":
 		var result string

@@ -37,11 +37,14 @@ class CorpusPinTest {
             "corp-t01", "corp-t02", "corp-t03", "corp-t04", "corp-t05", "corp-t06",
             "corp-t07", "corp-t08", "corp-t09", "corp-t10", "corp-t11", "corp-t12",
             "corp-e06", "corp-k01", "corp-k02", "corp-k03", "corp-k04", "corp-k05",
-            "corp-i01", "corp-i02", "corp-i03", "corp-i04");
+            "corp-i01", "corp-i02", "corp-i03", "corp-i04",
+            "corp-p01", "corp-p02", "corp-p03", "corp-p04", "corp-p05",
+            "corp-f01", "corp-f02", "corp-f03");
 
     private static final Set<String> SURFACES = Set.of(
             "version", "rpc_error", "response_id", "nonfinite", "notify", "correlation",
-            "tool_envelope", "rpc_codes", "identity");
+            "tool_envelope", "rpc_codes", "identity",
+            "tools_page", "preflight");
 
     private static Path repoRoot() {
         Path dir = Path.of(System.getProperty("user.dir")).toAbsolutePath();
@@ -124,6 +127,29 @@ class CorpusPinTest {
                 long want = (long) ((Json.Num) Json.dotGet(input, "want")).v();
                 long got = (long) ((Json.Num) Json.dotGet(input, "got")).v();
                 return corrName(Connection.classifyID(want, got));
+            }
+            case "tools_page" -> {
+                try {
+                    Connection.ToolsPage page =
+                            Connection.decodeToolsPage(Json.parse(((Json.Str) input).v()));
+                    Map<String, Object> m = new LinkedHashMap<>();
+                    m.put("names", page.tools().stream().map(ToolInfo::name).toList());
+                    m.put("next", page.next());
+                    return m;
+                } catch (AikoqlException e) {
+                    return "malformed";
+                }
+            }
+            case "preflight" -> {
+                List<ToolInfo> listed = new java.util.ArrayList<>();
+                for (Json.Value n : ((Json.Arr) Json.dotGet(input, "listed")).items) {
+                    listed.add(new ToolInfo(((Json.Str) n).v(), "", null));
+                }
+                List<String> required = new java.util.ArrayList<>();
+                for (Json.Value n : ((Json.Arr) Json.dotGet(input, "required")).items) {
+                    required.add(((Json.Str) n).v());
+                }
+                return Connection.missingTools(listed, required);
             }
             case "identity" -> {
                 // Connection.decodeSessionIdentity — what Connection.identity() returns

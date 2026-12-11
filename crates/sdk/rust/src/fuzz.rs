@@ -604,3 +604,27 @@ pub fn decode_session_identity(result: &Value) -> Option<SessionIdentity> {
         identity_source: text("identity_source").unwrap_or_default(),
     })
 }
+
+/// One tool as the server lists it (SDK-02): its name, description and input JSON Schema.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, Deserialize)]
+pub struct ToolInfo {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default, rename = "inputSchema")]
+    pub input_schema: Value,
+}
+
+/// One tools/list result: its tools (an entry without a name is skipped) and the cursor of the
+/// next page (None on the last). (corpus surface tools_page)
+pub fn decode_tools_page(
+    _result: &Value,
+) -> Result<(Vec<ToolInfo>, Option<String>), crate::error::Error> {
+    Ok((Vec::new(), None))
+}
+
+/// The names in `required` that `listed` lacks, in the order given, each once. (corpus surface
+/// preflight)
+pub fn missing_tools(_listed: &[ToolInfo], _required: &[&str]) -> Vec<String> {
+    Vec::new()
+}

@@ -295,3 +295,44 @@ test(
 function isCode(e: unknown, code: string): boolean {
   return e instanceof McpError && e.code === code;
 }
+
+test(
+  "lists the server's tools and preflights without calling them (SDK-02)",
+  {
+    skip:
+      process.env.AIKOQL_MCP_BIN === undefined
+        ? "AIKOQL_MCP_BIN not set — real-server integration test skipped"
+        : false,
+  },
+  async (t) => {
+    const probe = net.createServer();
+    await new Promise<void>((resolve, reject) => {
+      probe.once("error", reject);
+      probe.listen(0, "127.0.0.1", resolve);
+    });
+    const port = (probe.address() as net.AddressInfo).port;
+    await new Promise<void>((resolve) => probe.close(() => resolve()));
+    const addr = `127.0.0.1:${port}`;
+    const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "sdk02-test-"));
+    t.after(() => {
+      void fs.promises.rm(dir, { recursive: true, force: true }).catch(() => {});
+    });
+    const stop = await startRealServerOn(process.env.AIKOQL_MCP_BIN!, addr, path.join(dir, "kb"));
+    t.after(stop);
+    const c = await Client.dial(addr);
+    t.after(() => c.close().catch(() => {}));
+    c.withToken("s3cret");
+    await c.initialize();
+    const tools = await c.listTools();
+    const names = tools.map((x) => x.name);
+    assert.ok(names.length >= 50 && new Set(names).size === names.length, `${names.length} tools`);
+    for (const x of tools) {
+      assert.equal((x.inputSchema as { type?: string }).type, "object", x.name);
+      assert.ok(x.description, x.name);
+    }
+    assert.deepEqual(await c.preflight(["health", "remember", "no_such_tool_sdk02"]), ["no_such_tool_sdk02"]);
+    const id = c.identity();
+    assert.equal(id?.tenant, "acme");
+    assert.equal(id?.identity_source, "token");
+  },
+);

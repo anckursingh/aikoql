@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { classifyID, decodeSessionIdentity, decodeToolEnvelope, parseVersion, rpcError, streamNotify } from "../src/client.ts";
+import { classifyID, decodeSessionIdentity, decodeToolEnvelope, decodeToolsPage, missingTools, parseVersion, rpcError, streamNotify } from "../src/client.ts";
 import { McpError } from "../src/error.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -26,8 +26,10 @@ const CASE_IDS = [
   "corp-t07", "corp-t08", "corp-t09", "corp-t10", "corp-t11", "corp-t12",
   "corp-e06", "corp-k01", "corp-k02", "corp-k03", "corp-k04", "corp-k05",
   "corp-i01", "corp-i02", "corp-i03", "corp-i04",
+  "corp-p01", "corp-p02", "corp-p03", "corp-p04", "corp-p05",
+  "corp-f01", "corp-f02", "corp-f03",
 ];
-const SURFACES = ["version", "rpc_error", "response_id", "nonfinite", "notify", "correlation", "tool_envelope", "rpc_codes", "identity"];
+const SURFACES = ["version", "rpc_error", "response_id", "nonfinite", "notify", "correlation", "tool_envelope", "rpc_codes", "identity", "tools_page", "preflight"];
 
 function load(): { cases: Array<{ id: string; surface: string; input: unknown; expected: Record<string, unknown> }> } {
   let raw: string;
@@ -77,6 +79,19 @@ function classify(surface: string, input: unknown): unknown {
     case "correlation": {
       const pair = input as { want: number; got: number };
       return classifyID(pair.want, pair.got);
+    }
+    case "tools_page": {
+      try {
+        const { tools, next } = decodeToolsPage(JSON.parse(input as string));
+        return { names: tools.map((t) => t.name), next };
+      } catch (e) {
+        if (e instanceof McpError) return "malformed";
+        throw e;
+      }
+    }
+    case "preflight": {
+      const p = input as { listed: string[]; required: string[] };
+      return missingTools(p.listed.map((name) => ({ name, description: "", inputSchema: {} })), p.required);
     }
     case "identity":
       // decodeSessionIdentity (client.ts) — what Client.identity() returns
