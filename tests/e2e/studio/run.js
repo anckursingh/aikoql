@@ -180,6 +180,11 @@ async function main() {
     ok('Explain reacts', await page.evaluate(() => document.getElementById('query-results').innerText.length > 0));
     await page.click('[data-click="streamQuery"]'); await page.waitForTimeout(1200);
     ok('Chunked view renders chunks', await page.evaluate(() => /Chunk/.test(document.getElementById('query-results').innerText)));
+    // an unknown type is a 400 UNKNOWN_ONTOLOGY_CONCEPT: the error names it and points at discovery, as text, not as escaped markup
+    await page.evaluate(() => window.__cmSetValue('MATCH NoSuchTypeAnywhere RETURN *'));
+    await page.click('[data-click="runQuery"]'); await page.waitForTimeout(900);
+    const unknownOut = await page.innerText('#query-results').catch(() => '');
+    ok('Run: an unknown type points at Auto-Discover', /UNKNOWN_ONTOLOGY_CONCEPT/.test(unknownOut) && /run Ontology → Auto-Discover/.test(unknownOut) && !/<div/.test(unknownOut), unknownOut);
     await page.click('#query-editor .cm-content');
     await page.keyboard.press('Control+A'); await page.keyboard.type('MAT'); await page.keyboard.press('Control+Space');
     await page.waitForSelector('.cm-tooltip-autocomplete li', { timeout: 3000 }).catch(() => {});
