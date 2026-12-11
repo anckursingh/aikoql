@@ -82,6 +82,7 @@ five fields** — a mapped error must never lose its code.
 | INTERNAL | no | server internal error |
 | PROTOCOL_ERROR | no | peer violated the protocol |
 | DATA_CORRUPTION | no | stored data failed integrity checks |
+| UNKNOWN_ONTOLOGY_CONCEPT | no | the query names a type or class the caller cannot see (none exists, or none it may read) |
 
 Retryable codes are the only ones an SDK may retry automatically, and
 only with backoff; a retried operation must be safe against

@@ -84,6 +84,12 @@
       "message": "Stored data failed integrity checks.",
       "retryable": false,
       "suggestion": "Restore from backup; surface the affected object."
+    },
+    {
+      "code": "UNKNOWN_ONTOLOGY_CONCEPT",
+      "message": "The query names a type or class the caller cannot see: none exists, or none it may read.",
+      "retryable": false,
+      "suggestion": "Check the name; discover or register the type, or query as a principal that can read it."
     }
   ]
 }
