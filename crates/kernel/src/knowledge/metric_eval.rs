@@ -166,6 +166,7 @@ pub fn evaluate(
         types,
         env,
         zone: m.time.as_ref().map(|t| t.timezone.as_str()),
+        rates: HashMap::new(),
         warnings: Vec::new(),
     };
     let mut kept: Vec<&MetricRow> = Vec::with_capacity(rows.len());
@@ -205,6 +206,8 @@ struct Ev<'e> {
     env: &'e EvalEnv<'e>,
     /// The metric's time zone, for `time_bucket`.
     zone: Option<&'e str>,
+    /// Rates already looked up, by (table, from, to).
+    rates: HashMap<(String, String, String), Decimal>,
     warnings: Vec<EvalWarning>,
 }
 
@@ -541,8 +544,73 @@ impl Ev<'_> {
                     MetricValue::Date(date_start(day, grain)?)
                 })
             }
+            (
+                "convert_currency",
+                [amount, MetricExpr::Literal {
+                    value: Literal::Text(to),
+                    ..
+                }, MetricExpr::Literal {
+                    value: Literal::Text(table),
+                    ..
+                }],
+            ) => {
+                let from = self.ty(amount)?.currency.ok_or_else(|| {
+                    EvalError::NotChecked("convert_currency of an untagged amount".into())
+                })?;
+                let v = self.eval(amount, at)?;
+                if v == MetricValue::Null || from == *to {
+                    return Ok(v);
+                }
+                let r = self.rate(table, &from, to)?;
+                match v {
+                    MetricValue::Float(f) => float(f * r.to_f64()),
+                    v => {
+                        let a = exact(&v)
+                            .ok_or_else(|| EvalError::NotChecked("convert_currency".into()))?;
+                        Ok(MetricValue::Decimal(a.mul(&r).map_err(overflow)?))
+                    }
+                }
+            }
             _ => Err(EvalError::NotChecked(function.to_string())),
         }
+    }
+
+    /// The one rate from `from` to `to` in `table` (R6): never an inverse, never through a
+    /// third currency.
+    fn rate(&mut self, table: &str, from: &str, to: &str) -> Result<Decimal, EvalError> {
+        let key = (table.to_string(), from.to_string(), to.to_string());
+        if let Some(r) = self.rates.get(&key) {
+            return Ok(*r);
+        }
+        let fail = |problem| EvalError::Rates {
+            table: table.to_string(),
+            from: from.to_string(),
+            to: to.to_string(),
+            problem,
+        };
+        let rows = self
+            .env
+            .rate_tables
+            .and_then(|t| t.get(table))
+            .ok_or_else(|| fail("no rate table"))?;
+        let text = |p: &PropertyMap, k: &str, want: &str| matches!(p.get(k), Some(Value::Text(t)) if t == want);
+        let mut found = rows
+            .iter()
+            .filter(|p| text(p, "from_currency", from) && text(p, "to_currency", to));
+        let row = found.next().ok_or_else(|| fail("no rate for this pair"))?;
+        if found.next().is_some() {
+            return Err(fail("more than one rate for this pair"));
+        }
+        let r = match row.get("rate") {
+            Some(Value::Int(i)) => Some(Decimal::from_i64(*i)),
+            Some(Value::Float(f)) => Decimal::from_f64(*f).ok(),
+            Some(Value::Text(t)) => Decimal::parse(t).ok(),
+            _ => None,
+        }
+        .filter(|r| !r.is_zero() && !r.is_negative())
+        .ok_or_else(|| fail("a rate that is not a positive number"))?;
+        self.rates.insert(key, r);
+        Ok(r)
     }
 }
 
