@@ -805,4 +805,51 @@ mod tcp_auth_tests {
             "tenant B must not read tenant A's KO: {r}"
         );
     }
+
+    // ---- AIKOQL-011: an unknown tool is the caller's error, with a stable code ------------------
+
+    #[test]
+    fn an_unknown_tool_is_invalid_params_with_a_stable_code_never_internal() {
+        let addr = spawn_server(&["adm:acme:admin", "view:acme:viewer"]);
+        for token in ["adm", "view"] {
+            let mut c = TcpClient::connect(addr);
+            assert!(c.init(token).get("error").is_none());
+            let r = c.call("this_tool_does_not_exist", json!({}));
+            assert_eq!(r["error"]["code"], -32602, "{token}: {r}");
+            assert_eq!(r["error"]["data"]["code"], "UNKNOWN_TOOL", "{token}: {r}");
+            assert!(
+                r.get("result").is_none(),
+                "no tool envelope for an unknown name: {r}"
+            );
+            assert!(!r.to_string().contains("INTERNAL"), "{r}");
+            // a real tool still runs
+            let h = c.call("health", json!({}));
+            assert_eq!(h["result"]["isError"], false, "{token}: {h}");
+        }
+    }
+
+    #[test]
+    fn a_denied_tool_keeps_its_denial_and_a_protocol_error_names_its_code() {
+        let addr = spawn_server(&["view:acme:viewer"]);
+        let mut c = TcpClient::connect(addr);
+        assert!(c.init("view").get("error").is_none());
+        // a viewer may not write: the refusal is a denial, not an unknown tool
+        let r = c.call("remember", json!({"content": "x", "ko_type": "Note"}));
+        let code = r["error"]["data"]["code"].as_str().unwrap_or("");
+        assert_eq!(code, "ACCESS_DENIED", "{r}");
+        assert_eq!(r["error"]["code"], -32001, "{r}");
+    }
+
+    #[test]
+    fn every_listed_tool_and_tools_more_is_known() {
+        let listed = crate::tool_registry::tools_list();
+        for t in listed["tools"].as_array().unwrap() {
+            let name = t["name"].as_str().unwrap();
+            assert!(crate::tool_registry::is_known_tool(name), "{name}");
+        }
+        assert!(crate::tool_registry::is_known_tool("tools_more"));
+        for bad in ["", "tools/list", "Health", "health ", "no_such_tool"] {
+            assert!(!crate::tool_registry::is_known_tool(bad), "{bad:?}");
+        }
+    }
 }

@@ -398,6 +398,11 @@ pub(crate) fn tool_batch(k: &Kernel, args: &J, db_path: &str) -> Result<J, Strin
     }
     Ok(json!({"results": results, "count": results.len()}))
 }
+/// RED stub (AIKOQL-011): replaced by the registry-derived set in the fix.
+pub(crate) fn is_known_tool(_name: &str) -> bool {
+    true
+}
+
 pub(crate) fn call_tool(
     k: &Kernel,
     name: &str,
