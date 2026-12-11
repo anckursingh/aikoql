@@ -416,7 +416,11 @@ impl Ev<'_> {
         rows: &[&MetricRow],
         kind: &Kind,
     ) -> Result<MetricValue, EvalError> {
-        let mut vals = Vec::with_capacity(rows.len());
+        // COUNT and COUNT DISTINCT keep no values: a distinct value is moved into the set as it
+        // is read, so the memory budget stops the scan rather than a full copy of the group
+        let mut vals = Vec::new();
+        let mut counted = 0usize;
+        let mut distinct = Distinct::default();
         for r in rows {
             if let Some(f) = filter {
                 if self.eval(f, Scope::Row(r))? != MetricValue::Bool(true) {
@@ -425,16 +429,20 @@ impl Ev<'_> {
             }
             match self.eval(arg, Scope::Row(r))? {
                 MetricValue::Null => {}
-                v => vals.push(v),
+                v => match func {
+                    AggFunc::Count => counted += 1,
+                    AggFunc::CountDistinct => distinct.add(v, self.env.distinct_budget_bytes)?,
+                    _ => vals.push(v),
+                },
             }
         }
-        let n = vals.len();
         if func == AggFunc::Count {
-            return Ok(MetricValue::Int(n as i64));
+            return Ok(MetricValue::Int(counted as i64));
         }
         if func == AggFunc::CountDistinct {
-            return self.count_distinct(&vals);
+            return Ok(MetricValue::Int(distinct.seen.len() as i64));
         }
+        let n = vals.len();
         if n == 0 {
             return Ok(MetricValue::Null);
         }
@@ -500,46 +508,6 @@ impl Ev<'_> {
             }
             AggFunc::Count | AggFunc::CountDistinct => unreachable!("returned above"),
         }
-    }
-
-    fn count_distinct(&self, vals: &[MetricValue]) -> Result<MetricValue, EvalError> {
-        #[derive(PartialEq, Eq, Hash)]
-        enum Key {
-            Num(i128, u32),
-            Float(u64),
-            Text(String),
-            Bool(bool),
-            Day(i64),
-            At(Instant),
-        }
-        let mut seen: HashSet<Key> = HashSet::new();
-        let mut bytes = 0usize;
-        for v in vals {
-            let key = match v {
-                MetricValue::Int(i) => {
-                    let (m, s) = Decimal::from_i64(*i).key();
-                    Key::Num(m, s)
-                }
-                MetricValue::Decimal(d) => {
-                    let (m, s) = d.key();
-                    Key::Num(m, s)
-                }
-                MetricValue::Float(f) => Key::Float(f.to_bits()),
-                MetricValue::Text(t) => Key::Text(t.clone()),
-                MetricValue::Bool(b) => Key::Bool(*b),
-                MetricValue::Date(d) => Key::Day(*d),
-                MetricValue::Timestamp(t) => Key::At(*t),
-                MetricValue::Null => continue,
-            };
-            let size = 64 + if let Key::Text(t) = &key { t.len() } else { 0 };
-            if seen.insert(key) {
-                bytes += size;
-                if bytes > self.env.distinct_budget_bytes {
-                    return Err(EvalError::DistinctBudget);
-                }
-            }
-        }
-        Ok(MetricValue::Int(seen.len() as i64))
     }
 
     fn call(
@@ -650,6 +618,58 @@ impl Ev<'_> {
         .ok_or_else(|| fail("a rate that is not a positive number"))?;
         self.rates.insert(key, r);
         Ok(r)
+    }
+}
+
+/// The values COUNT DISTINCT has seen, by exact value (`1.5` and `1.50` are one), and what they
+/// hold in memory: 64 bytes each plus a text's length.
+#[derive(Default)]
+struct Distinct {
+    seen: HashSet<DistinctKey>,
+    bytes: usize,
+}
+
+#[derive(PartialEq, Eq, Hash)]
+enum DistinctKey {
+    Num(i128, u32),
+    Float(u64),
+    Text(String),
+    Bool(bool),
+    Day(i64),
+    At(Instant),
+}
+
+impl Distinct {
+    fn add(&mut self, v: MetricValue, budget: usize) -> Result<(), EvalError> {
+        let key = match v {
+            MetricValue::Int(i) => {
+                let (m, s) = Decimal::from_i64(i).key();
+                DistinctKey::Num(m, s)
+            }
+            MetricValue::Decimal(d) => {
+                let (m, s) = d.key();
+                DistinctKey::Num(m, s)
+            }
+            MetricValue::Float(f) => DistinctKey::Float(f.to_bits()),
+            MetricValue::Text(t) => DistinctKey::Text(t),
+            MetricValue::Bool(b) => DistinctKey::Bool(b),
+            MetricValue::Date(d) => DistinctKey::Day(d),
+            MetricValue::Timestamp(t) => DistinctKey::At(t),
+            MetricValue::Null => return Ok(()),
+        };
+        let size = 64
+            + if let DistinctKey::Text(t) = &key {
+                t.len()
+            } else {
+                0
+            };
+        if self.seen.insert(key) {
+            self.bytes += size;
+            if self.bytes > budget {
+                return Err(EvalError::DistinctBudget);
+            }
+        }
+        Ok(())
     }
 }
 
