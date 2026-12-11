@@ -29,6 +29,7 @@ from aikoql.mcp_client import (
     McpError,
     _parse_version,
 )
+from scripted import tool_result
 
 
 class FakeSock:
@@ -87,7 +88,7 @@ def ok_envelope(data):
     """A respond() that answers any request with the tool envelope."""
     def respond(req):
         return [{"id": req.get("id"),
-                 "result": {"content": [{"text": json.dumps(data)}]}}]
+                 "result": tool_result(data)}]
     return respond
 
 
@@ -353,7 +354,7 @@ class ProtocolMachine(RuleBasedStateMachine):
     def protocol_stale_id(self):
         self.responder = lambda req: [
             {"id": (req.get("id") or 0) - 1, "result": {}},
-            {"id": req.get("id"), "result": {"ok": True, "data": {}}}]
+            {"id": req.get("id"), "result": tool_result({"ok": True, "data": {}})}]
         self.client.get("x")  # the stale id is skipped, the real one lands
 
     @rule()
@@ -378,7 +379,7 @@ class ProtocolMachine(RuleBasedStateMachine):
     def protocol_malformed_frame(self):
         self.responder = lambda req: [
             "garbage",
-            {"id": req.get("id"), "result": {"ok": True, "data": {}}}]
+            {"id": req.get("id"), "result": tool_result({"ok": True, "data": {}})}]
         self.client.get("x")  # garbage is skipped, never misread
 
     # -- failure legs ---------------------------------------------------

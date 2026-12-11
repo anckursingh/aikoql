@@ -18,16 +18,14 @@ from aikoql import McpError, Pool
 from aikoql.mcp_client import McpClient
 
 from conftest import restartable_server
-from scripted import ScriptedServer
+from scripted import ScriptedServer, tool_result
 
 
 def _envelope(rid, data):
     return {
         "jsonrpc": "2.0",
         "id": rid,
-        "result": {
-            "content": [{"type": "text", "text": json.dumps({"ok": True, "data": data})}]
-        },
+        "result": tool_result({"ok": True, "data": data}),
     }
 
 

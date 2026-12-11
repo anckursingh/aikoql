@@ -510,42 +510,32 @@ export async function withDeadline<T>(
   }
 }
 
-/** The tools/call result frame's payload: the first content text block. */
+/** The tools/call result frame's payload. The frame's isError decides failure, never the
+ * payload's own field names (SDK-03): a success is the first text block whole; a failure is the
+ * server's {ok: false, error: {...}} envelope as McpError, or INTERNAL when the text is not that
+ * envelope. The failed answer's text is kept as `McpError.raw`. */
 export function decodeToolEnvelope(name: string, result: unknown): unknown {
-  const raw = result as { content?: Array<{ text?: string }> };
+  const raw = result as { content?: Array<{ text?: string }>; isError?: unknown };
   const text = raw?.content?.[0]?.text ?? "";
-  let payload: Record<string, unknown>;
+  if (raw?.isError === true) {
+    let e: { code?: string; message?: string; retryable?: boolean; suggestion?: string; leader?: string } | undefined;
+    try {
+      const parsed = JSON.parse(text) as { error?: unknown };
+      if (parsed !== null && typeof parsed.error === "object" && parsed.error !== null) {
+        e = parsed.error as typeof e;
+      }
+    } catch {
+      // not the error envelope: an INTERNAL failure below
+    }
+    const err = e
+      ? new McpError(e.code || "INTERNAL", e.message ?? "", e.retryable ?? false, e.suggestion ?? "", e.leader)
+      : new McpError("INTERNAL", `tool ${name} failed without an error envelope`, false, "");
+    err.raw = text;
+    throw err;
+  }
   try {
-    payload = JSON.parse(text) as Record<string, unknown>;
+    return JSON.parse(text) as unknown;
   } catch (e) {
     throw McpError.json(String(e));
   }
-  // Mirrors the Python SDK: an absent "ok" means success; the "data"
-  // field, when present, wraps the payload.
-  if (payload["ok"] === false) {
-    if (payload["error"] !== undefined) {
-      const e = payload["error"] as {
-        code?: string;
-        message?: string;
-        retryable?: boolean;
-        suggestion?: string;
-        leader?: string;
-      };
-      throw new McpError(
-        e.code ?? "INTERNAL",
-        e.message ?? "",
-        e.retryable ?? false,
-        e.suggestion ?? "",
-        e.leader,
-      );
-    }
-    throw new McpError(
-      "INTERNAL",
-      `tool ${name} failed without an error envelope`,
-      false,
-      "",
-    );
-  }
-  if (payload["data"] !== undefined) return payload["data"];
-  return payload;
 }

@@ -693,9 +693,11 @@ func (c *Client) callTool(ctx context.Context, name string, arguments any) (json
 	return decodeToolEnvelope(name, raw)
 }
 
-// decodeToolEnvelope decodes the MCP tools/call envelope: the first content
-// text block carries the tool's own {ok, data, error} payload (the name is
-// only used in error text). (FuzzDecodeToolEnvelope.)
+// decodeToolEnvelope decodes the MCP tools/call result (the name is only used in error text).
+// The frame's isError decides failure, never the payload's own field names (SDK-03): a success is
+// the first text block whole; a failure is the server's {ok:false, error:{...}} envelope as an
+// *McpError, or INTERNAL when the text is not that envelope, the raw text kept either way.
+// (FuzzDecodeToolEnvelope, corpus surface tool_envelope.)
 func decodeToolEnvelope(name string, raw json.RawMessage) (json.RawMessage, error) {
 	var env struct {
 		Content []struct {
@@ -710,24 +712,22 @@ func decodeToolEnvelope(name string, raw json.RawMessage) (json.RawMessage, erro
 	if len(env.Content) > 0 {
 		text = env.Content[0].Text
 	}
-	var data struct {
-		OK    *bool           `json:"ok"`
-		Data  json.RawMessage `json:"data"`
-		Error *McpError       `json:"error"`
-	}
-	if err := json.Unmarshal([]byte(text), &data); err != nil {
-		return nil, fmt.Errorf("aikoql: %s payload: %w", name, err)
-	}
-	// Mirrors the Python SDK: an absent "ok" means success; the "data"
-	// field, when present, wraps the payload.
-	if data.OK != nil && !*data.OK {
-		if data.Error != nil {
-			return nil, fmt.Errorf("aikoql: %s: %w", name, data.Error)
+	if env.IsError {
+		var failed struct {
+			Error *McpError `json:"error"`
 		}
-		return nil, &McpError{Code: "INTERNAL", Message: fmt.Sprintf("tool %s failed without an error envelope", name)}
+		e := &McpError{Code: CodeInternal, Message: fmt.Sprintf("tool %s failed without an error envelope", name)}
+		if json.Unmarshal([]byte(text), &failed) == nil && failed.Error != nil {
+			e = failed.Error
+			if e.Code == "" {
+				e.Code = CodeInternal
+			}
+		}
+		e.Raw = json.RawMessage(text)
+		return nil, fmt.Errorf("aikoql: %s: %w", name, e)
 	}
-	if len(data.Data) > 0 {
-		return data.Data, nil
+	if !json.Valid([]byte(text)) {
+		return nil, fmt.Errorf("aikoql: %s payload is not JSON", name)
 	}
 	return json.RawMessage(text), nil
 }

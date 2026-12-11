@@ -432,6 +432,7 @@ impl Client {
                     retryable: false,
                     suggestion: String::new(),
                     leader: None,
+                    raw: None,
                 }));
             }
             return Ok(env.get("data").cloned().unwrap_or(env));
@@ -617,6 +618,7 @@ async fn native_send(
             retryable: false,
             suggestion: String::new(),
             leader: None,
+            raw: None,
         }));
     }
     let header = nat::header_bytes(0, request_id, msg_type, payload.len() as u32);
@@ -662,6 +664,7 @@ async fn native_recv(io: &mut Io) -> Result<(u16, u64, Vec<u8>), Error> {
                 retryable: false,
                 suggestion: String::new(),
                 leader: None,
+                raw: None,
             }),
             other => Error::Io(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
@@ -893,7 +896,8 @@ mod tests {
     }
 
     fn tool_result(id: &Value, data: Value) -> String {
-        let text = serde_json::to_string(&serde_json::json!({"ok": true, "data": data})).unwrap();
+        // as the server writes a success: the bare data, isError false (SDK-03)
+        let text = data.to_string();
         serde_json::json!({"id": id, "result": {"content": [{"text": text}], "isError": false}})
             .to_string()
     }

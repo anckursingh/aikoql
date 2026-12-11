@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent / "python"))
 from aikoql import McpClient, McpError
 from aikoql.mcp_client import MIN_SERVER_VERSION
 
-from scripted import ScriptedServer
+from scripted import ScriptedServer, tool_result
 
 
 def _init(req):
@@ -27,7 +27,7 @@ def _init(req):
 
 def _tool(req, payload):
     return {"jsonrpc": "2.0", "id": req["id"],
-            "result": {"content": [{"text": json.dumps(payload)}]}}
+            "result": tool_result(payload)}
 
 
 def _not_leader(req, leader=None):

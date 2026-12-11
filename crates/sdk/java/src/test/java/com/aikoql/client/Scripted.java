@@ -16,7 +16,6 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
-import java.util.Map;
 
 final class Scripted {
     interface Script {
@@ -62,10 +61,9 @@ final class Scripted {
         return "{\"id\":" + id + ",\"result\":{\"serverInfo\":{\"version\":\"" + version + "\"}}}";
     }
 
-    /** A tools/call answer whose text carries {ok:true,data:<dataJson>}. */
+    /** A tools/call success as the server writes it: the bare data, isError false (SDK-03). */
     static String toolResult(long id, String dataJson) {
-        String text =
-                Json.stringify(Json.from(Map.of("ok", true, "data", Json.parse(dataJson))));
+        String text = Json.stringify(Json.parse(dataJson));
         return "{\"id\":" + id + ",\"result\":{\"content\":[{\"text\":"
                 + Json.stringify(new Json.Str(text)) + "}],\"isError\":false}}";
     }

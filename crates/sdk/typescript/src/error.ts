@@ -19,6 +19,8 @@ export class McpError extends Error {
   suggestion: string;
   /** The leader's client address on a NOT_LEADER refusal (MRFC-0080 R4d). */
   leader?: string;
+  /** The failed tool's answer text exactly as the server sent it (SDK-03). */
+  raw?: string;
 
   constructor(code: string, message: string, retryable = false, suggestion = "", leader?: string) {
     super(`[${code}] ${message}`);

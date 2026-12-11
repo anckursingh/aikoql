@@ -72,6 +72,7 @@ pub fn map_rpc_error(code: &Value, message: &str) -> McpError {
         retryable: false,
         suggestion: String::new(),
         leader: None,
+        raw: None,
     }
 }
 
@@ -149,6 +150,7 @@ pub fn map_native_error(payload: &[u8]) -> McpError {
         retryable: false,
         suggestion: String::new(),
         leader: None,
+        raw: None,
     }
 }
 
@@ -492,8 +494,10 @@ pub fn check_auth_frame(data: &[u8]) {
     }
 }
 
-/// The tools/call result frame's payload: the first content text block (`name` is only used in
-/// error text).
+/// The tools/call result frame's payload (`name` is only used in error text). The frame's
+/// isError decides failure, never the payload's own field names (SDK-03): a success is the first
+/// text block whole; a failure is the server's {ok: false, error: {...}} envelope as
+/// `Error::Mcp`, or INTERNAL when the text is not that envelope, the raw text kept either way.
 pub fn decode_tool_envelope(name: &str, raw: Value) -> Result<Value, crate::error::Error> {
     use crate::error::Error;
     let env: ToolEnvelope = serde_json::from_value(raw).map_err(Error::Json)?;
@@ -502,23 +506,23 @@ pub fn decode_tool_envelope(name: &str, raw: Value) -> Result<Value, crate::erro
         .first()
         .map(|c| c.text.clone())
         .unwrap_or_default();
-    let payload: ToolPayload = serde_json::from_str(&text).map_err(Error::Json)?;
-    // Mirrors the Python SDK: an absent "ok" means success; the "data"
-    // field, when present, wraps the payload.
-    if payload.ok == Some(false) {
-        if let Some(e) = payload.error {
-            return Err(Error::Mcp(e));
+    if env.is_error {
+        let mut e = serde_json::from_str::<ToolFailure>(&text)
+            .ok()
+            .and_then(|f| f.error)
+            .unwrap_or_else(|| McpError {
+                code: "INTERNAL".into(),
+                message: format!("tool {name} failed without an error envelope"),
+                retryable: false,
+                suggestion: String::new(),
+                leader: None,
+                raw: None,
+            });
+        if e.code.is_empty() {
+            e.code = "INTERNAL".into();
         }
-        return Err(Error::Mcp(McpError {
-            code: "INTERNAL".into(),
-            message: format!("tool {name} failed without an error envelope"),
-            retryable: false,
-            suggestion: String::new(),
-            leader: None,
-        }));
-    }
-    if let Some(data) = payload.data {
-        return Ok(data);
+        e.raw = Some(text.into());
+        return Err(Error::Mcp(e));
     }
     serde_json::from_str(&text).map_err(Error::Json)
 }
@@ -527,6 +531,8 @@ pub fn decode_tool_envelope(name: &str, raw: Value) -> Result<Value, crate::erro
 struct ToolEnvelope {
     #[serde(default)]
     content: Vec<ToolContent>,
+    #[serde(default, rename = "isError")]
+    is_error: bool,
 }
 
 #[derive(Deserialize)]
@@ -536,11 +542,7 @@ struct ToolContent {
 }
 
 #[derive(Deserialize)]
-struct ToolPayload {
-    #[serde(default)]
-    ok: Option<bool>,
-    #[serde(default)]
-    data: Option<Value>,
+struct ToolFailure {
     #[serde(default)]
     error: Option<McpError>,
 }

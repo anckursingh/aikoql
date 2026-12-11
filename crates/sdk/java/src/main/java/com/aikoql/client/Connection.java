@@ -274,22 +274,21 @@ public final class Connection implements AutoCloseable {
         return decodeToolEnvelope(name, raw);
     }
 
-    /** The pure tools/call envelope decode: the inner text payload out of
-     * the result frame. Mirrors the Python SDK: an absent "ok" means
-     * success; the "data" field, when present, wraps the payload; ok:false
-     * throws the mapped error. */
+    /** The pure tools/call envelope decode. The frame's isError decides failure, never the
+     * payload's own field names (SDK-03): a success is the first text block whole; a failure is
+     * the server's {ok:false, error:{...}} envelope as the mapped error, or INTERNAL when the text
+     * is not that envelope, the raw text kept either way. */
     static Json.Value decodeToolEnvelope(String toolName, Json.Value raw)
             throws AikoqlException {
-        String text = Json.jsonStr(Json.dotGet(raw, "content.0.text"));
-        Json.Value payload;
-        try {
-            payload = Json.parse(text);
-        } catch (AikoqlException e) {
-            throw AikoqlException.json(e.getMessage());
-        }
-        Json.Value ok = Json.dotGet(payload, "ok");
-        if (ok instanceof Json.Bool b && !b.v()) {
-            Json.Value err = Json.dotGet(payload, "error");
+        Json.Value block = Json.dotGet(raw, "content.0.text");
+        String text = block == null ? "" : Json.jsonStr(block);
+        if (Json.dotGet(raw, "isError") instanceof Json.Bool flag && flag.v()) {
+            Json.Value err = null;
+            try {
+                err = Json.dotGet(Json.parse(text), "error");
+            } catch (AikoqlException notJson) {
+                // not the error envelope: an INTERNAL failure below
+            }
             if (err instanceof Json.Obj o) {
                 String code = Json.jsonStr(o.fields.get("code"));
                 if (code.isEmpty()) code = "INTERNAL";
@@ -299,14 +298,17 @@ public final class Connection implements AutoCloseable {
                 String suggestion = Json.jsonStr(o.fields.get("suggestion"));
                 String leader = Json.jsonStr(o.fields.get("leader"));
                 throw new AikoqlException(code, message, retryable, suggestion, null,
-                        leader.isEmpty() ? null : leader);
+                        leader.isEmpty() ? null : leader).withRaw(text);
             }
             throw new AikoqlException(
-                    "INTERNAL", "tool " + toolName + " failed without an error envelope");
+                    "INTERNAL", "tool " + toolName + " failed without an error envelope")
+                    .withRaw(text);
         }
-        Json.Value data = Json.dotGet(payload, "data");
-        if (data != null) return data;
-        return payload;
+        try {
+            return Json.parse(text);
+        } catch (AikoqlException e) {
+            throw AikoqlException.json(e.getMessage());
+        }
     }
 
     /** Runs a streaming query. Yields the response frame (the first data

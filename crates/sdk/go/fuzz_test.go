@@ -106,6 +106,10 @@ func FuzzDecodeToolEnvelope(f *testing.F) {
 	f.Add([]byte(`{"content":[{"text":"{\"ok\":true}"}]}`))
 	f.Add([]byte(`{"content":[]}`))
 	f.Add([]byte(`{}`))
+	// the server's own shapes (SDK-03): bare data on success, the envelope on isError
+	f.Add([]byte(`{"content":[{"type":"text","text":"{\"ok\":false,\"reason\":\"r\"}"}],"isError":false}`))
+	f.Add([]byte(`{"content":[{"type":"text","text":"{\"ok\":false,\"error\":{\"code\":\"NOT_FOUND\"}}"}],"isError":true}`))
+	f.Add([]byte(`{"content":[{"type":"text","text":"not json"}],"isError":true}`))
 	f.Fuzz(func(t *testing.T, data []byte) {
 		out, err := decodeToolEnvelope("fuzz", data)
 		if err == nil && len(out) > 0 && !json.Valid(out) {

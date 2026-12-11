@@ -14,6 +14,7 @@ public class AikoqlException extends RuntimeException {
     private final String requestId;
     private final String leader;
     private String rpcCode = "";
+    private String raw = "";
 
     public AikoqlException(String code, String message, boolean retryable,
                            String suggestion, String requestId) {
@@ -64,6 +65,16 @@ public class AikoqlException extends RuntimeException {
 
     AikoqlException withRpcCode(String code) {
         this.rpcCode = code;
+        return this;
+    }
+
+    /** The failed tool's answer text exactly as the server sent it (SDK-03); "" otherwise. */
+    public String getRaw() {
+        return raw;
+    }
+
+    AikoqlException withRaw(String text) {
+        this.raw = text;
         return this;
     }
 

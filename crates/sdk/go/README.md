@@ -14,6 +14,8 @@ defer client.Close()
 
 `DialStdio` spawns and talks to an `aikoql` binary directly (the docker `-i` contract). The [web-service example](examples/web-service) is the "other application" proof: an HTTP API on top of one pooled client.
 
+**Errors.** `CallTool` (and every typed method) returns the tool's data on success, and an `*McpError` when the server reports a failure. The server's `isError` flag decides which; a successful answer is returned whole even when its own fields are named `ok`, `data` or `error`. An empty answer such as `{"results":[]}` is a success, never an error. `McpError.Code` is the application code (`Code*` constants), `RPCCode` the JSON-RPC number for a protocol-level refusal (0 for a tool failure), and `Raw` the failed tool's answer text as sent. Branch on `Code`, never on `Message`.
+
 - Tests: `AIKOQL_MCP_BIN=$PWD/target/release/aikoql go test -v ./...`
 - Fuzz smokes (8 targets): `go test -fuzz '^Fuzz' -fuzztime 5s .` (one target at a time)
 - License: AGPL-3.0-only

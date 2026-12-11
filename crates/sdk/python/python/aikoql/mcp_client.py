@@ -132,12 +132,25 @@ class Transaction:
 
 
 def decode_tool_envelope(result: dict):
-    """The tools/call result frame's payload: the first content text block."""
-    text = result.get("content", [{}])[0].get("text", "{}")
-    data = json.loads(text)
-    if not data.get("ok", True):
-        raise McpError.from_response(data.get("error", {}))
-    return data.get("data", data)
+    """The tools/call result frame's payload. The frame's isError decides failure, never the
+    payload's own field names (SDK-03): a success is the first text block whole; a failure is the
+    server's {ok: false, error: {...}} envelope as McpError, or INTERNAL when the text is not that
+    envelope. The failed answer's text is kept as ``McpError.raw``."""
+    content = result.get("content") or [{}]
+    text = content[0].get("text", "")
+    if result.get("isError") is True:
+        try:
+            err = json.loads(text).get("error")
+        except (ValueError, AttributeError):
+            err = None
+        if isinstance(err, dict):
+            e = McpError.from_response(err)
+            e.code = e.code or "INTERNAL"
+        else:
+            e = McpError("INTERNAL", "tool failed without an error envelope")
+        e.raw = text
+        raise e
+    return json.loads(text)
 
 
 class McpClient:
