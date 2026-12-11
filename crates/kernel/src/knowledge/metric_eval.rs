@@ -1064,14 +1064,25 @@ mod distinct_budget_tests {
 
     /// Codex review: the budget counts the set's table as it is allocated, not a fixed 64 bytes
     /// a value — 897 integers grow the table to 2048 slots of 33 bytes (67 584), past 60 000.
+    /// The refusal comes before the table grows: nothing past the budget is allocated.
     #[test]
     fn the_distinct_budget_counts_the_table_the_set_allocates() {
         let mut d = Distinct::default();
-        let r = (0..897).try_for_each(|i| d.add(MetricValue::Int(i), 60_000));
-        assert!(
-            matches!(r, Err(EvalError::DistinctBudget)),
-            "{:?}",
-            r.is_ok()
-        );
+        for i in 0..897 {
+            let before = d.seen.capacity();
+            match d.add(MetricValue::Int(i), 60_000) {
+                Ok(()) => continue,
+                Err(EvalError::DistinctBudget) => {
+                    assert_eq!(
+                        d.seen.capacity(),
+                        before,
+                        "the table grew before the refusal"
+                    );
+                    return;
+                }
+                Err(_) => panic!("another error"),
+            }
+        }
+        panic!("897 integers stayed within 60 000 bytes");
     }
 }
