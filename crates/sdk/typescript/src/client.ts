@@ -127,6 +127,8 @@ export class Client {
   private transport: Transport;
   private nextId = 0;
   private closed = false;
+  // SDK-07: the session identity the server last reported (initialize, sessionInit)
+  private sessionIdentity: SessionIdentity | null = null;
   private cfg: ClientConfig = { name: "aikoql-ts-sdk", version: CLIENT_VERSION };
   private chain: Promise<unknown> = Promise.resolve();
   // The open stream's release (null when none): close() cancels a
@@ -257,13 +259,21 @@ export class Client {
     if (versionLess(parseVersion(server), parseVersion(MIN_SERVER_VERSION))) {
       throw McpError.versionMismatch(server);
     }
+    this.sessionIdentity = decodeSessionIdentity(raw);
+  }
+
+  /** The session identity the server last reported (initialize, sessionInit); null before the
+   * handshake. Makes no request (SDK-07). */
+  identity(): SessionIdentity | null {
+    const id = this.sessionIdentity;
+    return id === null ? null : { ...id, roles: [...id.roles] };
   }
 
   /** Establishes session identity (MRFC-0040); subsequent calls inherit
    * it. On TCP the identity is server-assigned by --tcp-token, so
    * agent_id must be omitted there — only run_id is per-session. */
   async sessionInit(p: SessionParams): Promise<void> {
-    await this.request("session/init", p);
+    this.sessionIdentity = decodeSessionIdentity(await this.request("session/init", p));
   }
 
   /** Calls any registered MCP tool by name and returns its data payload —
@@ -559,5 +569,19 @@ export interface SessionIdentity {
 /** The session identity an initialize result (`_meta.session`) or a session/init result
  * (`session`) reports; null when it reports none. */
 export function decodeSessionIdentity(result: unknown): SessionIdentity | null {
-  return null;
+  const r = (result ?? {}) as { session?: unknown; _meta?: { session?: unknown } | null };
+  const s = (isObject(r.session) ? r.session : r._meta?.session) as Record<string, unknown> | undefined;
+  if (!isObject(s)) return null;
+  const text = (v: unknown): string | null => (typeof v === "string" ? v : null);
+  return {
+    agent_id: text(s.agent_id) ?? "",
+    run_id: text(s.run_id),
+    tenant: text(s.tenant),
+    roles: Array.isArray(s.roles) ? s.roles.filter((x): x is string => typeof x === "string") : [],
+    identity_source: text(s.identity_source) ?? "",
+  };
+}
+
+function isObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
 }

@@ -118,7 +118,9 @@ pub(crate) fn handle_message(
                                 "resources": {"subscribe": true},
                                 "prompts": {}
                             },
-                            "serverInfo": {"name": "aikoql-mcp", "version": env!("CARGO_PKG_VERSION")}
+                            "serverInfo": {"name": "aikoql-mcp", "version": env!("CARGO_PKG_VERSION")},
+                            // SDK-07: the identity this connection runs as (on TCP, the token's)
+                            "_meta": {"session": crate::session::identity_json(session)}
                         }
                     }),
                 );
@@ -283,14 +285,19 @@ pub(crate) fn handle_message(
                 if let Some(id) = id {
                     write_frame(
                         &mut *out,
-                        err_frame(&id, -32602,
+                        crate::protocol::coded_err_frame(&id, -32602, crate::tool_registry::INVALID_ARGUMENT,
                             "TCP identity is server-assigned by --tcp-token; agent_id/tenant/roles cannot be set per session"),
                     );
                 }
             } else {
                 let frame = match tool_session_init(&params, session) {
                     Ok(resp) => json!({"jsonrpc":"2.0","id":id.clone(),"result":resp}),
-                    Err(e) => err_frame(id.as_ref().unwrap_or(&J::Null), -32602, &e),
+                    Err(e) => crate::protocol::coded_err_frame(
+                        id.as_ref().unwrap_or(&J::Null),
+                        -32602,
+                        crate::tool_registry::INVALID_ARGUMENT,
+                        &e,
+                    ),
                 };
                 if id.is_some() {
                     write_frame(&mut *out, frame);

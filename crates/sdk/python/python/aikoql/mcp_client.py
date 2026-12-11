@@ -151,7 +151,21 @@ def decode_session_identity(result: dict) -> Optional[dict]:
     """The session identity an initialize result (``_meta.session``) or a session/init result
     (``session``) reports — agent_id, run_id, tenant, roles, identity_source (SDK-07); None when
     it reports none."""
-    return None
+    if not isinstance(result, dict):
+        return None
+    s = result.get("session")
+    if not isinstance(s, dict):
+        meta = result.get("_meta")
+        s = meta.get("session") if isinstance(meta, dict) else None
+    if not isinstance(s, dict):
+        return None
+    return {
+        "agent_id": s.get("agent_id", ""),
+        "run_id": s.get("run_id"),
+        "tenant": s.get("tenant"),
+        "roles": list(s.get("roles") or []),
+        "identity_source": s.get("identity_source", ""),
+    }
 
 
 def decode_tool_envelope(result: dict):
@@ -183,6 +197,8 @@ class McpClient:
                  tls: Optional[ssl.SSLContext] = None):
         self.host = host
         self.port = port
+        # SDK-07: the session identity the server last reported (initialize, session_init)
+        self._identity: Optional[dict] = None
         # P3-M1 servers require a --tcp-token: it rides initialize params.
         self.token = token
         # A server started with --tls-cert/--tls-key: the context's trust
@@ -382,7 +398,15 @@ class McpClient:
                 retryable=False,
                 suggestion="Upgrade the aikoql server to a supported version",
             )
+        self._identity = decode_session_identity(result)
         return result
+
+    def identity(self) -> Optional[dict]:
+        """The session identity the server last reported (initialize, session_init): agent_id,
+        run_id, tenant, roles and identity_source — "token" when the server assigned it from
+        --tcp-token (TCP; a client cannot change it), "client" when it is the stdio caller's own.
+        None before the handshake. Makes no request (SDK-07)."""
+        return None if self._identity is None else dict(self._identity, roles=list(self._identity["roles"]))
 
     def session_init(self, agent_id: Optional[str] = None, run_id: Optional[str] = None,
                      tenant: Optional[str] = None, roles: Optional[List[str]] = None):
@@ -400,7 +424,9 @@ class McpClient:
             params["tenant"] = tenant
         if roles:
             params["roles"] = roles
-        return self._rpc("session/init", params)
+        result = self._rpc("session/init", params)
+        self._identity = decode_session_identity(result)
+        return result
 
     def call_tool(self, name: str, arguments: Optional[dict] = None) -> dict:
         """Call an MCP tool. Returns the parsed data payload.

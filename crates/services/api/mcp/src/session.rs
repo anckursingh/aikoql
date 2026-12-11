@@ -224,6 +224,22 @@ impl Default for McpSession {
         }
     }
 }
+/// SDK-07: the identity a session runs as, and where it came from — "token" when the server
+/// assigned it from --tcp-token (a client cannot change it), "client" when it is the stdio
+/// caller's own. initialize (`_meta.session`) and session/init (`session`) both report it.
+pub(crate) fn identity_json(session: &McpSession) -> J {
+    json!({
+        "agent_id": session.agent_id,
+        "run_id": session.run_id,
+        "tenant": session.tenant,
+        "roles": session.roles,
+        "identity_source": match session.trust_mode {
+            TrustMode::Tcp => "token",
+            TrustMode::Stdio => "client",
+        },
+    })
+}
+
 pub(crate) fn tool_session_init(args: &J, session: &mut McpSession) -> Result<J, String> {
     reject_empty_tenant(args)?;
     if session.trust_mode == TrustMode::Tcp {
@@ -242,12 +258,7 @@ pub(crate) fn tool_session_init(args: &J, session: &mut McpSession) -> Result<J,
             .and_then(|v| v.as_str())
             .map(String::from);
         return Ok(json!({
-            "session": {
-                "agent_id": session.agent_id,
-                "run_id": session.run_id,
-                "tenant": session.tenant,
-                "roles": session.roles,
-            },
+            "session": identity_json(session),
             "established": true,
             "note": "TCP identity is server-assigned by --tcp-token; only run_id is per-session."
         }));
@@ -277,12 +288,7 @@ pub(crate) fn tool_session_init(args: &J, session: &mut McpSession) -> Result<J,
         // justified: absent roles param → empty role list
         .unwrap_or_default();
     Ok(json!({
-        "session": {
-            "agent_id": session.agent_id,
-            "run_id": session.run_id,
-            "tenant": session.tenant,
-            "roles": session.roles,
-        },
+        "session": identity_json(session),
         "established": true,
         "note": "Session identity established. Subsequent tool calls in this connection inherit this context."
     }))

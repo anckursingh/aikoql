@@ -138,6 +138,8 @@ struct Inner {
     addr: std::sync::Mutex<String>,
     /// The trust a leader hint is dialed with too (None: plaintext).
     tls: Option<Tls>,
+    /// SDK-07: the session identity the server last reported (initialize, session_init).
+    identity: std::sync::Mutex<Option<crate::fuzz::SessionIdentity>>,
 }
 
 /// One MCP JSON-RPC connection to an aikoql server. Clone shares the
@@ -184,6 +186,7 @@ impl Client {
                 }),
                 addr: std::sync::Mutex::new(addr.to_string()),
                 tls,
+                identity: std::sync::Mutex::new(None),
             }),
         })
     }
@@ -471,23 +474,36 @@ impl Client {
         let raw = self
             .request("initialize", Some(Value::Object(params)))
             .await?;
+        let identity = crate::fuzz::decode_session_identity(&raw);
         let res: InitResponse = serde_json::from_value(raw).map_err(Error::Json)?;
         let server = &res.server_info.version;
         if version_less(&parse_version(server), &parse_version(MIN_SERVER_VERSION)) {
             return Err(Error::Mcp(McpError::version_mismatch(server)));
         }
+        *self.inner.identity.lock().unwrap() = identity;
         Ok(())
+    }
+
+    /// The session identity the server last reported (initialize, session_init); None before the
+    /// handshake, and over the native protocol, which does not report one. Makes no request
+    /// (SDK-07).
+    pub fn identity(&self) -> Option<crate::fuzz::SessionIdentity> {
+        self.inner.identity.lock().unwrap().clone()
     }
 
     /// Establishes session identity (MRFC-0040); subsequent calls inherit
     /// it. On TCP the identity is server-assigned by --tcp-token, so
     /// agent_id must be omitted there — only run_id is per-session.
     pub async fn session_init(&self, p: SessionParams) -> Result<(), Error> {
-        self.request(
-            "session/init",
-            Some(serde_json::to_value(p).map_err(Error::Json)?),
-        )
-        .await?;
+        let raw = self
+            .request(
+                "session/init",
+                Some(serde_json::to_value(p).map_err(Error::Json)?),
+            )
+            .await?;
+        if !self.inner.native.load(Ordering::Relaxed) {
+            *self.inner.identity.lock().unwrap() = crate::fuzz::decode_session_identity(&raw);
+        }
         Ok(())
     }
 

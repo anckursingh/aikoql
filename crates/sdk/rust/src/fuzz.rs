@@ -581,6 +581,26 @@ pub struct SessionIdentity {
 
 /// The session identity an initialize result (`_meta.session`) or a session/init result
 /// (`session`) reports; None when it reports none. (corpus surface identity)
-pub fn decode_session_identity(_result: &Value) -> Option<SessionIdentity> {
-    None
+pub fn decode_session_identity(result: &Value) -> Option<SessionIdentity> {
+    let s = match result.get("session") {
+        Some(s @ Value::Object(_)) => s,
+        _ => result.get("_meta")?.get("session")?,
+    };
+    let s = s.as_object()?;
+    let text = |k: &str| s.get(k).and_then(Value::as_str).map(str::to_string);
+    Some(SessionIdentity {
+        agent_id: text("agent_id").unwrap_or_default(),
+        run_id: text("run_id"),
+        tenant: text("tenant"),
+        roles: s
+            .get("roles")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(|r| r.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        identity_source: text("identity_source").unwrap_or_default(),
+    })
 }

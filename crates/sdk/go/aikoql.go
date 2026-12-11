@@ -160,6 +160,8 @@ type Client struct {
 	// addr is the TCP address dialed ("" over stdio) — moved by a
 	// NOT_LEADER leader hint.
 	addr string
+	// identity is the session identity the server last reported (SDK-07), under mu.
+	identity *SessionIdentity
 }
 
 // Dial opens a TCP connection to addr ("host:port"). The handshake is
@@ -618,6 +620,7 @@ func (c *Client) Initialize(ctx context.Context) error {
 	if err := json.Unmarshal(raw, &res); err != nil {
 		return fmt.Errorf("aikoql: initialize response: %w", err)
 	}
+	c.rememberIdentity(raw)
 	if versionLess(parseVersion(res.ServerInfo.Version), parseVersion(MIN_SERVER_VERSION)) {
 		return &McpError{
 			Code:       "VERSION_MISMATCH",
@@ -642,13 +645,40 @@ type SessionIdentity struct {
 // decodeSessionIdentity reads the identity an initialize result (_meta.session) or a
 // session/init result (session) reports; nil when it reports none. (corpus surface identity)
 func decodeSessionIdentity(result json.RawMessage) *SessionIdentity {
-	return nil
+	var r struct {
+		Meta struct {
+			Session *SessionIdentity `json:"session"`
+		} `json:"_meta"`
+		Session *SessionIdentity `json:"session"`
+	}
+	if json.Unmarshal(result, &r) != nil {
+		return nil
+	}
+	if r.Session != nil {
+		return r.Session
+	}
+	return r.Meta.Session
 }
 
 // Identity is the session identity the server last reported (Initialize, SessionInit), or nil
 // before the handshake or from a server that does not report one. It makes no request.
 func (c *Client) Identity() *SessionIdentity {
-	return nil
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.identity == nil {
+		return nil
+	}
+	id := *c.identity
+	id.Roles = append([]string(nil), id.Roles...)
+	return &id
+}
+
+// rememberIdentity keeps the identity a handshake result reports; a result reporting none keeps nothing.
+func (c *Client) rememberIdentity(result json.RawMessage) {
+	id := decodeSessionIdentity(result)
+	c.mu.Lock()
+	c.identity = id
+	c.mu.Unlock()
 }
 
 // SessionParams establishes session identity (MRFC-0040). On TCP the
@@ -663,10 +693,11 @@ type SessionParams struct {
 
 // SessionInit establishes session identity; subsequent calls inherit it.
 func (c *Client) SessionInit(ctx context.Context, p SessionParams) error {
-	_, err := c.request(ctx, "session/init", p)
+	raw, err := c.request(ctx, "session/init", p)
 	if err != nil {
 		return fmt.Errorf("aikoql: session/init: %w", err)
 	}
+	c.rememberIdentity(raw)
 	return nil
 }
 

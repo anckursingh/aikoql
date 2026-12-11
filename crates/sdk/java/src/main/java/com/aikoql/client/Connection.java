@@ -1,6 +1,7 @@
 package com.aikoql.client;
 
 import java.security.SecureRandom;
+import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -37,6 +38,8 @@ public final class Connection implements AutoCloseable {
      * always under {@code lock}. */
     Transport transport;
     final ReentrantLock lock = new ReentrantLock();
+    /** SDK-07: the session identity the server last reported (initialize, sessionInit). */
+    private volatile SessionIdentity identity;
     private int nextId;
     private boolean closed;
     private String token;
@@ -205,6 +208,13 @@ public final class Connection implements AutoCloseable {
         if (versionLess(parseVersion(server), parseVersion(AikoqlClient.MIN_SERVER_VERSION))) {
             throw AikoqlException.versionMismatch(server);
         }
+        identity = decodeSessionIdentity(raw);
+    }
+
+    /** The session identity the server last reported (initialize, sessionInit); null before the
+     * handshake. Makes no request (SDK-07). */
+    public SessionIdentity identity() {
+        return identity;
     }
 
     /** Establishes session identity (MRFC-0040); subsequent calls inherit
@@ -219,7 +229,7 @@ public final class Connection implements AutoCloseable {
         if (roles != null) args.put("roles", roles);
         lock.lock();
         try {
-            request("session/init", args, dl);
+            identity = decodeSessionIdentity(request("session/init", args, dl));
         } finally {
             lock.unlock();
         }
@@ -277,7 +287,22 @@ public final class Connection implements AutoCloseable {
     /** The session identity an initialize result (_meta.session) or a session/init result
      * (session) reports; null when it reports none. (corpus surface identity) */
     static SessionIdentity decodeSessionIdentity(Json.Value result) {
-        return null;
+        Json.Value s = Json.dotGet(result, "session");
+        if (!(s instanceof Json.Obj)) s = Json.dotGet(result, "_meta.session");
+        if (!(s instanceof Json.Obj o)) return null;
+        List<String> roles = new ArrayList<>();
+        if (o.fields.get("roles") instanceof Json.Arr a) {
+            for (Json.Value r : a.items) {
+                if (r instanceof Json.Str str) roles.add(str.v());
+            }
+        }
+        return new SessionIdentity(
+                text(o, "agent_id", ""), text(o, "run_id", null), text(o, "tenant", null),
+                List.copyOf(roles), text(o, "identity_source", ""));
+    }
+
+    private static String text(Json.Obj o, String key, String absent) {
+        return o.fields.get(key) instanceof Json.Str s ? s.v() : absent;
     }
 
     /** The pure tools/call envelope decode. The frame's isError decides failure, never the
