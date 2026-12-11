@@ -71,3 +71,10 @@ def test_legacy_checkpointer_alias(tmp_aikoql):
     cp.put(config, {"id": "c1", "ts": "1", "channel_values": {}})
     assert cp.get(config)["id"] == "c1"
     cp.close()
+
+
+def test_crewai_reset_on_an_empty_store_is_a_no_op(tmp_aikoql):
+    # nothing saved yet: the server does not know the memory's type (AIKOQL-004)
+    mem = AikoqlCrewAIMemory.from_client(tmp_aikoql, role="nobody-saved")
+    mem.reset()
+    assert mem.search("anything", limit=5) == []
