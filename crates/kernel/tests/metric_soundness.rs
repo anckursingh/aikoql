@@ -223,10 +223,7 @@ fn a_checked_metric_evaluates_to_its_checked_type() {
         accepted.set(accepted.get() + 1);
         let (v, ty) = (&out.value, &out.ty);
         let ok = match (&ty.kind, v) {
-            // a declared null for an empty group is not the type's
-            (_, MetricValue::Null) => {
-                ty.nullable || (rows.is_empty() && on_empty == Some(OnEmpty::Null))
-            }
+            (_, MetricValue::Null) => ty.nullable,
             (Kind::Int, MetricValue::Int(_))
             | (Kind::Float, MetricValue::Float(_))
             | (Kind::Text, MetricValue::Text(_))

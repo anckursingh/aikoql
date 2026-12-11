@@ -582,3 +582,74 @@ proptest! {
         prop_assert_eq!(shown(run(&sum, &rows(&xs))), shown(run(&sum, &rows(&rev))));
     }
 }
+
+// ---- review: what the ontology rejects never runs; types tell the whole truth ----------------
+
+#[test]
+fn a_metric_the_ontology_rejects_never_runs() {
+    // on_empty is required (ONT-METRIC-001): an undeclared empty result is ambiguous
+    let mut d = with(agg(AggFunc::Count, prop("Order", "status")));
+    d.metrics.last_mut().unwrap().on_empty = None;
+    assert!(matches!(run(&d, &[]), Err(EvalError::NotChecked(_))));
+    assert!(matches!(
+        run(&d, &[row(&[("status", t("paid"))])]),
+        Err(EvalError::NotChecked(_))
+    ));
+}
+
+#[test]
+fn on_empty_null_makes_even_a_count_nullable() {
+    let mut d = with(agg(AggFunc::Count, prop("Order", "status")));
+    d.metrics.last_mut().unwrap().on_empty = Some(OnEmpty::Null);
+    assert!(d.metric_types()["m"].nullable);
+    let out = evaluate(&d, "m", &[], &EvalEnv::default()).unwrap();
+    assert_eq!((out.value, out.ty.nullable), (MetricValue::Null, true));
+    // on_empty zero leaves a count non-nullable
+    assert!(!with(agg(AggFunc::Count, prop("Order", "status"))).metric_types()["m"].nullable);
+}
+
+#[test]
+fn a_stored_decimal_with_more_places_than_declared_is_refused_not_rounded() {
+    let d = def();
+    for bad in [t("1.005"), Value::Float(10.005)] {
+        let r = evaluate(
+            &d,
+            "revenue",
+            &[row(&[("amount", bad.clone())])],
+            &EvalEnv::default(),
+        );
+        assert!(matches!(r, Err(EvalError::Decode { .. })), "{bad:?}: {r:?}");
+    }
+    // trailing zeros are the same value
+    let v = evaluate(
+        &d,
+        "revenue",
+        &[row(&[("amount", t("1.500"))])],
+        &EvalEnv::default(),
+    );
+    assert_eq!(v.unwrap().value.to_string(), "1.50");
+}
+
+#[test]
+fn a_metric_prepared_once_evaluates_many_groups() {
+    use aikoql_kernel::knowledge::metric_eval::prepare;
+    let d = def();
+    let p = prepare(&d, "revenue").unwrap();
+    let env = EvalEnv::default();
+    let groups = [amounts(&["1.00", "2.00"]), amounts(&["0.10"]), vec![]];
+    let got: Vec<String> = groups
+        .iter()
+        .map(|g| p.evaluate(g, &env).unwrap().value.to_string())
+        .collect();
+    let want: Vec<String> = groups
+        .iter()
+        .map(|g| evaluate(&d, "revenue", g, &env).unwrap().value.to_string())
+        .collect();
+    assert_eq!(got, want);
+    assert_eq!(got, ["3.00", "0.10", "0.00"]);
+    assert!(matches!(
+        prepare(&d, "aov"),
+        Err(EvalError::MetricReference(_))
+    ));
+    assert!(matches!(prepare(&d, "nope"), Err(EvalError::NotChecked(_))));
+}
