@@ -19,6 +19,7 @@ pub mod backend;
 pub mod cbo;
 pub mod plan_oracle;
 pub mod streaming;
+pub mod zones;
 
 // ---------------------------------------------------------------------------
 // Value comparison helper
