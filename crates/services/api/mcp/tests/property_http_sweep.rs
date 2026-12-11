@@ -333,7 +333,7 @@ fn no_live_http_route_serves_a_value_a_rule_hides() {
         ("explain", json!({"koid": bea})),
         ("provenance", json!({"koid": bea})),
         ("prove", json!({"koid": bea})),
-        ("audit_report", json!({"koid": bea})),
+        ("audit_report", json!({})),
         ("aikoql", json!({"query": "MATCH Person RETURN *"})),
         ("recall", json!({"query": "Ann"})),
         ("find_similar", json!({"text": "Ann"})),

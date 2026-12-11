@@ -444,7 +444,7 @@ fn real_world_agent_workflow() {
     let hits = c.call(
         "traverse",
         &json!({
-            "subject": "admin", "roles": ["admin"], "koid": &alice_koid, "depth": 1, "direction": "outbound"
+            "subject": "admin", "roles": ["admin"], "koid": &alice_koid, "depth": 1
         }),
     );
     // Should find both Bob and Carol.
@@ -2168,8 +2168,9 @@ fn t58_asof_journal_domain_slices_between_applies() {
     let a1 = c.call(
         "remember",
         &json!({"type_name": "device",
-                "properties": {"device_id": "dev9", "value": "v0"},
-                "evidence": ev}),
+                // no evidence: remember never takes it (kernel-managed); a top-level one was
+                // silently ignored before AIKOQL-003
+                "properties": {"device_id": "dev9", "value": "v0"}}),
     );
     assert!(a1["koid"].is_string(), "apply 1 must land: {a1}");
     let s1 = journal_seq(&mut c);

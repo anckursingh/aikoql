@@ -90,7 +90,9 @@ pub fn route_v1(
             // batches are still running / were cut short by a restart
             let code = if msg == crate::chat::NOT_CONFIGURED {
                 503
-            } else if msg.starts_with("question must be") {
+            } else if msg.starts_with("question must be")
+                || msg.starts_with(crate::tool_registry::INVALID_ARGUMENT)
+            {
                 400
             } else if msg.starts_with(crate::error_codes::UNKNOWN_CONCEPT) {
                 // before the keyword rules: the type name in the message is the caller's text

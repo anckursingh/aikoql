@@ -18,8 +18,10 @@ impl Mode {
         match text {
             None | Some("") | Some("semantic") => Ok(Mode::Semantic),
             Some("raw") => Ok(Mode::Raw),
-            Some(other) => Err(format!(
-                "mode must be \"semantic\" or \"raw\", not {other:?}"
+            // the value is the caller's text: name the argument, not what was sent
+            Some(_) => Err(format!(
+                "{}: aikoql: argument 'mode' must be one of \"semantic\", \"raw\"",
+                crate::tool_registry::INVALID_ARGUMENT
             )),
         }
     }
@@ -34,6 +36,32 @@ use serde_json::{json, Map, Value as J};
 const SHADOWED: &str = "AIKOQL1051";
 /// A query named a metric or dimension: they are defined and checked, not computed yet.
 pub(crate) const NOT_COMPUTED: &str = "AIKOQL1053";
+/// The warning for `mode: semantic` asked of a query no ontology class covers (AIKOQL-003).
+const SEMANTIC_NOT_APPLIED: &str = "AIKOQL1054";
+
+/// When a caller asked for semantic mode and `c` reads no ontology class, the warning that
+/// says so: the rows are as stored, nothing was projected.
+pub(crate) fn semantic_not_applied(c: &SemanticCompile) -> Option<QueryWarning> {
+    if c.class.is_some() {
+        return None;
+    }
+    let read = c
+        .plans
+        .iter()
+        .flat_map(|p| &p.plan.operators)
+        .find_map(|op| match op {
+            aikoql_kernel::ir::IrOp::Scan { type_name, .. } => Some(type_name.as_str()),
+            _ => None,
+        })
+        .unwrap_or("the query");
+    Some(QueryWarning {
+        code: SEMANTIC_NOT_APPLIED,
+        message: format!(
+            "mode semantic: '{read}' is not an ontology class, so no ontology was applied; the \
+             rows are as stored"
+        ),
+    })
+}
 
 /// ("metric" or "dimension", the name the query used) when the unknown type of `error`
 /// (AIKOQL1030) names one: by its id, its name, an alias, or a term that means it.

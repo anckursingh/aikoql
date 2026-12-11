@@ -151,9 +151,7 @@ pub(crate) fn tools_list_for(session: &McpSession) -> J {
     tools.push(json!({
         "name": "tools_more",
         "description": "More aikoql tools, by group. Without group: the groups and their tools. With group: that group's tool definitions, enabled for this session (the tool list changes).",
-        "inputSchema": {"type": "object", "properties": {
-            "group": {"type": "string", "enum": TOOL_GROUPS.iter().map(|(g, _, _)| *g).collect::<Vec<_>>()}
-        }}
+        "inputSchema": tools_more_schema()
     }));
     json!({ "tools": tools })
 }
@@ -199,7 +197,7 @@ pub(crate) fn tools_list() -> J {
     let trust_filter = json!({"type": "string", "description": "Only items whose trust class equals this (user, system, tool_output, web, document, undeclared)"});
     let mut all = json!({
         "tools": [
-            {"name": "remember", "description": "Commit a knowledge object (or new version) with provenance. Set embed:true for auto-embedding via SemanticEngine (MRFC-0040). Returns KOID+version.", "inputSchema": {"type": "object", "properties": {"subject": subj, "type_name": {"type": "string"}, "koid": koid, "properties": {"type": "object"}, "semantic": {"type": "object"}, "embed": {"type": "boolean", "description": "Request auto-embedding via configured AI provider (MRFC-0040)"}, "expected_version": {"type": "integer"}, "idempotency_key": {"type": "string"}, "note": {"type": "string"}, "trust": trust_prop, "visibility": {"type": "string", "enum": ["private", "shared"], "description": "private: only you (the default for new objects); shared: everyone in your tenant may read, only you write. Omit to keep the current visibility"}, "retention_ms": {"type": "integer", "description": "Declare automatic expiry: the kernel stamps valid_to = now + retention_ms (ms). Expired memory drops out of default-time retrieval but stays readable via get/lineage."}, "valid_from": {"type": "integer", "description": "Validity start (epoch millis) of the claim in the world (T-60): same surface as extensions.valid_from, which wins when both are given"}}, "required": ["type_name"]}},
+            {"name": "remember", "description": "Commit a knowledge object (or new version) with provenance. Returns KOID+version.", "inputSchema": {"type": "object", "properties": {"subject": subj, "type_name": {"type": "string"}, "koid": koid, "properties": {"type": "object"}, "semantic": {"type": "object"}, "embed": {"type": "boolean", "description": "Request auto-embedding via configured AI provider (MRFC-0040)"}, "expected_version": {"type": "integer"}, "idempotency_key": {"type": "string"}, "note": {"type": "string"}, "trust": trust_prop, "visibility": {"type": "string", "enum": ["private", "shared"], "description": "private: only you (the default for new objects); shared: everyone in your tenant may read, only you write. Omit to keep the current visibility"}, "retention_ms": {"type": "integer", "description": "Declare automatic expiry: the kernel stamps valid_to = now + retention_ms (ms). Expired memory drops out of default-time retrieval but stays readable via get/lineage."}, "valid_from": {"type": "integer", "description": "Validity start (epoch millis) of the claim in the world (T-60): same surface as extensions.valid_from, which wins when both are given"}, "origin": {"type": "string"}, "extensions": {"type": "object"}, "tags": {"type": "array", "items": {"type": "string"}}}, "required": ["type_name"]}},
             {"name": "forget", "description": "Tombstone a knowledge object, or erase it (mode erase): an erased object is unreachable at once and the audit chain records the erasure; a background purge then removes its bytes from this server's storage files, standbys and new archive snapshots (purge_status reports it; older archive snapshots keep them until pruned).", "inputSchema": {"type": "object", "properties": {"subject": subj, "koid": koid, "mode": {"type": "string", "enum": ["tombstone", "erase"]}}, "required": ["koid"]}},
             {"name": "summarize_conversation", "description": "Summarize a conversation into a structured summary KO (G13 §38-39). Deterministic verbatim extraction — never invents facts. Buckets: facts/decisions/actions/open_issues/constraints/outcomes/entities, each item carrying speaker + message range + timestamp provenance.", "inputSchema": {"type": "object", "properties": {"subject": subj, "conversation_id": {"type": "string", "description": "Identity of the conversation being summarized (the provenance root)"}, "messages": {"type": "array", "items": {"type": "object", "properties": {"speaker": {"type": "string"}, "ts_ms": {"type": "integer"}, "text": {"type": "string"}}}}, "evidence": {"type": "array", "items": {"type": "object"}, "description": "Canonical evidence entries: {source_artifact, method, location?, revision?, confidence?} — mandatory"}, "note": {"type": "string"}}, "required": ["conversation_id", "messages", "evidence"]}},
             {"name": "evolve", "description": "Transition a knowledge object along its lifecycle (draft->active->verified->archived->deleted).", "inputSchema": {"type": "object", "properties": {"subject": subj, "koid": koid, "to": {"type": "string"}}, "required": ["koid", "to"]}},
@@ -208,7 +206,7 @@ pub(crate) fn tools_list() -> J {
             {"name": "assert_knowledge", "description": "Assert knowledge on explicit authority. Evidence AND a valid authority level are mandatory (human_approved, organization_policy, architecture_decision, source_code, test_verified, ci_verified, deployment_observed, documentation, agent_derived, llm_inferred, untrusted_external).", "inputSchema": {"type": "object", "properties": {"subject": subj, "type_name": {"type": "string"}, "properties": {"type": "object"}, "authority": {"type": "string"}, "evidence": {"type": "array", "items": {"type": "object"}, "description": "Canonical evidence entries: {source_artifact, method, location?, revision?, confidence?}"}, "valid_from": {"type": "integer"}, "note": {"type": "string"}}, "required": ["type_name", "authority", "evidence"]}},
             {"name": "verify_knowledge", "description": "Independently verify a KO. Not a status flip: evidence is mandatory, the confidence context is bumped (confirmations + last_verified, score never lowered), and the epistemic transition is recorded.", "inputSchema": {"type": "object", "properties": {"subject": subj, "koid": koid, "evidence": {"type": "array", "items": {"type": "object"}, "description": "Canonical evidence entries: {source_artifact, method, location?, revision?, confidence?}"}, "confidence": {"type": "number", "description": "Optional verification confidence; never lowers the existing score"}, "note": {"type": "string"}}, "required": ["koid", "evidence"]}},
             {"name": "contradict", "description": "Register a competing assertion against an existing claim. Creates the counter-claim (CONTRADICTS edge) and a persisted Conflict KO with per-assertion authority/evidence/timestamp/scope snapshots. The original claim's status is untouched until a resolution decision.", "inputSchema": {"type": "object", "properties": {"subject": subj, "claim": koid, "counter_type": {"type": "string", "description": "Type of the counter-claim KO (default: Claim)"}, "properties": {"type": "object", "description": "Counter-claim properties"}, "authority": {"type": "string", "description": "Authority level of the counter-assertion"}, "evidence": {"type": "array", "items": {"type": "object"}, "description": "Canonical evidence entries: {source_artifact, method, location?, revision?, confidence?}"}, "note": {"type": "string"}}, "required": ["claim", "evidence"]}},
-            {"name": "supersede", "description": "Replace a claim with a new generation. Preserves the old KO (Superseded + valid_to + SUPERSEDES edge) and sweeps its derived dependents for staleness (invalidation stamp). With superseded_by naming an existing successor, no new KO is created — the old claim is stamped Superseded with the SUPERSEDES edge to it (type_name/properties then unused).", "inputSchema": {"type": "object", "properties": {"subject": subj, "old": koid, "type_name": {"type": "string", "description": "Type of the new generation (required unless superseded_by is given)"}, "properties": {"type": "object"}, "evidence": {"type": "array", "items": {"type": "object"}, "description": "Canonical evidence entries: {source_artifact, method, location?, revision?, confidence?}"}, "reason": {"type": "string"}, "note": {"type": "string"}, "superseded_by": {"type": "string", "description": "KOID of an existing successor: stamp the old claim Superseded + SUPERSEDES edge to it instead of creating a new generation"}}, "required": ["old", "evidence"]}},
+            {"name": "supersede", "description": "Replace a claim with a new generation. Preserves the old KO (Superseded + valid_to + SUPERSEDES edge) and sweeps its derived dependents for staleness (invalidation stamp). With superseded_by naming an existing successor, no new KO is created — the old claim is stamped Superseded with the SUPERSEDES edge to it (type_name/properties then unused).", "inputSchema": {"type": "object", "properties": {"subject": subj, "old": koid, "type_name": {"type": "string", "description": "Type of the new generation (required unless superseded_by is given)"}, "properties": {"type": "object"}, "evidence": {"type": "array", "items": {"type": "object"}, "description": "Canonical evidence entries: {source_artifact, method, location?, revision?, confidence?}"}, "reason": {"type": "string"}, "note": {"type": "string"}, "superseded_by": {"type": "string", "description": "KOID of an existing successor: stamp the old claim Superseded + SUPERSEDES edge to it instead of creating a new generation"}, "extensions": {"type": "object", "description": "The successor's extensions; valid_from is its asserted validity start, valid_to the predecessor's closure instant"}, "idempotency_key": {"type": "string", "description": "Makes a replayed correction converge instead of erroring"}, "retract": {"type": "boolean", "description": "Retract the old claim with no successor"}}, "required": ["old", "evidence"]}},
             {"name": "merge", "description": "Merge 2+ sources into one KO as a first-class derivation (operation 'merge', DERIVED_FROM every source). Strategy: manual (caller properties) | newest_wins | authority_wins.", "inputSchema": {"type": "object", "properties": {"subject": subj, "type_name": {"type": "string"}, "sources": {"type": "array", "items": {"type": "string"}, "description": "Source KOIDs (hex), at least two"}, "properties": {"type": "object", "description": "Merged result (required for strategy manual)"}, "strategy": {"type": "string", "enum": ["manual", "newest_wins", "authority_wins"]}, "evidence": {"type": "array", "items": {"type": "object"}, "description": "Canonical evidence entries: {source_artifact, method, location?, revision?, confidence?}"}, "reason": {"type": "string"}, "note": {"type": "string"}}, "required": ["type_name", "sources"]}},
             {"name": "split_entity", "description": "Split a merged entity into two. Side A keeps its KOID, version lineage and everything not moved; side B is a new KO derived from it (DERIVED_FROM edge, inherited evidence and confidence, derivation op 'split'). Properties and relationships moved to B must exist on the subject. (QA2-KNOW-006)", "inputSchema": {"type": "object", "properties": {"subject": subj, "koid": koid, "expected_version": {"type": "integer"}, "properties": {"type": "object", "description": "Side B's full property set (keys must exist on the subject)"}, "relationships": {"type": "array", "items": {"type": "object", "properties": {"rel_type": {"type": "string"}, "target": koid}}, "description": "Caller-owned edges moved to side B"}, "reason": {"type": "string", "description": "Why these are distinct entities (recorded in the derivation)"}, "idempotency_key": {"type": "string"}}, "required": ["koid", "reason"]}},
             {"name": "invalidate", "description": "Withdraw support for a KO and everything derived from it. Evidence is mandatory. The target transitions to Contradicted where legal; every DERIVED_FROM dependent gets the invalidation stamp + valid_to=now but keeps its epistemic status.", "inputSchema": {"type": "object", "properties": {"subject": subj, "koid": koid, "evidence": {"type": "array", "items": {"type": "object"}, "description": "Canonical evidence entries: {source_artifact, method, location?, revision?, confidence?}"}, "reason": {"type": "string"}, "note": {"type": "string"}}, "required": ["koid", "evidence"]}},
@@ -229,7 +227,7 @@ pub(crate) fn tools_list() -> J {
             {"name": "eval_recall", "description": "Measure recall@k against an expected KOID set.", "inputSchema": {"type": "object", "properties": {"subject": subj, "type_name": {"type": "string"}, "text": {"type": "string"}, "vector": {"type": "array"}, "k": {"type": "integer"}, "fusion": {"type": "string"}, "expected": {"type": "array", "items": {"type": "string"}}}, "required": ["expected"]}},
             {"name": "eval_staleness", "description": "Report index_lag_ms distribution for a recall query.", "inputSchema": {"type": "object", "properties": {"subject": subj, "type_name": {"type": "string"}, "text": {"type": "string"}, "vector": {"type": "array"}, "k": {"type": "integer"}, "fusion": {"type": "string"}}}},
             {"name": "eval_contradictions", "description": "Find same-type, high-similarity object pairs whose property values differ.", "inputSchema": {"type": "object", "properties": {"subject": subj, "type_name": {"type": "string"}, "property": {"type": "string"}, "threshold": {"type": "number"}, "max_results": {"type": "integer"}}, "required": ["type_name", "property"]}},
-            {"name": "aikoql", "description": "Execute an aikoql query (text-based knowledge query language). Supports MATCH, WHERE, SIMILAR TO, TRAVERSE, AS_OF, BETWEEN, HISTORICAL, EPISTEMIC, RETURN, CREATE, UPDATE, DELETE. A write is CREATE <Type> <property> == <value>, ... with text quoted, e.g. CREATE Vacancy title == \"Analyst\", openings == 2", "inputSchema": {"type": "object", "properties": {"params": {"type": "object", "description": "Values for :name placeholders in the query; bound by the server as data (a string holding a double quote is refused)"}, "query": {"type": "string", "description": "aikoql query text"}, "mode": {"type": "string", "enum": ["semantic", "raw"], "description": "semantic (default): a query over an ontology class answers in the class's property names, each row naming its class and source; raw: each source's own column names"}, "explain": {"type": "boolean", "description": "Return the plan instead of running it: the operators, the ontology version and the mapping each plan reads"}, "subject": {"type": "string", "description": "Calling principal for ACL (default: query-user)"}}, "required": ["query"]}},
+            {"name": "aikoql", "description": "Execute an aikoql query (text-based knowledge query language). Supports MATCH, WHERE, SIMILAR TO, TRAVERSE, AS_OF, BETWEEN, HISTORICAL, EPISTEMIC, RETURN, CREATE, UPDATE, DELETE. Write: CREATE <Type> <property> == <value>, ..., e.g. CREATE Vacancy title == \"Analyst\"", "inputSchema": {"type": "object", "properties": {"params": {"type": "object", "description": "Values for :name placeholders in the query; bound by the server as data (a string holding a double quote is refused)"}, "query": {"type": "string", "description": "aikoql query text"}, "mode": {"type": "string", "enum": ["semantic", "raw"], "description": "semantic (default): a query over an ontology class answers in the class's property names, each row naming its class and source; raw: each source's own column names"}, "explain": {"type": "boolean", "description": "Return the plan instead of running it: the operators, the ontology version and the mapping each plan reads"}, "subject": {"type": "string", "description": "Calling principal for ACL (default: query-user)"}}, "required": ["query"]}},
             {"name": "backup", "description": "Create a timestamped backup of the database.", "inputSchema": {"type": "object", "properties": {}}},
             {"name": "restore", "description": "Restore the database from a backup directory.", "inputSchema": {"type": "object", "properties": {"backup": {"type": "string", "description": "Backup path (as returned by `backup`) or entry name from `list_backups`; over the network it must be next to the database file"}}, "required": ["backup"]}},
             {"name": "purge_status", "description": "AK-7: the newest legal erase, the newest one whose bytes are physically purged from this node's storage files, and whether a purge is still pending.", "inputSchema": {"type": "object", "properties": {}}},
@@ -315,7 +313,7 @@ pub(crate) fn tools_list() -> J {
             {"name": "batch", "description": "Atomic batch of remember/relate/forget operations. Use $N.koid to reference previous results. (MRFC-0040)", "inputSchema": {"type": "object", "properties": {"operations": {"type": "array"}}, "required": ["operations"]}},
             {"name": "session_init", "description": "Establish agent session identity. Subsequent calls in this connection inherit agent_id, run_id, tenant, roles. (MRFC-0040)", "inputSchema": {"type": "object", "properties": {"agent_id": {"type": "string"}, "run_id": {"type": "string"}, "tenant": {"type": "string"}, "roles": {"type": "array", "items": {"type": "string"}}}, "required": ["agent_id"]}},
             {"name": "decide", "description": "Record an agent decision on a Knowledge Object with rationale and confidence. Creates a provenance-tagged version. (MRFC-0040)", "inputSchema": {"type": "object", "properties": {"koid": {"type": "string"}, "decision": {"type": "string"}, "rationale": {"type": "string"}, "confidence": {"type": "number"}}, "required": ["koid", "decision"]}},
-            {"name": "memory_search", "description": "Search the agent memory directory for knowledge fragments. Returns ranked results with name, description, snippet, and relevance. The memory directory contains Markdown files with YAML frontmatter — each file is one memory. (MRFC-0070)", "inputSchema": {"type": "object", "properties": {"query": {"type": "string", "description": "Search query — matched against memory names, descriptions, and body content"}, "max_results": {"type": "integer", "default": 10, "description": "Maximum number of results to return"}, "mmr_lambda": {"type": "number", "minimum": 0, "maximum": 1, "description": "Optional. Diversification of the results: 1 keeps score order, 0 is pure novelty (a near-duplicate of a memory already returned is pushed down). Default: 0.7 where diversification applies (no reranker and no entity walk change), none after a rerank"}, "memory_dir": {"type": "string", "description": "Override the memory directory path (default: server --memory-dir). Over the network it must be inside the server's own memory directory"}, "trust": trust_filter}, "required": ["query"]}},
+            {"name": "memory_search", "description": "Search the agent memory directory for knowledge fragments. Returns ranked results with name, description, snippet, and relevance. The memory directory contains Markdown files with YAML frontmatter — each file is one memory. (MRFC-0070)", "inputSchema": {"type": "object", "properties": {"query": {"type": "string", "description": "Search query — matched against memory names, descriptions, and body content"}, "max_results": {"type": "integer", "default": 10, "description": "Maximum number of results to return"}, "mmr_lambda": {"type": "number", "minimum": 0, "maximum": 1, "description": "Optional. Diversification of the results: 1 keeps score order, 0 is pure novelty (a near-duplicate of a memory already returned is pushed down). Default: 0.7 where diversification applies (no reranker and no entity walk change), none after a rerank"}, "memory_dir": {"type": "string", "description": "Override the memory directory path (default: server --memory-dir). Over the network it must be inside the server's own memory directory"}, "trust": trust_filter, "wait_for_freshness_ms": {"type": "integer", "minimum": 0, "description": "How long to wait for the index to catch up with a just-stored memory (default 1000)"}}, "required": ["query"]}},
             {"name": "memory_store", "description": "Store a new memory as a Markdown file with YAML frontmatter in the memory directory. Auto-generates the filename from the name slug. The memory is indexed in MEMORY.md. (MRFC-0070)", "inputSchema": {"type": "object", "properties": {"name": {"type": "string", "description": "Short kebab-case slug for this memory (e.g. 'mrf-0070-phase-a1-complete')"}, "description": {"type": "string", "description": "One-line summary used to decide relevance during recall"}, "content": {"type": "string", "description": "Body of the memory — the fact, decision, or knowledge to persist"}, "type": {"type": "string", "enum": ["user", "feedback", "project", "reference"], "default": "project", "description": "Memory type"}, "trust": trust_prop, "scope": {"type": "string", "enum": ["private", "shared", "session"], "description": "private (default): only you; shared: everyone in your tenant may read; session: only you, in this session (session_init run_id). Kept on update unless given"}, "memory_dir": {"type": "string", "description": "Override the memory directory path (default: server --memory-dir). Over the network it must be inside the server's own memory directory"}}, "required": ["name", "description", "content"]}},
         {"name": "memory_update", "description": "Update an existing memory's frontmatter fields and/or body content. Only provided fields are changed — omitted fields keep their current values. Updates the modified timestamp. (MRFC-0070)", "inputSchema": {"type": "object", "properties": {"name": {"type": "string", "description": "Name slug of the memory to update"}, "description": {"type": "string", "description": "New one-line summary (omit to keep current)"}, "content": {"type": "string", "description": "New body content (omit to keep current)"}, "type": {"type": "string", "enum": ["user", "feedback", "project", "reference"], "description": "New memory type (omit to keep current)"}, "scope": {"type": "string", "enum": ["private", "shared", "session"], "description": "private (default): only you; shared: everyone in your tenant may read; session: only you, in this session (session_init run_id). Kept on update unless given"}, "memory_dir": {"type": "string", "description": "Override the memory directory path. Over the network it must be inside the server's own memory directory"}}, "required": ["name"]}},
         {"name": "memory_delete", "description": "Delete a memory file from the memory directory and remove its entry from MEMORY.md. Returns the deleted memory's name and path. (MRFC-0070)", "inputSchema": {"type": "object", "properties": {"name": {"type": "string", "description": "Name slug of the memory to delete"}, "memory_dir": {"type": "string", "description": "Override the memory directory path. Over the network it must be inside the server's own memory directory"}}, "required": ["name"]}},
@@ -398,6 +396,93 @@ pub(crate) fn tool_batch(k: &Kernel, args: &J, db_path: &str) -> Result<J, Strin
     }
     Ok(json!({"results": results, "count": results.len()}))
 }
+
+/// The `inputSchema` of each tool a client may call: the full registry and `tools_more`.
+fn input_schema(name: &str) -> Option<&'static J> {
+    static SCHEMAS: std::sync::OnceLock<std::collections::HashMap<String, J>> =
+        std::sync::OnceLock::new();
+    SCHEMAS
+        .get_or_init(|| {
+            let mut all: std::collections::HashMap<String, J> = tools_list()["tools"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|t| Some((t["name"].as_str()?.to_string(), t["inputSchema"].clone())))
+                .collect();
+            // tools_more is listed only under the core profile
+            all.insert("tools_more".into(), tools_more_schema());
+            all
+        })
+        .get(name)
+}
+
+fn tools_more_schema() -> J {
+    json!({"type": "object", "properties": {
+        "group": {"type": "string", "enum": TOOL_GROUPS.iter().map(|(g, _, _)| *g).collect::<Vec<_>>()}
+    }})
+}
+
+/// The caller identity every tool accepts: the session fills these in, stdio keeps a caller's
+/// own, and TCP replaces them with the token's.
+const IDENTITY_ARGS: [&str; 3] = ["subject", "roles", "tenant"];
+
+/// AIKOQL-003: `args` against `name`'s declared top-level arguments — an undeclared name, a
+/// value of the wrong JSON type, or one outside the enum is refused, never ignored. `required`
+/// stays with the handler. The refusal names the tool and the argument, never the value.
+pub(crate) fn validate_args(name: &str, args: &J) -> Result<(), String> {
+    let Some(schema) = input_schema(name) else {
+        return Ok(());
+    };
+    let bad = |what: String| Err(format!("{INVALID_ARGUMENT}: {name}: {what}"));
+    let obj = match args {
+        J::Null => return Ok(()),
+        J::Object(o) => o,
+        _ => return bad("arguments must be an object".into()),
+    };
+    let props = schema["properties"].as_object();
+    let open = schema.get("additionalProperties") != Some(&J::Bool(false)) && props.is_none();
+    for (key, value) in obj {
+        let Some(decl) = props.and_then(|p| p.get(key)) else {
+            if open || IDENTITY_ARGS.contains(&key.as_str()) {
+                continue;
+            }
+            return bad(format!("unknown argument '{key}'"));
+        };
+        if value.is_null() {
+            continue; // an explicit null is an absent optional argument
+        }
+        let types: Vec<&str> = match &decl["type"] {
+            J::String(t) => vec![t.as_str()],
+            J::Array(ts) => ts.iter().filter_map(J::as_str).collect(),
+            _ => vec![],
+        };
+        let fits = |t: &str| match t {
+            "string" => value.is_string(),
+            "integer" => value.is_i64() || value.is_u64(),
+            "number" => value.is_number(),
+            "boolean" => value.is_boolean(),
+            "object" => value.is_object(),
+            "array" => value.is_array(),
+            _ => true,
+        };
+        if !types.is_empty() && !types.iter().any(|t| fits(t)) {
+            return bad(format!("argument '{key}' must be {}", types.join(" or ")));
+        }
+        if let Some(allowed) = decl["enum"].as_array() {
+            if !allowed.contains(value) {
+                let names: Vec<String> = allowed.iter().map(|a| a.to_string()).collect();
+                return bad(format!(
+                    "argument '{key}' must be one of {}",
+                    names.join(", ")
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The message prefix of a refused argument (JSON-RPC -32602, `data.code` INVALID_ARGUMENT).
+pub(crate) const INVALID_ARGUMENT: &str = "INVALID_ARGUMENT";
 
 /// Whether `name` is a tool this server dispatches: the full registry, whatever a profile lists
 /// (a core-profile session still calls a tool its list hides), plus `tools_more`.

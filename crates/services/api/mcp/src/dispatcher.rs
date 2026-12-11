@@ -314,6 +314,22 @@ pub(crate) fn handle_message(
                 .unwrap_or("")
                 .to_string();
             let args = params.get("arguments").cloned().unwrap_or(J::Null);
+            // AIKOQL-003: what the client sent, checked before the session adds its identity; an
+            // unknown tool is left to call_tool (UNKNOWN_TOOL)
+            if crate::tool_registry::is_known_tool(&name) {
+                if let Err(message) = crate::tool_registry::validate_args(&name, &args) {
+                    if let Some(id) = id {
+                        let frame = crate::protocol::coded_err_frame(
+                            &id,
+                            -32602,
+                            crate::tool_registry::INVALID_ARGUMENT,
+                            &message,
+                        );
+                        write_frame(&mut *stdout.lock().unwrap(), frame); // justified: Mutex poison is unrecoverable
+                    }
+                    return;
+                }
+            }
             let args = inject_for_session(&args, session);
             let span = info_span!("tool_call", tool = %name);
             let groups_before = session.tool_groups.len();

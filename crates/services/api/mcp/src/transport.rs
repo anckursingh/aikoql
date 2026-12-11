@@ -925,10 +925,10 @@ mod tcp_auth_tests {
         let text = r["result"]["content"][0]["text"].as_str().unwrap();
         let body: J = serde_json::from_str(text).unwrap();
         assert!(
-            body["data"].get("semantic").is_some(),
+            body.get("semantic").is_some(),
             "explain gives the plan: {body}"
         );
-        assert!(body["data"].get("results").is_none(), "and no rows: {body}");
+        assert!(body.get("results").is_none(), "and no rows: {body}");
         let r = c.call("tools_more", json!({"group": "nope"}));
         assert_eq!(r["error"]["data"]["code"], "INVALID_ARGUMENT", "{r}");
     }
