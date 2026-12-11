@@ -181,6 +181,9 @@ fn a_zone_the_database_does_not_know_is_an_error_never_utc() {
         "05:30",
         "Asia",
         "Asia/Kol kata",
+        "+14:30",
+        "-14:01",
+        "+14:59",
     ] {
         assert!(
             matches!(
