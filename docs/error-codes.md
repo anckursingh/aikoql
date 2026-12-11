@@ -27,6 +27,33 @@ JSON-RPC 2.0 `error.code` on TCP/stdio frames. All server-produced.
 | -32002 | Request timeout: the request worker exceeded `request_timeout_ms` | `transport.rs` worker (P5-M11) |
 | -32004 | Role→tool enforcement denied (PRR-2) | `tool_registry.rs` — defense in depth, no reachable producer: `serve` refuses a role-less `--tcp-token` at startup with exit 2 before any request can be routed (cl01e) |
 
+## Application codes (`data.code`)
+
+A JSON-RPC error that has a stable meaning carries it as a string in
+`error.data.code`, beside the protocol number in `error.code`. SDKs report
+`data.code` as the error's code and keep the number separately (Go:
+`McpError.RPCCode`). The native protocol sends `INVALID_ARGUMENT` as its
+error frame's `code`.
+
+| Code | Wire code | Meaning | Produced by |
+|------|-----------|---------|-------------|
+| UNKNOWN_TOOL | -32602 | `tools/call` named a tool that does not exist or is not exposed to this session | `dispatcher.rs` tools/call (AIKOQL-011) |
+| INVALID_ARGUMENT | -32602 | a tool argument the tool does not declare, or of the wrong JSON type or value; the message names the argument, never its value. REST: 400 | `tool_registry.rs` `validate_args`, `dispatcher.rs`, `native.rs` (AIKOQL-003) |
+| UNKNOWN_ONTOLOGY_CONCEPT | -32602 | a query named a type or class the caller cannot see: none exists, or none it may read (the two read alike). Built-in `aikoql:` types are always known. REST: 404 on `POST /api/v1/aikoql` and `GET /api/aikoql`. SDK-012 code since protocol `errors.json` 15 codes | `error_codes.rs`, `semantic_query.rs` `check_known` (AIKOQL-004) |
+
+## Query warnings
+
+Returned in a query answer's `warnings` list (`{code, message}`); the
+answer still succeeds.
+
+| Code | Meaning | Produced by |
+|------|---------|-------------|
+| AIKOQL1050 | a class was named through one of its terms | `compiler/src/resolve.rs` |
+| AIKOQL1051 | source columns were kept apart because a canonical name took theirs | `semantic_query.rs` |
+| AIKOQL1052 | a class was named through a deprecated term, such as the old name of a renamed class | `compiler/src/resolve.rs` |
+| AIKOQL1053 | the query named a metric or dimension: defined and checked, not computed yet | `semantic_query.rs` |
+| AIKOQL1054 | `mode: semantic` was asked for, but no ontology class covers the query, so it ran as written | `semantic_query.rs` (AIKOQL-003) |
+
 ## Envelope codes
 
 MRFC-0040 structured errors: the `error.code` string inside a tool result
