@@ -636,7 +636,7 @@ export function decodeToolsPage(result: unknown): { tools: ToolInfo[]; next: str
     tools.push({
       name: t.name,
       description: typeof t.description === "string" ? t.description : "",
-      inputSchema: t.inputSchema ?? {},
+      inputSchema: "inputSchema" in t ? t.inputSchema : {}, // {} only when absent: null stays null
     });
   }
   const next = (result as Record<string, unknown>).nextCursor;
