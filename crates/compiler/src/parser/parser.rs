@@ -194,10 +194,22 @@ impl Parser {
                     | Token::Group
                     | Token::Join
             );
-            let hint = if clause {
-                "clauses must come before RETURN: MATCH <type> WHERE ... RETURN *"
-            } else {
-                "nothing may follow the end of a statement"
+            // a write's tail is a malformed property list: say the form it accepts
+            let hint = match &statement {
+                Statement::Create(c) => format!(
+                    "write CREATE {} <property> == <value>, <property> == <value> — separate \
+                     properties with commas",
+                    c.entity
+                ),
+                Statement::Update(u) => format!(
+                    "write UPDATE {} \"<koid>\" <property> == <value>, ... — separate \
+                     properties with commas",
+                    u.entity
+                ),
+                _ if clause => {
+                    "clauses must come before RETURN: MATCH <type> WHERE ... RETURN *".into()
+                }
+                _ => "nothing may follow the end of a statement".into(),
             };
             return Err(unexpected(&self.current, self.line, self.col).with_hint(hint));
         }
@@ -741,6 +753,16 @@ impl Parser {
             Token::Ident(s) if s == "null" => {
                 self.advance();
                 Ok(Expr::Null)
+            }
+            Token::Ident(s) => {
+                let hint = format!("quote text values: \"{s}\"");
+                Err(expected_err(
+                    "expression (string, number, bool, null)",
+                    &self.current,
+                    self.line,
+                    self.col,
+                )
+                .with_hint(hint))
             }
             _ => Err(expected_err(
                 "expression (string, number, bool, null)",

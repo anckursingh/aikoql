@@ -229,7 +229,7 @@ pub(crate) fn tools_list() -> J {
             {"name": "eval_recall", "description": "Measure recall@k against an expected KOID set.", "inputSchema": {"type": "object", "properties": {"subject": subj, "type_name": {"type": "string"}, "text": {"type": "string"}, "vector": {"type": "array"}, "k": {"type": "integer"}, "fusion": {"type": "string"}, "expected": {"type": "array", "items": {"type": "string"}}}, "required": ["expected"]}},
             {"name": "eval_staleness", "description": "Report index_lag_ms distribution for a recall query.", "inputSchema": {"type": "object", "properties": {"subject": subj, "type_name": {"type": "string"}, "text": {"type": "string"}, "vector": {"type": "array"}, "k": {"type": "integer"}, "fusion": {"type": "string"}}}},
             {"name": "eval_contradictions", "description": "Find same-type, high-similarity object pairs whose property values differ.", "inputSchema": {"type": "object", "properties": {"subject": subj, "type_name": {"type": "string"}, "property": {"type": "string"}, "threshold": {"type": "number"}, "max_results": {"type": "integer"}}, "required": ["type_name", "property"]}},
-            {"name": "aikoql", "description": "Execute an aikoql query (text-based knowledge query language). Supports MATCH, WHERE, SIMILAR TO, TRAVERSE, AS_OF, BETWEEN, HISTORICAL, EPISTEMIC, RETURN, CREATE, UPDATE, DELETE.", "inputSchema": {"type": "object", "properties": {"params": {"type": "object", "description": "Values for :name placeholders in the query; bound by the server as data (a string holding a double quote is refused)"}, "query": {"type": "string", "description": "aikoql query text"}, "mode": {"type": "string", "enum": ["semantic", "raw"], "description": "semantic (default): a query over an ontology class answers in the class's property names, each row naming its class and source; raw: each source's own column names"}, "explain": {"type": "boolean", "description": "Return the plan instead of running it: the operators, the ontology version and the mapping each plan reads"}, "subject": {"type": "string", "description": "Calling principal for ACL (default: query-user)"}}, "required": ["query"]}},
+            {"name": "aikoql", "description": "Execute an aikoql query (text-based knowledge query language). Supports MATCH, WHERE, SIMILAR TO, TRAVERSE, AS_OF, BETWEEN, HISTORICAL, EPISTEMIC, RETURN, CREATE, UPDATE, DELETE. A write is CREATE <Type> <property> == <value>, ... with text quoted, e.g. CREATE Vacancy title == \"Analyst\", openings == 2", "inputSchema": {"type": "object", "properties": {"params": {"type": "object", "description": "Values for :name placeholders in the query; bound by the server as data (a string holding a double quote is refused)"}, "query": {"type": "string", "description": "aikoql query text"}, "mode": {"type": "string", "enum": ["semantic", "raw"], "description": "semantic (default): a query over an ontology class answers in the class's property names, each row naming its class and source; raw: each source's own column names"}, "explain": {"type": "boolean", "description": "Return the plan instead of running it: the operators, the ontology version and the mapping each plan reads"}, "subject": {"type": "string", "description": "Calling principal for ACL (default: query-user)"}}, "required": ["query"]}},
             {"name": "backup", "description": "Create a timestamped backup of the database.", "inputSchema": {"type": "object", "properties": {}}},
             {"name": "restore", "description": "Restore the database from a backup directory.", "inputSchema": {"type": "object", "properties": {"backup": {"type": "string", "description": "Backup path (as returned by `backup`) or entry name from `list_backups`; over the network it must be next to the database file"}}, "required": ["backup"]}},
             {"name": "purge_status", "description": "AK-7: the newest legal erase, the newest one whose bytes are physically purged from this node's storage files, and whether a purge is still pending.", "inputSchema": {"type": "object", "properties": {}}},
@@ -398,32 +398,9 @@ pub(crate) fn tool_batch(k: &Kernel, args: &J, db_path: &str) -> Result<J, Strin
     }
     Ok(json!({"results": results, "count": results.len()}))
 }
+
 /// Whether `name` is a tool this server dispatches: the full registry, whatever a profile lists
 /// (a core-profile session still calls a tool its list hides), plus `tools_more`.
-#[cfg(test)]
-mod aikoql_tool_help_tests {
-    /// AIKOQL-010: the aikoql tool states the CREATE form it accepts, with an example that parses.
-    #[test]
-    fn the_aikoql_tool_shows_a_create_example_that_parses() {
-        let list = super::tools_list();
-        let d = list["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|t| t["name"] == "aikoql")
-            .unwrap()["description"]
-            .as_str()
-            .unwrap()
-            .to_string();
-        assert!(d.contains("CREATE <Type> <property> == <value>"), "{d}");
-        let example = d
-            .split_once("e.g. ")
-            .map(|(_, e)| e.trim_end_matches('.').trim())
-            .unwrap_or_else(|| panic!("no example: {d}"));
-        assert!(aikoql_compiler::parser::parse(example).is_ok(), "{example}");
-    }
-}
-
 pub(crate) fn is_known_tool(name: &str) -> bool {
     static NAMES: std::sync::OnceLock<std::collections::HashSet<String>> =
         std::sync::OnceLock::new();
@@ -664,5 +641,29 @@ pub(crate) fn call_tool(
             "content": [{"type": "text", "text": wrapped.to_string()}],
             "isError": true
         }))
+    }
+}
+
+#[cfg(test)]
+mod aikoql_tool_help_tests {
+    /// AIKOQL-010: the aikoql tool states the CREATE form it accepts, with an example that parses.
+    #[test]
+    fn the_aikoql_tool_shows_a_create_example_that_parses() {
+        let list = super::tools_list();
+        let d = list["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "aikoql")
+            .unwrap()["description"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(d.contains("CREATE <Type> <property> == <value>"), "{d}");
+        let example = d
+            .split_once("e.g. ")
+            .map(|(_, e)| e.trim_end_matches('.').trim())
+            .unwrap_or_else(|| panic!("no example: {d}"));
+        assert!(aikoql_compiler::parser::parse(example).is_ok(), "{example}");
     }
 }

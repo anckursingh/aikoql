@@ -124,12 +124,13 @@ impl std::error::Error for Diagnostic {}
 // ---- Convenience constructors for parser use ----
 
 pub fn unexpected_token(got: &str, line: usize, col: usize) -> Diagnostic {
-    Diagnostic::new(
-        Code::UnexpectedToken,
-        format!("unexpected {}", got),
-        line,
-        col,
-    )
+    // a lexer error already reads "unexpected character 'x'": never say it twice
+    let message = if got.starts_with("unexpected ") {
+        got.to_string()
+    } else {
+        format!("unexpected {}", got)
+    };
+    Diagnostic::new(Code::UnexpectedToken, message, line, col)
 }
 
 pub fn expected_token(expected: &str, got: &str, line: usize, col: usize) -> Diagnostic {
