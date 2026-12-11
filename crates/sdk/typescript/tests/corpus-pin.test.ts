@@ -10,7 +10,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { classifyID, parseVersion, rpcError, streamNotify } from "../src/client.ts";
+import { classifyID, decodeToolEnvelope, parseVersion, rpcError, streamNotify } from "../src/client.ts";
+import { McpError } from "../src/error.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CORPUS = path.resolve(__dirname, "..", "..", "..", "..", "sdk-fuzz-corpus", "corpus.json");
@@ -21,8 +22,10 @@ const CASE_IDS = [
   "corp-r01", "corp-r02", "corp-n01",
   "corp-s01", "corp-s02", "corp-s03",
   "corp-c01", "corp-c02", "corp-c03", "corp-c04",
+  "corp-t01", "corp-t02", "corp-t03", "corp-t04", "corp-t05", "corp-t06",
+  "corp-t07", "corp-t08", "corp-t09", "corp-t10", "corp-t11", "corp-t12",
 ];
-const SURFACES = ["version", "rpc_error", "response_id", "nonfinite", "notify", "correlation"];
+const SURFACES = ["version", "rpc_error", "response_id", "nonfinite", "notify", "correlation", "tool_envelope"];
 
 function load(): { cases: Array<{ id: string; surface: string; input: unknown; expected: Record<string, unknown> }> } {
   let raw: string;
@@ -72,6 +75,15 @@ function classify(surface: string, input: unknown): unknown {
     case "correlation": {
       const pair = input as { want: number; got: number };
       return classifyID(pair.want, pair.got);
+    }
+    case "tool_envelope": {
+      // decodeToolEnvelope (client.ts) — the real tools/call decoder; McpError.json is malformed
+      try {
+        return { verdict: "ok", data: decodeToolEnvelope("t", JSON.parse(input as string)) };
+      } catch (e) {
+        if (e instanceof McpError && e.code !== "JSON") return { verdict: "error", code: e.code };
+        return { verdict: "malformed" };
+      }
     }
   }
   throw new Error(`unknown surface ${surface}`);

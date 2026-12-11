@@ -29,6 +29,7 @@ _spec.loader.exec_module(_mcp)
 McpError = _mcp.McpError
 _parse_version = _mcp._parse_version
 _stream_notify = _mcp._stream_notify
+_decode_tool_envelope = _mcp.decode_tool_envelope
 
 CORPUS = ROOT / "sdk-fuzz-corpus" / "corpus.json"
 
@@ -38,8 +39,11 @@ CASE_IDS = [
     "corp-r01", "corp-r02", "corp-n01",
     "corp-s01", "corp-s02", "corp-s03",
     "corp-c01", "corp-c02", "corp-c03", "corp-c04",
+    "corp-t01", "corp-t02", "corp-t03", "corp-t04", "corp-t05", "corp-t06",
+    "corp-t07", "corp-t08", "corp-t09", "corp-t10", "corp-t11", "corp-t12",
 ]
-SURFACES = ["version", "rpc_error", "response_id", "nonfinite", "notify", "correlation"]
+SURFACES = ["version", "rpc_error", "response_id", "nonfinite", "notify", "correlation",
+            "tool_envelope"]
 
 
 def _load():
@@ -97,6 +101,15 @@ def _classify(surface, inp):
         if got > want:
             return "protocol"
         return "match"
+    if surface == "tool_envelope":
+        # decode_tool_envelope (mcp_client.py) — the real tools/call decoder
+        try:
+            data = _decode_tool_envelope(json.loads(inp))
+        except McpError as e:
+            return {"verdict": "error", "code": e.code}
+        except Exception:
+            return {"verdict": "malformed"}
+        return {"verdict": "ok", "data": data}
     raise AssertionError(f"unknown surface {surface}")
 
 

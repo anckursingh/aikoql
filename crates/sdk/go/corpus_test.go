@@ -11,6 +11,7 @@ package aikoql
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"reflect"
 	"testing"
@@ -23,12 +24,15 @@ var corpusCaseIDs = []string{
 	"corp-r01", "corp-r02", "corp-n01",
 	"corp-s01", "corp-s02", "corp-s03",
 	"corp-c01", "corp-c02", "corp-c03", "corp-c04",
+	"corp-t01", "corp-t02", "corp-t03", "corp-t04", "corp-t05", "corp-t06",
+	"corp-t07", "corp-t08", "corp-t09", "corp-t10", "corp-t11", "corp-t12",
 }
 
 // The frozen §16 surfaces.
 var corpusSurfaces = map[string]bool{
 	"version": true, "rpc_error": true, "response_id": true,
 	"nonfinite": true, "notify": true, "correlation": true,
+	"tool_envelope": true,
 }
 
 // The §16 stream the notify verdicts run against (the Go loop's
@@ -128,6 +132,26 @@ func corpusEvaluate(surface string, input json.RawMessage) (string, error) {
 			"verdict": "yield",
 			"pair":    map[string]any{"stream_id": sid, "done": done},
 		})
+		return string(out), err
+	case "tool_envelope":
+		var frame string
+		if err := json.Unmarshal(input, &frame); err != nil {
+			return "", err
+		}
+		data, err := decodeToolEnvelope("t", json.RawMessage(frame))
+		var me *McpError
+		switch {
+		case errors.As(err, &me):
+			out, err := json.Marshal(map[string]string{"verdict": "error", "code": me.Code})
+			return string(out), err
+		case err != nil:
+			return `{"verdict":"malformed"}`, nil
+		}
+		var v any
+		if err := json.Unmarshal(data, &v); err != nil {
+			return `{"verdict":"malformed"}`, nil
+		}
+		out, err := json.Marshal(map[string]any{"verdict": "ok", "data": v})
 		return string(out), err
 	case "correlation":
 		var pair struct {

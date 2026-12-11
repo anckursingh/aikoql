@@ -33,10 +33,13 @@ class CorpusPinTest {
             "corp-e01", "corp-e02", "corp-e03", "corp-e04", "corp-e05",
             "corp-r01", "corp-r02", "corp-n01",
             "corp-s01", "corp-s02", "corp-s03",
-            "corp-c01", "corp-c02", "corp-c03", "corp-c04");
+            "corp-c01", "corp-c02", "corp-c03", "corp-c04",
+            "corp-t01", "corp-t02", "corp-t03", "corp-t04", "corp-t05", "corp-t06",
+            "corp-t07", "corp-t08", "corp-t09", "corp-t10", "corp-t11", "corp-t12");
 
     private static final Set<String> SURFACES = Set.of(
-            "version", "rpc_error", "response_id", "nonfinite", "notify", "correlation");
+            "version", "rpc_error", "response_id", "nonfinite", "notify", "correlation",
+            "tool_envelope");
 
     private static Path repoRoot() {
         Path dir = Path.of(System.getProperty("user.dir")).toAbsolutePath();
@@ -119,6 +122,23 @@ class CorpusPinTest {
                 long want = (long) ((Json.Num) Json.dotGet(input, "want")).v();
                 long got = (long) ((Json.Num) Json.dotGet(input, "got")).v();
                 return corrName(Connection.classifyID(want, got));
+            }
+            case "tool_envelope" -> {
+                // Connection.decodeToolEnvelope — the real tools/call decoder; a JSON error is malformed
+                Map<String, Object> m = new LinkedHashMap<>();
+                try {
+                    Json.Value data = Connection.decodeToolEnvelope("t", Json.parse(((Json.Str) input).v()));
+                    m.put("verdict", "ok");
+                    m.put("data", data);
+                } catch (AikoqlException e) {
+                    if (e.getCode().equals("JSON")) {
+                        m.put("verdict", "malformed");
+                    } else {
+                        m.put("verdict", "error");
+                        m.put("code", e.getCode());
+                    }
+                }
+                return m;
             }
             default -> throw new AssertionError("unknown surface " + surface);
         }

@@ -73,6 +73,8 @@ type McpError struct {
 	// Leader is the leader's client address on a NOT_LEADER refusal
 	// (MRFC-0080 R4d), when the server knows it.
 	Leader string `json:"leader,omitempty"`
+	// Raw is the failed tool's answer text exactly as the server sent it (SDK-03).
+	Raw json.RawMessage `json:"-"`
 }
 
 // The AIKOQL application codes. A server may send a code not listed here; it is kept as sent.
