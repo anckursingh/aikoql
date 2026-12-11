@@ -383,6 +383,11 @@ fn create_node(c: &mut Client, i: i64) -> J {
 
 fn query_nodes(c: &mut Client) -> usize {
     let r = c.call("koql/query", json!({"query": "MATCH Node RETURN *"}));
+    // AIKOQL-004: with no Node it can read, Node is unknown to the caller: none visible
+    if r["error"]["data"]["code"] == "UNKNOWN_ONTOLOGY_CONCEPT" {
+        assert_eq!(error_code(&r), Some(-32602), "{r}");
+        return 0;
+    }
     let res = result_of(&r);
     res.get("results")
         .and_then(|a| a.as_array())
@@ -593,6 +598,18 @@ fn sv005_koql_query_is_tenant_scoped_by_the_token() {
     create_node(&mut a, 1);
     assert_eq!(query_nodes(&mut a), 1, "tenA must see its own object");
     assert_eq!(query_nodes(&mut b), 0, "tenB must not see tenA's object");
+    // and tenB cannot tell tenA's type from one nobody uses
+    let theirs = b.call("koql/query", json!({"query": "MATCH Node RETURN *"}));
+    let never = b.call(
+        "koql/query",
+        json!({"query": "MATCH NoSuchTypeEver RETURN *"}),
+    );
+    let shape = |f: &J, name: &str| {
+        let mut e = f["error"].clone();
+        e["message"] = json!(e["message"].as_str().unwrap_or("").replace(name, "<T>"));
+        e
+    };
+    assert_eq!(shape(&theirs, "Node"), shape(&never, "NoSuchTypeEver"));
 
     a.call("shutdown", json!({}));
     server.stop("sv005 server");

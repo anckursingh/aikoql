@@ -91,6 +91,8 @@ const (
 	CodeCompileError    = "COMPILE_ERROR"
 	CodeVersionMismatch = "VERSION_MISMATCH"
 	CodeUnavailable     = "UNAVAILABLE"
+	// A MATCH named a type the caller can see nowhere (AIKOQL-004); an empty answer is not this.
+	CodeUnknownOntologyConcept = "UNKNOWN_ONTOLOGY_CONCEPT"
 )
 
 // The JSON-RPC 2.0 protocol codes, as found in McpError.RPCCode.

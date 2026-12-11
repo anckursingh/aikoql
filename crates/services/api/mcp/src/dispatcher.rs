@@ -189,7 +189,7 @@ pub(crate) fn handle_message(
             if let Some(id) = id {
                 let frame = match result {
                     Ok(res) => json!({"jsonrpc":"2.0","id":id,"result":res}),
-                    Err((code, message)) => err_frame(&id, code, &message),
+                    Err((code, message)) => query_err_frame(&id, code, &message),
                 };
                 write_frame(&mut *out, frame);
             }
@@ -265,7 +265,7 @@ pub(crate) fn handle_message(
                 }
                 Err(e) => {
                     if let Some(id) = id {
-                        write_frame(&mut *out, err_frame(&id, -32603, &e));
+                        write_frame(&mut *out, query_err_frame(&id, -32603, &e));
                     }
                 }
             }
@@ -706,6 +706,16 @@ pub(crate) fn parse_event_kind(s: &str) -> Option<EventKind> {
         "claim_asserted" => Some(EventKind::ClaimAsserted),
         "audit" => Some(EventKind::Audit),
         _ => None,
+    }
+}
+
+/// A query's error frame: an unknown MATCH type is the caller's mistake (invalid params, with
+/// its stable code), never INTERNAL; anything else keeps `code`.
+fn query_err_frame(id: &J, code: i64, message: &str) -> J {
+    if message.starts_with(crate::error_codes::UNKNOWN_CONCEPT) {
+        crate::protocol::coded_err_frame(id, -32602, crate::error_codes::UNKNOWN_CONCEPT, message)
+    } else {
+        err_frame(id, code, message)
     }
 }
 

@@ -69,7 +69,7 @@ pub(crate) fn tool_aikoql(k: &Kernel, args: &J) -> Result<J, String> {
         )?;
         return Ok(json!({"query": source, "semantic": crate::semantic_query::explain(&compiled)}));
     }
-    Ok(semantic_answer(k, source, &caller, mode)?.to_json())
+    Ok(semantic_answer(k, source, &caller, mode, true)?.to_json())
 }
 
 /// `source` answered for `caller` through its tenant's ontology, as MCP shapes rows.
@@ -78,15 +78,20 @@ fn semantic_answer(
     source: &str,
     caller: &crate::Subject,
     mode: crate::semantic_query::Mode,
+    strict: bool,
 ) -> Result<crate::semantic_query::Answer, String> {
     let compiled =
         crate::semantic_query::compile(source, caller, None, &crate::OntologyRegistry::empty())?;
-    crate::semantic_query::run(
+    let answer = crate::semantic_query::run(
         k,
         &compiled,
         mode,
         crate::semantic_query::Shape { extensions: true },
-    )
+    )?;
+    if strict && answer.rows.is_empty() {
+        crate::semantic_query::check_known(k, &compiled, caller)?;
+    }
+    Ok(answer)
 }
 
 /// Compile + execute a read statement and return the results JSON array
@@ -100,7 +105,14 @@ pub(crate) fn execute_readonly(
     tenant: Option<&str>,
 ) -> Result<J, String> {
     let caller = crate::Subject::scoped(subject.into(), roles.to_vec(), tenant.map(String::from));
-    let answer = semantic_answer(k, source, &caller, crate::semantic_query::Mode::Semantic)?;
+    // a live query over a type with no objects yet is waiting for them, not wrong
+    let answer = semantic_answer(
+        k,
+        source,
+        &caller,
+        crate::semantic_query::Mode::Semantic,
+        false,
+    )?;
     Ok(answer.rows.into())
 }
 
@@ -117,7 +129,7 @@ pub(crate) fn execute_stream_query(
 ) -> Result<(Vec<J>, String), String> {
     // R9: the plan carries the caller's roles and tenant
     let caller = crate::Subject::scoped(subject.into(), roles.to_vec(), tenant.map(String::from));
-    let rows = semantic_answer(k, query, &caller, mode)?.rows;
+    let rows = semantic_answer(k, query, &caller, mode, true)?.rows;
     const CHUNK_SIZE: usize = 100;
     let chunks: Vec<J> = rows.chunks(CHUNK_SIZE).map(|c| json!(c)).collect();
     let stream_id = format!("stream-{}", STREAM_ID.fetch_add(1, Ordering::Relaxed));

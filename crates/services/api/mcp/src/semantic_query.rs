@@ -149,6 +149,31 @@ pub(crate) fn compile(
     }
 }
 
+/// AIKOQL-004: an empty answer over a stored type nothing declares is an error, not `[]`.
+/// Only plans compiled as written (no class, no mapping) are checked; the error is the same
+/// for a type that never existed and for another tenant's.
+pub(crate) fn check_known(k: &Kernel, c: &SemanticCompile, caller: &Subject) -> Result<(), String> {
+    if c.class.is_some() {
+        return Ok(());
+    }
+    for p in c.plans.iter().filter(|p| p.mapping.is_none()) {
+        for op in &p.plan.operators {
+            if let aikoql_kernel::ir::IrOp::Scan { type_name, .. } = op {
+                if !k
+                    .type_known_to(caller, type_name)
+                    .map_err(|e| e.to_string())?
+                {
+                    return Err(format!(
+                        "{}: '{type_name}' is not a class, schema or type you can read",
+                        crate::error_codes::UNKNOWN_CONCEPT
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Runs every plan of `c` and answers its rows: in canonical names in semantic mode, ordered
 /// and limited once across sources when the query asks for it.
 pub(crate) fn run(

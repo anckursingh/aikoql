@@ -1293,6 +1293,9 @@ pub(crate) fn aikoql_endpoint(
         mode,
         crate::semantic_query::Shape { extensions: false },
     )?;
+    if answer.rows.is_empty() {
+        crate::semantic_query::check_known(k, &compiled, subject)?;
+    }
     let mut out = answer.to_json();
     // how many objects the answer read with properties hidden by policy (counted per object of
     // a type the reader's rules cover, never by what it holds): Studio marks the answer partial

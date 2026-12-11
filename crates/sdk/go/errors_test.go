@@ -69,6 +69,7 @@ func TestTheApplicationCodesAreStableConstants(t *testing.T) {
 		CodeRateLimited: "RATE_LIMITED", CodeTimeout: "TIMEOUT", CodeRetryable: "RETRYABLE",
 		CodeInternal: "INTERNAL", CodeNotLeader: "NOT_LEADER", CodeVersionMismatch: "VERSION_MISMATCH",
 		CodeCompileError: "COMPILE_ERROR", CodeUnavailable: "UNAVAILABLE",
+		CodeUnknownOntologyConcept: "UNKNOWN_ONTOLOGY_CONCEPT",
 	} {
 		if got != want {
 			t.Errorf("%q != %q", got, want)

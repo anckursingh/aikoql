@@ -5558,6 +5558,31 @@ impl Kernel {
         Ok(out)
     }
 
+    /// Whether `type_name` is a type `subject` may know of: a registered schema, a catalog type,
+    /// or a type with at least one object the subject can read, forgotten ones included (deleting
+    /// every row never makes a type unknown). Another tenant's dynamic type is unknown, exactly
+    /// like one that never existed.
+    pub fn type_known_to(&self, subject: &Subject, type_name: &str) -> KResult<bool> {
+        if self.schemas.read().unwrap().get(type_name).is_some()
+            || self.catalog_get_type(type_name)?.is_some()
+        {
+            return Ok(true);
+        }
+        let mut masker = self.masker(subject);
+        for koid in self.repo.scan_type(type_name)? {
+            let Some(ko) = self.head_object(&koid)? else {
+                continue;
+            };
+            if self
+                .readable_checks(subject, &mut masker, type_name, ko, true)?
+                .is_some()
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// T-64 (G-002): the temporal scan — `scan_by_type` minus the Deleted
     /// skip. AS_OF/HISTORICAL reconstruction needs tombstoned KOIDs yielded:
     /// the temporal layer filters per-version (AsOf drops the Deleted

@@ -92,6 +92,9 @@ pub fn route_v1(
                 503
             } else if msg.starts_with("question must be") {
                 400
+            } else if msg.starts_with(crate::error_codes::UNKNOWN_CONCEPT) {
+                // before the keyword rules: the type name in the message is the caller's text
+                404
             } else if let Some(c) = crate::sources::status_for(&msg) {
                 c
             } else if let Some(c) = ontology_refusal_status(&msg) {

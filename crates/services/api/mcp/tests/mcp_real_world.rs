@@ -1236,11 +1236,21 @@ fn chatbot_memory_certification_scenarios() {
     // Another user in the same tenant must see neither the preference nor
     // the point object; a user preference never widens to org scope.
     c.session_init("other-user", "acme");
+    // AIKOQL-004: a type whose every object is hidden reads exactly like one nobody uses, so
+    // the other user learns neither the preferences nor that the type exists
     let leak = c.call("aikoql", &json!({"query": "MATCH UserPreference RETURN *"}));
-    assert_eq!(
-        leak["results"].as_array().unwrap().len(),
-        0,
+    let never = c.call("aikoql", &json!({"query": "MATCH NoSuchTypeEver RETURN *"}));
+    let leak_text = leak.to_string();
+    assert!(
+        leak_text.contains("UNKNOWN_ONTOLOGY_CONCEPT")
+            && !leak_text.contains("detailed")
+            && !leak_text.contains("concise"),
         "PERS-004: another user's recall must not leak this user's preferences: {leak}"
+    );
+    assert_eq!(
+        leak_text.replace("UserPreference", "<T>"),
+        never.to_string().replace("NoSuchTypeEver", "<T>"),
+        "PERS-004: a hidden type must read like an unknown one"
     );
     let foreign = c.call_raw("get", &json!({"koid": &style_koid}));
     let foreign_text = foreign["result"]["content"][0]["text"]

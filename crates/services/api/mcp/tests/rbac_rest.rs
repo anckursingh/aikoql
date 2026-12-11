@@ -343,10 +343,12 @@ fn viewer_read_post_routes_reachable() {
         &format!("/api/v1/aikoql?token={token}"),
         r#"{"query": "MATCH Person RETURN *"}"#,
     );
-    assert_eq!(
-        m.status, 200,
+    // AIKOQL-004: the query ran (not 401/403) and found no Person to read
+    assert!(
+        m.status == 404 && m.body.contains("UNKNOWN_ONTOLOGY_CONCEPT"),
         "viewer must MATCH over REST: {} {}",
-        m.status, m.body
+        m.status,
+        m.body
     );
     // find-similar reads
     let fs = http(
@@ -597,7 +599,13 @@ fn a_community_viewer_login_cannot_write_over_rest() {
         &format!("/api/v1/aikoql?token={token}"),
         r#"{"query":"MATCH Note RETURN *"}"#,
     );
-    assert_eq!(read.status, 200, "a viewer reads: {}", read.body);
+    // AIKOQL-004: the read ran (not 401/403); the store holds no Note yet
+    assert!(
+        read.status == 404 && read.body.contains("UNKNOWN_ONTOLOGY_CONCEPT"),
+        "a viewer reads: {} {}",
+        read.status,
+        read.body
+    );
     let write = http(
         srv.port,
         "POST",

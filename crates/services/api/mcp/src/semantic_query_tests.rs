@@ -449,6 +449,14 @@ fn a_hidden_column_stays_hidden_under_its_canonical_name() {
 fn traverse_is_checked_only_over_what_the_ontology_describes() {
     let _serial = crate::http::ontology_serial();
     let k = two_source_store("traverse-scope");
+    // AIKOQL-004: a type is known once it holds an object; an unknown one is an error
+    for ty in ["aikoql:note", "loose_rows"] {
+        crate::tools::tool_remember(
+            &k,
+            &json!({"subject": "admin", "roles": ["admin"], "type_name": ty, "properties": {"n": "1"}}),
+        )
+        .expect("remember");
+    }
     for q in [
         "MATCH aikoql:note TRAVERSE mentions DEPTH 1 RETURN *",
         "MATCH loose_rows TRAVERSE linked_to DEPTH 1 RETURN *",
@@ -1282,4 +1290,30 @@ fn an_unknown_match_type_is_an_error_and_a_known_empty_one_is_not() {
         Mode::Semantic,
     );
     assert!(streamed.is_err(), "streamed unknown type: {streamed:?}");
+    // the REST query answers the same
+    let acme = crate::Subject::scoped("ann".into(), vec!["admin".into()], Some("acme".into()));
+    let rest = crate::http::aikoql_endpoint(
+        &k,
+        "MATCH ProbeTypeThatDoesNotExist RETURN *",
+        &acme,
+        Some("acme"),
+        &crate::OntologyRegistry::empty(),
+        Mode::Semantic,
+    )
+    .unwrap_err();
+    assert_eq!(code(rest.clone()), "UNKNOWN_ONTOLOGY_CONCEPT", "{rest}");
+    // forgetting every object of a type leaves it known: an empty answer, not an error
+    let gone = crate::tools::tool_remember(
+        &k,
+        &json!({"subject": "admin", "roles": ["admin"], "tenant": "acme",
+                "type_name": "probe_gone", "properties": {"probe_name": "g"}}),
+    )
+    .unwrap();
+    crate::tools::tool_forget(
+        &k,
+        &json!({"subject": "admin", "roles": ["admin"], "tenant": "acme", "koid": gone["koid"]}),
+    )
+    .unwrap();
+    let forgotten = ask("acme", "MATCH probe_gone RETURN *").unwrap();
+    assert_eq!(forgotten["results"], json!([]), "{forgotten}");
 }

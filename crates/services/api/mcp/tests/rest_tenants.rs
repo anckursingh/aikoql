@@ -335,13 +335,45 @@ fn a_user_reaches_only_the_tenants_they_were_given() {
     assert_eq!(r.status, 200, "{}", r.body);
     assert!(r.body.contains("acme-note"), "{}", r.body);
     assert!(!shows_hidden(&r), "{}", r.body);
+    // AIKOQL-004: with no tenant, Canary is a type she can read nowhere, and it answers exactly
+    // like a type nobody uses
     let r = aikoql(port, &token, None);
-    assert_eq!(r.status, 200, "{}", r.body);
+    let never = http(
+        port,
+        "POST",
+        "/api/v1/aikoql",
+        &token,
+        &json!({"query": "MATCH NoSuchTypeEver RETURN *"}).to_string(),
+    );
+    assert_eq!(r.status, 404, "{}", r.body);
+    assert_eq!(
+        (r.status, r.body.replace("Canary", "<T>")),
+        (never.status, never.body.replace("NoSuchTypeEver", "<T>"))
+    );
     assert!(
         !r.body.contains("acme-note") && !shows_hidden(&r),
         "{}",
         r.body
     );
+    let r = http(
+        port,
+        "GET",
+        "/api/aikoql?query=MATCH%20Canary%20RETURN%20*",
+        &token,
+        "",
+    );
+    let never = http(
+        port,
+        "GET",
+        "/api/aikoql?query=MATCH%20NoSuchTypeEver%20RETURN%20*",
+        &token,
+        "",
+    );
+    assert_eq!(
+        (r.status, r.body.replace("Canary", "<T>")),
+        (never.status, never.body.replace("NoSuchTypeEver", "<T>"))
+    );
+    assert!(!shows_hidden(&r), "{}", r.body);
     let r = http(
         port,
         "GET",
@@ -371,7 +403,6 @@ fn a_user_reaches_only_the_tenants_they_were_given() {
     }
     for path in [
         "/api/aikoql?query=MATCH%20Canary%20RETURN%20*&tenant=acme",
-        "/api/aikoql?query=MATCH%20Canary%20RETURN%20*",
         "/api/graph?tenant=acme",
         "/api/graph",
         "/api/schema",
@@ -475,7 +506,8 @@ fn a_user_reaches_only_the_tenants_they_were_given() {
     );
     assert_eq!(r.status, 200, "{}", r.body);
     let r = aikoql(port, &promoted, None);
-    assert_eq!(r.status, 200, "{}", r.body);
+    // AIKOQL-004: a viewer with no tenant can read no Canary, so the type is unknown to her
+    assert_eq!(r.status, 404, "{}", r.body);
     assert!(
         !shows_hidden(&r),
         "a demoted admin still read as one: {}",
