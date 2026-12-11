@@ -1210,3 +1210,76 @@ fn ordering_or_grouping_by_a_joined_class_field_is_refused() {
     );
     assert!(ok["results"].is_array(), "{ok}");
 }
+
+/// AIKOQL-004: a MATCH type nothing knows is an error with a stable code; a known type with no
+/// matching row is a successful empty answer; another tenant's type is exactly as unknown as one
+/// that never existed, so the error says nothing about what the other tenant stores.
+#[test]
+fn an_unknown_match_type_is_an_error_and_a_known_empty_one_is_not() {
+    let _serial = crate::http::ontology_serial();
+    let k = crate::tests::m2_kernel("unknown-type");
+    crate::tools::tool_save_ontology(
+        &k,
+        &json!({"subject": "admin", "roles": ["admin"], "tenant": "acme", "definition": {
+            "namespace": "acme", "version": "1",
+            "classes": [{"name": "Vacancy", "properties": ["title"]}],
+            "property_defs": [{"name": "title", "type": "Text"}],
+            "mappings": [{"source": "kernel", "physical_type": "acme_vacancies", "class": "Vacancy",
+                          "property_map": {"t": "title"}}],
+        }}),
+    )
+    .expect("acme ontology");
+    crate::tools::tool_remember(
+        &k,
+        &json!({"subject": "admin", "roles": ["admin"], "tenant": "acme",
+                "type_name": "probe_object", "properties": {"probe_name": "a"}}),
+    )
+    .unwrap();
+    let ask = |tenant: &str, q: &str| {
+        crate::tools::query::tool_aikoql(
+            &k,
+            &json!({"query": q, "subject": "ann", "roles": ["admin"], "tenant": tenant}),
+        )
+    };
+    let code = |e: String| crate::error_codes::wrap_result(Err(e))["error"]["code"].clone();
+    // known, with rows
+    let rows = ask("acme", "MATCH probe_object RETURN *").unwrap();
+    assert_eq!(rows["results"].as_array().map(Vec::len), Some(1), "{rows}");
+    // known, no row matches: a successful empty answer
+    let empty = ask(
+        "acme",
+        r#"MATCH probe_object WHERE probe_name == "zzz" RETURN *"#,
+    )
+    .unwrap();
+    assert_eq!(empty["results"], json!([]), "{empty}");
+    // an ontology class with no objects yet is known too
+    let class = ask("acme", "MATCH Vacancy RETURN *").unwrap();
+    assert_eq!(class["results"], json!([]), "{class}");
+    // unknown: an error with a stable code, never an empty answer
+    let unknown = ask("acme", "MATCH ProbeTypeThatDoesNotExist RETURN *").unwrap_err();
+    assert_eq!(
+        code(unknown.clone()),
+        "UNKNOWN_ONTOLOGY_CONCEPT",
+        "{unknown}"
+    );
+    // another tenant's stored type and class read exactly like a name nobody uses
+    let shape = |e: String, name: &str| e.replace(name, "<T>");
+    let never = shape(
+        ask("globex", "MATCH nobody_uses_this RETURN *").unwrap_err(),
+        "nobody_uses_this",
+    );
+    for theirs in ["probe_object", "Vacancy", "acme_vacancies"] {
+        let e = ask("globex", &format!("MATCH {theirs} RETURN *")).unwrap_err();
+        assert_eq!(shape(e, theirs), never, "{theirs}");
+    }
+    // the streaming query answers the same
+    let streamed = crate::tools::query::execute_stream_query(
+        &k,
+        "MATCH ProbeTypeThatDoesNotExist RETURN *",
+        "ann",
+        &["admin".to_string()],
+        Some("acme"),
+        Mode::Semantic,
+    );
+    assert!(streamed.is_err(), "streamed unknown type: {streamed:?}");
+}
