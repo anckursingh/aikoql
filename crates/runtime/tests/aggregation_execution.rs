@@ -484,3 +484,29 @@ fn ag010_an_int_sum_past_i64_is_refused_not_wrapped() {
         "an i64 overflow must be a query error, not a panic or a wrapped total"
     );
 }
+
+/// PR #74 review: the 64-bit overflow rule is for an all-integer SUM or AVG. With one Float the
+/// fold is a Float, so integers past i64 together are no error — whichever row comes first.
+#[test]
+fn ag010_a_mixed_sum_past_i64_is_a_float_not_an_error() {
+    let k = mk();
+    holding(&k, "float_first", Value::Float(0.5));
+    holding(&k, "float_first", Value::Int(i64::MAX));
+    holding(&k, "float_first", Value::Int(1));
+    holding(&k, "float_last", Value::Int(i64::MAX));
+    holding(&k, "float_last", Value::Int(1));
+    holding(&k, "float_last", Value::Float(0.5));
+    let g = groups(
+        &k,
+        "MATCH Person GROUP BY dept, SUM(v), AVG(v) ORDER BY dept RETURN *",
+    );
+    let total = (i64::MAX as i128 + 1) as f64 + 0.5;
+    for d in ["float_first", "float_last"] {
+        let r = g
+            .iter()
+            .find(|r| r["dept"] == Value::Text(d.into()))
+            .unwrap();
+        assert_eq!(r["sum(v)"], Value::Float(total), "{d}");
+        assert_eq!(r["avg(v)"], Value::Float(total / 3.0), "{d}");
+    }
+}
