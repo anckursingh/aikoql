@@ -98,6 +98,16 @@ class WireTest {
     }
 
     @Test
+    void rpcErrorTakesTheApplicationCodeFromData() {
+        // -32602 with data.code is the server's application code (SDK-012); without data the
+        // protocol number is kept, as before
+        Json.Value withData = Json.parse(
+                "{\"code\":-32602,\"message\":\"m\",\"data\":{\"code\":\"UNKNOWN_ONTOLOGY_CONCEPT\"}}");
+        assertEquals("UNKNOWN_ONTOLOGY_CONCEPT", Connection.rpcError(withData).getCode());
+        assertEquals("-32602", Connection.rpcError(Json.parse("{\"code\":-32602,\"message\":\"m\"}")).getCode());
+    }
+
+    @Test
     void noiseFramesAreSkipped() throws Exception {
         try (ServerSocket srv = Scripted.scripted(req -> List.of(
                 new Scripted.Frame("not json", 0),
