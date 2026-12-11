@@ -221,8 +221,8 @@ pub(crate) fn is_timezone(tz: &str) -> bool {
         let m = tz[4..6].parse::<u32>().ok();
         return tz[1..3].bytes().all(|c| c.is_ascii_digit())
             && tz[4..6].bytes().all(|c| c.is_ascii_digit())
-            && h.is_some_and(|h| h <= 14)
-            && m.is_some_and(|m| m < 60);
+            // real offsets run from -12:00 to +14:00; 14:00 itself is the limit
+            && h.zip(m).is_some_and(|(h, m)| m < 60 && h * 60 + m <= 14 * 60);
     }
     let parts: Vec<&str> = tz.split('/').collect();
     tz.len() <= 64

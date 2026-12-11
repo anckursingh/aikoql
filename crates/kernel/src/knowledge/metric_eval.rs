@@ -847,7 +847,8 @@ fn offset_at(zones: Option<&dyn TimeZones>, zone: &str, secs: i64) -> Result<i32
         return Ok(0);
     }
     if let [sign @ (b'+' | b'-'), h1, h2, b':', m1, m2] = zone.as_bytes() {
-        if let (Some(h), Some(m)) = (digits(&[*h1, *h2]), digits(&[*m1, *m2])) {
+        let (h, m) = (digits(&[*h1, *h2]), digits(&[*m1, *m2]));
+        if let Some((h, m)) = h.zip(m).filter(|(h, m)| *m < 60 && h * 60 + m <= 14 * 60) {
             let o = (h * 3600 + m * 60) as i32;
             return Ok(if *sign == b'-' { -o } else { o });
         }
