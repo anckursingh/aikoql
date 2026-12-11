@@ -1317,3 +1317,42 @@ fn an_unknown_match_type_is_an_error_and_a_known_empty_one_is_not() {
     let forgotten = ask("acme", "MATCH probe_gone RETURN *").unwrap();
     assert_eq!(forgotten["results"], json!([]), "{forgotten}");
 }
+
+/// AIKOQL-003: asking for semantic mode over a type no ontology class covers says so, with a
+/// stable code; leaving the mode out, or asking for raw, changes nothing.
+#[test]
+fn an_explicit_semantic_mode_with_no_class_says_it_was_not_applied() {
+    let _serial = crate::http::ontology_serial();
+    let k = crate::tests::m2_kernel("semantic-unapplied");
+    crate::tools::tool_remember(
+        &k,
+        &json!({"subject": "admin", "roles": ["admin"], "type_name": "loose_rows", "properties": {"n": "1"}}),
+    )
+    .unwrap();
+    let ask = |extra: J| {
+        let mut args =
+            json!({"query": "MATCH loose_rows RETURN *", "subject": "admin", "roles": ["admin"]});
+        for (key, v) in extra.as_object().unwrap() {
+            args[key] = v.clone();
+        }
+        crate::tools::query::tool_aikoql(&k, &args).unwrap()
+    };
+    let semantic = ask(json!({"mode": "semantic"}));
+    assert_eq!(
+        semantic["results"].as_array().map(Vec::len),
+        Some(1),
+        "{semantic}"
+    );
+    assert_eq!(semantic["warnings"][0]["code"], "AIKOQL1054", "{semantic}");
+    assert!(
+        semantic["warnings"][0]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("loose_rows"),
+        "{semantic}"
+    );
+    for quiet in [json!({}), json!({"mode": "raw"})] {
+        let out = ask(quiet.clone());
+        assert!(out.get("warnings").is_none(), "{quiet}: {out}");
+    }
+}
