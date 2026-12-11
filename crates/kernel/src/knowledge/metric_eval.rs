@@ -165,6 +165,7 @@ pub fn evaluate(
     let mut ev = Ev {
         types,
         env,
+        zone: m.time.as_ref().map(|t| t.timezone.as_str()),
         warnings: Vec::new(),
     };
     let mut kept: Vec<&MetricRow> = Vec::with_capacity(rows.len());
@@ -202,6 +203,8 @@ enum Scope<'r> {
 struct Ev<'e> {
     types: HashMap<usize, SemType>,
     env: &'e EvalEnv<'e>,
+    /// The metric's time zone, for `time_bucket`.
+    zone: Option<&'e str>,
     warnings: Vec<EvalWarning>,
 }
 
@@ -514,6 +517,30 @@ impl Ev<'_> {
                 let v = self.eval(x, at)?;
                 cast(v, kind)
             }
+            (
+                "time_bucket",
+                [MetricExpr::Literal {
+                    value: Literal::Text(grain),
+                    ..
+                }, x],
+            ) => {
+                let MetricValue::Timestamp(t) = self.eval(x, at)? else {
+                    return Ok(MetricValue::Null);
+                };
+                let zone = self
+                    .zone
+                    .ok_or_else(|| EvalError::NotChecked("time_bucket without a zone".into()))?;
+                let offset = |secs: i64| offset_at(self.env.zones, zone, secs);
+                Ok(if grain == "hour" {
+                    MetricValue::Timestamp(Instant {
+                        secs: hour_start(t.secs, offset)?,
+                        nanos: 0,
+                    })
+                } else {
+                    let day = (t.secs + i64::from(offset(t.secs)?)).div_euclid(86_400);
+                    MetricValue::Date(date_start(day, grain)?)
+                })
+            }
             _ => Err(EvalError::NotChecked(function.to_string())),
         }
     }
@@ -708,6 +735,59 @@ fn cast(v: MetricValue, to: &Kind) -> Result<MetricValue, EvalError> {
 }
 
 // ---- dates and times --------------------------------------------------------------------------
+
+/// Seconds east of UTC in `zone` at `secs`: `UTC` and `±HH:MM` are read here, any other name
+/// goes to the zone database, and one it does not know is an error (never UTC).
+fn offset_at(zones: Option<&dyn TimeZones>, zone: &str, secs: i64) -> Result<i32, EvalError> {
+    if zone == "UTC" {
+        return Ok(0);
+    }
+    if let [sign @ (b'+' | b'-'), h1, h2, b':', m1, m2] = zone.as_bytes() {
+        if let (Some(h), Some(m)) = (digits(&[*h1, *h2]), digits(&[*m1, *m2])) {
+            let o = (h * 3600 + m * 60) as i32;
+            return Ok(if *sign == b'-' { -o } else { o });
+        }
+    }
+    zones
+        .and_then(|z| z.offset_at(zone, secs))
+        .ok_or_else(|| EvalError::UnknownZone(zone.to_string()))
+}
+
+/// The start of the hour bucket holding `t`: the latest instant at or before `t` that is a
+/// whole local hour or an offset change.
+fn hour_start(t: i64, offset: impl Fn(i64) -> Result<i32, EvalError>) -> Result<i64, EvalError> {
+    let now = offset(t)?;
+    let whole = t - (t + i64::from(now)).rem_euclid(3_600);
+    if offset(whole)? == now {
+        // shortcut: two offset changes within one hour that cancel out are not seen; no zone has them
+        return Ok(whole);
+    }
+    // the offset changed in (whole, t]: find the first second with today's offset
+    let (mut lo, mut hi) = (whole, t);
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo) / 2;
+        if offset(mid)? == now {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    Ok(hi)
+}
+
+/// The first day of the `grain` holding `day` (days since 1970-01-01).
+fn date_start(day: i64, grain: &str) -> Result<i64, EvalError> {
+    let (y, m, _) = civil_from_days(day);
+    Ok(match grain {
+        "day" => day,
+        // 1970-01-01 was a Thursday; ISO weeks start on Monday
+        "week" => day - (day + 3).rem_euclid(7),
+        "month" => days_from_civil(y, m, 1),
+        "quarter" => days_from_civil(y, (m - 1) / 3 * 3 + 1, 1),
+        "year" => days_from_civil(y, 1, 1),
+        g => return Err(EvalError::NotChecked(format!("time grain {g}"))),
+    })
+}
 
 /// Days since 1970-01-01 of a proleptic Gregorian date (H. Hinnant's algorithm).
 pub(crate) fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
