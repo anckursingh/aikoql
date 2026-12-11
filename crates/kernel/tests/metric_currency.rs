@@ -255,3 +255,25 @@ proptest! {
         prop_assert_eq!(rows, run(&after, &amounts, rates()));
     }
 }
+
+/// PR #74 review: the product is taken at the scale the checker declares (`max(amount scale, 6)`),
+/// never at amount scale + rate scale — a DECIMAL(38,38) amount times a one-digit rate fits.
+#[test]
+fn a_high_scale_amount_converts_at_its_declared_scale() {
+    let mut usd = per_row("USD");
+    usd.property_defs.get_mut("amount").unwrap().decimal = Some((38, 38));
+    let tiny = |d: u32| format!("0.{}{d}", "0".repeat(37));
+    let r15 = || vec![rate("EUR", "USD", t("1.5"))];
+    // exact: 2e-38 * 1.5 = 3e-38
+    assert_eq!(run(&usd, &[&tiny(2)], r15()).unwrap(), tiny(3));
+    // rounded half away from zero: 1e-38 * 1.5 = 1.5e-38 -> 2e-38
+    assert_eq!(run(&usd, &[&tiny(1)], r15()).unwrap(), tiny(2));
+    // a product past 38 digits is still an overflow
+    let mut big = per_row("USD");
+    big.property_defs.get_mut("amount").unwrap().decimal = Some((38, 2));
+    let max = format!("{}.99", "9".repeat(36));
+    assert!(matches!(
+        run(&big, &[&max], vec![rate("EUR", "USD", t("10"))]),
+        Err(EvalError::Overflow)
+    ));
+}
