@@ -7,7 +7,9 @@ mod ontology_shop;
 
 use aikoql_kernel::knowledge::metric::{AggFunc, Literal};
 use aikoql_kernel::knowledge::metric_eval::{evaluate, EvalEnv, EvalError, MetricRow, TimeZones};
-use aikoql_kernel::{Aggregation, MetricExpr, OntologyDef, PropertyMap, TimeSemantics, Value};
+use aikoql_kernel::{
+    Aggregation, MetricExpr, OnEmpty, OntologyDef, PropertyMap, TimeSemantics, Value,
+};
 use aikoql_runtime::zones::BundledZones;
 use ontology_shop::{agg, lit, metric, pref, prop, shop};
 use proptest::prelude::*;
@@ -29,6 +31,7 @@ fn bucket_def(zone: &str, grain: &str) -> OntologyDef {
         time: pref("Order", "placed_at"),
         timezone: zone.into(),
     });
+    m.on_empty = Some(OnEmpty::Null);
     d.metrics.push(m);
     d
 }

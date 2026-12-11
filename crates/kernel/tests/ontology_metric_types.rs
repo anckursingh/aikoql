@@ -4,7 +4,7 @@
 
 mod ontology_shop;
 use aikoql_kernel::knowledge::metric::{AggFunc, ArithOp, CmpOp, Kind, Literal, SemType};
-use aikoql_kernel::{MetricExpr, OntologyDef, TimeSemantics};
+use aikoql_kernel::{MetricExpr, OnEmpty, OntologyDef, TimeSemantics};
 use ontology_shop::*;
 
 fn bin(op: ArithOp, l: MetricExpr, r: MetricExpr) -> MetricExpr {
@@ -246,8 +246,39 @@ fn null_arithmetic_is_nullable() {
     assert!(t.nullable && t.kind == Kind::Int, "{t:?}");
     let t = ty(agg(AggFunc::Count, prop("Order", "status")));
     assert!(!t.nullable);
-    let t = ty(agg(AggFunc::Max, prop("Order", "placed_at")));
+    let mut def = shop2();
+    let mut m = metric(
+        "latest",
+        agg(AggFunc::Max, prop("Order", "placed_at")),
+        aikoql_kernel::Aggregation::NonAdditive,
+    );
+    m.on_empty = Some(OnEmpty::Null);
+    def.metrics.push(m);
+    let t = def.metric_types().remove("latest").expect("typed");
     assert!(t.nullable && t.kind == Kind::Timestamp);
+}
+
+#[test]
+fn only_a_number_can_return_zero_when_nothing_contributes() {
+    // a latest order time has no zero; COUNT does
+    let latest = agg(AggFunc::Max, prop("Order", "placed_at"));
+    assert_eq!(codes(latest.clone()), vec!["ONT-TYPE-011".to_string()]);
+    assert_eq!(
+        codes(agg(AggFunc::Max, prop("Order", "status"))),
+        vec!["ONT-TYPE-011".to_string()]
+    );
+    assert_eq!(
+        codes(agg(AggFunc::Count, prop("Order", "placed_at"))),
+        Vec::<String>::new()
+    );
+    let mut def = shop2();
+    let mut m = metric("latest", latest, aikoql_kernel::Aggregation::NonAdditive);
+    m.on_empty = Some(OnEmpty::Null);
+    def.metrics.push(m);
+    assert!(def.metric_types().contains_key("latest"));
+    let code = aikoql_kernel::knowledge::diagnostics::Diagnostic::lookup("ONT-TYPE-011")
+        .expect("documented");
+    assert!(code.summary.contains("zero"));
 }
 
 #[test]
@@ -335,6 +366,7 @@ fn time_bucket_needs_timestamp_tz() {
             time: pref("Order", on),
             timezone: tz.into(),
         });
+        m.on_empty = Some(OnEmpty::Null);
         def.metrics.push(m);
         found(&def)
     };

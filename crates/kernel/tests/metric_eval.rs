@@ -56,8 +56,11 @@ fn run(d: &OntologyDef, rows: &[MetricRow]) -> Result<MetricValue, EvalError> {
     evaluate(d, "m", rows, &EvalEnv::default()).map(|e| e.value)
 }
 
+/// One row and no filters, so `on_empty` never applies; null lets a text or date metric check.
 fn one(expression: MetricExpr, props: &[(&str, Value)]) -> Result<MetricValue, EvalError> {
-    run(&with(expression), &[row(props)])
+    let mut d = with(expression);
+    d.metrics.last_mut().unwrap().on_empty = Some(OnEmpty::Null);
+    run(&d, &[row(props)])
 }
 
 fn max(e: MetricExpr) -> MetricExpr {

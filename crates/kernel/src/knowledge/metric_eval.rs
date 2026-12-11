@@ -179,14 +179,15 @@ pub fn evaluate(
             kept.push(r);
         }
     }
-    let value = if kept.is_empty() {
-        match m.on_empty {
-            Some(OnEmpty::Zero) => zero(&ty.kind),
-            _ => MetricValue::Null,
+    // a declared on_empty decides an empty group; undeclared, the expression runs over no rows
+    // as SQL does (COUNT is 0, SUM is null)
+    let value = match (kept.is_empty(), m.on_empty) {
+        (true, Some(OnEmpty::Zero)) => zero(&ty.kind),
+        (true, Some(OnEmpty::Null)) => MetricValue::Null,
+        _ => {
+            let v = ev.eval(&m.expression, Scope::Group(&kept))?;
+            conform(v, &ty.kind)?
         }
-    } else {
-        let v = ev.eval(&m.expression, Scope::Group(&kept))?;
-        conform(v, &ty.kind)?
     };
     Ok(Evaluated {
         value,

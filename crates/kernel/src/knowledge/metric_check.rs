@@ -15,7 +15,7 @@
 //! Metrics are checked in dependency order, without recursion from one metric into another, so
 //! a long chain of metrics never deepens the stack. Metrics in a cycle are left untyped.
 
-use crate::knowledge::definitions::{MetricDef, SemanticRef};
+use crate::knowledge::definitions::{MetricDef, OnEmpty, SemanticRef};
 use crate::knowledge::metric::refused_shape;
 use crate::knowledge::metric::{
     is_decimal, AggFunc, ArithOp, CmpOp, Kind, Lineage, Literal, MetricExpr, SemType,
@@ -287,6 +287,9 @@ impl Cx<'_> {
             }
         }
         let t = self.ty(&m.expression, Mode::Metric)?;
+        if m.on_empty == Some(OnEmpty::Zero) && !numeric(&t.kind) {
+            return self.no("ONT-TYPE-011");
+        }
         if let (Some(declared), Some(got)) = (&m.unit, &t.unit) {
             if declared != got {
                 return self.no("ONT-TYPE-002");

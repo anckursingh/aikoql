@@ -288,6 +288,13 @@ pub const DIAGNOSTIC_CODES: &[DiagnosticCode] = &[
         remediation: "aggregate each row value once, and filter rows without aggregates",
     },
     DiagnosticCode {
+        code: "ONT-TYPE-011",
+        area: "TYPE",
+        severity: Severity::Error,
+        summary: "a metric that is not a number returns zero when nothing contributes",
+        remediation: "set on_empty to null for a text, boolean, date or timestamp metric",
+    },
+    DiagnosticCode {
         code: "ONT-METRIC-002",
         area: "METRIC",
         severity: Severity::Warning,

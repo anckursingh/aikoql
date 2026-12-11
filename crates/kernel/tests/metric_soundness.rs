@@ -7,8 +7,8 @@ mod ontology_shop;
 
 use aikoql_kernel::knowledge::metric::{AggFunc, ArithOp, CmpOp, Kind, Literal};
 use aikoql_kernel::knowledge::metric_eval::{evaluate, EvalEnv, EvalError, MetricRow, MetricValue};
-use aikoql_kernel::{Aggregation, MetricExpr, OntologyDef, PropertyMap, Value};
-use ontology_shop::{agg, class, lit, metric, prop, shop};
+use aikoql_kernel::{Aggregation, MetricExpr, OnEmpty, OntologyDef, PropertyMap, Value};
+use ontology_shop::{class, lit, metric, prop, shop};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, RngSeed, TestRunner};
 use std::cell::Cell;
@@ -35,7 +35,7 @@ const PROPS: [&str; 6] = [
 
 fn leaf() -> impl Strategy<Value = MetricExpr> {
     prop_oneof![
-        4 => prop::sample::select(PROPS.to_vec()).prop_map(|p| prop("Order", p)),
+        8 => prop::sample::select(PROPS.to_vec()).prop_map(|p| prop("Order", p)),
         1 => (-5i64..5).prop_map(|i| lit(Literal::Int(i))),
         1 => prop::sample::select(vec!["0.5", "2", "-1.25", "0.001", "100.00"])
             .prop_map(|d| lit(Literal::Decimal(d.into()))),
@@ -59,7 +59,7 @@ fn cast_to() -> impl Strategy<Value = &'static str> {
 
 /// A per-row expression.
 fn row_expr() -> impl Strategy<Value = MetricExpr> {
-    leaf().prop_recursive(3, 16, 3, |inner| {
+    leaf().prop_recursive(2, 8, 2, |inner| {
         prop_oneof![
             (arith(), inner.clone(), inner.clone()).prop_map(|(op, l, r)| MetricExpr::Arith {
                 op,
@@ -100,13 +100,35 @@ fn func() -> impl Strategy<Value = AggFunc> {
 
 /// A metric expression: aggregates of row expressions, combined.
 fn metric_expr() -> impl Strategy<Value = MetricExpr> {
+    // most random filters and sums are refused (ONT-TYPE-009, -001); bias toward ones that check
+    let condition = prop_oneof![
+        Just(prop("Order", "paid")),
+        (cmp(), leaf(), leaf()).prop_map(|(op, l, r)| MetricExpr::Compare {
+            op,
+            left: Box::new(l),
+            right: Box::new(r)
+        }),
+        row_expr(),
+    ];
+    let numeric = prop_oneof![
+        prop::sample::select(vec!["amount", "quantity", "weight"]).prop_map(|p| prop("Order", p)),
+        (
+            arith(),
+            prop::sample::select(vec!["amount", "quantity"]),
+            leaf()
+        )
+            .prop_map(|(op, p, r)| MetricExpr::Arith {
+                op,
+                left: Box::new(prop("Order", p)),
+                right: Box::new(r)
+            }),
+        row_expr(),
+    ];
     let aggregate =
-        (func(), row_expr(), prop::option::of(row_expr())).prop_map(|(f, a, filter)| {
-            MetricExpr::Agg {
-                func: f,
-                arg: Box::new(a),
-                filter: filter.map(Box::new),
-            }
+        (func(), numeric, prop::option::of(condition)).prop_map(|(f, a, filter)| MetricExpr::Agg {
+            func: f,
+            arg: Box::new(a),
+            filter: filter.map(Box::new),
         });
     aggregate.prop_recursive(2, 6, 2, |inner| {
         prop_oneof![
@@ -180,16 +202,18 @@ fn digits(v: &str) -> usize {
 fn a_checked_metric_evaluates_to_its_checked_type() {
     let accepted = Cell::new(0usize);
     let mut runner = TestRunner::new(Config {
-        cases: 3000,
+        cases: 6000,
         rng_seed: RngSeed::Fixed(0x50D),
         failure_persistence: None,
         ..Config::default()
     });
-    let cases = (metric_expr(), prop::collection::vec(row(), 0..6));
-    let result = runner.run(&cases, |(e, rows)| {
+    let on_empty = prop::sample::select(vec![None, Some(OnEmpty::Null), Some(OnEmpty::Zero)]);
+    let cases = (metric_expr(), prop::collection::vec(row(), 0..6), on_empty);
+    let result = runner.run(&cases, |(e, rows, on_empty)| {
         let mut d = def();
-        d.metrics
-            .push(metric("m", e.clone(), Aggregation::NonAdditive));
+        let mut m = metric("m", e.clone(), Aggregation::NonAdditive);
+        m.on_empty = on_empty;
+        d.metrics.push(m);
         let out = match evaluate(&d, "m", &rows, &EvalEnv::default()) {
             // the checker refused it, or a value did not fit
             Err(EvalError::NotChecked(_) | EvalError::Overflow) => return Ok(()),
@@ -199,7 +223,10 @@ fn a_checked_metric_evaluates_to_its_checked_type() {
         accepted.set(accepted.get() + 1);
         let (v, ty) = (&out.value, &out.ty);
         let ok = match (&ty.kind, v) {
-            (_, MetricValue::Null) => ty.nullable,
+            // a declared null for an empty group is not the type's
+            (_, MetricValue::Null) => {
+                ty.nullable || (rows.is_empty() && on_empty == Some(OnEmpty::Null))
+            }
             (Kind::Int, MetricValue::Int(_))
             | (Kind::Float, MetricValue::Float(_))
             | (Kind::Text, MetricValue::Text(_))
@@ -220,8 +247,8 @@ fn a_checked_metric_evaluates_to_its_checked_type() {
     }
     // a generator the checker refuses every time would prove nothing
     assert!(
-        accepted.get() >= 600,
-        "only {} of 3000 metrics checked",
+        accepted.get() >= 800,
+        "only {} of 6000 metrics checked",
         accepted.get()
     );
 }
