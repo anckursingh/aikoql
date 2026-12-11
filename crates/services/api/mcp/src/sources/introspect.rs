@@ -4948,6 +4948,8 @@ mod tests {
         ));
         let conn = uri.replacen("://", &format!("://{user}:{pass}@"), 1);
         let mut s = src("g", SourceKind::Neo4j);
+        // a cap, not a pin: CI's cold, shared Neo4j can take seconds before this label's turn
+        s.timeout_secs = 30;
         s.reveal = BTreeMap::from([(
             lbl.clone(),
             ["f", "big", "uni", "list", "when"]
@@ -4969,7 +4971,10 @@ mod tests {
         let h = &mine.containers[&lbl];
         assert_eq!(
             (h.profile.method.as_str(), h.profile.rows_read),
-            ("first_rows", 3)
+            ("first_rows", 3),
+            "exhausted {:?}, unprofiled {:?}",
+            h.profile.exhausted,
+            h.profile.unprofiled
         );
         assert!(h.fields["f"].outliers.is_none(), "not finite, not a number");
     }
@@ -4998,6 +5003,8 @@ mod tests {
             .unwrap();
         let conn = uri.replacen("://", &format!("://{user}:{pass}@"), 1);
         let mut s = src("g", SourceKind::Neo4j);
+        // a cap, not a pin: CI's cold, shared Neo4j can take seconds before this label's turn
+        s.timeout_secs = 30;
         s.exclude = BTreeMap::from([("ProfPerson".into(), vec!["ssn".into()])]);
         s.reveal = BTreeMap::from([("ProfPerson".into(), vec!["name".into()])]);
         let (meta, pr) = profile_with(&s, &conn).unwrap();
@@ -5017,7 +5024,10 @@ mod tests {
         let p = &pr.containers["ProfPerson"];
         assert_eq!(
             (p.profile.method.as_str(), p.profile.rows_read),
-            ("first_rows", 100)
+            ("first_rows", 100),
+            "exhausted {:?}, unprofiled {:?}",
+            p.profile.exhausted,
+            p.profile.unprofiled
         );
         assert_eq!(
             p.profile.unprofiled.get("ssn"),
