@@ -80,6 +80,13 @@ impl McpError {
         }
     }
 
+    pub(crate) fn internal(message: String) -> Self {
+        McpError {
+            code: "INTERNAL".into(),
+            ..Self::invalid_argument(message)
+        }
+    }
+
     pub(crate) fn invalid_argument(message: String) -> Self {
         McpError {
             code: "INVALID_ARGUMENT".into(),

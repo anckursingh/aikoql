@@ -263,15 +263,28 @@ export class Client {
   }
 
   /** Every tool the server lists for this session, following nextCursor (SDK-02). A server
-   * without tools/list rejects with McpError rpcCode -32601, never an empty list. */
+   * without tools/list rejects with McpError rpcCode -32601, never an empty list. On a server
+   * running the core tool profile, a tool outside the listed groups is not listed. */
   async listTools(): Promise<ToolInfo[]> {
-    return [];
+    const tools: ToolInfo[] = [];
+    const seen = new Set<string>();
+    let cursor: string | null = null;
+    for (;;) {
+      const page = decodeToolsPage(await this.request("tools/list", cursor ? { cursor } : undefined));
+      tools.push(...page.tools);
+      if (page.next === null) return tools;
+      if (seen.has(page.next)) {
+        throw new McpError("INTERNAL", `tools/list repeated the cursor ${JSON.stringify(page.next)}`, false, "");
+      }
+      seen.add(page.next);
+      cursor = page.next;
+    }
   }
 
   /** The names in `required` the server does not list; empty when all are there. Calls none of
    * them (SDK-02). */
   async preflight(required: string[]): Promise<string[]> {
-    return [];
+    return missingTools(await this.listTools(), required);
   }
 
   /** The session identity the server last reported (initialize, sessionInit); null before the
@@ -608,10 +621,30 @@ export interface ToolInfo {
 /** One MCP tools/list result page: its tools (an entry without a string name is skipped) and the
  * next page's cursor (null on the last). A page without a tools array throws McpError INTERNAL. */
 export function decodeToolsPage(result: unknown): { tools: ToolInfo[]; next: string | null } {
-  return { tools: [], next: null };
+  const list = isObject(result) ? result.tools : undefined;
+  if (!Array.isArray(list)) throw new McpError("INTERNAL", "tools/list answered without a tools list", false, "");
+  const tools: ToolInfo[] = [];
+  for (const t of list) {
+    if (!isObject(t) || typeof t.name !== "string" || t.name === "") continue;
+    tools.push({
+      name: t.name,
+      description: typeof t.description === "string" ? t.description : "",
+      inputSchema: t.inputSchema ?? {},
+    });
+  }
+  const next = (result as Record<string, unknown>).nextCursor;
+  return { tools, next: typeof next === "string" && next !== "" ? next : null };
 }
 
 /** The names in `required` the listing lacks, in the order asked, each once. */
 export function missingTools(listed: ToolInfo[], required: string[]): string[] {
-  return [];
+  const have = new Set(listed.map((t) => t.name));
+  const missing: string[] = [];
+  for (const name of required) {
+    if (!have.has(name)) {
+      missing.push(name);
+      have.add(name); // each name once
+    }
+  }
+  return missing;
 }

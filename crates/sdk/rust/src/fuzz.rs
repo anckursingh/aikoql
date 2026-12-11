@@ -529,14 +529,8 @@ pub fn decode_tool_envelope(name: &str, raw: Value) -> Result<Value, crate::erro
         let mut e = serde_json::from_str::<ToolFailure>(&text)
             .ok()
             .and_then(|f| f.error)
-            .unwrap_or_else(|| McpError {
-                code: "INTERNAL".into(),
-                message: format!("tool {name} failed without an error envelope"),
-                retryable: false,
-                suggestion: String::new(),
-                leader: None,
-                raw: None,
-                rpc_code: 0,
+            .unwrap_or_else(|| {
+                McpError::internal(format!("tool {name} failed without an error envelope"))
             });
         if e.code.is_empty() {
             e.code = "INTERNAL".into();
@@ -618,13 +612,48 @@ pub struct ToolInfo {
 /// One tools/list result: its tools (an entry without a name is skipped) and the cursor of the
 /// next page (None on the last). (corpus surface tools_page)
 pub fn decode_tools_page(
-    _result: &Value,
+    result: &Value,
 ) -> Result<(Vec<ToolInfo>, Option<String>), crate::error::Error> {
-    Ok((Vec::new(), None))
+    let Some(list) = result.get("tools").and_then(Value::as_array) else {
+        return Err(crate::error::Error::Mcp(McpError::internal(
+            "tools/list answered without a tools list".into(),
+        )));
+    };
+    let tools = list
+        .iter()
+        .filter_map(|t| {
+            let name = t.get("name")?.as_str().filter(|n| !n.is_empty())?;
+            Some(ToolInfo {
+                name: name.to_string(),
+                description: t
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                input_schema: t
+                    .get("inputSchema")
+                    .cloned()
+                    .unwrap_or_else(|| Value::Object(Default::default())),
+            })
+        })
+        .collect();
+    let next = result
+        .get("nextCursor")
+        .and_then(Value::as_str)
+        .filter(|c| !c.is_empty())
+        .map(str::to_string);
+    Ok((tools, next))
 }
 
 /// The names in `required` that `listed` lacks, in the order given, each once. (corpus surface
 /// preflight)
-pub fn missing_tools(_listed: &[ToolInfo], _required: &[&str]) -> Vec<String> {
-    Vec::new()
+pub fn missing_tools(listed: &[ToolInfo], required: &[&str]) -> Vec<String> {
+    let mut have: std::collections::HashSet<&str> =
+        listed.iter().map(|t| t.name.as_str()).collect();
+    // insert() is true only for a name not yet seen: absent, and named once
+    required
+        .iter()
+        .filter(|n| have.insert(n))
+        .map(|n| n.to_string())
+        .collect()
 }

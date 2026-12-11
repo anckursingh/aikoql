@@ -512,13 +512,33 @@ impl Client {
     /// never an empty list. On a server running the core tool profile, a tool outside the listed
     /// groups is not listed (it can still be called).
     pub async fn list_tools(&self) -> Result<Vec<crate::fuzz::ToolInfo>, Error> {
-        Ok(Vec::new())
+        let mut tools = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut cursor: Option<String> = None;
+        loop {
+            let params = cursor.take().map(|c| serde_json::json!({ "cursor": c }));
+            let (page, next) =
+                crate::fuzz::decode_tools_page(&self.request("tools/list", params).await?)?;
+            tools.extend(page);
+            let Some(next) = next else {
+                return Ok(tools);
+            };
+            if !seen.insert(next.clone()) {
+                return Err(Error::Mcp(McpError::internal(format!(
+                    "tools/list repeated the cursor {next:?}"
+                ))));
+            }
+            cursor = Some(next);
+        }
     }
 
     /// The names in `required` the server does not list, in the order given, each once; empty
     /// means every tool is there. Calls none of them (SDK-02).
-    pub async fn preflight(&self, _required: &[&str]) -> Result<Vec<String>, Error> {
-        Ok(Vec::new())
+    pub async fn preflight(&self, required: &[&str]) -> Result<Vec<String>, Error> {
+        Ok(crate::fuzz::missing_tools(
+            &self.list_tools().await?,
+            required,
+        ))
     }
 
     /// Calls any registered MCP tool by name and returns its data payload —

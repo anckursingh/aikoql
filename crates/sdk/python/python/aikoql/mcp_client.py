@@ -151,12 +151,28 @@ def decode_tools_page(result: dict):
     """One MCP tools/list result page (SDK-02): ``(tools, next_cursor)`` — each tool a dict with
     name, description and inputSchema (an entry without a string name is skipped); next_cursor
     is None on the last page. A page without a tools list raises McpError INTERNAL."""
-    return [], None
+    tools = result.get("tools") if isinstance(result, dict) else None
+    if not isinstance(tools, list):
+        raise McpError("INTERNAL", "tools/list answered without a tools list")
+    page = [
+        {"name": t["name"], "description": t.get("description") or "",
+         "inputSchema": t.get("inputSchema") or {}}
+        for t in tools
+        if isinstance(t, dict) and isinstance(t.get("name"), str) and t["name"]
+    ]
+    nxt = result.get("nextCursor")
+    return page, (nxt if isinstance(nxt, str) and nxt else None)
 
 
 def missing_tools(listed, required):
     """The names in ``required`` the listing lacks, in the order asked, each once."""
-    return []
+    have = {t["name"] for t in listed}
+    missing = []
+    for name in required:
+        if name not in have:
+            missing.append(name)
+            have.add(name)  # each name once
+    return missing
 
 
 def decode_session_identity(result: dict) -> Optional[dict]:
@@ -415,13 +431,24 @@ class McpClient:
 
     def list_tools(self) -> list:
         """Every tool the server lists for this session, following nextCursor (SDK-02). A server
-        without tools/list raises McpError with ``rpc_code`` -32601, never an empty list."""
-        return []
+        without tools/list raises McpError with ``rpc_code`` -32601, never an empty list. On a
+        server running the core tool profile, a tool outside the listed groups is not listed."""
+        tools, seen, cursor = [], set(), None
+        while True:
+            page, nxt = decode_tools_page(
+                self._rpc("tools/list", {"cursor": cursor} if cursor else None))
+            tools.extend(page)
+            if nxt is None:
+                return tools
+            if nxt in seen:
+                raise McpError("INTERNAL", f"tools/list repeated the cursor {nxt!r}")
+            seen.add(nxt)
+            cursor = nxt
 
     def preflight(self, required) -> list:
         """The names in ``required`` the server does not list; empty when all are there. Calls
         none of them (SDK-02)."""
-        return []
+        return missing_tools(self.list_tools(), required)
 
     def identity(self) -> Optional[dict]:
         """The session identity the server last reported (initialize, session_init): agent_id,

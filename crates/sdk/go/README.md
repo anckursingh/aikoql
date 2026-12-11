@@ -18,6 +18,8 @@ defer client.Close()
 
 **Identity.** `Identity()` returns the session identity the server reported at `Initialize` (and after `SessionInit`): agent, run, tenant, roles and `Source`. Over TCP the identity is the one the `--tcp-token` maps to (`Source == "token"`); a client cannot change it, and `SessionInit` with a tenant, roles or agent is refused with `INVALID_ARGUMENT`. Over stdio it is the caller's own (`Source == "client"`), set with `SessionInit`. `Identity()` makes no request.
 
+**Capabilities.** `ListTools` returns the tools the server lists for this session (name, description, input JSON Schema), following `nextCursor` across pages; a cursor that repeats is an `INTERNAL` error. A server without `tools/list` answers an `*McpError` with `RPCCode == RPCMethodNotFound`, never an empty list. `Preflight(ctx, "remember", "get")` returns the names the server does not list, in the order asked, and calls none of them. A server running the core tool profile does not list tools outside its groups (they can still be called).
+
 - Tests: `AIKOQL_MCP_BIN=$PWD/target/release/aikoql go test -v ./...`
 - Fuzz smokes (8 targets): `go test -fuzz '^Fuzz' -fuzztime 5s .` (one target at a time)
 - License: AGPL-3.0-only

@@ -2,10 +2,12 @@ package com.aikoql.client;
 
 import java.security.SecureRandom;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.locks.ReentrantLock;
 
 // One MCP JSON-RPC session to an aikoql server: newline frames, id
@@ -212,15 +214,34 @@ public final class Connection implements AutoCloseable {
     }
 
     /** Every tool the server lists for this session, following nextCursor (SDK-02). A server
-     * without tools/list throws AikoqlException with rpc code -32601, never an empty list. */
+     * without tools/list throws AikoqlException with rpc code -32601, never an empty list. On a
+     * server running the core tool profile, a tool outside the listed groups is not listed. */
     public List<ToolInfo> listTools(Deadline dl) throws AikoqlException {
-        return List.of();
+        List<ToolInfo> tools = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        String cursor = null;
+        lock.lock();
+        try {
+            for (;;) {
+                ToolsPage page = decodeToolsPage(
+                        request("tools/list", cursor == null ? null : Map.of("cursor", cursor), dl));
+                tools.addAll(page.tools());
+                if (page.next() == null) return List.copyOf(tools);
+                if (!seen.add(page.next())) {
+                    throw new AikoqlException("INTERNAL",
+                            "tools/list repeated the cursor \"" + page.next() + "\"");
+                }
+                cursor = page.next();
+            }
+        } finally {
+            lock.unlock();
+        }
     }
 
     /** The names in {@code required} the server does not list; empty when all are there. Calls
      * none of them (SDK-02). */
     public List<String> preflight(List<String> required, Deadline dl) throws AikoqlException {
-        return List.of();
+        return missingTools(listTools(dl), required);
     }
 
     /** One tools/list result page: its tools and the next page's cursor (null on the last). */
@@ -229,12 +250,33 @@ public final class Connection implements AutoCloseable {
     /** One MCP tools/list result page (an entry without a string name is skipped); a page
      * without a tools array throws INTERNAL. (corpus surface tools_page) */
     static ToolsPage decodeToolsPage(Json.Value result) throws AikoqlException {
-        return new ToolsPage(List.of(), null);
+        if (!(Json.dotGet(result, "tools") instanceof Json.Arr list)) {
+            throw new AikoqlException("INTERNAL", "tools/list answered without a tools list");
+        }
+        List<ToolInfo> tools = new ArrayList<>();
+        for (Json.Value t : list.items) {
+            if (!(t instanceof Json.Obj o) || !(o.fields.get("name") instanceof Json.Str name)
+                    || name.v().isEmpty()) {
+                continue;
+            }
+            Json.Value schema = o.fields.get("inputSchema");
+            tools.add(new ToolInfo(name.v(), text(o, "description", ""),
+                    schema == null ? Json.parse("{}") : schema));
+        }
+        String next = Json.dotGet(result, "nextCursor") instanceof Json.Str c && !c.v().isEmpty()
+                ? c.v() : null;
+        return new ToolsPage(List.copyOf(tools), next);
     }
 
     /** The names in {@code required} the listing lacks, in the order asked, each once. */
     static List<String> missingTools(List<ToolInfo> listed, List<String> required) {
-        return List.of();
+        Set<String> have = new HashSet<>();
+        for (ToolInfo t : listed) have.add(t.name());
+        List<String> missing = new ArrayList<>();
+        for (String name : required) {
+            if (have.add(name)) missing.add(name); // absent: name it, once
+        }
+        return List.copyOf(missing);
     }
 
     /** The session identity the server last reported (initialize, sessionInit); null before the
