@@ -1920,6 +1920,12 @@ pub(crate) fn handle_http(
                     aikoql_endpoint(k, &query, &session, tenant_deref, ontology, mode)
                 }) {
                     Ok(b) => ("200 OK", "application/json", b),
+                    // the same status as POST /api/v1/aikoql gives this code
+                    Err(e) if e.starts_with(crate::error_codes::UNKNOWN_CONCEPT) => (
+                        "404 Not Found",
+                        "application/json",
+                        json!({"error": e}).to_string(),
+                    ),
                     Err(e) => (
                         "400 Bad Request",
                         "application/json",
