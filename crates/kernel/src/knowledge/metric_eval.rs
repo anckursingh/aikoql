@@ -657,19 +657,28 @@ impl Distinct {
             MetricValue::Timestamp(t) => DistinctKey::At(t),
             MetricValue::Null => return Ok(()),
         };
+        if self.seen.contains(&key) {
+            return Ok(());
+        }
         let text = if let DistinctKey::Text(t) = &key {
             t.capacity()
         } else {
             0
         };
-        if self.seen.insert(key) {
-            self.text += text;
-            // the table as allocated: a slot per 7/8 of capacity, each a key and a control byte
-            let slots = self.seen.capacity() / 7 * 8 + 16;
-            if self.text + slots * (std::mem::size_of::<DistinctKey>() + 1) > budget {
-                return Err(EvalError::DistinctBudget);
-            }
+        // the table as allocated: a slot per 7/8 of capacity, each a key and a control byte;
+        // a full table doubles on this insert, and the old one lives until the rehash ends
+        let slots = |cap: usize| cap / 7 * 8 + 16;
+        let cap = self.seen.capacity();
+        let held = if self.seen.len() == cap {
+            slots(cap) + slots(cap.max(2) * 2)
+        } else {
+            slots(cap)
+        };
+        if self.text + text + held * (std::mem::size_of::<DistinctKey>() + 1) > budget {
+            return Err(EvalError::DistinctBudget);
         }
+        self.text += text;
+        self.seen.insert(key);
         Ok(())
     }
 }
