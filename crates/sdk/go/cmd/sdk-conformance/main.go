@@ -68,13 +68,14 @@ func toMap(v any) map[string]any {
 	return m
 }
 
-func mapCode(code string) string {
+func mapCode(me *aikoql.McpError) string {
 	// Wire surfaces → SDK-012 codes: the server's -32001 token rejection
-	// is AUTHENTICATION_FAILED to the caller.
-	if code == "-32001" {
+	// is AUTHENTICATION_FAILED to the caller. The number is in RPCCode since
+	// SDK-11 (Code holds the server's data.code when it sends one).
+	if me.RPCCode == -32001 {
 		return "AUTHENTICATION_FAILED"
 	}
-	return code
+	return me.Code
 }
 
 type runner struct {
@@ -373,7 +374,7 @@ func (r *runner) runVector(ops []map[string]any) error {
 			code := ""
 			var me *aikoql.McpError
 			if errors.As(err, &me) {
-				code = mapCode(me.Code)
+				code = mapCode(me)
 			} else {
 				code = fmt.Sprintf("%T: %v", err, err)
 			}
