@@ -527,6 +527,14 @@ fn count_distinct_is_exact_across_scales_and_past_its_budget_is_an_error() {
         evaluate(&d, "m", &many, &tight),
         Err(EvalError::DistinctBudget)
     ));
+    // PR #74 review: the budget holds while values stream in, not after every row was read and
+    // copied — so it stops the scan before a later row is ever evaluated
+    let mut then_bad = many;
+    then_bad.push(row(&[("note", Value::List(vec![Value::Int(1)]))]));
+    assert!(matches!(
+        evaluate(&d, "m", &then_bad, &tight),
+        Err(EvalError::DistinctBudget)
+    ));
 }
 
 fn decimal_text() -> impl Strategy<Value = String> {
