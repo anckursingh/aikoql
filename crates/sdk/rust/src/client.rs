@@ -515,7 +515,9 @@ impl Client {
         let mut tools = Vec::new();
         let mut seen = std::collections::HashSet::new();
         let mut cursor: Option<String> = None;
+        let mut pages = 0;
         loop {
+            pages += 1;
             let params = cursor.take().map(|c| serde_json::json!({ "cursor": c }));
             let (page, next) =
                 crate::fuzz::decode_tools_page(&self.request("tools/list", params).await?)?;
@@ -526,6 +528,12 @@ impl Client {
             if !seen.insert(next.clone()) {
                 return Err(Error::Mcp(McpError::internal(format!(
                     "tools/list repeated the cursor {next:?}"
+                ))));
+            }
+            if pages >= crate::fuzz::MAX_TOOL_PAGES {
+                return Err(Error::Mcp(McpError::internal(format!(
+                    "tools/list sent more than {} pages",
+                    crate::fuzz::MAX_TOOL_PAGES
                 ))));
             }
             cursor = Some(next);

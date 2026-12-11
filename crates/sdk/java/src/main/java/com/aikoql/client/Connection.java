@@ -222,7 +222,7 @@ public final class Connection implements AutoCloseable {
         String cursor = null;
         lock.lock();
         try {
-            for (;;) {
+            for (int pages = 1; ; pages++) {
                 ToolsPage page = decodeToolsPage(
                         request("tools/list", cursor == null ? null : Map.of("cursor", cursor), dl));
                 tools.addAll(page.tools());
@@ -230,6 +230,10 @@ public final class Connection implements AutoCloseable {
                 if (!seen.add(page.next())) {
                     throw new AikoqlException("INTERNAL",
                             "tools/list repeated the cursor \"" + page.next() + "\"");
+                }
+                if (pages >= MAX_TOOL_PAGES) {
+                    throw new AikoqlException("INTERNAL",
+                            "tools/list sent more than " + MAX_TOOL_PAGES + " pages");
                 }
                 cursor = page.next();
             }
@@ -246,7 +250,7 @@ public final class Connection implements AutoCloseable {
 
     /** Bounds one listing: a server that never stops sending new cursors gets INTERNAL, not
      * unbounded work (SDK-02). */
-    static final int MAX_TOOL_PAGES = 0;
+    static final int MAX_TOOL_PAGES = 256;
 
     /** One tools/list result page: its tools and the next page's cursor (null on the last). */
     record ToolsPage(List<ToolInfo> tools, String next) {}
@@ -267,8 +271,13 @@ public final class Connection implements AutoCloseable {
             tools.add(new ToolInfo(name.v(), text(o, "description", ""),
                     schema == null ? Json.parse("{}") : schema));
         }
-        String next = Json.dotGet(result, "nextCursor") instanceof Json.Str c && !c.v().isEmpty()
-                ? c.v() : null;
+        Json.Value cursor = Json.dotGet(result, "nextCursor");
+        if (cursor != null && !(cursor instanceof Json.Null) && !(cursor instanceof Json.Str)) {
+            // a cursor that is not a string is malformed: ending the listing there would hide tools
+            throw new AikoqlException("INTERNAL",
+                    "tools/list answered with a nextCursor that is not a string");
+        }
+        String next = cursor instanceof Json.Str c && !c.v().isEmpty() ? c.v() : null;
         return new ToolsPage(List.copyOf(tools), next);
     }
 
@@ -388,7 +397,10 @@ public final class Connection implements AutoCloseable {
         if (Json.dotGet(raw, "isError") instanceof Json.Bool flag && flag.v()) {
             Json.Value err = null;
             try {
-                err = Json.dotGet(Json.parse(text), "error");
+                Json.Value body = Json.parse(text);
+                if (Json.dotGet(body, "ok") instanceof Json.Bool ok && !ok.v()) {
+                    err = Json.dotGet(body, "error");
+                }
             } catch (AikoqlException notJson) {
                 // not the error envelope: an INTERNAL failure below
             }

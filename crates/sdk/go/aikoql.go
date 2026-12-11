@@ -768,10 +768,11 @@ func decodeToolEnvelope(name string, raw json.RawMessage) (json.RawMessage, erro
 	}
 	if env.IsError {
 		var failed struct {
+			OK    *bool     `json:"ok"`
 			Error *McpError `json:"error"`
 		}
 		e := &McpError{Code: CodeInternal, Message: fmt.Sprintf("tool %s failed without an error envelope", name)}
-		if json.Unmarshal([]byte(text), &failed) == nil && failed.Error != nil {
+		if json.Unmarshal([]byte(text), &failed) == nil && failed.OK != nil && !*failed.OK && failed.Error != nil {
 			e = failed.Error
 			if e.Code == "" {
 				e.Code = CodeInternal

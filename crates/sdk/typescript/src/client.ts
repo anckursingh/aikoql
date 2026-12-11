@@ -269,12 +269,15 @@ export class Client {
     const tools: ToolInfo[] = [];
     const seen = new Set<string>();
     let cursor: string | null = null;
-    for (;;) {
+    for (let pages = 1; ; pages++) {
       const page = decodeToolsPage(await this.request("tools/list", cursor ? { cursor } : undefined));
       tools.push(...page.tools);
       if (page.next === null) return tools;
       if (seen.has(page.next)) {
         throw new McpError("INTERNAL", `tools/list repeated the cursor ${JSON.stringify(page.next)}`, false, "");
+      }
+      if (pages >= MAX_TOOL_PAGES) {
+        throw new McpError("INTERNAL", `tools/list sent more than ${MAX_TOOL_PAGES} pages`, false, "");
       }
       seen.add(page.next);
       cursor = page.next;
@@ -560,8 +563,8 @@ export function decodeToolEnvelope(name: string, result: unknown): unknown {
   if (raw?.isError === true) {
     let e: { code?: string; message?: string; retryable?: boolean; suggestion?: string; leader?: string } | undefined;
     try {
-      const parsed = JSON.parse(text) as { error?: unknown };
-      if (parsed !== null && typeof parsed.error === "object" && parsed.error !== null) {
+      const parsed = JSON.parse(text) as { ok?: unknown; error?: unknown };
+      if (parsed !== null && parsed.ok === false && typeof parsed.error === "object" && parsed.error !== null) {
         e = parsed.error as typeof e;
       }
     } catch {
@@ -613,7 +616,7 @@ function isObject(v: unknown): v is Record<string, unknown> {
 
 /** Bounds one listing: a server that never stops sending new cursors gets INTERNAL, not unbounded
  * work (SDK-02). */
-export const MAX_TOOL_PAGES = 0;
+export const MAX_TOOL_PAGES = 256;
 
 /** One tool as the server lists it (SDK-02). */
 export interface ToolInfo {
@@ -637,7 +640,11 @@ export function decodeToolsPage(result: unknown): { tools: ToolInfo[]; next: str
     });
   }
   const next = (result as Record<string, unknown>).nextCursor;
-  return { tools, next: typeof next === "string" && next !== "" ? next : null };
+  if (next !== undefined && next !== null && typeof next !== "string") {
+    // a cursor that is not a string is malformed: ending the listing there would hide tools
+    throw new McpError("INTERNAL", "tools/list answered with a nextCursor that is not a string", false, "");
+  }
+  return { tools, next: next ? next : null };
 }
 
 /** The names in `required` the listing lacks, in the order asked, each once. */

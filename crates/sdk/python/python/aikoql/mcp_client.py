@@ -3,6 +3,7 @@
 Talks to a aikoql server over TCP. No native dependencies.
 """
 
+import itertools
 import json
 import socket
 import ssl
@@ -149,7 +150,7 @@ class Transaction:
 
 # Bounds one listing: a server that never stops sending new cursors gets INTERNAL, not unbounded
 # work (SDK-02).
-MAX_TOOL_PAGES = 0
+MAX_TOOL_PAGES = 256
 
 
 def decode_tools_page(result: dict):
@@ -159,14 +160,18 @@ def decode_tools_page(result: dict):
     tools = result.get("tools") if isinstance(result, dict) else None
     if not isinstance(tools, list):
         raise McpError("INTERNAL", "tools/list answered without a tools list")
+    nxt = result.get("nextCursor")
+    if nxt is not None and not isinstance(nxt, str):
+        # a cursor that is not a string is malformed: ending the listing there would hide tools
+        raise McpError("INTERNAL", "tools/list answered with a nextCursor that is not a string")
     page = [
-        {"name": t["name"], "description": t.get("description") or "",
-         "inputSchema": t.get("inputSchema") or {}}
+        {"name": t["name"],
+         "description": t["description"] if isinstance(t.get("description"), str) else "",
+         "inputSchema": t["inputSchema"] if "inputSchema" in t else {}}
         for t in tools
         if isinstance(t, dict) and isinstance(t.get("name"), str) and t["name"]
     ]
-    nxt = result.get("nextCursor")
-    return page, (nxt if isinstance(nxt, str) and nxt else None)
+    return page, (nxt or None)
 
 
 def missing_tools(listed, required):
@@ -201,7 +206,7 @@ def decode_session_identity(result: dict) -> Optional[dict]:
     }
 
 
-def decode_tool_envelope(result: dict):
+def decode_tool_envelope(result: dict, name: str = "t"):
     """The tools/call result frame's payload. The frame's isError decides failure, never the
     payload's own field names (SDK-03): a success is the first text block whole; a failure is the
     server's {ok: false, error: {...}} envelope as McpError, or INTERNAL when the text is not that
@@ -210,14 +215,15 @@ def decode_tool_envelope(result: dict):
     text = content[0].get("text", "")
     if result.get("isError") is True:
         try:
-            err = json.loads(text).get("error")
-        except (ValueError, AttributeError):
-            err = None
+            body = json.loads(text)
+        except ValueError:
+            body = None
+        err = body.get("error") if isinstance(body, dict) and body.get("ok") is False else None
         if isinstance(err, dict):
             e = McpError.from_response(err)
             e.code = e.code or "INTERNAL"
         else:
-            e = McpError("INTERNAL", "tool failed without an error envelope")
+            e = McpError("INTERNAL", f"tool {name} failed without an error envelope")
         e.raw = text
         raise e
     return json.loads(text)
@@ -439,7 +445,7 @@ class McpClient:
         without tools/list raises McpError with ``rpc_code`` -32601, never an empty list. On a
         server running the core tool profile, a tool outside the listed groups is not listed."""
         tools, seen, cursor = [], set(), None
-        while True:
+        for pages in itertools.count(1):
             page, nxt = decode_tools_page(
                 self._rpc("tools/list", {"cursor": cursor} if cursor else None))
             tools.extend(page)
@@ -447,6 +453,8 @@ class McpClient:
                 return tools
             if nxt in seen:
                 raise McpError("INTERNAL", f"tools/list repeated the cursor {nxt!r}")
+            if pages >= MAX_TOOL_PAGES:
+                raise McpError("INTERNAL", f"tools/list sent more than {MAX_TOOL_PAGES} pages")
             seen.add(nxt)
             cursor = nxt
 
@@ -509,7 +517,7 @@ class McpClient:
         params: Dict[str, Any] = {"name": name}
         if arguments:
             params["arguments"] = arguments
-        return decode_tool_envelope(self._rpc("tools/call", params))
+        return decode_tool_envelope(self._rpc("tools/call", params), name)
 
     # -- Tool wrappers (high-level API) ---------------------------------
 

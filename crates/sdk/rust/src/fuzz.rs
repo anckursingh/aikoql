@@ -528,6 +528,7 @@ pub fn decode_tool_envelope(name: &str, raw: Value) -> Result<Value, crate::erro
     if env.is_error {
         let mut e = serde_json::from_str::<ToolFailure>(&text)
             .ok()
+            .filter(|f| f.ok == Some(false))
             .and_then(|f| f.error)
             .unwrap_or_else(|| {
                 McpError::internal(format!("tool {name} failed without an error envelope"))
@@ -557,6 +558,8 @@ struct ToolContent {
 
 #[derive(Deserialize)]
 struct ToolFailure {
+    #[serde(default)]
+    ok: Option<bool>,
     #[serde(default)]
     error: Option<McpError>,
 }
@@ -601,7 +604,7 @@ pub fn decode_session_identity(result: &Value) -> Option<SessionIdentity> {
 
 /// Bounds one listing: a server that never stops sending new cursors gets INTERNAL, not unbounded
 /// work (SDK-02).
-pub const MAX_TOOL_PAGES: usize = 0;
+pub const MAX_TOOL_PAGES: usize = 256;
 
 /// One tool as the server lists it (SDK-02): its name, description and input JSON Schema.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, Deserialize)]
@@ -641,11 +644,16 @@ pub fn decode_tools_page(
             })
         })
         .collect();
-    let next = result
-        .get("nextCursor")
-        .and_then(Value::as_str)
-        .filter(|c| !c.is_empty())
-        .map(str::to_string);
+    let next = match result.get("nextCursor") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(c)) => Some(c.clone()).filter(|c| !c.is_empty()),
+        // a cursor that is not a string is malformed: ending the listing there would hide tools
+        Some(_) => {
+            return Err(crate::error::Error::Mcp(McpError::internal(
+                "tools/list answered with a nextCursor that is not a string".into(),
+            )))
+        }
+    };
     Ok((tools, next))
 }
 
