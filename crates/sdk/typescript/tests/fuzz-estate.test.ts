@@ -242,6 +242,9 @@ interface Wire {
   endSocket: () => void;
   close: () => void;
   trace: string;
+  // resolves when the server has accepted the next connection: dial resolves on the
+  // client's connect, which can precede the server's callback that arms endSocket
+  accepted: () => Promise<void>;
 }
 
 /** A scripted server for one model run: the script slot is reassigned per
@@ -260,10 +263,13 @@ function modelWire(): Promise<Wire> {
     close: () => {},
     trace: "",
   } as Wire;
+  let onAccept: () => void = () => {};
+  wire.accepted = () => new Promise<void>((r) => (onAccept = r));
   return new Promise((resolve) => {
     const server = net.createServer((socket) => {
       wire.sendRaw = (b) => socket.write(b);
       wire.endSocket = () => socket.end();
+      onAccept();
       let buf = "";
       socket.on("data", (chunk: Buffer) => {
         buf += chunk.toString("utf8");
@@ -330,7 +336,9 @@ const COMMANDS: Cmd[] = [
     async (m, w) => {
       // A fresh dial is a fresh transport; a latched client is never
       // reconnected in place (the SDK has no recovery path).
+      const accepted = w.accepted();
       w.client = await Client.dial(w.addr);
+      await accepted;
       m.state = "CONNECTED";
     },
   ),
