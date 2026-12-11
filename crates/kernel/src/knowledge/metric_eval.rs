@@ -11,7 +11,8 @@
 //!   class, property and kind, never by its value.
 
 use crate::knowledge::decimal::{Decimal, DecimalError};
-use crate::knowledge::definitions::OnEmpty;
+use crate::knowledge::definitions::{MetricDef, OnEmpty};
+use crate::knowledge::diagnostics::Severity;
 use crate::knowledge::kom::{PropertyMap, Value};
 use crate::knowledge::metric::{AggFunc, ArithOp, CmpOp, Kind, Literal, MetricExpr, SemType};
 use crate::knowledge::metric_check::typed;
@@ -154,46 +155,78 @@ pub fn evaluate(
     rows: &[MetricRow],
     env: &EvalEnv,
 ) -> Result<Evaluated, EvalError> {
-    let (m, ty, types) = typed(def, id).ok_or_else(|| EvalError::NotChecked(id.to_string()))?;
-    // refused whatever the rows, so an empty group does not hide it
-    if let Some(r) = std::iter::once(&m.expression)
-        .chain(&m.filters)
+    prepare(def, id)?.evaluate(rows, env)
+}
+
+/// A metric that passed every check, ready to evaluate group after group.
+pub struct Prepared<'d> {
+    metric: &'d MetricDef,
+    ty: SemType,
+    types: HashMap<usize, SemType>,
+}
+
+/// Check metric `id` once: it must exist, have no error in any ontology check (the type checker
+/// and validation alike) and refer to no other metric.
+pub fn prepare<'d>(def: &'d OntologyDef, id: &str) -> Result<Prepared<'d>, EvalError> {
+    let refused = || EvalError::NotChecked(id.to_string());
+    let i = def
+        .metrics
+        .iter()
+        .position(|m| m.id == id)
+        .ok_or_else(refused)?;
+    let rejected = def.diagnostics().iter().any(|d| {
+        d.section() == "metrics" && d.element() == Some(i) && d.severity() == Severity::Error
+    });
+    if rejected {
+        return Err(refused());
+    }
+    let (metric, ty, types) = typed(def, id).ok_or_else(refused)?;
+    if let Some(r) = std::iter::once(&metric.expression)
+        .chain(&metric.filters)
         .find_map(first_reference)
     {
         return Err(EvalError::MetricReference(r.to_string()));
     }
-    let mut ev = Ev {
-        types,
-        env,
-        zone: m.time.as_ref().map(|t| t.timezone.as_str()),
-        rates: HashMap::new(),
-        warnings: Vec::new(),
-    };
-    let mut kept: Vec<&MetricRow> = Vec::with_capacity(rows.len());
-    for r in rows {
-        let mut keep = true;
-        for f in &m.filters {
-            keep &= ev.eval(f, Scope::Row(r))? == MetricValue::Bool(true);
+    Ok(Prepared { metric, ty, types })
+}
+
+impl Prepared<'_> {
+    /// The metric's value for one group's `rows`.
+    pub fn evaluate(&self, rows: &[MetricRow], env: &EvalEnv) -> Result<Evaluated, EvalError> {
+        let m = self.metric;
+        let mut ev = Ev {
+            types: &self.types,
+            env,
+            zone: m.time.as_ref().map(|t| t.timezone.as_str()),
+            rates: HashMap::new(),
+            warnings: Vec::new(),
+        };
+        let mut kept: Vec<&MetricRow> = Vec::with_capacity(rows.len());
+        for r in rows {
+            let mut keep = true;
+            for f in &m.filters {
+                keep &= ev.eval(f, Scope::Row(r))? == MetricValue::Bool(true);
+            }
+            if keep {
+                kept.push(r);
+            }
         }
-        if keep {
-            kept.push(r);
-        }
-    }
-    // a declared on_empty decides an empty group; undeclared, the expression runs over no rows
-    // as SQL does (COUNT is 0, SUM is null)
-    let value = match (kept.is_empty(), m.on_empty) {
-        (true, Some(OnEmpty::Zero)) => zero(&ty.kind),
-        (true, Some(OnEmpty::Null)) => MetricValue::Null,
-        _ => {
+        // on_empty is declared (validation requires it) and decides an empty group
+        let value = if kept.is_empty() {
+            match m.on_empty {
+                Some(OnEmpty::Zero) => zero(&self.ty.kind),
+                _ => MetricValue::Null,
+            }
+        } else {
             let v = ev.eval(&m.expression, Scope::Group(&kept))?;
-            conform(v, &ty.kind)?
-        }
-    };
-    Ok(Evaluated {
-        value,
-        ty,
-        warnings: ev.warnings,
-    })
+            conform(v, &self.ty.kind)?
+        };
+        Ok(Evaluated {
+            value,
+            ty: self.ty.clone(),
+            warnings: ev.warnings,
+        })
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -203,7 +236,7 @@ enum Scope<'r> {
 }
 
 struct Ev<'e> {
-    types: HashMap<usize, SemType>,
+    types: &'e HashMap<usize, SemType>,
     env: &'e EvalEnv<'e>,
     /// The metric's time zone, for `time_bucket`.
     zone: Option<&'e str>,
@@ -725,7 +758,9 @@ fn decode(v: &Value, kind: &Kind) -> Option<MetricValue> {
                 Value::Text(t) => Decimal::parse(t).ok()?,
                 _ => return None,
             };
-            MetricValue::Decimal(d.fit(*precision, *scale).ok()?)
+            // more places than declared is not this kind; trailing zeros are the same value
+            let exact = d.rescale(*scale).ok().filter(|r| *r == d)?;
+            MetricValue::Decimal(exact.fit(*precision, *scale).ok()?)
         }
         (Kind::Float, Value::Float(f)) => float(*f).ok()?,
         // an integer is a float exactly up to 2^53

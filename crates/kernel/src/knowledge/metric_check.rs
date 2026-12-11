@@ -296,6 +296,11 @@ impl Cx<'_> {
             }
         }
         // a metric with any type error has no type
+        let t = SemType {
+            // an empty group gives null when that is what the metric declares
+            nullable: t.nullable || m.on_empty == Some(OnEmpty::Null),
+            ..t
+        };
         self.codes
             .iter()
             .all(|c| *c == "ONT-METRIC-002")

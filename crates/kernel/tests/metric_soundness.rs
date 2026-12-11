@@ -202,19 +202,31 @@ fn digits(v: &str) -> usize {
 fn a_checked_metric_evaluates_to_its_checked_type() {
     let accepted = Cell::new(0usize);
     let mut runner = TestRunner::new(Config {
-        cases: 6000,
+        cases: 8000,
         rng_seed: RngSeed::Fixed(0x50D),
         failure_persistence: None,
         ..Config::default()
     });
-    let on_empty = prop::sample::select(vec![None, Some(OnEmpty::Null), Some(OnEmpty::Zero)]);
+    let on_empty = prop::sample::select(vec![
+        None,
+        Some(OnEmpty::Null),
+        Some(OnEmpty::Null),
+        Some(OnEmpty::Zero),
+        Some(OnEmpty::Zero),
+    ]);
     let cases = (metric_expr(), prop::collection::vec(row(), 0..6), on_empty);
     let result = runner.run(&cases, |(e, rows, on_empty)| {
         let mut d = def();
         let mut m = metric("m", e.clone(), Aggregation::NonAdditive);
         m.on_empty = on_empty;
         d.metrics.push(m);
-        let out = match evaluate(&d, "m", &rows, &EvalEnv::default()) {
+        let got = evaluate(&d, "m", &rows, &EvalEnv::default());
+        // validation requires on_empty, so an undeclared one never runs
+        if on_empty.is_none() {
+            prop_assert!(matches!(got, Err(EvalError::NotChecked(_))), "{:?}", got);
+            return Ok(());
+        }
+        let out = match got {
             // the checker refused it, or a value did not fit
             Err(EvalError::NotChecked(_) | EvalError::Overflow) => return Ok(()),
             Err(other) => return Err(TestCaseError::fail(format!("{other:?} for {e:?}"))),
@@ -245,7 +257,7 @@ fn a_checked_metric_evaluates_to_its_checked_type() {
     // a generator the checker refuses every time would prove nothing
     assert!(
         accepted.get() >= 800,
-        "only {} of 6000 metrics checked",
+        "only {} of 8000 metrics checked",
         accepted.get()
     );
 }
