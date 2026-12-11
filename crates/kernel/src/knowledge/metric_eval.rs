@@ -621,12 +621,12 @@ impl Ev<'_> {
     }
 }
 
-/// The values COUNT DISTINCT has seen, by exact value (`1.5` and `1.50` are one), and what they
-/// hold in memory: 64 bytes each plus a text's length.
+/// The values COUNT DISTINCT has seen, by exact value (`1.5` and `1.50` are one), and the bytes
+/// their texts hold; the table itself is counted from its capacity.
 #[derive(Default)]
 struct Distinct {
     seen: HashSet<DistinctKey>,
-    bytes: usize,
+    text: usize,
 }
 
 #[derive(PartialEq, Eq, Hash)]
@@ -657,15 +657,16 @@ impl Distinct {
             MetricValue::Timestamp(t) => DistinctKey::At(t),
             MetricValue::Null => return Ok(()),
         };
-        let size = 64
-            + if let DistinctKey::Text(t) = &key {
-                t.len()
-            } else {
-                0
-            };
+        let text = if let DistinctKey::Text(t) = &key {
+            t.capacity()
+        } else {
+            0
+        };
         if self.seen.insert(key) {
-            self.bytes += size;
-            if self.bytes > budget {
+            self.text += text;
+            // the table as allocated: a slot per 7/8 of capacity, each a key and a control byte
+            let slots = self.seen.capacity() / 7 * 8 + 16;
+            if self.text + slots * (std::mem::size_of::<DistinctKey>() + 1) > budget {
                 return Err(EvalError::DistinctBudget);
             }
         }
