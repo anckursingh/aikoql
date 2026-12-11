@@ -281,6 +281,56 @@ fn cl01b_error_code_source_completeness() {
         );
     }
 
+    // Application codes in a JSON-RPC error's data.code: the code constants and the literals
+    // handed to coded_err_frame. Query warnings: the AIKOQL10xx warning constants.
+    let consts = |path: &str, pick: &dyn Fn(&str) -> bool| -> Vec<String> {
+        let src = std::fs::read_to_string(path).unwrap();
+        src.lines()
+            .filter_map(|l| {
+                let l = l.trim();
+                let rest = &l[l.find("const ")?..];
+                let v = rest.split("&str = \"").nth(1)?.split('"').next()?;
+                pick(v).then(|| v.to_string())
+            })
+            .collect()
+    };
+    let upper = |v: &str| v.len() > 3 && v.chars().all(|c| c.is_ascii_uppercase() || c == '_');
+    let mut app: Vec<String> = Vec::new();
+    for f in ["error_codes.rs", "tool_registry.rs"] {
+        app.extend(consts(&format!("{mcp}/{f}"), &upper));
+    }
+    let dispatcher = std::fs::read_to_string(format!("{mcp}/dispatcher.rs")).unwrap();
+    for (i, _) in dispatcher.match_indices("coded_err_frame(") {
+        let args = &dispatcher[i..i + dispatcher[i..].find(')').unwrap()];
+        for lit in args.split('"').skip(1).step_by(2).filter(|v| upper(v)) {
+            app.push(lit.to_string());
+        }
+    }
+    app.sort();
+    app.dedup();
+    assert_eq!(app.len(), 3, "application-code extraction drifted: {app:?}");
+    let warning = |v: &str| v.len() == 10 && v.starts_with("AIKOQL10");
+    let mut warnings = consts(&format!("{mcp}/semantic_query.rs"), &warning);
+    warnings.extend(consts(
+        &format!(
+            "{}/../../../compiler/src/resolve.rs",
+            env!("CARGO_MANIFEST_DIR")
+        ),
+        &warning,
+    ));
+    warnings.sort();
+    assert_eq!(
+        warnings.len(),
+        5,
+        "warning extraction drifted: {warnings:?}"
+    );
+    for code in app.iter().chain(&warnings) {
+        assert!(
+            doc.contains(code.as_str()),
+            "error-codes.md must document {code:?}"
+        );
+    }
+
     // Kernel tags: the ALL-CAPS prefixes inside the KError Display impl.
     // (CARGO_MANIFEST_DIR is crates/services/api/mcp — three ups to crates/.)
     let kom = std::fs::read_to_string(format!(
