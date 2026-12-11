@@ -611,6 +611,10 @@ function isObject(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
+/** Bounds one listing: a server that never stops sending new cursors gets INTERNAL, not unbounded
+ * work (SDK-02). */
+export const MAX_TOOL_PAGES = 0;
+
 /** One tool as the server lists it (SDK-02). */
 export interface ToolInfo {
   name: string;

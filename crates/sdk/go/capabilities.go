@@ -9,6 +9,10 @@ import (
 	"fmt"
 )
 
+// maxToolPages bounds one listing: a server that never stops sending new cursors gets an INTERNAL
+// error, not unbounded work.
+const maxToolPages = 0
+
 // ToolInfo is one tool as the server lists it: its name, description and input JSON Schema.
 type ToolInfo struct {
 	Name        string          `json:"name"`

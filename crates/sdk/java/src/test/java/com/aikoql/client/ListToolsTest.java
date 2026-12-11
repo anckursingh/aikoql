@@ -10,7 +10,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.net.ServerSocket;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Random;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 
 class ListToolsTest {
@@ -76,6 +80,71 @@ class ListToolsTest {
                 AikoqlException e = assertThrows(AikoqlException.class, () -> c.listTools(null));
                 assertEquals("-32601", e.getRpcCode());
             }
+        }
+    }
+
+    @Test
+    void anEndlessListingStopsAtThePageCap() throws Exception {
+        AtomicInteger pages = new AtomicInteger();
+        try (ServerSocket srv = Scripted.scripted(req -> {
+            long id = Scripted.num(req.fields.get("id"));
+            int n = pages.incrementAndGet();
+            if (n > 2000) { // an uncapped client: stop it with a non-INTERNAL error
+                return List.of(new Scripted.Frame("{\"jsonrpc\":\"2.0\",\"id\":" + id
+                        + ",\"error\":{\"code\":-32000,\"message\":\"x\"}}", 0));
+            }
+            return List.of(new Scripted.Frame(page(id, List.of("health"), "c" + n), 0));
+        })) {
+            try (Connection c = AikoqlClient.dial("127.0.0.1:" + srv.getLocalPort())) {
+                AikoqlException e = assertThrows(AikoqlException.class, () -> c.listTools(null));
+                assertEquals("INTERNAL", e.getCode());
+            }
+        }
+        assertEquals(Connection.MAX_TOOL_PAGES, pages.get());
+    }
+
+    private static Object randomJson(Random r, int depth) {
+        String[] keys = {"tools", "nextCursor", "name", "description", "inputSchema", "x"};
+        int k = r.nextInt(8);
+        if (k == 0) return null;
+        if (k == 1) return r.nextBoolean();
+        if (k == 2) return r.nextDouble() * 200 - 100;
+        if (k == 3) return new String[] {"", "c", "health", "\u0000", "\u00e9"}[r.nextInt(5)];
+        if (k <= 5 && depth > 0) {
+            List<Object> arr = new ArrayList<>();
+            for (int i = r.nextInt(4); i > 0; i--) arr.add(randomJson(r, depth - 1));
+            return arr;
+        }
+        if (depth > 0) {
+            Map<String, Object> obj = new LinkedHashMap<>();
+            for (int i = r.nextInt(4); i > 0; i--) obj.put(keys[r.nextInt(keys.length)], randomJson(r, depth - 1));
+            return obj;
+        }
+        return "s";
+    }
+
+    /** Any page decodes to tools with non-empty names, or throws INTERNAL — never another throw. */
+    @Test
+    @SuppressWarnings("unchecked")
+    void decodeToolsPageSeededFuzz() throws Exception {
+        Random r = new Random(20261211L);
+        for (int i = 0; i < 5000; i++) {
+            Object page = randomJson(r, 3);
+            if (page instanceof Map<?, ?> m && r.nextBoolean()) {
+                List<Object> tools = new ArrayList<>();
+                for (int j = r.nextInt(5); j > 0; j--) tools.add(randomJson(r, 2));
+                ((Map<String, Object>) m).put("tools", tools);
+            }
+            String wire = Json.stringify(Json.from(page));
+            Connection.ToolsPage out;
+            try {
+                out = Connection.decodeToolsPage(Json.parse(wire));
+            } catch (AikoqlException e) {
+                assertEquals("INTERNAL", e.getCode(), wire);
+                continue;
+            }
+            for (ToolInfo t : out.tools()) assertTrue(t.name() != null && !t.name().isEmpty(), wire);
+            assertTrue(out.next() == null || !out.next().isEmpty(), wire);
         }
     }
 }

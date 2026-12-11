@@ -244,6 +244,10 @@ public final class Connection implements AutoCloseable {
         return missingTools(listTools(dl), required);
     }
 
+    /** Bounds one listing: a server that never stops sending new cursors gets INTERNAL, not
+     * unbounded work (SDK-02). */
+    static final int MAX_TOOL_PAGES = 0;
+
     /** One tools/list result page: its tools and the next page's cursor (null on the last). */
     record ToolsPage(List<ToolInfo> tools, String next) {}
 

@@ -1365,4 +1365,29 @@ mod tests {
             other => panic!("an old server: want rpc_code -32601, got {other:?}"),
         }
     }
+
+    /// SDK-02: a server that keeps sending new cursors is stopped at the page cap.
+    #[tokio::test]
+    async fn an_endless_listing_stops_at_the_page_cap() {
+        let pages = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let p = pages.clone();
+        let addr = scripted(move |req| {
+            let n = p.fetch_add(1, Ordering::SeqCst) + 1;
+            let f = if n > 2000 {
+                // an uncapped client: stop it with a non-INTERNAL error
+                serde_json::json!({"id": req["id"], "error": {"code": -32000, "message": "x"}})
+                    .to_string()
+            } else {
+                tools_page(&req["id"], &["health"], Some(&format!("c{n}")))
+            };
+            vec![(f, Duration::ZERO)]
+        })
+        .await;
+        let c = dial(&addr).await;
+        match c.list_tools().await {
+            Err(Error::Mcp(e)) => assert_eq!(e.code, "INTERNAL"),
+            other => panic!("an endless listing: want INTERNAL, got {other:?}"),
+        }
+        assert_eq!(pages.load(Ordering::SeqCst), crate::fuzz::MAX_TOOL_PAGES);
+    }
 }

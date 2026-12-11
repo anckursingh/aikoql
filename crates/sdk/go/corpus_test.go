@@ -30,6 +30,7 @@ var corpusCaseIDs = []string{
 	"corp-i01", "corp-i02", "corp-i03", "corp-i04",
 	"corp-p01", "corp-p02", "corp-p03", "corp-p04", "corp-p05",
 	"corp-f01", "corp-f02", "corp-f03",
+	"corp-t13", "corp-p06", "corp-p07", "corp-p08", "corp-p09", "corp-p10",
 }
 
 // The frozen §16 surfaces.

@@ -12,14 +12,14 @@ use aikoql_sdk::fuzz::{
 };
 use serde_json::{json, Value};
 
-const CASE_IDS: [&str; 50] = [
+const CASE_IDS: [&str; 56] = [
     "corp-v01", "corp-v02", "corp-v03", "corp-v04", "corp-v05", "corp-e01", "corp-e02", "corp-e03",
     "corp-e04", "corp-e05", "corp-r01", "corp-r02", "corp-n01", "corp-s01", "corp-s02", "corp-s03",
     "corp-c01", "corp-c02", "corp-c03", "corp-c04", "corp-t01", "corp-t02", "corp-t03", "corp-t04",
     "corp-t05", "corp-t06", "corp-t07", "corp-t08", "corp-t09", "corp-t10", "corp-t11", "corp-t12",
     "corp-e06", "corp-k01", "corp-k02", "corp-k03", "corp-k04", "corp-k05", "corp-i01", "corp-i02",
     "corp-i03", "corp-i04", "corp-p01", "corp-p02", "corp-p03", "corp-p04", "corp-p05", "corp-f01",
-    "corp-f02", "corp-f03",
+    "corp-f02", "corp-f03", "corp-t13", "corp-p06", "corp-p07", "corp-p08", "corp-p09", "corp-p10",
 ];
 const SURFACES: [&str; 11] = [
     "version",
@@ -200,5 +200,70 @@ fn corpus_pin() {
             got, *want,
             "case {id} ({surface}): rust column drift — got {got}, want {want}"
         );
+    }
+}
+
+/// A seeded generator (splitmix64) of arbitrary JSON, biased toward tools/list shapes.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
+    fn json(&mut self, depth: u32) -> Value {
+        const KEYS: [&str; 6] = [
+            "tools",
+            "nextCursor",
+            "name",
+            "description",
+            "inputSchema",
+            "x",
+        ];
+        match self.below(8) {
+            0 => Value::Null,
+            1 => json!(self.below(2) == 0),
+            2 => json!(self.below(20_000) as f64 / 100.0 - 100.0),
+            3 => json!(["", "c", "health", "\u{0}", "é"][self.below(5) as usize]),
+            4 | 5 if depth > 0 => {
+                Value::Array((0..self.below(4)).map(|_| self.json(depth - 1)).collect())
+            }
+            _ if depth > 0 => {
+                let mut o = serde_json::Map::new();
+                for _ in 0..self.below(4) {
+                    let k = KEYS[self.below(6) as usize];
+                    o.insert(k.into(), self.json(depth - 1));
+                }
+                Value::Object(o)
+            }
+            _ => json!("s"),
+        }
+    }
+}
+
+/// SDK-02 robustness: any page decodes to tools with non-empty names, or to INTERNAL — never a
+/// panic and never another error.
+#[test]
+fn decode_tools_page_seeded_fuzz() {
+    let mut r = Rng(20261211);
+    for _ in 0..5000 {
+        let mut page = r.json(3);
+        if page.is_object() && r.below(2) == 0 {
+            page["tools"] = Value::Array((0..r.below(5)).map(|_| r.json(2)).collect());
+        }
+        match decode_tools_page(&page) {
+            Ok((tools, next)) => {
+                assert!(tools.iter().all(|t| !t.name.is_empty()), "{page}");
+                assert!(next.as_deref() != Some(""), "{page}");
+            }
+            Err(aikoql_sdk::Error::Mcp(e)) => assert_eq!(e.code, "INTERNAL", "{page}"),
+            Err(e) => panic!("{page}: want INTERNAL, got {e:?}"),
+        }
     }
 }

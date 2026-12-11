@@ -147,6 +147,11 @@ class Transaction:
         return result
 
 
+# Bounds one listing: a server that never stops sending new cursors gets INTERNAL, not unbounded
+# work (SDK-02).
+MAX_TOOL_PAGES = 0
+
+
 def decode_tools_page(result: dict):
     """One MCP tools/list result page (SDK-02): ``(tools, next_cursor)`` — each tool a dict with
     name, description and inputSchema (an entry without a string name is skipped); next_cursor

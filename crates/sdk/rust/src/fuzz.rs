@@ -599,6 +599,10 @@ pub fn decode_session_identity(result: &Value) -> Option<SessionIdentity> {
     })
 }
 
+/// Bounds one listing: a server that never stops sending new cursors gets INTERNAL, not unbounded
+/// work (SDK-02).
+pub const MAX_TOOL_PAGES: usize = 0;
+
 /// One tool as the server lists it (SDK-02): its name, description and input JSON Schema.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, Deserialize)]
 pub struct ToolInfo {

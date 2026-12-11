@@ -7,6 +7,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"math/rand"
 	"os"
 	"reflect"
 	"sync"
@@ -144,5 +146,91 @@ func TestRealServerListToolsMatchesWhatItDispatches(t *testing.T) {
 	// every listed tool is one the server dispatches: health answers, an unlisted name does not
 	if _, err := c.Health(ctx); err != nil {
 		t.Fatalf("health: %v", err)
+	}
+}
+
+func TestListToolsStopsAnEndlessListing(t *testing.T) {
+	var mu sync.Mutex
+	n := 0
+	addr := fakeServer(t, func(t *testing.T, req rpcFrame) []rpcFrame {
+		mu.Lock()
+		n++
+		next := fmt.Sprintf("c%d", n) // a new cursor every page: never a repeat
+		mu.Unlock()
+		return []rpcFrame{{JSONRPC: "2.0", ID: req.ID, Result: toolsPage([]string{"health"}, next)}}
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	c, err := Dial(ctx, addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	var me *McpError
+	if _, err := c.ListTools(ctx); !errors.As(err, &me) || me.Code != CodeInternal {
+		t.Fatalf("an endless listing: want an INTERNAL error, got %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if n != maxToolPages {
+		t.Fatalf("an endless listing read %d pages; want the cap %d", n, maxToolPages)
+	}
+}
+
+// randomJSON is a seeded generator of arbitrary JSON values, biased toward tools/list shapes.
+func randomJSON(r *rand.Rand, depth int) any {
+	keys := []string{"tools", "nextCursor", "name", "description", "inputSchema", "x"}
+	switch k := r.Intn(8); {
+	case k == 0:
+		return nil
+	case k == 1:
+		return r.Intn(2) == 0
+	case k == 2:
+		return r.Float64()*200 - 100
+	case k == 3:
+		return []string{"", "c", "health", "\u0000", "é"}[r.Intn(5)]
+	case k <= 5 && depth > 0:
+		arr := []any{}
+		for i := r.Intn(4); i > 0; i-- {
+			arr = append(arr, randomJSON(r, depth-1))
+		}
+		return arr
+	case depth > 0:
+		obj := map[string]any{}
+		for i := r.Intn(4); i > 0; i-- {
+			obj[keys[r.Intn(len(keys))]] = randomJSON(r, depth-1)
+		}
+		return obj
+	}
+	return "s"
+}
+
+// SDK-02 robustness: any page decodes to tools with non-empty names, or to an INTERNAL error —
+// never a panic, never a raw decode error.
+func TestDecodeToolsPageSeededFuzz(t *testing.T) {
+	r := rand.New(rand.NewSource(20261211))
+	for i := 0; i < 5000; i++ {
+		page := randomJSON(r, 3)
+		if m, ok := page.(map[string]any); ok && r.Intn(2) == 0 {
+			tools := []any{}
+			for j := r.Intn(5); j > 0; j-- {
+				tools = append(tools, randomJSON(r, 2))
+			}
+			m["tools"] = tools
+		}
+		raw, _ := json.Marshal(page)
+		tools, _, err := decodeToolsPage(raw)
+		if err != nil {
+			var me *McpError
+			if !errors.As(err, &me) || me.Code != CodeInternal {
+				t.Fatalf("%s: want an INTERNAL McpError, got %T %v", raw, err, err)
+			}
+			continue
+		}
+		for _, tl := range tools {
+			if tl.Name == "" {
+				t.Fatalf("%s: a tool without a name was returned", raw)
+			}
+		}
 	}
 }
