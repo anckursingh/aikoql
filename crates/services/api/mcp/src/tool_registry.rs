@@ -307,7 +307,7 @@ pub(crate) fn tools_list() -> J {
             {"name": "review_proposal", "description": "Record a review decision on a discovery proposal: request_review, approve or reject. Approving or rejecting needs the admin or ontology-reviewer role, a person, and someone other than who asked for the review.", "inputSchema": {"type": "object", "properties": {"proposal": {"type": "string", "description": "The proposal's id"}, "kind": {"type": "string", "enum": ["request_review", "approve", "reject"]}, "rationale": {"type": "string"}, "evidence": {"type": "array", "items": {"type": "string"}}, "tenant": {"type": "string"}}, "required": ["proposal", "kind"]}},
             {"name": "adopt_term", "description": "Adopt an approved term proposal into the scope's ontology: its next version adds the term, with its spellings, evidence and the meaning `refers_to` gives it ({\"kind\": \"class\", \"class\": \"Customer\"}, or kind property, relationship, metric or dimension).", "inputSchema": {"type": "object", "properties": {"proposal": {"type": "string"}, "refers_to": {"type": "object", "description": "What the term means"}, "description": {"type": "string"}, "rationale": {"type": "string"}, "tenant": {"type": "string"}}, "required": ["proposal", "refers_to"]}},
             {"name": "rollback_ontology", "description": "Publish the content of an earlier version of the scope's saved ontology as its next version. Checked and versioned like any save; no earlier version changes.", "inputSchema": {"type": "object", "properties": {"to_version": {"type": "integer", "minimum": 1, "description": "The version to reinstate"}, "expected_version": {"type": "integer", "description": "The current version you read"}, "rationale": {"type": "string"}, "tenant": {"type": "string"}}, "required": ["to_version", "expected_version"]}},
-            {"name": "discover_ontology", "description": "Auto-discover an ontology from all stored Knowledge Objects: classes, properties, relationships, and source mappings (MRFC-0041). Saves the ontology as an Ontology KO.", "inputSchema": {"type": "object", "properties": {}}},
+            {"name": "discover_ontology", "description": "Auto-discover an ontology from all stored Knowledge Objects: classes, properties, relationships, and source mappings (MRFC-0041). Saves the ontology as an Ontology KO.", "inputSchema": {"type": "object", "properties": {"preview": {"type": "boolean", "description": "Report what would be discovered without saving it"}}}},
             {"name": "health", "description": "Health check with readiness, journal seq, journal lag, object count, connection pool, uptime (MRFC-0040).", "inputSchema": {"type": "object", "properties": {}}},
             {"name": "agent_memory", "description": "Store or retrieve agent memories with TTL. Write: key + value. Read: no key. agent_id defaults to the caller; over TCP it is always the token's agent. (MRFC-0040)", "inputSchema": {"type": "object", "properties": {"agent_id": {"type": "string"}, "key": {"type": "string"}, "value": {}, "ttl": {"type": "integer"}}}},
             {"name": "batch", "description": "Atomic batch of remember/relate/forget operations. Use $N.koid to reference previous results. (MRFC-0040)", "inputSchema": {"type": "object", "properties": {"operations": {"type": "array"}}, "required": ["operations"]}},
@@ -338,28 +338,7 @@ pub(crate) fn tool_batch(k: &Kernel, args: &J, db_path: &str) -> Result<J, Strin
     let mut results = Vec::new();
     let mut koids: Vec<String> = Vec::new();
     for op in ops {
-        let name = op
-            .get("op")
-            .or_else(|| op.get("type"))
-            .and_then(|v| v.as_str())
-            .or_else(|| {
-                // Fallback: detect operation by presence of remember/relate/forget keys
-                op.get("remember")
-                    .or_else(|| op.get("relate"))
-                    .or_else(|| op.get("forget"))
-                    .map(|_| {
-                        if op.get("remember").is_some() {
-                            "remember"
-                        } else if op.get("relate").is_some() {
-                            "relate"
-                        } else if op.get("forget").is_some() {
-                            "forget"
-                        } else {
-                            "unknown"
-                        }
-                    })
-            })
-            .unwrap_or("unknown");
+        let (name, _) = batch_op(op);
         // Substitute $N references with previously returned KOIDs.
         let op_str = op.to_string();
         let mut resolved = op_str.clone();
@@ -395,6 +374,21 @@ pub(crate) fn tool_batch(k: &Kernel, args: &J, db_path: &str) -> Result<J, Strin
         }
     }
     Ok(json!({"results": results, "count": results.len()}))
+}
+
+/// A batch operation's tool, and the key that named it (not one of the tool's arguments): `op`,
+/// else `type`, else a `remember` / `relate` / `forget` key.
+fn batch_op(op: &J) -> (&str, &'static str) {
+    let named = if op.get("op").is_some() { "op" } else { "type" };
+    if let Some(n) = op.get(named).and_then(J::as_str) {
+        return (n, named);
+    }
+    for key in ["remember", "relate", "forget"] {
+        if op.get(key).is_some() {
+            return (key, key);
+        }
+    }
+    ("unknown", "")
 }
 
 /// The `inputSchema` of each tool a client may call: the full registry and `tools_more`.
@@ -479,6 +473,25 @@ pub(crate) fn validate_args(name: &str, args: &J) -> Result<(), String> {
                     names.join(", ")
                 ));
             }
+        }
+    }
+    // a batch operation is the arguments of the tool it calls, checked before any operation runs
+    if name == "batch" {
+        let ops = obj.get("operations").and_then(J::as_array);
+        for (i, op) in ops.into_iter().flatten().enumerate() {
+            if !op.is_object() {
+                return bad(format!("operation {i} must be an object"));
+            }
+            let (tool, key) = batch_op(op);
+            if !["remember", "relate", "forget", "supersede"].contains(&tool) {
+                continue; // the batch answers an unknown operation itself
+            }
+            let mut probe = op.clone();
+            probe.as_object_mut().map(|o| o.remove(key));
+            validate_args(tool, &probe).map_err(|e| {
+                let why = e.strip_prefix(INVALID_ARGUMENT).unwrap_or(&e);
+                format!("{INVALID_ARGUMENT}: batch: operation {i}{why}")
+            })?;
         }
     }
     Ok(())

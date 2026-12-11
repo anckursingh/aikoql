@@ -132,9 +132,29 @@ fn call(port: u16, token: &str, method: &str, path: &str, tenant: Option<&J>, ko
             if let Some(t) = t {
                 body["tenant"] = t.clone();
             }
-            http(port, method, path, token, &body.to_string())
+            let mut r = http(port, method, path, token, &body.to_string());
+            // AIKOQL-003: a route's tool refuses an argument it does not declare; drop it and resend
+            while let Some(arg) = refused_argument(&r.body) {
+                assert!(
+                    body.as_object_mut().unwrap().remove(&arg).is_some(),
+                    "{method} {path} refused '{arg}', which was not sent: {}",
+                    r.body
+                );
+                r = http(port, method, path, token, &body.to_string());
+            }
+            r
         }
     }
+}
+
+/// The argument a 400 INVALID_ARGUMENT names, if `out` is one.
+fn refused_argument(out: &str) -> Option<String> {
+    let msg = serde_json::from_str::<J>(out).ok()?["error"]
+        .as_str()?
+        .to_string();
+    let rest = msg.strip_prefix("INVALID_ARGUMENT: ")?;
+    let name = rest.split_once("argument '")?.1.split('\'').next()?;
+    Some(name.to_string())
 }
 
 fn aikoql(port: u16, token: &str, tenant: Option<&str>) -> Resp {

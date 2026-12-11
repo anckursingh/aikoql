@@ -50,11 +50,31 @@ fn serve() -> common::Server {
         ("AIKOQL_LICENSE_PUBLIC_KEY", pk_b64.as_str()),
         ("AIKOQL_ADMIN_PASSWORD", "pw"),
     ];
+    // the sweep resends a body without each argument a route refuses (AIKOQL-003): more calls than
+    // the default 300 a minute
+    let cfg = std::env::temp_dir().join(format!("{tag}.toml"));
+    std::fs::write(&cfg, "[rate_limit]\nmax_calls_per_minute = 100000\n").unwrap();
+    common::register_temp_path(&cfg);
     let tok = format!("{MCP_TOKEN}::admin");
-    let srv = common::spawn_server(&db, &log, &envs, &["--tcp-token", &tok]);
+    let srv = common::spawn_server(
+        &db,
+        &log,
+        &envs,
+        &["--tcp-token", &tok, "--config", cfg.to_str().unwrap()],
+    );
     let health = common::wait_health(srv.port, Instant::now() + Duration::from_secs(60));
     assert!(health.contains(" 200 "), "health: {health}");
     srv
+}
+
+/// The argument a 400 INVALID_ARGUMENT names, if `out` is one.
+fn refused_argument(out: &str) -> Option<String> {
+    let msg = serde_json::from_str::<J>(out).ok()?["error"]
+        .as_str()?
+        .to_string();
+    let rest = msg.strip_prefix("INVALID_ARGUMENT: ")?;
+    let name = rest.split_once("argument '")?.1.split('\'').next()?;
+    Some(name.to_string())
 }
 
 /// (status, body) of one request.
@@ -410,12 +430,23 @@ fn no_live_http_route_serves_a_value_a_rule_hides() {
                 call("POST", "/api/v1/approve-job", "/api/v1/approve-job", &b);
             }
         }
-        let req_body = if method == "GET" {
+        let mut req_body = if method == "GET" {
             String::new()
         } else {
             body_for(route)
         };
-        let out = call(method, path, route, &req_body);
+        let mut out = call(method, path, route, &req_body);
+        // AIKOQL-003: the shared body carries arguments a route's tool does not declare; drop
+        // the one refused and send again
+        while let Some(arg) = refused_argument(&out) {
+            let mut b: J = serde_json::from_str(&req_body).unwrap();
+            assert!(
+                b.as_object_mut().unwrap().remove(&arg).is_some(),
+                "{method} {path} refused '{arg}', which the sweep did not send: {out}"
+            );
+            req_body = b.to_string();
+            out = call(method, path, route, &req_body);
+        }
         if let Some(id) = serde_json::from_str::<J>(&out)
             .ok()
             .and_then(|j| j["data"]["job_id"].as_u64())

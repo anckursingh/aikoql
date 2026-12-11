@@ -722,7 +722,7 @@ fn batch_cannot_carry_another_tenants_identity() {
         json!({"op": "forget", "koid": koid, "tenant": "acme", "mode": "tombstone"}),
         json!({"op": "forget", "koid": koid}),
         json!({"op": "relate", "from": koid, "to": koid, "rel_type": "x", "tenant": "acme"}),
-        json!({"op": "supersede", "old": koid, "type_name": "Note", "properties": {"text": "GLOBEX REWROTE IT"}, "evidence": "e", "tenant": "acme"}),
+        json!({"op": "supersede", "old": koid, "type_name": "Note", "properties": {"text": "GLOBEX REWROTE IT"}, "evidence": [{"source_artifact": "x", "method": "agent_analysis"}], "tenant": "acme"}),
         json!({"op": "backup"}),
         json!({"op": "restore", "backup": "x"}),
     ] {

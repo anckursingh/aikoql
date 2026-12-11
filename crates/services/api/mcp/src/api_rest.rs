@@ -257,7 +257,17 @@ fn route_inner(
     tenant: Option<&str>,
     admin: Option<&dyn aikoql_storage_v2::engine::StorageAdminApi>,
 ) -> Result<J, String> {
-    let need_auth = || check_auth(token, sessions);
+    // AIKOQL-003: after the session check, so a caller with no session never learns the schema
+    let need_auth = || -> Result<(), String> {
+        check_auth(token, sessions)?;
+        match rest_tool(method, path) {
+            Some(tool) => crate::tool_registry::validate_args(
+                tool,
+                &serde_json::from_str(body).unwrap_or(J::Null),
+            ),
+            None => Ok(()),
+        }
+    };
     let args = || {
         with_principal(
             serde_json::from_str(body).unwrap_or(J::Null),
