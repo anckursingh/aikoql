@@ -1484,4 +1484,32 @@ mod tests {
         assert_eq!(iso_to_millis("2000-02-30"), None);
         assert_eq!(iso_to_millis("not-a-date"), None);
     }
+
+    /// AIKOQL-010: a lexer error is named once, and a malformed CREATE or UPDATE says the form
+    /// the parser accepts instead of "nothing may follow".
+    #[test]
+    fn write_diagnostics_name_the_problem_once_and_the_accepted_form() {
+        let err = |q: &str| Parser::new(q).parse_statement().unwrap_err().format();
+        for (q, ch) in [
+            ("CREATE Vacancy {title: \"x\"}", '{'),
+            ("CREATE Vacancy @", '@'),
+        ] {
+            let e = err(q);
+            assert!(!e.contains("unexpected unexpected"), "{e}");
+            assert!(e.contains(&format!("unexpected character '{ch}'")), "{e}");
+            assert!(e.contains("CREATE Vacancy <property> == <value>"), "{e}");
+        }
+        for q in [
+            "CREATE Vacancy title == \"x\" pay == 2",
+            "UPDATE Vacancy \"k\" title == \"x\" pay == 2",
+        ] {
+            let e = err(q);
+            assert!(e.contains("separate properties with commas"), "{q}: {e}");
+        }
+        let e = err("CREATE Vacancy title == analyst");
+        assert!(e.contains("quote text values"), "{e}");
+        // a statement that is not a write keeps its own hint
+        let e = err("MATCH Vacancy RETURN * extra");
+        assert!(e.contains("nothing may follow"), "{e}");
+    }
 }

@@ -400,6 +400,30 @@ pub(crate) fn tool_batch(k: &Kernel, args: &J, db_path: &str) -> Result<J, Strin
 }
 /// Whether `name` is a tool this server dispatches: the full registry, whatever a profile lists
 /// (a core-profile session still calls a tool its list hides), plus `tools_more`.
+#[cfg(test)]
+mod aikoql_tool_help_tests {
+    /// AIKOQL-010: the aikoql tool states the CREATE form it accepts, with an example that parses.
+    #[test]
+    fn the_aikoql_tool_shows_a_create_example_that_parses() {
+        let list = super::tools_list();
+        let d = list["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "aikoql")
+            .unwrap()["description"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(d.contains("CREATE <Type> <property> == <value>"), "{d}");
+        let example = d
+            .split_once("e.g. ")
+            .map(|(_, e)| e.trim_end_matches('.').trim())
+            .unwrap_or_else(|| panic!("no example: {d}"));
+        assert!(aikoql_compiler::parser::parse(example).is_ok(), "{example}");
+    }
+}
+
 pub(crate) fn is_known_tool(name: &str) -> bool {
     static NAMES: std::sync::OnceLock<std::collections::HashSet<String>> =
         std::sync::OnceLock::new();

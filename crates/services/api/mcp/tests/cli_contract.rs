@@ -689,3 +689,41 @@ fn t72_scratch_dbs_register_for_sweep_and_the_sweep_removes_sidecars() {
         );
     }
 }
+
+/// AIKOQL-010 (BB-24): no failing statement exits quietly, the doubled "unexpected" is gone,
+/// and the CREATE example the help prints is one the parser accepts.
+#[test]
+fn a010_every_failing_statement_exits_nonzero_with_a_diagnostic() {
+    let db = tmp_db("a010");
+    for q in [
+        "CREATE District { district_code: 33 }",
+        "CREATE District @",
+        "CREATE District district_code ==",
+        "CREATE District district_code 33",
+        "CREATE District district_code == 33 name == \"Ariyalur\"",
+        "CREATE District district_code == 33,",
+        "CREATE District district_code == ariyalur",
+        "CREATE",
+        "",
+    ] {
+        let (st, out, err) = run_verb(&db, &["query", q]);
+        assert_eq!(st.code(), Some(1), "{q:?}: {st}");
+        assert!(out.trim().is_empty(), "{q:?}: stdout {out}");
+        assert!(
+            err.contains("AIKOQL10") && err.contains("line 1"),
+            "{q:?}: stderr {err:?}"
+        );
+        assert!(!err.contains("unexpected unexpected"), "{q:?}: {err}");
+    }
+    let (st, help, _) = run_bin(&["help"]);
+    assert!(st.success());
+    let example = help
+        .lines()
+        .find(|l| l.trim_start().starts_with("query "))
+        .and_then(|l| l.split_once("e.g. "))
+        .map(|(_, e)| e.trim().to_string())
+        .unwrap_or_else(|| panic!("the query verb shows no CREATE example: {help}"));
+    let (st, out, err) = run_verb(&db, &["query", &example]);
+    assert!(st.success(), "the help's example fails: {example}: {err}");
+    assert!(out.contains("\"koid\""), "{out}");
+}
