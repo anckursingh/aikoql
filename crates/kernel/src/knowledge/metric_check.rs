@@ -15,14 +15,14 @@
 //! Metrics are checked in dependency order, without recursion from one metric into another, so
 //! a long chain of metrics never deepens the stack. Metrics in a cycle are left untyped.
 
-use crate::knowledge::definitions::{MetricDef, SemanticRef};
+use crate::knowledge::definitions::{MetricDef, OnEmpty, SemanticRef};
 use crate::knowledge::metric::refused_shape;
 use crate::knowledge::metric::{
     is_decimal, AggFunc, ArithOp, CmpOp, Kind, Lineage, Literal, MetricExpr, SemType,
 };
 use crate::knowledge::ontology::OntologyDef;
 use crate::knowledge::validate::{has_property, lists_no_properties, nodes};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 const MAX_PRECISION: u32 = 38;
 const DIV_MIN_SCALE: u32 = 6;
@@ -105,6 +105,7 @@ pub(crate) fn check(def: &OntologyDef) -> Checked {
             types: &out.types,
             codes: BTreeSet::new(),
             unlisted,
+            record: None,
         };
         let t = cx.metric();
         out.codes.extend(cx.codes.into_iter().map(|c| (i, c)));
@@ -113,6 +114,37 @@ pub(crate) fn check(def: &OntologyDef) -> Checked {
         }
     }
     out
+}
+
+/// A metric that checked without error: its definition, its type, and the type of every node
+/// of its expression and filters, keyed by the node's address. `None` for a metric that is
+/// missing, on or behind a cycle, or has any error but a literal zero divisor.
+pub(crate) fn typed<'d>(
+    def: &'d OntologyDef,
+    id: &str,
+) -> Option<(&'d MetricDef, SemType, HashMap<usize, SemType>)> {
+    let checked = check(def);
+    let i = def.metrics.iter().position(|m| m.id == id)?;
+    let clean = !checked.cyclic.contains(&i)
+        && checked
+            .codes
+            .iter()
+            .all(|(j, c)| *j != i || *c == "ONT-METRIC-002");
+    if !clean {
+        return None;
+    }
+    let t = checked.types.get(id)?.clone();
+    let m = &def.metrics[i];
+    let mut cx = Cx {
+        def,
+        metric: m,
+        types: &checked.types,
+        codes: BTreeSet::new(),
+        unlisted: lists_no_properties(def),
+        record: Some(HashMap::new()),
+    };
+    cx.metric()?;
+    Some((m, t, cx.record.unwrap_or_default()))
 }
 
 /// Where an expression sits.
@@ -133,6 +165,8 @@ struct Cx<'a> {
     codes: BTreeSet<&'static str>,
     /// See `lists_no_properties`.
     unlisted: bool,
+    /// When set, the type of every node that checked, by the node's address (the evaluator's).
+    record: Option<HashMap<usize, SemType>>,
 }
 
 fn numeric(k: &Kind) -> bool {
@@ -187,8 +221,8 @@ pub(crate) fn is_timezone(tz: &str) -> bool {
         let m = tz[4..6].parse::<u32>().ok();
         return tz[1..3].bytes().all(|c| c.is_ascii_digit())
             && tz[4..6].bytes().all(|c| c.is_ascii_digit())
-            && h.is_some_and(|h| h <= 14)
-            && m.is_some_and(|m| m < 60);
+            // real offsets run from -12:00 to +14:00; 14:00 itself is the limit
+            && h.zip(m).is_some_and(|(h, m)| m < 60 && h * 60 + m <= 14 * 60);
     }
     let parts: Vec<&str> = tz.split('/').collect();
     tz.len() <= 64
@@ -253,12 +287,20 @@ impl Cx<'_> {
             }
         }
         let t = self.ty(&m.expression, Mode::Metric)?;
+        if m.on_empty == Some(OnEmpty::Zero) && !numeric(&t.kind) {
+            return self.no("ONT-TYPE-011");
+        }
         if let (Some(declared), Some(got)) = (&m.unit, &t.unit) {
             if declared != got {
                 return self.no("ONT-TYPE-002");
             }
         }
         // a metric with any type error has no type
+        let t = SemType {
+            // an empty group gives null when that is what the metric declares
+            nullable: t.nullable || m.on_empty == Some(OnEmpty::Null),
+            ..t
+        };
         self.codes
             .iter()
             .all(|c| *c == "ONT-METRIC-002")
@@ -282,6 +324,14 @@ impl Cx<'_> {
     }
 
     fn ty(&mut self, e: &MetricExpr, mode: Mode) -> Option<SemType> {
+        let t = self.ty_node(e, mode);
+        if let (Some(record), Some(t)) = (self.record.as_mut(), &t) {
+            record.insert(e as *const MetricExpr as usize, t.clone());
+        }
+        t
+    }
+
+    fn ty_node(&mut self, e: &MetricExpr, mode: Mode) -> Option<SemType> {
         match e {
             MetricExpr::Property { class, property } => {
                 if mode == Mode::Metric {

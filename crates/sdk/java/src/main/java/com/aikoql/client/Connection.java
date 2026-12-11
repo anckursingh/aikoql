@@ -141,15 +141,22 @@ public final class Connection implements AutoCloseable {
     }
 
     /** An RPC-level error keeps only code/message; codes normalize to
-     * their string form (string-encoded and numeric codes both occur). */
+     * their string form (string-encoded and numeric codes both occur). A
+     * data.code string is the server's application code (SDK-012) and wins
+     * over the protocol number. */
     static AikoqlException rpcError(Json.Value e) {
         String code = "";
+        String rpc = "";
         String message = "";
         if (e instanceof Json.Obj o) {
-            code = Json.jsonStr(o.fields.get("code"));
+            rpc = Json.jsonStr(o.fields.get("code"));
+            code = rpc;
             message = Json.jsonStr(o.fields.get("message"));
+            if (Json.dotGet(o, "data.code") instanceof Json.Str app && !app.v().isEmpty()) {
+                code = app.v();
+            }
         }
-        return new AikoqlException(code.isEmpty() ? "INTERNAL" : code, message);
+        return new AikoqlException(code.isEmpty() ? "INTERNAL" : code, message).withRpcCode(rpc);
     }
 
     /** Mirrors the Go SDK's dotted-int tuple: non-numeric segments become

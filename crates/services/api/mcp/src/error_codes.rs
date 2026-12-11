@@ -20,7 +20,12 @@ pub enum ErrorCode {
     CompileError,
     /// MRFC-0080 R4d — a deposed (fenced) node refused a write.
     NotLeader,
+    /// AIKOQL-004: MATCH named a type the caller can see nowhere (set by prefix, never guessed).
+    UnknownConcept,
 }
+
+/// The message prefix that marks an unknown MATCH type; `classify` matches it exactly.
+pub const UNKNOWN_CONCEPT: &str = "UNKNOWN_ONTOLOGY_CONCEPT";
 
 impl ErrorCode {
     pub fn as_str(&self) -> &str {
@@ -36,6 +41,7 @@ impl ErrorCode {
             ErrorCode::NotAProgram => "NOT_A_PROGRAM",
             ErrorCode::CompileError => "COMPILE_ERROR",
             ErrorCode::NotLeader => "NOT_LEADER",
+            ErrorCode::UnknownConcept => UNKNOWN_CONCEPT,
         }
     }
 
@@ -63,6 +69,7 @@ impl ErrorCode {
             ErrorCode::NotAProgram => "The KOID references an object that is not a program. Use list_programs to find valid programs",
             ErrorCode::CompileError => "The aikoql query has a syntax error. Check the query and retry",
             ErrorCode::NotLeader => "This node no longer accepts writes. Retry the write against the leader (`leader`, when known)",
+            ErrorCode::UnknownConcept => "Check the type's spelling. Use discover_schema or the ontology to see the types you can query",
         }
     }
 
@@ -83,11 +90,15 @@ impl ErrorCode {
             ErrorCode::NotAProgram => "The KOID is not a deployed program",
             ErrorCode::CompileError => "The aikoql query failed to parse",
             ErrorCode::NotLeader => "This node is fenced; another node leads",
+            ErrorCode::UnknownConcept => "No class, schema or readable object has this type",
         }
     }
 
     /// Classify an error message string into an error code.
     pub fn classify(msg: &str) -> Self {
+        if msg.starts_with(UNKNOWN_CONCEPT) {
+            return ErrorCode::UnknownConcept;
+        }
         let lower = msg.to_lowercase();
         if lower.contains("not leader") {
             ErrorCode::NotLeader

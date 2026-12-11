@@ -356,7 +356,7 @@ public final class SdkConformance {
                 } catch (CheckFailure e) {
                     throw e;
                 } catch (AikoqlException e) {
-                    String code = mapCode(e.getCode());
+                    String code = mapCode(e);
                     if (expect.equals(code)) continue;
                     throw new CheckFailure("op " + i + " " + opName + ": expected error " + expect
                             + ", got " + code + ": " + e.getMessage());
@@ -383,9 +383,11 @@ public final class SdkConformance {
     }
 
     /** Wire surfaces → SDK-012 codes: the server's -32001 token rejection
-     * is AUTHENTICATION_FAILED to the caller. */
-    private static String mapCode(String code) {
-        return code.equals("-32001") ? "AUTHENTICATION_FAILED" : code;
+     * is AUTHENTICATION_FAILED to the caller, whatever its data.code says (as in Go). */
+    private static String mapCode(AikoqlException e) {
+        return e.getRpcCode().equals("-32001") || e.getCode().equals("-32001")
+                ? "AUTHENTICATION_FAILED"
+                : e.getCode();
     }
 
     private static Map<String, Object> objToMap(Json.Value v) {

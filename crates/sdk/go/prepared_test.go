@@ -291,12 +291,11 @@ func TestPreparedTransactionInteraction(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Prepare: %v", err)
 	}
-	raw, err := ps.Execute(ctx, map[string]any{"who": "ada"})
-	if err != nil {
-		t.Fatalf("Execute (empty): %v", err)
-	}
-	if bytes.Contains(raw, []byte("ada")) {
-		t.Fatalf("nothing should match before the write: %s", raw)
+	// AIKOQL-004: before any person exists the type is unknown — a typed error, not an empty answer
+	_, err = ps.Execute(ctx, map[string]any{"who": "ada"})
+	var me *McpError
+	if !errors.As(err, &me) || me.Code != CodeUnknownOntologyConcept {
+		t.Fatalf("Execute before the write: want %s, got %v", CodeUnknownOntologyConcept, err)
 	}
 	tx, err := c.Begin(ctx)
 	if err != nil {
@@ -309,7 +308,7 @@ func TestPreparedTransactionInteraction(t *testing.T) {
 	if _, err := tx.Commit(ctx); err != nil {
 		t.Fatalf("Commit: %v", err)
 	}
-	raw, err = ps.Execute(ctx, map[string]any{"who": "ada"})
+	raw, err := ps.Execute(ctx, map[string]any{"who": "ada"})
 	if err != nil {
 		t.Fatalf("Execute (after commit): %v", err)
 	}

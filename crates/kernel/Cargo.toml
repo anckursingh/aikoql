@@ -36,6 +36,8 @@ aikoql-graph = { path = "../engines/graph" }
 aikoql-compiler = { path = "../compiler" }
 aikoql-runtime = { path = "../runtime" }
 proptest = "1"
+# PR 10: the exact reference the metric decimal is checked against
+num-bigint = "0.4"
 # the legacy ontology fixtures are readable JSON property maps
 serde_json = "1"
 criterion = { version = "0.5", features = ["html_reports"] }

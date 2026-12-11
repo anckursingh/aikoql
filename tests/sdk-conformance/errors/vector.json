@@ -1,6 +1,7 @@
 {
   "name": "error_codes",
   "operations": [
-    {"op": "get", "koid": "00000000000000000000000000000001", "expect_error": "NOT_FOUND"}
+    {"op": "get", "koid": "00000000000000000000000000000001", "expect_error": "NOT_FOUND"},
+    {"op": "query", "query": "MATCH conformance_type_nobody_uses RETURN *", "expect_error": "UNKNOWN_ONTOLOGY_CONCEPT"}
   ]
 }

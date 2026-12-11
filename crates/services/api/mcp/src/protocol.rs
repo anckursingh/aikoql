@@ -17,7 +17,34 @@ pub(crate) fn write_frame(out: &mut impl Write, frame: J) {
     }
 }
 pub(crate) fn err_frame(id: &J, code: i64, message: &str) -> J {
-    json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
+    match app_code(code) {
+        Some(app) => coded_err_frame(id, code, app, message),
+        None => json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}}),
+    }
+}
+
+/// A JSON-RPC error whose `data.code` names the AIKOQL application code, so a client branches
+/// on it and never on the message (AIKOQL-011, SDK-11).
+pub(crate) fn coded_err_frame(id: &J, code: i64, app: &str, message: &str) -> J {
+    json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message,"data":{"code":app}}})
+}
+
+/// The application code each JSON-RPC code this server sends stands for.
+pub(crate) fn app_code(code: i64) -> Option<&'static str> {
+    Some(match code {
+        -32700 => "PARSE_ERROR",
+        -32600 => "INVALID_REQUEST",
+        -32601 => "METHOD_NOT_FOUND",
+        -32602 => "INVALID_ARGUMENT",
+        -32603 => "INTERNAL",
+        // capability, tenant-scope and role denials; a TCP session with no roles
+        -32001 | -32004 => "ACCESS_DENIED",
+        // a request past its deadline is cancelled
+        -32002 => "TIMEOUT",
+        // the rate limit and the connection limit: retry later
+        -32000 => "RATE_LIMITED",
+        _ => return None,
+    })
 }
 
 #[cfg(test)]

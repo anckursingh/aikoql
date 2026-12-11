@@ -60,7 +60,13 @@ def recall_properties(
 
 def enumerate_rows(client: Any, subject: str, type_name: str) -> list[dict[str, Any]]:
     """Every visible KO row of `type_name` (dicts with koid + properties)."""
-    rows = client.aikoql(f"MATCH {type_name} RETURN *", subject=subject)
+    try:
+        rows = client.aikoql(f"MATCH {type_name} RETURN *", subject=subject)
+    except Exception as e:
+        # a type nothing was stored under yet is unknown to the server (AIKOQL-004): no rows
+        if "UNKNOWN_ONTOLOGY_CONCEPT" in (getattr(e, "code", "") or str(e)):
+            return []
+        raise
     if isinstance(rows, dict):  # MCP clients wrap rows in {"results": [...]}
         rows = rows.get("results", [])
     return rows

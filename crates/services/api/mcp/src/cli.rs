@@ -22,7 +22,7 @@ pub(crate) fn print_usage() {
         "  audit [--export-jsonl PATH] [DB]  Compliance report; --export-jsonl streams the audit log (licensed)\n",
         "  keygen [PATH]          Generate an encryption master key\n",
         "  status [DB]            Health, metrics, and ABI version of a knowledge base\n",
-        "  query <AIKOQL> [DB]    Run one aikoql statement (CREATE/MATCH/...)\n",
+        "  query <AIKOQL> [DB]    Run one aikoql statement (MATCH/CREATE/UPDATE/DELETE), e.g. CREATE Vacancy title == \"Analyst\", openings == 2\n",
         "  explain <KOID> [DB]    Explain an object (provenance + evidence)\n",
         "  index [DB]             Storage/index statistics\n",
         "  schema [DB]            List types in the knowledge base\n",

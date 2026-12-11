@@ -1293,6 +1293,9 @@ pub(crate) fn aikoql_endpoint(
         mode,
         crate::semantic_query::Shape { extensions: false },
     )?;
+    if answer.rows.is_empty() {
+        crate::semantic_query::check_known(k, &compiled, subject)?;
+    }
     let mut out = answer.to_json();
     // how many objects the answer read with properties hidden by policy (counted per object of
     // a type the reader's rules cover, never by what it holds): Studio marks the answer partial
@@ -1917,6 +1920,12 @@ pub(crate) fn handle_http(
                     aikoql_endpoint(k, &query, &session, tenant_deref, ontology, mode)
                 }) {
                     Ok(b) => ("200 OK", "application/json", b),
+                    // the same status as POST /api/v1/aikoql gives this code
+                    Err(e) if e.starts_with(crate::error_codes::UNKNOWN_CONCEPT) => (
+                        "404 Not Found",
+                        "application/json",
+                        json!({"error": e}).to_string(),
+                    ),
                     Err(e) => (
                         "400 Bad Request",
                         "application/json",

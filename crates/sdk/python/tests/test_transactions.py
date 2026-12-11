@@ -148,7 +148,10 @@ def test_transaction_rollback_is_gone_on_the_real_server(mcp_server):
         tx = c.begin()
         tx.execute("create", type_name="person", properties={"name": "Ghost"})
         tx.rollback()
-        rows = _rows(c.aikoql("MATCH person RETURN *"))
-        assert not any(r["properties"].get("name") == "Ghost" for r in rows)
+        # AIKOQL-004: the rolled-back create left no person at all, so the type is unknown
+        with pytest.raises(McpError) as e:
+            c.aikoql("MATCH person RETURN *")
+        assert e.value.code == "UNKNOWN_ONTOLOGY_CONCEPT"
+        assert "Ghost" not in e.value.message
     finally:
         c.close()

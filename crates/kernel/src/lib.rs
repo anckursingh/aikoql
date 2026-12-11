@@ -32,6 +32,7 @@ pub mod statistics;
 pub mod knowledge {
     pub mod authority;
     pub mod codec;
+    pub mod decimal;
     pub mod definitions;
     pub mod diagnostics;
     pub mod evidence;
@@ -40,6 +41,7 @@ pub mod knowledge {
     pub mod kom;
     pub mod metric;
     pub(crate) mod metric_check;
+    pub mod metric_eval;
     pub mod notify;
     pub mod ontology;
     pub mod proposal;

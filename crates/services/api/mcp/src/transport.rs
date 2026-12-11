@@ -805,4 +805,131 @@ mod tcp_auth_tests {
             "tenant B must not read tenant A's KO: {r}"
         );
     }
+
+    // ---- AIKOQL-011: an unknown tool is the caller's error, with a stable code ------------------
+
+    #[test]
+    fn an_unknown_tool_is_invalid_params_with_a_stable_code_never_internal() {
+        let addr = spawn_server(&["adm:acme:admin", "view:acme:viewer"]);
+        for token in ["adm", "view"] {
+            let mut c = TcpClient::connect(addr);
+            assert!(c.init(token).get("error").is_none());
+            let r = c.call("this_tool_does_not_exist", json!({}));
+            assert_eq!(r["error"]["code"], -32602, "{token}: {r}");
+            assert_eq!(r["error"]["data"]["code"], "UNKNOWN_TOOL", "{token}: {r}");
+            assert!(
+                r.get("result").is_none(),
+                "no tool envelope for an unknown name: {r}"
+            );
+            assert!(!r.to_string().contains("INTERNAL"), "{r}");
+            // a real tool still runs
+            let h = c.call("health", json!({}));
+            assert_eq!(h["result"]["isError"], false, "{token}: {h}");
+        }
+    }
+
+    #[test]
+    fn a_denied_tool_keeps_its_denial_and_a_protocol_error_names_its_code() {
+        let addr = spawn_server(&["view:acme:viewer"]);
+        let mut c = TcpClient::connect(addr);
+        assert!(c.init("view").get("error").is_none());
+        // a viewer may not write: the refusal is a denial, not an unknown tool
+        let r = c.call(
+            "remember",
+            json!({"type_name": "Note", "properties": {"t": "x"}}),
+        );
+        let code = r["error"]["data"]["code"].as_str().unwrap_or("");
+        assert_eq!(code, "ACCESS_DENIED", "{r}");
+        assert_eq!(r["error"]["code"], -32001, "{r}");
+    }
+
+    #[test]
+    fn every_listed_tool_and_tools_more_is_known() {
+        let listed = crate::tool_registry::tools_list();
+        for t in listed["tools"].as_array().unwrap() {
+            let name = t["name"].as_str().unwrap();
+            assert!(crate::tool_registry::is_known_tool(name), "{name}");
+        }
+        assert!(crate::tool_registry::is_known_tool("tools_more"));
+        for bad in ["", "tools/list", "Health", "health ", "no_such_tool"] {
+            assert!(!crate::tool_registry::is_known_tool(bad), "{bad:?}");
+        }
+    }
+
+    // ---- AIKOQL-003: an argument a tool does not declare is refused, never ignored ----------
+
+    #[test]
+    fn every_tool_refuses_an_argument_it_does_not_declare() {
+        let addr = spawn_server(&["adm:acme:admin"]);
+        let mut c = TcpClient::connect(addr);
+        assert!(c.init("adm").get("error").is_none());
+        let listed = crate::tool_registry::tools_list();
+        let mut names: Vec<String> = listed["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_string())
+            .collect();
+        names.push("tools_more".into());
+        for name in &names {
+            let r = c.call(name, json!({"aikoql_no_such_argument": 1}));
+            assert_eq!(r["error"]["code"], -32602, "{name}: {r}");
+            assert_eq!(
+                r["error"]["data"]["code"], "INVALID_ARGUMENT",
+                "{name}: {r}"
+            );
+            let m = r["error"]["message"].as_str().unwrap_or("");
+            assert!(
+                m.contains(name) && m.contains("aikoql_no_such_argument"),
+                "{name}: {m}"
+            );
+        }
+        // an unknown tool stays UNKNOWN_TOOL whatever its arguments
+        let r = c.call("no_such_tool", json!({"aikoql_no_such_argument": 1}));
+        assert_eq!(r["error"]["data"]["code"], "UNKNOWN_TOOL", "{r}");
+    }
+
+    #[test]
+    fn a_wrong_type_or_value_is_refused_and_declared_arguments_run() {
+        let addr = spawn_server(&["adm:acme:admin"]);
+        let mut c = TcpClient::connect(addr);
+        assert!(c.init("adm").get("error").is_none());
+        for (args, key) in [
+            (
+                json!({"query": "MATCH X RETURN *", "mode": "semantik"}),
+                "mode",
+            ),
+            (
+                json!({"query": "MATCH X RETURN *", "explain": "yes"}),
+                "explain",
+            ),
+            (json!({"query": 7}), "query"),
+        ] {
+            let r = c.call("aikoql", args.clone());
+            assert_eq!(
+                r["error"]["data"]["code"], "INVALID_ARGUMENT",
+                "{args}: {r}"
+            );
+            let m = r["error"]["message"].as_str().unwrap_or("");
+            assert!(m.contains(key), "{args}: {m}");
+            // the refusal names the argument, never the value it was sent
+            assert!(!m.contains("semantik") && !m.contains("yes"), "{m}");
+        }
+        // the identity a client may send, and every declared argument, still run
+        let r = c.call(
+            "aikoql",
+            json!({"query": "MATCH X RETURN *", "explain": true, "mode": "raw",
+                   "subject": "adm", "roles": ["admin"], "tenant": "acme"}),
+        );
+        assert!(r["result"]["isError"] == false, "{r}");
+        let text = r["result"]["content"][0]["text"].as_str().unwrap();
+        let body: J = serde_json::from_str(text).unwrap();
+        assert!(
+            body.get("semantic").is_some(),
+            "explain gives the plan: {body}"
+        );
+        assert!(body.get("results").is_none(), "and no rows: {body}");
+        let r = c.call("tools_more", json!({"group": "nope"}));
+        assert_eq!(r["error"]["data"]["code"], "INVALID_ARGUMENT", "{r}");
+    }
 }

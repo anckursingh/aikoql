@@ -194,10 +194,22 @@ impl Parser {
                     | Token::Group
                     | Token::Join
             );
-            let hint = if clause {
-                "clauses must come before RETURN: MATCH <type> WHERE ... RETURN *"
-            } else {
-                "nothing may follow the end of a statement"
+            // a write's tail is a malformed property list: say the form it accepts
+            let hint = match &statement {
+                Statement::Create(c) => format!(
+                    "write CREATE {} <property> == <value>, <property> == <value> — separate \
+                     properties with commas",
+                    c.entity
+                ),
+                Statement::Update(u) => format!(
+                    "write UPDATE {} \"<koid>\" <property> == <value>, ... — separate \
+                     properties with commas",
+                    u.entity
+                ),
+                _ if clause => {
+                    "clauses must come before RETURN: MATCH <type> WHERE ... RETURN *".into()
+                }
+                _ => "nothing may follow the end of a statement".into(),
             };
             return Err(unexpected(&self.current, self.line, self.col).with_hint(hint));
         }
@@ -741,6 +753,16 @@ impl Parser {
             Token::Ident(s) if s == "null" => {
                 self.advance();
                 Ok(Expr::Null)
+            }
+            Token::Ident(s) => {
+                let hint = format!("quote text values: \"{s}\"");
+                Err(expected_err(
+                    "expression (string, number, bool, null)",
+                    &self.current,
+                    self.line,
+                    self.col,
+                )
+                .with_hint(hint))
             }
             _ => Err(expected_err(
                 "expression (string, number, bool, null)",
@@ -1483,5 +1505,33 @@ mod tests {
         assert_eq!(iso_to_millis("2100-03-01"), Some(4_107_542_400_000));
         assert_eq!(iso_to_millis("2000-02-30"), None);
         assert_eq!(iso_to_millis("not-a-date"), None);
+    }
+
+    /// AIKOQL-010: a lexer error is named once, and a malformed CREATE or UPDATE says the form
+    /// the parser accepts instead of "nothing may follow".
+    #[test]
+    fn write_diagnostics_name_the_problem_once_and_the_accepted_form() {
+        let err = |q: &str| Parser::new(q).parse_statement().unwrap_err().format();
+        for (q, ch) in [
+            ("CREATE Vacancy {title: \"x\"}", '{'),
+            ("CREATE Vacancy @", '@'),
+        ] {
+            let e = err(q);
+            assert!(!e.contains("unexpected unexpected"), "{e}");
+            assert!(e.contains(&format!("unexpected character '{ch}'")), "{e}");
+            assert!(e.contains("CREATE Vacancy <property> == <value>"), "{e}");
+        }
+        for q in [
+            "CREATE Vacancy title == \"x\" pay == 2",
+            "UPDATE Vacancy \"k\" title == \"x\" pay == 2",
+        ] {
+            let e = err(q);
+            assert!(e.contains("separate properties with commas"), "{q}: {e}");
+        }
+        let e = err("CREATE Vacancy title == analyst");
+        assert!(e.contains("quote text values"), "{e}");
+        // a statement that is not a write keeps its own hint
+        let e = err("MATCH Vacancy RETURN * extra");
+        assert!(e.contains("nothing may follow"), "{e}");
     }
 }

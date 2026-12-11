@@ -1584,8 +1584,9 @@ mod tests {
             let e = ask(&format!("MATCH {name} RETURN *")).expect_err(name);
             assert!(e.contains("AIKOQL1053") && e.contains(name), "{e}");
         }
-        // a type nothing names is still read by its name, as before
-        assert!(ask("MATCH some_table RETURN *").is_ok());
+        // a type nothing names, holding nothing, is unknown (AIKOQL-004), never "not computed"
+        let e = ask("MATCH some_table RETURN *").unwrap_err();
+        assert!(e.starts_with(crate::error_codes::UNKNOWN_CONCEPT), "{e}");
     }
 
     /// Rediscovery publishes through the same server checks a save runs: a discovered mapping to

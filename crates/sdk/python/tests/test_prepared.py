@@ -150,7 +150,10 @@ def test_prepared_transaction_interaction(mcp_server):
     client = McpClient(host, int(port), token=token).connect()
     client.initialize()
     ps = client.prepare("MATCH person WHERE name == :who RETURN *")
-    assert ps.execute({"who": "ada"})["results"] == []  # nothing yet
+    # AIKOQL-004: before any person exists the type is unknown, not an empty answer
+    with pytest.raises(McpError) as e:
+        ps.execute({"who": "ada"})
+    assert e.value.code == "UNKNOWN_ONTOLOGY_CONCEPT"
     tx = client.begin()
     tx.execute("create", type_name="person", properties={"name": "ada"})
     tx.commit()

@@ -132,9 +132,29 @@ fn call(port: u16, token: &str, method: &str, path: &str, tenant: Option<&J>, ko
             if let Some(t) = t {
                 body["tenant"] = t.clone();
             }
-            http(port, method, path, token, &body.to_string())
+            let mut r = http(port, method, path, token, &body.to_string());
+            // AIKOQL-003: a route's tool refuses an argument it does not declare; drop it and resend
+            while let Some(arg) = refused_argument(&r.body) {
+                assert!(
+                    body.as_object_mut().unwrap().remove(&arg).is_some(),
+                    "{method} {path} refused '{arg}', which was not sent: {}",
+                    r.body
+                );
+                r = http(port, method, path, token, &body.to_string());
+            }
+            r
         }
     }
+}
+
+/// The argument a 400 INVALID_ARGUMENT names, if `out` is one.
+fn refused_argument(out: &str) -> Option<String> {
+    let msg = serde_json::from_str::<J>(out).ok()?["error"]
+        .as_str()?
+        .to_string();
+    let rest = msg.strip_prefix("INVALID_ARGUMENT: ")?;
+    let name = rest.split_once("argument '")?.1.split('\'').next()?;
+    Some(name.to_string())
 }
 
 fn aikoql(port: u16, token: &str, tenant: Option<&str>) -> Resp {
@@ -335,13 +355,47 @@ fn a_user_reaches_only_the_tenants_they_were_given() {
     assert_eq!(r.status, 200, "{}", r.body);
     assert!(r.body.contains("acme-note"), "{}", r.body);
     assert!(!shows_hidden(&r), "{}", r.body);
+    // AIKOQL-004: with no tenant, Canary is a type she can read nowhere, and it answers exactly
+    // like a type nobody uses
     let r = aikoql(port, &token, None);
-    assert_eq!(r.status, 200, "{}", r.body);
+    let never = http(
+        port,
+        "POST",
+        "/api/v1/aikoql",
+        &token,
+        &json!({"query": "MATCH NoSuchTypeEver RETURN *"}).to_string(),
+    );
+    assert_eq!(r.status, 404, "{}", r.body);
+    assert_eq!(
+        (r.status, r.body.replace("Canary", "<T>")),
+        (never.status, never.body.replace("NoSuchTypeEver", "<T>"))
+    );
     assert!(
         !r.body.contains("acme-note") && !shows_hidden(&r),
         "{}",
         r.body
     );
+    let r = http(
+        port,
+        "GET",
+        "/api/aikoql?query=MATCH%20Canary%20RETURN%20*",
+        &token,
+        "",
+    );
+    let never = http(
+        port,
+        "GET",
+        "/api/aikoql?query=MATCH%20NoSuchTypeEver%20RETURN%20*",
+        &token,
+        "",
+    );
+    assert_eq!(
+        (r.status, r.body.replace("Canary", "<T>")),
+        (never.status, never.body.replace("NoSuchTypeEver", "<T>"))
+    );
+    // UNKNOWN_ONTOLOGY_CONCEPT is one HTTP status on every REST query route, as on POST /api/v1/aikoql
+    assert_eq!(never.status, 404, "{}", never.body);
+    assert!(!shows_hidden(&r), "{}", r.body);
     let r = http(
         port,
         "GET",
@@ -371,7 +425,6 @@ fn a_user_reaches_only_the_tenants_they_were_given() {
     }
     for path in [
         "/api/aikoql?query=MATCH%20Canary%20RETURN%20*&tenant=acme",
-        "/api/aikoql?query=MATCH%20Canary%20RETURN%20*",
         "/api/graph?tenant=acme",
         "/api/graph",
         "/api/schema",
@@ -475,7 +528,8 @@ fn a_user_reaches_only_the_tenants_they_were_given() {
     );
     assert_eq!(r.status, 200, "{}", r.body);
     let r = aikoql(port, &promoted, None);
-    assert_eq!(r.status, 200, "{}", r.body);
+    // AIKOQL-004: a viewer with no tenant can read no Canary, so the type is unknown to her
+    assert_eq!(r.status, 404, "{}", r.body);
     assert!(
         !shows_hidden(&r),
         "a demoted admin still read as one: {}",

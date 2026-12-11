@@ -320,6 +320,14 @@ function queryUrl(path, query) {
   if (document.getElementById('query-raw').checked) url += '&mode=raw';
   return url;
 }
+// S-8 (POC-4): an unknown type is fixable from the studio — point at the discovery flow
+// instead of leaving a dead end. It arrives as a 400 UNKNOWN_ONTOLOGY_CONCEPT (or an AIKOQL1030).
+function queryErrorHtml(msg) {
+  const unknown = msg.includes('AIKOQL1030') || msg.includes('UNKNOWN_ONTOLOGY_CONCEPT');
+  let html = '<div class="error-text">'+esc(msg)+'</div>';
+  if (unknown) html += '<div style="font-size:10px;color:var(--muted);margin-top:4px;">no such type you can read — run Ontology → Auto-Discover</div>';
+  return html;
+}
 function warningsHtml(warnings) {
   return (warnings || []).map(w => '<div class="error-text" style="color:var(--muted);">'+esc(w.code)+': '+esc(w.message)+'</div>').join('');
 }
@@ -334,9 +342,7 @@ async function runQuery() {
     const data = await api(url);
     pushHistory(query, !data.error);
     if (data.error) {
-      // S-8 (POC-4): an unknown type is fixable from the studio — point at
-      // the discovery flow instead of leaving a dead end.
-      resDiv.innerHTML = '<div class="error-text">'+esc(data.error)+'</div>' + esc((data.error.includes('AIKOQL1030') ? '<div style="font-size:10px;color:var(--muted);margin-top:4px;">type not registered — run Ontology → Auto-Discover</div>' : ''));
+      resDiv.innerHTML = queryErrorHtml(data.error);
       return;
     }
     if (data.created) { resDiv.innerHTML = '<div class="card"><span class="badge badge-green">Created</span> '+esc(data.created)+' v'+esc(data.version)+'</div>'; return; }
@@ -346,7 +352,7 @@ async function runQuery() {
     if (data.warnings && data.warnings.length) resDiv.insertAdjacentHTML('afterbegin', warningsHtml(data.warnings));
     // a policy hid some properties of what this answer read: the rows are partial, not complete
     if (data.masked) resDiv.insertAdjacentHTML('afterbegin', '<div class="error-text" style="color:var(--orange);"><span class="badge badge-orange">partial</span> Policy hid some properties of '+esc(data.masked.toLocaleString())+' objects this query read. Their hidden columns are left out.</div>');
-  } catch(e) { pushHistory(query, false); resDiv.innerHTML = '<div class="error-text">'+esc(e.message)+'</div>'; }
+  } catch(e) { pushHistory(query, false); resDiv.innerHTML = queryErrorHtml(e.message); }
 }
 window.runQuery = runQuery;
 async function explainQuery() {

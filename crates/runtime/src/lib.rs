@@ -19,6 +19,7 @@ pub mod backend;
 pub mod cbo;
 pub mod plan_oracle;
 pub mod streaming;
+pub mod zones;
 
 // ---------------------------------------------------------------------------
 // Value comparison helper
@@ -158,14 +159,16 @@ fn aggregate_value(
             Some(_) => Value::Int(vals.len() as i64),
         }),
         AggFunc::Sum | AggFunc::Avg => {
-            let mut ints: i64 = 0;
+            // i128 holds any count of i64 rows; the 64-bit rule applies only to an all-integer
+            // fold, so a Float anywhere in the group makes it a Float whatever the order
+            let mut ints: i128 = 0;
             let mut floats: f64 = 0.0;
             let mut any_float = false;
             let mut n: usize = 0;
             for v in &vals {
                 match v {
                     Value::Int(i) => {
-                        ints += i;
+                        ints += i128::from(*i);
                         n += 1;
                     }
                     Value::Float(f) => {
@@ -184,13 +187,19 @@ fn aggregate_value(
             if n == 0 {
                 return Ok(Value::Null);
             }
+            let int_sum = if any_float {
+                None
+            } else {
+                Some(i64::try_from(ints).map_err(|_| {
+                    KError::InvalidQuery("aggregate overflow: an integer sum past 64 bits".into())
+                })?)
+            };
             if func == AggFunc::Avg {
                 return Ok(Value::Float((ints as f64 + floats) / n as f64));
             }
-            Ok(if any_float {
-                Value::Float(ints as f64 + floats)
-            } else {
-                Value::Int(ints)
+            Ok(match int_sum {
+                Some(i) => Value::Int(i),
+                None => Value::Float(ints as f64 + floats),
             })
         }
         AggFunc::Min | AggFunc::Max => {

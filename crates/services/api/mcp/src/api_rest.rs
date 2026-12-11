@@ -90,8 +90,13 @@ pub fn route_v1(
             // batches are still running / were cut short by a restart
             let code = if msg == crate::chat::NOT_CONFIGURED {
                 503
-            } else if msg.starts_with("question must be") {
+            } else if msg.starts_with("question must be")
+                || msg.starts_with(crate::tool_registry::INVALID_ARGUMENT)
+            {
                 400
+            } else if msg.starts_with(crate::error_codes::UNKNOWN_CONCEPT) {
+                // before the keyword rules: the type name in the message is the caller's text
+                404
             } else if let Some(c) = crate::sources::status_for(&msg) {
                 c
             } else if let Some(c) = ontology_refusal_status(&msg) {
@@ -150,6 +155,97 @@ fn ontology_refusal_status(msg: &str) -> Option<u16> {
     })
 }
 
+/// AIKOQL-003: the REST routes whose JSON body is the arguments of an MCP tool, so the body is
+/// checked against that tool's declared arguments. A test keeps this in step with `route_inner`.
+const REST_TOOLS: &[(&str, &str, &str)] = &[
+    ("POST", "/api/v1/discover-ontology", "discover_ontology"),
+    ("POST", "/api/v1/ontology/validate", "validate_ontology"),
+    ("POST", "/api/v1/ontology/history", "ontology_history"),
+    (
+        "POST",
+        "/api/v1/ontology/certification",
+        "certification_status",
+    ),
+    ("POST", "/api/v1/ontology/certify", "certify_element"),
+    ("POST", "/api/v1/ontology/review", "review_proposal"),
+    ("POST", "/api/v1/ontology/adopt", "adopt_term"),
+    ("POST", "/api/v1/ontology/rollback", "rollback_ontology"),
+    ("POST", "/api/v1/remember", "remember"),
+    ("POST", "/api/v1/evolve", "evolve"),
+    ("POST", "/api/v1/verify", "verify"),
+    ("POST", "/api/v1/find-similar", "find_similar"),
+    ("POST", "/api/v1/aikoql", "aikoql"),
+    ("POST", "/api/v1/relate", "relate"),
+    ("POST", "/api/v1/traverse", "traverse"),
+    ("POST", "/api/v1/explain", "explain"),
+    ("POST", "/api/v1/prove", "prove"),
+    ("POST", "/api/v1/deploy-program", "deploy_program"),
+    ("POST", "/api/v1/execute-program", "execute_program"),
+    ("POST", "/api/v1/list-programs", "list_programs"),
+    ("POST", "/api/v1/deploy-policy", "deploy_policy"),
+    ("POST", "/api/v1/evaluate-policies", "evaluate_policies"),
+    ("POST", "/api/v1/deploy-workflow", "deploy_workflow"),
+    ("POST", "/api/v1/deploy-trigger", "deploy_trigger"),
+    ("POST", "/api/v1/add-dependency", "add_dependency"),
+    ("POST", "/api/v1/deploy-agent", "deploy_agent"),
+    ("POST", "/api/v1/list-agents", "list_agents"),
+    ("POST", "/api/v1/execute-agent", "execute_agent"),
+    ("POST", "/api/v1/deploy-connector", "deploy_connector"),
+    ("POST", "/api/v1/list-connectors", "list_connectors"),
+    ("POST", "/api/v1/deploy-view", "deploy_view"),
+    ("POST", "/api/v1/list-views", "list_views"),
+    ("POST", "/api/v1/deploy-report", "deploy_report"),
+    ("POST", "/api/v1/list-reports", "list_reports"),
+    ("POST", "/api/v1/deploy-benchmark", "deploy_benchmark"),
+    ("POST", "/api/v1/list-benchmarks", "list_benchmarks"),
+    ("POST", "/api/v1/execute-workflow", "execute_workflow"),
+    ("POST", "/api/v1/reason", "reason"),
+    ("POST", "/api/v1/infer", "infer"),
+    ("POST", "/api/v1/predict", "predict"),
+    ("POST", "/api/v1/job-status", "job_status"),
+    ("POST", "/api/v1/approve-job", "approve_job"),
+    ("POST", "/api/v1/documents", "document_ingest"),
+    ("POST", "/api/v1/documents/compile", "document_compile"),
+    ("POST", "/api/v1/documents/commit", "document_commit"),
+    ("POST", "/api/v1/documents/uncommit", "document_uncommit"),
+    ("POST", "/api/v1/restore", "restore"),
+    ("POST", "/api/v1/verify-backup", "verify_backup"),
+    ("POST", "/api/v1/eval/recall", "eval_recall"),
+    ("POST", "/api/v1/eval/staleness", "eval_staleness"),
+    ("POST", "/api/v1/eval/contradictions", "eval_contradictions"),
+    ("POST", "/api/v1/agent/compile-context", "compile_context"),
+    ("POST", "/api/v1/agent/reconcile", "reconcile"),
+    ("POST", "/api/v1/agent/connector-bridge", "connector_bridge"),
+    ("POST", "/api/v1/agent/filter-secrets", "filter_secrets"),
+    (
+        "POST",
+        "/api/v1/agent/explain-component",
+        "explain_component",
+    ),
+    ("POST", "/api/v1/agent/explain-decision", "explain_decision"),
+    (
+        "POST",
+        "/api/v1/agent/trace-requirement",
+        "trace_requirement",
+    ),
+    ("POST", "/api/v1/agent/find-conflicts", "find_conflicts"),
+    ("POST", "/api/v1/agent/find-stale", "find_stale"),
+    ("POST", "/api/v1/agent/validate-change", "validate_change"),
+    ("POST", "/api/v1/agent/propose-update", "propose_update"),
+    ("POST", "/api/v1/agent/memory-search", "memory_search"),
+    ("POST", "/api/v1/agent/memory-store", "memory_store"),
+    ("POST", "/api/v1/agent/memory-update", "memory_update"),
+    ("POST", "/api/v1/agent/memory-delete", "memory_delete"),
+];
+
+fn rest_tool(method: &str, path: &str) -> Option<&'static str> {
+    let path = path.split('?').next().unwrap_or(path);
+    REST_TOOLS
+        .iter()
+        .find(|(m, p, _)| *m == method && *p == path)
+        .map(|(_, _, t)| *t)
+}
+
 fn route_inner(
     method: &str,
     path: &str,
@@ -161,7 +257,17 @@ fn route_inner(
     tenant: Option<&str>,
     admin: Option<&dyn aikoql_storage_v2::engine::StorageAdminApi>,
 ) -> Result<J, String> {
-    let need_auth = || check_auth(token, sessions);
+    // AIKOQL-003: after the session check, so a caller with no session never learns the schema
+    let need_auth = || -> Result<(), String> {
+        check_auth(token, sessions)?;
+        match rest_tool(method, path) {
+            Some(tool) => crate::tool_registry::validate_args(
+                tool,
+                &serde_json::from_str(body).unwrap_or(J::Null),
+            ),
+            None => Ok(()),
+        }
+    };
     let args = || {
         with_principal(
             serde_json::from_str(body).unwrap_or(J::Null),
@@ -3030,6 +3136,80 @@ mod tests {
         every_route(&router(
             "        (\"GET\", p) if p == dynamic_path() => z(),\n",
         ));
+    }
+
+    /// AIKOQL-003: a REST body that is a tool's arguments is checked as them — after the session
+    /// check, so a caller with no session still gets 401 and never sees the tool's schema.
+    #[test]
+    fn aikoql003_a_rest_body_is_checked_as_the_tools_arguments_after_auth() {
+        let (k, db) = m3_kernel("rest-strict");
+        let body = serde_json::json!({"zz_not_an_argument": "SECRET-VALUE-77"});
+        let rate = Mutex::new(crate::rate_limiter::RateLimiter::new(false, 1));
+        let mut wrong = Vec::new();
+        for (method, path, tool) in REST_TOOLS {
+            let (status, out) = m3_call(&k, &db, method, path, body.clone());
+            let msg = out["error"].as_str().unwrap_or("");
+            if !(status.starts_with("400")
+                && msg.contains("unknown argument 'zz_not_an_argument'")
+                && !out.to_string().contains("SECRET-VALUE-77"))
+            {
+                wrong.push(format!("{method} {path} ({tool}) -> {status} {out}"));
+            }
+            let (status, _, out) = route_v1(
+                method,
+                path,
+                &body.to_string(),
+                &k,
+                &db.to_string_lossy(),
+                &Mutex::new(HashMap::new()),
+                None,
+                &rate,
+                None,
+            );
+            if !status.starts_with("401") {
+                wrong.push(format!("no session: {method} {path} -> {status} {out}"));
+            }
+        }
+        m3_cleanup(k, db);
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// AIKOQL-003: the checked table is the router — each row is a route and a tool, and a POST
+    /// arm that hands its body to a tool's function is in the table.
+    #[test]
+    fn every_post_route_that_hands_its_body_to_a_tool_is_checked() {
+        let src = include_str!("api_rest.rs");
+        let routes = every_route(src);
+        for (m, p, t) in REST_TOOLS {
+            assert!(
+                routes.contains(&(m.to_string(), p.to_string())),
+                "{m} {p} is not a route"
+            );
+            assert!(crate::tool_registry::is_known_tool(t), "{t} is not a tool");
+        }
+        let body = &src[src.find("fn route_inner(").unwrap()..src.find("fn check_auth(").unwrap()];
+        let mut missing = Vec::new();
+        for (m, p) in routes.iter().filter(|(m, _)| m == "POST") {
+            let pat = format!("(\"{m}\", \"{p}\") =>");
+            let Some(i) = body.find(&pat) else { continue };
+            let arm = &body[i + pat.len()..];
+            let arm = &arm[..arm.find("\n        (").unwrap_or(arm.len())];
+            if !arm.contains("&args()") {
+                continue;
+            }
+            for (j, _) in arm.match_indices("tool_") {
+                let name: String = arm[j + 5..]
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                    .collect();
+                if crate::tool_registry::is_known_tool(&name)
+                    && rest_tool(m, p) != Some(name.as_str())
+                {
+                    missing.push(format!("{m} {p} -> {name}"));
+                }
+            }
+        }
+        assert!(missing.is_empty(), "not in REST_TOOLS: {missing:?}");
     }
 
     #[test]

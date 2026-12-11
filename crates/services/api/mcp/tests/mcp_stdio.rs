@@ -54,6 +54,15 @@ impl McpClient {
     }
 
     fn request(&mut self, method: &str, params: J) -> J {
+        let resp = self.request_frame(method, params);
+        if let Some(err) = resp.get("error") {
+            panic!("json-rpc error: {}", err);
+        }
+        resp.get("result").cloned().unwrap_or(J::Null)
+    }
+
+    /// The whole response frame, a JSON-RPC error included.
+    fn request_frame(&mut self, method: &str, params: J) -> J {
         self.next_id += 1;
         let id = self.next_id;
         let frame = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
@@ -65,20 +74,13 @@ impl McpClient {
                 .iter()
                 .position(|f| f.get("id").and_then(|i| i.as_u64()) == Some(id))
             {
-                let resp = self.pending.remove(pos);
-                if let Some(err) = resp.get("error") {
-                    panic!("json-rpc error: {}", err);
-                }
-                return resp.get("result").cloned().unwrap_or(J::Null);
+                return self.pending.remove(pos);
             }
             let mut line = String::new();
             self.stdout.read_line(&mut line).unwrap();
             let frame: J = serde_json::from_str(line.trim()).expect("valid json-rpc frame");
             if frame.get("id").and_then(|i| i.as_u64()) == Some(id) {
-                if let Some(err) = frame.get("error") {
-                    panic!("json-rpc error: {}", err);
-                }
-                return frame.get("result").cloned().unwrap_or(J::Null);
+                return frame;
             }
             self.pending.push(frame);
         }
@@ -1303,14 +1305,16 @@ fn k1_epistemic_and_evidence_end_to_end() {
     // 5. The generic transition is NOT a protocol tool: the rawCall surfaces
     // as a tool error, and illegal epistemic moves fail at the semantic ops
     // (table enforced in production, not just in the kernel).
-    let res = c.request(
+    // AIKOQL-011: a tool the server does not have is invalid params, UNKNOWN_TOOL
+    let res = c.request_frame(
         "tools/call",
         json!({
             "name": "transition_epistemic",
             "arguments": {"subject": "agent-researcher", "koid": koid, "to": "observed"}
         }),
     );
-    assert_eq!(res.get("isError").and_then(|b| b.as_bool()), Some(true));
+    assert_eq!(res["error"]["code"], -32602, "{res}");
+    assert_eq!(res["error"]["data"]["code"], "UNKNOWN_TOOL", "{res}");
 
     // 6. Lifecycle transitions create evidence too.
     c.call_tool(
@@ -2291,4 +2295,24 @@ fn hard_kill(child: &std::process::Child) {
             .args(["-9", &child.id().to_string()])
             .status();
     }
+}
+
+/// AIKOQL-003: stdio refuses an argument a tool does not declare (-32602, INVALID_ARGUMENT),
+/// while the identity a local caller sends is accepted.
+#[test]
+fn an_undeclared_tool_argument_is_invalid_argument_over_stdio() {
+    let db = tmp_db("a003");
+    let mut c = McpClient::start(&db);
+    c.request("initialize", json!({"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "a003", "version": "0"}}));
+    let r = c.request_frame(
+        "tools/call",
+        json!({"name": "health", "arguments": {"no_such_argument": 1}}),
+    );
+    assert_eq!(r["error"]["code"], -32602, "{r}");
+    assert_eq!(r["error"]["data"]["code"], "INVALID_ARGUMENT", "{r}");
+    let ok = c.request_frame(
+        "tools/call",
+        json!({"name": "health", "arguments": {"subject": "me", "roles": ["admin"]}}),
+    );
+    assert!(ok.get("error").is_none(), "{ok}");
 }

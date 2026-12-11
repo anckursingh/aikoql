@@ -384,6 +384,18 @@ pub(crate) fn handle_native_client(
                     );
                     continue;
                 }
+                // AIKOQL-003: the client's own arguments, checked before the session's identity
+                if crate::tool_registry::is_known_tool(&tool) {
+                    if let Err(message) = crate::tool_registry::validate_args(&tool, &args) {
+                        respond(
+                            &writer,
+                            header.request_id,
+                            nat::ERROR,
+                            &json!({"code": crate::tool_registry::INVALID_ARGUMENT, "message": message}),
+                        );
+                        continue;
+                    }
+                }
                 let args = inject_for_session(&args, &session);
                 let response = match crate::tool_registry::call_tool(
                     kernel,

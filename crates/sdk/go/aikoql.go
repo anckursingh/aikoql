@@ -59,8 +59,14 @@ var Version = "dev"
 // McpError is a structured error from the MCP server (MRFC-0040 error
 // codes): the tool-level ok/error envelope and RPC-level failures both
 // carry it.
+//
+// Code is the AIKOQL application code (one of the Code* constants, or a newer server's code kept
+// exactly as sent). RPCCode is the JSON-RPC error number when the server refused the request at
+// the protocol level, and 0 when a tool ran and reported a failure. Branch on these, never on
+// Message.
 type McpError struct {
 	Code       string `json:"code"`
+	RPCCode    int    `json:"rpc_code,omitempty"`
 	Message    string `json:"message"`
 	Retryable  bool   `json:"retryable"`
 	Suggestion string `json:"suggestion"`
@@ -68,6 +74,35 @@ type McpError struct {
 	// (MRFC-0080 R4d), when the server knows it.
 	Leader string `json:"leader,omitempty"`
 }
+
+// The AIKOQL application codes. A server may send a code not listed here; it is kept as sent.
+const (
+	CodeUnknownTool     = "UNKNOWN_TOOL"
+	CodeInvalidArgument = "INVALID_ARGUMENT"
+	CodeAccessDenied    = "ACCESS_DENIED"
+	CodeNotFound        = "NOT_FOUND"
+	CodeValidationError = "VALIDATION_ERROR"
+	CodeVersionConflict = "VERSION_CONFLICT"
+	CodeRateLimited     = "RATE_LIMITED"
+	CodeTimeout         = "TIMEOUT"
+	CodeRetryable       = "RETRYABLE"
+	CodeInternal        = "INTERNAL"
+	CodeNotLeader       = "NOT_LEADER"
+	CodeCompileError    = "COMPILE_ERROR"
+	CodeVersionMismatch = "VERSION_MISMATCH"
+	CodeUnavailable     = "UNAVAILABLE"
+	// A MATCH named a type the caller can see nowhere (AIKOQL-004); an empty answer is not this.
+	CodeUnknownOntologyConcept = "UNKNOWN_ONTOLOGY_CONCEPT"
+)
+
+// The JSON-RPC 2.0 protocol codes, as found in McpError.RPCCode.
+const (
+	RPCParseError     = -32700
+	RPCInvalidRequest = -32600
+	RPCMethodNotFound = -32601
+	RPCInvalidParams  = -32602
+	RPCInternalError  = -32603
+)
 
 func (e *McpError) Error() string {
 	return fmt.Sprintf("[%s] %s", e.Code, e.Message)
@@ -267,10 +302,21 @@ type rpcResponse struct {
 type rpcError struct {
 	Code    json.RawMessage `json:"code"`
 	Message string          `json:"message"`
+	Data    *struct {
+		Code string `json:"code"`
+	} `json:"data,omitempty"`
 }
 
 func (e *rpcError) mcpError() *McpError {
-	return &McpError{Code: normalizeCode(string(e.Code)), Message: e.Message}
+	out := &McpError{Code: normalizeCode(string(e.Code)), Message: e.Message}
+	if n, err := strconv.Atoi(string(e.Code)); err == nil {
+		out.RPCCode = n
+	}
+	// a server that names the application code (data.code) is believed over the number
+	if e.Data != nil && e.Data.Code != "" {
+		out.Code = e.Data.Code
+	}
+	return out
 }
 
 // normalizeCode maps a raw JSON-RPC code to the string code the SDK

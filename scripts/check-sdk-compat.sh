@@ -97,7 +97,7 @@ then
   fail=1
 fi
 
-# 7. errors.json: the frozen SDK-012 taxonomy — exactly the 14 codes,
+# 7. errors.json: the frozen SDK-012 taxonomy — exactly these 15 codes,
 #    each carrying code/message/retryable/suggestion; every code must
 #    appear in docs/DATABASE-API.md's error table.
 errf="$root/protocol/errors.json"
@@ -109,7 +109,8 @@ doc = open(sys.argv[2], encoding="utf-8").read()
 CODES = ["AUTHENTICATION_FAILED", "AUTHORIZATION_FAILED", "NOT_FOUND",
          "INVALID_ARGUMENT", "INVALID_QUERY", "CONFLICT",
          "VERSION_MISMATCH", "TIMEOUT", "CANCELLED", "RESOURCE_EXHAUSTED",
-         "UNAVAILABLE", "INTERNAL", "PROTOCOL_ERROR", "DATA_CORRUPTION"]
+         "UNAVAILABLE", "INTERNAL", "PROTOCOL_ERROR", "DATA_CORRUPTION",
+         "UNKNOWN_ONTOLOGY_CONCEPT"]
 errs = []
 if er.get("api_major") != 1:
     errs.append(f"api_major {er.get('api_major')!r} != 1")
@@ -154,7 +155,8 @@ OPS = ["connect", "close", "ping", "health", "remember", "get", "update",
 CODES = ["AUTHENTICATION_FAILED", "AUTHORIZATION_FAILED", "NOT_FOUND",
          "INVALID_ARGUMENT", "INVALID_QUERY", "CONFLICT",
          "VERSION_MISMATCH", "TIMEOUT", "CANCELLED", "RESOURCE_EXHAUSTED",
-         "UNAVAILABLE", "INTERNAL", "PROTOCOL_ERROR", "DATA_CORRUPTION"]
+         "UNAVAILABLE", "INTERNAL", "PROTOCOL_ERROR", "DATA_CORRUPTION",
+         "UNKNOWN_ONTOLOGY_CONCEPT"]
 errs = []
 vecs = [os.path.join(dp, f) for dp, _, fs in os.walk(tv)
         for f in fs if f.endswith(".json")]

@@ -11,6 +11,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import ontology_bench as B
 import ontology_fetch as F
 
+SV = B.od.SPLIT_VERSION  # prepared folders are named <name>-<variant>.<split version>
+
 BIN = os.environ.get("AIKOQL_BIN")
 SHOP = """CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT);
 CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER REFERENCES customers(id), total REAL);"""
@@ -22,7 +24,8 @@ class EndToEnd(unittest.TestCase):
         self.d = tempfile.TemporaryDirectory()
         root = self.root = pathlib.Path(self.d.name)
         dbs = root / "src" / "database"
-        for name in ("shop_a", "shop_b", "shop_c", "shop_d", "shop_e", "shop_f"):
+        # shop_g draws held-out under split v2, so the fixture has both splits
+        for name in ("shop_a", "shop_b", "shop_c", "shop_d", "shop_e", "shop_g"):
             (dbs / name).mkdir(parents=True)
             con = sqlite3.connect(dbs / name / f"{name}.sqlite")
             con.executescript(SHOP)
@@ -51,7 +54,7 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(s["config"]["mode"], "schema")
         self.assertEqual(s["links"]["all"]["cardinality"]["right"] + s["links"]["all"]["cardinality"]["missing"]
                          + s["links"]["all"]["cardinality"]["wrong"], s["micro"]["tp"])
-        self.assertTrue((self.root / "cache" / "prepared" / "t-v1.1" / "facts.json").is_file())
+        self.assertTrue((self.root / "cache" / "prepared" / f"t-v1.{SV}" / "facts.json").is_file())
 
     def test_the_hardneg_run_reports_the_decoy_rate(self):
         s = self.run_bench(True)
@@ -60,7 +63,7 @@ class EndToEnd(unittest.TestCase):
     def test_a_fresh_hardneg_seed_builds_its_own_set_and_never_reuses_the_tuning_set(self):
         a, b = self.run_bench(True), self.run_bench(True, hardneg_seed="v2")
         self.assertNotEqual(a["dataset_sha256"], b["dataset_sha256"])
-        names = [p.name for p in (self.root / "cache" / "prepared" / "t-v1.1").iterdir()]
+        names = [p.name for p in (self.root / "cache" / "prepared" / f"t-v1.{SV}").iterdir()]
         self.assertIn("hardneg-v1-v1", names)
         self.assertIn("hardneg-v1-v2", names)
 
@@ -82,7 +85,7 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(s["dataset"], "t_keys")
         self.assertEqual(s["micro"]["tp"] + s["micro"]["fn"], 12)
         self.assertEqual(s["harness_failures"], 0)
-        self.assertIn("t-keys-v1.1", [p.name for p in (self.root / "cache" / "prepared").iterdir()])
+        self.assertIn(f"t-keys-v1.{SV}", [p.name for p in (self.root / "cache" / "prepared").iterdir()])
 
     def test_keys_and_hard_negatives_together_are_refused(self):
         with self.assertRaises(B.BenchError):
@@ -110,11 +113,11 @@ class EndToEnd(unittest.TestCase):
         with mock.patch.object(B.od, "STRIPPER_VERSION", 99):
             b = self.run_bench(False)
         self.assertNotEqual(a["dataset_sha256"], b["dataset_sha256"])
-        self.assertEqual(sorted(p.name for p in (self.root / "cache" / "prepared").iterdir()), ["t-v1.1", "t-v99.1"])
+        self.assertEqual(sorted(p.name for p in (self.root / "cache" / "prepared").iterdir()), [f"t-v1.{SV}", f"t-v99.{SV}"])
 
     def test_a_prepared_truth_whose_hash_no_longer_matches_is_refused(self):
         self.run_bench(False)
-        truth = self.root / "cache" / "prepared" / "t-v1.1" / "truth.json"
+        truth = self.root / "cache" / "prepared" / f"t-v1.{SV}" / "truth.json"
         truth.write_text(truth.read_text().replace('"sha256": "', '"sha256": "0'))
         with self.assertRaises(B.BenchError):
             self.run_bench(False)

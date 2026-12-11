@@ -18,8 +18,10 @@ impl Mode {
         match text {
             None | Some("") | Some("semantic") => Ok(Mode::Semantic),
             Some("raw") => Ok(Mode::Raw),
-            Some(other) => Err(format!(
-                "mode must be \"semantic\" or \"raw\", not {other:?}"
+            // the value is the caller's text: name the argument, not what was sent
+            Some(_) => Err(format!(
+                "{}: aikoql: argument 'mode' must be one of \"semantic\", \"raw\"",
+                crate::tool_registry::INVALID_ARGUMENT
             )),
         }
     }
@@ -34,6 +36,32 @@ use serde_json::{json, Map, Value as J};
 const SHADOWED: &str = "AIKOQL1051";
 /// A query named a metric or dimension: they are defined and checked, not computed yet.
 pub(crate) const NOT_COMPUTED: &str = "AIKOQL1053";
+/// The warning for `mode: semantic` asked of a query no ontology class covers (AIKOQL-003).
+const SEMANTIC_NOT_APPLIED: &str = "AIKOQL1054";
+
+/// When a caller asked for semantic mode and `c` reads no ontology class, the warning that
+/// says so: the rows are as stored, nothing was projected.
+pub(crate) fn semantic_not_applied(c: &SemanticCompile) -> Option<QueryWarning> {
+    if c.class.is_some() {
+        return None;
+    }
+    let read = c
+        .plans
+        .iter()
+        .flat_map(|p| &p.plan.operators)
+        .find_map(|op| match op {
+            aikoql_kernel::ir::IrOp::Scan { type_name, .. } => Some(type_name.as_str()),
+            _ => None,
+        })
+        .unwrap_or("the query");
+    Some(QueryWarning {
+        code: SEMANTIC_NOT_APPLIED,
+        message: format!(
+            "mode semantic: '{read}' is not an ontology class, so no ontology was applied; the \
+             rows are as stored"
+        ),
+    })
+}
 
 /// ("metric" or "dimension", the name the query used) when the unknown type of `error`
 /// (AIKOQL1030) names one: by its id, its name, an alias, or a term that means it.
@@ -147,6 +175,31 @@ pub(crate) fn compile(
         }
         Err(e) => Err(e),
     }
+}
+
+/// AIKOQL-004: an empty answer over a stored type nothing declares is an error, not `[]`.
+/// Only plans compiled as written (no class, no mapping) are checked; the error is the same
+/// for a type that never existed and for another tenant's.
+pub(crate) fn check_known(k: &Kernel, c: &SemanticCompile, caller: &Subject) -> Result<(), String> {
+    if c.class.is_some() {
+        return Ok(());
+    }
+    for p in c.plans.iter().filter(|p| p.mapping.is_none()) {
+        for op in &p.plan.operators {
+            if let aikoql_kernel::ir::IrOp::Scan { type_name, .. } = op {
+                if !k
+                    .type_known_to(caller, type_name)
+                    .map_err(|e| e.to_string())?
+                {
+                    return Err(format!(
+                        "{}: '{type_name}' is not a class, schema or type you can read",
+                        crate::error_codes::UNKNOWN_CONCEPT
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Runs every plan of `c` and answers its rows: in canonical names in semantic mode, ordered

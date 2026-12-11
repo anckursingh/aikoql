@@ -444,7 +444,7 @@ fn real_world_agent_workflow() {
     let hits = c.call(
         "traverse",
         &json!({
-            "subject": "admin", "roles": ["admin"], "koid": &alice_koid, "depth": 1, "direction": "outbound"
+            "subject": "admin", "roles": ["admin"], "koid": &alice_koid, "depth": 1
         }),
     );
     // Should find both Bob and Carol.
@@ -1236,11 +1236,21 @@ fn chatbot_memory_certification_scenarios() {
     // Another user in the same tenant must see neither the preference nor
     // the point object; a user preference never widens to org scope.
     c.session_init("other-user", "acme");
+    // AIKOQL-004: a type whose every object is hidden reads exactly like one nobody uses, so
+    // the other user learns neither the preferences nor that the type exists
     let leak = c.call("aikoql", &json!({"query": "MATCH UserPreference RETURN *"}));
-    assert_eq!(
-        leak["results"].as_array().unwrap().len(),
-        0,
+    let never = c.call("aikoql", &json!({"query": "MATCH NoSuchTypeEver RETURN *"}));
+    let leak_text = leak.to_string();
+    assert!(
+        leak_text.contains("UNKNOWN_ONTOLOGY_CONCEPT")
+            && !leak_text.contains("detailed")
+            && !leak_text.contains("concise"),
         "PERS-004: another user's recall must not leak this user's preferences: {leak}"
+    );
+    assert_eq!(
+        leak_text.replace("UserPreference", "<T>"),
+        never.to_string().replace("NoSuchTypeEver", "<T>"),
+        "PERS-004: a hidden type must read like an unknown one"
     );
     let foreign = c.call_raw("get", &json!({"koid": &style_koid}));
     let foreign_text = foreign["result"]["content"][0]["text"]
@@ -1905,6 +1915,57 @@ fn batch_ops_inherit_session_identity() {
     );
 }
 
+/// AIKOQL-003: one operation with an argument its tool does not declare refuses the whole batch —
+/// a -32602 INVALID_ARGUMENT naming the operation — and nothing in it is written.
+#[test]
+fn aikoql003_a_batch_with_one_bad_operation_writes_nothing() {
+    let db = tmp_db("batch-strict");
+    let mut c = McpClient::start(&db);
+    c.session_init("batch-strict", "acme");
+    let out = c.call_raw(
+        "batch",
+        &json!({"operations": [
+            {"op": "remember", "type_name": "device", "properties": {"device_id": "ok1"},
+             "idempotency_key": "strict-ok1"},
+            {"op": "remember", "type_name": "device", "properties": {"device_id": "x"},
+             "zz_unknown": "SECRET-VALUE-77"}
+        ]}),
+    );
+    assert_eq!(out["error"]["code"], json!(-32602), "{out}");
+    assert_eq!(
+        out["error"]["data"]["code"],
+        json!("INVALID_ARGUMENT"),
+        "{out}"
+    );
+    let msg = out["error"]["message"].as_str().unwrap_or("");
+    assert!(
+        msg.contains("operation 1") && msg.contains("'zz_unknown'"),
+        "{out}"
+    );
+    assert!(!out.to_string().contains("SECRET-VALUE-77"), "{out}");
+    let got = c.call_raw("get_by_idem", &json!({"key": "strict-ok1"}));
+    let text = got["result"]["content"][0]["text"].as_str().unwrap_or("");
+    assert!(
+        got["result"]["isError"] == true && text.contains("not found"),
+        "the good operation was written: {got}"
+    );
+}
+
+/// Codex review: an operation the batch does not know is refused by its index; the name the
+/// caller sent is not echoed back.
+#[test]
+fn a_batch_never_echoes_an_unknown_operation_name() {
+    let db = tmp_db("batch-unknown-op");
+    let mut c = McpClient::start(&db);
+    c.session_init("batch-unknown-op", "acme");
+    let out = c.call("batch", &json!({"operations": [{"op": "SECRET-VALUE-77"}]}));
+    assert_eq!(out["results"][0]["ok"], json!(false), "{out}");
+    assert_eq!(out["results"][0]["op"], json!("unknown"), "{out}");
+    let err = out["results"][0]["error"].as_str().unwrap_or("");
+    assert!(err.contains("operation 0"), "{out}");
+    assert!(!out.to_string().contains("SECRET-VALUE-77"), "{out}");
+}
+
 #[test]
 fn replay_relate_through_batch_is_version_idempotent() {
     // F13: re-applying an identical relate on replay re-versions the source
@@ -2158,8 +2219,9 @@ fn t58_asof_journal_domain_slices_between_applies() {
     let a1 = c.call(
         "remember",
         &json!({"type_name": "device",
-                "properties": {"device_id": "dev9", "value": "v0"},
-                "evidence": ev}),
+                // no evidence: remember never takes it (kernel-managed); a top-level one was
+                // silently ignored before AIKOQL-003
+                "properties": {"device_id": "dev9", "value": "v0"}}),
     );
     assert!(a1["koid"].is_string(), "apply 1 must land: {a1}");
     let s1 = journal_seq(&mut c);
