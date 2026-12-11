@@ -399,48 +399,76 @@ impl Neo4jConnector {
         label: &str,
         sample_limit: u32,
     ) -> Result<Vec<LabelProp>, String> {
+        Ok(self
+            .introspect_label_schemas(&[label.to_string()], sample_limit)?
+            .pop()
+            .unwrap_or_default())
+    }
+
+    /// [`introspect_label_schema`](Self::introspect_label_schema) of each of `labels`, in their
+    /// order, from ONE `db.schema.nodeTypeProperties()` call: the procedure reads every node in
+    /// the database, so a call per label costs labels x nodes. Without the procedure, each label
+    /// is sampled on its own.
+    pub fn introspect_label_schemas(
+        &self,
+        labels: &[String],
+        sample_limit: u32,
+    ) -> Result<Vec<Vec<LabelProp>>, String> {
         let procedure = self.cypher_rows(
             "CALL db.schema.nodeTypeProperties() \
              YIELD nodeLabels, propertyName, propertyTypes, mandatory \
-             WHERE $label IN nodeLabels AND propertyName IS NOT NULL \
-             RETURN propertyName, propertyTypes, mandatory",
-            serde_json::json!({ "label": label }),
+             WHERE propertyName IS NOT NULL AND any(l IN nodeLabels WHERE l IN $labels) \
+             RETURN nodeLabels, propertyName, propertyTypes, mandatory",
+            serde_json::json!({ "labels": labels }),
         );
         match procedure {
             Ok(rows) => {
-                let mut props: Vec<LabelProp> = rows
-                    .iter()
-                    .filter_map(|r| {
+                let mut out = vec![Vec::new(); labels.len()];
+                for r in &rows {
+                    let Some(prop) = (|| {
                         Some(LabelProp {
-                            name: r.first()?.as_str()?.to_string(),
+                            name: r.get(1)?.as_str()?.to_string(),
                             types: r
-                                .get(1)?
+                                .get(2)?
                                 .as_array()?
                                 .iter()
                                 .filter_map(|t| t.as_str().map(String::from))
                                 .collect(),
-                            mandatory: r.get(2)?.as_bool().unwrap_or(false),
+                            mandatory: r.get(3)?.as_bool().unwrap_or(false),
                         })
-                    })
-                    .collect();
-                props.sort_by(|a, b| a.name.cmp(&b.name));
-                Ok(props)
+                    })() else {
+                        continue;
+                    };
+                    let on = r.first().and_then(|v| v.as_array());
+                    for (i, label) in labels.iter().enumerate() {
+                        if on.is_some_and(|ls| ls.iter().any(|l| l.as_str() == Some(label))) {
+                            out[i].push(prop.clone());
+                        }
+                    }
+                }
+                for props in &mut out {
+                    props.sort_by(|a, b| a.name.cmp(&b.name));
+                }
+                Ok(out)
             }
-            Err(_) => {
-                let rows = self.cypher_rows(
-                    &format!(
-                        "MATCH (n:`{}`) RETURN properties(n) LIMIT {}",
-                        quote_label(label),
-                        sample_limit.clamp(1, 10_000)
-                    ),
-                    serde_json::json!({}),
-                )?;
-                let maps: Vec<serde_json::Value> = rows
-                    .into_iter()
-                    .filter_map(|r| r.into_iter().next())
-                    .collect();
-                Ok(label_props_from_sample(&maps))
-            }
+            Err(_) => labels
+                .iter()
+                .map(|label| {
+                    let rows = self.cypher_rows(
+                        &format!(
+                            "MATCH (n:`{}`) RETURN properties(n) LIMIT {}",
+                            quote_label(label),
+                            sample_limit.clamp(1, 10_000)
+                        ),
+                        serde_json::json!({}),
+                    )?;
+                    let maps: Vec<serde_json::Value> = rows
+                        .into_iter()
+                        .filter_map(|r| r.into_iter().next())
+                        .collect();
+                    Ok(label_props_from_sample(&maps))
+                })
+                .collect(),
         }
     }
 

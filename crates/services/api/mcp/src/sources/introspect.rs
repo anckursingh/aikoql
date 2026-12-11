@@ -1456,10 +1456,11 @@ fn neo4j_meta(
     let c = neo4j_connector(conn, ms)?;
     let (labels, truncated) = cap(c.list_labels()?, max);
     let included: HashSet<String> = labels.iter().cloned().collect();
-    let mut containers = Vec::with_capacity(labels.len());
-    for l in &labels {
-        containers.push(map_neo4j(l, &c.introspect_label_schema(l, sample)?, mode));
-    }
+    let mut containers: Vec<ContainerInfo> = labels
+        .iter()
+        .zip(c.introspect_label_schemas(&labels, sample)?)
+        .map(|(l, props)| map_neo4j(l, &props, mode))
+        .collect();
     // best effort: SHOW needs Neo4j 4.3+ and the privilege to run it, and a
     // source that worked before must not start failing for lacking either
     let (indexes, constraints) = (c.introspect_indexes(), c.introspect_constraints());
