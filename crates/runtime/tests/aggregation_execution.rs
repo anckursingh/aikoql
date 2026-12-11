@@ -395,3 +395,92 @@ fn ag008_authorization_filters_rows_before_grouping() {
         other => panic!("expected Grouped, got {:?}", other),
     }
 }
+
+// --- ag009 — PR 10 C0: today's numeric folds, frozen --------------------------------
+
+/// A `Person` holding only `v` (any value).
+fn holding(k: &Kernel, dept: &str, v: Value) {
+    let mut req = RememberRequest::create(
+        ctx("alice"),
+        Metadata {
+            type_name: "Person".into(),
+            tenant: None,
+            schema_version: 1,
+            tags: vec![],
+        },
+    );
+    req.properties
+        .insert("dept".into(), Value::Text(dept.into()));
+    req.properties.insert("v".into(), v);
+    k.remember(req).unwrap();
+}
+
+#[test]
+fn ag009_int_and_float_folds_are_unchanged_by_the_metric_operators() {
+    let k = mk();
+    holding(&k, "ints", Value::Int(2));
+    holding(&k, "ints", Value::Int(3));
+    holding(&k, "mixed", Value::Int(1));
+    holding(&k, "mixed", Value::Float(0.5));
+    holding(&k, "nulls", Value::Null);
+    let g = groups(
+        &k,
+        "MATCH Person GROUP BY dept, COUNT(v), SUM(v), AVG(v), MIN(v), MAX(v) ORDER BY dept RETURN *",
+    );
+    let row = |d: &str| {
+        g.iter()
+            .find(|r| r["dept"] == Value::Text(d.into()))
+            .unwrap()
+    };
+    let got = |d: &str| {
+        let r = row(d);
+        ["count(v)", "sum(v)", "avg(v)", "min(v)", "max(v)"].map(|c| r[c].clone())
+    };
+    // ints stay Int under SUM, AVG is Float; one Float makes SUM Float
+    assert_eq!(
+        got("ints"),
+        [
+            Value::Int(2),
+            Value::Int(5),
+            Value::Float(2.5),
+            Value::Int(2),
+            Value::Int(3)
+        ]
+    );
+    assert_eq!(
+        got("mixed"),
+        [
+            Value::Int(2),
+            Value::Float(1.5),
+            Value::Float(0.75),
+            Value::Float(0.5),
+            Value::Int(1)
+        ]
+    );
+    assert_eq!(
+        got("nulls"),
+        [
+            Value::Int(0),
+            Value::Null,
+            Value::Null,
+            Value::Null,
+            Value::Null
+        ]
+    );
+}
+
+#[test]
+fn ag010_an_int_sum_past_i64_is_refused_not_wrapped() {
+    let k = mk();
+    holding(&k, "big", Value::Int(i64::MAX));
+    holding(&k, "big", Value::Int(1));
+    let plan = parser::compile_with_subject("MATCH Person GROUP BY dept, SUM(v) RETURN *", "alice")
+        .unwrap();
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        Interpreter::execute(&k, &plan).map(|_| ())
+    }));
+    assert!(
+        matches!(r, Ok(Err(KError::InvalidQuery(ref m))) if m.contains("overflow")),
+        "an i64 overflow must be a query error, not a panic or a wrapped total"
+    );
+}
