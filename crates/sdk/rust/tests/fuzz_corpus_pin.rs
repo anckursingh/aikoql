@@ -12,7 +12,7 @@ use aikoql_sdk::fuzz::{
 };
 use serde_json::{json, Value};
 
-const CASE_IDS: [&str; 56] = [
+const CASE_IDS: [&str; 57] = [
     "corp-v01", "corp-v02", "corp-v03", "corp-v04", "corp-v05", "corp-e01", "corp-e02", "corp-e03",
     "corp-e04", "corp-e05", "corp-r01", "corp-r02", "corp-n01", "corp-s01", "corp-s02", "corp-s03",
     "corp-c01", "corp-c02", "corp-c03", "corp-c04", "corp-t01", "corp-t02", "corp-t03", "corp-t04",
@@ -20,6 +20,7 @@ const CASE_IDS: [&str; 56] = [
     "corp-e06", "corp-k01", "corp-k02", "corp-k03", "corp-k04", "corp-k05", "corp-i01", "corp-i02",
     "corp-i03", "corp-i04", "corp-p01", "corp-p02", "corp-p03", "corp-p04", "corp-p05", "corp-f01",
     "corp-f02", "corp-f03", "corp-t13", "corp-p06", "corp-p07", "corp-p08", "corp-p09", "corp-p10",
+    "corp-p11",
 ];
 const SURFACES: [&str; 11] = [
     "version",
@@ -120,6 +121,7 @@ fn evaluate(surface: &str, input: &Value) -> Value {
                 Ok((tools, next)) => json!({
                     "names": tools.iter().map(|t| t.name.clone()).collect::<Vec<_>>(),
                     "next": next,
+                    "schemas": tools.iter().map(|t| t.input_schema.clone()).collect::<Vec<_>>(),
                 }),
                 Err(_) => json!("malformed"),
             }

@@ -30,7 +30,7 @@ var corpusCaseIDs = []string{
 	"corp-i01", "corp-i02", "corp-i03", "corp-i04",
 	"corp-p01", "corp-p02", "corp-p03", "corp-p04", "corp-p05",
 	"corp-f01", "corp-f02", "corp-f03",
-	"corp-t13", "corp-p06", "corp-p07", "corp-p08", "corp-p09", "corp-p10",
+	"corp-t13", "corp-p06", "corp-p07", "corp-p08", "corp-p09", "corp-p10", "corp-p11",
 }
 
 // The frozen §16 surfaces.
@@ -149,14 +149,16 @@ func corpusEvaluate(surface string, input json.RawMessage) (string, error) {
 			return `"malformed"`, nil
 		}
 		names := []string{}
+		schemas := []json.RawMessage{}
 		for _, t := range tools {
 			names = append(names, t.Name)
+			schemas = append(schemas, t.InputSchema)
 		}
 		var nextV any
 		if next != "" {
 			nextV = next
 		}
-		out, err := json.Marshal(map[string]any{"names": names, "next": nextV})
+		out, err := json.Marshal(map[string]any{"names": names, "next": nextV, "schemas": schemas})
 		return string(out), err
 	case "preflight":
 		var in struct {
