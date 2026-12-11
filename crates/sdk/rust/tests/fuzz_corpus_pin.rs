@@ -12,13 +12,14 @@ use aikoql_sdk::fuzz::{
 };
 use serde_json::{json, Value};
 
-const CASE_IDS: [&str; 32] = [
+const CASE_IDS: [&str; 38] = [
     "corp-v01", "corp-v02", "corp-v03", "corp-v04", "corp-v05", "corp-e01", "corp-e02", "corp-e03",
     "corp-e04", "corp-e05", "corp-r01", "corp-r02", "corp-n01", "corp-s01", "corp-s02", "corp-s03",
     "corp-c01", "corp-c02", "corp-c03", "corp-c04", "corp-t01", "corp-t02", "corp-t03", "corp-t04",
     "corp-t05", "corp-t06", "corp-t07", "corp-t08", "corp-t09", "corp-t10", "corp-t11", "corp-t12",
+    "corp-e06", "corp-k01", "corp-k02", "corp-k03", "corp-k04", "corp-k05",
 ];
-const SURFACES: [&str; 7] = [
+const SURFACES: [&str; 8] = [
     "version",
     "rpc_error",
     "response_id",
@@ -26,6 +27,7 @@ const SURFACES: [&str; 7] = [
     "notify",
     "correlation",
     "tool_envelope",
+    "rpc_codes",
 ];
 
 /// The §16 stream the notify verdicts run against (the client loop's
@@ -78,6 +80,13 @@ fn evaluate(surface: &str, input: &Value) -> Value {
             let want = input["want"].as_u64().expect("want is a number");
             let got = input["got"].as_u64().expect("got is a number");
             Value::String(corr_name(classify_id(want, got)).into())
+        }
+        "rpc_codes" => {
+            // decode_response — the request loop's error mapping
+            match decode_response(input.as_str().expect("frame input is a string")) {
+                Some((_, Some(e), _)) => json!({"code": e.code, "rpc_code": e.rpc_code}),
+                _ => json!("reject"),
+            }
         }
         "tool_envelope" => {
             // decode_tool_envelope — the real tools/call decoder; a JSON error is malformed

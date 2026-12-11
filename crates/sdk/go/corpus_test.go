@@ -26,13 +26,14 @@ var corpusCaseIDs = []string{
 	"corp-c01", "corp-c02", "corp-c03", "corp-c04",
 	"corp-t01", "corp-t02", "corp-t03", "corp-t04", "corp-t05", "corp-t06",
 	"corp-t07", "corp-t08", "corp-t09", "corp-t10", "corp-t11", "corp-t12",
+	"corp-e06", "corp-k01", "corp-k02", "corp-k03", "corp-k04", "corp-k05",
 }
 
 // The frozen §16 surfaces.
 var corpusSurfaces = map[string]bool{
 	"version": true, "rpc_error": true, "response_id": true,
 	"nonfinite": true, "notify": true, "correlation": true,
-	"tool_envelope": true,
+	"tool_envelope": true, "rpc_codes": true,
 }
 
 // The §16 stream the notify verdicts run against (the Go loop's
@@ -132,6 +133,18 @@ func corpusEvaluate(surface string, input json.RawMessage) (string, error) {
 			"verdict": "yield",
 			"pair":    map[string]any{"stream_id": sid, "done": done},
 		})
+		return string(out), err
+	case "rpc_codes":
+		var frame string
+		if err := json.Unmarshal(input, &frame); err != nil {
+			return "", err
+		}
+		var resp rpcResponse
+		if err := json.Unmarshal([]byte(frame), &resp); err != nil || resp.Error == nil {
+			return `"reject"`, nil
+		}
+		me := resp.Error.mcpError()
+		out, err := json.Marshal(map[string]any{"code": me.Code, "rpc_code": me.RPCCode})
 		return string(out), err
 	case "tool_envelope":
 		var frame string

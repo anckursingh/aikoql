@@ -24,8 +24,9 @@ const CASE_IDS = [
   "corp-c01", "corp-c02", "corp-c03", "corp-c04",
   "corp-t01", "corp-t02", "corp-t03", "corp-t04", "corp-t05", "corp-t06",
   "corp-t07", "corp-t08", "corp-t09", "corp-t10", "corp-t11", "corp-t12",
+  "corp-e06", "corp-k01", "corp-k02", "corp-k03", "corp-k04", "corp-k05",
 ];
-const SURFACES = ["version", "rpc_error", "response_id", "nonfinite", "notify", "correlation", "tool_envelope"];
+const SURFACES = ["version", "rpc_error", "response_id", "nonfinite", "notify", "correlation", "tool_envelope", "rpc_codes"];
 
 function load(): { cases: Array<{ id: string; surface: string; input: unknown; expected: Record<string, unknown> }> } {
   let raw: string;
@@ -75,6 +76,12 @@ function classify(surface: string, input: unknown): unknown {
     case "correlation": {
       const pair = input as { want: number; got: number };
       return classifyID(pair.want, pair.got);
+    }
+    case "rpc_codes": {
+      // rpcError (client.ts) — what the request loop throws
+      const frame = JSON.parse(input as string) as { error: { code?: unknown; message?: string } };
+      const e = rpcError(frame.error);
+      return { code: e.code, rpc_code: e.rpcCode };
     }
     case "tool_envelope": {
       // decodeToolEnvelope (client.ts) — the real tools/call decoder; McpError.json is malformed

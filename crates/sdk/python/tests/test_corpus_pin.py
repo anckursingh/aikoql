@@ -41,9 +41,10 @@ CASE_IDS = [
     "corp-c01", "corp-c02", "corp-c03", "corp-c04",
     "corp-t01", "corp-t02", "corp-t03", "corp-t04", "corp-t05", "corp-t06",
     "corp-t07", "corp-t08", "corp-t09", "corp-t10", "corp-t11", "corp-t12",
+    "corp-e06", "corp-k01", "corp-k02", "corp-k03", "corp-k04", "corp-k05",
 ]
 SURFACES = ["version", "rpc_error", "response_id", "nonfinite", "notify", "correlation",
-            "tool_envelope"]
+            "tool_envelope", "rpc_codes"]
 
 
 def _load():
@@ -62,8 +63,12 @@ def _classify(surface, inp):
         frame = json.loads(inp)
         err = frame.get("error")
         # McpError.from_response (mcp_client.py) — the real error renderer.
-        e = McpError.from_response(err)
+        e = McpError.from_rpc_error(err)
         return {"code": e.code, "message": e.message}
+    if surface == "rpc_codes":
+        # McpError.from_rpc_error (mcp_client.py) — what _rpc raises
+        e = McpError.from_rpc_error(json.loads(inp)["error"])
+        return {"code": e.code, "rpc_code": e.rpc_code}
     if surface in ("response_id", "nonfinite"):
         try:
             frame = json.loads(inp)

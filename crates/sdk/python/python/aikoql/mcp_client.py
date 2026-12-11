@@ -67,7 +67,14 @@ class McpError(Exception):
         self.suggestion = suggestion
         # MRFC-0080 R4d: the leader's client address on a NOT_LEADER refusal
         self.leader = leader
+        # SDK-11: the JSON-RPC error number of a protocol-level refusal; 0 for a tool failure
+        self.rpc_code = 0
         super().__init__(f"[{code}] {message}")
+
+    @classmethod
+    def from_rpc_error(cls, err: dict) -> "McpError":
+        """A JSON-RPC error frame's ``error`` object as McpError."""
+        return cls(code=err.get("code", "INTERNAL"), message=err.get("message", str(err)))
 
     @classmethod
     def from_response(cls, err: dict) -> "McpError":
@@ -269,11 +276,7 @@ class McpClient:
         self._send(req)
         resp = self._recv_response(self._next_id, timeout)
         if "error" in resp:
-            err = resp["error"]
-            raise McpError(
-                code=err.get("code", "INTERNAL"),
-                message=err.get("message", str(err)),
-            )
+            raise McpError.from_rpc_error(resp["error"])
         return resp.get("result", resp)
 
     @staticmethod

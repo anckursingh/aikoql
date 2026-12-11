@@ -433,6 +433,7 @@ impl Client {
                     suggestion: String::new(),
                     leader: None,
                     raw: None,
+                    rpc_code: 0,
                 }));
             }
             return Ok(env.get("data").cloned().unwrap_or(env));
@@ -619,6 +620,7 @@ async fn native_send(
             suggestion: String::new(),
             leader: None,
             raw: None,
+            rpc_code: 0,
         }));
     }
     let header = nat::header_bytes(0, request_id, msg_type, payload.len() as u32);
@@ -665,6 +667,7 @@ async fn native_recv(io: &mut Io) -> Result<(u16, u64, Vec<u8>), Error> {
                 suggestion: String::new(),
                 leader: None,
                 raw: None,
+                rpc_code: 0,
             }),
             other => Error::Io(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,

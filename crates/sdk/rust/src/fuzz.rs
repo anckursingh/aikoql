@@ -73,6 +73,7 @@ pub fn map_rpc_error(code: &Value, message: &str) -> McpError {
         suggestion: String::new(),
         leader: None,
         raw: None,
+        rpc_code: 0,
     }
 }
 
@@ -151,6 +152,7 @@ pub fn map_native_error(payload: &[u8]) -> McpError {
         suggestion: String::new(),
         leader: None,
         raw: None,
+        rpc_code: 0,
     }
 }
 
@@ -517,6 +519,7 @@ pub fn decode_tool_envelope(name: &str, raw: Value) -> Result<Value, crate::erro
                 suggestion: String::new(),
                 leader: None,
                 raw: None,
+                rpc_code: 0,
             });
         if e.code.is_empty() {
             e.code = "INTERNAL".into();

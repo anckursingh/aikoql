@@ -19,6 +19,8 @@ export class McpError extends Error {
   suggestion: string;
   /** The leader's client address on a NOT_LEADER refusal (MRFC-0080 R4d). */
   leader?: string;
+  /** SDK-11: the JSON-RPC error number of a protocol-level refusal; 0 for a tool failure. */
+  rpcCode = 0;
   /** The failed tool's answer text exactly as the server sent it (SDK-03). */
   raw?: string;
 

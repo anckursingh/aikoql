@@ -35,11 +35,12 @@ class CorpusPinTest {
             "corp-s01", "corp-s02", "corp-s03",
             "corp-c01", "corp-c02", "corp-c03", "corp-c04",
             "corp-t01", "corp-t02", "corp-t03", "corp-t04", "corp-t05", "corp-t06",
-            "corp-t07", "corp-t08", "corp-t09", "corp-t10", "corp-t11", "corp-t12");
+            "corp-t07", "corp-t08", "corp-t09", "corp-t10", "corp-t11", "corp-t12",
+            "corp-e06", "corp-k01", "corp-k02", "corp-k03", "corp-k04", "corp-k05");
 
     private static final Set<String> SURFACES = Set.of(
             "version", "rpc_error", "response_id", "nonfinite", "notify", "correlation",
-            "tool_envelope");
+            "tool_envelope", "rpc_codes");
 
     private static Path repoRoot() {
         Path dir = Path.of(System.getProperty("user.dir")).toAbsolutePath();
@@ -122,6 +123,20 @@ class CorpusPinTest {
                 long want = (long) ((Json.Num) Json.dotGet(input, "want")).v();
                 long got = (long) ((Json.Num) Json.dotGet(input, "got")).v();
                 return corrName(Connection.classifyID(want, got));
+            }
+            case "rpc_codes" -> {
+                // Connection.rpcError — what the request loop throws; a non-numeric number is 0
+                AikoqlException e = Connection.rpcError(Json.dotGet(Json.parse(((Json.Str) input).v()), "error"));
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("code", e.getCode());
+                int rpc = 0;
+                try {
+                    rpc = Integer.parseInt(e.getRpcCode());
+                } catch (NumberFormatException notANumber) {
+                    // a string code: no protocol number
+                }
+                m.put("rpc_code", rpc);
+                return m;
             }
             case "tool_envelope" -> {
                 // Connection.decodeToolEnvelope — the real tools/call decoder; a JSON error is malformed
