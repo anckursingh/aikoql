@@ -1951,6 +1951,21 @@ fn aikoql003_a_batch_with_one_bad_operation_writes_nothing() {
     );
 }
 
+/// Codex review: an operation the batch does not know is refused by its index; the name the
+/// caller sent is not echoed back.
+#[test]
+fn a_batch_never_echoes_an_unknown_operation_name() {
+    let db = tmp_db("batch-unknown-op");
+    let mut c = McpClient::start(&db);
+    c.session_init("batch-unknown-op", "acme");
+    let out = c.call("batch", &json!({"operations": [{"op": "SECRET-VALUE-77"}]}));
+    assert_eq!(out["results"][0]["ok"], json!(false), "{out}");
+    assert_eq!(out["results"][0]["op"], json!("unknown"), "{out}");
+    let err = out["results"][0]["error"].as_str().unwrap_or("");
+    assert!(err.contains("operation 0"), "{out}");
+    assert!(!out.to_string().contains("SECRET-VALUE-77"), "{out}");
+}
+
 #[test]
 fn replay_relate_through_batch_is_version_idempotent() {
     // F13: re-applying an identical relate on replay re-versions the source
