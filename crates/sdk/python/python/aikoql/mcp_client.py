@@ -73,8 +73,17 @@ class McpError(Exception):
 
     @classmethod
     def from_rpc_error(cls, err: dict) -> "McpError":
-        """A JSON-RPC error frame's ``error`` object as McpError."""
-        return cls(code=err.get("code", "INTERNAL"), message=err.get("message", str(err)))
+        """A JSON-RPC error frame's ``error`` object as McpError (SDK-11): the application code is
+        ``data.code`` when the server names one, else the code as sent; ``rpc_code`` keeps the
+        protocol number (0 when the code is not a number)."""
+        code = err.get("code", "INTERNAL")
+        data = err.get("data")
+        app = data.get("code") if isinstance(data, dict) else None
+        e = cls(code=app if isinstance(app, str) and app else code,
+                message=err.get("message", str(err)))
+        if isinstance(code, int) and not isinstance(code, bool):
+            e.rpc_code = code
+        return e
 
     @classmethod
     def from_response(cls, err: dict) -> "McpError":

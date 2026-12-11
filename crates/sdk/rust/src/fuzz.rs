@@ -33,11 +33,28 @@ pub struct RpcResponse {
 pub struct RpcError {
     pub code: Value,
     pub message: String,
+    #[serde(default)]
+    pub data: Option<Value>,
 }
 
 impl RpcError {
     pub(crate) fn mcp_error(self) -> McpError {
-        map_rpc_error(&self.code, &self.message)
+        let mut e = map_rpc_error(&self.code, &self.message);
+        // SDK-11: the protocol number is kept; a server that names the application code
+        // (data.code) is believed over the number
+        if let Some(n) = self.code.as_i64().and_then(|n| i32::try_from(n).ok()) {
+            e.rpc_code = n;
+        }
+        if let Some(app) = self
+            .data
+            .as_ref()
+            .and_then(|d| d.get("code"))
+            .and_then(Value::as_str)
+            .filter(|c| !c.is_empty())
+        {
+            e.code = app.to_string();
+        }
+        e
     }
 }
 

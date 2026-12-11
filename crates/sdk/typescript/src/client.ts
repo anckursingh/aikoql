@@ -72,9 +72,14 @@ export function versionLess(a: number[], b: number[]): boolean {
 
 /** An RPC-level error keeps only code/message; codes normalize to their
  * string form (string-encoded and numeric codes both occur). */
-export function rpcError(e: { code?: unknown; message?: string }): McpError {
-  const code = e.code === undefined || e.code === null ? "" : String(e.code);
-  return new McpError(code === "" ? "INTERNAL" : code, e.message ?? "", false, "");
+export function rpcError(e: { code?: unknown; message?: string; data?: unknown }): McpError {
+  const raw = e.code === undefined || e.code === null ? "" : String(e.code);
+  // SDK-11: a server that names the application code (data.code) is believed over the number
+  const app = (e.data as { code?: unknown } | null | undefined)?.code;
+  const code = typeof app === "string" && app !== "" ? app : raw;
+  const err = new McpError(code === "" ? "INTERNAL" : code, e.message ?? "", false, "");
+  if (typeof e.code === "number" && Number.isInteger(e.code)) err.rpcCode = e.code;
+  return err;
 }
 
 /** The frozen §3.3 correlation rules, restated: a smaller id is skipped
