@@ -165,7 +165,11 @@ fn aggregate_value(
             for v in &vals {
                 match v {
                     Value::Int(i) => {
-                        ints += i;
+                        ints = ints.checked_add(*i).ok_or_else(|| {
+                            KError::InvalidQuery(
+                                "aggregate overflow: an integer sum past 64 bits".into(),
+                            )
+                        })?;
                         n += 1;
                     }
                     Value::Float(f) => {
