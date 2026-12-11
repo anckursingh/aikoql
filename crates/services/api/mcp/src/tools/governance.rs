@@ -1272,9 +1272,23 @@ mod tests {
                 "{bad}"
             );
         }
-        // another tenant has no history here, and is told nothing of acme's
-        let e = tool_ontology_history(&k, &admin(Some("globex"))).expect_err("no ontology");
-        assert!(!e.contains(v1["koid"].as_str().unwrap()), "{e}");
+        // AIKOQL-008: a scope with no ontology has an empty history, not an error, and is told
+        // nothing of acme's
+        let h = tool_ontology_history(&k, &admin(Some("globex"))).expect("an empty history");
+        assert_eq!(h, json!({"koid": null, "versions": [], "more": false}));
+        // one version of an empty history is still not found; bad pages are still refused
+        for bad in [
+            json!({"version": 1}),
+            json!({"limit": 0}),
+            json!({"before": 0}),
+        ] {
+            let e = tool_ontology_history(&k, &with(&admin(Some("globex")), bad.clone()))
+                .expect_err("refused");
+            assert!(!e.contains(v1["koid"].as_str().unwrap()), "{bad}: {e}");
+        }
+        let e = tool_ontology_history(&k, &with(&admin(Some("globex")), json!({"version": 1})))
+            .unwrap_err();
+        assert!(e.starts_with("not found"), "{e}");
     }
 
     /// A reviewer certifies an element through the tool; the status reads it back, then reads
