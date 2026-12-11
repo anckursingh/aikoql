@@ -373,6 +373,8 @@ fn a_user_reaches_only_the_tenants_they_were_given() {
         (r.status, r.body.replace("Canary", "<T>")),
         (never.status, never.body.replace("NoSuchTypeEver", "<T>"))
     );
+    // UNKNOWN_ONTOLOGY_CONCEPT is one HTTP status on every REST query route, as on POST /api/v1/aikoql
+    assert_eq!(never.status, 404, "{}", never.body);
     assert!(!shows_hidden(&r), "{}", r.body);
     let r = http(
         port,
