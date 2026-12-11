@@ -13,6 +13,7 @@ public class AikoqlException extends RuntimeException {
     private final String suggestion;
     private final String requestId;
     private final String leader;
+    private String rpcCode = "";
 
     public AikoqlException(String code, String message, boolean retryable,
                            String suggestion, String requestId) {
@@ -53,6 +54,17 @@ public class AikoqlException extends RuntimeException {
 
     public String getRequestId() {
         return requestId;
+    }
+
+    /** The JSON-RPC error number the server sent (e.g. "-32001"), kept beside the application
+     * code a server names in {@code data.code}; "" when the error did not come from the wire. */
+    public String getRpcCode() {
+        return rpcCode;
+    }
+
+    AikoqlException withRpcCode(String code) {
+        this.rpcCode = code;
+        return this;
     }
 
     /** The leader's client address on a NOT_LEADER refusal, else null. */

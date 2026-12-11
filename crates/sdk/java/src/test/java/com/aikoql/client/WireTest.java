@@ -105,6 +105,8 @@ class WireTest {
                 "{\"code\":-32602,\"message\":\"m\",\"data\":{\"code\":\"UNKNOWN_ONTOLOGY_CONCEPT\"}}");
         assertEquals("UNKNOWN_ONTOLOGY_CONCEPT", Connection.rpcError(withData).getCode());
         assertEquals("-32602", Connection.rpcError(Json.parse("{\"code\":-32602,\"message\":\"m\"}")).getCode());
+        // the protocol number is kept beside the application code (the conformance runner maps -32001)
+        assertEquals("-32602", Connection.rpcError(withData).getRpcCode());
     }
 
     @Test
