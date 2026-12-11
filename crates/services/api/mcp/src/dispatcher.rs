@@ -338,6 +338,9 @@ pub(crate) fn handle_message(
             if let Some(id) = id {
                 let frame = match result {
                     Ok(res) => json!({"jsonrpc":"2.0","id":id,"result":res}),
+                    Err((code, message)) if !crate::tool_registry::is_known_tool(&name) => {
+                        crate::protocol::coded_err_frame(&id, code, "UNKNOWN_TOOL", &message)
+                    }
                     Err((code, message)) => err_frame(&id, code, &message),
                 };
                 write_frame(&mut *out, frame);

@@ -398,9 +398,28 @@ pub(crate) fn tool_batch(k: &Kernel, args: &J, db_path: &str) -> Result<J, Strin
     }
     Ok(json!({"results": results, "count": results.len()}))
 }
-/// RED stub (AIKOQL-011): replaced by the registry-derived set in the fix.
-pub(crate) fn is_known_tool(_name: &str) -> bool {
-    true
+/// Whether `name` is a tool this server dispatches: the full registry, whatever a profile lists
+/// (a core-profile session still calls a tool its list hides), plus `tools_more`.
+pub(crate) fn is_known_tool(name: &str) -> bool {
+    static NAMES: std::sync::OnceLock<std::collections::HashSet<String>> =
+        std::sync::OnceLock::new();
+    NAMES
+        .get_or_init(|| {
+            let mut names: std::collections::HashSet<String> = tools_list()["tools"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|t| t["name"].as_str().map(str::to_string))
+                .collect();
+            names.insert("tools_more".into());
+            names
+        })
+        .contains(name)
+}
+
+/// The refusal for a name no tool has: the caller's error, never INTERNAL.
+pub(crate) fn unknown_tool(name: &str) -> (i64, String) {
+    (-32602, format!("unknown tool: {name}"))
 }
 
 pub(crate) fn call_tool(
@@ -427,6 +446,17 @@ pub(crate) fn call_tool(
             -32004,
             "TCP session has no roles — configure --tcp-token with at least one role".into(),
         ));
+    }
+    // AIKOQL-011: a name no tool has is refused before any gate reads it
+    if !is_known_tool(name) {
+        audit_log(
+            db_path,
+            &session.agent_id,
+            name,
+            "denied:unknown-tool",
+            "no such tool",
+        );
+        return Err(unknown_tool(name));
     }
     // A7: Check capability before dispatch. R9 (review round 3): the rate
     // limit is enforced ONCE in the dispatcher with the shared,
@@ -581,7 +611,8 @@ pub(crate) fn call_tool(
         // P5-M17b (ND-14): declare a property index and analyze behind it —
         // the same call shape as the embedded SDK's create_index.
         "index_create" => tool_index_create(k, args),
-        _ => Err(format!("unknown tool: {}", name)),
+        // is_known_tool lists every arm above; a gap is still the caller's unknown tool
+        _ => return Err(unknown_tool(name)),
     };
     let wrapped = error_codes::wrap_result(res);
     // how many objects the answer had something hidden from; never which
