@@ -225,6 +225,10 @@ proptest! {
         let prod = &ma * &mb;
         let want = if sa + sb > 38 || !fits(&prod) { Err(DecimalError::Overflow) } else { Ok(text(&prod, sa + sb)) };
         prop_assert_eq!(x.mul(&y).map(|v| v.to_string()), want);
+        // a * b at `scale`: the exact product, padded or rounded half away from zero
+        let ps = sa + sb;
+        let at = if scale >= ps { &prod * pow10(scale - ps) } else { round_div(&prod, &pow10(ps - scale)) };
+        prop_assert_eq!(x.mul_at(&y, scale).map(|v| v.to_string()), if fits(&at) { Ok(text(&at, scale)) } else { Err(DecimalError::Overflow) });
         // a / b at `scale`: round(ma * 10^(scale + sb - sa) / mb)
         let got = x.div(&y, scale).map(|v| v.to_string());
         if mb == BigInt::from(0) {

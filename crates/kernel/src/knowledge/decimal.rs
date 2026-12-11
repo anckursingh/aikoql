@@ -158,6 +158,25 @@ impl Decimal {
         finish((self.m < 0) != (other.m < 0), mag, s)
     }
 
+    /// `self * other` at `scale`: the exact product, then padded or rounded half away from zero.
+    /// Fits whenever the result at `scale` does, whatever the two input scales add up to.
+    pub fn mul_at(&self, other: &Decimal, scale: u32) -> Result<Decimal, DecimalError> {
+        if scale > MAX_DIGITS {
+            return Err(DecimalError::Overflow);
+        }
+        let mag = U256::from(self.m.unsigned_abs())
+            .mul(&U256::from(other.m.unsigned_abs()))
+            .ok_or(DecimalError::Overflow)?;
+        let exact = self.s + other.s;
+        let mag = if scale >= exact {
+            mag.mul(&U256::pow10(scale - exact))
+                .ok_or(DecimalError::Overflow)?
+        } else {
+            mag.round_div(&U256::pow10(exact - scale))
+        };
+        finish((self.m < 0) != (other.m < 0), mag, scale)
+    }
+
     /// `self / other` at `scale`, rounded half away from zero.
     pub fn div(&self, other: &Decimal, scale: u32) -> Result<Decimal, DecimalError> {
         if other.m == 0 {

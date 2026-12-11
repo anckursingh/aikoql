@@ -601,7 +601,12 @@ impl Ev<'_> {
                     v => {
                         let a = exact(&v)
                             .ok_or_else(|| EvalError::NotChecked("convert_currency".into()))?;
-                        Ok(MetricValue::Decimal(a.mul(&r).map_err(overflow)?))
+                        // at the declared scale: the rate's own scale is data, not type
+                        let scale = match kind {
+                            Kind::Decimal { scale, .. } => *scale,
+                            _ => return Err(EvalError::NotChecked("convert_currency".into())),
+                        };
+                        Ok(MetricValue::Decimal(a.mul_at(&r, scale).map_err(overflow)?))
                     }
                 }
             }
