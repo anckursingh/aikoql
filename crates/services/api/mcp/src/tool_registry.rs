@@ -337,8 +337,11 @@ pub(crate) fn tool_batch(k: &Kernel, args: &J, db_path: &str) -> Result<J, Strin
         .ok_or("missing: operations")?;
     let mut results = Vec::new();
     let mut koids: Vec<String> = Vec::new();
-    for op in ops {
-        let (name, _) = batch_op(op);
+    for (index, op) in ops.iter().enumerate() {
+        // a name the batch does not know is the caller's text: never echoed
+        let name = Some(batch_op(op).0)
+            .filter(|n| BATCH_OPS.contains(n))
+            .unwrap_or("unknown");
         // Substitute $N references with previously returned KOIDs.
         let op_str = op.to_string();
         let mut resolved = op_str.clone();
@@ -354,7 +357,7 @@ pub(crate) fn tool_batch(k: &Kernel, args: &J, db_path: &str) -> Result<J, Strin
             // as supersede ops; per-op idempotency_key makes the whole batch
             // converge on re-send.
             "supersede" => tool_supersede(k, &resolved_op),
-            _ => Err(format!("unknown batch op: {}", name)),
+            _ => Err(format!("unknown batch op at operation {index}")),
         };
         match r {
             Ok(result) => {
@@ -375,6 +378,9 @@ pub(crate) fn tool_batch(k: &Kernel, args: &J, db_path: &str) -> Result<J, Strin
     }
     Ok(json!({"results": results, "count": results.len()}))
 }
+
+/// The operations a batch runs.
+const BATCH_OPS: [&str; 4] = ["remember", "relate", "forget", "supersede"];
 
 /// A batch operation's tool, and the key that named it (not one of the tool's arguments): `op`,
 /// else `type`, else a `remember` / `relate` / `forget` key.
@@ -483,7 +489,7 @@ pub(crate) fn validate_args(name: &str, args: &J) -> Result<(), String> {
                 return bad(format!("operation {i} must be an object"));
             }
             let (tool, key) = batch_op(op);
-            if !["remember", "relate", "forget", "supersede"].contains(&tool) {
+            if !BATCH_OPS.contains(&tool) {
                 continue; // the batch answers an unknown operation itself
             }
             let mut probe = op.clone();
