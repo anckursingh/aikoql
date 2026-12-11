@@ -228,6 +228,67 @@ impl Decimal {
     }
 }
 
+/// An exact running sum whose answer, or overflow, does not depend on the order of its terms:
+/// the positive and the negative terms are kept apart, each in 256 bits at the largest scale seen.
+/// Each part only grows, so a part that overflows overflows in every order; the total must fit
+/// 38 digits only at the end.
+#[derive(Clone, Copy)]
+pub struct DecimalSum {
+    pos: U256,
+    neg: U256,
+    s: u32,
+    over: bool,
+}
+
+impl Default for DecimalSum {
+    fn default() -> Self {
+        DecimalSum {
+            pos: U256::ZERO,
+            neg: U256::ZERO,
+            s: 0,
+            over: false,
+        }
+    }
+}
+
+impl DecimalSum {
+    pub fn add(&mut self, d: &Decimal) {
+        if self.over {
+            return;
+        }
+        if d.s > self.s {
+            let k = U256::pow10(d.s - self.s);
+            match (self.pos.mul(&k), self.neg.mul(&k)) {
+                (Some(p), Some(n)) => (self.pos, self.neg, self.s) = (p, n, d.s),
+                _ => {
+                    self.over = true;
+                    return;
+                }
+            }
+        }
+        let part = if d.m < 0 {
+            &mut self.neg
+        } else {
+            &mut self.pos
+        };
+        match part.add(&d.aligned(self.s)) {
+            Some(v) => *part = v,
+            None => self.over = true,
+        }
+    }
+
+    /// The exact total at the largest scale seen.
+    pub fn total(&self) -> Result<Decimal, DecimalError> {
+        if self.over {
+            return Err(DecimalError::Overflow);
+        }
+        match self.pos.cmp(&self.neg) {
+            Ordering::Less => finish(true, self.neg.sub(&self.pos), self.s),
+            _ => finish(false, self.pos.sub(&self.neg), self.s),
+        }
+    }
+}
+
 fn finish(neg: bool, mag: U256, scale: u32) -> Result<Decimal, DecimalError> {
     match mag.to_u128() {
         Some(m) if m < LIMIT && scale <= MAX_DIGITS => {

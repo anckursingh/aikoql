@@ -10,7 +10,7 @@
 //! - a stored value is read by its property's declared kind, and anything else is refused by
 //!   class, property and kind, never by its value.
 
-use crate::knowledge::decimal::{Decimal, DecimalError};
+use crate::knowledge::decimal::{Decimal, DecimalError, DecimalSum};
 use crate::knowledge::definitions::{MetricDef, OnEmpty};
 use crate::knowledge::diagnostics::Severity;
 use crate::knowledge::kom::{PropertyMap, Value};
@@ -416,98 +416,93 @@ impl Ev<'_> {
         rows: &[&MetricRow],
         kind: &Kind,
     ) -> Result<MetricValue, EvalError> {
-        // COUNT and COUNT DISTINCT keep no values: a distinct value is moved into the set as it
-        // is read, so the memory budget stops the scan rather than a full copy of the group
-        let mut vals = Vec::new();
-        let mut counted = 0usize;
+        // every aggregate folds as it reads: COUNT DISTINCT moves a new value into its set (the
+        // budget stops the scan), MIN/MAX keep the best so far, exact sums keep a running total;
+        // only a float sum keeps its terms, as bare f64s, for an order-free result
+        let mut n = 0usize;
         let mut distinct = Distinct::default();
+        let mut best: Option<MetricValue> = None;
+        let mut int = 0i128;
+        let mut exact_sum = DecimalSum::default();
+        let mut floats: Vec<f64> = Vec::new();
+        let float_sum = matches!(kind, Kind::Float);
+        let int_sum = func == AggFunc::Sum && *kind == Kind::Int;
         for r in rows {
             if let Some(f) = filter {
                 if self.eval(f, Scope::Row(r))? != MetricValue::Bool(true) {
                     continue;
                 }
             }
-            match self.eval(arg, Scope::Row(r))? {
-                MetricValue::Null => {}
-                v => match func {
-                    AggFunc::Count => counted += 1,
-                    AggFunc::CountDistinct => distinct.add(v, self.env.distinct_budget_bytes)?,
-                    _ => vals.push(v),
+            let v = match self.eval(arg, Scope::Row(r))? {
+                MetricValue::Null => continue,
+                v => v,
+            };
+            n += 1;
+            match func {
+                AggFunc::Count => {}
+                AggFunc::CountDistinct => distinct.add(v, self.env.distinct_budget_bytes)?,
+                AggFunc::Min | AggFunc::Max => match &best {
+                    None => best = Some(v),
+                    Some(b) => {
+                        let o = compare(&v, b).ok_or_else(|| {
+                            EvalError::NotChecked("min or max over mixed kinds".into())
+                        })?;
+                        // a tie keeps the first value read
+                        if (func == AggFunc::Min && o == Ordering::Less)
+                            || (func == AggFunc::Max && o == Ordering::Greater)
+                        {
+                            best = Some(v);
+                        }
+                    }
                 },
+                AggFunc::Sum | AggFunc::Avg if float_sum => match v {
+                    // shortcut: a float sum keeps 8 bytes a term so that sorting gives the same
+                    // bits in any row order; an exact accumulator would make it a fold
+                    MetricValue::Float(f) => floats.push(f),
+                    _ => return Err(EvalError::NotChecked("a float sum".into())),
+                },
+                AggFunc::Sum | AggFunc::Avg if int_sum => match v {
+                    // i128 holds any i64 sum a group can have; the i64 rule is for the total
+                    MetricValue::Int(i) => int += i as i128,
+                    _ => return Err(EvalError::NotChecked("an integer sum".into())),
+                },
+                AggFunc::Sum | AggFunc::Avg => exact_sum
+                    .add(&exact(&v).ok_or_else(|| EvalError::NotChecked("a decimal sum".into()))?),
             }
-        }
-        if func == AggFunc::Count {
-            return Ok(MetricValue::Int(counted as i64));
-        }
-        if func == AggFunc::CountDistinct {
-            return Ok(MetricValue::Int(distinct.seen.len() as i64));
-        }
-        let n = vals.len();
-        if n == 0 {
-            return Ok(MetricValue::Null);
         }
         match func {
-            AggFunc::Min | AggFunc::Max => {
-                let mut best = vals[0].clone();
-                for v in &vals[1..] {
-                    let o = compare(v, &best).ok_or_else(|| {
-                        EvalError::NotChecked("min or max over mixed kinds".into())
-                    })?;
-                    if (func == AggFunc::Min && o == Ordering::Less)
-                        || (func == AggFunc::Max && o == Ordering::Greater)
-                    {
-                        best = v.clone();
-                    }
-                }
-                Ok(best)
-            }
-            AggFunc::Sum | AggFunc::Avg => {
-                if let Kind::Float = kind {
-                    let mut fs: Vec<f64> = vals
-                        .iter()
-                        .map(|v| match v {
-                            MetricValue::Float(f) => Ok(*f),
-                            _ => Err(EvalError::NotChecked("a float sum".into())),
-                        })
-                        .collect::<Result<_, _>>()?;
-                    // a fixed order and compensation: the same rows give the same bits
-                    fs.sort_by(f64::total_cmp);
-                    let s = neumaier(&fs);
-                    return float(if func == AggFunc::Avg {
-                        s / n as f64
-                    } else {
-                        s
-                    });
-                }
-                if func == AggFunc::Sum && *kind == Kind::Int {
-                    let mut s: i64 = 0;
-                    for v in &vals {
-                        let MetricValue::Int(i) = v else {
-                            return Err(EvalError::NotChecked("an integer sum".into()));
-                        };
-                        s = s.checked_add(*i).ok_or(EvalError::Overflow)?;
-                    }
-                    return Ok(MetricValue::Int(s));
-                }
-                let mut s = Decimal::ZERO;
-                for v in &vals {
-                    let d =
-                        exact(v).ok_or_else(|| EvalError::NotChecked("a decimal sum".into()))?;
-                    s = s.add(&d).map_err(overflow)?;
-                }
-                if func == AggFunc::Avg {
-                    let scale = match kind {
-                        Kind::Decimal { scale, .. } => *scale,
-                        _ => s.scale(),
-                    };
-                    s = s
-                        .div(&Decimal::from_i64(n as i64), scale)
-                        .map_err(overflow)?;
-                }
-                Ok(MetricValue::Decimal(s))
-            }
-            AggFunc::Count | AggFunc::CountDistinct => unreachable!("returned above"),
+            AggFunc::Count => return Ok(MetricValue::Int(n as i64)),
+            AggFunc::CountDistinct => return Ok(MetricValue::Int(distinct.seen.len() as i64)),
+            _ if n == 0 => return Ok(MetricValue::Null),
+            AggFunc::Min | AggFunc::Max => return Ok(best.unwrap_or(MetricValue::Null)),
+            _ => {}
         }
+        if float_sum {
+            // a fixed order and compensation: the same rows give the same bits
+            floats.sort_by(f64::total_cmp);
+            let s = neumaier(&floats);
+            return float(if func == AggFunc::Avg {
+                s / n as f64
+            } else {
+                s
+            });
+        }
+        if int_sum {
+            return i64::try_from(int)
+                .map(MetricValue::Int)
+                .map_err(|_| EvalError::Overflow);
+        }
+        let mut s = exact_sum.total().map_err(overflow)?;
+        if func == AggFunc::Avg {
+            let scale = match kind {
+                Kind::Decimal { scale, .. } => *scale,
+                _ => s.scale(),
+            };
+            s = s
+                .div(&Decimal::from_i64(n as i64), scale)
+                .map_err(overflow)?;
+        }
+        Ok(MetricValue::Decimal(s))
     }
 
     fn call(
