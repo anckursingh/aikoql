@@ -38,7 +38,7 @@ error frame's `code`.
 | Code | Wire code | Meaning | Produced by |
 |------|-----------|---------|-------------|
 | UNKNOWN_TOOL | -32602 | `tools/call` named a tool that does not exist or is not exposed to this session | `dispatcher.rs` tools/call (AIKOQL-011) |
-| INVALID_ARGUMENT | -32602 | a tool argument the tool does not declare, or of the wrong JSON type or value; the message names the argument, never its value. REST: 400 | `tool_registry.rs` `validate_args`, `dispatcher.rs`, `native.rs` (AIKOQL-003) |
+| INVALID_ARGUMENT | -32602 | a tool argument the tool does not declare, or of the wrong JSON type or value; the message names the argument, never its value. Each `batch` operation is checked as the tool it calls, before any runs: one bad operation refuses the whole batch and names its index. REST: 400, for the JSON body of a POST route that calls a tool, checked after the session (no session is still 401); GET query strings are not checked | `tool_registry.rs` `validate_args`, `dispatcher.rs`, `native.rs`, `api_rest.rs` `REST_TOOLS` (AIKOQL-003) |
 | UNKNOWN_ONTOLOGY_CONCEPT | -32602 | a query named a type or class the caller cannot see: none exists, or none it may read (the two read alike). Built-in `aikoql:` types are always known. REST: 404 on `POST /api/v1/aikoql` and `GET /api/aikoql`. SDK-012 code since protocol `errors.json` 15 codes | `error_codes.rs`, `semantic_query.rs` `check_known` (AIKOQL-004) |
 
 ## Query warnings
