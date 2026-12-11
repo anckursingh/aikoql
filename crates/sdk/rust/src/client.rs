@@ -510,8 +510,18 @@ impl Client {
     /// Every tool the server lists for this session (MCP tools/list), following nextCursor
     /// across pages (SDK-02). A server without tools/list answers an error with rpc_code -32601,
     /// never an empty list. On a server running the core tool profile, a tool outside the listed
-    /// groups is not listed (it can still be called).
+    /// groups is not listed (it can still be called). Over the native protocol it refuses the
+    /// same way (rpc_code -32601) without sending a request.
     pub async fn list_tools(&self) -> Result<Vec<crate::fuzz::ToolInfo>, Error> {
+        if self.inner.native.load(Ordering::Relaxed) {
+            // the native protocol has no tools/list: refuse as an old server does, before sending
+            let mut e = crate::fuzz::map_rpc_error(
+                &Value::from(-32601),
+                "tools/list is not available over the native protocol",
+            );
+            e.rpc_code = -32601;
+            return Err(Error::Mcp(e));
+        }
         let mut tools = Vec::new();
         let mut seen = std::collections::HashSet::new();
         let mut cursor: Option<String> = None;
