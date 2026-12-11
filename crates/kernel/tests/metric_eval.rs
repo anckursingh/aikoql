@@ -661,3 +661,37 @@ fn a_metric_prepared_once_evaluates_many_groups() {
     ));
     assert!(matches!(prepare(&d, "nope"), Err(EvalError::NotChecked(_))));
 }
+
+/// PR #74 review follow-up: a sum is one answer for the same rows in any order — an integer sum
+/// past i64 on the way that ends inside it, and a 38-digit decimal sum the same.
+#[test]
+fn a_sum_does_not_depend_on_the_row_order() {
+    let q = |i: i64| row(&[("quantity", Value::Int(i))]);
+    let sum = with(agg(AggFunc::Sum, prop("Order", "quantity")));
+    for rows in [
+        [q(i64::MAX), q(1), q(-1)],
+        [q(i64::MAX), q(-1), q(1)],
+        [q(1), q(i64::MAX), q(-1)],
+    ] {
+        assert_eq!(shown(run(&sum, &rows)), i64::MAX.to_string());
+    }
+    let mut dec = with(agg(AggFunc::Sum, prop("Order", "amount")));
+    dec.property_defs.get_mut("amount").unwrap().decimal = Some((38, 0));
+    let nines = "9".repeat(38);
+    let a = |s: &str| row(&[("amount", t(s))]);
+    for rows in [
+        [a(&nines), a("1"), a("-1")],
+        [a(&nines), a("-1"), a("1")],
+        [a("1"), a(&nines), a("-1")],
+    ] {
+        assert_eq!(shown(run(&dec, &rows)), nines);
+    }
+    // a total that does not fit is refused in every order
+    for rows in [[a(&nines), a("1")], [a("1"), a(&nines)]] {
+        assert!(
+            shown(run(&dec, &rows)).starts_with("error"),
+            "{}",
+            shown(run(&dec, &rows))
+        );
+    }
+}

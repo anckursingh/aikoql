@@ -2,7 +2,7 @@
 //! exact or rounds half away from zero to a stated scale, and anything that does not fit is an
 //! error, never a wrapped or rounded-through-f64 value. num-bigint is the exact reference.
 
-use aikoql_kernel::knowledge::decimal::{Decimal, DecimalError};
+use aikoql_kernel::knowledge::decimal::{Decimal, DecimalError, DecimalSum};
 use num_bigint::BigInt;
 use proptest::prelude::*;
 
@@ -251,5 +251,31 @@ proptest! {
         if let Ok(v) = Decimal::from_f64(f) {
             prop_assert_eq!(v.to_string().parse::<f64>().unwrap(), f);
         }
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 2000, rng_seed: proptest::test_runner::RngSeed::Fixed(0x5E4), ..ProptestConfig::default() })]
+
+    /// PR #74 review follow-up: a running sum is the exact total at the largest scale, or an
+    /// overflow when that total does not fit 38 digits — in every order of its terms.
+    #[test]
+    fn a_running_sum_is_exact_and_order_free(terms in proptest::collection::vec(decimal_text(), 1..6), turn in 0usize..6) {
+        let xs: Vec<Decimal> = terms.iter().map(|t| d(t)).collect();
+        let s = xs.iter().map(|x| big(&x.to_string()).1).max().unwrap();
+        let exact: BigInt = xs.iter().map(|x| { let (m, sx) = big(&x.to_string()); m * pow10(s - sx) }).sum();
+        let want = if fits(&exact) { Ok(text(&exact, s)) } else { Err(DecimalError::Overflow) };
+        let total = |order: &[Decimal]| {
+            let mut acc = DecimalSum::default();
+            for x in order { acc.add(x); }
+            acc.total().map(|v| v.to_string())
+        };
+        let mut turned = xs.clone();
+        turned.rotate_left(turn % xs.len());
+        let mut back = xs.clone();
+        back.reverse();
+        prop_assert_eq!(total(&xs), want.clone());
+        prop_assert_eq!(total(&turned), want.clone());
+        prop_assert_eq!(total(&back), want);
     }
 }
