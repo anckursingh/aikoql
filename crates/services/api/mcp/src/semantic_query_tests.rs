@@ -1321,6 +1321,34 @@ fn an_unknown_match_type_is_an_error_and_a_known_empty_one_is_not() {
     assert_eq!(forgotten["results"], json!([]), "{forgotten}");
 }
 
+/// AIKOQL-004 follow-up: the built-in `aikoql:` types are known before they hold an object —
+/// the product defines that namespace, so naming one says nothing about any tenant. Studio's
+/// reconcile panel asks for `aikoql:contradiction` on a store that may have none.
+#[test]
+fn a_built_in_type_with_no_objects_is_an_empty_answer() {
+    let _serial = crate::http::ontology_serial();
+    let k = crate::tests::m2_kernel("builtin-empty");
+    let q = r#"MATCH aikoql:contradiction WHERE class == "Customer" RETURN *"#;
+    let mcp = crate::tools::query::tool_aikoql(
+        &k,
+        &json!({"query": q, "subject": "ann", "roles": ["admin"], "tenant": "acme"}),
+    )
+    .expect("MCP: a built-in type is known");
+    assert_eq!(mcp["results"], json!([]), "{mcp}");
+    let acme = crate::Subject::scoped("ann".into(), vec!["admin".into()], Some("acme".into()));
+    let rest = crate::http::aikoql_endpoint(
+        &k,
+        q,
+        &acme,
+        Some("acme"),
+        &crate::OntologyRegistry::empty(),
+        Mode::Semantic,
+    )
+    .expect("REST: a built-in type is known");
+    let rest: serde_json::Value = serde_json::from_str(&rest).unwrap();
+    assert_eq!(rest["results"], json!([]), "{rest}");
+}
+
 /// AIKOQL-003: asking for semantic mode over a type no ontology class covers says so, with a
 /// stable code; leaving the mode out, or asking for raw, changes nothing.
 #[test]
