@@ -1056,3 +1056,21 @@ impl std::fmt::Display for MetricValue {
         }
     }
 }
+
+#[cfg(test)]
+mod distinct_budget_tests {
+    use super::*;
+
+    /// Codex review: the budget counts the set's table as it is allocated, not a fixed 64 bytes
+    /// a value — 897 integers grow the table to 2048 slots of 33 bytes (67 584), past 60 000.
+    #[test]
+    fn the_distinct_budget_counts_the_table_the_set_allocates() {
+        let mut d = Distinct::default();
+        let r = (0..897).try_for_each(|i| d.add(MetricValue::Int(i), 60_000));
+        assert!(
+            matches!(r, Err(EvalError::DistinctBudget)),
+            "{:?}",
+            r.is_ok()
+        );
+    }
+}
