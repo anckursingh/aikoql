@@ -198,9 +198,11 @@ adds them to the metrics scrape (`aikoql_source_discoveries_total{mode}`, `aikoq
   admin included. A caller outside the record's tenant gets `not found`, as for an id nothing was stored
   under. So the version `GET /api/v1/ontology` reports is the `expected_version` a save names, however long
   after an import or publish the save comes. Ordinary imported objects still get a second version about a
-  second after they are written, when the embedder stores their vector. One exception, run by an operator
-  with the server stopped: `aikoql key roll-deks` re-encrypts encrypted fields with one version per object, so a
-  field-encryption policy on a governed type would version those records too.
+  second after they are written, when the embedder stores their vector. Governed records carry no field
+  encryption: an `[encryption.policies]` entry naming a governed type is refused when the config loads, and
+  `aikoql key roll-deks` (one version per re-encrypted object) leaves governed records untouched. A database
+  whose ontology was saved before this fix may keep returning `409 VERSION_CONFLICT` on every save until it is
+  recreated: its active-version record already carries an enrichment version.
 
 Querying: `MATCH Customer` reads every container mapped to the class, one plan each, and answers in the
 class's names. Each source's `property_map` (physical column → canonical name) renames `WHERE`, `ORDER BY`,
