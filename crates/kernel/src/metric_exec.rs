@@ -537,6 +537,9 @@ pub fn run(
             let mut rows = Vec::new();
             let mut ids = Vec::new();
             for c in base.containers.get(class).into_iter().flatten() {
+                // shortcut: the type index is read whole (KOID_LEN bytes per object of the type, every
+                // tenant's included) before any limit applies; it cannot be charged to the caller without
+                // leaking other tenants' counts. Upgrade when the storage engines get a bounded scan_from
                 let koids = k.type_koids(c).map_err(ExecError::Kernel)?;
                 for chunk in koids.chunks(CHUNK) {
                     for held in r.read_chunk(base, c, chunk)? {
@@ -716,6 +719,9 @@ impl Exec<'_> {
         // join targets it cached stay held for the rest of the query
         let mut row_bytes = 0usize;
         for c in base.containers.get(&base.grain).into_iter().flatten() {
+            // shortcut: the type index is read whole (KOID_LEN bytes per object of the type, every
+            // tenant's included) before any limit applies; it cannot be charged to the caller without
+            // leaking other tenants' counts. Upgrade when the storage engines get a bounded scan_from
             let koids = self.r.k.type_koids(c).map_err(ExecError::Kernel)?;
             for chunk in koids.chunks(CHUNK) {
                 for held in self.r.read_chunk(base, c, chunk)? {
@@ -841,6 +847,9 @@ impl Exec<'_> {
         let mut by_entity: BTreeMap<Vec<u8>, Vec<(i64, usize)>> = BTreeMap::new();
         let mut row_bytes = 0usize;
         for c in base.containers.get(&base.grain).into_iter().flatten() {
+            // shortcut: the type index is read whole (KOID_LEN bytes per object of the type, every
+            // tenant's included) before any limit applies; it cannot be charged to the caller without
+            // leaking other tenants' counts. Upgrade when the storage engines get a bounded scan_from
             let koids = self.r.k.type_koids(c).map_err(ExecError::Kernel)?;
             for chunk in koids.chunks(CHUNK) {
                 for held in self.r.read_chunk(base, c, chunk)? {
