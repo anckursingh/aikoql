@@ -271,20 +271,31 @@ fn a_plan_edited_after_planning_is_refused_before_any_read() {
 
 /// `shop_b` published in `tenant`: the definition as stored, and the (koid, version) naming it.
 fn published(k: &Kernel, tenant: Option<&str>) -> (OntologyDef, (KOID, u64)) {
+    publish_as(k, tenant, None, 0, &shop_b())
+}
+
+/// `def` published in `tenant`, as a new ontology or as the next version of `koid`.
+fn publish_as(
+    k: &Kernel,
+    tenant: Option<&str>,
+    koid: Option<KOID>,
+    expected_version: u64,
+    def: &OntologyDef,
+) -> (OntologyDef, (KOID, u64)) {
     use aikoql_kernel::knowledge::governance::{DecisionInput, Publication};
     let admin = KnowledgeContext::new(Subject::with_roles("alice", &["admin"]));
     let p = k
         .publish_ontology(Publication {
             context: admin.clone(),
-            koid: None,
-            expected_version: 0,
+            koid,
+            expected_version,
             metadata: Metadata {
                 type_name: aikoql_kernel::knowledge::ontology::ONTOLOGY_TYPE.into(),
                 tenant: tenant.map(String::from),
                 schema_version: 1,
                 tags: vec![],
             },
-            properties: shop_b().to_property_map(),
+            properties: def.to_property_map(),
             security: None,
             note: None,
             decision: DecisionInput {
@@ -351,6 +362,20 @@ fn an_answer_names_only_the_stored_ontology_version_its_definition_came_from() {
     }
     let a = query(&k, &alice(), None, &def, &q, &named((koid, version), s)).unwrap();
     assert_eq!(a.provenance.ontology, Some((koid, version)));
+    // a later publication: the earlier version is still named by its own definition only
+    let mut next = def.clone();
+    next.version = "2".into();
+    let (next, (_, v2)) = publish_as(&k, None, Some(koid), version, &next);
+    let later = k.snapshot_now();
+    let a = query(&k, &alice(), None, &def, &q, &named((koid, version), later)).unwrap();
+    assert_eq!(a.provenance.ontology, Some((koid, version)));
+    // the wrong definition for either version, or the later version at a snapshot before it
+    for (d, v, at) in [(&next, version, later), (&def, v2, later), (&next, v2, s)] {
+        match query(&k, &alice(), None, d, &q, &named((koid, v), at)) {
+            Err(ExecError::Invalid(_)) => {}
+            r => panic!("version {v}: {r:?}"),
+        }
+    }
 }
 
 /// One ontology version and one row snapshot: given a snapshot, every row is read at it and the
@@ -360,6 +385,7 @@ fn an_answer_names_only_the_stored_ontology_version_its_definition_came_from() {
 fn a_query_reads_its_rows_at_the_snapshot_it_is_given() {
     let k = mk();
     shop_data(&k, None);
+    let (def, named) = published(&k, None);
     let s = k.snapshot_now();
     put(
         &k,
@@ -372,16 +398,11 @@ fn a_query_reads_its_rows_at_the_snapshot_it_is_given() {
         ],
         &[],
     );
-    let (def, named) = published(&k, None);
     let q = ask("revenue", &[]);
     let at = Context {
-        snapshot: Some(k.snapshot_now()),
+        snapshot: Some(s),
         ontology: Some(named),
         ..Default::default()
-    };
-    let at = Context {
-        snapshot: Some(s),
-        ..at
     };
     let a = query(&k, &alice(), None, &def, &q, &at).unwrap();
     assert_eq!(
@@ -1651,15 +1672,16 @@ fn version_of(k: &Kernel, koid: KOID) -> u64 {
 fn provenance_names_every_metric_the_ontology_the_snapshot_and_the_zone_database() {
     let k = mk();
     shop_data(&k, None);
-    let d = shop_b();
-    let ontology = Some((KOID::from_bytes([7; aikoql_kernel::KOID_LEN]), 7));
+    let (d, named) = published(&k, None);
+    let ontology = Some(named);
     let zones = Zones;
     let ctx = Context {
         ontology,
         zones: Some(&zones),
         ..Default::default()
     };
-    let a = run(&k, &alice(), None, &d, &planned(&ask("aov", &[])), &ctx).unwrap();
+    let aov = plan(&d, &ask("aov", &[])).unwrap();
+    let a = run(&k, &alice(), None, &d, &aov, &ctx).unwrap();
     let digest = |id: &str| {
         aikoql_kernel::knowledge::governance::policy_digest(
             &d.metrics.iter().find(|m| m.id == id).unwrap().to_value(),

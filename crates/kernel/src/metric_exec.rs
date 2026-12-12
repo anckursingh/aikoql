@@ -98,7 +98,9 @@ pub struct Context<'a> {
     pub zones: Option<&'a dyn TimeZones>,
     pub limits: Limits,
     pub clock: Option<&'a dyn Clock>,
-    /// The stored ontology object (koid, version) `def` was read from, for the provenance.
+    /// The stored ontology object (koid, version) `def` was read from, for the provenance. The
+    /// run checks it before any row read: an ontology of the caller's scope, committed by the
+    /// snapshot, whose stored definition equals `def`; otherwise the question is invalid.
     pub ontology: Option<(KOID, u64)>,
     /// The snapshot to read every row at: the caller reads `def` at the same one, so the answer
     /// is of one ontology version and one moment. Now when none.
@@ -363,6 +365,44 @@ fn nodes(plan: &MetricPlan) -> Vec<&MetricPlan> {
 /// kernel's tenant rules decide), then kept only in this tenant. A caller scoped to another
 /// tenant may not name this one. Columns are authorized before any row is read; a container
 /// with no mask looked up refuses.
+/// `def` is the stored ontology `koid` at `version`, in the caller's scope and committed by
+/// `snapshot`: the answer names only an ontology its definition was read from.
+fn stored_as(
+    k: &Kernel,
+    tenant: Option<&str>,
+    def: &OntologyDef,
+    koid: KOID,
+    version: u64,
+    snapshot: u64,
+) -> Result<(), ExecError> {
+    let refused = || ExecError::Invalid("the named ontology is not the one given".into());
+    // the newest version by the snapshot names the type and the scope; an older one is the
+    // active version only after a later save, so its history is read only then
+    let Some(newest) = k.object_at(&koid, snapshot).map_err(ExecError::Kernel)? else {
+        return Err(refused());
+    };
+    if newest.metadata.type_name != crate::knowledge::ontology::ONTOLOGY_TYPE
+        || newest.metadata.tenant.as_deref() != tenant
+    {
+        return Err(refused());
+    }
+    let ko = if newest.version == version {
+        newest
+    } else {
+        let system = Subject::with_roles("system", &["admin"]).internal();
+        k.history(system, &koid)
+            .map_err(ExecError::Kernel)?
+            .into_iter()
+            .find(|(ts, ko)| *ts <= snapshot && ko.version == version)
+            .map(|(_, ko)| ko)
+            .ok_or_else(refused)?
+    };
+    match OntologyDef::from_ko(&ko) {
+        Ok(stored) if ko.metadata.tenant.as_deref() == tenant && stored == *def => Ok(()),
+        _ => Err(refused()),
+    }
+}
+
 fn admit<'t>(
     k: &Kernel,
     subject: &'t Subject,
@@ -527,6 +567,9 @@ pub fn run(
         Some(s) => s,
         None => now,
     };
+    if let Some((koid, version)) = ctx.ontology {
+        stored_as(k, tenant, def, koid, version, snapshot)?;
+    }
     let mut r = Reader {
         k,
         subject,
