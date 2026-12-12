@@ -453,11 +453,28 @@ fn secrets_are_references_and_never_leave_the_server() {
                                 })
                                 .unwrap_err();
                             assert!(!e.contains(&canary), "{tool} {field} {roles:?}: {e}");
+                            // refused as a literal, before anything else looks at it
+                            if !matches!(field, "expected_version" | "surprise") {
+                                assert!(
+                                    e.contains(&format!("{field} holds what looks like")),
+                                    "{tool} {field} {roles:?}: {e}"
+                                );
+                            }
                             seen.push(e);
                         }
                     }
                 }
             }
+            // a name that is not a source name is never repeated, secret-shaped or not
+            let e = rig
+                .admin(
+                    "source_register",
+                    None,
+                    sqlite(&format!("{canary} x"), "env:SRC_TEST_X"),
+                )
+                .unwrap_err();
+            assert!(!e.contains(&canary), "{e}");
+            seen.push(e);
             // literal secrets, in the connection or any other field, are refused naming no value
             let literals = [
                 sqlite("a", &format!("postgres://u:{canary}@db.example/x")),
@@ -1598,5 +1615,84 @@ fn only_the_active_ontology_blocks_removal() {
         .unwrap_or_else(|e| panic!("save: {e}"));
         rig.admin("source_remove", Some("acme"), json!({"name": "crm"}))
             .unwrap_or_else(|e| panic!("held by an inactive ontology: {e}"));
+    });
+}
+
+/// A scope whose ontologies are there but whose active one can't be read (its activated version
+/// is gone) refuses removal: no one can show the source is unmapped.
+#[test]
+fn a_scope_whose_active_ontology_cant_be_read_refuses_removal() {
+    let _serial = crate::http::ontology_serial();
+    let rig = Rig::new("reg-active-lost");
+    let db = crm_db("reg-active-lost-db");
+    let file = rig.secret("beta", "crm.url", db.to_str().unwrap());
+    let per_tenant = format!("{}/{{tenant}}", dir_str(&rig.dir));
+    with_policy(vec![], &[], &[&per_tenant], || {
+        rig.admin(
+            "source_register",
+            Some("beta"),
+            sqlite("crm", &format!("file:{file}")),
+        )
+        .unwrap();
+        let raw = rig
+            .k
+            .clone_handle()
+            .with_unvalidated_ontology_writes(true)
+            .with_ungoverned_ontology_writes(true);
+        let stored = crate::tools::tool_remember(
+            &raw,
+            &json!({"subject": "admin", "roles": ["admin"], "type_name": "Ontology",
+                    "tenant": "beta",
+                    "properties": {"namespace": "lost", "version": "1", "classes": [{"name": "Lost"}]}}),
+        )
+        .unwrap();
+        let koid = stored["koid"].as_str().unwrap().to_string();
+        crate::tools::tool_remember(
+            &raw,
+            &json!({"subject": "admin", "roles": ["admin"],
+                    "type_name": "aikoql:active-ontology", "tenant": "beta",
+                    "properties": {"ontology": koid, "namespace": "lost", "version": 7,
+                                   "semantic_version": "1.0.0", "transition": "publish",
+                                   "decision": koid}}),
+        )
+        .unwrap();
+        let e = rig
+            .admin("source_remove", Some("beta"), json!({"name": "crm"}))
+            .unwrap_err();
+        assert_eq!(code(&e), "FAILED_PRECONDITION", "{e}");
+        assert!(e.contains("can't be read"), "{e}");
+        assert_eq!(rig.names(Some("beta")), ["crm"]);
+    });
+}
+
+/// `database: null` on an update clears the stored database (what the SDKs' clear_database sends).
+#[test]
+fn an_update_with_a_null_database_clears_it() {
+    let rig = Rig::new("reg-clear-db");
+    let db = crm_db("reg-clear-db-db");
+    let file = rig.secret("global", "crm.url", db.to_str().unwrap());
+    let global = dir_str(&rig.dir.join("global"));
+    with_policy(vec![], &[], &[&global], || {
+        let mut args = sqlite("crm", &format!("file:{file}"));
+        args["database"] = json!("main");
+        rig.admin("source_register", None, args).unwrap();
+        let held = |k: &Kernel| super::find_source(k, "crm", None).unwrap().database;
+        assert_eq!(held(&rig.k).as_deref(), Some("main"));
+        for roles in [&[][..], &["admin"][..]] {
+            rig.call(
+                "source_update",
+                None,
+                roles,
+                json!({"name": "crm", "database": null}),
+            )
+            .unwrap_or_else(|e| panic!("{roles:?}: {e}"));
+            assert_eq!(held(&rig.k), None, "{roles:?}");
+            rig.admin(
+                "source_update",
+                None,
+                json!({"name": "crm", "database": "main"}),
+            )
+            .unwrap();
+        }
     });
 }

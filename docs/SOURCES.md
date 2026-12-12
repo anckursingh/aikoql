@@ -50,9 +50,13 @@ of at most 64 KiB, named by its canonical path. The checks apply to the file act
 does not follow a symlink in the file's place or wait on a FIFO, and after it the path must still be
 canonical and name the same file (device and inode) as the one opened, so a symlink put in its place,
 or in place of a directory above it, is refused. (On Windows only the canonical-path check applies.)
-A runtime registration's file must also still be inside a directory the `[source_registration]`
-allow-list gives its scope each time it is read: narrowing the allow-list stops existing registrations
-that point outside it (they stay listed and can be updated or removed).
+A hard link is a file in its own right, so these checks can't tell one from the original: an operator
+who lets others create files inside an allow-listed directory lets them link any file they can read on
+that file system into it. Keep those directories writable by the operator only.
+A runtime registration's secret must also still be inside the `[source_registration]` allow-list its
+scope has each time it is read, a file and an `env:` variable alike: narrowing the allow-list stops
+existing registrations that point outside it, and so does a record restored from a backup or replicated
+from a node with a wider list (they stay listed and can be updated or removed).
 
 ## Registering a source at runtime
 
@@ -79,14 +83,23 @@ is refused until the operator turns it on:
 
 ```toml
 [source_registration]
-env_prefixes = ["AIKOQL_SRC_{tenant}_"]        # env:NAME must start with one of these (and be longer)
-file_dirs = ["/etc/aikoql/sources/{tenant}"]   # file:PATH, canonical, must be inside one of these
+env_prefixes = ["AIKOQL_SRC_{tenant}_"]        # see below for what env:NAME each entry allows
+file_dirs = ["/etc/aikoql/sources/{tenant}"]   # file:PATH must be inside one of these
 ```
 
 An entry holding `{tenant}` serves tenant registrations, with the caller's tenant put in its place
 (for `env_prefixes` only a tenant name of `[A-Za-z0-9_]` fits; for `file_dirs` one of `[A-Za-z0-9_.-]`).
 An entry without `{tenant}` serves only untenanted registrations (the operator's own token or stdio). So
-one tenant can never name another tenant's, or the operator's, secret. Choose a prefix of its own:
+one tenant can never name another tenant's, or the operator's, secret:
+
+- An `env_prefixes` entry with `{tenant}` allows exactly the expanded prefix plus a suffix holding no `_`
+  (`AIKOQL_SRC_acme_PG`, not `AIKOQL_SRC_acme_eu_PG`), so tenant `acme` never names a variable of tenant
+  `acme_eu`. At most one entry may hold `{tenant}`, once, and it must end in `_` after it; the server
+  refuses to start on any other shape, because only then does each variable belong to one tenant.
+- An `env_prefixes` entry without `{tenant}` allows any longer name that starts with it.
+- A `file:` path is checked against the directories as written, and as their canonical paths, before
+  anything about it is looked up, and its canonical path is checked again after: a path outside the
+  allow-list gets the same answer whether or not it exists. Choose a prefix of its own:
 an entry like `AIKOQL_` would let a registration read the server's own settings.
 
 A literal connection string or credential is refused in **any** field (a URL with `://`, `password=`,
@@ -105,8 +118,10 @@ connection string (`502 source <name>: connection test failed, nothing was store
 - `source_update` replaces the fields given and keeps the rest; `kind` can't change (remove and register
   again). With `expected_version` (the `version` from the reply or the list), a registration changed since
   is a `409` conflict. Sources of the server's file are changed only in the file (`FAILED_PRECONDITION`).
-- `source_remove` is `FAILED_PRECONDITION` while any ontology of the scope maps the source; the message
-  names the classes. A mapping maps the source when it names the source, or names the source's kind
+- `source_remove` is `FAILED_PRECONDITION` while the scope's **active** ontology maps the source; the
+  message names the classes. A source is seen only in its own scope, so that is the ontology that can read
+  it; an inactive one (an auto-discovered ontology beside a saved one, say) does not block removal. A
+  scope whose active ontology can't be read refuses the removal. A mapping maps the source when it names the source, or names the source's kind
   (`sqlite`, `postgres`, ...) and a container the source's recorded schema has; with no recorded schema, a
   kind-named mapping blocks removal too. The recorded schema snapshots, profiles and imported objects stay: registering the
   name again carries on from them (and is the next version of the same registration record).
@@ -119,7 +134,10 @@ kernel's registry writer. No other write (`remember`, a transaction, `batch`, `o
 `supersede`, `merge`, `forget`, `evolve`) can create, change or forget one, so a registration can't be forged
 past the admin check, the allow-list or the connection test. Its version history records each change with
 its actor, operation and a fingerprint of the non-secret configuration; each act also writes an audit line
-(`tool: sources`, `op=register|update|remove source=… tenant=… kind=… ref=env|file v=… fp=…`). The list shows
+(`tool: sources`, `op=register|update|remove source=… tenant=… kind=… ref=env|file v=… fp=…`). A refused
+call's line names the source only when the name is a valid source name (else `?`), and shows `?` for a
+tenant or subject shaped like a secret. Over stdio, where the caller chooses its own tenant and subject,
+a literal secret in either is refused like one in any other field. The list shows
 `origin` (`config` or `registered`), the record `version`, the limits, and `secret` (`env` or `file`), never the
 variable name, path or value.
 

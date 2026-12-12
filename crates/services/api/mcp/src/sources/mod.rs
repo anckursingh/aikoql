@@ -116,13 +116,7 @@ impl SourceConfig {
         let bad = |msg: &str| Err(format!("source '{shown}': {msg}"));
         let plain =
             |t: &str| !t.is_empty() && t.chars().count() <= 128 && !t.chars().any(char::is_control);
-        if self.name.is_empty()
-            || self.name.len() > 64
-            || !self
-                .name
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-        {
+        if !source_name_ok(&self.name) {
             return bad("name must be 1-64 characters of [A-Za-z0-9_-]");
         }
         match (&self.url_file, self.url_env.is_empty()) {
@@ -196,6 +190,20 @@ impl SourceConfig {
                 .then(|| registry::file_dirs_for(&registration_policy(), self.tenant.as_deref()));
             return read_secret_file(&self.name, path, allowed.as_deref());
         }
+        // a registration's variable must still be inside the allow-list: a record restored from a
+        // backup, replicated, or kept from a wider list never names one outside it
+        if self.registered
+            && !registry::env_allowed(
+                &registration_policy(),
+                self.tenant.as_deref(),
+                &self.url_env,
+            )
+        {
+            return Err(format!(
+                "source {}: env var {} is outside the server's allow-list for this scope",
+                self.name, self.url_env
+            ));
+        }
         match std::env::var(&self.url_env) {
             Ok(v) if !v.trim().is_empty() => Ok(v),
             Ok(_) => Err(format!(
@@ -214,6 +222,14 @@ impl SourceConfig {
 const MAX_NAMES: usize = 10_000;
 /// A secret file holds one connection string: at most this many bytes.
 const MAX_SECRET_FILE: u64 = 64 << 10;
+
+/// A source name: 1-64 characters of `[A-Za-z0-9_-]`.
+pub(crate) fn source_name_ok(name: &str) -> bool {
+    (1..=64).contains(&name.len())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
 
 /// An environment variable name: `[A-Za-z_][A-Za-z0-9_]*`, at most 128 characters.
 pub(crate) fn env_name_ok(name: &str) -> bool {
@@ -360,6 +376,25 @@ impl RegistrationPolicy {
                     p.chars().take(40).collect::<String>()
                 ));
             }
+        }
+        // a variable belongs to at most one tenant: one `{tenant}` entry, naming `{tenant}` once
+        // and ending in `_` after it, so the suffix (no `_`) and the fixed text fix the tenant
+        let tenanted: Vec<&String> = self
+            .env_prefixes
+            .iter()
+            .filter(|p| p.contains("{tenant}"))
+            .collect();
+        let tells_apart = |p: &str| {
+            p.matches("{tenant}").count() == 1
+                && p.split_once("{tenant}")
+                    .is_some_and(|(_, after)| after.ends_with('_'))
+        };
+        if tenanted.len() > 1 || tenanted.iter().any(|p| !tells_apart(p)) {
+            return Err(
+                "env_prefixes: at most one entry may hold {tenant}, once, ending in '_' after it \
+                 (e.g. AIKOQL_SRC_{tenant}_), so each variable belongs to one tenant"
+                    .into(),
+            );
         }
         for d in &self.file_dirs {
             if !file_path_ok(&d.replace("{tenant}", "T")) || d.trim_end_matches('/').is_empty() {

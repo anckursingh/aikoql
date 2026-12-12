@@ -145,6 +145,8 @@ fn looks_secret(s: &str) -> bool {
     let l = s.to_ascii_lowercase();
     l.contains("://")
         || !secrets_in(s).is_empty()
+        // `user:password@host` without a scheme
+        || s.split_once('@').is_some_and(|(user, _)| user.contains(':'))
         || [
             "password=",
             "passwd=",
@@ -158,8 +160,12 @@ fn looks_secret(s: &str) -> bool {
         .any(|k| l.contains(k))
 }
 
-/// Refuses a literal secret anywhere in the arguments, naming the field, never the value.
-fn refuse_literals(o: &serde_json::Map<String, J>) -> Result<(), String> {
+/// Refuses a literal secret anywhere in the arguments, naming the field, never the value. Over
+/// stdio the caller also chooses its tenant and subject, so those are checked too; a network
+/// session's are its token's.
+fn refuse_literals(args: &J) -> Result<(), String> {
+    let o = args_obj(args)?;
+    let stdio = !crate::confine::is_confined(args);
     fn any_secret(v: &J) -> bool {
         match v {
             J::String(s) => looks_secret(s),
@@ -169,12 +175,16 @@ fn refuse_literals(o: &serde_json::Map<String, J>) -> Result<(), String> {
         }
     }
     for (key, v) in o {
-        if IDENTITY_KEYS.contains(&key.as_str()) || key == "expected_version" {
+        let identity = IDENTITY_KEYS.contains(&key.as_str());
+        if (identity && !(stdio && matches!(key.as_str(), "tenant" | "subject")))
+            || key == "expected_version"
+        {
             continue;
         }
         if any_secret(v) {
             let field = CONFIG_KEYS
                 .iter()
+                .chain(&["tenant", "subject"])
                 .find(|k| **k == key)
                 .copied()
                 .unwrap_or("an argument");
@@ -212,8 +222,22 @@ fn entries_for(list: &[String], tenant: Option<&str>, fits: impl Fn(&str) -> boo
         .collect()
 }
 
-/// The canonical directories the allow-list gives `tenant`'s secret files.
-pub(crate) fn file_dirs_for(policy: &RegistrationPolicy, tenant: Option<&str>) -> Vec<PathBuf> {
+/// Whether `env:name` is inside the allow-list for `tenant`. An untenanted entry allows any longer
+/// name it starts; a `{tenant}` entry allows exactly its expanded prefix plus a suffix holding no
+/// `_`, so a tenant whose name extends another's (`a`, `a_b`) never names the other's variables.
+/// [`RegistrationPolicy::validate`] keeps the `{tenant}` entries to shapes where that holds.
+pub(crate) fn env_allowed(policy: &RegistrationPolicy, tenant: Option<&str>, name: &str) -> bool {
+    let word = |t: &str| t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    entries_for(&policy.env_prefixes, tenant, word)
+        .iter()
+        .any(|p| match name.strip_prefix(p.as_str()) {
+            Some(rest) => !rest.is_empty() && (tenant.is_none() || !rest.contains('_')),
+            None => false,
+        })
+}
+
+/// The directories the allow-list gives `tenant`'s secret files, as the operator wrote them.
+fn file_entries(policy: &RegistrationPolicy, tenant: Option<&str>) -> Vec<String> {
     let part = |t: &str| {
         t != "."
             && t != ".."
@@ -221,9 +245,19 @@ pub(crate) fn file_dirs_for(policy: &RegistrationPolicy, tenant: Option<&str>) -
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
     };
     entries_for(&policy.file_dirs, tenant, part)
+}
+
+/// The canonical directories the allow-list gives `tenant`'s secret files.
+pub(crate) fn file_dirs_for(policy: &RegistrationPolicy, tenant: Option<&str>) -> Vec<PathBuf> {
+    file_entries(policy, tenant)
         .iter()
         .filter_map(|d| std::fs::canonicalize(d).ok())
         .collect()
+}
+
+/// `path` strictly inside one of `dirs`.
+fn inside(path: &std::path::Path, dirs: &[PathBuf]) -> bool {
+    dirs.iter().any(|d| path.starts_with(d) && path != d)
 }
 
 /// The secret reference `conn` as `(url_env, url_file)`, once it is inside the allow-list for
@@ -245,11 +279,7 @@ fn parse_reference(
                 "{INVALID}connection: env: must name an environment variable ([A-Za-z_][A-Za-z0-9_]*)"
             ));
         }
-        let word = |t: &str| t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-        let ok = entries_for(&policy.env_prefixes, tenant, word)
-            .iter()
-            .any(|p| name.len() > p.len() && name.starts_with(p.as_str()));
-        return match ok {
+        return match env_allowed(policy, tenant, name) {
             true => Ok((name.to_string(), None)),
             false => not_allowed("environment variable"),
         };
@@ -261,14 +291,21 @@ fn parse_reference(
             ));
         }
         let unreadable = || Err(format!("{INVALID}connection: the file can't be read"));
+        let dirs = file_dirs_for(policy, tenant);
+        // the path as written is checked before anything about it is looked up, so a path outside
+        // the allow-list gets one answer whether or not it exists
+        let written: Vec<PathBuf> = file_entries(policy, tenant)
+            .into_iter()
+            .map(PathBuf::from)
+            .chain(dirs.iter().cloned())
+            .collect();
+        if !inside(std::path::Path::new(path), &written) {
+            return not_allowed("file");
+        }
         let Ok(canonical) = std::fs::canonicalize(path) else {
             return unreadable();
         };
-        let dirs = file_dirs_for(policy, tenant);
-        if !dirs
-            .iter()
-            .any(|d| canonical.starts_with(d) && &canonical != d)
-        {
+        if !inside(&canonical, &dirs) {
             return not_allowed("file");
         }
         let Some(c) = canonical.to_str() else {
@@ -287,6 +324,16 @@ fn parse_reference(
         "{INVALID}connection must be a reference, env:NAME or file:/absolute/path; \
          a literal connection string or secret is refused"
     ))
+}
+
+/// The `name` argument, once it is a source name: no error echoes one that is not.
+fn source_name(o: &serde_json::Map<String, J>) -> Result<String, String> {
+    match o.get("name").and_then(J::as_str) {
+        Some(n) if super::source_name_ok(n) => Ok(n.to_string()),
+        _ => Err(format!(
+            "{INVALID}name must be 1-64 characters of [A-Za-z0-9_-]"
+        )),
+    }
 }
 
 fn kind_of(v: &J) -> Result<SourceKind, String> {
@@ -492,8 +539,26 @@ fn audited(
     op: &str,
     result: Result<(J, String), String>,
 ) -> Result<J, String> {
-    let name = args.get("name").and_then(J::as_str).unwrap_or("?");
-    let tenant = args.get("tenant").and_then(J::as_str).unwrap_or("-");
+    // only a name that passed the name rule, and no tenant or subject shaped like a secret
+    let name = args
+        .get("name")
+        .and_then(J::as_str)
+        .filter(|n| super::source_name_ok(n))
+        .unwrap_or("?");
+    let tenant = match args.get("tenant").and_then(J::as_str) {
+        Some(t) if looks_secret(t) => "?",
+        Some(t) => t,
+        None => "-",
+    };
+    let mut shown = args.clone();
+    if shown
+        .get("subject")
+        .and_then(J::as_str)
+        .is_some_and(looks_secret)
+    {
+        shown["subject"] = json!("?");
+    }
+    let args = &shown;
     match result {
         Ok((reply, detail)) => {
             audit(
@@ -542,10 +607,10 @@ pub(crate) fn tool_source_register(k: &Kernel, args: &J, db_path: &str) -> Resul
 fn register(k: &Kernel, args: &J) -> Result<(J, String), String> {
     let o = args_obj(args)?;
     refuse_unknown(o, &[])?;
-    refuse_literals(o)?;
+    refuse_literals(args)?;
     let tenant = tenant_arg(o)?;
     let who = actor(args, tenant.as_deref())?;
-    let name = super::name_arg(o.get("name"), "name")?;
+    let name = source_name(o)?;
     let kind = kind_of(o.get("kind").unwrap_or(&J::Null))?;
     if !o.get("connection").is_some_and(J::is_string) {
         return Err(format!(
@@ -611,10 +676,10 @@ pub(crate) fn tool_source_update(k: &Kernel, args: &J, db_path: &str) -> Result<
 fn update(k: &Kernel, args: &J) -> Result<(J, String), String> {
     let o = args_obj(args)?;
     refuse_unknown(o, &["expected_version"])?;
-    refuse_literals(o)?;
+    refuse_literals(args)?;
     let tenant = tenant_arg(o)?;
     let who = actor(args, tenant.as_deref())?;
-    let name = super::name_arg(o.get("name"), "name")?;
+    let name = source_name(o)?;
     let (old, version) = current(k, tenant.as_deref(), &name)?;
     match o.get("expected_version") {
         None | Some(J::Null) => {}
@@ -654,14 +719,31 @@ fn update(k: &Kernel, args: &J) -> Result<(J, String), String> {
     Ok((out, detail))
 }
 
-/// The classes of the scope's ontologies that map `src`: by its name, or by its kind (such a
+/// The classes of the scope's ACTIVE ontology that map `src`: by its name, or by its kind (such a
 /// mapping reads every source of the kind that has its container, as `checks` resolves it). A
 /// kind mapping holds the source when its recorded schema has the container, or when it has no
-/// recorded schema to tell. An ontology that can't be read refuses the removal: no one can say it
-/// does not map the source.
+/// recorded schema to tell. A source is seen only in its own scope, so that scope's active
+/// ontology is the one that can read it; an inactive one (superseded, or a discovered one beside
+/// a saved one) maps nothing until it is activated. An active ontology that can't be read, or a
+/// scope whose ontologies can't be read, refuses the removal: no one can say it does not map it.
 fn mapped_by(k: &Kernel, src: &SourceConfig) -> Result<Vec<String>, String> {
     use aikoql_kernel::knowledge::ontology::ONTOLOGY_TYPE;
     let (tenant, name) = (src.tenant.as_deref(), src.name.as_str());
+    let unreadable = || {
+        precondition(format!(
+            "this scope's active ontology can't be read, so it can't be shown not to map source {name}"
+        ))
+    };
+    let any = k
+        .scan_by_type(&system(None), ONTOLOGY_TYPE)
+        .map_err(|e| e.to_string())?
+        .iter()
+        .any(|ko| ko.metadata.tenant.as_deref() == tenant);
+    let def = match crate::http::active_ontology_for(k, tenant) {
+        Some((ko, _)) => aikoql_kernel::OntologyDef::from_ko(&ko).map_err(|_| unreadable())?,
+        None if any => return Err(unreadable()),
+        None => return Ok(Vec::new()),
+    };
     let containers: Option<std::collections::BTreeSet<String>> =
         super::store::latest_snapshot(k, src)?
             .map(|m| m.containers.into_iter().map(|c| c.name).collect());
@@ -672,26 +754,12 @@ fn mapped_by(k: &Kernel, src: &SourceConfig) -> Result<Vec<String>, String> {
                     .as_ref()
                     .is_none_or(|c| c.contains(&m.physical_type)))
     };
-    let mut classes = std::collections::BTreeSet::new();
-    for ko in k
-        .scan_by_type(&system(None), ONTOLOGY_TYPE)
-        .map_err(|e| e.to_string())?
-        .into_iter()
-        .filter(|ko| ko.metadata.tenant.as_deref() == tenant)
-    {
-        let def = aikoql_kernel::OntologyDef::from_ko(&ko).map_err(|_| {
-            precondition(format!(
-                "an ontology in this scope ({}) can't be read, so it can't be shown not to map source {name}",
-                ko.koid.to_hex()
-            ))
-        })?;
-        classes.extend(
-            def.mappings
-                .iter()
-                .filter(|m| reads(m))
-                .map(|m| m.class.clone()),
-        );
-    }
+    let classes: std::collections::BTreeSet<String> = def
+        .mappings
+        .iter()
+        .filter(|m| reads(m))
+        .map(|m| m.class.clone())
+        .collect();
     Ok(classes.into_iter().collect())
 }
 
@@ -705,9 +773,10 @@ pub(crate) fn tool_source_remove(k: &Kernel, args: &J, db_path: &str) -> Result<
 fn remove(k: &Kernel, args: &J) -> Result<(J, String), String> {
     let o = args_obj(args)?;
     refuse_unknown(o, &[])?;
+    refuse_literals(args)?;
     let tenant = tenant_arg(o)?;
     let who = actor(args, tenant.as_deref())?;
-    let name = super::name_arg(o.get("name"), "name")?;
+    let name = source_name(o)?;
     let (cfg, version) = current(k, tenant.as_deref(), &name)?;
     let unmapped = || -> Result<(), String> {
         let classes = mapped_by(k, &cfg)?;
