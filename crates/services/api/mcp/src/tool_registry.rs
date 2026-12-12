@@ -69,7 +69,7 @@ pub(crate) const TOOL_GROUPS: &[(&str, &str, &[&str])] = &[
 /// AG-01: set once at serve start from `--tool-profile` (unset = full).
 pub(crate) static CORE_PROFILE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 /// The `code` profile: a coding agent that only looks code up. Every tool definition is paid for on every
-/// turn, so this lists four (about 600 tokens) where the full surface is 121 (about 16,000).
+/// turn, so this lists four (about 600 tokens) where the full surface is 126 (about 17,500).
 pub(crate) static CODE_PROFILE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 
 pub(crate) const CODE_TOOLS: &[&str] =
