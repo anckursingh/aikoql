@@ -282,6 +282,14 @@ mod tests {
                     )
                 })
                 .collect();
+            // the configured source's name, not the kind (`sqlite`) the object's tag also carries
+            let sources: Vec<&str> = r["excluded"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|e| e["source"].as_str().unwrap())
+                .collect();
+            assert_eq!(sources, ["fab", "fab", "fab"], "{r}");
             let pair = |c: &str, f: &str| (c.to_string(), f.to_string());
             assert_eq!(
                 got,

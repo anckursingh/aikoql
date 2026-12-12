@@ -717,6 +717,29 @@ pub(crate) fn run_neo4j_import(
 mod tests {
     use super::*;
 
+    /// AIKOQL-005: a failed run's marker is the importer's own record, a system type in the
+    /// reserved `aikoql:` namespace the compiler, kernel and discovery already treat as built-in;
+    /// discovery never proposes it as a class.
+    #[test]
+    fn connector_run_marker_is_a_system_type_never_discovered_as_a_class() {
+        let k = crate::sources::testkit::kernel();
+        let admin = Subject::with_roles("importer", &["admin"]);
+        ImportSink::new(&k, "run-1".into(), admin.clone(), vec![])
+            .mark_incomplete("pg", "timed out");
+        let r = crate::tools::tool_discover_ontology(
+            &k,
+            &crate::json!({"subject": "admin", "roles": ["admin"], "preview": true}),
+        )
+        .unwrap();
+        assert_eq!(r["types_discovered"], crate::json!([]), "{r}");
+        let markers = k.scan_by_type(&admin, "aikoql:connector_run").unwrap();
+        assert_eq!(
+            markers.len(),
+            1,
+            "the marker is written under the reserved namespace"
+        );
+    }
+
     #[test]
     fn redact_uri_masks_credentials() {
         assert_eq!(

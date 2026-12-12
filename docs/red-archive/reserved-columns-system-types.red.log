@@ -1,0 +1,25 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.40s
+     Running unittests src/main.rs (target/debug/deps/aikoql-dbcfa0722a2eb9f2)
+
+running 2 tests
+test imports::tests::connector_run_marker_is_a_system_type_never_discovered_as_a_class ... FAILED
+test sources::reserved::tests::bb16_discover_ontology_over_imported_objects_leaves_out_loader_columns ... ok
+
+failures:
+
+---- imports::tests::connector_run_marker_is_a_system_type_never_discovered_as_a_class stdout ----
+
+thread 'imports::tests::connector_run_marker_is_a_system_type_never_discovered_as_a_class' (42645331) panicked at crates/services/api/mcp/src/imports.rs:734:9:
+assertion `left == right` failed: {"saved":false,"preview":true,"changed":false,"koid":null,"version":null,"tenant":null,"namespace":"discovered","classes":1,"relationships":0,"mappings":1,"types_discovered":["connector_run"],"excluded":[],"excluded_cut":0}
+  left: Array [String("connector_run")]
+ right: Array []
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    imports::tests::connector_run_marker_is_a_system_type_never_discovered_as_a_class
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 855 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101
