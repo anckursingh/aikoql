@@ -1,0 +1,9 @@
+{
+  "id": "redteam-metric",
+  "pre_fix_commit": "5f00536cf39905f985ac5e8cb746eea1e808d799",
+  "command": "bash -c CARGO_INCREMENTAL=0 cargo test -j 2 -q -p aikoql-kernel --test redteam_metric",
+  "captured_at": "2026-12-12T15:22:38Z",
+  "captured_head": "5f00536cf39905f985ac5e8cb746eea1e808d799",
+  "exit_code": 101,
+  "note": "PARTIAL GREEN. The red team's 27 attacks at 06367e7f (9 failing: 8 REDTEAM FAIL, 1 KNOWN). GREEN now: F5 provenance naming an ontology it did not use and F6 a snapshot before any ontology (f5c20cca: Context.ontology checked against the stored version, scope and definition; 75694546: and the version the kernel's active-version record named at the snapshot); F3 exponential derived plan (eeeba893: at most 256 plan nodes, at most 64 deep, refused at validation as ONT-GRAPH-003, at publication and by the planner before planning any part; run checks its deadline after the re-plan and before each node is prepared); F7, F8, F9 stored times (a4a03d42: read by the declared kind, else stored_value_invalid). STILL RED, pending the owner/coordinator's approval of a tenant-scoped type index design: F1 scan_limit flips on another tenant's row count, F2 a lowered deadline flips on it, KNOWN entries written after the snapshot count against the cap. Mutation logs: evidence/pr11/mutation-redteam-{f3f4,f5f6,f7f9}.log."
+}
