@@ -180,7 +180,8 @@ fn a_plan_edited_after_planning_is_refused_before_any_read() {
         ..Default::default()
     });
     let other = planned(&other_q);
-    let edits: Vec<(&str, Box<dyn Fn(&mut MetricPlan)>)> = vec![
+    type Edit<'a> = Box<dyn Fn(&mut MetricPlan) + 'a>;
+    let edits: Vec<(&str, Edit)> = vec![
         ("group_by", Box::new(|p| p.group_by.clear())),
         ("filters", Box::new(|p| p.filters = other.filters.clone())),
         ("time", Box::new(|p| p.time = other.time.clone())),
