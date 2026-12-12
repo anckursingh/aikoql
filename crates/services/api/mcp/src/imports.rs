@@ -159,10 +159,9 @@ impl<'k> ImportSink<'k> {
         };
         match written {
             Ok(_) => Ok(true),
-            // an object the importer cannot see holds the id (one it can see is held above)
-            Err(KError::VersionConflict { expected: 0, .. } | KError::AccessDenied { .. })
-                if importing && unseen =>
-            {
+            // an object the importer cannot see holds the id (one it can see is held above); any
+            // other refusal, at a free id too, fails the put
+            Err(KError::VersionConflict { expected: 0, .. }) if importing && unseen => {
                 hold(ko.koid)
             }
             Err(e) => Err(e),

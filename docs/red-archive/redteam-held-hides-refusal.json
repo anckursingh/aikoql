@@ -1,0 +1,9 @@
+{
+  "id": "redteam-held-hides-refusal",
+  "pre_fix_commit": "8581f6fa",
+  "command": "bash -c cargo test -j 2 -p aikoql --bin aikoql a005_a_refused_import_write 2>&1",
+  "captured_at": "2026-12-12T15:57:39Z",
+  "captured_head": "8581f6fa724d5b91183bcc88f53843a546a248c4",
+  "exit_code": 101,
+  "note": "GREEN (advisor review of the F4 fix): ImportSink::put held a row on AccessDenied at an id it saw nothing at, but a hidden squatter always comes back as VersionConflict at expected 0 (the kernel checks the version before authorizing), so AccessDenied there meant a genuinely refused create at a free id (another owner, a deployed Write deny) - the run reported success. The AccessDenied arm is gone: only VersionConflict at expected 0 (a hidden squatter) and a visible non-imported object are held; any other refusal fails the put. Mutants C1 (visible-squatter pre-check removed) and C2 (VersionConflict arm removed) caught separately; re-adding the AccessDenied arm is the RED."
+}
