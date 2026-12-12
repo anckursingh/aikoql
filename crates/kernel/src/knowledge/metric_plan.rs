@@ -7,8 +7,14 @@
 //! to the target class. A path that would fan out (1:N) or that has several routes is refused,
 //! never picked.
 
-use crate::knowledge::metric::Literal;
-use crate::knowledge::ontology::OntologyDef;
+use crate::knowledge::definitions::{DefinitionStatus, MetricDef, SemanticRef, TimeSemantics};
+use crate::knowledge::diagnostics::Severity;
+use crate::knowledge::governance::policy_digest;
+use crate::knowledge::metric::{Literal, MetricExpr};
+use crate::knowledge::metric_check::TIME_GRAINS;
+use crate::knowledge::metric_eval::{parse_date, parse_timestamp};
+use crate::knowledge::ontology::{Cardinality, MappingEntry, OntologyDef};
+use crate::knowledge::validate::nodes;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A metric question: no query text, only names the ontology defines.
@@ -150,8 +156,540 @@ pub struct PlannedFilter {
     pub value: Literal,
 }
 
-/// Plan `q` against `def`.
+/// The most routes counted from the grain to one class; past it the question is ambiguous.
+pub const MAX_ROUTES: usize = 64;
+/// The most steps one route search takes, dead ends included.
+const MAX_STEPS: usize = MAX_ROUTES * 64;
+
+/// Plan `q` against `def`: the plan, or every finding that applies.
 pub fn plan(def: &OntologyDef, q: &Question) -> Result<MetricPlan, PlanError> {
-    let _ = (def, q);
-    Err(PlanError::Invalid("not planned yet".into()))
+    check_question(q)?;
+    let metric = resolve(def, &q.metric).map_err(|f| PlanError::Unanswerable(vec![f]))?;
+    let failing = failing_metrics(def);
+    let mut findings = BTreeSet::new();
+    let p = plan_metric(def, metric, q, &failing, &mut findings);
+    match p {
+        Some(p) if findings.is_empty() => Ok(p),
+        _ => Err(PlanError::Unanswerable(findings.into_iter().collect())),
+    }
+}
+
+fn invalid(m: impl Into<String>) -> PlanError {
+    PlanError::Invalid(m.into())
+}
+
+/// The question's own shape: never an answerability category.
+fn check_question(q: &Question) -> Result<(), PlanError> {
+    if q.metric.trim().is_empty() {
+        return Err(invalid("the question names no metric"));
+    }
+    let mut seen = BTreeSet::new();
+    if let Some(i) = q.group_by.iter().position(|g| !seen.insert(g)) {
+        return Err(invalid(format!("group_by[{i}] repeats a dimension")));
+    }
+    let Some(t) = &q.time else { return Ok(()) };
+    if let Some(g) = &t.grain {
+        if !TIME_GRAINS.contains(&g.as_str()) {
+            return Err(invalid(format!(
+                "time.grain is not one of {}",
+                TIME_GRAINS.join(", ")
+            )));
+        }
+    }
+    let bound = |b: &Option<String>, name: &str| -> Result<Option<(bool, i64)>, PlanError> {
+        match b {
+            None => Ok(None),
+            Some(s) => parse_date(s)
+                .map(|d| (true, d))
+                .or_else(|| parse_timestamp(s).map(|i| (false, i.secs)))
+                .map(Some)
+                .ok_or_else(|| invalid(format!("time.{name} is not YYYY-MM-DD or RFC 3339"))),
+        }
+    };
+    if let (Some((fd, f)), Some((td, t))) = (bound(&t.from, "from")?, bound(&t.to, "to")?) {
+        if fd != td {
+            return Err(invalid(
+                "time.from and time.to are not both dates or both instants",
+            ));
+        }
+        if f >= t {
+            return Err(invalid("time.from is not before time.to"));
+        }
+    }
+    Ok(())
+}
+
+/// A metric by id, else by alias; the question's text is never echoed.
+fn resolve<'d>(def: &'d OntologyDef, name: &str) -> Result<&'d MetricDef, Finding> {
+    if let Some(m) = def.metrics.iter().find(|m| m.id == name) {
+        return Ok(m);
+    }
+    let named: Vec<&MetricDef> = def
+        .metrics
+        .iter()
+        .filter(|m| m.aliases.iter().any(|a| a.text == name))
+        .collect();
+    match named.as_slice() {
+        [one] => Ok(one),
+        [] => Err(finding(
+            Category::ConceptAbsent,
+            "the ontology defines no metric by that name",
+        )),
+        many => {
+            let mut ids: Vec<&str> = many.iter().map(|m| m.id.as_str()).collect();
+            ids.sort_unstable();
+            Err(finding(
+                Category::Ambiguous,
+                format!(
+                    "the name is an alias of several metrics: {}",
+                    ids.join(", ")
+                ),
+            ))
+        }
+    }
+}
+
+fn finding(category: Category, message: impl Into<String>) -> Finding {
+    Finding {
+        category,
+        message: message.into(),
+    }
+}
+
+/// Ids of metrics with an error from any ontology check.
+fn failing_metrics(def: &OntologyDef) -> BTreeSet<String> {
+    def.diagnostics()
+        .iter()
+        .filter(|d| d.section() == "metrics" && d.severity() == Severity::Error)
+        .filter_map(|d| d.element().and_then(|i| def.metrics.get(i)))
+        .map(|m| m.id.clone())
+        .collect()
+}
+
+fn plan_metric(
+    def: &OntologyDef,
+    m: &MetricDef,
+    q: &Question,
+    failing: &BTreeSet<String>,
+    out: &mut BTreeSet<Finding>,
+) -> Option<MetricPlan> {
+    let before = out.len();
+    let mut no = |c: Category, msg: String| {
+        out.insert(finding(c, msg));
+    };
+    if !matches!(
+        m.status,
+        DefinitionStatus::Published | DefinitionStatus::Certified
+    ) {
+        no(
+            Category::MetricUndefined,
+            format!("metric '{}' is {:?}, not published", m.id, m.status).to_lowercase(),
+        );
+    }
+    if failing.contains(&m.id) {
+        no(
+            Category::MetricUndefined,
+            format!("metric '{}' fails its ontology checks", m.id),
+        );
+    }
+    let time_asked = q
+        .time
+        .as_ref()
+        .is_some_and(|t| t.grain.is_some() || t.from.is_some() || t.to.is_some());
+    if time_asked && m.time.is_none() {
+        no(
+            Category::TimeRangeUnsupported,
+            format!("metric '{}' has no time to window or bucket by", m.id),
+        );
+    }
+    // the dimensions the question names, each a property the metric declares
+    let mut keys = Vec::new();
+    let named = |what: String, id: &str, no: &mut dyn FnMut(Category, String)| {
+        let Some(d) = def.dimensions.iter().find(|d| d.id == id) else {
+            no(
+                Category::ConceptAbsent,
+                format!("{what} names no dimension the ontology defines"),
+            );
+            return None;
+        };
+        if !m.dimensions.iter().any(|x| x == id) {
+            no(
+                Category::MetricUndefined,
+                format!("metric '{}' does not declare dimension '{}'", m.id, d.id),
+            );
+            return None;
+        }
+        match &d.property {
+            SemanticRef::Property { class, property } => Some((class.clone(), property.clone())),
+            _ => {
+                no(
+                    Category::MetricUndefined,
+                    format!("dimension '{}' is not a property", d.id),
+                );
+                None
+            }
+        }
+    };
+    for (i, g) in q.group_by.iter().enumerate() {
+        if let Some((class, property)) = named(format!("group_by[{i}]"), g, &mut no) {
+            keys.push(GroupKey {
+                dimension: g.clone(),
+                class,
+                property,
+            });
+        }
+    }
+    let mut filters = Vec::new();
+    for (i, f) in q.filters.iter().enumerate() {
+        if let Some((class, property)) = named(format!("filters[{i}]"), &f.dimension, &mut no) {
+            filters.push(PlannedFilter {
+                dimension: f.dimension.clone(),
+                class,
+                property,
+                op: f.op,
+                value: f.value.clone(),
+            });
+        }
+    }
+    let exprs: Vec<&MetricExpr> = std::iter::once(&m.expression)
+        .chain(&m.filters)
+        .flat_map(nodes)
+        .collect();
+    let parts: BTreeSet<&str> = exprs
+        .iter()
+        .filter_map(|e| match e {
+            MetricExpr::Metric(r) => Some(r.as_str()),
+            _ => None,
+        })
+        .collect();
+    let body = if parts.is_empty() {
+        base(def, m, &exprs, &keys, &filters, out).map(PlanBody::Base)
+    } else {
+        if exprs
+            .iter()
+            .any(|e| matches!(e, MetricExpr::Property { .. }))
+        {
+            out.insert(finding(
+                Category::MetricUndefined,
+                format!("metric '{}' mixes metric references and properties", m.id),
+            ));
+        }
+        let mut planned = Vec::new();
+        for id in parts {
+            match def.metrics.iter().find(|x| x.id == id) {
+                Some(part) => planned.extend(plan_metric(def, part, q, failing, out)),
+                None => {
+                    out.insert(finding(
+                        Category::MetricUndefined,
+                        format!("metric '{}' refers to no metric '{id}'", m.id),
+                    ));
+                }
+            }
+        }
+        Some(PlanBody::Derived(planned))
+    };
+    let body = body?;
+    (out.len() == before).then(|| MetricPlan {
+        metric: m.id.clone(),
+        digest: policy_digest(&m.to_value()),
+        group_by: keys,
+        filters,
+        time: q.time.clone(),
+        body,
+    })
+}
+
+/// One edge of the join graph: rows of container `from` name one row of container `to`.
+struct Edge<'d> {
+    from: &'d MappingEntry,
+    rel: &'d str,
+    to: &'d MappingEntry,
+    /// The relationship's declared cardinality lets a row name several targets.
+    fans_out: bool,
+}
+
+fn base(
+    def: &OntologyDef,
+    m: &MetricDef,
+    exprs: &[&MetricExpr],
+    keys: &[GroupKey],
+    filters: &[PlannedFilter],
+    out: &mut BTreeSet<Finding>,
+) -> Option<BasePlan> {
+    let grain = match m.grain.as_slice() {
+        [SemanticRef::Class(c)] => c.clone(),
+        _ => {
+            out.insert(finding(
+                Category::MetricUndefined,
+                format!("metric '{}' has no single grain class", m.id),
+            ));
+            return None;
+        }
+    };
+    // every property the metric reads, by class: its expression, filters, time and codes
+    let mut reads: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut read = |c: &str, p: &str| {
+        reads
+            .entry(c.to_string())
+            .or_default()
+            .insert(p.to_string());
+    };
+    for e in exprs {
+        if let MetricExpr::Property { class, property } = e {
+            read(class, property);
+            if let Some(code) = def
+                .property_defs
+                .get(property)
+                .and_then(|p| p.currency_property.as_deref())
+            {
+                read(class, code);
+            }
+        }
+    }
+    if let Some(TimeSemantics {
+        time: SemanticRef::Property { class, property },
+        ..
+    }) = &m.time
+    {
+        read(class, property);
+    }
+    for (c, p) in keys
+        .iter()
+        .map(|k| (&k.class, &k.property))
+        .chain(filters.iter().map(|f| (&f.class, &f.property)))
+    {
+        read(c, p);
+    }
+    reads.entry(grain.clone()).or_default();
+    let mut mapped: BTreeMap<&str, Vec<&MappingEntry>> = BTreeMap::new();
+    for e in &def.mappings {
+        mapped.entry(e.class.as_str()).or_default().push(e);
+    }
+    for v in mapped.values_mut() {
+        v.sort_by(|a, b| a.physical_type.cmp(&b.physical_type));
+    }
+    let before = out.len();
+    let mut containers = BTreeMap::new();
+    for c in reads.keys() {
+        match mapped.get(c.as_str()) {
+            Some(v) => {
+                containers.insert(
+                    c.clone(),
+                    v.iter()
+                        .map(|e| e.physical_type.clone())
+                        .collect::<Vec<_>>(),
+                );
+            }
+            None => {
+                out.insert(finding(
+                    Category::Unmapped,
+                    format!("class '{c}' has no mapping"),
+                ));
+            }
+        }
+    }
+    if out.len() != before {
+        return None;
+    }
+    let edges = edges(def);
+    let mut joins: Vec<Join> = Vec::new();
+    let mut reached: BTreeMap<&str, (&str, &str)> = BTreeMap::new();
+    let mut targets: Vec<(usize, &str, Vec<(&str, &str, &str)>)> = Vec::new();
+    for target in reads.keys().filter(|c| **c != grain) {
+        if let Some(route) = route(&edges, &mapped, &grain, target, out) {
+            targets.push((route.len(), target, route));
+        }
+    }
+    if out.len() != before {
+        return None;
+    }
+    targets.sort();
+    for (_, _, route) in targets {
+        for (from, rel, to) in route {
+            match reached.get(to) {
+                Some(&(f, r)) if (f, r) == (from, rel) => {}
+                Some(_) => {
+                    out.insert(finding(
+                        Category::Ambiguous,
+                        format!("class '{to}' is reached from '{grain}' by two routes"),
+                    ));
+                    return None;
+                }
+                None => {
+                    reached.insert(to, (from, rel));
+                    joins.push(Join {
+                        from: from.to_string(),
+                        relationship: rel.to_string(),
+                        to: to.to_string(),
+                    });
+                }
+            }
+        }
+    }
+    Some(BasePlan {
+        grain,
+        joins,
+        containers,
+        reads,
+    })
+}
+
+/// Every declared link edge between mapped containers, in a fixed order.
+fn edges(def: &OntologyDef) -> Vec<Edge<'_>> {
+    let mut out = Vec::new();
+    for from in &def.mappings {
+        for l in &from.links {
+            for to in def
+                .mappings
+                .iter()
+                .filter(|t| t.physical_type == l.target_type)
+            {
+                let declared = def
+                    .relationship(&l.name, Some(&from.class))
+                    .filter(|r| r.range.as_deref() == Some(to.class.as_str()));
+                if let Some(r) = declared {
+                    out.push(Edge {
+                        from,
+                        rel: l.name.as_str(),
+                        to,
+                        fans_out: matches!(
+                            r.cardinality,
+                            Some(Cardinality::OneToMany | Cardinality::ManyToMany)
+                        ),
+                    });
+                }
+            }
+        }
+    }
+    out.sort_by(|a, b| {
+        (&a.from.physical_type, a.rel, &a.to.physical_type).cmp(&(
+            &b.from.physical_type,
+            b.rel,
+            &b.to.physical_type,
+        ))
+    });
+    out
+}
+
+type Route<'d> = Vec<(&'d str, &'d str, &'d str)>;
+
+/// The one class-level route from `grain` to `target`, taken by every grain container.
+fn route<'d>(
+    edges: &[Edge<'d>],
+    mapped: &BTreeMap<&str, Vec<&'d MappingEntry>>,
+    grain: &str,
+    target: &'d str,
+    out: &mut BTreeSet<Finding>,
+) -> Option<Route<'d>> {
+    let max_depth = mapped.len();
+    let mut chosen: Option<(&str, Route<'d>)> = None;
+    for start in mapped.get(grain).into_iter().flatten() {
+        let mut found: BTreeSet<Route<'d>> = BTreeSet::new();
+        let (mut fanned, mut capped, mut count, mut steps) = (false, false, 0usize, 0usize);
+        // depth-first over containers, never visiting a class twice
+        let mut stack: Vec<(&MappingEntry, Route<'d>, bool)> = vec![(start, Vec::new(), false)];
+        while let Some((at, path, fan)) = stack.pop() {
+            steps += 1;
+            if steps > MAX_STEPS {
+                capped = true;
+                break;
+            }
+            if at.class == target {
+                count += 1;
+                if count > MAX_ROUTES {
+                    capped = true;
+                    break;
+                }
+                if fan {
+                    fanned = true;
+                } else {
+                    found.insert(path);
+                }
+                continue;
+            }
+            if path.len() >= max_depth {
+                continue;
+            }
+            for e in edges.iter().rev().filter(|e| std::ptr::eq(e.from, at)) {
+                let visited = e.to.class == grain || path.iter().any(|(_, _, c)| *c == e.to.class);
+                if !visited {
+                    let mut next = path.clone();
+                    next.push((e.from.class.as_str(), e.rel, e.to.class.as_str()));
+                    stack.push((e.to, next, fan || e.fans_out));
+                }
+            }
+        }
+        let names = |r: &Route| {
+            r.iter()
+                .map(|(_, rel, _)| *rel)
+                .collect::<Vec<_>>()
+                .join(">")
+        };
+        if capped {
+            out.insert(finding(
+                Category::Ambiguous,
+                format!("too many routes lead from '{grain}' to '{target}' to choose one"),
+            ));
+            return None;
+        }
+        let route = match found.len() {
+            1 => found.into_iter().next().expect("one"),
+            0 => {
+                let msg = if fanned || reaches(edges, target, grain) {
+                    format!(
+                        "'{target}' is reached from '{grain}' only along a path that fans out \
+                         (1:N) and would double-count"
+                    )
+                } else {
+                    format!("no declared N:1 relationship leads from '{grain}' to '{target}'")
+                };
+                out.insert(finding(Category::RelationshipMissing, msg));
+                return None;
+            }
+            _ => {
+                let all: Vec<String> = found.iter().map(names).collect();
+                out.insert(finding(
+                    Category::Ambiguous,
+                    format!(
+                        "several routes lead from '{grain}' to '{target}': {}",
+                        all.join(", ")
+                    ),
+                ));
+                return None;
+            }
+        };
+        match &chosen {
+            Some((_, r)) if *r != route => {
+                let first = chosen.as_ref().map(|(c, _)| *c).unwrap_or_default();
+                out.insert(finding(
+                    Category::Ambiguous,
+                    format!(
+                        "containers '{first}' and '{}' reach '{target}' by different routes",
+                        start.physical_type
+                    ),
+                ));
+                return None;
+            }
+            Some(_) => {}
+            None => chosen = Some((start.physical_type.as_str(), route)),
+        }
+    }
+    chosen.map(|(_, r)| r)
+}
+
+/// Whether class `from` reaches class `to` along declared links (the reverse of a fan-out).
+fn reaches(edges: &[Edge], from: &str, to: &str) -> bool {
+    let mut seen = BTreeSet::from([from]);
+    let mut todo = vec![from];
+    while let Some(c) = todo.pop() {
+        for e in edges.iter().filter(|e| e.from.class == c) {
+            if e.to.class == to {
+                return true;
+            }
+            if seen.insert(e.to.class.as_str()) {
+                todo.push(e.to.class.as_str());
+            }
+        }
+    }
+    false
 }

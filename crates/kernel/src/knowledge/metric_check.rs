@@ -26,7 +26,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 const MAX_PRECISION: u32 = 38;
 const DIV_MIN_SCALE: u32 = 6;
-const TIME_GRAINS: [&str; 6] = ["hour", "day", "week", "month", "quarter", "year"];
+pub(crate) const TIME_GRAINS: [&str; 6] = ["hour", "day", "week", "month", "quarter", "year"];
 
 /// What the checker found: codes per metric index, and the type of each metric that checked.
 pub(crate) struct Checked {

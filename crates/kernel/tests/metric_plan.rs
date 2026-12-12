@@ -577,6 +577,159 @@ proptest! {
     }
 }
 
+// ---- seeded fuzz: random class graphs against a brute-force route oracle ----------------------
+
+/// An edge of a random graph: a link from class `from` to class `to`; `declared` says whether
+/// its relationship exists, `fans` whether that relationship's cardinality allows many targets.
+#[derive(Clone, Debug)]
+struct E {
+    from: usize,
+    to: usize,
+    declared: bool,
+    fans: bool,
+}
+
+fn graph_def(n: usize, edges: &[E], dims: &[usize]) -> OntologyDef {
+    let mut d = OntologyDef {
+        namespace: "fuzz".into(),
+        version: "1".into(),
+        ..Default::default()
+    };
+    for c in 0..n {
+        class(&mut d, &format!("C{c}"), &[(&format!("p{c}"), "Text")]);
+        d.mappings
+            .push(mapping(&format!("C{c}"), &format!("s:c{c}"), vec![]));
+    }
+    for (i, e) in edges.iter().enumerate() {
+        let rel = format!("r{i}");
+        d.mappings[e.from]
+            .links
+            .push(link(&rel, "k", &format!("s:c{}", e.to)));
+        if e.declared {
+            let fans = if e.fans {
+                Cardinality::OneToMany
+            } else {
+                Cardinality::ManyToOne
+            };
+            d.insert_relationship(RelDef {
+                cardinality: Some(fans),
+                ..reference(&rel, &format!("C{}", e.from), &format!("C{}", e.to))
+            });
+        }
+    }
+    for c in dims {
+        d.dimensions.push(dimension(
+            &format!("d{c}"),
+            &format!("C{c}"),
+            &format!("p{c}"),
+        ));
+    }
+    let mut m = metric(
+        "m",
+        agg(AggFunc::Count, prop("C0", "p0")),
+        Aggregation::Additive,
+    );
+    m.grain = vec![SemanticRef::Class("C0".into())];
+    m.dimensions = dims.iter().map(|c| format!("d{c}")).collect();
+    m.status = DefinitionStatus::Published;
+    d.metrics.push(m);
+    d
+}
+
+/// Every simple route of declared links from class 0 to `t`: (edge indexes, any fan-out edge).
+fn routes(edges: &[E], t: usize) -> Vec<(Vec<usize>, bool)> {
+    fn go(
+        at: usize,
+        t: usize,
+        edges: &[E],
+        seen: &mut Vec<usize>,
+        path: &mut Vec<usize>,
+        fan: bool,
+        out: &mut Vec<(Vec<usize>, bool)>,
+    ) {
+        if at == t {
+            out.push((path.clone(), fan));
+            return;
+        }
+        for (i, e) in edges.iter().enumerate() {
+            if e.from == at && e.declared && !seen.contains(&e.to) {
+                seen.push(e.to);
+                path.push(i);
+                go(e.to, t, edges, seen, path, fan || e.fans, out);
+                path.pop();
+                seen.pop();
+            }
+        }
+    }
+    let mut out = Vec::new();
+    go(0, t, edges, &mut vec![0], &mut Vec::new(), false, &mut out);
+    out
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 512, rng_seed: proptest::test_runner::RngSeed::Fixed(20261214), ..ProptestConfig::default() })]
+    #[test]
+    fn plans_agree_with_a_brute_force_route_oracle(
+        n in 2usize..6,
+        raw in proptest::collection::vec((0usize..6, 0usize..6, proptest::bool::weighted(0.85), proptest::bool::weighted(0.15)), 0..9),
+        picks in proptest::collection::vec(0usize..6, 0..3),
+    ) {
+        let edges: Vec<E> = raw.into_iter()
+            .map(|(f, t, declared, fans)| E { from: f % n, to: t % n, declared, fans })
+            .filter(|e| e.from != e.to)
+            .collect();
+        let mut dims: Vec<usize> = picks.into_iter().map(|c| c % n).collect();
+        dims.sort_unstable();
+        dims.dedup();
+        let d = graph_def(n, &edges, &dims);
+        let names: Vec<String> = dims.iter().map(|c| format!("d{c}")).collect();
+        let q = ask("m", &names.iter().map(String::as_str).collect::<Vec<_>>());
+        let got = plan(&d, &q);
+        // the oracle: each asked class needs exactly one route without a fan-out edge, and the
+        // routes must agree on how each class is reached
+        let mut want: BTreeSet<Category> = BTreeSet::new();
+        let mut via: std::collections::BTreeMap<usize, usize> = std::collections::BTreeMap::new();
+        for &t in dims.iter().filter(|&&t| t != 0) {
+            let all = routes(&edges, t);
+            let clean: Vec<&Vec<usize>> = all.iter().filter(|(_, f)| !f).map(|(p, _)| p).collect();
+            match clean.as_slice() {
+                [] => { want.insert(Category::RelationshipMissing); }
+                [one] => {
+                    for &i in one.iter() {
+                        if *via.entry(edges[i].to).or_insert(i) != i {
+                            want.insert(Category::Ambiguous);
+                        }
+                    }
+                }
+                _ => { want.insert(Category::Ambiguous); }
+            }
+        }
+        match got {
+            Ok(p) => {
+                prop_assert!(want.is_empty(), "planned, yet the oracle refuses {:?}", want);
+                let b = base(&p);
+                // joins form a tree from the grain, each class once, in an order to follow
+                let mut have = BTreeSet::from(["C0".to_string()]);
+                for j in &b.joins {
+                    prop_assert!(have.contains(&j.from), "{:?} before its source", j);
+                    prop_assert!(have.insert(j.to.clone()), "{} reached twice", j.to);
+                }
+                for c in b.reads.keys() {
+                    prop_assert!(have.contains(c), "{} read but not joined", c);
+                    prop_assert!(b.containers.contains_key(c));
+                }
+            }
+            Err(PlanError::Unanswerable(f)) => {
+                let cats: BTreeSet<Category> = f.iter().map(|f| f.category).collect();
+                // the planner may stop at the first conflict, so it reports a subset
+                prop_assert!(!want.is_empty(), "refused {:?}, yet the oracle plans", f);
+                prop_assert!(cats.is_subset(&want), "planner {:?}, oracle {:?}", cats, want);
+            }
+            Err(e) => prop_assert!(false, "a valid question is never invalid: {:?}", e),
+        }
+    }
+}
+
 #[test]
 fn the_shared_fixture_is_unchanged() {
     // the planner tests build on ontology_shop: its metrics keep their ids and grain
