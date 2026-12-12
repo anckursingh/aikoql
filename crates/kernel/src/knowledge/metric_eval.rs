@@ -351,9 +351,13 @@ impl Session<'_> {
         ev.warnings.clear();
         let mut kept: Vec<&MetricRow> = Vec::with_capacity(rows.len());
         for r in rows {
+            // the first filter that fails decides: a later one is never evaluated on the row
             let mut keep = true;
             for f in &m.filters {
-                keep &= ev.eval(f, Scope::Row(r))? == MetricValue::Bool(true);
+                if ev.eval(f, Scope::Row(r))? != MetricValue::Bool(true) {
+                    keep = false;
+                    break;
+                }
             }
             if keep {
                 kept.push(r);

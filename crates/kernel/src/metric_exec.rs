@@ -246,6 +246,10 @@ pub fn run(
             }
             _ => None,
         });
+        // the question's own filters and window go first: cheap comparisons on the row decide
+        // before the metric's filters convert anything, so a row the question excludes is never
+        // converted (nor fails the query, nor enters the provenance)
+        let own = std::mem::take(&mut m2.filters);
         for f in &n.filters {
             m2.filters.push(compare(
                 cmp(f.op),
@@ -275,6 +279,7 @@ pub fn run(
                 });
             }
         }
+        m2.filters.extend(own);
     }
     let not_fit = |e| match e {
         EvalError::NotChecked(_) => {

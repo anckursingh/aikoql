@@ -4,5 +4,6 @@
   "command": "bash -c CARGO_INCREMENTAL=0 cargo test -q -p aikoql-kernel --test metric_exec",
   "captured_at": "2026-12-12T07:28:59Z",
   "captured_head": "ef63b808c8712db732a83f163cb3e93685833d3d",
-  "exit_code": 101
+  "exit_code": 101,
+  "note": "GREEN: the question's filters and window bounds are placed before the metric's own filters, and Session::evaluate stops at the first failing filter like keeps(). A row the question excludes is never converted: a December row with no covering rate no longer fails a February question, and only the February rate rows enter the provenance. Results are unchanged (filters are a conjunction). The RED log is the failing run of the old order."
 }
