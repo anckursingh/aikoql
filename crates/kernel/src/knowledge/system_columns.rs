@@ -254,7 +254,7 @@ mod tests {
             &["imported", "source:sqlite"],
             &["_score", "_source_row_number", "name"],
         )];
-        let admit = |ty: &str, p: &str| ty == "crm:customers" && p == "_score";
+        let admit = |m: &Metadata, p: &str| m.type_name == "crm:customers" && p == "_score";
         let (def, excluded) = discover_ontology_with(&kos, &admit);
         assert!(def.property_defs.contains_key("_score"));
         assert!(!def.property_defs.contains_key("_source_row_number"));

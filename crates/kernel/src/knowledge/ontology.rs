@@ -1459,11 +1459,12 @@ pub fn discover_ontology(kos: &[KnowledgeObject]) -> OntologyDef {
 }
 
 /// [`discover_ontology`], reporting the system, ingestion and provenance properties it leaves
-/// out (`knowledge::system_columns`, AIKOQL-005). `admit(type, property)` re-admits a reserved
-/// property the operator named.
+/// out (`knowledge::system_columns`, AIKOQL-005). `admit(object metadata, property)` re-admits a
+/// reserved property the operator named; it sees the object's type and tenant, so a re-admission
+/// can be confined to the tenant that owns it.
 pub fn discover_ontology_with(
     kos: &[KnowledgeObject],
-    admit: &dyn Fn(&str, &str) -> bool,
+    admit: &dyn Fn(&Metadata, &str) -> bool,
 ) -> (
     OntologyDef,
     Vec<crate::knowledge::system_columns::ExcludedColumn>,
@@ -1500,7 +1501,7 @@ pub fn discover_ontology_with(
             .unwrap_or("native");
         for (k, v) in &ko.properties {
             let left_out = importer_added(&ko.metadata.tags, k)
-                .or_else(|| reserved(k, kind).filter(|_| !admit(&ko.metadata.type_name, k)));
+                .or_else(|| reserved(k, kind).filter(|_| !admit(&ko.metadata, k)));
             if let Some(reason) = left_out {
                 excluded.insert(ExcludedColumn {
                     source: kind.to_string(),

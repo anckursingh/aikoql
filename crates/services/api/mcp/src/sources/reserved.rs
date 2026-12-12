@@ -53,16 +53,19 @@ pub(crate) fn audit_counts(reply: &J) -> String {
     format!("excluded={} readmitted={}", n("excluded"), n("readmitted"))
 }
 
-/// Discovery over stored objects: does the operator re-admit `property` of the imported type
-/// `<source>:<container>`?
-pub(crate) fn admitted_in_kb() -> impl Fn(&str, &str) -> bool {
+/// Discovery over stored objects: does the operator re-admit `property` of an object of the
+/// imported type `<source>:<container>`? Only the source's own tenant's objects (a global source:
+/// untenanted objects), as `find_source` sees sources.
+pub(crate) fn admitted_in_kb() -> impl Fn(&aikoql_kernel::Metadata, &str) -> bool {
     let sources = super::configured();
-    move |ty: &str, property: &str| {
+    move |m: &aikoql_kernel::Metadata, property: &str| {
         sources.iter().any(|s| {
-            ty.strip_prefix(s.name.as_str())
-                .and_then(|rest| rest.strip_prefix(':'))
-                .and_then(|container| s.admit_reserved.get(container))
-                .is_some_and(|cols| cols.iter().any(|c| c == property))
+            s.tenant.as_deref() == m.tenant.as_deref()
+                && m.type_name
+                    .strip_prefix(s.name.as_str())
+                    .and_then(|rest| rest.strip_prefix(':'))
+                    .and_then(|container| s.admit_reserved.get(container))
+                    .is_some_and(|cols| cols.iter().any(|c| c == property))
         })
     }
 }

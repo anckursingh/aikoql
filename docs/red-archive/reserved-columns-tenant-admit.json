@@ -4,5 +4,6 @@
   "command": "bash -c cargo test -p aikoql --bin aikoql -- sources::reserved::tests::bb16_readmission",
   "captured_at": "2026-12-12T08:10:12Z",
   "captured_head": "0fad5312accc9ed54f646c64b4e47e8e3196a25d",
-  "exit_code": 101
+  "exit_code": 101,
+  "note": "GREEN: discover_ontology_with's admit sees the object's metadata; admitted_in_kb re-admits only when the configured source's tenant equals the object's tenant (a global source: untenanted objects), as find_source sees sources. Before, tenant-a's [sources.admit_reserved] re-admitted _source_record_hash on tenant-b's fab:raw_udyam_unit objects. Found by the advisor review. Mutation check (tenant test removed from the predicate) fails the test."
 }
