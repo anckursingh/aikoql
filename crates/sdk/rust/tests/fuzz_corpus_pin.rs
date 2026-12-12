@@ -283,3 +283,55 @@ fn decode_tools_page_seeded_fuzz() {
         }
     }
 }
+
+/// AIKOQL-001 seeded fuzz: source_args either refuses INVALID_ARGUMENT without repeating the
+/// connection, or sends source_<op> with a reference connection.
+#[test]
+fn source_args_seeded_fuzz() {
+    let mut seed: u64 = 1;
+    let mut next = move || {
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (seed >> 33) as usize
+    };
+    let ops = ["register", "update", "remove", "list", "drop", ""];
+    let conns = [
+        "",
+        "env:X",
+        "file:/s/x",
+        "postgres://u:SECRETCANARY@h/x",
+        "password=SECRETCANARY",
+        " env:X",
+        "ENV:X",
+        "env:",
+        "SECRETCANARY",
+    ];
+    let keys = ["sample_limit", "connection", "name", "x"];
+    for _ in 0..5000 {
+        let op = ops[next() % ops.len()];
+        let mut p = SourceParams {
+            name: ["", "crm"][next() % 2].into(),
+            kind: ["", "sqlite"][next() % 2].into(),
+            connection: conns[next() % conns.len()].into(),
+            tenant: ["", "acme"][next() % 2].into(),
+            ..Default::default()
+        };
+        if next() % 3 == 0 {
+            p.options
+                .insert(keys[next() % keys.len()].into(), json!(next() % 9));
+        }
+        match source_args(op, &p) {
+            Err(e) => assert!(
+                e.code == "INVALID_ARGUMENT" && !e.message.contains("SECRETCANARY"),
+                "{op} {p:?}: {e}"
+            ),
+            Ok((tool, args)) => {
+                assert_eq!(tool, format!("source_{op}"));
+                if let Some(c) = args.get("connection").and_then(Value::as_str) {
+                    assert!(c.starts_with("env:") || c.starts_with("file:"), "{op}: {c}");
+                }
+            }
+        }
+    }
+}

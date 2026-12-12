@@ -504,6 +504,27 @@ export class Client {
     return this.callTool("discover_schema");
   }
 
+  /** Registers a source at runtime (admin only): name, kind and connection are required. The
+   * server tests the connection before it stores anything. */
+  async sourceRegister(p: SourceParams): Promise<unknown> {
+    return this.callTool(...sourceArgs("register", p));
+  }
+
+  /** Changes a registered source; `expected_version` makes a stale update a conflict. */
+  async sourceUpdate(p: SourceParams): Promise<unknown> {
+    return this.callTool(...sourceArgs("update", p));
+  }
+
+  /** Removes a registered source; one an ontology still maps is refused FAILED_PRECONDITION. */
+  async sourceRemove(name: string, tenant?: string): Promise<unknown> {
+    return this.callTool(...sourceArgs("remove", { name, tenant }));
+  }
+
+  /** The scope's sources, configured and registered, without their secrets. */
+  async sourceList(tenant?: string): Promise<unknown> {
+    return this.callTool(...sourceArgs("list", { tenant }));
+  }
+
   /** Returns the server's metrics. */
   async metrics(): Promise<Metrics> {
     const raw = await this.callTool("metrics");
@@ -648,6 +669,49 @@ export function decodeToolsPage(result: unknown): { tools: ToolInfo[]; next: str
 }
 
 /** The names in `required` the listing lacks, in the order asked, each once. */
+/** The fields of a source registration call (AIKOQL-001). Empty strings are left out;
+ * `options` carries the server's other settings (sample_limit, max_containers, timeout_secs,
+ * import_max_rows, profile_max_bytes, exclude, reveal) and may not name a typed field. */
+export interface SourceParams {
+  name?: string;
+  kind?: string;
+  /** A reference: `env:NAME` or `file:/path`. A literal is refused before anything is sent. */
+  connection?: string;
+  tenant?: string;
+  database?: string;
+  expected_version?: number;
+  options?: Record<string, unknown>;
+}
+
+const SOURCE_TYPED = ["name", "kind", "connection", "tenant", "database", "expected_version"] as const;
+
+/** The tool and arguments a typed source call sends. (corpus surface source_args) */
+export function sourceArgs(op: string, p: SourceParams): [string, Record<string, unknown>] {
+  const bad = (why: string) => new McpError("INVALID_ARGUMENT", `source_${op}: ${why}`);
+  if (!["register", "update", "remove", "list"].includes(op)) throw bad("unknown operation");
+  const given = (v: unknown) => v !== undefined && v !== null && v !== "";
+  if (op !== "list" && !given(p.name)) throw bad("name is required");
+  if (op === "register" && !(given(p.kind) && given(p.connection))) throw bad("kind and connection are required");
+  if (given(p.connection) && !(typeof p.connection === "string" && (p.connection.startsWith("env:") || p.connection.startsWith("file:")))) {
+    // the value may be a secret: it is not repeated
+    throw bad("connection must be a reference, env:NAME or file:/path; a literal is not sent");
+  }
+  const options = p.options ?? {};
+  if (Object.keys(options).length > 0 && (op === "remove" || op === "list")) throw bad("takes no options");
+  for (const k of Object.keys(options)) {
+    if ((SOURCE_TYPED as readonly string[]).includes(k)) throw bad(`options may not set ${k}`);
+  }
+  const args: Record<string, unknown> = {};
+  const keep: readonly string[] =
+    op === "register" ? SOURCE_TYPED.slice(0, 5) : op === "update" ? SOURCE_TYPED : op === "remove" ? ["name", "tenant"] : ["tenant"];
+  for (const k of keep) {
+    const v = (p as Record<string, unknown>)[k];
+    if (given(v)) args[k] = v;
+  }
+  Object.assign(args, options);
+  return [`source_${op}`, args];
+}
+
 export function missingTools(listed: ToolInfo[], required: string[]): string[] {
   const have = new Set(listed.map((t) => t.name));
   const missing: string[] = [];

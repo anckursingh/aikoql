@@ -165,3 +165,28 @@ def test_corpus_pin():
             f"case {c['id']} ({c['surface']}): python column drift — "
             f"got {got!r}, want {want!r}"
         )
+
+
+def test_source_args_seeded_fuzz():
+    """AIKOQL-001: source_args either refuses INVALID_ARGUMENT without repeating the connection,
+    or sends source_<op> with a reference connection and no typed key from options."""
+    import random
+    r = random.Random(1)
+    ops = ["register", "update", "remove", "list", "drop", ""]
+    conns = ["", "env:X", "file:/s/x", "postgres://u:SECRETCANARY@h/x", "password=SECRETCANARY",
+             " env:X", "ENV:X", "env:", "SECRETCANARY", None, 7]
+    for _ in range(5000):
+        op = r.choice(ops)
+        fields = {"name": r.choice(["", "crm", None]), "kind": r.choice(["", "sqlite"]),
+                  "connection": r.choice(conns), "tenant": r.choice([None, "acme"])}
+        if r.random() < 0.3:
+            fields["options"] = {r.choice(["sample_limit", "connection", "name", "x"]): r.randrange(9)}
+        try:
+            tool, args = _source_args(op, fields)
+        except McpError as e:
+            assert e.code == "INVALID_ARGUMENT" and "SECRETCANARY" not in str(e) + e.message, (op, fields)
+            continue
+        assert tool == f"source_{op}"
+        c = args.get("connection")
+        assert c is None or c.startswith(("env:", "file:")), (op, c)
+        assert not set(fields.get("options") or {}) & set(_mcp._SOURCE_TYPED)

@@ -20,6 +20,8 @@ defer client.Close()
 
 **Capabilities.** `ListTools` returns the tools the server lists for this session (name, description, input JSON Schema), following `nextCursor` across pages; a cursor that repeats, a listing longer than 256 pages, or a malformed page is an `INTERNAL` error. A server without `tools/list` answers an `*McpError` with `RPCCode == RPCMethodNotFound`, never an empty list. `Preflight(ctx, "remember", "get")` returns the names the server does not list, in the order asked, and calls none of them. A server running the core tool profile does not list tools outside its groups (they can still be called).
 
+**Runtime sources.** `SourceRegister`, `SourceUpdate`, `SourceRemove` and `SourceList` call the admin-only `source_*` tools. A connection is a reference, `env:NAME` or `file:/path`: a literal connection string is refused `INVALID_ARGUMENT` before anything is sent, and the error does not repeat it. Removing a source an ontology still maps is `FAILED_PRECONDITION`. The same calls exist in every SDK (Python `source_register`, TypeScript `sourceRegister`, Java `sourceRegister`, Rust `source_register`), pinned by the corpus surface `source_args`.
+
 - Tests: `AIKOQL_MCP_BIN=$PWD/target/release/aikoql go test -v ./...`
 - Fuzz smokes (8 targets): `go test -fuzz '^Fuzz' -fuzztime 5s .` (one target at a time)
 - License: AGPL-3.0-only

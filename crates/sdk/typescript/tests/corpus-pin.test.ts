@@ -146,3 +146,26 @@ test("the §16 corpus pin", () => {
     assert.deepEqual(got, want, `case ${c.id} (${c.surface}): typescript column drift — got ${JSON.stringify(got)}, want ${JSON.stringify(want)}`);
   }
 });
+
+test("sourceArgs seeded fuzz: a refusal never repeats the connection; a call sends only a reference (AIKOQL-001)", () => {
+  let seed = 1;
+  const next = () => (seed = (seed * 1103515245 + 12345) % 2147483648);
+  const pick = <T,>(xs: T[]): T => xs[next() % xs.length]!;
+  const ops = ["register", "update", "remove", "list", "drop", ""];
+  const conns = ["", "env:X", "file:/s/x", "postgres://u:SECRETCANARY@h/x", "password=SECRETCANARY", " env:X", "ENV:X", "env:", "SECRETCANARY", undefined];
+  for (let i = 0; i < 5000; i++) {
+    const op = pick(ops);
+    const p: Record<string, unknown> = { name: pick(["", "crm", undefined]), kind: pick(["", "sqlite"]), connection: pick(conns), tenant: pick([undefined, "acme"]) };
+    if (next() % 3 === 0) p.options = { [pick(["sample_limit", "connection", "name", "x"])]: next() % 9 };
+    let out: [string, Record<string, unknown>];
+    try {
+      out = sourceArgs(op, p);
+    } catch (e) {
+      assert.ok(e instanceof McpError && e.code === "INVALID_ARGUMENT" && !e.message.includes("SECRETCANARY"), `${op} ${JSON.stringify(p)}`);
+      continue;
+    }
+    assert.equal(out[0], `source_${op}`);
+    const c = out[1].connection;
+    assert.ok(c === undefined || (typeof c === "string" && (c.startsWith("env:") || c.startsWith("file:"))), String(c));
+  }
+});

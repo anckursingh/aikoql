@@ -270,4 +270,33 @@ class CorpusPinTest {
                     "case " + id + " (" + surface + "): java column drift");
         }
     }
+
+    /** AIKOQL-001 seeded fuzz: sourceArgs either refuses INVALID_ARGUMENT without repeating the
+     * connection, or sends source_<op> with a reference connection. */
+    @org.junit.jupiter.api.Test
+    void sourceArgsSeededFuzz() {
+        java.util.Random r = new java.util.Random(1);
+        String[] ops = {"register", "update", "remove", "list", "drop", ""};
+        String[] conns = {"", "env:X", "file:/s/x", "postgres://u:SECRETCANARY@h/x", "password=SECRETCANARY",
+                " env:X", "ENV:X", "env:", "SECRETCANARY", null};
+        String[] names = {"", "crm", null};
+        String[] keys = {"sample_limit", "connection", "name", "x"};
+        for (int i = 0; i < 5000; i++) {
+            String op = ops[r.nextInt(ops.length)];
+            SourceParams p = new SourceParams().name(names[r.nextInt(3)]).kind(r.nextBoolean() ? "sqlite" : "")
+                    .connection(conns[r.nextInt(conns.length)]).tenant(r.nextBoolean() ? "acme" : null);
+            if (r.nextInt(3) == 0) p.option(keys[r.nextInt(keys.length)], r.nextInt(9));
+            Connection.SourceCall call;
+            try {
+                call = Connection.sourceArgs(op, p);
+            } catch (AikoqlException e) {
+                assertEquals("INVALID_ARGUMENT", e.getCode());
+                assertTrue(!e.getMessage().contains("SECRETCANARY"), e.getMessage());
+                continue;
+            }
+            assertEquals("source_" + op, call.tool());
+            Object c = call.arguments().get("connection");
+            assertTrue(c == null || ((String) c).startsWith("env:") || ((String) c).startsWith("file:"), String.valueOf(c));
+        }
+    }
 }

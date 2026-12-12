@@ -11,6 +11,7 @@ import (
 	"math/rand"
 	"os"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -232,5 +233,48 @@ func TestDecodeToolsPageSeededFuzz(t *testing.T) {
 				t.Fatalf("%s: a tool without a name was returned", raw)
 			}
 		}
+	}
+}
+
+// AIKOQL-001: the typed source calls reach the real server's tools. The test server has no
+// [source_registration] allow-list, so a registration is refused there by design.
+func TestRealServerSourceCallsReachTheSourceTools(t *testing.T) {
+	bin := os.Getenv("AIKOQL_MCP_BIN")
+	if bin == "" {
+		t.Skip("AIKOQL_MCP_BIN not set — real-server integration test skipped")
+	}
+	addr, stop := startRealServer(t, bin)
+	defer stop()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	c, err := Dial(ctx, addr, WithToken("s3cret"))
+	if err != nil {
+		t.Fatalf("Dial: %v", err)
+	}
+	defer c.Close()
+	if err := c.Initialize(ctx); err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
+	list, err := c.SourceList(ctx, "")
+	if err != nil {
+		t.Fatalf("SourceList: %v", err)
+	}
+	var sources []any
+	if json.Unmarshal(list, &sources) != nil || sources == nil {
+		t.Fatalf("SourceList answered %s", list)
+	}
+	var me *McpError
+	_, err = c.SourceRegister(ctx, SourceParams{Name: "crm", Kind: "sqlite", Connection: "env:SDK_SOURCE_CRM"})
+	if !errors.As(err, &me) || me.Code != CodeValidationError {
+		t.Fatalf("a registration outside the allow-list: want VALIDATION_ERROR, got %v", err)
+	}
+	_, err = c.SourceRemove(ctx, "no_such_source", "")
+	if !errors.As(err, &me) || me.Code != CodeNotFound {
+		t.Fatalf("removing an unknown source: want NOT_FOUND, got %v", err)
+	}
+	// a literal never leaves the client
+	_, err = c.SourceRegister(ctx, SourceParams{Name: "crm", Kind: "postgres", Connection: "postgres://u:pw@h/x"})
+	if !errors.As(err, &me) || me.Code != CodeInvalidArgument || strings.Contains(err.Error(), "pw@h") {
+		t.Fatalf("a literal connection: want a client-side INVALID_ARGUMENT, got %v", err)
 	}
 }

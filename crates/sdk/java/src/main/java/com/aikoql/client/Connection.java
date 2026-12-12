@@ -550,6 +550,77 @@ public final class Connection implements AutoCloseable {
         return callTool("discover_schema", null, dl);
     }
 
+    /** Registers a source at runtime (admin only): name, kind and connection are required. The
+     * server tests the connection before it stores anything (AIKOQL-001). */
+    public Json.Value sourceRegister(SourceParams p, Deadline dl) throws AikoqlException {
+        SourceCall c = sourceArgs("register", p);
+        return callTool(c.tool(), c.arguments(), dl);
+    }
+
+    /** Changes a registered source; an expected version makes a stale update a conflict. */
+    public Json.Value sourceUpdate(SourceParams p, Deadline dl) throws AikoqlException {
+        SourceCall c = sourceArgs("update", p);
+        return callTool(c.tool(), c.arguments(), dl);
+    }
+
+    /** Removes a registered source; one an ontology still maps is refused FAILED_PRECONDITION. */
+    public Json.Value sourceRemove(String name, String tenant, Deadline dl) throws AikoqlException {
+        SourceCall c = sourceArgs("remove", new SourceParams().name(name).tenant(tenant));
+        return callTool(c.tool(), c.arguments(), dl);
+    }
+
+    /** The scope's sources, configured and registered, without their secrets. */
+    public Json.Value sourceList(String tenant, Deadline dl) throws AikoqlException {
+        SourceCall c = sourceArgs("list", new SourceParams().tenant(tenant));
+        return callTool(c.tool(), c.arguments(), dl);
+    }
+
+    /** The tool and arguments of a typed source call. */
+    record SourceCall(String tool, Map<String, Object> arguments) {}
+
+    private static final List<String> SOURCE_TYPED =
+            List.of("name", "kind", "connection", "tenant", "database", "expected_version");
+
+    /** The tool and arguments a typed source call sends. A connection is a reference, env:NAME
+     * or file:/path: a literal is refused INVALID_ARGUMENT before anything is sent, and the error
+     * does not repeat it. (corpus surface source_args) */
+    static SourceCall sourceArgs(String op, SourceParams p) {
+        String tool = "source_" + op;
+        java.util.function.Function<String, AikoqlException> bad =
+                why -> AikoqlException.invalidArgument(tool + ": " + why);
+        if (!List.of("register", "update", "remove", "list").contains(op)) {
+            throw bad.apply("unknown operation");
+        }
+        if (!op.equals("list") && !given(p.name)) throw bad.apply("name is required");
+        if (op.equals("register") && !(given(p.kind) && given(p.connection))) {
+            throw bad.apply("kind and connection are required");
+        }
+        if (given(p.connection) && !(p.connection.startsWith("env:") || p.connection.startsWith("file:"))) {
+            throw bad.apply("connection must be a reference, env:NAME or file:/path; a literal is not sent");
+        }
+        if (!p.options.isEmpty() && (op.equals("remove") || op.equals("list"))) {
+            throw bad.apply("takes no options");
+        }
+        for (String k : p.options.keySet()) {
+            if (SOURCE_TYPED.contains(k)) throw bad.apply("options may not set " + k);
+        }
+        Map<String, Object> args = new LinkedHashMap<>();
+        boolean full = op.equals("register") || op.equals("update");
+        if (given(p.name)) args.put("name", p.name);
+        if (full && given(p.kind)) args.put("kind", p.kind);
+        if (full && given(p.connection)) args.put("connection", p.connection);
+        if (given(p.tenant)) args.put("tenant", p.tenant);
+        if (full && given(p.database)) args.put("database", p.database);
+        if (op.equals("update") && p.expectedVersion != null) args.put("expected_version", p.expectedVersion);
+        if (op.equals("list")) args.remove("name");
+        args.putAll(p.options);
+        return new SourceCall(tool, args);
+    }
+
+    private static boolean given(String s) {
+        return s != null && !s.isEmpty();
+    }
+
     /** Returns the server's metrics. */
     public Json.Value metrics(Deadline dl) throws AikoqlException {
         return callTool("metrics", null, dl);

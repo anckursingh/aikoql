@@ -185,6 +185,39 @@ def missing_tools(listed, required):
     return missing
 
 
+_SOURCE_TYPED = ("name", "kind", "connection", "tenant", "database", "expected_version")
+
+
+def source_args(op: str, fields: dict):
+    """The tool and arguments a typed source_* call sends (AIKOQL-001; corpus surface
+    source_args). A connection is a reference, env:NAME or file:/path: a literal is refused
+    INVALID_ARGUMENT here, before anything is sent, and the error does not repeat it."""
+    def bad(why):
+        return McpError(code="INVALID_ARGUMENT", message=f"source_{op}: {why}",
+                        suggestion="Name the secret by reference: env:NAME or file:/path.")
+    if op not in ("register", "update", "remove", "list"):
+        raise bad("unknown operation")
+    f = {k: v for k, v in fields.items() if v is not None and v != ""}
+    if op != "list" and not f.get("name"):
+        raise bad("name is required")
+    if op == "register" and not (f.get("kind") and f.get("connection")):
+        raise bad("kind and connection are required")
+    conn = f.get("connection")
+    if conn is not None and not (isinstance(conn, str) and conn.startswith(("env:", "file:"))):
+        raise bad("connection must be a reference, env:NAME or file:/path; a literal is not sent")
+    options = f.get("options") or {}
+    if options and op in ("remove", "list"):
+        raise bad("takes no options")
+    for k in options:
+        if k in _SOURCE_TYPED:
+            raise bad(f"options may not set {k}")
+    keep = {"register": _SOURCE_TYPED[:5], "update": _SOURCE_TYPED,
+            "remove": ("name", "tenant"), "list": ("tenant",)}[op]
+    args = {k: f[k] for k in keep if k in f}
+    args.update(options)
+    return f"source_{op}", args
+
+
 def decode_session_identity(result: dict) -> Optional[dict]:
     """The session identity an initialize result (``_meta.session``) or a session/init result
     (``session``) reports — agent_id, run_id, tenant, roles, identity_source (SDK-07); None when
@@ -635,6 +668,32 @@ class McpClient:
 
     def discover_schema(self) -> dict:
         return self.call_tool("discover_schema", {})
+
+    def source_register(self, name: str, kind: str, connection: str,
+                        tenant: Optional[str] = None, database: Optional[str] = None,
+                        **options) -> dict:
+        """Register a source at runtime (admin only). ``connection`` is env:NAME or file:/path;
+        the server tests it before storing anything. ``options``: sample_limit, max_containers,
+        timeout_secs, import_max_rows, profile_max_bytes, exclude, reveal."""
+        return self.call_tool(*source_args("register", {
+            "name": name, "kind": kind, "connection": connection, "tenant": tenant,
+            "database": database, "options": options}))
+
+    def source_update(self, name: str, connection: Optional[str] = None,
+                      tenant: Optional[str] = None, database: Optional[str] = None,
+                      expected_version: Optional[int] = None, **options) -> dict:
+        """Change a registered source; ``expected_version`` makes a stale update a conflict."""
+        return self.call_tool(*source_args("update", {
+            "name": name, "connection": connection, "tenant": tenant, "database": database,
+            "expected_version": expected_version, "options": options}))
+
+    def source_remove(self, name: str, tenant: Optional[str] = None) -> dict:
+        """Remove a registered source; one an ontology still maps is refused FAILED_PRECONDITION."""
+        return self.call_tool(*source_args("remove", {"name": name, "tenant": tenant}))
+
+    def source_list(self, tenant: Optional[str] = None) -> dict:
+        """The scope's sources, configured and registered, without their secrets."""
+        return self.call_tool(*source_args("list", {"tenant": tenant}))
 
     def decide(self, koid: str, decision: str, rationale: str = "",
                confidence: float = 1.0) -> dict:

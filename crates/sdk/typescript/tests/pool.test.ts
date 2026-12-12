@@ -336,3 +336,41 @@ test(
     assert.equal(id?.identity_source, "token");
   },
 );
+
+test(
+  "the typed source calls reach the server's source tools (AIKOQL-001)",
+  {
+    skip:
+      process.env.AIKOQL_MCP_BIN === undefined
+        ? "AIKOQL_MCP_BIN not set — real-server integration test skipped"
+        : false,
+  },
+  async (t) => {
+    const probe = net.createServer();
+    await new Promise<void>((resolve, reject) => {
+      probe.once("error", reject);
+      probe.listen(0, "127.0.0.1", resolve);
+    });
+    const port = (probe.address() as net.AddressInfo).port;
+    await new Promise<void>((resolve) => probe.close(() => resolve()));
+    const addr = `127.0.0.1:${port}`;
+    const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "srcreg-test-"));
+    t.after(() => {
+      void fs.promises.rm(dir, { recursive: true, force: true }).catch(() => {});
+    });
+    const stop = await startRealServerOn(process.env.AIKOQL_MCP_BIN!, addr, path.join(dir, "kb"));
+    t.after(stop);
+    const c = await Client.dial(addr);
+    t.after(() => c.close().catch(() => {}));
+    c.withToken("s3cret");
+    await c.initialize();
+    assert.ok(Array.isArray(await c.sourceList()));
+    // the test server has no [source_registration] allow-list: refused there by design
+    await assert.rejects(c.sourceRegister({ name: "crm", kind: "sqlite", connection: "env:SDK_SOURCE_CRM" }), (e: unknown) =>
+      e instanceof McpError && e.code === "VALIDATION_ERROR");
+    await assert.rejects(c.sourceRemove("no_such_source"), (e: unknown) => e instanceof McpError && e.code === "NOT_FOUND");
+    // a literal never leaves the client, and the error does not repeat it
+    await assert.rejects(c.sourceRegister({ name: "crm", kind: "postgres", connection: "postgres://u:pw@h/x" }), (e: unknown) =>
+      e instanceof McpError && e.code === "INVALID_ARGUMENT" && !String(e.message).includes("pw@h"));
+  },
+);

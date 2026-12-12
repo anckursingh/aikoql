@@ -4,5 +4,6 @@
   "command": "bash -c (cd crates/sdk/go && go test -count=1 -run TestCorpusPin .); (python3 -m pytest -q crates/sdk/python/tests/test_corpus_pin.py || /private/tmp/claude-501/-Users-pukku-coding-aikoql--claude-worktrees-feature-enterprise-tiers/ea015b83-c5f1-4c50-a55a-4cc452ed6780/scratchpad/aikoql001-only/venv/bin/python -m pytest -q crates/sdk/python/tests/test_corpus_pin.py); (cd crates/sdk/typescript && node --test tests/corpus-pin.test.ts); (cd crates/sdk/java && mvn -B -q -Dtest=CorpusPinTest -Dsurefire.failIfNoSpecifiedTests=false test); cargo test -p aikoql-sdk --test fuzz_corpus_pin",
   "captured_at": "2026-12-12T08:45:36Z",
   "captured_head": "757f79bd0e3b59a3c42b2409975877da7f3cb1cd",
-  "exit_code": 101
+  "exit_code": 101,
+  "note": "RED: the corpus gained the source_args surface (corp-g01..g15) and a FAILED_PRECONDITION envelope (corp-t14); every SDK pin listed them and called a source-args builder none had (Go undefined, Python AttributeError, TS missing export, Java cannot find symbol, Rust unresolved import). GREEN: each SDK has the pure builder (Go sourceArgs, Python source_args, TS sourceArgs, Java Connection.sourceArgs, Rust fuzz::source_args) and typed source register/update/remove/list methods on it; all five columns hold, corp-t14 passes through as FAILED_PRECONDITION in all five. Real-server tests in all five (Rust over MCP and native), seeded fuzz of the builder in all five. Mutations killed: Go/Python literal-connection check off, Rust options-may-set-typed-key."
 }
