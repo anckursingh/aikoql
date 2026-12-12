@@ -67,14 +67,27 @@ fn serve() -> common::Server {
     srv
 }
 
-/// The argument a 400 INVALID_ARGUMENT names, if `out` is one.
-fn refused_argument(out: &str) -> Option<String> {
+/// The argument a 400 INVALID_ARGUMENT refused, if `out` is one: named when declared, else the one
+/// `sent` outside the "it takes" list.
+fn refused_argument(out: &str, sent: &J) -> Option<String> {
     let msg = serde_json::from_str::<J>(out).ok()?["error"]
         .as_str()?
         .to_string();
     let rest = msg.strip_prefix("INVALID_ARGUMENT: ")?;
-    let name = rest.split_once("argument '")?.1.split('\'').next()?;
-    Some(name.to_string())
+    // a declared argument of the wrong type or value is named
+    if let Some((_, after)) = rest.split_once("argument '") {
+        return after.split('\'').next().map(str::to_string);
+    }
+    // an undeclared one is not (it is the caller's text): the reply lists what the tool takes, and
+    // the refused argument is one sent outside that list (identity arguments are always allowed)
+    let takes = rest.split_once("(it takes: ")?.1.trim_end_matches(')');
+    let takes: Vec<&str> = takes.split(", ").collect();
+    sent.as_object()?
+        .keys()
+        .find(|k| {
+            !takes.contains(&k.as_str()) && !["subject", "roles", "tenant"].contains(&k.as_str())
+        })
+        .cloned()
 }
 
 /// (status, body) of one request.
@@ -438,7 +451,9 @@ fn no_live_http_route_serves_a_value_a_rule_hides() {
         let mut out = call(method, path, route, &req_body);
         // AIKOQL-003: the shared body carries arguments a route's tool does not declare; drop
         // the one refused and send again
-        while let Some(arg) = refused_argument(&out) {
+        while let Some(arg) =
+            refused_argument(&out, &serde_json::from_str(&req_body).unwrap_or(J::Null))
+        {
             let mut b: J = serde_json::from_str(&req_body).unwrap();
             assert!(
                 b.as_object_mut().unwrap().remove(&arg).is_some(),
