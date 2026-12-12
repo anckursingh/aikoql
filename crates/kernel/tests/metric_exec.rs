@@ -282,40 +282,88 @@ fn publish_as(
     expected_version: u64,
     def: &OntologyDef,
 ) -> (OntologyDef, (KOID, u64)) {
-    use aikoql_kernel::knowledge::governance::{DecisionInput, Publication};
     let admin = KnowledgeContext::new(Subject::with_roles("alice", &["admin"]));
-    let p = k
-        .publish_ontology(Publication {
-            context: admin.clone(),
-            koid,
-            expected_version,
-            metadata: Metadata {
-                type_name: aikoql_kernel::knowledge::ontology::ONTOLOGY_TYPE.into(),
-                tenant: tenant.map(String::from),
-                schema_version: 1,
-                tags: vec![],
-            },
-            properties: def.to_property_map(),
-            security: None,
-            note: None,
-            decision: DecisionInput {
-                kind: "publish".into(),
-                policy: "direct".into(),
-                policy_version: 1,
-                rationale: Some("metric tests".into()),
-                evidence: vec![],
-                evidence_versions: Default::default(),
-                expected_policy_generation: None,
-                proposal: None,
-            },
-            dependents: vec![],
-            dependents_truncated: false,
-            rolled_back_from: None,
-            idempotency_key: None,
-        })
-        .expect("published");
+    let p = try_publish(k, tenant, koid, expected_version, def).expect("published");
     let ko = k.get(admin, &p.koid).unwrap();
     (OntologyDef::from_ko(&ko).unwrap(), (p.koid, p.version))
+}
+
+fn try_publish(
+    k: &Kernel,
+    tenant: Option<&str>,
+    koid: Option<KOID>,
+    expected_version: u64,
+    def: &OntologyDef,
+) -> KResult<aikoql_kernel::knowledge::governance::Published> {
+    use aikoql_kernel::knowledge::governance::{DecisionInput, Publication};
+    let admin = KnowledgeContext::new(Subject::with_roles("alice", &["admin"]));
+    k.publish_ontology(Publication {
+        context: admin.clone(),
+        koid,
+        expected_version,
+        metadata: Metadata {
+            type_name: aikoql_kernel::knowledge::ontology::ONTOLOGY_TYPE.into(),
+            tenant: tenant.map(String::from),
+            schema_version: 1,
+            tags: vec![],
+        },
+        properties: def.to_property_map(),
+        security: None,
+        note: None,
+        decision: DecisionInput {
+            kind: "publish".into(),
+            policy: "direct".into(),
+            policy_version: 1,
+            rationale: Some("metric tests".into()),
+            evidence: vec![],
+            evidence_versions: Default::default(),
+            expected_policy_generation: None,
+            proposal: None,
+        },
+        dependents: vec![],
+        dependents_truncated: false,
+        rolled_back_from: None,
+        idempotency_key: None,
+    })
+}
+
+/// Red team F4: publication refuses a derived metric nested past the bound (ONT-GRAPH-003), and
+/// accepts one at it.
+#[test]
+fn publication_refuses_a_derived_metric_nested_past_the_bound() {
+    let chain = |n: usize| {
+        let mut d = shop_b();
+        let mut m = metric(
+            "c1",
+            agg(
+                aikoql_kernel::knowledge::metric::AggFunc::Count,
+                prop("Order", "status"),
+            ),
+            Aggregation::Additive,
+        );
+        m.status = DefinitionStatus::Published;
+        m.time = ontology_shop::timed("Order", "placed_at");
+        d.metrics.push(m);
+        for i in 2..=n {
+            let mut m = metric(
+                &format!("c{i}"),
+                MetricExpr::Arith {
+                    op: aikoql_kernel::knowledge::metric::ArithOp::Add,
+                    left: Box::new(MetricExpr::Metric(format!("c{}", i - 1))),
+                    right: Box::new(MetricExpr::Metric(format!("c{}", i - 1))),
+                },
+                Aggregation::Derived,
+            );
+            m.status = DefinitionStatus::Published;
+            m.on_empty = Some(OnEmpty::Zero);
+            d.metrics.push(m);
+        }
+        d
+    };
+    let k = mk();
+    let refused = try_publish(&k, None, None, 0, &chain(65)).expect_err("65 deep");
+    assert!(refused.to_string().contains("ONT-GRAPH-003"), "{refused}");
+    try_publish(&k, None, None, 0, &chain(64)).expect("64 deep");
 }
 
 /// The ontology an answer names is the stored version its definition was read from, in the

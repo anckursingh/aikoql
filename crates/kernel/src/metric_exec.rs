@@ -131,7 +131,10 @@ pub struct Answer {
 /// What an answer was computed from, so it can be reproduced and audited.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Provenance {
-    /// The ontology object the definitions came from, as the caller named it in [`Context`].
+    /// The ontology object and version the definitions came from, checked before any row read:
+    /// stored in the caller's scope with exactly these definitions, and the version the
+    /// kernel's active-version record named at the snapshot. `None` when the caller named none:
+    /// the definitions were the caller's own, unverified, and the answer names no ontology.
     pub ontology: Option<(KOID, u64)>,
     /// Every metric the answer computed, with the digest of its definition, by id.
     pub metrics: Vec<(String, String)>,
