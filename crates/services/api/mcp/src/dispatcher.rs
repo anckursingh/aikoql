@@ -23,8 +23,23 @@ use crate::tool_registry::*;
 use crate::transport::{run_with_timeout, SHUTDOWN_FLAG};
 use aikoql_storage_v2::engine::StorageAdminApi;
 
-/// A network call that named another tenant than its token's: ACCESS_DENIED, as REST's 403.
-fn refuse_tenant(stdout: &Arc<Mutex<impl Write + Send + 'static>>, id: &Option<J>, message: &str) {
+/// A network call that named another tenant than its token's: ACCESS_DENIED, as REST's 403. Every
+/// refusal is audited here, once, whichever method `what` names (a tool, or the method itself).
+fn refuse_tenant(
+    stdout: &Arc<Mutex<impl Write + Send + 'static>>,
+    id: &Option<J>,
+    message: &str,
+    db_path: &str,
+    session: &McpSession,
+    what: &str,
+) {
+    crate::audit::audit_log(
+        db_path,
+        &session.agent_id,
+        what,
+        "denied:tenant",
+        &format!("ACCESS_DENIED: {message}"),
+    );
     if let Some(id) = id {
         let frame = crate::protocol::coded_err_frame(id, -32001, "ACCESS_DENIED", message);
         write_frame(&mut *stdout.lock().unwrap(), frame); // justified: Mutex poison is unrecoverable
@@ -158,7 +173,9 @@ pub(crate) fn handle_message(
             // R9/PRR-2: session identity; a network call naming another tenant is refused
             let params = match inject_for_session(&params, session) {
                 Ok(p) => p,
-                Err(message) => return refuse_tenant(stdout, &id, &message),
+                Err(message) => {
+                    return refuse_tenant(stdout, &id, &message, db_path, session, method)
+                }
             };
             let k = k.clone(); // P5-M11: the worker owns its kernel handle
             let result = run_with_timeout(request_timeout_secs, move |token| {
@@ -214,7 +231,9 @@ pub(crate) fn handle_message(
             // R9/PRR-2: session identity; a network call naming another tenant is refused
             let params = match inject_for_session(&params, session) {
                 Ok(p) => p,
-                Err(message) => return refuse_tenant(stdout, &id, &message),
+                Err(message) => {
+                    return refuse_tenant(stdout, &id, &message, db_path, session, method)
+                }
             };
             let query = params.get("query").and_then(|q| q.as_str()).unwrap_or("");
             let subject = params
@@ -339,14 +358,7 @@ pub(crate) fn handle_message(
             let args = params.get("arguments").cloned().unwrap_or(J::Null);
             // a foreign tenant is refused first, whatever else is wrong with the call, and audited
             if let Err(message) = crate::session::refuse_foreign_tenant(&args, session) {
-                crate::audit::audit_log(
-                    db_path.as_ref(),
-                    &session.agent_id,
-                    &name,
-                    "denied:tenant",
-                    &format!("ACCESS_DENIED: {message}"),
-                );
-                return refuse_tenant(stdout, &id, &message);
+                return refuse_tenant(stdout, &id, &message, db_path, session, &name);
             }
             // AIKOQL-003: what the client sent, checked before the session adds its identity; an
             // unknown tool is left to call_tool (UNKNOWN_TOOL)
@@ -366,7 +378,9 @@ pub(crate) fn handle_message(
             }
             let args = match inject_for_session(&args, session) {
                 Ok(a) => a,
-                Err(message) => return refuse_tenant(stdout, &id, &message),
+                Err(message) => {
+                    return refuse_tenant(stdout, &id, &message, db_path, session, &name)
+                }
             };
             let span = info_span!("tool_call", tool = %name);
             let groups_before = session.tool_groups.len();
@@ -450,7 +464,7 @@ pub(crate) fn handle_message(
             let params = msg.get("params").cloned().unwrap_or(J::Null);
             if let Err(message) = crate::session::refuse_foreign_tenant(&params, session) {
                 drop(out); // refuse_tenant takes the lock itself
-                return refuse_tenant(stdout, &id, &message);
+                return refuse_tenant(stdout, &id, &message, db_path, session, method);
             }
             let result = crate::resources::resources_read(k, session, &params);
             if let Some(id) = id {
@@ -498,7 +512,9 @@ pub(crate) fn handle_message(
             // R9/PRR-2: session identity; a network call naming another tenant is refused
             let params = match inject_for_session(&params, session) {
                 Ok(p) => p,
-                Err(message) => return refuse_tenant(stdout, &id, &message),
+                Err(message) => {
+                    return refuse_tenant(stdout, &id, &message, db_path, session, method)
+                }
             };
             let result = koql_subscribe(k, sub_ids, stdout, &params, &sub_scope(session));
             let mut out = stdout.lock().unwrap(); // justified: Mutex poison is unrecoverable
@@ -533,7 +549,7 @@ pub(crate) fn handle_message(
             let params = msg.get("params").cloned().unwrap_or(J::Null);
             if let Err(message) = crate::session::refuse_foreign_tenant(&params, session) {
                 drop(out); // refuse_tenant takes the lock itself
-                return refuse_tenant(stdout, &id, &message);
+                return refuse_tenant(stdout, &id, &message, db_path, session, method);
             }
             let result = crate::prompts::prompts_get(k, session, &params);
             if let Some(id) = id {

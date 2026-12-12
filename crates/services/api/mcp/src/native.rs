@@ -166,8 +166,23 @@ fn pump_native_chunks(
     );
 }
 
-/// A native call that named another tenant than its token's: ACCESS_DENIED, as REST's 403.
-fn refuse_tenant(writer: &Writer, request_id: u64, message: &str) {
+/// A native call that named another tenant than its token's: ACCESS_DENIED, as REST's 403. Every
+/// refusal is audited here, once, under the tool or message class `what` names.
+fn refuse_tenant(
+    writer: &Writer,
+    request_id: u64,
+    message: &str,
+    db_path: &str,
+    agent: &str,
+    what: &str,
+) {
+    audit_log(
+        db_path,
+        agent,
+        what,
+        "denied:tenant",
+        &format!("ACCESS_DENIED: {message}"),
+    );
     respond(
         writer,
         request_id,
@@ -406,14 +421,14 @@ pub(crate) fn handle_native_client(
                 }
                 // a foreign tenant is refused first, whatever else is wrong with the call, and audited
                 if let Err(message) = crate::session::refuse_foreign_tenant(&args, &session) {
-                    audit_log(
-                        db_path.as_ref(),
+                    refuse_tenant(
+                        &writer,
+                        header.request_id,
+                        &message,
+                        &db_path,
                         &session.agent_id,
                         &tool,
-                        "denied:tenant",
-                        &format!("ACCESS_DENIED: {message}"),
                     );
-                    refuse_tenant(&writer, header.request_id, &message);
                     continue;
                 }
                 // AIKOQL-003: the client's own arguments, checked before the session's identity
@@ -431,7 +446,14 @@ pub(crate) fn handle_native_client(
                 let args = match inject_for_session(&args, &session) {
                     Ok(a) => a,
                     Err(message) => {
-                        refuse_tenant(&writer, header.request_id, &message);
+                        refuse_tenant(
+                            &writer,
+                            header.request_id,
+                            &message,
+                            &db_path,
+                            &session.agent_id,
+                            &tool,
+                        );
                         continue;
                     }
                 };
@@ -468,7 +490,14 @@ pub(crate) fn handle_native_client(
             nat::PREPARE => {
                 let prep: J = serde_json::from_slice(&payload).unwrap_or(J::Null);
                 if let Err(message) = crate::session::refuse_foreign_tenant(&prep, &session) {
-                    refuse_tenant(&writer, header.request_id, &message);
+                    refuse_tenant(
+                        &writer,
+                        header.request_id,
+                        &message,
+                        &db_path,
+                        &session.agent_id,
+                        "native:PREPARE",
+                    );
                     continue;
                 }
                 let query = prep
@@ -491,7 +520,14 @@ pub(crate) fn handle_native_client(
                 ) {
                     Ok(a) => a,
                     Err(message) => {
-                        refuse_tenant(&writer, header.request_id, &message);
+                        refuse_tenant(
+                            &writer,
+                            header.request_id,
+                            &message,
+                            &db_path,
+                            &session.agent_id,
+                            "native:QUERY",
+                        );
                         continue;
                     }
                 };
@@ -618,7 +654,14 @@ pub(crate) fn handle_native_client(
                 ) {
                     Ok(a) => a,
                     Err(message) => {
-                        refuse_tenant(&writer, header.request_id, &message);
+                        refuse_tenant(
+                            &writer,
+                            header.request_id,
+                            &message,
+                            &db_path,
+                            &session.agent_id,
+                            tool,
+                        );
                         continue;
                     }
                 };
