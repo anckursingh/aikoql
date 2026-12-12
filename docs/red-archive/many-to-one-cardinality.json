@@ -4,5 +4,6 @@
   "command": "bash -c rc=0; cargo test -q -p aikoql-kernel --lib edge_cardinality_many_to_one || rc=1; cargo test -q -p aikoql-kernel --test conformance t06w || rc=1; cargo test -q -p aikoql --bin aikoql a_many_to_one_link_needs || rc=1; exit $rc",
   "captured_at": "2026-12-12T02:41:29Z",
   "captured_head": "952b613029945c202696f24d2af286375c00f188",
-  "exit_code": 1
+  "exit_code": 1,
+  "note": "GREEN (PR 11 C2 prerequisite, advisor 2026-12-12): Cardinality::ManyToOne is stored as \"N:1\" and decoded strictly (the refusal lists 1:1, 1:N, N:1, N:M; codec fixture in ontology_codec_strict). Write time, on remember and transact: a source holds at most one edge of an N:1 relationship (the 1:1 outbound rule); unlike 1:1 and 1:N there is no inbound exclusivity, so many sources share a target. Mapping check: an N:1 link, like a 1:1 one, needs a unique target column (ONT-REL-005, summary updated in the catalogue and ONTOLOGY-DEFINITIONS). The metric planner reads N:1 as a join that never fans out."
 }

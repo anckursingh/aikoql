@@ -107,6 +107,7 @@ impl Cardinality {
         match s {
             "1:1" => Some(Cardinality::OneToOne),
             "1:N" => Some(Cardinality::OneToMany),
+            "N:1" => Some(Cardinality::ManyToOne),
             "N:M" => Some(Cardinality::ManyToMany),
             _ => None,
         }
@@ -859,7 +860,7 @@ impl OntologyDef {
                 None => None,
                 Some(c) => Some(Cardinality::from_str(&c).ok_or_else(|| {
                     KError::InvalidObject(format!(
-                        "{what} cardinality: expected one of 1:1, 1:N, N:M"
+                        "{what} cardinality: expected one of 1:1, 1:N, N:1, N:M"
                     ))
                 })?),
             };

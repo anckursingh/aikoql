@@ -313,8 +313,13 @@ impl Schemas {
                         codes.insert("ONT-MAP-003");
                     }
                     Ok(true) => {
+                        // a 1:1 or N:1 row links to the one target its key names
                         let one_to_one = def.relationships.values().any(|r| {
-                            r.name == l.name && r.cardinality == Some(Cardinality::OneToOne)
+                            r.name == l.name
+                                && matches!(
+                                    r.cardinality,
+                                    Some(Cardinality::OneToOne | Cardinality::ManyToOne)
+                                )
                         });
                         if one_to_one && !unique(&found, &l.target_column) {
                             codes.insert("ONT-REL-005");

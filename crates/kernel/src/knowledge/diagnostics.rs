@@ -417,7 +417,7 @@ pub const DIAGNOSTIC_CODES: &[DiagnosticCode] = &[
         code: "ONT-REL-005",
         area: "REL",
         severity: Severity::Warning,
-        summary: "a one-to-one link's target column is not unique, so one row may link to several",
+        summary: "a one-to-one or many-to-one link's target column is not unique, so one row may link to several",
         remediation: "link by a unique column of the target, or declare the relationship one-to-many",
     },
     DiagnosticCode {

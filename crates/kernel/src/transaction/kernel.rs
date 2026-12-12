@@ -2977,6 +2977,7 @@ impl Kernel {
                     }
                     let is_one_to_one = rel_def.cardinality == Some(Cardinality::OneToOne);
                     let is_one_to_many = rel_def.cardinality == Some(Cardinality::OneToMany);
+                    let is_many_to_one = rel_def.cardinality == Some(Cardinality::ManyToOne);
 
                     // 1:1 and 1:N: each target can only be referenced once for
                     // this relationship type (inbound exclusivity).
@@ -2998,11 +2999,13 @@ impl Kernel {
                     // Outbound-side checks: run once per unique rel_type.
                     if checked_outbound.insert(rel.rel_type.clone()) {
                         let req_count = *req_rel_counts.get(&rel.rel_type).unwrap_or(&0);
-                        // 1:1: source can only emit one relationship of this type.
-                        if is_one_to_one && req_count > 1 {
+                        // 1:1 and N:1: source can only emit one relationship of this type.
+                        if (is_one_to_one || is_many_to_one) && req_count > 1 {
                             return Err(KError::InvalidObject(format!(
-                                "1:1 cardinality violated: {} '{}' relationships in request (max 1)",
-                                req_count, rel.rel_type
+                                "{} cardinality violated: {} '{}' relationships in request (max 1)",
+                                if is_one_to_one { "1:1" } else { "N:1" },
+                                req_count,
+                                rel.rel_type
                             )));
                         }
                         // User-defined max_count on outbound relationships.
@@ -4401,6 +4404,7 @@ impl Kernel {
                         }
                         let is_one_to_one = rel_def.cardinality == Some(Cardinality::OneToOne);
                         let is_one_to_many = rel_def.cardinality == Some(Cardinality::OneToMany);
+                        let is_many_to_one = rel_def.cardinality == Some(Cardinality::ManyToOne);
 
                         // 1:1 and 1:N: inbound exclusivity across storage + batch.
                         if is_one_to_one || is_one_to_many {
@@ -4423,10 +4427,12 @@ impl Kernel {
                         // Outbound-side checks: run once per unique rel_type per op.
                         if checked_outbound.insert(rel.rel_type.clone()) {
                             let req_count = *req_rel_counts.get(&rel.rel_type).unwrap_or(&0);
-                            if is_one_to_one && req_count > 1 {
+                            if (is_one_to_one || is_many_to_one) && req_count > 1 {
                                 return Err(KError::InvalidObject(format!(
-                                    "1:1 cardinality violated: {} '{}' relationships in request (max 1)",
-                                    req_count, rel.rel_type
+                                    "{} cardinality violated: {} '{}' relationships in request (max 1)",
+                                    if is_one_to_one { "1:1" } else { "N:1" },
+                                    req_count,
+                                    rel.rel_type
                                 )));
                             }
                             if let Some(max) = rel_def.max_count {

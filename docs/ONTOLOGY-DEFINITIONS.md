@@ -252,7 +252,7 @@ work.
 | `ONT-MAP-002` | error | a mapping names a column its container does not have in the recorded schema |
 | `ONT-MAP-003` | warning | a mapping could not be checked: its source's schema is not recorded or was cut short |
 | `ONT-REL-004` | error | a link names a target container or column its source's recorded schema does not have |
-| `ONT-REL-005` | warning | a one-to-one link's target column is not unique, so one row may link to several |
+| `ONT-REL-005` | warning | a one-to-one or many-to-one link's target column is not unique, so one row may link to several |
 | `ONT-SEC-002` | warning | a metric reads a property a rule hides from you, so you cannot compute it in full |
 
 The metrics endpoint counts findings by severity (`aikoql_ontology_findings_total`) and refused
