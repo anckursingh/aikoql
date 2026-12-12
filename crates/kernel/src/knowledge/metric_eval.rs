@@ -185,6 +185,9 @@ pub struct Evaluated {
     /// The type the checker gave the metric; `value` is of its kind (or null).
     pub ty: SemType,
     pub warnings: Vec<EvalWarning>,
+    /// The most rows any one aggregate counted (after its own filter, nulls included): a group
+    /// no aggregate counts a row in has no facts.
+    pub counted: usize,
 }
 
 /// Compute metric `id` of `def` over one group's `rows`.
@@ -271,6 +274,7 @@ impl Prepared<'_> {
             value,
             ty: self.ty.clone(),
             warnings: ev.warnings,
+            counted: 0,
         })
     }
 }

@@ -5,9 +5,9 @@ use aikoql_kernel::knowledge::diagnostics::Diagnostic;
 use aikoql_kernel::knowledge::metric::{AggFunc, ArithOp, Literal};
 use aikoql_kernel::knowledge::ontology::PropertyDef;
 use aikoql_kernel::{
-    Aggregation, ClassDef, ConstraintCheck, ConstraintDef, ConstraintSeverity, DefinitionStatus,
-    DimensionDef, MetricDef, MetricExpr, OnEmpty, OntologyDef, RelDef, RuleDef, SemanticRef,
-    TermAlias, TermDef,
+    Aggregation, Cardinality, ClassDef, ConstraintCheck, ConstraintDef, ConstraintSeverity,
+    DefinitionStatus, DimensionDef, LinkDef, MappingEntry, MetricDef, MetricExpr, OnEmpty,
+    OntologyDef, RelDef, RuleDef, SemanticRef, TermAlias, TermDef, TimeSemantics,
 };
 
 pub fn class(def: &mut OntologyDef, name: &str, props: &[(&str, &str)]) {
@@ -183,4 +183,132 @@ pub fn found(def: &OntologyDef) -> Vec<(String, String, Option<usize>)> {
         .iter()
         .map(|d: &Diagnostic| (d.code().to_string(), d.section().to_string(), d.element()))
         .collect()
+}
+
+// ---- PR 11: Dataset B's shape, for the planner and the executor ----------------------------
+
+pub fn link(name: &str, column: &str, target: &str) -> LinkDef {
+    LinkDef {
+        name: name.into(),
+        column: column.into(),
+        target_source: "shop".into(),
+        target_type: target.into(),
+        target_column: column.into(),
+        ..Default::default()
+    }
+}
+
+pub fn mapping(class: &str, container: &str, links: Vec<LinkDef>) -> MappingEntry {
+    MappingEntry {
+        source: "shop".into(),
+        physical_type: container.into(),
+        class: class.into(),
+        links,
+        ..Default::default()
+    }
+}
+
+pub fn reference(name: &str, from: &str, to: &str) -> RelDef {
+    RelDef {
+        name: name.into(),
+        domain: Some(from.into()),
+        range: Some(to.into()),
+        cardinality: Some(Cardinality::ManyToOne),
+        ..Default::default()
+    }
+}
+
+pub fn dimension(id: &str, class: &str, property: &str) -> DimensionDef {
+    DimensionDef {
+        id: id.into(),
+        name: id.into(),
+        aliases: vec![],
+        description: None,
+        property: pref(class, property),
+        levels: vec![],
+        unit: None,
+        evidence_refs: vec![],
+        status: DefinitionStatus::Published,
+    }
+}
+
+pub fn timed(class: &str, property: &str) -> Option<TimeSemantics> {
+    Some(TimeSemantics {
+        time: SemanticRef::Property {
+            class: class.into(),
+            property: property.into(),
+        },
+        timezone: "UTC".into(),
+    })
+}
+
+/// Dataset B's shape: lines of orders placed by customers, every reference N:1 and mapped.
+pub fn shop_b() -> OntologyDef {
+    let mut d = shop();
+    class(
+        &mut d,
+        "Customer",
+        &[("region", "Text"), ("segment", "Text")],
+    );
+    class(
+        &mut d,
+        "OrderLine",
+        &[("sku", "Text"), ("line_amount", "Float")],
+    );
+    let line = d.property_defs.get_mut("line_amount").unwrap();
+    line.currency = Some("EUR".into());
+    line.decimal = Some((12, 2));
+    d.relationships.clear();
+    d.insert_relationship(reference("placed_by", "Order", "Customer"));
+    d.insert_relationship(reference("line_of", "OrderLine", "Order"));
+    d.dimensions = vec![
+        dimension("region", "Customer", "region"),
+        dimension("segment", "Customer", "segment"),
+        dimension("sku", "OrderLine", "sku"),
+    ];
+    d.mappings = vec![
+        mapping("Customer", "shop:customer", vec![]),
+        mapping(
+            "Order",
+            "shop:order",
+            vec![link("placed_by", "customer_id", "shop:customer")],
+        ),
+        mapping(
+            "OrderLine",
+            "shop:orderline",
+            vec![link("line_of", "order_id", "shop:order")],
+        ),
+    ];
+    for m in &mut d.metrics {
+        m.status = DefinitionStatus::Published;
+        m.time = timed("Order", "placed_at");
+    }
+    // revenue declares sku, yet Order to OrderLine fans out: declared is not answerable
+    d.metrics[0].dimensions = vec!["region".into(), "sku".into()];
+    let mut line_revenue = metric(
+        "line_revenue",
+        MetricExpr::Agg {
+            func: AggFunc::Sum,
+            arg: Box::new(prop("OrderLine", "line_amount")),
+            filter: Some(Box::new(MetricExpr::Compare {
+                op: aikoql_kernel::knowledge::metric::CmpOp::Eq,
+                left: Box::new(prop("Order", "status")),
+                right: Box::new(lit(Literal::Text("paid".into()))),
+            })),
+        },
+        Aggregation::Additive,
+    );
+    line_revenue.grain = vec![SemanticRef::Class("OrderLine".into())];
+    line_revenue.dimensions = vec!["sku".into(), "region".into()];
+    line_revenue.status = DefinitionStatus::Published;
+    line_revenue.time = timed("Order", "placed_at");
+    d.metrics.push(line_revenue);
+    assert!(
+        found(&d)
+            .iter()
+            .all(|(c, s, _)| s != "metrics" || c.starts_with("ONT-W")),
+        "{:?}",
+        found(&d)
+    );
+    d
 }

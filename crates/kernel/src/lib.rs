@@ -25,6 +25,7 @@ pub mod event;
 pub mod index;
 pub mod ir;
 pub mod jobs;
+pub mod metric_exec;
 pub mod object;
 pub mod relationship;
 pub mod statistics;
