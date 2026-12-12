@@ -792,10 +792,47 @@ mod tests {
                 assert_eq!(as_bob(hex, json!(["mine", tag])), plain, "{tag} on {hex}");
             }
         }
-        assert_eq!(
-            as_bob(&private, json!(["imported"])),
-            as_bob(&missing, json!(["imported"]))
+        // (an unreadable object and an absent id already answer differently with no tag at all —
+        // "cannot write" against not found, the kernel's behaviour before AIKOQL-005; a tag adds
+        // nothing to that)
+    }
+
+    /// A caller who may write an object it cannot read (a write-only grant) never adds provenance:
+    /// the requested tag is dropped (refusing it would tell the caller the object lacks it).
+    #[test]
+    fn a_write_only_caller_never_adds_provenance() {
+        use aikoql_kernel::knowledge::kom::{Action, Effect};
+        let k = kernel();
+        let alice = aikoql_kernel::Subject::with_roles("alice", &["editor"]);
+        let mut req = aikoql_kernel::RememberRequest::create(
+            alice.clone(),
+            aikoql_kernel::Metadata {
+                type_name: "A005WriteOnly".into(),
+                tenant: None,
+                schema_version: 1,
+                tags: vec!["mine".into()],
+            },
         );
+        req.security = Some(aikoql_kernel::SecurityDescriptor {
+            owner: "alice".into(),
+            acl: vec![aikoql_kernel::AclEntry {
+                principal: "bob".into(),
+                action: Action::Write,
+                effect: Effect::Allow,
+            }],
+            classification: None,
+        });
+        let hex = k.remember(req).unwrap().koid.to_hex();
+        let bob = aikoql_kernel::Subject::with_roles("bob", &["editor"]);
+        let id = aikoql_kernel::KOID::from_hex(&hex).unwrap();
+        assert!(k.get(bob, &id).is_err(), "bob cannot read it");
+        let r = crate::tools::tool_remember(
+            &k,
+            &json!({"subject": "bob", "roles": ["editor"], "koid": hex,
+                    "type_name": "A005WriteOnly", "tags": ["mine", "imported"]}),
+        );
+        let tags = k.get(alice, &id).unwrap().metadata.tags;
+        assert!(!tags.contains(&"imported".to_string()), "{r:?} {tags:?}");
     }
 
     /// AIKOQL-005: the remember handler itself refuses a provenance tag, so no path that reaches

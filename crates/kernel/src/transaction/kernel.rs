@@ -2823,7 +2823,10 @@ impl Kernel {
             koid,
             version: cur_v + 1,
             commit_ts: 0,
-            metadata: req.metadata.clone(),
+            metadata: crate::knowledge::system_columns::keep_provenance(
+                &req.metadata,
+                head.as_ref(),
+            ),
             properties,
             semantic,
             relationships: if creating {
@@ -4210,7 +4213,10 @@ impl Kernel {
                 koid: r.koid,
                 version: r.cur_v + 1,
                 commit_ts: 0,
-                metadata: req.metadata.clone(),
+                metadata: crate::knowledge::system_columns::keep_provenance(
+                    &req.metadata,
+                    r.head.as_ref(),
+                ),
                 properties: req.properties.clone(),
                 semantic: req.semantic.clone(),
                 relationships: req.relationships.clone(),

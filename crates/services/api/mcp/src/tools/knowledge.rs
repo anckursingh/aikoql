@@ -104,12 +104,12 @@ pub(crate) fn tool_traverse(k: &Kernel, args: &J) -> Result<J, String> {
     }))
 }
 
-/// AIKOQL-005: the tags a native write stores. Provenance tags (`imported`, `source:*`, `src:*`)
-/// are immutable through native writes: a create may not carry one; an update replaces the tag
-/// list (the kernel stores the request's metadata), so the stored version's provenance tags are
-/// kept whatever the caller sends or leaves out, and one the stored version lacks is refused.
-/// The stored version is read as the caller: an object it cannot read fails exactly as an absent
-/// one, so a provenance tag never turns that into a different answer.
+/// AIKOQL-005: the tags a native write sends. Provenance tags (`imported`, `source:*`, `src:*`)
+/// are immutable through native writes: a create may not carry one, and an update may not add
+/// one the stored version lacks (the kernel keeps the stored ones whatever an update sends:
+/// `system_columns::keep_provenance`). The stored version is read as the caller; for an object it
+/// cannot read the requested provenance tags are dropped, so the update answers exactly as it
+/// would without them and a tag never tells the caller anything about that object.
 pub(crate) fn native_tags(
     k: &Kernel,
     subject: &crate::Subject,
@@ -117,8 +117,10 @@ pub(crate) fn native_tags(
     requested: Option<Vec<String>>,
 ) -> Result<Vec<String>, String> {
     use aikoql_kernel::knowledge::system_columns::is_provenance_tag;
-    let mut tags = requested.unwrap_or_default();
-    let asks = tags.iter().any(|t| is_provenance_tag(t));
+    let tags = requested.unwrap_or_default();
+    if !tags.iter().any(|t| is_provenance_tag(t)) {
+        return Ok(tags);
+    }
     let refused = || {
         format!(
             "{}: remember: {}",
@@ -127,28 +129,16 @@ pub(crate) fn native_tags(
         )
     };
     let Some(id) = koid else {
-        return if asks { Err(refused()) } else { Ok(tags) };
+        return Err(refused());
     };
-    let stored = match k.get(subject.clone(), &id) {
-        Ok(ko) => ko.metadata.tags,
-        Err(e) if asks => return Err(e.to_string()),
-        // the update itself answers for an object the caller cannot read
-        Err(_) => return Ok(tags),
+    let Ok(stored) = k.get(subject.clone(), &id) else {
+        return Ok(tags.into_iter().filter(|t| !is_provenance_tag(t)).collect());
     };
-    let kept: Vec<String> = stored
-        .into_iter()
-        .filter(|t| is_provenance_tag(t))
-        .collect();
     if tags
         .iter()
-        .any(|t| is_provenance_tag(t) && !kept.contains(t))
+        .any(|t| is_provenance_tag(t) && !stored.metadata.tags.contains(t))
     {
         return Err(refused());
-    }
-    for t in kept {
-        if !tags.contains(&t) {
-            tags.push(t);
-        }
     }
     Ok(tags)
 }

@@ -72,6 +72,22 @@ pub fn is_provenance_tag(tag: &str) -> bool {
     tag == "imported" || tag.starts_with("source:") || tag.starts_with("src:")
 }
 
+/// The metadata an update stores: the request's, with the stored version's provenance tags kept.
+/// Provenance is set by the importer that created the object and never stripped by a later write,
+/// like the kernel-managed edges an update keeps. A create (`head` absent) stores the request's.
+pub fn keep_provenance(
+    meta: &crate::Metadata,
+    head: Option<&crate::KnowledgeObject>,
+) -> crate::Metadata {
+    let mut meta = meta.clone();
+    for t in head.into_iter().flat_map(|h| &h.metadata.tags) {
+        if is_provenance_tag(t) && !meta.tags.contains(t) {
+            meta.tags.push(t.clone());
+        }
+    }
+    meta
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

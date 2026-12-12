@@ -90,7 +90,12 @@ fn txn_begin(k: &Kernel, args: &J, _session: &McpSession, txns: &TxnRegistry) ->
     Ok(json!({"txn_id": txn_id, "snapshot_ts": snapshot_ts}))
 }
 
-fn txn_stage(k: &Kernel, args: &J, _session: &McpSession, txns: &TxnRegistry) -> Result<J, String> {
+fn txn_stage(
+    _k: &Kernel,
+    args: &J,
+    _session: &McpSession,
+    txns: &TxnRegistry,
+) -> Result<J, String> {
     let txn_id = txn_id_of(args)?;
     let op = args.get("op").ok_or("missing argument: op")?;
     let mut reg = txns.lock().unwrap(); // justified: Mutex poison is unrecoverable
@@ -98,7 +103,7 @@ fn txn_stage(k: &Kernel, args: &J, _session: &McpSession, txns: &TxnRegistry) ->
         .get_mut(&txn_id)
         .ok_or_else(|| format!("no open transaction '{txn_id}' on this connection"))?;
     let subject = subject_of(args);
-    let req = op_to_request(k, op, subject)?;
+    let req = op_to_request(op, subject)?;
     t.stage(req).map_err(|e| e.to_string())?;
     Ok(json!({"staged": true, "txn_id": txn_id}))
 }
@@ -145,7 +150,7 @@ fn txn_rollback(
 
 /// One staged op: {"action": "create", "type_name", "properties"} or
 /// {"action": "update", "koid", "properties"}.
-fn op_to_request(k: &Kernel, op: &J, subject: crate::Subject) -> Result<RememberRequest, String> {
+fn op_to_request(op: &J, subject: crate::Subject) -> Result<RememberRequest, String> {
     let action = op
         .get("action")
         .and_then(|a| a.as_str())
@@ -168,9 +173,7 @@ fn op_to_request(k: &Kernel, op: &J, subject: crate::Subject) -> Result<Remember
                 .and_then(|x| x.as_str())
                 .ok_or("op.koid is required for update")?;
             let koid = crate::KOID::from_hex(hex).map_err(|e| e.to_string())?;
-            // AIKOQL-005: a staged update carries no tags of its own; the stored provenance stays
-            let tags = crate::tools::knowledge::native_tags(k, &subject, Some(koid), None)?;
-            RememberRequest::update(subject, koid, Metadata { tags, ..metadata })
+            RememberRequest::update(subject, koid, metadata)
         }
         other => return Err(format!("op.action '{other}' unknown — use create|update")),
     };
