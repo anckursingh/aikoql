@@ -469,6 +469,21 @@ pub struct TransactionOp {
     pub request: RememberRequest,
 }
 
+/// The capability to write provenance tags, passed to [`Kernel::remember_imported`]. Holding one
+/// is the trust signal: no request field (origin, tags, subject) is.
+#[derive(Debug)]
+pub struct ImportGrant {
+    _private: (),
+}
+
+impl ImportGrant {
+    /// For the connector importers only. `scripts/check-governance-bypass.sh` fails any call
+    /// outside the allow-listed importer modules.
+    pub fn for_importer() -> Self {
+        ImportGrant { _private: () }
+    }
+}
+
 impl TransactionOp {
     pub fn new(context: impl Into<KnowledgeContext>, request: RememberRequest) -> Self {
         TransactionOp {
@@ -2411,6 +2426,18 @@ impl Kernel {
     /// extension keys are rejected here so no external caller can mint a
     /// Verified claim, a forged authority, or a fabricated evidence trail.
     pub fn remember(&self, req: RememberRequest) -> KResult<Remembered> {
+        Self::refuse_managed_extensions(&req)?;
+        self.refuse_hidden_request(&req)?;
+        self.remember_trusted(req)
+    }
+
+    /// The importer's write: the one path that may set provenance tags (`imported`,
+    /// `source:<kind>`, `src:<name>`).
+    pub fn remember_imported(
+        &self,
+        req: RememberRequest,
+        _grant: &ImportGrant,
+    ) -> KResult<Remembered> {
         Self::refuse_managed_extensions(&req)?;
         self.refuse_hidden_request(&req)?;
         self.remember_trusted(req)

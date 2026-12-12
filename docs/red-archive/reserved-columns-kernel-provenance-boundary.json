@@ -1,0 +1,8 @@
+{
+  "id": "reserved-columns-kernel-provenance-boundary",
+  "pre_fix_commit": "5af0a326",
+  "command": "bash -c cargo test -p aikoql-kernel --test provenance_boundary",
+  "captured_at": "2026-12-12T12:25:33Z",
+  "captured_head": "5af0a3267669d1e43041b4ef867cc07ac2ff21be",
+  "exit_code": 101
+}
