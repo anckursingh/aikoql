@@ -57,6 +57,7 @@ Base: `origin/main` at `87412f4d` (2026-12-12), working branch
 | AC-040/041/042 | `validate_read_query` | `ac040_accepts_one_complete_match_statement`; `ac041_rejects_every_non_read_statement_before_dispatch`; `ac042_rejects_trailing_tokens_and_second_statements` |
 | AC-044 (partial: mapped source/property aliases and relationship target visibility) | `context::validate_visible_references`, `context::build_context` | `ac044_mapped_physical_source_and_property_resolve_to_visible_class`; `ac044_relationship_target_must_be_caller_visible`; safe unknown/hidden identifier refusal tests |
 | AC-046 (preview capability matrix) | `validate_advertised_features`, `context::supported_features` | `ac046_feature_matrix_rejects_every_unadvertised_query_feature`; `ac046_advertised_read_feature_matrix_is_accepted` |
+| AC-047 (partial: server row cap) | `contracts::MAX_ROWS`, `validate_row_limit`, `generation_prompt` | `ac047_server_row_budget_is_enforced_with_or_without_request_limit`; request schema bounds explicit `max_rows` to 1,000 |
 | AC-043/048/049/052 | `preview_request`, `preflight_query`, `build_explain` | `ac048_preview_uses_model_and_preflight_without_exposing_rows`; existing `http::explain_endpoint` is compile/plan only |
 | AC-013 (REST), AC-012 (MCP) | REST `scoped()` and MCP session injection / tool validation | `intelligence_rest_requires_auth_and_rejects_forged_identity`; `intelligence_query_contract_rejects_client_supplied_identity` |
 | Preview-only safety | REST and MCP entry points | `intelligence_rest_refuses_execute_until_governance_gates_are_complete`; `intelligence_query` schema advertises preview only |
@@ -77,7 +78,7 @@ The package-wide baseline and its existing local embedding-model failure are rec
 ## Open work before the coder pack is complete
 
 This is an internal preview slice, not beta-ready execution. Remaining pack
-requirements include: the remaining AC-044 provenance/source reference matrix; execution-boundary drift checks; clarification tokens
+requirements include: the remaining AC-044 provenance/source reference matrix; AC-047 execution deadlines and cost/resource budgets (traversal depth remains gated while traversal is unsupported); execution-boundary drift checks; clarification tokens
 bound to caller/tenant/ontology/expiry; feature-by-feature grammar
 capability verification; provider plugin manifest and request cancellation;
 governed execution with repeated

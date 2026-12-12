@@ -360,7 +360,7 @@ fn generate_query(
     let prompt = generation_prompt(
         &request.question,
         context,
-        request.max_rows,
+        Some(request.max_rows.unwrap_or(contracts::MAX_ROWS)),
         request.locale.as_deref(),
         request.time_zone.as_deref(),
     )?;
@@ -384,12 +384,7 @@ fn preflight_query(
         ReadQueryError::Parse(_) => "generated query did not match KOQL syntax".to_string(),
         ReadQueryError::ReadOnlyRequired => "generated query must be read-only".to_string(),
     })?;
-    if request
-        .max_rows
-        .is_some_and(|maximum| parsed.limit.is_none_or(|limit| limit > maximum as usize))
-    {
-        return Err("generated query must include LIMIT at or below max_rows".into());
-    }
+    validate_row_limit(&parsed, request.max_rows.unwrap_or(contracts::MAX_ROWS))?;
     validate_advertised_features(&parsed)?;
     context::validate_visible_references(kernel, caller, ontology, &parsed)
         .map_err(|_| UNAVAILABLE_CONCEPT.to_string())?;
@@ -398,6 +393,16 @@ fn preflight_query(
             .map_err(|_| UNAVAILABLE_CONCEPT.to_string())?;
     crate::semantic_query::check_known(kernel, &compiled, caller)
         .map_err(|_| UNAVAILABLE_CONCEPT.to_string())?;
+    Ok(())
+}
+
+fn validate_row_limit(query: &MatchStatement, maximum: u32) -> Result<(), String> {
+    if query
+        .limit
+        .is_none_or(|limit| limit == 0 || limit > maximum as usize)
+    {
+        return Err("generated query must include a positive LIMIT within the row budget".into());
+    }
     Ok(())
 }
 
@@ -632,6 +637,47 @@ mod tests {
             assert!(
                 super::validate_advertised_features(&query).is_ok(),
                 "advertised read feature was rejected: {source}"
+            );
+        }
+    }
+
+    #[test]
+    fn ac047_server_row_budget_is_enforced_with_or_without_request_limit() {
+        use aikoql_compiler::parser::ast::Statement;
+
+        let cases = [
+            ("MATCH Customer RETURN *", 1_000, false),
+            ("MATCH Customer LIMIT 0 RETURN *", 1_000, false),
+            ("MATCH Customer LIMIT 1001 RETURN *", 1_000, false),
+            ("MATCH Customer LIMIT 1000 RETURN *", 1_000, true),
+            ("MATCH Customer LIMIT 50 RETURN *", 50, true),
+            ("MATCH Customer LIMIT 51 RETURN *", 50, false),
+        ];
+        for (source, max_rows, expected) in cases {
+            let Statement::Match(query) = aikoql_compiler::parser::parse(source).unwrap() else {
+                panic!("expected MATCH: {source}");
+            };
+            assert_eq!(
+                super::validate_row_limit(&query, max_rows).is_ok(),
+                expected,
+                "row limit boundary mismatch: {source} (max_rows={max_rows})"
+            );
+        }
+
+        let kernel = crate::chat::stub::kernel();
+        let caller = Subject::scoped("alice".into(), vec![], None);
+        let ontology = OntologyRegistry::empty();
+        let request = crate::intelligence::contracts::parse_request(
+            r#"{"schema_version":"2.0.0","question":"List customers","mode":"preview"}"#,
+        )
+        .unwrap();
+        for source in [
+            "MATCH Customer RETURN *",
+            "MATCH Customer LIMIT 1001 RETURN *",
+        ] {
+            assert!(
+                super::preflight_query(&kernel, &caller, &ontology, &request, source).is_err(),
+                "default server row cap must reject: {source}"
             );
         }
     }
@@ -875,7 +921,7 @@ mod tests {
         );
         let model = FixedModel {
             prompt: Mutex::new(String::new()),
-            reply: read_output("MATCH intelligence_preview_record_abc RETURN *"),
+            reply: read_output("MATCH intelligence_preview_record_abc LIMIT 1000 RETURN *"),
         };
         let request = crate::intelligence::contracts::parse_request(
             r#"{"schema_version":"2.0.0","question":"List records","mode":"preview","include_query":false,"include_explain":false}"#,
