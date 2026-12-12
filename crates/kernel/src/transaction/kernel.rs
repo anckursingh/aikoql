@@ -2630,11 +2630,7 @@ impl Kernel {
         let cur_v = head.version;
         let expected = expected_version.unwrap_or(cur_v);
         if expected != cur_v {
-            return Err(KError::VersionConflict {
-                koid,
-                expected,
-                found: cur_v,
-            });
+            return Err(self.stale(&ctx.subject, Some(&head), koid, expected, cur_v));
         }
         if head.semantic.as_ref() == Some(&semantic) {
             return Ok(Remembered {
@@ -2746,6 +2742,49 @@ impl Kernel {
         })
     }
 
+    /// The answer to a stale `expected_version`: `found` only for a caller who may read the
+    /// object (it retries with it); any other caller learns nothing about the version.
+    fn stale(
+        &self,
+        subject: &Subject,
+        head: Option<&KnowledgeObject>,
+        koid: KOID,
+        expected: u64,
+        found: u64,
+    ) -> KError {
+        if self.may_read(subject, head) {
+            KError::VersionConflict {
+                koid,
+                expected,
+                found,
+            }
+        } else {
+            KError::StaleVersion { koid, expected }
+        }
+    }
+
+    /// The version check of a write that is not yet authorized: a caller who may not read the
+    /// object is authorized first, so neither answer depends on the stored version.
+    fn check_version(
+        &self,
+        subject: &Subject,
+        head: Option<&KnowledgeObject>,
+        koid: KOID,
+        expected: u64,
+    ) -> KResult<()> {
+        let found = head.map_or(0, |h| h.version);
+        if expected == found {
+            return Ok(());
+        }
+        if let Some(h) = head.filter(|h| !self.may_read(subject, Some(h))) {
+            self.auth
+                .read()
+                .unwrap()
+                .authorize(subject, h, Action::Write)?;
+        }
+        Err(self.stale(subject, head, koid, expected, found))
+    }
+
     fn remember_locked_as(
         &self,
         pipe: &mut Pipeline,
@@ -2815,15 +2854,20 @@ impl Kernel {
             // explicit target without an insert guard => update on missing object
             return Err(KError::NotFound(koid));
         }
+        // the importer is trusted: it learns that an id holds an object it may not write over
+        // before any version check (import ids are computed, so another writer may hold one)
+        if let (Some(_), Some(h)) = (grant, &head) {
+            if !self.may_read(&req.context.subject, Some(h))
+                || !h.metadata.tags.iter().any(|t| t == "imported")
+            {
+                return Err(KError::InvalidObject(
+                    crate::knowledge::system_columns::IMPORT_TARGET_REFUSED.into(),
+                ));
+            }
+        }
         let cur_v = head.as_ref().map(|h| h.version).unwrap_or(0);
         let expected = req.expected_version.unwrap_or(cur_v);
-        if expected != cur_v {
-            return Err(KError::VersionConflict {
-                koid,
-                expected,
-                found: cur_v,
-            });
-        }
+        self.check_version(&req.context.subject, head.as_ref(), koid, expected)?;
         let creating = head.is_none();
         // What a rule hides from the writer, they never saw: an update that
         // leaves it out keeps it (and the derived block built from it), so a
@@ -4174,13 +4218,7 @@ impl Kernel {
             }
             let cur_v = head.as_ref().map(|h| h.version).unwrap_or(0);
             let expected = op.request.expected_version.unwrap_or(cur_v);
-            if expected != cur_v {
-                return Err(KError::VersionConflict {
-                    koid,
-                    expected,
-                    found: cur_v,
-                });
-            }
+            self.check_version(&op.context.subject, head.as_ref(), koid, expected)?;
             resolved.push(Resolved {
                 koid,
                 head,
@@ -4194,11 +4232,8 @@ impl Kernel {
         let mut seen = HashSet::new();
         for r in &resolved {
             if !seen.insert(r.koid) {
-                return Err(KError::VersionConflict {
-                    koid: r.koid,
-                    expected: r.cur_v + 1,
-                    found: r.cur_v + 1,
-                });
+                let (next, subject) = (r.cur_v + 1, &r.op.context.subject);
+                return Err(self.stale(subject, r.head.as_ref(), r.koid, next, next));
             }
         }
 
@@ -4795,11 +4830,7 @@ impl Kernel {
         let cur_v = head.version;
         let expected = expected_version.unwrap_or(cur_v);
         if expected != cur_v {
-            return Err(KError::VersionConflict {
-                koid: *koid,
-                expected,
-                found: cur_v,
-            });
+            return Err(self.stale(&ctx.subject, Some(&head), *koid, expected, cur_v));
         }
         let mut ko = head.clone();
         ko.version = cur_v + 1;
@@ -4911,11 +4942,7 @@ impl Kernel {
         let cur_v = head.version;
         let expected = expected_version.unwrap_or(cur_v);
         if expected != cur_v {
-            return Err(KError::VersionConflict {
-                koid: *koid,
-                expected,
-                found: cur_v,
-            });
+            return Err(self.stale(&ctx.subject, Some(&head), *koid, expected, cur_v));
         }
         // T-47: under an atomic-pair pin the close instant is the pair's
         // instant, not the wall clock — successor and supersession share it.
@@ -5090,11 +5117,7 @@ impl Kernel {
         let cur_v = head.version;
         let expected = expected_version.unwrap_or(cur_v);
         if expected != cur_v {
-            return Err(KError::VersionConflict {
-                koid: *koid,
-                expected,
-                found: cur_v,
-            });
+            return Err(self.stale(&ctx.subject, Some(&head), *koid, expected, cur_v));
         }
         match mode {
             ForgetMode::Tombstone => {

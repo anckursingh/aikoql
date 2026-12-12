@@ -130,7 +130,6 @@ impl<'k> ImportSink<'k> {
                 return Ok(false);
             }
         }
-        let unseen = head.is_none();
         let expected_version = Some(head.map(|h| h.version).unwrap_or(0));
         let idem = format!(
             "{source}-{}-{}-{}",
@@ -159,9 +158,12 @@ impl<'k> ImportSink<'k> {
         };
         match written {
             Ok(_) => Ok(true),
-            // an object the importer cannot see holds the id (one it can see is held above); any
-            // other refusal, at a free id too, fails the put
-            Err(KError::VersionConflict { expected: 0, .. }) if importing && unseen => {
+            // the kernel's answer for an id held by an object the importer cannot see (one it can
+            // see is held above); any other refusal, at a free id too, fails the put
+            Err(KError::InvalidObject(m))
+                if importing
+                    && m == aikoql_kernel::knowledge::system_columns::IMPORT_TARGET_REFUSED =>
+            {
                 hold(ko.koid)
             }
             Err(e) => Err(e),

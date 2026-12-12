@@ -100,6 +100,14 @@ fn a_create_at_a_computed_import_id_never_tells_a_foreign_tenant_its_version() {
         let (a, b) = (create(one), create(three));
         assert_eq!(a, b, "the answer depends on the stored version");
         assert!(!a.contains("found"), "{a}");
+        // a right guess answers the same as a wrong one when eve may not write either
+        if tenant.is_some() {
+            assert_eq!(
+                stale_write(&k, &eve, one, tenant, 1),
+                a,
+                "a right guess stands out"
+            );
+        }
     }
 }
 

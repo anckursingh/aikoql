@@ -101,7 +101,8 @@ pub const IMPORT_TARGET_REFUSED: &str =
 ///   A caller who may write but not read the object has its provenance tags dropped, as the
 ///   MCP and REST handlers do, so its answer never depends on the stored tags.
 /// - The importer writes only a new object or one it imported and may read
-///   ([`IMPORT_TARGET_REFUSED`]). Its tags have one shape: `imported`, exactly one
+///   ([`IMPORT_TARGET_REFUSED`], checked by `remember_imported` before the version check). Its tags
+///   have one shape: `imported`, exactly one
 ///   `source:<kind>`, at most one `src:<name>`, each value passing [`valid_source_name`]; and an
 ///   object that already has a source kind or name keeps it.
 ///
@@ -131,9 +132,6 @@ pub fn provenance_checked(
         .filter(|t| is_provenance_tag(t))
         .collect();
     if importer {
-        if head.is_some() && (!readable || !kept.contains("imported")) {
-            return Err(crate::KError::InvalidObject(IMPORT_TARGET_REFUSED.into()));
-        }
         let of = |set: &BTreeSet<&str>, prefix: &str| -> Vec<String> {
             set.iter()
                 .filter_map(|t| t.strip_prefix(prefix))
@@ -190,10 +188,9 @@ mod tests {
     }
 
     #[test]
-    fn a005_unreadable_or_native_targets_never_depend_on_stored_tags() {
+    fn a005_an_unreadable_target_never_depends_on_stored_tags() {
         let tags = |t: &[&str]| t.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let imported = ko("crm:c", &["imported", "source:postgres", "src:crm"], &[]);
-        let native = ko("Note", &["mine"], &[]);
         // a writer who may not read: every guess is dropped, the stored tags stay
         for guess in [
             tags(&["src:crm"]),
@@ -205,18 +202,6 @@ mod tests {
                 tags(&["imported", "source:postgres", "src:crm"])
             );
         }
-        // the importer writes only a new object or one it imported and may read
-        let want = tags(&["imported", "source:sqlite", "src:crm"]);
-        let refused = Err(crate::KError::InvalidObject(IMPORT_TARGET_REFUSED.into()));
-        assert_eq!(
-            provenance_checked(&want, Some(&native), true, true),
-            refused
-        );
-        assert_eq!(
-            provenance_checked(&want, Some(&imported), true, false),
-            refused
-        );
-        assert!(provenance_checked(&want, None, true, false).is_ok());
     }
 
     #[test]

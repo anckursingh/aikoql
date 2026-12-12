@@ -1424,11 +1424,7 @@ impl Kernel {
         }
         if let Some(ev) = req.expected_version {
             if head.version != ev {
-                return Err(KError::VersionConflict {
-                    koid: req.subject,
-                    expected: ev,
-                    found: head.version,
-                });
+                return Err(self.stale(&ctx.subject, Some(&head), req.subject, ev, head.version));
             }
         }
         if req.b_properties.is_empty() && req.b_relationships.is_empty() {
