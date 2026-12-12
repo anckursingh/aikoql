@@ -61,12 +61,27 @@ pub struct TermDef {
 pub enum Aggregation {
     /// Sums over every dimension.
     Additive,
-    /// Sums over every dimension but these (usually time).
-    SemiAdditive { non_additive_over: Vec<String> },
+    /// Sums over every dimension but these: dimension ids, or `time` for the metric's own time.
+    /// Over time, each `entity` stands in each time bucket for the one row `period_value` picks.
+    SemiAdditive {
+        non_additive_over: Vec<String>,
+        period_value: PeriodValue,
+        /// The property naming what one balance is about (an account).
+        entity: SemanticRef,
+    },
     /// Never summed again (averages, distinct counts, ratios).
     NonAdditive,
     /// Computed from other metrics.
     Derived,
+}
+
+/// Which row stands for an entity in a time bucket of a semi-additive metric.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PeriodValue {
+    /// The latest row inside the bucket; an entity with none adds nothing to it.
+    LastInPeriod,
+    /// The latest row on or before the bucket's end (a closed entity needs an explicit zero row).
+    CarryForward,
 }
 
 /// What a metric returns when nothing contributes to it.
@@ -498,7 +513,9 @@ impl Aggregation {
         let mut m = Map::new();
         let class = match self {
             Aggregation::Additive => "additive",
-            Aggregation::SemiAdditive { non_additive_over } => {
+            Aggregation::SemiAdditive {
+                non_additive_over, ..
+            } => {
                 put_texts(&mut m, "non_additive_over", non_additive_over);
                 "semi_additive"
             }
@@ -520,6 +537,8 @@ impl Aggregation {
                 }
                 Aggregation::SemiAdditive {
                     non_additive_over: over,
+                    period_value: PeriodValue::LastInPeriod,
+                    entity: SemanticRef::Class(String::new()),
                 }
             }
             c => {

@@ -798,7 +798,12 @@ fn parts_timed_differently_cannot_answer_a_question_about_time() {
 fn semi_additive_revenue() -> OntologyDef {
     let mut d = shop_b();
     d.metrics[0].aggregation = Some(Aggregation::SemiAdditive {
-        non_additive_over: vec!["region".into()],
+        non_additive_over: vec!["time".into()],
+        period_value: aikoql_kernel::PeriodValue::LastInPeriod,
+        entity: SemanticRef::Property {
+            class: "Order".into(),
+            property: "status".into(),
+        },
     });
     d
 }

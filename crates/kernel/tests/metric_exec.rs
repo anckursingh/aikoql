@@ -7,7 +7,9 @@ mod ontology_shop;
 
 use aikoql_kernel::knowledge::metric::{AggFunc, Literal};
 use aikoql_kernel::knowledge::metric_plan::Finding;
-use aikoql_kernel::knowledge::metric_plan::{plan, Category, FilterOp, QuestionFilter, TimeWindow};
+use aikoql_kernel::knowledge::metric_plan::{
+    plan, Category, FilterOp, PlanError, QuestionFilter, TimeWindow,
+};
 use aikoql_kernel::knowledge::metric_plan::{MetricPlan, Question};
 use aikoql_kernel::metric_exec::{
     answerable, query, run, Answer, Context, ExecError, Limits, Provenance,
@@ -1408,24 +1410,6 @@ fn a_budget_the_question_exceeds_is_evidence_insufficient() {
 }
 
 #[test]
-fn a_semi_additive_metric_is_not_summed_before_it_is_supported() {
-    let k = mk();
-    shop_data(&k, None);
-    let mut d = shop_b();
-    d.metrics[0].aggregation = Some(Aggregation::SemiAdditive {
-        non_additive_over: vec!["region".into()],
-    });
-    let mut q = ask("revenue", &[]);
-    q.time = Some(TimeWindow {
-        grain: Some("month".into()),
-        ..Default::default()
-    });
-    let p = plan(&d, &q).unwrap();
-    let r = run(&k, &alice(), None, &d, &p, &Context::default());
-    assert!(matches!(r, Err(ExecError::Unsupported(_))), "{r:?}");
-}
-
-#[test]
 fn a_mapped_class_with_no_rows_answers_its_on_empty() {
     let k = mk();
     let a = query(
@@ -1439,4 +1423,500 @@ fn a_mapped_class_with_no_rows_answers_its_on_empty() {
     .unwrap();
     assert_eq!(a.groups.len(), 1, "{:?}", a.groups);
     assert_eq!(a.usage.rows_read, 0);
+}
+
+// ---- C7 semi-additive: one row per entity per time bucket ---------------------------------------
+
+/// New York, fixed at EST: enough to show a date is never shifted by a zone.
+struct NewYork;
+
+impl aikoql_kernel::knowledge::metric_eval::TimeZones for NewYork {
+    fn offset_at(&self, zone: &str, _utc_secs: i64) -> Option<i32> {
+        match zone {
+            "UTC" => Some(0),
+            "America/New_York" => Some(-5 * 3600),
+            _ => None,
+        }
+    }
+    fn version(&self) -> &str {
+        "2026a-test"
+    }
+}
+
+fn semi(period: PeriodValue) -> Aggregation {
+    Aggregation::SemiAdditive {
+        non_additive_over: vec!["time".into()],
+        period_value: period,
+        entity: SemanticRef::Property {
+            class: "Balance".into(),
+            property: "account_id".into(),
+        },
+    }
+}
+
+/// Balances of accounts held by customers: `closing` (last in period), `closing_cf` (carried
+/// forward) and `deposits` (additive, over the same Date-typed time).
+fn balance_def() -> OntologyDef {
+    let mut d = shop_b();
+    class(
+        &mut d,
+        "Balance",
+        &[
+            ("account_id", "Text"),
+            ("as_of", "Date"),
+            ("balance", "Float"),
+        ],
+    );
+    let b = d.property_defs.get_mut("balance").unwrap();
+    b.decimal = Some((18, 2));
+    b.currency = Some("USD".into());
+    d.insert_relationship(ontology_shop::reference("held_by", "Balance", "Customer"));
+    d.mappings.push(mapping(
+        "Balance",
+        "shop:balance",
+        vec![ontology_shop::link(
+            "held_by",
+            "customer_id",
+            "shop:customer",
+        )],
+    ));
+    for (id, aggregation) in [
+        ("closing", semi(PeriodValue::LastInPeriod)),
+        ("closing_cf", semi(PeriodValue::CarryForward)),
+        ("deposits", Aggregation::Additive),
+    ] {
+        let mut m = metric(
+            id,
+            agg(AggFunc::Sum, prop("Balance", "balance")),
+            aggregation,
+        );
+        m.grain = vec![SemanticRef::Class("Balance".into())];
+        m.dimensions = vec!["region".into()];
+        m.time = Some(TimeSemantics {
+            time: SemanticRef::Property {
+                class: "Balance".into(),
+                property: "as_of".into(),
+            },
+            timezone: "America/New_York".into(),
+        });
+        m.status = DefinitionStatus::Published;
+        d.metrics.push(m);
+    }
+    d
+}
+
+/// Dataset B's balance rows, held by customers in EU (C1, C5) and IN (C3, C6).
+fn balance_data(k: &Kernel) {
+    let customer = |region: &str| put(k, "shop:customer", None, &[("region", text(region))], &[]);
+    let (c1, c3, c5, c6) = (
+        customer("EU"),
+        customer("IN"),
+        customer("EU"),
+        customer("IN"),
+    );
+    for (account, by, as_of, amount) in [
+        ("A1", c1, "2026-01-10", "500.00"),
+        ("A1", c1, "2026-01-25", "650.00"),
+        ("A1", c1, "2026-02-15", "600.00"),
+        ("A1", c1, "2026-03-05", "700.00"),
+        ("A2", c3, "2026-01-31", "1200.00"),
+        ("A2", c3, "2026-02-28", "1100.00"),
+        ("A3", c5, "2026-02-01", "50.00"),
+        ("A3", c5, "2026-03-31", "75.00"),
+        ("A4", c6, "2026-01-15", "10000.00"),
+    ] {
+        balance(k, Some(account), by, as_of, amount);
+    }
+}
+
+fn balance(k: &Kernel, account: Option<&str>, by: KOID, as_of: &str, amount: &str) -> KOID {
+    put(
+        k,
+        "shop:balance",
+        None,
+        &[
+            ("account_id", account.map_or(Value::Null, text)),
+            ("as_of", text(as_of)),
+            ("balance", text(amount)),
+        ],
+        &[("held_by", by)],
+    )
+}
+
+fn monthly(metric: &str, group_by: &[&str], window: Option<(&str, &str)>) -> Question {
+    let mut q = ask(metric, group_by);
+    q.time = Some(TimeWindow {
+        from: window.map(|w| w.0.to_string()),
+        to: window.map(|w| w.1.to_string()),
+        grain: Some("month".into()),
+    });
+    q
+}
+
+fn ny() -> Context<'static> {
+    Context {
+        zones: Some(&NewYork),
+        ..Default::default()
+    }
+}
+
+fn on_balances(k: &Kernel, d: &OntologyDef, q: &Question) -> Result<Answer, ExecError> {
+    query(k, &alice(), None, d, q, &ny())
+}
+
+fn sorted(mut t: Vec<(String, String)>) -> Vec<(String, String)> {
+    t.sort();
+    t
+}
+
+#[test]
+fn last_in_period_takes_each_account_s_latest_row_in_the_month() {
+    let k = mk();
+    balance_data(&k);
+    let d = balance_def();
+    let a = on_balances(&k, &d, &monthly("closing", &[], None)).unwrap();
+    // A3's 2026-02-01 is a date: February in any zone, never shifted into January
+    assert_eq!(
+        table(&a),
+        pairs(&[
+            ("2026-01-01", "11850.00"),
+            ("2026-02-01", "1750.00"),
+            ("2026-03-01", "775.00"),
+        ])
+    );
+    assert_eq!(
+        a.groups[1].rows, 3,
+        "one row per account with a February row"
+    );
+    let a = on_balances(&k, &d, &monthly("closing", &["region"], None)).unwrap();
+    assert_eq!(
+        sorted(table(&a)),
+        pairs(&[
+            ("EU/2026-01-01", "650.00"),
+            ("EU/2026-02-01", "650.00"),
+            ("EU/2026-03-01", "775.00"),
+            ("IN/2026-01-01", "11200.00"),
+            ("IN/2026-02-01", "1100.00"),
+        ])
+    );
+}
+
+#[test]
+fn carry_forward_takes_each_account_s_latest_row_up_to_the_month_s_end() {
+    let k = mk();
+    balance_data(&k);
+    let d = balance_def();
+    let a = on_balances(&k, &d, &monthly("closing_cf", &[], None)).unwrap();
+    assert_eq!(
+        table(&a),
+        pairs(&[
+            ("2026-01-01", "11850.00"),
+            ("2026-02-01", "11750.00"),
+            ("2026-03-01", "11875.00"),
+        ])
+    );
+    assert_eq!(a.usage.rows_read, 9, "a carried row is read once");
+    let a = on_balances(&k, &d, &monthly("closing_cf", &["region"], None)).unwrap();
+    assert_eq!(
+        sorted(table(&a)),
+        pairs(&[
+            ("EU/2026-01-01", "650.00"),
+            ("EU/2026-02-01", "650.00"),
+            ("EU/2026-03-01", "775.00"),
+            ("IN/2026-01-01", "11200.00"),
+            ("IN/2026-02-01", "11100.00"),
+            ("IN/2026-03-01", "11100.00"),
+        ])
+    );
+}
+
+#[test]
+fn a_window_picks_buckets_and_still_carries_balances_set_before_it() {
+    let k = mk();
+    balance_data(&k);
+    let d = balance_def();
+    let feb = Some(("2026-02-01", "2026-03-01"));
+    let a = on_balances(&k, &d, &monthly("closing_cf", &[], feb)).unwrap();
+    assert_eq!(
+        table(&a),
+        pairs(&[("2026-02-01", "11750.00")]),
+        "A4 is carried"
+    );
+    let a = on_balances(&k, &d, &monthly("closing", &[], feb)).unwrap();
+    assert_eq!(table(&a), pairs(&[("2026-02-01", "1750.00")]));
+}
+
+#[test]
+fn a_window_that_cuts_a_bucket_or_names_an_instant_is_unsupported() {
+    let d = balance_def();
+    for w in [
+        ("2026-02-15", "2026-03-01"),
+        ("2026-02-01", "2026-03-10"),
+        ("2026-02-01T00:00:00Z", "2026-03-01T00:00:00Z"),
+    ] {
+        let r = plan(&d, &monthly("closing_cf", &[], Some(w)));
+        match r {
+            Err(PlanError::Unanswerable(f)) => assert!(
+                f.iter()
+                    .any(|f| f.category == Category::TimeRangeUnsupported),
+                "{w:?}: {f:?}"
+            ),
+            other => panic!("{w:?}: {other:?}"),
+        }
+    }
+    assert!(plan(
+        &d,
+        &monthly("closing_cf", &[], Some(("2026-01-01", "2026-04-01")))
+    )
+    .is_ok());
+}
+
+#[test]
+fn a_date_has_no_hours() {
+    let d = balance_def();
+    for metric in ["closing", "deposits"] {
+        let mut q = ask(metric, &[]);
+        q.time = Some(TimeWindow {
+            grain: Some("hour".into()),
+            ..Default::default()
+        });
+        match plan(&d, &q) {
+            Err(PlanError::Unanswerable(f)) => {
+                assert!(
+                    f.iter()
+                        .any(|f| f.category == Category::TimeRangeUnsupported),
+                    "{f:?}"
+                )
+            }
+            other => panic!("{metric}: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn an_additive_metric_buckets_a_date_without_shifting_it() {
+    let k = mk();
+    balance_data(&k);
+    let a = on_balances(&k, &balance_def(), &monthly("deposits", &[], None)).unwrap();
+    assert_eq!(
+        table(&a),
+        pairs(&[
+            ("2026-01-01", "12350.00"),
+            ("2026-02-01", "1750.00"),
+            ("2026-03-01", "775.00"),
+        ])
+    );
+}
+
+#[test]
+fn an_account_counts_where_its_picked_row_puts_it() {
+    let k = mk();
+    let eu = put(&k, "shop:customer", None, &[("region", text("EU"))], &[]);
+    let inr = put(&k, "shop:customer", None, &[("region", text("IN"))], &[]);
+    balance(&k, Some("A5"), eu, "2026-01-05", "100.00");
+    balance(&k, Some("A5"), inr, "2026-01-25", "300.00");
+    balance(&k, Some("A6"), eu, "2026-01-07", "40.00");
+    let d = balance_def();
+    let a = on_balances(&k, &d, &monthly("closing", &["region"], None)).unwrap();
+    assert_eq!(
+        sorted(table(&a)),
+        pairs(&[("EU/2026-01-01", "40.00"), ("IN/2026-01-01", "300.00")]),
+        "A5 moved to IN: its stale EU row never counts"
+    );
+    // the question's filter applies to the picked row, not before the pick
+    let mut q = monthly("closing", &[], None);
+    q.filters = vec![QuestionFilter {
+        dimension: "region".into(),
+        op: FilterOp::Eq,
+        value: Literal::Text("EU".into()),
+    }];
+    let a = on_balances(&k, &d, &q).unwrap();
+    assert_eq!(table(&a), pairs(&[("2026-01-01", "40.00")]));
+}
+
+#[test]
+fn two_rows_on_an_account_s_latest_date_are_an_error_naming_no_value() {
+    let k = mk();
+    let c = put(&k, "shop:customer", None, &[("region", text("EU"))], &[]);
+    // an earlier tie the later row supersedes is no error
+    balance(&k, Some("A8"), c, "2026-01-05", "1.00");
+    balance(&k, Some("A8"), c, "2026-01-05", "2.00");
+    balance(&k, Some("A8"), c, "2026-01-20", "3.00");
+    let d = balance_def();
+    let a = on_balances(&k, &d, &monthly("closing", &[], None)).unwrap();
+    assert_eq!(table(&a), pairs(&[("2026-01-01", "3.00")]));
+
+    balance(&k, Some("A9"), c, "2026-01-20", "10.00");
+    balance(&k, Some("A9"), c, "2026-01-20", "20.00");
+    for metric in ["closing", "closing_cf"] {
+        let err = on_balances(&k, &d, &monthly(metric, &[], None)).unwrap_err();
+        match &err {
+            ExecError::SemiAdditiveTie { at } => assert_eq!(at, "Balance.as_of"),
+            other => panic!("{metric}: {other:?}"),
+        }
+        let shown = format!("{err:?}");
+        assert!(!shown.contains("10.00") && !shown.contains("A9"), "{shown}");
+    }
+}
+
+#[test]
+fn a_row_with_no_entity_is_an_error() {
+    let k = mk();
+    let c = put(&k, "shop:customer", None, &[("region", text("EU"))], &[]);
+    balance(&k, None, c, "2026-01-05", "1.00");
+    let err = on_balances(&k, &balance_def(), &monthly("closing", &[], None)).unwrap_err();
+    match err {
+        ExecError::SemiAdditiveEntity { at } => assert_eq!(at, "Balance.account_id"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_hidden_entity_column_refuses_before_any_read() {
+    let k = mk();
+    balance_data(&k);
+    let mut req = RememberRequest::create(
+        Subject::with_roles("root", &["admin"]),
+        Metadata {
+            type_name: "aikoql:policy".into(),
+            tenant: None,
+            schema_version: 1,
+            tags: vec![],
+        },
+    );
+    for (key, v) in [
+        ("name", text("hide-account")),
+        ("effect", text("deny")),
+        ("principal", text("alice")),
+        ("action", text("read")),
+        ("resource_type", text("shop:balance")),
+        ("properties", Value::List(vec![text("account_id")])),
+    ] {
+        req.properties.insert(key.into(), v);
+    }
+    k.remember(req).unwrap();
+    let f = findings_of(on_balances(
+        &k,
+        &balance_def(),
+        &monthly("closing", &[], None),
+    ));
+    assert_eq!(f[0].category, Category::SourceInaccessible, "{f:?}");
+}
+
+#[test]
+fn what_semi_additive_cannot_yet_evaluate_is_unsupported_on_both_paths() {
+    let k = mk();
+    balance_data(&k);
+    // over a dimension rather than time
+    let mut over_region = balance_def();
+    let i = over_region
+        .metrics
+        .iter()
+        .position(|m| m.id == "closing")
+        .unwrap();
+    if let Some(Aggregation::SemiAdditive {
+        non_additive_over, ..
+    }) = &mut over_region.metrics[i].aggregation
+    {
+        *non_additive_over = vec!["region".into()];
+    }
+    // a derived metric over a semi-additive part
+    let mut derived = balance_def();
+    let mut ratio = metric(
+        "carried_share",
+        MetricExpr::Arith {
+            op: aikoql_kernel::knowledge::metric::ArithOp::Div,
+            left: Box::new(MetricExpr::Metric("closing".into())),
+            right: Box::new(MetricExpr::Metric("closing_cf".into())),
+        },
+        Aggregation::Derived,
+    );
+    ratio.grain = vec![SemanticRef::Class("Balance".into())];
+    ratio.dimensions = vec!["region".into()];
+    ratio.time = derived.metrics[i].time.clone();
+    ratio.status = DefinitionStatus::Published;
+    derived.metrics.push(ratio);
+    // a currency conversion inside a semi-additive metric: the rate date of a carried row is
+    // not decided
+    let mut converted = fx_def();
+    let s = converted
+        .metrics
+        .iter()
+        .position(|m| m.id == "usd_sales")
+        .unwrap();
+    converted.metrics[s].aggregation = Some(Aggregation::SemiAdditive {
+        non_additive_over: vec!["time".into()],
+        period_value: PeriodValue::LastInPeriod,
+        entity: SemanticRef::Property {
+            class: "Sale".into(),
+            property: "code".into(),
+        },
+    });
+    for (d, metric) in [
+        (&over_region, "closing"),
+        (&derived, "carried_share"),
+        (&converted, "usd_sales"),
+    ] {
+        let q = monthly(metric, &[], None);
+        let a = answerable(&k, &alice(), None, d, &q, &ny());
+        assert!(
+            matches!(a, Err(ExecError::Unsupported(_))),
+            "{metric}: {a:?}"
+        );
+        let p = plan(d, &q).unwrap();
+        let r = run(&k, &alice(), None, d, &p, &ny());
+        assert!(
+            matches!(r, Err(ExecError::Unsupported(_))),
+            "{metric}: {r:?}"
+        );
+    }
+}
+
+#[test]
+fn a_plan_made_before_the_period_value_changed_is_invalid() {
+    let k = mk();
+    balance_data(&k);
+    let d = balance_def();
+    let p = plan(&d, &monthly("closing", &[], None)).unwrap();
+    let mut changed = d.clone();
+    let i = changed
+        .metrics
+        .iter()
+        .position(|m| m.id == "closing")
+        .unwrap();
+    changed.metrics[i].aggregation = Some(semi(PeriodValue::CarryForward));
+    let r = run(&k, &alice(), None, &changed, &p, &ny());
+    assert!(matches!(r, Err(ExecError::Invalid(_))), "{r:?}");
+    let mut moved = d.clone();
+    if let Some(Aggregation::SemiAdditive { entity, .. }) = &mut moved.metrics[i].aggregation {
+        *entity = SemanticRef::Property {
+            class: "Balance".into(),
+            property: "balance".into(),
+        };
+    }
+    let r = run(&k, &alice(), None, &moved, &p, &ny());
+    assert!(matches!(r, Err(ExecError::Invalid(_))), "{r:?}");
+}
+
+#[test]
+fn answerable_and_query_agree_on_semi_additive_questions() {
+    let k = mk();
+    balance_data(&k);
+    let d = balance_def();
+    let mut ungrouped = ask("closing", &[]);
+    ungrouped.time = None;
+    for q in [
+        monthly("closing", &[], None),
+        monthly("closing_cf", &["region"], None),
+        ungrouped,
+        monthly("closing_cf", &[], Some(("2026-02-15", "2026-03-01"))),
+    ] {
+        let a = answerable(&k, &alice(), None, &d, &q, &ny());
+        let r = on_balances(&k, &d, &q);
+        match (&a, &r) {
+            (Ok(_), Ok(_)) => {}
+            (Err(ExecError::Refused(x)), Err(ExecError::Refused(y))) => assert_eq!(x, y),
+            _ => panic!("{q:?}: answerable {a:?} but query {r:?}"),
+        }
+    }
 }

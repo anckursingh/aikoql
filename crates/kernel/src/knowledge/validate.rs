@@ -339,7 +339,9 @@ fn structure(def: &OntologyDef, idx: &Index, f: &mut Findings) {
             f.add("ONT-STRUCT-008", "metrics", i);
         }
         let semi_over = match &m.aggregation {
-            Some(Aggregation::SemiAdditive { non_additive_over }) => non_additive_over.as_slice(),
+            Some(Aggregation::SemiAdditive {
+                non_additive_over, ..
+            }) => non_additive_over.as_slice(),
             _ => &[],
         };
         if m.grain.iter().any(missing)
@@ -530,7 +532,10 @@ fn semantics(def: &OntologyDef, idx: &Index, f: &mut Findings) {
             f.add("ONT-METRIC-006", "metrics", i);
         }
 
-        if let Some(Aggregation::SemiAdditive { non_additive_over }) = &m.aggregation {
+        if let Some(Aggregation::SemiAdditive {
+            non_additive_over, ..
+        }) = &m.aggregation
+        {
             if !non_additive_over.iter().all(|d| sliced(d)) {
                 f.add("ONT-METRIC-005", "metrics", i);
             }
@@ -559,9 +564,9 @@ fn semantics(def: &OntologyDef, idx: &Index, f: &mut Findings) {
                     Some(Aggregation::NonAdditive) | Some(Aggregation::Derived) => {
                         f.add("ONT-METRIC-004", "metrics", i)
                     }
-                    Some(Aggregation::SemiAdditive { non_additive_over })
-                        if !non_additive_over.iter().all(|d| in_grain(d)) =>
-                    {
+                    Some(Aggregation::SemiAdditive {
+                        non_additive_over, ..
+                    }) if !non_additive_over.iter().all(|d| in_grain(d)) => {
                         f.add("ONT-METRIC-005", "metrics", i)
                     }
                     _ => {}

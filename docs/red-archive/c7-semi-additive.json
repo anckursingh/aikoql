@@ -1,0 +1,8 @@
+{
+  "id": "c7-semi-additive",
+  "pre_fix_commit": "62c5153880775c5f459d1c780e3873f102ce7c9d",
+  "command": "bash -c CARGO_INCREMENTAL=0 cargo test -q --no-fail-fast -p aikoql-kernel --test metric_exec --test metric_plan --test ontology_metric_grain --test ontology_definitions_codec",
+  "captured_at": "2026-12-12T08:34:00Z",
+  "captured_head": "62c5153880775c5f459d1c780e3873f102ce7c9d",
+  "exit_code": 101
+}

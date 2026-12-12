@@ -95,8 +95,8 @@ pub use jobs::{JobHandle, JobKind, JobRecord, JobScheduler, JobStatus, DEFAULT_M
 pub use knowledge::authority::{Authority, AuthorityRanking};
 pub use knowledge::definitions::{
     Aggregation, ConstraintCheck, ConstraintDef, ConstraintSeverity, DefinitionStatus,
-    DimensionDef, DimensionLevel, MetricDef, OnEmpty, RuleDef, SemanticRef, TermAlias, TermDef,
-    TimeSemantics,
+    DimensionDef, DimensionLevel, MetricDef, OnEmpty, PeriodValue, RuleDef, SemanticRef, TermAlias,
+    TermDef, TimeSemantics,
 };
 pub use knowledge::evidence::{Evidence, EvidenceMethod};
 pub use knowledge::kom::{

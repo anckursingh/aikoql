@@ -160,6 +160,15 @@ pub enum ExecError {
         class: String,
         relationship: String,
     },
+    /// Two rows of one entity share the latest time of a semi-additive bucket; `at` names the
+    /// metric's time property (`Class.property`), never a value.
+    SemiAdditiveTie {
+        at: String,
+    },
+    /// A row of a semi-additive metric has no entity; `at` names the entity property.
+    SemiAdditiveEntity {
+        at: String,
+    },
     /// Not run by this executor yet.
     Unsupported(&'static str),
     Eval(EvalError),
