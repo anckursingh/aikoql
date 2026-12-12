@@ -539,8 +539,13 @@ pub(crate) fn is_known_tool(name: &str) -> bool {
 }
 
 /// The refusal for a name no tool has: the caller's error, never INTERNAL.
-pub(crate) fn unknown_tool(name: &str) -> (i64, String) {
-    (-32602, format!("unknown tool: {name}"))
+/// The reply to a tool name the server does not have. The name is the caller's text and is never
+/// repeated (the audit line keeps it, bounded by `audit_log`).
+pub(crate) fn unknown_tool() -> (i64, String) {
+    (
+        -32602,
+        "unknown tool; tools/list names the tools this server offers".into(),
+    )
 }
 
 pub(crate) fn call_tool(
@@ -577,7 +582,7 @@ pub(crate) fn call_tool(
             "denied:unknown-tool",
             "no such tool",
         );
-        return Err(unknown_tool(name));
+        return Err(unknown_tool());
     }
     // A7: Check capability before dispatch. R9 (review round 3): the rate
     // limit is enforced ONCE in the dispatcher with the shared,
@@ -733,7 +738,7 @@ pub(crate) fn call_tool(
         // the same call shape as the embedded SDK's create_index.
         "index_create" => tool_index_create(k, args),
         // is_known_tool lists every arm above; a gap is still the caller's unknown tool
-        _ => return Err(unknown_tool(name)),
+        _ => return Err(unknown_tool()),
     };
     let wrapped = error_codes::wrap_result(res);
     // how many objects the answer had something hidden from; never which

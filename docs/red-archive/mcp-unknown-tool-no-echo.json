@@ -4,5 +4,6 @@
   "command": "bash -c export PATH=$HOME/.cargo/bin:/opt/homebrew/opt/rustup/bin:$PATH CARGO_INCREMENTAL=0; f=0; cargo test -q -p aikoql --bin aikoql -- an_unknown_tool_is_invalid_params || f=$((f+1)); cargo build -q -p aikoql --bin aikoql && AIKOQL_MCP_BIN=$PWD/target/debug/aikoql cargo test -q -p aikoql-sdk --test capabilities || f=$((f+1)); echo failing=$f; [ $f -eq 0 ]",
   "captured_at": "2026-12-12T11:30:11Z",
   "captured_head": "e0f2cf2c3a8a90f07904f4bf218b778dcb10148a",
-  "exit_code": 1
+  "exit_code": 1,
+  "note": "GREEN: tool_registry::unknown_tool takes no name and replies \"unknown tool; tools/list names the tools this server offers\" on MCP and native (call_tool, and the txn dispatcher's fallback); the audit line keeps the name, bounded by audit_log (<invalid> unless plain). Go errors_test's canned frame text updated to the new message (a fixture, not an assertion of the echo)."
 }
