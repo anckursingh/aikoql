@@ -959,6 +959,108 @@ fn a_part_missing_from_a_group_takes_its_own_on_empty() {
     );
 }
 
+/// PR #78 review, zero facts over a derived metric: a group where one part has no facts is
+/// listed, that part taking its own on_empty and the group's rows and facts coming from the part
+/// that has them; a group where no part has facts is not listed; an ungrouped question with no
+/// facts at all is one group with rows 0 holding the derived metric's own on_empty.
+#[test]
+fn a_derived_metric_with_a_part_that_has_no_facts_keeps_on_empty_rows_and_groups_consistent() {
+    let k = mk();
+    shop_data(&k, None);
+    let d = with(vec![ratio(
+        "cancelled_share",
+        "cancelled_revenue",
+        "revenue",
+    )]);
+    let a = run_on(
+        &k,
+        &d,
+        &ask("cancelled_share", &["region"]),
+        &Context::default(),
+    )
+    .unwrap();
+    let seen: Vec<(String, String, usize, usize)> = a
+        .groups
+        .iter()
+        .map(|g| {
+            (
+                format!("{:?}", g.key[0].1),
+                g.value.to_string(),
+                g.rows,
+                g.facts,
+            )
+        })
+        .collect();
+    let row =
+        |r: &str, v: &str, rows: usize, facts: usize| (r.to_string(), v.to_string(), rows, facts);
+    assert_eq!(
+        seen,
+        vec![
+            row("Text(\"EU\")", "0.333333", 2, 2),
+            // no cancelled order in IN: that part is 0 (its on_empty), revenue's row is the group's
+            row("Text(\"IN\")", "0.000000", 1, 1),
+            row("Null", "0.000000", 1, 1),
+        ]
+    );
+    let nowhere = |group_by: &[&str]| {
+        let mut q = ask("cancelled_share", group_by);
+        q.filters = vec![QuestionFilter {
+            dimension: "region".into(),
+            op: FilterOp::Eq,
+            value: Literal::Text("APAC".into()),
+        }];
+        q
+    };
+    let a = run_on(&k, &d, &nowhere(&["region"]), &Context::default()).unwrap();
+    assert!(
+        a.groups.is_empty(),
+        "a group no part has facts in is not listed"
+    );
+    let a = run_on(&k, &d, &nowhere(&[]), &Context::default()).unwrap();
+    assert_eq!(
+        (
+            a.groups.len(),
+            a.groups[0].value.to_string(),
+            a.groups[0].rows,
+            a.groups[0].facts
+        ),
+        (1, "0.000000".to_string(), 0, 0)
+    );
+    // a group a row formed but whose only row fails the metric's filter has no facts and is
+    // not listed: only EU has a cancelled order
+    let a = run_on(
+        &k,
+        &d,
+        &ask("cancelled_revenue", &["region"]),
+        &Context::default(),
+    )
+    .unwrap();
+    assert_eq!(table(&a), pairs(&[("EU", "50.00")]));
+    // a derived group's facts are the most any part has, whichever part comes last: the part
+    // with fewer facts is named to sort after revenue
+    let mut zz = cancelled_revenue();
+    zz.id = "zz_cancelled".into();
+    let per = with(vec![zz, ratio("per_cancelled", "revenue", "zz_cancelled")]);
+    let a = run_on(
+        &k,
+        &per,
+        &ask("per_cancelled", &["region"]),
+        &Context::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        (a.groups[0].rows, a.groups[0].facts),
+        (2, 2),
+        "EU: revenue's two rows"
+    );
+    // the derived metric's own on_empty decides it, not its parts' (0 / 0 would be null)
+    let mut null_share = ratio("cancelled_share", "cancelled_revenue", "revenue");
+    null_share.on_empty = Some(OnEmpty::Null);
+    let d = with(vec![null_share]);
+    let a = run_on(&k, &d, &nowhere(&[]), &Context::default()).unwrap();
+    assert_eq!(a.groups[0].value.to_string(), "null");
+}
+
 #[test]
 fn a_zero_divisor_gives_null_never_an_error() {
     let k = mk();
