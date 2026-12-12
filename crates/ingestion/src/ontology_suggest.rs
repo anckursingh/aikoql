@@ -283,6 +283,20 @@ pub fn suggest_identities(sources: &[SourceInput]) -> Vec<IdentitySuggestion> {
                 });
                 continue;
             }
+            if view.key_cut.contains(&(s.name.to_string(), c.name.clone())) {
+                out.push(IdentitySuggestion {
+                    container,
+                    columns: Vec::new(),
+                    confidence: 0.0,
+                    evidence: vec![
+                        "the source's primary key includes a loader column, so no part of it \
+                         is a business key; declare one if rows must update in place"
+                            .to_string(),
+                    ],
+                    declared: false,
+                });
+                continue;
+            }
             // a name read in any case or style (`Cinema_ID`, `ID`, `circuitId`): the physical
             // columns whose snake-case form is `n`
             let named = |n: &str| -> Vec<String> {

@@ -56,7 +56,15 @@ pub fn business_schema<'m>(
     let mut out = meta.clone();
     for c in &mut out.containers {
         let n = c.name.clone();
+        // a declared key that held a loader column is no business key, never the rest of it
+        let key_cut = c
+            .fields
+            .iter()
+            .any(|f| f.is_primary_key && is_gone(&n, &f.name));
         c.fields.retain(|f| !is_gone(&n, &f.name));
+        if key_cut {
+            c.fields.iter_mut().for_each(|f| f.is_primary_key = false);
+        }
         c.unique_groups.retain(|g| !hit(&n, g));
         c.indexes.retain(|i| !hit(&n, &i.columns));
         if let Some(p) = &mut c.profile {
@@ -78,15 +86,30 @@ pub fn excluded_columns(sources: &[SourceInput]) -> Vec<ExcludedColumn> {
 pub(crate) struct Business<'a> {
     metas: Vec<Cow<'a, ConnectorMetadata>>,
     pub(crate) excluded: Vec<ExcludedColumn>,
+    /// `(source, container)` whose declared primary key held a left-out column: no key at all,
+    /// so no generator proposes the rest of it (or a guess from names) as the identity.
+    pub(crate) key_cut: BTreeSet<(String, String)>,
 }
 
 impl<'a> Business<'a> {
     pub(crate) fn of(sources: &[SourceInput<'a>]) -> Self {
         let mut excluded = BTreeSet::new();
+        let mut key_cut = BTreeSet::new();
         let metas = sources
             .iter()
             .map(|s| {
                 let (m, gone) = business_schema(s.name, s.kind, s.meta, s.admit);
+                for c in &s.meta.containers {
+                    let cut = c.fields.iter().any(|f| {
+                        f.is_primary_key
+                            && gone
+                                .iter()
+                                .any(|g| g.container == c.name && g.field == f.name)
+                    });
+                    if cut {
+                        key_cut.insert((s.name.to_string(), c.name.clone()));
+                    }
+                }
                 excluded.extend(gone);
                 m
             })
@@ -94,6 +117,7 @@ impl<'a> Business<'a> {
         Business {
             metas,
             excluded: excluded.into_iter().collect(),
+            key_cut,
         }
     }
 

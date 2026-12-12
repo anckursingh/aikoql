@@ -572,7 +572,15 @@ fn without_reserved(m: &ConnectorMetadata, kind: &str, admit: &Admit) -> Connect
     };
     for c in &mut out.containers {
         let n = c.name.clone();
+        // a primary key that held a left-out column is no key at all
+        let key_cut = c
+            .fields
+            .iter()
+            .any(|f| f.is_primary_key && gone(&n, &f.name));
         c.fields.retain(|f| !gone(&n, &f.name));
+        if key_cut {
+            c.fields.iter_mut().for_each(|f| f.is_primary_key = false);
+        }
         c.unique_groups.retain(|g| !hit(&n, g));
         c.indexes.retain(|i| !hit(&n, &i.columns));
     }
@@ -623,11 +631,35 @@ fn a005_fuzz_every_generator_behaves_as_if_reserved_columns_were_absent() {
         assert_eq!(d_full.definition, d_bare.definition, "{ctx}");
         assert_eq!(d_full.warnings, d_bare.warnings, "{ctx}");
         assert!(d_bare.excluded.is_empty(), "{ctx}");
-        assert_eq!(
-            format!("{:?}", suggest_identities(&full)),
-            format!("{:?}", suggest_identities(&bare)),
-            "{ctx}"
-        );
+        // a container whose primary key held a left-out column: only a key the source declares
+        // apart from it (a unique constraint) is proposed, never a guess from names (the oracle
+        // cannot tell); every other container as if absent
+        let cut: BTreeSet<String> = [("a", &a, &a2), ("b", &b, &b2)]
+            .iter()
+            .flat_map(|(s, m, m2)| {
+                m.containers
+                    .iter()
+                    .zip(&m2.containers)
+                    .filter(|(c, c2)| {
+                        c.fields.iter().any(|f| {
+                            f.is_primary_key && !c2.fields.iter().any(|g| g.name == f.name)
+                        })
+                    })
+                    .map(move |(c, _)| format!("{s}.{}", c.name))
+            })
+            .collect();
+        let (ids_full, ids_bare) = (suggest_identities(&full), suggest_identities(&bare));
+        for s in ids_full.iter().filter(|s| cut.contains(&s.container)) {
+            assert!(s.declared || s.columns.is_empty(), "{ctx}: {s:?}");
+        }
+        let kept = |v: &[_]| -> String {
+            let v: Vec<&aikoql_ingestion::IdentitySuggestion> = v
+                .iter()
+                .filter(|s: &&aikoql_ingestion::IdentitySuggestion| !cut.contains(&s.container))
+                .collect();
+            format!("{v:?}")
+        };
+        assert_eq!(kept(&ids_full), kept(&ids_bare), "{ctx}");
         let ids = BTreeMap::new();
         assert_eq!(
             format!("{:?}", suggest_links(&full, &ids)),
