@@ -11,6 +11,14 @@ at v0.1.19 (the last pre-launch tag); older history lives in the git tags
 
 In all five SDKs a JSON-RPC `error.code` is the protocol number only when it is a JSON integer that fits in 64 bits: `-32602.0`, `1e3`, a string, `true`, `null` or a larger number is none. The error's code is `data.code` when the server names one, else the number in decimal, else `INTERNAL`; the number is kept separately (Go `RPCCode`, Python `rpc_code`, TypeScript `rpcCode`, Java `getRpcCode()`, Rust `rpc_code`). Python's `McpError.code` is now always a string (it was the int for a protocol error): compare `rpc_code` instead. A tool result whose `isError` is `0`, `0.0`, `"false"` or `1` is malformed in every SDK (Python read `0` as success). Rust: `McpError.rpc_code` is `i64` and `McpError.leader` is `Option<Box<str>>`. Pinned by the shared corpus (`rpc_codes` k14–k22, `tool_envelope` t33–t36).
 
+### Server: every tenant refusal is audited, and audit lines repeat only plain caller text
+
+A REST 403 for a tenant the user may not use, a TCP `session/init` naming a tenant, roles or an agent, and a foreign tenant on `resources/subscribe`, `resources/unsubscribe`, `notifications/subscribe`, `notifications/unsubscribe`, `notifications/ack` or `koql/unsubscribe` (now refused `ACCESS_DENIED`, as `koql/subscribe` was) each append exactly one audit line. `session/init` with `run_id: ""` is refused `INVALID_ARGUMENT` on every transport. An audit `tool` label that is not 1 to 64 chars of `[A-Za-z0-9_:.-]` is written as `<invalid>`, and a refusal shows a tenant only when it is plain, else `<not plain>`. Labels and outcomes are listed in `docs/error-codes.md`.
+
+### SDKs: a late identity reply never restores an older identity
+
+In all five SDKs a `session/init` (or `initialize`) reply whose request was sent before the latest `initialize`, or before the request the current identity came from, no longer replaces `identity()`.
+
 ## [0.5.2] - 2026-11-18
 
 ### Java SDK: results are readable by consumers
