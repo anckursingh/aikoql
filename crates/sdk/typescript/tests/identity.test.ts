@@ -5,9 +5,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { MIN_SERVER_VERSION } from "../src/client.ts";
+import { decodeSessionIdentity, MIN_SERVER_VERSION } from "../src/client.ts";
 import { McpError } from "../src/error.ts";
-import { dial, respond, scripted, toolResult } from "./helpers.ts";
+import { dial, randomJson, respond, rng, scripted, toolResult } from "./helpers.ts";
 
 test("the default client identity is the package version", async (t) => {
   const pkg = JSON.parse(
@@ -87,4 +87,19 @@ test("a leader redirect shows the leader's identity", async (t) => {
   assert.deepEqual(c.identity(), session("tok"));
   c.identity()!.roles.push("admin");
   assert.deepEqual(c.identity()!.roles, ["viewer"], "identity() is a snapshot");
+});
+
+test("decodeSessionIdentity seeded fuzz", () => {
+  const keys = ["session", "_meta", "agent_id", "run_id", "tenant", "roles", "identity_source"];
+  const r = rng(20261212);
+  for (let i = 0; i < 5000; i++) {
+    const result = JSON.parse(JSON.stringify(randomJson(r, 4, keys)) ?? "null") as unknown;
+    const s = decodeSessionIdentity(result);
+    if (s === null) continue;
+    const what = JSON.stringify(result);
+    assert.ok(typeof s.agent_id === "string" && typeof s.identity_source === "string", what);
+    assert.ok(s.roles.every((x) => typeof x === "string"), what);
+    assert.ok(s.tenant === null || (typeof s.tenant === "string" && s.tenant !== ""), what);
+    assert.ok(s.run_id === null || (typeof s.run_id === "string" && s.run_id !== ""), what);
+  }
 });

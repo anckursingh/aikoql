@@ -202,12 +202,18 @@ def decode_session_identity(result: dict) -> Optional[dict]:
         s = meta.get("session") if isinstance(meta, dict) else None
     if not isinstance(s, dict):
         return None
+
+    def text(k):
+        return s[k] if isinstance(s.get(k), str) else ""
+
+    roles = s.get("roles")
+    # each member on its own: a wrong type reads as unset; an empty tenant/run_id is unset
     return {
-        "agent_id": s.get("agent_id", ""),
-        "run_id": s.get("run_id"),
-        "tenant": s.get("tenant"),
-        "roles": list(s.get("roles") or []),
-        "identity_source": s.get("identity_source", ""),
+        "agent_id": text("agent_id"),
+        "run_id": text("run_id") or None,
+        "tenant": text("tenant") or None,
+        "roles": [r for r in roles if isinstance(r, str)] if isinstance(roles, list) else [],
+        "identity_source": text("identity_source"),
     }
 
 
@@ -443,6 +449,8 @@ class McpClient:
         }
         if self.token:
             params["token"] = self.token
+        # a handshake replaces the identity: until it succeeds there is none
+        self._identity = None
         result = self._rpc("initialize", params)
         # P5-M12 (ND-12): fail fast on a server older than the contract
         # minimum (docs/version-compatibility.md). A newer server is fine —

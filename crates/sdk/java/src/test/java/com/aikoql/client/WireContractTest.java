@@ -219,4 +219,21 @@ class WireContractTest {
             }
         }
     }
+
+    /** Robustness: any handshake result decodes to null or an identity with no empty tenant/run_id
+     * and string roles, never an exception. */
+    @Test
+    void decodeSessionIdentitySeededFuzz() {
+        String[] keys = {"session", "_meta", "agent_id", "run_id", "tenant", "roles", "identity_source"};
+        Random r = new Random(20261212L);
+        for (int i = 0; i < 5000; i++) {
+            Json.Value result = Json.parse(Json.stringify(Json.from(ListToolsTest.randomJson(r, 4, keys))));
+            SessionIdentity id = Connection.decodeSessionIdentity(result);
+            if (id == null) continue;
+            String what = Json.stringify(result);
+            assertTrue(id.tenant() == null || !id.tenant().isEmpty(), what);
+            assertTrue(id.runId() == null || !id.runId().isEmpty(), what);
+            assertTrue(id.agentId() != null && id.identitySource() != null, what);
+        }
+    }
 }

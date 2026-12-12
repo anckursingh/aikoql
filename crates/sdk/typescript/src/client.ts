@@ -254,6 +254,7 @@ export class Client {
       clientInfo: { name: this.cfg.name, version: this.cfg.version },
     };
     if (this.cfg.token !== undefined) params.token = this.cfg.token;
+    this.sessionIdentity = null; // a handshake replaces the identity: until it succeeds there is none
     const raw = (await this.request("initialize", params, opts.signal)) as {
       serverInfo?: { version?: string };
     };
@@ -615,10 +616,11 @@ export function decodeSessionIdentity(result: unknown): SessionIdentity | null {
   const s = (isObject(r.session) ? r.session : r._meta?.session) as Record<string, unknown> | undefined;
   if (!isObject(s)) return null;
   const text = (v: unknown): string | null => (typeof v === "string" ? v : null);
+  // each member on its own: a wrong type reads as unset; an empty tenant/run_id is unset
   return {
     agent_id: text(s.agent_id) ?? "",
-    run_id: text(s.run_id),
-    tenant: text(s.tenant),
+    run_id: text(s.run_id) || null,
+    tenant: text(s.tenant) || null,
     roles: Array.isArray(s.roles) ? s.roles.filter((x): x is string => typeof x === "string") : [],
     identity_source: text(s.identity_source) ?? "",
   };

@@ -162,3 +162,24 @@ def test_a_leader_redirect_shows_the_leaders_identity():
                 assert c.identity()["roles"] == ["viewer"], "identity() is a snapshot"
             finally:
                 c.close()
+
+
+def test_decode_session_identity_seeded_fuzz():
+    """Any handshake result decodes to None or an identity whose members have their declared
+    types — never an exception."""
+    import random
+
+    from aikoql.mcp_client import decode_session_identity
+    from test_list_tools import _random_json
+
+    keys = ("session", "_meta", "agent_id", "run_id", "tenant", "roles", "identity_source")
+    r = random.Random(20261212)
+    for _ in range(5000):
+        result = _random_json(r, 4, keys)
+        s = decode_session_identity(result)
+        if s is None:
+            continue
+        assert isinstance(s["agent_id"], str) and isinstance(s["identity_source"], str), result
+        assert all(isinstance(x, str) for x in s["roles"]), result
+        assert s["tenant"] is None or (isinstance(s["tenant"], str) and s["tenant"]), result
+        assert s["run_id"] is None or (isinstance(s["run_id"], str) and s["run_id"]), result

@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math/rand"
 	"reflect"
 	"sync"
 	"testing"
@@ -187,5 +188,18 @@ func TestIdentityReadsAreSnapshotsDuringSessionInit(t *testing.T) {
 	wg.Wait()
 	if got := c.Identity().Roles; !reflect.DeepEqual(got, []string{"viewer"}) {
 		t.Fatalf("a reader changed the cached roles: %v", got)
+	}
+}
+
+// Robustness: any handshake result decodes to nil or an identity whose members are all strings
+// (roles never holds a non-string) — never a panic.
+func TestDecodeSessionIdentitySeededFuzz(t *testing.T) {
+	r := rand.New(rand.NewSource(20261212))
+	keys := []string{"session", "_meta", "agent_id", "run_id", "tenant", "roles", "identity_source"}
+	for i := 0; i < 5000; i++ {
+		raw, _ := json.Marshal(randomJSONWith(r, 4, keys))
+		if id := decodeSessionIdentity(raw); id != nil && id.Roles == nil {
+			t.Fatalf("%s: nil roles", raw)
+		}
 	}
 }

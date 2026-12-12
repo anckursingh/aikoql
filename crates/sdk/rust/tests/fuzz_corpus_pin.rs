@@ -362,3 +362,28 @@ fn decode_tool_envelope_seeded_fuzz() {
         }
     }
 }
+
+/// Robustness: any handshake result decodes to None or an identity with no empty tenant/run_id —
+/// never a panic.
+#[test]
+fn decode_session_identity_seeded_fuzz() {
+    let keys = [
+        "session",
+        "_meta",
+        "agent_id",
+        "run_id",
+        "tenant",
+        "roles",
+        "identity_source",
+    ];
+    let mut r = Rng(20261212);
+    for _ in 0..5000 {
+        let result = r.json_with(4, &keys);
+        if let Some(id) = aikoql_sdk::fuzz::decode_session_identity(&result) {
+            assert!(
+                id.tenant.as_deref() != Some("") && id.run_id.as_deref() != Some(""),
+                "{result}"
+            );
+        }
+    }
+}

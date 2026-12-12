@@ -627,6 +627,10 @@ func (c *Client) Initialize(ctx context.Context) error {
 	if c.cfg.token != "" {
 		params["token"] = c.cfg.token
 	}
+	// a handshake replaces the identity: until it succeeds there is none (a failed one leaves none)
+	c.mu.Lock()
+	c.identity = nil
+	c.mu.Unlock()
 	raw, err := c.request(ctx, "initialize", params)
 	if err != nil {
 		return fmt.Errorf("aikoql: initialize: %w", err)
@@ -639,7 +643,6 @@ func (c *Client) Initialize(ctx context.Context) error {
 	if err := json.Unmarshal(raw, &res); err != nil {
 		return fmt.Errorf("aikoql: initialize response: %w", err)
 	}
-	c.rememberIdentity(raw)
 	if versionLess(parseVersion(res.ServerInfo.Version), parseVersion(MIN_SERVER_VERSION)) {
 		return &McpError{
 			Code:       "VERSION_MISMATCH",
@@ -647,6 +650,7 @@ func (c *Client) Initialize(ctx context.Context) error {
 			Suggestion: "Upgrade the aikoql server to a supported version",
 		}
 	}
+	c.rememberIdentity(raw)
 	return nil
 }
 
@@ -661,26 +665,50 @@ type SessionIdentity struct {
 	Source  string   `json:"identity_source"`
 }
 
-// decodeSessionIdentity reads the identity an initialize result (_meta.session) or a
-// session/init result (session) reports; nil when it reports none. (corpus surface identity)
+// decodeSessionIdentity reads the identity an initialize result (_meta.session) or a session/init
+// result (session) reports; nil when it reports none. Each member is read on its own: a member of
+// the wrong type reads as unset, roles keeps the string members of an array, and an empty tenant
+// or run_id is unset (the server refuses an empty tenant). (corpus surface identity)
 func decodeSessionIdentity(result json.RawMessage) *SessionIdentity {
 	var r struct {
-		Meta struct {
-			Session *SessionIdentity `json:"session"`
-		} `json:"_meta"`
-		Session *SessionIdentity `json:"session"`
+		Session json.RawMessage `json:"session"`
+		Meta    json.RawMessage `json:"_meta"`
 	}
 	if json.Unmarshal(result, &r) != nil {
 		return nil
 	}
-	if r.Session != nil {
-		return r.Session
+	var s map[string]json.RawMessage
+	if json.Unmarshal(r.Session, &s) != nil || s == nil {
+		var meta struct {
+			Session json.RawMessage `json:"session"`
+		}
+		if json.Unmarshal(r.Meta, &meta) != nil || json.Unmarshal(meta.Session, &s) != nil || s == nil {
+			return nil
+		}
 	}
-	return r.Meta.Session
+	str := func(raw json.RawMessage) (v string, ok bool) {
+		return v, len(raw) > 0 && raw[0] == '"' && json.Unmarshal(raw, &v) == nil
+	}
+	field := func(k string) string {
+		v, _ := str(s[k])
+		return v
+	}
+	var items []json.RawMessage
+	_ = json.Unmarshal(s["roles"], &items) // justified: roles that are not an array are none
+	roles := []string{}
+	for _, item := range items {
+		if v, ok := str(item); ok {
+			roles = append(roles, v)
+		}
+	}
+	return &SessionIdentity{AgentID: field("agent_id"), RunID: field("run_id"), Tenant: field("tenant"),
+		Roles: roles, Source: field("identity_source")}
 }
 
 // Identity is the session identity the server last reported (Initialize, SessionInit), or nil
-// before the handshake or from a server that does not report one. It makes no request.
+// before the handshake, after a failed Initialize, or from a server that does not report one. A
+// refused SessionInit leaves it unchanged. After a NOT_LEADER redirect it is the leader's report.
+// It makes no request, and the result is a copy the caller may change.
 func (c *Client) Identity() *SessionIdentity {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -692,7 +720,8 @@ func (c *Client) Identity() *SessionIdentity {
 	return &id
 }
 
-// rememberIdentity keeps the identity a handshake result reports; a result reporting none keeps nothing.
+// rememberIdentity keeps the identity a successful handshake result reports; a result reporting
+// none leaves none.
 func (c *Client) rememberIdentity(result json.RawMessage) {
 	id := decodeSessionIdentity(result)
 	c.mu.Lock()

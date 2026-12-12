@@ -40,6 +40,29 @@ aikoql serve <db-path> \
   invisible on another.
 - `shutdown` — graceful shutdown: replies `{"shutting_down": true}`, closes
   the connection (EOF), stops accepting, drains, and the process exits 0.
+- `session/init` — the session's identity. `initialize` reports it as
+  `_meta.session` and `session/init` as `session`: `agent_id`, `run_id`,
+  `tenant`, `roles` and `identity_source` (`token` on a network session: the
+  identity its token maps to, which no request can change, so a `session/init`
+  naming a tenant, roles or an agent is refused -32602 `INVALID_ARGUMENT`;
+  `client` over stdio, set by the caller).
+
+### Session identity in the SDKs
+
+All five SDKs cache the reported identity and return it from `Identity()`
+(Python `identity()`, Rust `identity()`) without a request (corpus surface
+`identity`). Each member is read on its own: `agent_id` and `identity_source`
+only as strings (else empty), `run_id` and `tenant` only as non-empty strings
+(else unset: an empty tenant is no tenant, as the server refuses one), `roles`
+as the string members of an array. Every `initialize` replaces the identity:
+until it succeeds there is none, so a failed one (a refused token, an RPC
+error, a server older than the SDK minimum) leaves none, and one whose result
+reports no session leaves none. Each successful `session/init` replaces it; a
+refused one leaves it as it was. After a NOT_LEADER redirect the SDK re-runs
+`initialize` on the leader, so the identity is the leader's report and a
+`run_id` set with `session/init` on the old server is not carried over. The
+returned identity is a copy (Java: an immutable record), safe to read from any
+thread.
 
 ## Lifecycle
 

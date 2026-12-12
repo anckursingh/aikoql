@@ -206,6 +206,7 @@ public final class Connection implements AutoCloseable {
         params.put("clientInfo", ci);
         if (token != null) params.put("token", token);
         Json.Value raw;
+        identity = null; // a handshake replaces the identity: until it succeeds there is none
         lock.lock();
         try {
             raw = request("initialize", params, dl);
@@ -383,8 +384,11 @@ public final class Connection implements AutoCloseable {
                 if (r instanceof Json.Str str) roles.add(str.v());
             }
         }
+        // each member on its own: a wrong type reads as unset; an empty tenant/run_id is unset
+        String run = text(o, "run_id", "");
+        String tenant = text(o, "tenant", "");
         return new SessionIdentity(
-                text(o, "agent_id", ""), text(o, "run_id", null), text(o, "tenant", null),
+                text(o, "agent_id", ""), run.isEmpty() ? null : run, tenant.isEmpty() ? null : tenant,
                 List.copyOf(roles), text(o, "identity_source", ""));
     }
 

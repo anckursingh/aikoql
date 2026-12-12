@@ -615,10 +615,12 @@ pub fn decode_session_identity(result: &Value) -> Option<SessionIdentity> {
     };
     let s = s.as_object()?;
     let text = |k: &str| s.get(k).and_then(Value::as_str).map(str::to_string);
+    // each member on its own: a wrong type reads as unset; an empty tenant/run_id is unset
+    let set = |k: &str| text(k).filter(|v| !v.is_empty());
     Some(SessionIdentity {
         agent_id: text("agent_id").unwrap_or_default(),
-        run_id: text("run_id"),
-        tenant: text("tenant"),
+        run_id: set("run_id"),
+        tenant: set("tenant"),
         roles: s
             .get("roles")
             .and_then(Value::as_array)

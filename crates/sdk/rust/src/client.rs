@@ -471,6 +471,8 @@ impl Client {
         if let Some(token) = token {
             params.insert("token".into(), Value::String(token));
         }
+        // a handshake replaces the identity: until it succeeds there is none
+        *self.inner.identity.lock().unwrap() = None;
         let raw = self
             .request("initialize", Some(Value::Object(params)))
             .await?;
