@@ -164,6 +164,9 @@ pub struct PropertyDef {
     pub unit: Option<String>,
     /// The ISO 4217 code of a money amount; amounts in two currencies never mix.
     pub currency: Option<String>,
+    /// A sibling Text property holding each row's ISO 4217 code, for a table of amounts in
+    /// several currencies. Never set together with `currency`.
+    pub currency_property: Option<String>,
     /// `(precision, scale)` when the value is a decimal of that exact shape.
     pub decimal: Option<(u32, u32)>,
     /// Keys this server does not know, kept as stored so a save never drops them.
@@ -916,6 +919,7 @@ impl OntologyDef {
                     nullable,
                     unit,
                     currency,
+                    currency_property: None,
                     decimal,
                     extra: Extra::unknown(pm, PROP_KEYS),
                 },

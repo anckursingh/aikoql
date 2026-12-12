@@ -1,0 +1,8 @@
+{
+  "id": "per-row-currency",
+  "pre_fix_commit": "e105b8d2",
+  "command": "bash -c CARGO_INCREMENTAL=0 cargo test -p aikoql-kernel --test metric_currency_per_row",
+  "captured_at": "2026-12-12T01:50:05Z",
+  "captured_head": "e105b8d26a918ec763cdb9469a7f241630394bf7",
+  "exit_code": 101
+}
