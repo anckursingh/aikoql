@@ -1389,6 +1389,22 @@ mod tests {
     }
 
     #[test]
+    fn every_element_id_on_the_page_is_unique() {
+        // getElementById returns the first match: a repeated id sends one panel's output into
+        // another's (the metric ask once wrote over the chat Ask panel's result)
+        let page = page_for_tests();
+        let mut seen = std::collections::BTreeSet::new();
+        let mut repeated = Vec::new();
+        for part in page.split(" id=\"").skip(1) {
+            let id = &part[..part.find('"').unwrap_or(0)];
+            if !seen.insert(id.to_string()) {
+                repeated.push(id.to_string());
+            }
+        }
+        assert!(repeated.is_empty(), "ids used more than once: {repeated:?}");
+    }
+
+    #[test]
     fn ontology_panel_asks_a_metric_through_the_metric_routes() {
         // one question over the published ontology: the published metrics, the dimensions the
         // chosen one declares, a window and grain; Ask and Answerable? call the two routes
