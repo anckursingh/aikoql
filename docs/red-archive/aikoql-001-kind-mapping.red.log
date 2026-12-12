@@ -1,0 +1,23 @@
+   Compiling aikoql v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/slice-c-sources/crates/services/api/mcp)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 16.77s
+     Running unittests src/main.rs (target/debug/deps/aikoql-dbcfa0722a2eb9f2)
+
+running 1 test
+test sources::registry_tests::a_mapping_that_names_the_sources_kind_also_blocks_removal ... FAILED
+
+failures:
+
+---- sources::registry_tests::a_mapping_that_names_the_sources_kind_also_blocks_removal stdout ----
+
+thread 'sources::registry_tests::a_mapping_that_names_the_sources_kind_also_blocks_removal' (42263630) panicked at crates/services/api/mcp/src/sources/registry_tests.rs:1019:14:
+called `Result::unwrap_err()` on an `Ok` value: Object {"removed": String("crm"), "tenant": String("acme"), "version": Number(2)}
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    sources::registry_tests::a_mapping_that_names_the_sources_kind_also_blocks_removal
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 862 filtered out; finished in 0.14s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

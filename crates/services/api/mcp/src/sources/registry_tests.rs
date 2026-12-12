@@ -977,3 +977,61 @@ fn no_ordinary_tool_forges_a_registration() {
         assert!(rig.names(None).is_empty() && rig.names(Some("acme")).is_empty());
     });
 }
+
+/// A mapping may name a source by its kind (`"sqlite"`): it then reads every source of that kind
+/// that has the container. Such a mapping is live for the registered source too, so removal is
+/// refused; a kind mapping to a container this source does not have does not hold it.
+#[test]
+fn a_mapping_that_names_the_sources_kind_also_blocks_removal() {
+    let _serial = crate::http::ontology_serial();
+    let rig = Rig::new("reg-kind-mapped");
+    let db = crm_db("reg-kind-mapped-db");
+    let file = rig.secret("acme", "crm.url", db.to_str().unwrap());
+    let per_tenant = format!("{}/{{tenant}}", dir_str(&rig.dir));
+    with_policy(vec![], &[], &[&per_tenant], || {
+        for name in ["crm", "other"] {
+            rig.admin(
+                "source_register",
+                Some("acme"),
+                sqlite(name, &format!("file:{file}")),
+            )
+            .unwrap();
+            rig.admin("discover_source", Some("acme"), json!({"source": name}))
+                .unwrap();
+        }
+        let def = json!({
+            "namespace": "global", "version": "1",
+            "classes": [{"name": "Customer", "properties": ["email"]},
+                        {"name": "Invoice", "properties": ["total"]}],
+            "property_defs": [{"name": "email", "type": "Text"}, {"name": "total", "type": "Float"}],
+            "mappings": [
+                {"source": "sqlite", "physical_type": "customers", "class": "Customer",
+                 "property_map": {"email": "email"}},
+            ],
+        });
+        crate::tools::tool_save_ontology(
+            &rig.k,
+            &json!({"subject": "admin", "roles": ["admin"], "tenant": "acme", "definition": def}),
+        )
+        .unwrap_or_else(|e| panic!("save: {e}"));
+        let e = rig
+            .admin("source_remove", Some("acme"), json!({"name": "crm"}))
+            .unwrap_err();
+        assert_eq!(code(&e), "FAILED_PRECONDITION", "{e}");
+        assert!(e.contains("Customer"), "{e}");
+        assert_eq!(rig.names(Some("acme")), ["crm", "other"]);
+        // a sqlite source without a `customers` container is not read by that mapping
+        let shop = super::testkit::shop_db("reg-kind-mapped-shop");
+        let shop_file = rig.secret("acme", "shop.url", shop.to_str().unwrap());
+        rig.admin(
+            "source_register",
+            Some("acme"),
+            sqlite("shop", &format!("file:{shop_file}")),
+        )
+        .unwrap();
+        rig.admin("discover_source", Some("acme"), json!({"source": "shop"}))
+            .unwrap();
+        rig.admin("source_remove", Some("acme"), json!({"name": "shop"}))
+            .unwrap_or_else(|e| panic!("shop has no customers container: {e}"));
+    });
+}

@@ -1,0 +1,8 @@
+{
+  "id": "aikoql-001-kind-mapping",
+  "pre_fix_commit": "ac892995",
+  "command": "bash -c cargo test -p aikoql --bin aikoql sources::registry_tests::a_mapping_that_names_the_sources_kind_also_blocks_removal",
+  "captured_at": "2026-12-12T08:02:34Z",
+  "captured_head": "ac892995667de7d7f82e17bccbcd0335b9c385b3",
+  "exit_code": 101
+}
