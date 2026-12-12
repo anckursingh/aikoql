@@ -10,7 +10,7 @@ use aikoql_kernel::knowledge::metric_plan::{plan, Category, FilterOp, QuestionFi
 use aikoql_kernel::knowledge::metric_plan::{MetricPlan, Question};
 use aikoql_kernel::metric_exec::{run, Answer, Context, ExecError, Limits};
 use aikoql_kernel::*;
-use ontology_shop::shop_b;
+use ontology_shop::{metric, shop_b};
 use std::sync::Arc;
 
 fn mk() -> Kernel {
@@ -383,19 +383,13 @@ fn the_rows_read_budget_refuses_past_its_limit_and_passes_at_it() {
 }
 
 #[test]
-fn a_derived_metric_is_not_run_by_this_executor_yet() {
+fn a_derived_metric_combines_its_parts_per_group() {
     let k = mk();
-    let mut d = shop_b();
-    d.metrics
-        .iter_mut()
-        .find(|m| m.id == "aov")
-        .unwrap()
-        .on_empty = Some(OnEmpty::Zero);
-    let p = plan(&d, &ask("aov", &[])).unwrap();
-    assert!(matches!(
-        run(&k, &alice(), None, &d, &p, &Context::default()),
-        Err(ExecError::Unsupported(_))
-    ));
+    shop_data(&k, None);
+    // aov = revenue / order_count: 200.00 over four orders
+    let a = exec(&k, &ask("aov", &[])).unwrap();
+    assert_eq!(table(&a), pairs(&[("", "50.000000")]));
+    assert_eq!(a.groups[0].rows, 4, "the most rows any part counted");
 }
 
 #[test]
@@ -724,4 +718,249 @@ fn join_targets_are_charged_as_held_bytes() {
             .bytes
     };
     assert!(bytes(&["region"]) > bytes(&[]));
+}
+
+fn ratio(id: &str, num: &str, den: &str) -> MetricDef {
+    let mut m = metric(
+        id,
+        MetricExpr::Arith {
+            op: aikoql_kernel::knowledge::metric::ArithOp::Div,
+            left: Box::new(MetricExpr::Metric(num.into())),
+            right: Box::new(MetricExpr::Metric(den.into())),
+        },
+        Aggregation::Derived,
+    );
+    m.status = DefinitionStatus::Published;
+    m.on_empty = Some(OnEmpty::Zero);
+    m
+}
+
+/// Revenue of cancelled orders: only EU has one.
+fn cancelled_revenue() -> MetricDef {
+    let mut m = shop_b()
+        .metrics
+        .into_iter()
+        .find(|m| m.id == "revenue")
+        .unwrap();
+    m.id = "cancelled_revenue".into();
+    m.name = "cancelled_revenue".into();
+    m.aliases.clear();
+    if let MetricExpr::Agg { filter, .. } = &mut m.expression {
+        *filter = Some(Box::new(MetricExpr::Compare {
+            op: aikoql_kernel::knowledge::metric::CmpOp::Eq,
+            left: Box::new(MetricExpr::Property {
+                class: "Order".into(),
+                property: "status".into(),
+            }),
+            right: Box::new(MetricExpr::Literal {
+                value: Literal::Text("cancelled".into()),
+                unit: None,
+                currency: None,
+            }),
+        }));
+    }
+    m
+}
+
+fn with(metrics: Vec<MetricDef>) -> OntologyDef {
+    let mut d = shop_b();
+    d.metrics.push(cancelled_revenue());
+    d.metrics.extend(metrics);
+    d
+}
+
+fn run_on(k: &Kernel, d: &OntologyDef, q: &Question, ctx: &Context) -> Result<Answer, ExecError> {
+    let p = plan(d, q).unwrap_or_else(|e| panic!("{e:?}"));
+    run(k, &alice(), None, d, &p, ctx)
+}
+
+#[test]
+fn a_part_missing_from_a_group_takes_its_own_on_empty() {
+    let k = mk();
+    shop_data(&k, None);
+    let d = with(vec![ratio(
+        "cancelled_share",
+        "cancelled_revenue",
+        "revenue",
+    )]);
+    // only EU has a cancelled order: elsewhere the part takes its zero, over revenue's value
+    let a = run_on(
+        &k,
+        &d,
+        &ask("cancelled_share", &["region"]),
+        &Context::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        table(&a),
+        pairs(&[("EU", "0.333333"), ("IN", "0.000000"), ("null", "0.000000")])
+    );
+}
+
+#[test]
+fn a_zero_divisor_gives_null_never_an_error() {
+    let k = mk();
+    shop_data(&k, None);
+    let d = with(vec![ratio("per_cancelled", "revenue", "cancelled_revenue")]);
+    let a = run_on(
+        &k,
+        &d,
+        &ask("per_cancelled", &["region"]),
+        &Context::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        table(&a),
+        pairs(&[("EU", "3.000000"), ("IN", "null"), ("null", "null")])
+    );
+}
+
+#[test]
+fn a_column_hidden_in_any_part_refuses_the_derived_metric() {
+    let k = mk();
+    shop_data(&k, None);
+    let mut req = RememberRequest::create(
+        Subject::with_roles("root", &["admin"]),
+        Metadata {
+            type_name: "aikoql:policy".into(),
+            tenant: None,
+            schema_version: 1,
+            tags: vec![],
+        },
+    );
+    // order_count reads Order.status; revenue does not
+    for (key, v) in [
+        ("name", text("hide-status")),
+        ("effect", text("deny")),
+        ("principal", text("alice")),
+        ("action", text("read")),
+        ("resource_type", text("shop:order")),
+        ("properties", Value::List(vec![text("status")])),
+    ] {
+        req.properties.insert(key.into(), v);
+    }
+    k.remember(req).unwrap();
+    assert!(matches!(
+        exec(&k, &ask("aov", &[])),
+        Err(ExecError::Refused(_))
+    ));
+}
+
+#[test]
+fn a_plan_whose_part_changed_since_planning_is_refused() {
+    let k = mk();
+    shop_data(&k, None);
+    let p = planned(&ask("aov", &[]));
+    let mut d = shop_b();
+    d.metrics
+        .iter_mut()
+        .find(|m| m.id == "revenue")
+        .unwrap()
+        .description = Some("changed".into());
+    assert!(matches!(
+        run(&k, &alice(), None, &d, &p, &Context::default()),
+        Err(ExecError::Invalid(_))
+    ));
+    // and a base metric changed since planning
+    let p = planned(&ask("revenue", &[]));
+    assert!(matches!(
+        run(&k, &alice(), None, &d, &p, &Context::default()),
+        Err(ExecError::Invalid(_))
+    ));
+}
+
+#[test]
+fn every_part_draws_on_one_rows_budget() {
+    let k = mk();
+    shop_data(&k, None);
+    // each part reads the four orders itself
+    let at = |n: usize| {
+        let ctx = Context {
+            limits: Limits {
+                max_rows_read: n,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        run(
+            &k,
+            &alice(),
+            None,
+            &shop_b(),
+            &planned(&ask("aov", &[])),
+            &ctx,
+        )
+    };
+    assert!(at(8).is_ok());
+    assert!(matches!(at(7), Err(ExecError::RowsRead { limit: 7 })));
+}
+
+/// A clock whose `at`-th reading writes one more order: a write made while the query runs.
+struct WriteOnRead {
+    k: Arc<Kernel>,
+    calls: std::sync::atomic::AtomicU64,
+    at: u64,
+}
+
+impl Clock for WriteOnRead {
+    fn millis(&self) -> u64 {
+        let n = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if n == self.at {
+            put(
+                &self.k,
+                "shop:order",
+                None,
+                &[
+                    ("amount", text("1000.00")),
+                    ("status", text("paid")),
+                    ("placed_at", text("2026-01-02T00:00:00Z")),
+                ],
+                &[],
+            );
+        }
+        1_000
+    }
+}
+
+#[test]
+fn every_part_reads_one_snapshot_and_a_write_during_the_query_is_not_seen() {
+    let k = Arc::new(mk());
+    shop_data(&k, None);
+    // reading 0 starts the timer, reading 1 is the first part's first read: the write lands
+    // after the snapshot is pinned and before the second part lists its rows
+    let clock = WriteOnRead {
+        k: k.clone(),
+        calls: Default::default(),
+        at: 1,
+    };
+    let ctx = Context {
+        clock: Some(&clock),
+        ..Default::default()
+    };
+    let a = run(
+        &k,
+        &alice(),
+        None,
+        &shop_b(),
+        &planned(&ask("aov", &[])),
+        &ctx,
+    )
+    .unwrap();
+    assert_eq!(table(&a), pairs(&[("", "50.000000")]));
+    assert_eq!(
+        clock.calls.load(std::sync::atomic::Ordering::SeqCst) > 1,
+        true
+    );
+    // the write did happen: a new query sees it
+    let a = exec(&k, &ask("order_count", &[])).unwrap();
+    assert_eq!(table(&a), pairs(&[("", "5")]));
+}
+
+#[test]
+fn evaluating_a_derived_metric_over_rows_is_an_error_never_a_panic() {
+    use aikoql_kernel::knowledge::metric_eval::{evaluate, EvalEnv, EvalError};
+    assert!(matches!(
+        evaluate(&shop_b(), "aov", &[], &EvalEnv::default()),
+        Err(EvalError::MetricReference(_))
+    ));
 }
