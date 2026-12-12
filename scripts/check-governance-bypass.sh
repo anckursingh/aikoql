@@ -24,8 +24,8 @@ fi
 
 # AIKOQL-005: only the connector importers may set provenance tags. The capability is
 # `ImportGrant::for_importer()`; the importer sink that holds it is `ImportSink::importer(...)`.
-# Each call site must be allow-listed below: `any` = anywhere in the file, `test` = only after the
-# file's first `#[cfg(test)]` line (its test module). Rust sources under crates/ and benchmarks/.
+# Each call site must be allow-listed below: `any` = anywhere in the file, `test` = only inside the
+# file's test module (from its top-level `#[cfg(test)] mod ... {`). Rust sources under crates/ and benchmarks/.
 allowed() { # $1 = pattern name, $2 = file (repo-relative); prints any|test or nothing
   case "$1:$2" in
     mint:crates/services/api/mcp/src/imports.rs) echo any ;;
@@ -50,7 +50,9 @@ check_calls() { # $1 = pattern name, $2 = regex for a call, $3 = regex for the d
       fail=1
     elif [ "$scope" = test ]; then
       local tests_from
-      tests_from="$(grep -n '#\[cfg(test)\]' "$root/$file" | head -1 | cut -d: -f1)"
+      # the test module: a top-level `#[cfg(test)]` directly above a `mod` line (a
+      # `#[cfg(test)]` on a helper higher up does not make the code below it test code)
+      tests_from="$(awk 'prev ~ /^#\[cfg\(test\)\]$/ && /^(pub(\(crate\))? )?mod [A-Za-z_]+ *\{/ {print NR; exit} {prev=$0}' "$root/$file")"
       if [ -z "$tests_from" ] || [ "$line" -lt "$tests_from" ]; then
         echo "FAIL: $1 call outside $file's test module: $file:$line"
         fail=1
