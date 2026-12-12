@@ -691,3 +691,37 @@ fn usage_counts_the_rows_read() {
     // four orders and the two customers their edges reach
     assert_eq!(a.usage.rows_read, 6);
 }
+
+#[test]
+fn the_deadline_stops_a_scan_not_only_the_grouping() {
+    let k = mk();
+    shop_data(&k, None);
+    let clock = Jump {
+        calls: Default::default(),
+        jump: 1,
+    };
+    // past the deadline at once and with room for one row: a check only after reading would
+    // meet the rows limit first
+    let limits = Limits {
+        deadline_ms: Some(0),
+        max_rows_read: 1,
+        ..Default::default()
+    };
+    assert!(matches!(
+        under(&k, &["region"], None, limits, Some(&clock)),
+        Err(ExecError::Deadline { limit_ms: 0 })
+    ));
+}
+
+#[test]
+fn join_targets_are_charged_as_held_bytes() {
+    let k = mk();
+    shop_data(&k, None);
+    let bytes = |g: &[&str]| {
+        under(&k, g, None, Limits::default(), None)
+            .unwrap()
+            .usage
+            .bytes
+    };
+    assert!(bytes(&["region"]) > bytes(&[]));
+}

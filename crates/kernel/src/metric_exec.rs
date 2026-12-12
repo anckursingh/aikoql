@@ -29,7 +29,8 @@ pub struct Limits {
     pub max_rows_read: usize,
     /// Rows one group holds once the question's filters and time window are applied.
     pub max_rows_per_group: usize,
-    /// Groups the answer holds.
+    /// Groups formed while grouping, before the groups with no facts are dropped: the bound
+    /// on what is held, so it may count a group the answer does not list.
     pub max_groups: usize,
     /// Bytes held while the query runs: the encoded values of rows, group keys, join targets
     /// and rate rows.
@@ -72,6 +73,7 @@ pub struct Usage {
     pub rows_read: usize,
     /// The most bytes held at once.
     pub bytes: usize,
+    /// Groups formed, listed or not.
     pub groups: usize,
     /// The most rows any one group held.
     pub max_group_rows: usize,
@@ -149,6 +151,8 @@ pub fn run(
     plan: &MetricPlan,
     ctx: &Context,
 ) -> Result<Answer, ExecError> {
+    // the deadline counts from the start of the call
+    let timer = Timer::start(ctx.clock);
     let (zones, limits) = (ctx.zones, &ctx.limits);
     let PlanBody::Base(base) = &plan.body else {
         return Err(ExecError::Unsupported("a derived metric"));
@@ -241,7 +245,7 @@ pub fn run(
         base,
         snapshot,
         limits,
-        timer: Timer::start(ctx.clock),
+        timer,
         read: 0,
         bytes: 0,
         targets: HashMap::new(),
