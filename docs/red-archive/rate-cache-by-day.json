@@ -4,5 +4,6 @@
   "command": "bash -c CARGO_INCREMENTAL=0 cargo test -q -p aikoql-kernel --lib date_bounded_rates",
   "captured_at": "2026-12-12T02:29:56Z",
   "captured_head": "d9901d2c61d3c0f83dd3f37f78a3eb8c05f6ecca",
-  "exit_code": 101
+  "exit_code": 101,
+  "note": "GREEN (advisor review of C1b): each rate table is classified once per evaluation (dated or not, any instant bound, the mixed dated/undated error), not walked on every call. A date-bounded table caches by (pair, rate type, local day), so 1000 timestamped rows over four local days hold four entries; a table with an instant bound is searched per row and never cached (shortcut comment in rate()), so memory never grows with the rows. Ride-alongs: a dated table with a time that is not a timestamp property is pinned as refused (ONT-TYPE-008, evaluate gives NotChecked); a second seeded fuzz mixes date and instant bounds with timestamp and date-only rows against a reference (shown to fail with the date-vs-instant fix reverted); the Date write path refuses 2026-02-30, 2026-2-3 and padded text without echoing it; docs no longer claim a mixed table names the date; PropertyDef.value_type lists Date."
 }

@@ -3768,6 +3768,19 @@ mod tests {
         assert!(Value::Int(20260131)
             .type_check(&prop("effective_from", "Date"))
             .is_err());
+        // no impossible day, no short field, no padding; the refusal never echoes the text
+        for bad in [
+            "2026-02-30",
+            "2026-2-3",
+            " 2026-01-31",
+            "2026-01-31 ",
+            "<b>2026</b>",
+        ] {
+            let e = Value::Text(bad.into())
+                .type_check(&prop("effective_from", "Date"))
+                .expect_err(bad);
+            assert!(!e.contains(bad.trim()), "{e}");
+        }
     }
 
     #[test]

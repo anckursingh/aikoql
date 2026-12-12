@@ -165,6 +165,37 @@ fn a_dated_table_needs_the_metric_s_time() {
 }
 
 #[test]
+fn a_dated_table_with_a_time_that_is_not_a_timestamp_property_is_refused() {
+    // the evaluator reads a row's time only from a timestamp property: anything else is refused
+    // by the checker (ONT-TYPE-008), so no metric reaches the evaluator to fail on every row
+    for time in [
+        SemanticRef::Class("Sale".into()),
+        SemanticRef::Property {
+            class: "Sale".into(),
+            property: "code".into(),
+        },
+    ] {
+        let mut d = closing();
+        d.metrics.last_mut().unwrap().time.as_mut().unwrap().time = time.clone();
+        assert!(
+            codes(&d).contains(&"ONT-TYPE-008".to_string()),
+            "{time:?}: {:?}",
+            codes(&d)
+        );
+        let tables = BTreeMap::from([("FxRate".to_string(), table())]);
+        let env = EvalEnv {
+            rate_tables: Some(&tables),
+            ..EvalEnv::default()
+        };
+        let rows = [sale("1.00", "EUR", "2026-01-10T12:00:00-05:00")];
+        assert!(matches!(
+            evaluate(&d, "m", &rows, &env),
+            Err(EvalError::NotChecked(_))
+        ));
+    }
+}
+
+#[test]
 fn a_table_with_rate_types_needs_the_conversion_to_name_one() {
     let d = def(true, true, convert(None));
     assert!(
@@ -370,6 +401,69 @@ proptest! {
         match hits.as_slice() {
             [one] => prop_assert_eq!(got.unwrap(), (*one).clone()),
             _ => prop_assert!(got.is_err(), "{} rows cover day {}, yet {:?}", hits.len(), day, got),
+        }
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 400, rng_seed: proptest::test_runner::RngSeed::Fixed(20261213), ..ProptestConfig::default() })]
+    /// Bounds are dates or instants (an hour of a day in -05:00); rows are timestamps (at :00 or
+    /// :30, so a row can sit exactly on an instant bound) or dates. A date-only row against any
+    /// instant bound of the pair is an error; otherwise exactly one covering rate, or an error.
+    #[test]
+    fn date_and_instant_bounds_match_the_reference(
+        cuts in proptest::collection::btree_set(1i64..30, 1..5),
+        kinds in proptest::collection::vec(proptest::option::of(0i64..24), 5),
+        day in 0i64..35,
+        at in proptest::option::of((0i64..24, prop_oneof![Just(0i64), Just(30i64)])),
+    ) {
+        let iso = |d: i64| {
+            let (y, m, dd) = civil(20_454 + d);
+            format!("{y:04}-{m:02}-{dd:02}")
+        };
+        // a bound: (day, Some(hour)) is an instant, (day, None) a date; bound 0 is a date
+        let mut bounds: Vec<(i64, Option<i64>)> = vec![(0, None)];
+        bounds.extend(cuts.iter().zip(&kinds).map(|(d, k)| (*d, *k)));
+        let text = |(d, h): (i64, Option<i64>)| match h {
+            None => iso(d),
+            Some(h) => format!("{}T{h:02}:00:00-05:00", iso(d)),
+        };
+        let t: Vec<PropertyMap> = (0..bounds.len())
+            .map(|k| {
+                let end = bounds.get(k + 1).map(|b| text(*b));
+                rate("EUR", &format!("{}.000000", k + 1), Some("closing"), Some(&text(bounds[k])), end.as_deref())
+            })
+            .collect();
+        // the reference: minutes into the local day order a row against an instant bound
+        let after = |(d, h): (i64, Option<i64>)| -> Option<bool> {
+            match (h, at) {
+                (None, _) => Some(day >= d),
+                (Some(_), None) => None,
+                (Some(h), Some((rh, rm))) => Some((day, rh * 60 + rm) >= (d, h * 60)),
+            }
+        };
+        let mut placeable = true;
+        let mut hits = Vec::new();
+        for k in 0..bounds.len() {
+            let started = after(bounds[k]);
+            let ended = bounds.get(k + 1).map(|b| after(*b));
+            match (started, ended) {
+                (None, _) | (_, Some(None)) => placeable = false,
+                (Some(s), e) => {
+                    if s && !e.flatten().unwrap_or(false) {
+                        hits.push(format!("{}.000000", k + 1));
+                    }
+                }
+            }
+        }
+        let when = match at {
+            Some((h, m)) => format!("{}T{h:02}:{m:02}:00-05:00", iso(day)),
+            None => iso(day),
+        };
+        let got = run(&closing(), &[sale("1.00", "EUR", &when)], t);
+        match (placeable, hits.as_slice()) {
+            (true, [one]) => prop_assert_eq!(got.unwrap(), one.clone()),
+            _ => prop_assert!(got.is_err(), "placeable {} hits {:?}, yet {:?}", placeable, hits, got),
         }
     }
 }

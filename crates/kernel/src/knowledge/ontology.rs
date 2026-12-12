@@ -154,7 +154,7 @@ pub struct RelDef {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PropertyDef {
     pub name: String,
-    /// aikoql value type: "Text", "Int", "Float", "Bool", "DateTime", "Json".
+    /// aikoql value type: "Text", "Int", "Float", "Bool", "DateTime", "Date", "Json".
     pub value_type: String,
     pub required: bool,
     /// When `true`, a Null value is accepted for this property.

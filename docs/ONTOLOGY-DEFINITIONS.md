@@ -81,9 +81,9 @@ from zero to the larger of the amount's scale and 6, then summed.
   a zone (`ONT-TYPE-007`).
   - A `YYYY-MM-DD` bound is compared with the row's local date in the metric's zone. An RFC 3339
     bound is an instant, compared with the row's instant, so a rate can change during a day.
-  - No covering rate, more than one, a table mixing dated and undated rows, a row with no time,
-    or a date-only row against an instant bound is an error that names the date. A rate is never
-    picked silently.
+  - No covering rate, more than one, or a date-only row against an instant bound is an error that
+    names the date. A table mixing dated and undated rows, or a row with no time, is an error that
+    names the table and the currencies. A rate is never picked silently.
 - **Rate types:** when the rate class has a Text `rate_type` property, the conversion names one as
   a fourth argument, a non-empty text literal: `convert_currency(amount, "USD", "FxRate",
   "closing")`. Rows of other types are ignored. Naming a type when the class has no such property,

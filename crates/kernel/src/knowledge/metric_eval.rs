@@ -244,6 +244,7 @@ impl Prepared<'_> {
                 _ => None,
             }),
             rates: HashMap::new(),
+            shapes: HashMap::new(),
             warnings: Vec::new(),
         };
         let mut kept: Vec<&MetricRow> = Vec::with_capacity(rows.len());
@@ -295,15 +296,33 @@ fn row_code(at: Scope, class: String, property: String) -> Result<String, EvalEr
     }
 }
 
-/// table, from, to, rate type, and the row's (local day, instant): an instant bound can fall
-/// inside a day, so two rows of one day may take different rates.
-type RateKey = (
-    String,
-    String,
-    String,
-    Option<String>,
-    Option<(i64, Option<i64>)>,
-);
+/// table, from, to, rate type, and the row's local day for a dated table.
+type RateKey = (String, String, String, Option<String>, Option<i64>);
+
+/// What a rate table holds, found once per evaluation.
+#[derive(Clone, Copy)]
+struct Shape {
+    dated: bool,
+    /// Some bound is an instant, so a rate can change inside a day.
+    instant: bool,
+}
+
+fn shape(rows: &[PropertyMap]) -> Result<Shape, &'static str> {
+    let dated = |p: &PropertyMap| !matches!(p.get("effective_from"), None | Some(Value::Null));
+    let is_dated = rows.iter().any(dated);
+    if is_dated && !rows.iter().all(dated) {
+        return Err("a table that mixes dated and undated rows");
+    }
+    let instant = rows.iter().any(|p| {
+        ["effective_from", "effective_to"]
+            .iter()
+            .any(|k| matches!(bound(p.get(*k)), Some(Bound::Instant(_))))
+    });
+    Ok(Shape {
+        dated: is_dated,
+        instant,
+    })
+}
 
 /// An end of a rate's interval: a date (read in the metric's zone) or an instant.
 enum Bound {
@@ -357,6 +376,7 @@ struct Ev<'e> {
     time: Option<(&'e str, &'e str)>,
     /// Rates already looked up, by (table, from, to, rate type, local day of a dated rate).
     rates: HashMap<RateKey, Decimal>,
+    shapes: HashMap<String, Shape>,
     warnings: Vec<EvalWarning>,
 }
 
@@ -753,12 +773,15 @@ impl Ev<'_> {
             .rate_tables
             .and_then(|t| t.get(table))
             .ok_or_else(|| fail("no rate table"))?;
-        let dated = |p: &PropertyMap| !matches!(p.get("effective_from"), None | Some(Value::Null));
-        let is_dated = rows.iter().any(dated);
-        if is_dated && !rows.iter().all(dated) {
-            return Err(fail("a table that mixes dated and undated rows"));
-        }
-        let when = if is_dated {
+        let shape = match self.shapes.get(table) {
+            Some(s) => *s,
+            None => {
+                let s = shape(rows).map_err(fail)?;
+                self.shapes.insert(table.to_string(), s);
+                s
+            }
+        };
+        let when = if shape.dated {
             Some(
                 self.row_time(at)
                     .ok_or_else(|| fail("a row with no time to choose a dated rate by"))?,
@@ -771,9 +794,12 @@ impl Ev<'_> {
             from.to_string(),
             to.to_string(),
             rate_type.map(str::to_string),
-            when.map(|w| (w.day, w.secs)),
+            when.map(|w| w.day),
         );
-        if let Some(r) = self.rates.get(&key) {
+        // shortcut: a table with instant bounds is searched per row, never cached (a key per
+        // instant would grow with the rows); cache by the covering interval if that is ever slow
+        let cached = !shape.instant;
+        if let Some(r) = self.rates.get(&key).filter(|_| cached) {
             return Ok(*r);
         }
         let text = |p: &PropertyMap, k: &str, want: &str| matches!(p.get(k), Some(Value::Text(t)) if t == want);
@@ -840,7 +866,9 @@ impl Ev<'_> {
         }
         .filter(|r| !r.is_zero() && !r.is_negative())
         .ok_or_else(|| fail("a rate that is not a positive number"))?;
-        self.rates.insert(key, r);
+        if cached {
+            self.rates.insert(key, r);
+        }
         Ok(r)
     }
 }
@@ -1349,6 +1377,7 @@ mod rate_cache_tests {
             zone: Some("-05:00"),
             time: Some(("Sale", "at")),
             rates: HashMap::new(),
+            shapes: HashMap::new(),
             warnings: Vec::new(),
         };
         for i in 0..1000i64 {
