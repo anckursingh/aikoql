@@ -60,6 +60,7 @@ Base: `origin/main` at `87412f4d` (2026-12-12), working branch
 | AC-032/034/037 | `intelligence.rs`, existing `chat/client.rs` | `ac048_preview_uses_model_and_preflight_without_exposing_rows`; existing `chat::client` timeout/body-bound tests |
 | AC-040/041/042 | `validate_read_query` | `ac040_accepts_one_complete_match_statement`; `ac041_rejects_every_non_read_statement_before_dispatch`; `ac042_rejects_trailing_tokens_and_second_statements` |
 | AC-044 (partial: mapped source/property aliases and relationship target visibility) | `context::validate_visible_references`, `context::build_context` | `ac044_mapped_physical_source_and_property_resolve_to_visible_class`; `ac044_relationship_target_must_be_caller_visible`; safe unknown/hidden identifier refusal tests |
+| AC-045 | `preflight_query`, `semantic_query::compile`, `semantic_query::check_known` | `ac045_preflight_uses_authenticated_tenant_and_roles` |
 | AC-046 (preview capability matrix) | `validate_advertised_features`, `context::supported_features` | `ac046_feature_matrix_rejects_every_unadvertised_query_feature`; `ac046_advertised_read_feature_matrix_is_accepted` |
 | AC-047 (partial: server row cap) | `contracts::MAX_ROWS`, `validate_row_limit`, `generation_prompt` | `ac047_server_row_budget_is_enforced_with_or_without_request_limit`; request schema bounds explicit `max_rows` to 1,000 |
 | AC-043/048/049/052 | `preview_request`, `preflight_query`, `build_explain` | `ac048_preview_uses_model_and_preflight_without_exposing_rows`; existing `http::explain_endpoint` is compile/plan only |
@@ -67,8 +68,8 @@ Base: `origin/main` at `87412f4d` (2026-12-12), working branch
 | Preview-only safety | REST and MCP entry points | `intelligence_rest_refuses_execute_until_governance_gates_are_complete`; `intelligence_query` schema advertises preview only |
 
 Verification across this slice: the initial package test run passed 868 tests
-with one ignored; later AC-044 (4), AC-046 (2), AC-047 (1), AC-048 (1), and
-AC-035 (1) focused tests passed. Package clippy (`cargo clippy -p aikoql
+with one ignored; later AC-044 (4), AC-045 (1), AC-046 (2), AC-047 (1),
+AC-048 (1), and AC-035 (1) focused tests passed. Package clippy (`cargo clippy -p aikoql
 --all-targets -- -D warnings`), formatting, and `git diff --check` passed after
 the corresponding changes. The full package test suite has not been rerun
 since those follow-up tests were added. Architecture
@@ -91,5 +92,5 @@ governed execution with repeated
 authorization; evidence envelopes and claim/citation validation; complete
 execution/denial audit schema and telemetry; prompt-injection corpus; SDK
 clients; benchmark holdout and scorecard; deployment profile, rollback, and
-operator runbook. AC-044..047, AC-050..100 remain incomplete except where
+operator runbook. AC-044, AC-047, AC-050..100 remain incomplete except where
 explicitly mapped above. Do not enable execute mode until P0 gates pass.

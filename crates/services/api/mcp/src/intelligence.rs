@@ -582,6 +582,50 @@ mod tests {
     }
 
     #[test]
+    fn ac045_preflight_uses_authenticated_tenant_and_roles() {
+        let kernel = crate::chat::stub::kernel();
+        for (tenant, city) in [("ac045-acme", "Amsterdam"), ("ac045-globex", "Toronto")] {
+            crate::chat::stub::seed(&kernel, Some(tenant), "crm_customer", &[("city", city)]);
+        }
+        let policy_admin = Subject::scoped(
+            "policy-admin".into(),
+            vec!["admin".into()],
+            Some("ac045-globex".into()),
+        );
+        kernel
+            .deploy_property_policy(
+                "hide_globex_city_from_alice",
+                "deny",
+                "alice",
+                "read",
+                "crm_customer",
+                "properties",
+                &crate::Value::List(vec![crate::Value::Text("city".into())]),
+                &policy_admin,
+            )
+            .unwrap();
+        let request = crate::intelligence::contracts::parse_request(
+            r#"{"schema_version":"2.0.0","question":"Find customers","mode":"preview","max_rows":10}"#,
+        )
+        .unwrap();
+        let ontology = test_customer_ontology();
+        let query = "MATCH Customer WHERE city == \"Toronto\" LIMIT 10 RETURN *";
+        let alice_acme = Subject::scoped("alice".into(), vec![], Some("ac045-acme".into()));
+        let alice_globex = Subject::scoped("alice".into(), vec![], Some("ac045-globex".into()));
+        let admin_globex = Subject::scoped(
+            "admin".into(),
+            vec!["admin".into()],
+            Some("ac045-globex".into()),
+        );
+
+        assert!(super::preflight_query(&kernel, &alice_acme, &ontology, &request, query).is_ok());
+        assert!(
+            super::preflight_query(&kernel, &alice_globex, &ontology, &request, query).is_err()
+        );
+        assert!(super::preflight_query(&kernel, &admin_globex, &ontology, &request, query).is_ok());
+    }
+
+    #[test]
     fn ac046_feature_matrix_rejects_every_unadvertised_query_feature() {
         use aikoql_compiler::parser::ast::Statement;
 
