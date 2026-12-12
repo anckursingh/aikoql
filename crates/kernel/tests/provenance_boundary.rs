@@ -369,7 +369,9 @@ fn malformed_provenance_is_refused() {
 /// merge) go through the same check as any other write, and still work on imported objects. An
 /// updated original restates its own stored tags, so it keeps its provenance. A newly made
 /// object is a native one with no provenance: split's side B, supersede's successor, a merge of
-/// two sources. A merge never carries both sources' `src:` tags.
+/// two sources. A merge never carries both sources' `src:` tags. These operations commit through
+/// `remember_locked`, the same path as `ingest_observation`, which passes the caller's own tags
+/// straight through: that one is refused when they are provenance, so the path is checked.
 #[test]
 fn split_supersede_and_merge_of_imported_objects_keep_or_leave_provenance() {
     use aikoql_kernel::{MergeRequest, MergeStrategy, SplitRequest, SupersedeRequest, Value};
@@ -443,4 +445,23 @@ fn split_supersede_and_merge_of_imported_objects_keep_or_leave_provenance() {
         "a merge carries neither source's tags"
     );
     assert_eq!(provenance(&a), crm_tags);
+
+    // the shared commit path is checked: a semantic op that carries caller tags is refused
+    let ingest = |tags: &[&str]| {
+        let mut r = aikoql_kernel::IngestRequest::new(ops(), "crm:customers");
+        r.tags = tags.iter().map(|t| t.to_string()).collect();
+        r.properties
+            .insert("name".into(), Value::Text("Linus".into()));
+        r.evidence = vec![aikoql_kernel::knowledge::evidence::Evidence::new(
+            "doc/ingest.md",
+            aikoql_kernel::knowledge::evidence::EvidenceMethod::HumanProvided,
+        )];
+        k.ingest_observation(r)
+    };
+    refused(ingest(&PROVENANCE), "ingest_observation with provenance");
+    refused(
+        ingest(&["ingest-dir", "src:crm"]),
+        "ingest_observation with src:",
+    );
+    ingest(&["ingest-dir", "auto"]).expect("ingest_observation with its own tags");
 }
