@@ -4,5 +4,6 @@
   "command": "bash -c CARGO_INCREMENTAL=0 cargo test -q -p aikoql --bin aikoql -- studio::tests::ontology_panel_asks_a_metric",
   "captured_at": "2026-12-12T09:32:06Z",
   "captured_head": "b4a8a8769a1d47c577e841956f639ce54d86d790",
-  "exit_code": 101
+  "exit_code": 101,
+  "note": "GREEN: Ontology panel 'Ask a metric' card: published metrics, the chosen metric's dimensions, window + grain; Ask / Answerable? call /api/v1/metrics/{query,answerable}; renderAnswer shows answered (table + provenance line), answerable, refused (every finding), unsupported/failed (code). renderAnswer was restructured so the markup-escape lint passes (every operand esc()'d). studio:: 49/49. Dogfood on 9191: sales sqlite source imported (6 customers, 36 orders), revenue by region EU 3782.99 / IN 7046.21 / US 4276.03 and by month 6703.05 / 4365.96 / 4036.22, equal to SQLite sums; screenshots in the private evidence/pr11/screenshots/c8-*.png."
 }

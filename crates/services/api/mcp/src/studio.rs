@@ -536,6 +536,18 @@ td a:hover { text-decoration: underline; }
           <button class="btn btn-sm" data-click="checkOntology">Check</button>
           <div id="ontology-check" role="status" aria-live="polite"></div>
         </div>
+        <div class="card" id="ontology-ask">
+          <h3>Ask a metric</h3>
+          <p style="font-size:11px;color:var(--muted);margin-bottom:8px;">Answers one question over the published ontology, reading rows as you. A question it cannot answer says why, with every reason that applies; <b>Answerable?</b> decides that without reading a row.</p>
+          <label style="font-size:11px;color:var(--muted);">Metric <select id="ask-metric" data-change="askMetricChanged" aria-label="Metric to ask"></select></label>
+          <label style="font-size:11px;color:var(--muted);">Group by <select id="ask-group" multiple size="3" aria-label="Dimensions to group by"></select></label>
+          <label style="font-size:11px;color:var(--muted);">From <input id="ask-from" type="date" aria-label="From date (inclusive)"></label>
+          <label style="font-size:11px;color:var(--muted);">To <input id="ask-to" type="date" aria-label="To date (exclusive)"></label>
+          <label style="font-size:11px;color:var(--muted);">Grain <select id="ask-grain" aria-label="Time grain"><option value="">none</option><option>day</option><option>week</option><option>month</option><option>quarter</option><option>year</option><option>hour</option></select></label>
+          <button class="btn btn-pri btn-sm" data-click="askMetric">Ask</button>
+          <button class="btn btn-sm" data-click="askAnswerable">Answerable?</button>
+          <div id="ask-result" role="status" aria-live="polite"></div>
+        </div>
         <div class="card" id="ontology-governance">
           <h3>History</h3>
           <p style="font-size:11px;color:var(--muted);margin-bottom:8px;">Every save is a new revision, published with an impact report (what changed, how much, and which views, reports and agents it breaks) and the decision that made it. <b>Roll back</b> publishes an earlier revision's content as the next revision; no earlier revision changes.</p>
