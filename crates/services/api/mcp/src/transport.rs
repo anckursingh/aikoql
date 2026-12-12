@@ -1254,8 +1254,11 @@ mod tcp_auth_tests {
                 "{name}: {r}"
             );
             let m = r["error"]["message"].as_str().unwrap_or("");
+            // the tool is named; the undeclared argument (the caller's text) is not
             assert!(
-                m.contains(name) && m.contains("aikoql_no_such_argument"),
+                m.contains(name)
+                    && m.contains("does not declare")
+                    && !m.contains("aikoql_no_such_argument"),
                 "{name}: {m}"
             );
         }

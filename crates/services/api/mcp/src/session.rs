@@ -382,7 +382,8 @@ pub(crate) fn inject_session_forced(args: &J, session: &McpSession) -> J {
 
 /// Dispatch on trust mode: stdio fills-if-absent, TCP forces. A network call that names a tenant
 /// other than its token's (in its arguments or any batch operation) is refused, never silently
-/// answered in the token's tenant: the Err is the refusal message (ACCESS_DENIED, as REST's 403).
+/// answered in the token's tenant: the Err is the named tenant as an audit line may show it (see
+/// [`refuse_foreign_tenant`]); the reply is [`FOREIGN_TENANT`] (ACCESS_DENIED, as REST's 403).
 pub(crate) fn inject_for_session(args: &J, session: &McpSession) -> Result<J, String> {
     match session.trust_mode {
         TrustMode::Stdio => Ok(inject_session(args, session)),
@@ -393,19 +394,22 @@ pub(crate) fn inject_for_session(args: &J, session: &McpSession) -> Result<J, St
     }
 }
 
+/// The reply to a refused foreign tenant: generic, it repeats nothing the caller sent.
+pub(crate) const FOREIGN_TENANT: &str =
+    "a network session runs in its token's tenant; name no tenant, or the token's own";
+
 /// The refusal for a network call naming another tenant than its token's (in its arguments, a
 /// batch operation or a txn_stage op); stdio is never refused. Callers that do not inject
 /// identity (resources/read, prompts/get, native PREPARE) and tools/call, before it validates
 /// arguments, check this first.
+/// The Err is the named tenant as an audit line may show it (plain, else `<not plain>`): the
+/// refusal helpers audit it and reply [`FOREIGN_TENANT`], which names no tenant.
 pub(crate) fn refuse_foreign_tenant(args: &J, session: &McpSession) -> Result<(), String> {
     if session.trust_mode != TrustMode::Tcp {
         return Ok(());
     }
     match foreign_tenant(args, session) {
-        Some(named) => Err(format!(
-            "tenant {named}: a network session runs in its token's tenant; \
-             name no tenant, or the token's own"
-        )),
+        Some(named) => Err(named),
         None => Ok(()),
     }
 }

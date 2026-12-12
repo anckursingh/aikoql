@@ -4,5 +4,6 @@
   "command": "bash -c export PATH=$HOME/.cargo/bin:/opt/homebrew/opt/rustup/bin:$PATH CARGO_INCREMENTAL=0; cargo test -q -p aikoql --bin aikoql -- an_undeclared_argument_is_refused a_batch_operation_is_checked aikoql003_a_rest_body audit_lines_and_refusals_never_echo every_native_tenant_refusal",
   "captured_at": "2026-12-12T10:43:55Z",
   "captured_head": "525ae5c3a0aaed464bcd7aa6e9632b2bf71130c9",
-  "exit_code": 101
+  "exit_code": 101,
+  "note": "GREEN: validate_args no longer names an undeclared argument (the caller's key); it lists the arguments the tool takes. refuse_foreign_tenant's Err is the bounded tenant (plain, else <not plain>), audited by the dispatcher/native refusal helpers; the reply is the generic FOREIGN_TENANT message (ACCESS_DENIED), naming no tenant. The GREEN commit also updates transport.rs every_tool_refuses_an_argument_it_does_not_declare, which asserted the old echo."
 }

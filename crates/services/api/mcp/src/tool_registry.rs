@@ -446,7 +446,16 @@ pub(crate) fn validate_args(name: &str, args: &J) -> Result<(), String> {
             if open || IDENTITY_ARGS.contains(&key.as_str()) {
                 continue;
             }
-            return bad(format!("unknown argument '{key}'"));
+            // the key is the caller's text: never repeated; the reply lists what the tool takes
+            let takes: Vec<&str> = props
+                .into_iter()
+                .flat_map(|p| p.keys())
+                .map(String::as_str)
+                .collect();
+            return bad(format!(
+                "an argument it does not declare (it takes: {})",
+                takes.join(", ")
+            ));
         };
         if value.is_null() {
             continue; // an explicit null is an absent optional argument

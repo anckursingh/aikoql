@@ -171,18 +171,20 @@ fn pump_native_chunks(
 fn refuse_tenant(
     writer: &Writer,
     request_id: u64,
-    message: &str,
+    named: &str,
     db_path: &str,
     agent: &str,
     what: &str,
 ) {
+    // `named` (bounded by refuse_foreign_tenant) goes to the audit line, never to the reply
     audit_log(
         db_path,
         agent,
         what,
         "denied:tenant",
-        &format!("ACCESS_DENIED: {message}"),
+        &format!("ACCESS_DENIED: tenant {named} refused"),
     );
+    let message = crate::session::FOREIGN_TENANT;
     respond(
         writer,
         request_id,

@@ -25,10 +25,12 @@ use aikoql_storage_v2::engine::StorageAdminApi;
 
 /// A network call that named another tenant than its token's: ACCESS_DENIED, as REST's 403. Every
 /// refusal is audited here, once, whichever method `what` names (a tool, or the method itself).
+/// `named` is the tenant as `refuse_foreign_tenant` shows it: kept in the audit line, never in
+/// the reply.
 fn refuse_tenant(
     stdout: &Arc<Mutex<impl Write + Send + 'static>>,
     id: &Option<J>,
-    message: &str,
+    named: &str,
     db_path: &str,
     session: &McpSession,
     what: &str,
@@ -38,10 +40,15 @@ fn refuse_tenant(
         &session.agent_id,
         what,
         "denied:tenant",
-        &format!("ACCESS_DENIED: {message}"),
+        &format!("ACCESS_DENIED: tenant {named} refused"),
     );
     if let Some(id) = id {
-        let frame = crate::protocol::coded_err_frame(id, -32001, "ACCESS_DENIED", message);
+        let frame = crate::protocol::coded_err_frame(
+            id,
+            -32001,
+            "ACCESS_DENIED",
+            crate::session::FOREIGN_TENANT,
+        );
         write_frame(&mut *stdout.lock().unwrap(), frame); // justified: Mutex poison is unrecoverable
     }
 }
