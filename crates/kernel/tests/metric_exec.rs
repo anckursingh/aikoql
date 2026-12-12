@@ -1204,3 +1204,42 @@ fn the_same_question_over_the_same_data_has_the_same_provenance_and_a_changed_ra
     };
     assert!(eur_jan(&three) > eur_jan(&one));
 }
+
+#[test]
+fn a_row_outside_the_window_is_never_converted_or_counted_in_the_provenance() {
+    let k = mk();
+    let rates = fx_data(&k);
+    // no rate covers December 2025: converting this row would be an error
+    put(
+        &k,
+        "shop:sale",
+        None,
+        &[
+            ("price", text("70.00")),
+            ("code", text("EUR")),
+            ("at", text("2025-12-15T10:00:00Z")),
+        ],
+        &[],
+    );
+    let d = fx_def();
+    let mut q = ask("usd_sales", &["code"]);
+    q.time = Some(TimeWindow {
+        from: Some("2026-02-01".into()),
+        to: Some("2026-03-01".into()),
+        grain: None,
+    });
+    let a = run_on(&k, &d, &q, &Context::default()).unwrap();
+    // February only: EUR 215.85; the INR 23.96 is under the 50 USD filter
+    let got: Vec<(String, String)> = table(&a)
+        .into_iter()
+        .map(|(k, v)| (k, v.trim_end_matches('0').trim_end_matches('.').to_string()))
+        .collect();
+    assert_eq!(got, pairs(&[("EUR", "215.85")]));
+    // only the February rates decided the answer
+    let mut want: Vec<(String, KOID, u64)> = [rates[1], rates[3]]
+        .iter()
+        .map(|r| ("FxRate".to_string(), *r, version_of(&k, *r)))
+        .collect();
+    want.sort();
+    assert_eq!(a.provenance.rate_rows, want);
+}
