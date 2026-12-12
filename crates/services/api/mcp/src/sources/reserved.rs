@@ -294,10 +294,11 @@ mod tests {
             .map(|c| (c.to_string(), vec!["_source_row_number".to_string()]))
             .into();
         let r = preview(src, "a005-legacy-admit");
-        assert!(
-            r["links"].to_string().contains(&rn("raw_udyam_unit")),
-            "re-admitted: {r}"
-        );
+        // the stored, verified link itself (the name rule's own link would be unchecked)
+        let stored_back = r["links"].as_array().unwrap().iter().any(|l| {
+            l["from"] == json!(rn("raw_udyam_unit")) && l["verification"]["status"] == "verified"
+        });
+        assert!(stored_back, "re-admitted: {r}");
     }
 
     #[test]
