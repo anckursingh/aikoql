@@ -1203,7 +1203,6 @@ impl Reader<'_> {
             return Ok(hit.clone());
         }
         self.timer.check(self.limits.deadline_ms)?;
-        self.charge()?;
         let mut found = None;
         for c in base.containers.get(class).into_iter().flatten() {
             let mut objects = self
@@ -1214,6 +1213,11 @@ impl Reader<'_> {
                 found = self.columns(base, c, ko);
                 break;
             }
+        }
+        // only a row the caller is shown is charged: an edge into another tenant's object, or
+        // to nothing, costs no budget (its lookup is bounded by the charged row that names it)
+        if found.is_some() {
+            self.charge()?;
         }
         let size = found.as_ref().map_or(0, held_size);
         self.hold(class.len() + 16 + size)?;
