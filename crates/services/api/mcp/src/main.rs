@@ -83,7 +83,7 @@ pub(crate) struct HttpSession {
 pub(crate) use aikoql_graph::*;
 pub(crate) use aikoql_kernel::ir::*;
 pub(crate) use aikoql_kernel::knowledge::ontology::{
-    discover_ontology, OntologyDef, OntologyRegistry, ONTOLOGY_TYPE,
+    discover_ontology_with, OntologyDef, OntologyRegistry, ONTOLOGY_TYPE,
 };
 pub(crate) use aikoql_kernel::*;
 pub(crate) use aikoql_scheduler::Scheduler;

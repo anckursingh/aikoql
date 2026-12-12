@@ -2317,6 +2317,23 @@ fn an_undeclared_tool_argument_is_invalid_argument_over_stdio() {
     assert!(ok.get("error").is_none(), "{ok}");
 }
 
+/// AIKOQL-005: over stdio, remember with a provenance tag (`imported`, `source:*`, `src:*`) is
+/// refused (-32602, INVALID_ARGUMENT) and the tag is not echoed.
+#[test]
+fn a005_provenance_tags_are_invalid_argument_over_stdio() {
+    let db = tmp_db("a005-tags");
+    let mut c = McpClient::start(&db);
+    c.request("initialize", json!({"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "a005", "version": "0"}}));
+    let r = c.request_frame(
+        "tools/call",
+        json!({"name": "remember", "arguments": {"type_name": "Note",
+               "properties": {"_draft": 1}, "tags": ["src:secret-crm"]}}),
+    );
+    assert_eq!(r["error"]["code"], -32602, "{r}");
+    assert_eq!(r["error"]["data"]["code"], "INVALID_ARGUMENT", "{r}");
+    assert!(!r.to_string().contains("secret-crm"), "{r}");
+}
+
 /// SDK-07: over stdio the identity is the client's own (the OS process boundary is the trust
 /// boundary): initialize and session/init report it, named as client-supplied.
 #[test]

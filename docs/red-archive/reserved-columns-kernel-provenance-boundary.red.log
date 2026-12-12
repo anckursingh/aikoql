@@ -1,0 +1,67 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.33s
+     Running tests/provenance_boundary.rs (target/debug/deps/provenance_boundary-d4522cb847f15ab2)
+
+running 8 tests
+test malformed_provenance_is_refused ... FAILED
+test an_update_of_a_native_object_cannot_add_provenance ... FAILED
+test an_update_of_an_imported_object_cannot_change_its_source ... FAILED
+test a_create_with_provenance_is_refused ... FAILED
+test the_importer_creates_and_reimports_with_its_tags ... FAILED
+test provenance_tags_are_a_set_in_a_fixed_order ... FAILED
+test a_batch_or_transaction_with_a_forged_tag_commits_nothing ... FAILED
+test a_caller_who_may_not_write_gets_the_same_answer_with_a_tag ... ok
+
+failures:
+
+---- malformed_provenance_is_refused stdout ----
+
+thread 'malformed_provenance_is_refused' (45234523) panicked at crates/kernel/tests/provenance_boundary.rs:81:15:
+shape 0: Remembered { koid: KOID(a0000000000000000000000000000028), version: 1, commit_ts: 655360001, journal_seq: 2 }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- an_update_of_a_native_object_cannot_add_provenance stdout ----
+
+thread 'an_update_of_a_native_object_cannot_add_provenance' (45234521) panicked at crates/kernel/tests/provenance_boundary.rs:81:15:
+imported: Remembered { koid: KOID(0000000027100000000100000000a005), version: 2, commit_ts: 655360002, journal_seq: 3 }
+
+---- an_update_of_an_imported_object_cannot_change_its_source stdout ----
+
+thread 'an_update_of_an_imported_object_cannot_change_its_source' (45234522) panicked at crates/kernel/tests/provenance_boundary.rs:81:15:
+imported,source:postgres,src:other: Remembered { koid: KOID(a0000000000000000000000000000001), version: 2, commit_ts: 655360002, journal_seq: 3 }
+
+---- a_create_with_provenance_is_refused stdout ----
+
+thread 'a_create_with_provenance_is_refused' (45234520) panicked at crates/kernel/tests/provenance_boundary.rs:81:15:
+all three: Remembered { koid: KOID(0000000027100000000100000000a005), version: 1, commit_ts: 655360001, journal_seq: 2 }
+
+---- the_importer_creates_and_reimports_with_its_tags stdout ----
+
+thread 'the_importer_creates_and_reimports_with_its_tags' (45234525) panicked at crates/kernel/tests/provenance_boundary.rs:81:15:
+imported,source:postgres,src:other: Remembered { koid: KOID(a0000000000000000000000000000001), version: 3, commit_ts: 655360003, journal_seq: 4 }
+
+---- provenance_tags_are_a_set_in_a_fixed_order stdout ----
+
+thread 'provenance_tags_are_a_set_in_a_fixed_order' (45234524) panicked at crates/kernel/tests/provenance_boundary.rs:271:5:
+assertion `left == right` failed
+  left: ["src:crm", "x", "imported", "source:postgres", "imported", "src:crm"]
+ right: ["x", "imported", "source:postgres", "src:crm"]
+
+---- a_batch_or_transaction_with_a_forged_tag_commits_nothing stdout ----
+
+thread 'a_batch_or_transaction_with_a_forged_tag_commits_nothing' (45234518) panicked at crates/kernel/tests/provenance_boundary.rs:81:15:
+batch 0: [Remembered { koid: KOID(a0000000000000000000000000000009), version: 1, commit_ts: 655360003, journal_seq: 4 }, Remembered { koid: KOID(0000000027100000000100000000a005), version: 2, commit_ts: 655360003, journal_seq: 5 }, Remembered { koid: KOID(a000000000000000000000000000000a), version: 1, commit_ts: 655360003, journal_seq: 6 }]
+
+
+failures:
+    a_batch_or_transaction_with_a_forged_tag_commits_nothing
+    a_create_with_provenance_is_refused
+    an_update_of_a_native_object_cannot_add_provenance
+    an_update_of_an_imported_object_cannot_change_its_source
+    malformed_provenance_is_refused
+    provenance_tags_are_a_set_in_a_fixed_order
+    the_importer_creates_and_reimports_with_its_tags
+
+test result: FAILED. 1 passed; 7 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test provenance_boundary`
+EXIT=101

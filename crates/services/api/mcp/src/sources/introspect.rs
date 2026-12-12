@@ -535,6 +535,10 @@ struct ProfileArgs {
     observed_at: u64,
     exclude: BTreeMap<String, Vec<String>>,
     reveal: BTreeMap<String, Vec<String>>,
+    /// The source's kind and re-admitted reserved columns: link checks read the business view
+    /// (AIKOQL-005), never a loader's columns.
+    kind: &'static str,
+    admit_reserved: BTreeMap<String, Vec<String>>,
 }
 
 /// The most a profile of `src` may read: its `sample_limit` rows, `profile_max_bytes` bytes and three
@@ -622,6 +626,8 @@ fn profile_run(
         observed_at,
         exclude: src.exclude.clone(),
         reveal: src.reveal.clone(),
+        kind: src.kind.as_str(),
+        admit_reserved: src.admit_reserved.clone(),
     };
     run(src, conn, Mode::Sample, Some(args))
 }
@@ -968,12 +974,15 @@ fn verify_source(
     probe: &mut dyn aikoql_ingestion::KeyProbe,
 ) {
     let kept = std::mem::take(&mut profiles.kept);
-    let mut meta = ConnectorMetadata {
+    let mut full = ConnectorMetadata {
         containers: containers.to_vec(),
         ..Default::default()
     };
-    attach_profiles(&mut meta, profiles.containers.clone());
-    let keys: BTreeMap<String, Vec<String>> = containers
+    attach_profiles(&mut full, profiles.containers.clone());
+    // a loader's row number is unique in every table it writes: never a key, never a link
+    let (meta, _) = aikoql_ingestion::business_schema(&a.source, a.kind, &full, &a.admit_reserved);
+    let keys: BTreeMap<String, Vec<String>> = meta
+        .containers
         .iter()
         .map(|c| (c.name.clone(), aikoql_ingestion::declared_identity(c)))
         .filter(|(_, k)| !k.is_empty())
@@ -1635,6 +1644,7 @@ mod tests {
             profile_max_bytes: 1 << 20,
             exclude: Default::default(),
             reveal: Default::default(),
+            admit_reserved: Default::default(),
         }
     }
 
@@ -1944,6 +1954,8 @@ mod tests {
             deadline: Instant::now() + Duration::from_millis(4_000),
             exclude: BTreeMap::new(),
             reveal: BTreeMap::new(),
+            kind: "sqlite",
+            admit_reserved: BTreeMap::new(),
         };
         let mut given = Vec::new();
         profile_containers(
@@ -2024,6 +2036,8 @@ mod tests {
             deadline: Instant::now() + Duration::from_secs(4),
             exclude: [("people".to_string(), vec!["ssn".to_string()])].into(),
             reveal: BTreeMap::new(),
+            kind: "sqlite",
+            admit_reserved: BTreeMap::new(),
         };
         let rows: Vec<Vec<Option<String>>> = (1..=30)
             .map(|i| {
@@ -2129,6 +2143,8 @@ mod tests {
                         budget: b,
                         exclude: BTreeMap::new(),
                         reveal: BTreeMap::new(),
+                        kind: "sqlite",
+                        admit_reserved: BTreeMap::new(),
                     })
                 })
                 .unwrap_or_default()
@@ -2173,6 +2189,7 @@ mod tests {
                 name: db,
                 kind: "sqlite",
                 meta: &m,
+                admit: &aikoql_ingestion::NO_ADMIT,
             }];
             let here =
                 |l: &serde_json::Value| l["dataset"] == ds.as_str() && l["db"] == db.as_str();
@@ -2246,6 +2263,8 @@ mod tests {
                 )]
                 .into(),
                 reveal: BTreeMap::new(),
+                kind: "sqlite",
+                admit_reserved: BTreeMap::new(),
             };
             let mut calls = Vec::new();
             let pr = profile_containers(
@@ -2400,6 +2419,8 @@ mod tests {
             deadline: Instant::now() + Duration::from_secs(4),
             exclude: BTreeMap::new(),
             reveal: BTreeMap::new(),
+            kind: "sqlite",
+            admit_reserved: BTreeMap::new(),
         };
         let pr = profile_containers(
             &[c],
@@ -2457,6 +2478,8 @@ mod tests {
             deadline: Instant::now() + Duration::from_secs(4),
             exclude: BTreeMap::new(),
             reveal: BTreeMap::new(),
+            kind: "sqlite",
+            admit_reserved: BTreeMap::new(),
         };
         let pr = profile_containers(
             &[c],
@@ -2509,6 +2532,8 @@ mod tests {
             deadline: Instant::now() + Duration::from_secs(4),
             exclude: BTreeMap::new(),
             reveal: BTreeMap::new(),
+            kind: "sqlite",
+            admit_reserved: BTreeMap::new(),
         };
         let one_row = |cols: &[&str], names: Option<Vec<String>>| {
             let n = names.as_ref().map_or(cols.len(), Vec::len);
@@ -2614,6 +2639,8 @@ mod tests {
                 deadline: Instant::now() + Duration::from_secs(1),
                 exclude: BTreeMap::from([(c.name.to_lowercase(), pick_list(&mut r))]),
                 reveal: BTreeMap::from([(c.name.to_lowercase(), pick_list(&mut r))]),
+                kind: "sqlite",
+                admit_reserved: BTreeMap::new(),
             };
             let same: fn(&str, &str) -> bool = if seed % 2 == 0 {
                 |x, y| x.eq_ignore_ascii_case(y)
@@ -2763,6 +2790,8 @@ mod tests {
                 vec!["ID".into(), "p".into(), "SSN".into()],
             )]),
             reveal: BTreeMap::from([("users".into(), vec!["ssn".into()])]),
+            kind: "sqlite",
+            admit_reserved: BTreeMap::new(),
         };
         let mut asked: Vec<(String, Vec<String>, Vec<String>)> = Vec::new();
         let pr = profile_containers(

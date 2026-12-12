@@ -1,0 +1,9 @@
+{
+  "id": "reserved-columns-provenance-tags-rest",
+  "pre_fix_commit": "cee497ac",
+  "command": "bash -c cargo test -p aikoql --bin aikoql a005_rest_remember_refuses",
+  "captured_at": "2026-12-12T09:05:48Z",
+  "captured_head": "cee497ac846b5c37f294ac0420809b54628e340b",
+  "exit_code": 101,
+  "note": "RED: POST /api/v1/remember with tags [src:secret-crm] returned 200 and stored the object. GREEN: aikoql_kernel::knowledge::system_columns::is_provenance_tag (exact `imported`, prefixes `source:` and `src:`) is the one predicate; tool_registry::validate_args refuses it on remember (and, through the batch check, on every remember operation of a batch) with `INVALID_ARGUMENT: remember: argument 'tags' holds a provenance tag ... only an importer sets`, never the tag; validate_args is the shared protocol check of stdio, TCP, HTTP /mcp, the native protocol and REST, so one check covers them, and tool_remember repeats it as a backstop for callers that reach the handler directly. Importers write these tags through ImportSink / the providers, never remember. txn_stage ops carry no caller tags (tags: vec![]). Mutations: protocol check removed fails validate/stdio/HTTP (REST still refused by the backstop, by design); both removed fails REST too; backstop removed fails the handler test; src: dropped from the predicate fails three tests."
+}

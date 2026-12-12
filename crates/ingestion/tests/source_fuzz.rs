@@ -377,6 +377,7 @@ fn draft_fuzz_always_valid() {
                 name: n,
                 kind: k,
                 meta: m,
+                admit: &aikoql_ingestion::NO_ADMIT,
             })
             .collect();
         let mut keys: Vec<String> = metas
@@ -523,6 +524,7 @@ fn a_5000_container_schema_fingerprints_and_drafts_in_bounded_time() {
             name: "big",
             kind: "postgres",
             meta: &m,
+            admit: &aikoql_ingestion::NO_ADMIT,
         }],
         &[],
     );
@@ -558,6 +560,7 @@ fn suggestion_fuzz_is_deterministic_well_formed_and_applicable() {
                 name: n,
                 kind: k,
                 meta: m,
+                admit: &aikoql_ingestion::NO_ADMIT,
             })
             .collect();
         let first = suggest_merges(&inputs);
@@ -666,11 +669,13 @@ fn suggestions_are_bounded_on_huge_and_pathological_schemas() {
                 name: "a",
                 kind: "postgres",
                 meta: &a,
+                admit: &aikoql_ingestion::NO_ADMIT,
             },
             SourceInput {
                 name: "b",
                 kind: "postgres",
                 meta: &b,
+                admit: &aikoql_ingestion::NO_ADMIT,
             },
         ]);
         let took = started.elapsed();

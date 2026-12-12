@@ -584,7 +584,7 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
         subject = subject.in_tenant(t);
     }
     let run_id = fresh_run_id();
-    let sink = ImportSink::new(k, run_id.clone(), subject.clone(), vec![conn.clone()]);
+    let sink = ImportSink::importer(k, run_id.clone(), subject.clone(), vec![conn.clone()]);
     let tag = format!("src:{}", src.name);
     let (mut imported, mut unchanged) = (BTreeMap::new(), BTreeMap::new());
     let (mut truncated, mut skipped) = (Vec::new(), Vec::new());

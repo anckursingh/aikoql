@@ -54,6 +54,9 @@ pub(crate) struct ImportSink<'k> {
     run_id: String,
     subject: Subject,
     secrets: Vec<String>,
+    /// Held only by a connector importer's sink (`ImportSink::importer`): its writes may set
+    /// provenance tags. Any other sink's write is an ordinary one, refused if it adds them.
+    grant: Option<aikoql_kernel::ImportGrant>,
 }
 
 impl<'k> ImportSink<'k> {
@@ -68,6 +71,21 @@ impl<'k> ImportSink<'k> {
             run_id,
             subject,
             secrets,
+            grant: None,
+        }
+    }
+
+    /// A connector importer's sink: the CLI imports here and the configured-source import.
+    /// `scripts/check-governance-bypass.sh` allow-lists its callers.
+    pub(crate) fn importer(
+        kernel: &'k Kernel,
+        run_id: String,
+        subject: Subject,
+        secrets: Vec<String>,
+    ) -> Self {
+        ImportSink {
+            grant: Some(aikoql_kernel::ImportGrant::for_importer()),
+            ..Self::new(kernel, run_id, subject, secrets)
         }
     }
 
@@ -90,7 +108,7 @@ impl<'k> ImportSink<'k> {
             ko.metadata.type_name,
             ko.koid.to_hex()
         );
-        self.kernel.remember(RememberRequest {
+        let req = RememberRequest {
             context: self.subject.clone().into(),
             koid: Some(ko.koid),
             expected_version,
@@ -104,7 +122,16 @@ impl<'k> ImportSink<'k> {
             origin: Origin::Human,
             note: Some(note.into()),
             referential_policy: ReferentialPolicy::Permissive,
-        })?;
+        };
+        let provenance = req
+            .metadata
+            .tags
+            .iter()
+            .any(|t| aikoql_kernel::knowledge::system_columns::is_provenance_tag(t));
+        match &self.grant {
+            Some(grant) if provenance => self.kernel.remember_imported(req, grant)?,
+            _ => self.kernel.remember(req)?,
+        };
         Ok(true)
     }
 
@@ -140,7 +167,7 @@ impl<'k> ImportSink<'k> {
     }
 
     /// CON-005: a failed run is "explicitly marked", not silently rolled
-    /// back — a `connector_run` marker KO with status "incomplete".
+    /// back — an `aikoql:connector_run` marker KO with status "incomplete".
     /// Deterministic KOID per (source, run_id): retried failures land on
     /// the same KO and put()'s skip-if-identical means no version churn.
     /// ponytail: markers are audit records and are NOT removed by a later
@@ -160,7 +187,8 @@ impl<'k> ImportSink<'k> {
             version: 0,
             commit_ts: 0,
             metadata: Metadata {
-                type_name: "connector_run".to_string(),
+                // a system type: the reserved namespace keeps it out of discovery (AIKOQL-005)
+                type_name: "aikoql:connector_run".to_string(),
                 tenant: None,
                 schema_version: 1,
                 tags: vec!["connector".to_string(), "incomplete".to_string()],
@@ -216,7 +244,7 @@ pub(crate) fn run_pg_import(
             std::process::exit(1);
         }
     };
-    let sink = ImportSink::new(
+    let sink = ImportSink::importer(
         &kernel,
         run_id.to_string(),
         Subject::new("pg-importer"),
@@ -384,6 +412,8 @@ pub(crate) fn run_sqlite_import(
         }
     };
     let mut total_imported = 0usize;
+    // the rows carry provenance tags: only the importer's path may write them
+    let grant = aikoql_kernel::ImportGrant::for_importer();
 
     for schema in &schemas {
         if let Some(tf) = table_filter {
@@ -397,7 +427,7 @@ pub(crate) fn run_sqlite_import(
                 let count = objects.len();
                 for ko in objects {
                     let idem_key = format!("sqlite-import-{}-{}", schema.name, ko.koid.to_hex());
-                    match kernel.remember(RememberRequest {
+                    let req = RememberRequest {
                         context: Subject::new("sqlite-importer").into(),
                         koid: Some(ko.koid),
                         expected_version: Some(0),
@@ -411,7 +441,8 @@ pub(crate) fn run_sqlite_import(
                         origin: Origin::Human,
                         note: Some("imported from SQLite".into()),
                         referential_policy: ReferentialPolicy::Permissive,
-                    }) {
+                    };
+                    match kernel.remember_imported(req, &grant) {
                         Ok(_) => {}
                         Err(e) => eprintln!("  Warning: failed to commit row: {}", e),
                     }
@@ -451,7 +482,7 @@ pub(crate) fn run_mongo_import(
             std::process::exit(1);
         }
     };
-    let sink = ImportSink::new(
+    let sink = ImportSink::importer(
         &kernel,
         run_id.to_string(),
         Subject::new("mongo-importer"),
@@ -568,7 +599,7 @@ pub(crate) fn run_neo4j_import(
             std::process::exit(1);
         }
     };
-    let sink = ImportSink::new(
+    let sink = ImportSink::importer(
         &kernel,
         run_id.to_string(),
         Subject::new("neo4j-importer"),
@@ -716,6 +747,29 @@ pub(crate) fn run_neo4j_import(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// AIKOQL-005: a failed run's marker is the importer's own record, a system type in the
+    /// reserved `aikoql:` namespace the compiler, kernel and discovery already treat as built-in;
+    /// discovery never proposes it as a class.
+    #[test]
+    fn connector_run_marker_is_a_system_type_never_discovered_as_a_class() {
+        let k = crate::sources::testkit::kernel();
+        let admin = Subject::with_roles("importer", &["admin"]);
+        ImportSink::new(&k, "run-1".into(), admin.clone(), vec![])
+            .mark_incomplete("pg", "timed out");
+        let r = crate::tools::tool_discover_ontology(
+            &k,
+            &crate::json!({"subject": "admin", "roles": ["admin"], "preview": true}),
+        )
+        .unwrap();
+        assert_eq!(r["types_discovered"], crate::json!([]), "{r}");
+        let markers = k.scan_by_type(&admin, "aikoql:connector_run").unwrap();
+        assert_eq!(
+            markers.len(),
+            1,
+            "the marker is written under the reserved namespace"
+        );
+    }
 
     #[test]
     fn redact_uri_masks_credentials() {

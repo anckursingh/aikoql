@@ -481,6 +481,11 @@ pub(crate) fn validate_args(name: &str, args: &J) -> Result<(), String> {
             }
         }
     }
+    // AIKOQL-005: provenance tags are the importers' own; named by the argument, never the tag.
+    // An update names a stored object this check cannot see: the handler decides it.
+    if name == "remember" && obj.get("koid").is_none() && remember_provenance(args) {
+        return bad(PROVENANCE_REFUSAL.into());
+    }
     // a batch operation is the arguments of the tool it calls, checked before any operation runs
     if name == "batch" {
         let ops = obj.get("operations").and_then(J::as_array);
@@ -501,6 +506,20 @@ pub(crate) fn validate_args(name: &str, args: &J) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Why a native write's tags are refused (AIKOQL-005).
+pub(crate) const PROVENANCE_REFUSAL: &str =
+    "argument 'tags' holds a provenance tag (imported, source:*, src:*) only an importer sets";
+
+/// Does a remember call carry a provenance tag?
+pub(crate) fn remember_provenance(args: &J) -> bool {
+    args.get("tags")
+        .and_then(J::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(J::as_str)
+        .any(aikoql_kernel::knowledge::system_columns::is_provenance_tag)
 }
 
 /// The message prefix of a refused argument (JSON-RPC -32602, `data.code` INVALID_ARGUMENT).
@@ -753,6 +772,54 @@ pub(crate) fn call_tool(
 
 #[cfg(test)]
 mod aikoql_tool_help_tests {
+    /// AIKOQL-005: `imported`, `source:<kind>` and `src:<source>` say an importer wrote the
+    /// object; discovery trusts them. A caller may not set them on a native write — not on
+    /// remember, not inside a batch — and the refusal names the argument, never the tag.
+    #[test]
+    fn a005_provenance_tags_are_refused_on_remember_and_inside_a_batch() {
+        use serde_json::json;
+        for tag in ["imported", "source:sqlite", "src:secret-crm"] {
+            let e = super::validate_args(
+                "remember",
+                &json!({"type_name": "Note", "tags": ["mine", tag]}),
+            )
+            .unwrap_err();
+            assert!(e.starts_with("INVALID_ARGUMENT: remember: "), "{e}");
+            assert!(e.contains("argument 'tags'"), "{e}");
+            assert!(!e.contains("secret-crm") && !e.contains("sqlite"), "{e}");
+            let e = super::validate_args(
+                "batch",
+                &json!({"operations": [
+                    {"op": "remember", "type_name": "Note"},
+                    {"op": "remember", "type_name": "Note", "tags": [tag]},
+                ]}),
+            )
+            .unwrap_err();
+            assert!(e.starts_with("INVALID_ARGUMENT: batch: operation 1"), "{e}");
+        }
+        // an update names a stored object the protocol check cannot see: the handler decides
+        let upd = json!({"type_name": "Note", "koid": "00".repeat(16), "tags": ["imported"]});
+        super::validate_args("remember", &upd).unwrap_or_else(|e| panic!("update: {e}"));
+        super::validate_args(
+            "batch",
+            &json!({"operations": [{"op": "remember", "type_name": "Note",
+                                    "koid": "00".repeat(16), "tags": ["src:x"]}]}),
+        )
+        .unwrap_or_else(|e| panic!("batch update: {e}"));
+        // look-alikes are the owner's own words
+        for tag in [
+            "source",
+            "sources:x",
+            "Imported",
+            "srcx",
+            "my-src:x",
+            "agent-memory",
+        ] {
+            super::validate_args("remember", &json!({"type_name": "Note", "tags": [tag]}))
+                .unwrap_or_else(|e| panic!("{tag}: {e}"));
+        }
+    }
+
     /// AIKOQL-003: a batch operation is checked as the tool it calls, before any operation runs —
     /// one bad operation refuses the whole batch, named by its index, never by its value.
     #[test]

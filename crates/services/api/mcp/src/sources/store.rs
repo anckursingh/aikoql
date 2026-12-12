@@ -360,9 +360,50 @@ pub(crate) fn choose_links(
         checks: Vec::new(),
     };
     for (src, meta) in snapshots {
-        let Some(stored) = latest_links(k, src, &meta.fingerprint())? else {
+        let Some(mut stored) = latest_links(k, src, &meta.fingerprint())? else {
             continue;
         };
+        // a check stored before AIKOQL-005 (or before a re-admission was withdrawn) on the same
+        // schema may join through a loader column: nothing naming one is reused
+        let (_, gone) = aikoql_ingestion::business_schema(
+            &src.name,
+            src.kind.as_str(),
+            meta,
+            &src.admit_reserved,
+        );
+        let reserved: std::collections::BTreeSet<String> = gone
+            .iter()
+            .map(|e| format!("{}.{}.{}", src.name, e.container, e.field))
+            .collect();
+        let names_reserved = |l: &aikoql_ingestion::LinkSuggestion| {
+            let joins = l
+                .detail
+                .iter()
+                .flat_map(|d| d.join_from.iter().chain(&d.join_to));
+            [&l.from, &l.to]
+                .into_iter()
+                .chain(joins)
+                .any(|c| reserved.contains(c))
+        };
+        // a junction is a table whose key its links cover: one that rested on a dropped link goes
+        let mut lost_tables = std::collections::BTreeSet::new();
+        for l in stored.links.iter().chain(&stored.rejected) {
+            if names_reserved(l) {
+                // by whole path: a source, table or column name may itself hold a dot
+                let table = meta.containers.iter().find(|c| {
+                    c.fields
+                        .iter()
+                        .any(|f| format!("{}.{}.{}", src.name, c.name, f.name) == l.from)
+                });
+                if let Some(c) = table {
+                    lost_tables.insert(format!("{}.{}", src.name, c.name));
+                }
+            }
+        }
+        stored.links.retain(|l| !names_reserved(l));
+        stored.rejected.retain(|l| !names_reserved(l));
+        stored.considered.retain(|(f, _)| !reserved.contains(f));
+        stored.junctions.retain(|j| !lost_tables.contains(j));
         // field path -> container path, by whole path: a source name may itself hold a dot
         let container_of: std::collections::BTreeMap<String, String> = meta
             .containers
@@ -645,6 +686,7 @@ mod tests {
             profile_max_bytes: 1 << 20,
             exclude: Default::default(),
             reveal: Default::default(),
+            admit_reserved: Default::default(),
         }
     }
 

@@ -1,0 +1,9 @@
+{
+  "id": "reserved-columns-ingestion",
+  "pre_fix_commit": "6106f597",
+  "command": "bash -c cargo test -p aikoql-ingestion --test system_columns",
+  "captured_at": "2026-12-12T07:34:09Z",
+  "captured_head": "6106f5973a698c0af97985df0c076f421ee56bd3",
+  "exit_code": 101,
+  "note": "GREEN: system_columns::business_schema applies the kernel rule to a source schema (reserved columns gone with every unique group, index, reference and profile entry naming one; [sources.admit_reserved] re-admits by container and exact name; borrowed when nothing is reserved); definition_from_sources_all, suggest_identities, suggest_links, suggest_merges_counted, model_columns and term_proposals read that view, so each behaves as if the columns were absent (seeded 300-case metamorphic fuzz against an independent oracle). DefinitionDraft.excluded and excluded_columns() report source/container/field/reason. Fixture strengthened during GREEN (orders._source_row_number, orders._cust_amt) after a mutation check showed term_proposals and suggest_links were only caught by the fuzz. Golden changed on purpose: ontology_suggest key_names_are_read_in_any_case_and_style used a ClickHouse _id beside id as the ambiguous pair; _id is reserved there now, so the pair is Id/id and a new test pins that id is the guess. ingestion lib 556/556 + 13 ontology suites green."
+}

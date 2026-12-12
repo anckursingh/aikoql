@@ -1455,7 +1455,23 @@ impl OntologyRegistry {
 /// Idempotent: running multiple times (e.g. after adding more connectors)
 /// produces a cumulative ontology including all types from all sources.
 pub fn discover_ontology(kos: &[KnowledgeObject]) -> OntologyDef {
+    discover_ontology_with(kos, &|_, _| false).0
+}
+
+/// [`discover_ontology`], reporting the system, ingestion and provenance properties it leaves
+/// out (`knowledge::system_columns`, AIKOQL-005). `admit(object metadata, property)` re-admits a
+/// reserved property the operator named; it sees the object's type and tenant, so a re-admission
+/// can be confined to the tenant that owns it.
+pub fn discover_ontology_with(
+    kos: &[KnowledgeObject],
+    admit: &dyn Fn(&Metadata, &str) -> bool,
+) -> (
+    OntologyDef,
+    Vec<crate::knowledge::system_columns::ExcludedColumn>,
+) {
+    use crate::knowledge::system_columns::{importer_added, reserved, ExcludedColumn};
     use std::collections::{BTreeMap, BTreeSet};
+    let mut excluded: BTreeSet<ExcludedColumn> = BTreeSet::new();
 
     let mut type_props: BTreeMap<String, (String, BTreeMap<String, String>)> = BTreeMap::new(); // type → (source, prop → value_type)
     let mut rel_pairs: BTreeSet<(String, String)> = BTreeSet::new(); // (source_type, rel_type)
@@ -1477,7 +1493,34 @@ pub fn discover_ontology(kos: &[KnowledgeObject]) -> OntologyDef {
             .entry(ko.metadata.type_name.clone())
             .or_insert_with(|| (source, BTreeMap::new()))
             .1;
+        let kind = ko
+            .metadata
+            .tags
+            .iter()
+            .find_map(|t| t.strip_prefix("source:"))
+            .unwrap_or("native");
+        // the prefix rule is about what a loader put into a source: a property the owner wrote
+        // themselves is their data, whatever its name
+        let imported = ko.metadata.tags.iter().any(|t| t == "imported");
+        // the configured source the server imported it through, else (a CLI import) the kind
+        let reported_source = ko
+            .metadata
+            .tags
+            .iter()
+            .find_map(|t| t.strip_prefix("src:"))
+            .unwrap_or(kind);
         for (k, v) in &ko.properties {
+            let left_out = importer_added(&ko.metadata.tags, k)
+                .or_else(|| reserved(k, kind).filter(|_| imported && !admit(&ko.metadata, k)));
+            if let Some(reason) = left_out {
+                excluded.insert(ExcludedColumn {
+                    source: reported_source.to_string(),
+                    container: ko.metadata.type_name.clone(),
+                    field: k.clone(),
+                    reason,
+                });
+                continue;
+            }
             let vt = match v {
                 Value::Null => "Text",
                 Value::Bool(_) => "Bool",
@@ -1611,15 +1654,18 @@ pub fn discover_ontology(kos: &[KnowledgeObject]) -> OntologyDef {
             });
     }
 
-    OntologyDef {
-        namespace: "discovered".into(),
-        version: "1.0".into(),
-        classes,
-        relationships,
-        property_defs,
-        mappings,
-        ..Default::default()
-    }
+    (
+        OntologyDef {
+            namespace: "discovered".into(),
+            version: "1.0".into(),
+            classes,
+            relationships,
+            property_defs,
+            mappings,
+            ..Default::default()
+        },
+        excluded.into_iter().collect(),
+    )
 }
 
 /// Rename physical properties to canonical ontology names per MappingEntry.

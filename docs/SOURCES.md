@@ -28,6 +28,8 @@ url_env = "CRM_DSN"          # the NAME of an environment variable that holds th
 # customers = ["ssn"]          # a path covers its children: "address" covers "address.city"
 # [sources.reveal]             # columns whose raw values (min, max, quantiles, top values) a profile may keep
 # orders = ["status"]
+# [sources.admit_reserved]     # system / ingestion columns (leading `_`) discovery may still propose, exact names
+# customers = ["_score"]
 ```
 
 Connection strings per kind (always read from the environment variable named by `url_env`):
@@ -189,6 +191,29 @@ adds them to the metrics scrape (`aikoql_source_discoveries_total{mode}`, `aikoq
   **never changes what a human wrote**: existing classes, properties, relationships and mappings win;
   classes discovery itself created earlier are refreshed with new columns (a class counts as discovery's only if its
   description names containers that the ontology's mappings tie to that class; typing "Discovered from…" is not enough); identical content writes nothing.
+- **System and ingestion columns are never candidates** (AIKOQL-005). A column whose physical name starts
+  with ASCII `_` (U+005F) is reserved for the plumbing a loader or importer adds (`_source_row_number`,
+  `_source_record_hash`): it is never proposed as a class property, identity key or link, by the preview,
+  `record_discovery_run`, a profile run's link checks or `discover_ontology`, and a unique index or key that
+  names one is no identity. The rule is that one character on the physical name, before any renaming:
+  `source`, `hash` or `created_at` are business columns, and so are look-alikes (fullwidth `＿`, a zero-width
+  character first). MongoDB's `_id` is the collection's own identity and stays. On objects the graph importer
+  wrote (tags `imported` + `source:neo4j`), the `labels` and `rel:<TYPE>` keys it adds are left out of
+  `discover_ontology` the same way. Over stored objects the `_` rule applies to imported objects only (tag
+  `imported`): a property written with `remember` is its owner's data, whatever its name. System types
+  (the reserved `aikoql:` namespace, including a failed run's `aikoql:connector_run` marker) are never
+  discovered as classes. Every response lists what it left out under `excluded`
+  (`source`, `container`, `field`, `reason`: `reserved_prefix` or `importer_added`; names only, at most 1000,
+  the rest counted in `excluded_cut`). `source` is the configured source's name wherever one is known (the
+  sources endpoints; for `discover_ontology`, the source the server imported the object through) and the
+  source kind (`postgres`, `sqlite`, ...) only for objects a CLI import wrote. The tags discovery relies on (`imported`,
+  `source:<kind>`, `src:<source>`) are provenance only an importer sets: `remember` (directly, in a batch, over
+  REST, stdio, HTTP or the native protocol) refuses them with `INVALID_ARGUMENT`, naming the argument, never the tag. They are immutable
+  through native writes: an update (remember with a `koid`, a batch operation, a staged transaction update) keeps
+  the stored version's provenance tags whatever it sends or leaves out, may send them back, and may not add one. The schema snapshot still records the columns, so its fingerprint does
+  not move. A reserved column that is genuinely business data is re-admitted by the operator, by container and
+  exact name, in `[sources.admit_reserved]`; it then shows under `readmitted`, and the audit line of the
+  preview / publish / recording carries `excluded=N readmitted=M`.
 - **Drift never rewrites the ontology.** A schema change after publishing is recorded and reported; the
   ontology stays as approved until someone previews and publishes again.
 

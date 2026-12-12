@@ -1,0 +1,9 @@
+{
+  "id": "reserved-columns-provenance-oracle",
+  "pre_fix_commit": "5121e4df",
+  "command": "bash -c cargo test -p aikoql-kernel --lib a005_an_update_never_strips; k=$?; cargo test -p aikoql --bin aikoql a_provenance_tag_never_changes; s=$?; [ $k = 0 ] && [ $s = 0 ]",
+  "captured_at": "2026-12-12T09:49:40Z",
+  "captured_head": "5121e4df54ae2ff5cc7106dd070e354b96b78c3c",
+  "exit_code": 1,
+  "note": "GREEN (Codex re-review finding 1, should-fix treated as must): native_tags no longer returns the caller's read error for an object it cannot read; it drops the requested provenance tags and lets the update answer exactly as without them (same-tenant private object: 'cannot write' with or without a provenance tag; before: 'cannot read' with one). Keeping provenance moved into the kernel (system_columns::keep_provenance, applied where remember and a transaction commit build the stored metadata, after the write check): an update never strips imported/source:*/src:*, like the kernel-managed edges it keeps, so the handler only refuses additions it can see, txn_stage is back to its original code, and a write-only caller (Write granted, Read not) can neither strip nor add provenance and learns nothing (pinned by a_write_only_caller_never_adds_provenance, added in GREEN after the first pass-through mutation survived). The RED's last assertion (unreadable vs absent id give one error) was dropped: they differ with no tag at all ('cannot write' vs not found), kernel behaviour from before AIKOQL-005. Mutations: kernel keep removed, read error returned, pass-through (with the write-only test), add-refusal removed - all fail."
+}

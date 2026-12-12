@@ -251,6 +251,9 @@ pub struct IdentitySuggestion {
 /// the container is *about* that thing; in a table of its own events it is a
 /// reference, and no key is guessed from it.
 pub fn suggest_identities(sources: &[SourceInput]) -> Vec<IdentitySuggestion> {
+    let view = crate::system_columns::Business::of(sources);
+    let business = view.inputs(sources);
+    let sources = &business[..];
     // (class name, single key column, container) for every declared single-column key
     let mut keys: Vec<(String, String, String)> = Vec::new();
     for s in sources {
@@ -537,6 +540,9 @@ pub fn suggest_links(
     sources: &[SourceInput],
     identities: &std::collections::BTreeMap<String, Vec<String>>,
 ) -> Vec<LinkSuggestion> {
+    let view = crate::system_columns::Business::of(sources);
+    let business = view.inputs(sources);
+    let sources = &business[..];
     // (container key "src.container", class, class snake, key column)
     let mut targets: Vec<(String, String, String, String)> = Vec::new();
     for s in sources {
@@ -634,6 +640,9 @@ pub fn suggest_merges(sources: &[SourceInput]) -> Vec<MergeSuggestion> {
 
 /// [`suggest_merges`], and how many suggestions past the cap of 200 were left out.
 pub fn suggest_merges_counted(sources: &[SourceInput]) -> (Vec<MergeSuggestion>, usize) {
+    let view = crate::system_columns::Business::of(sources);
+    let business = view.inputs(sources);
+    let sources = &business[..];
     let items: Vec<Item> = sources
         .iter()
         .flat_map(|s| {
@@ -774,11 +783,13 @@ mod tests {
                 name: "crm",
                 kind: "postgres",
                 meta: a,
+                admit: &crate::NO_ADMIT,
             },
             SourceInput {
                 name: "shop",
                 kind: "mongodb",
                 meta: b,
+                admit: &crate::NO_ADMIT,
             },
         ])
     }
@@ -803,6 +814,7 @@ mod tests {
                 name: n,
                 kind: "postgres",
                 meta: m,
+                admit: &crate::NO_ADMIT,
             })
             .collect();
         let (kept, cut) = suggest_merges_counted(&inputs);
@@ -889,6 +901,7 @@ mod tests {
             name: "olap",
             kind: "clickhouse",
             meta: m,
+            admit: &crate::NO_ADMIT,
         }])
         .into_iter()
         .map(|s| (s.container.clone(), s))
@@ -954,11 +967,13 @@ mod tests {
                     name: "olap",
                     kind: "clickhouse",
                     meta: ch,
+                    admit: &crate::NO_ADMIT,
                 },
                 SourceInput {
                     name: "crm",
                     kind: "postgres",
                     meta: pg,
+                    admit: &crate::NO_ADMIT,
                 },
             ],
             &std::collections::BTreeMap::new(),
@@ -1018,11 +1033,13 @@ mod tests {
                     name: "olap",
                     kind: "clickhouse",
                     meta: &ch,
+                    admit: &crate::NO_ADMIT,
                 },
                 SourceInput {
                     name: "crm",
                     kind: "postgres",
                     meta: &pg,
+                    admit: &crate::NO_ADMIT,
                 },
             ],
             &ids,
@@ -1088,10 +1105,12 @@ mod tests {
                 ),
                 ("circuits", &[("circuitId", "String", false, false, false)]),
                 ("things", &[("ID", "String", false, false, false)]),
+                // two business spellings of id compete (`_id` would not: AIKOQL-005 reserves it
+                // outside MongoDB, see `a_reserved_id_does_not_compete_with_id`)
                 (
                     "docs",
                     &[
-                        ("_id", "String", false, false, false),
+                        ("Id", "String", false, false, false),
                         ("id", "String", false, true, false),
                     ],
                 ),
@@ -1118,9 +1137,27 @@ mod tests {
         assert!(
             d.evidence
                 .iter()
-                .any(|e| e.contains("_id") && e.contains("id")),
+                .any(|e| e.contains("Id") && e.contains("id")),
             "{d:?}"
         );
+    }
+
+    #[test]
+    fn a_reserved_id_does_not_compete_with_id() {
+        // before AIKOQL-005 a ClickHouse `_id` next to `id` made the guess ambiguous; `_id` is a
+        // loader's column there, so `id` is the guess and `_id` is reported as left out
+        let m = meta(
+            "clickhouse",
+            "olap",
+            &[(
+                "docs",
+                &[
+                    ("_id", "String", false, false, false),
+                    ("id", "String", false, true, false),
+                ],
+            )],
+        );
+        assert_eq!(id_sug(&m)["olap.docs"].columns, ["id"]);
     }
 
     #[test]
@@ -1130,12 +1167,14 @@ mod tests {
             suggest_identities(&[SourceInput {
                 name: "olap",
                 kind: "clickhouse",
-                meta: &m
+                meta: &m,
+                admit: &crate::NO_ADMIT
             }]),
             suggest_identities(&[SourceInput {
                 name: "olap",
                 kind: "clickhouse",
-                meta: &m
+                meta: &m,
+                admit: &crate::NO_ADMIT
             }])
         );
         let empty = meta("clickhouse", "olap", &[("t", &[])]);
@@ -1272,6 +1311,7 @@ mod tests {
             name: "crm",
             kind: "postgres",
             meta: &m,
+            admit: &crate::NO_ADMIT,
         }]);
         assert!(s.is_empty(), "{s:?}");
     }
