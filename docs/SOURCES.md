@@ -191,6 +191,16 @@ adds them to the metrics scrape (`aikoql_source_discoveries_total{mode}`, `aikoq
   description names containers that the ontology's mappings tie to that class; typing "Discovered from…" is not enough); identical content writes nothing.
 - **Drift never rewrites the ontology.** A schema change after publishing is recorded and reported; the
   ontology stays as approved until someone previews and publishes again.
+- **Background jobs never version a governed record.** Only publication writes the ontology, the impact
+  report, decision and active-version record stored with it, certifications and governance policies. The
+  embedder skips them (they get no vector; they are found by type and text, not by similarity), and the
+  kernel refuses `attach_semantic` and `refresh_salience` on them with `ONT-GOV-009`, whoever calls, an
+  admin included. A caller outside the record's tenant gets `not found`, as for an id nothing was stored
+  under. So the version `GET /api/v1/ontology` reports is the `expected_version` a save names, however long
+  after an import or publish the save comes. Ordinary imported objects still get a second version about a
+  second after they are written, when the embedder stores their vector. One exception, run by an operator
+  with the server stopped: `aikoql key roll-deks` re-encrypts encrypted fields with one version per object, so a
+  field-encryption policy on a governed type would version those records too.
 
 Querying: `MATCH Customer` reads every container mapped to the class, one plan each, and answers in the
 class's names. Each source's `property_map` (physical column → canonical name) renames `WHERE`, `ORDER BY`,
