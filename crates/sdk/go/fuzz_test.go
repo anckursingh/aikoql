@@ -235,11 +235,11 @@ func FuzzRequestIDCorrelation(f *testing.F) {
 	})
 }
 
-// FuzzErrorMapping — the error.code rule: a raw JSON token that is an integer literal in 64 bits
-// is the protocol number and the code is its decimal form; every other token (a string, a
+// FuzzErrorMapping — the error.code rule: a raw JSON token that is an integer literal within
+// ±(2^53-1) is the protocol number and the code is its decimal form; every other token (a string, a
 // fraction, an exponent, true, null, a huge number) is no number and the code is INTERNAL.
 func FuzzErrorMapping(f *testing.F) {
-	for _, s := range []string{"-32601", `"-32601"`, "-32602.0", "1e3", "true", "null", `""`, "100000000000000000000"} {
+	for _, s := range []string{"-32601", `"-32601"`, "-32602.0", "1e3", "true", "null", `""`, "100000000000000000000", "9007199254740991", "9007199254740993", "-9007199254740993"} {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, raw string) {
@@ -252,6 +252,9 @@ func FuzzErrorMapping(f *testing.F) {
 		}
 		me := e.mcpError()
 		n, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+		if err == nil && (n > 1<<53-1 || n < -(1<<53-1)) {
+			err = strconv.ErrRange // past ±(2^53-1): no number
+		}
 		switch {
 		case err == nil && (me.RPCCode != int(n) || me.Code != strconv.FormatInt(n, 10)):
 			t.Fatalf("integer %q -> %q/%d", raw, me.Code, me.RPCCode)

@@ -347,11 +347,12 @@ func (e *rpcError) mcpError() *McpError {
 }
 
 // protocolNumber is a JSON-RPC error.code as the protocol number: only a JSON integer literal
-// (no fraction, no exponent, not a string) that fits in 64 bits. Anything else is no number,
-// and with no data.code the error is INTERNAL (FuzzErrorMapping).
+// (no fraction, no exponent, not a string) within ±(2^53-1), the range every SDK reads exactly.
+// Anything else is no number, and with no data.code the error is INTERNAL (FuzzErrorMapping).
 func protocolNumber(raw json.RawMessage) (int, bool) {
+	const maxSafe = 1<<53 - 1
 	n, err := strconv.ParseInt(string(raw), 10, 64)
-	return int(n), err == nil
+	return int(n), err == nil && n >= -maxSafe && n <= maxSafe
 }
 
 // maxFrame is the §19 cap: an unterminated line past it is refused before

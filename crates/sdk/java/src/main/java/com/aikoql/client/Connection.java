@@ -174,14 +174,16 @@ public final class Connection implements AutoCloseable {
     }
 
     /** error.code as the protocol number, in decimal: only a JSON integer literal (no fraction,
-     * no exponent, not a string) that fits in 64 bits; otherwise "" (no number). */
+     * no exponent, not a string) within ±(2^53-1), the range every SDK reads exactly; otherwise ""
+     * (no number). */
     static String protocolNumber(Json.Value code) {
         if (!(code instanceof Json.Num n) || n.literal() == null
                 || !n.literal().matches("-?(0|[1-9][0-9]*)")) {
             return "";
         }
         try {
-            return Long.toString(Long.parseLong(n.literal()));
+            long v = Long.parseLong(n.literal());
+            return Math.abs(v) <= (1L << 53) - 1 ? Long.toString(v) : "";
         } catch (NumberFormatException outOfRange) {
             return "";
         }

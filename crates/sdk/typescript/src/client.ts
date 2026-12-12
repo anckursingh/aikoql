@@ -87,20 +87,18 @@ export function rpcError(error: unknown): McpError {
 // The literal each error.code was written as: JSON.parse keeps only the double, and -32602.0 or
 // 1e3 parse to integers without being integer literals (parseFrame records the source text).
 const CODE_SOURCE = new WeakMap<object, string>();
-const I64_MIN = BigInt("-9223372036854775808");
-const I64_MAX = BigInt("9223372036854775807");
 
 /** error.code as the protocol number: only a JSON integer literal (no fraction, no exponent, not a
- * string) that fits in 64 bits; otherwise undefined. */
+ * string) within ±(2^53-1), the range every SDK reads exactly; otherwise undefined. */
 function protocolNumber(holder: object, code: unknown): number | undefined {
   if (typeof code !== "number") return undefined;
   const src = CODE_SOURCE.get(holder);
   // built in code, not parsed from a wire line: only the value is known
   if (src === undefined) return Number.isSafeInteger(code) ? code : undefined;
   if (!/^-?(0|[1-9][0-9]*)$/.test(src)) return undefined;
-  const b = BigInt(src);
-  // shortcut: past 2^53 a JS number rounds the code; servers use small integers
-  return b >= I64_MIN && b <= I64_MAX ? Number(src) : undefined;
+  // a literal past 2^53-1 rounds to at least 2^53, which is not a safe integer: never a rounded code
+  const n = Number(src);
+  return Number.isSafeInteger(n) ? n : undefined;
 }
 
 /** One wire line parsed as the request loop parses it: an error frame's code keeps the literal it

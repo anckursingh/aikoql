@@ -36,13 +36,13 @@ pub(crate) fn audit_log_path(db_path: &str) -> String {
     format!("{db_path}.audit.log")
 }
 
-/// Plain caller text that an audit line or a refusal may repeat: 1 to 64 chars of
-/// `[A-Za-z0-9_:.-]`. Anything else is the caller's own text and is never written back.
+/// Plain caller text that an audit line may record: 1 to 64 chars of `[A-Za-z0-9_:./-]` (the
+/// slash keeps method labels such as `session/init`). Anything else is recorded as a placeholder.
 pub(crate) fn plain(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 64
         && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"_:.-".contains(&b))
+            .all(|b| b.is_ascii_alphanumeric() || b"_:./-".contains(&b))
 }
 
 /// Append a JSON line to the audit log. A `tool` label that is not [`plain`] (a tools/call name is

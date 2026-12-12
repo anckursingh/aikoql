@@ -4,5 +4,6 @@
   "command": "bash /private/tmp/claude-501/-Users-pukku-coding-aikoql--claude-worktrees-feature-enterprise-tiers/ea015b83-c5f1-4c50-a55a-4cc452ed6780/scratchpad/pr75r2-red-k23.sh",
   "captured_at": "2026-12-12T13:31:57Z",
   "captured_head": "cfb4c38f58b9786163e9ca44f2dbcdca59304f64",
-  "exit_code": 1
+  "exit_code": 1,
+  "note": "GREEN after the fix commit: the same script exits 0 with all 6 legs passing (server unknown-method + slash label tests, Go/Python/TS/Java/Rust corpus pins k23-k27). Mutation check: dropping the audit, echoing the method, removing '/' from plain(), and removing the \u00b1(2^53-1) range check in each SDK each fail it (8/8 killed)."
 }

@@ -19,7 +19,7 @@ JSON-RPC 2.0 `error.code` on TCP/stdio frames. All server-produced.
 | Code | Meaning | Produced by |
 |------|---------|-------------|
 | -32700 | Parse error: the frame is not valid JSON-RPC | `transport.rs` frame reader |
-| -32601 | Method not found | `dispatcher.rs` unknown-method arm (cl01c) |
+| -32601 | Method not found | `dispatcher.rs` unknown-method arm (cl01c): the message is "method not found", never the method sent; the refusal is audited once (`denied:unknown-method`) |
 | -32602 | Invalid params: missing/unknown arguments, malformed koid, parser guard | `dispatcher.rs` tool/txn arms, `tools/txn.rs` |
 | -32603 | Internal error: tool failure or subscription ack of an unknown id — the message carries the kernel tag | `dispatcher.rs` `notifications/ack` of a never-subscribed id (cl01d) |
 | -32000 | Connection cap exceeded or 1 MiB frame cap overflow | `transport.rs` P5-M11 guards |
@@ -37,9 +37,10 @@ its error frame's `code` (a dispatch refusal with no name keeps the number).
 
 The wire rule, the same in all five SDKs (pinned by the shared corpus surfaces
 `rpc_codes` and `rpc_error`): `error.code` is the protocol number only when it
-is a JSON integer — no fraction, no exponent, not a string — that fits in 64
-bits; `-32602.0`, `1e3`, `"-32602"`, `true`, `null` and larger numbers are no
-number. `data.code` is an application code only when `data` is an object and
+is a JSON integer — no fraction, no exponent, not a string — within
+±(2^53-1), the range every SDK reads exactly (JavaScript's `JSON.parse` would
+round a larger one); `-32602.0`, `1e3`, `"-32602"`, `true`, `null` and
+`9007199254740993` are no number. `data.code` is an application code only when `data` is an object and
 its `code` is a non-empty string; any other `data` is ignored. The error's code
 is the application code, else the protocol number in decimal, else `INTERNAL`,
 and is a string in every SDK; the protocol number is kept separately (0 when
@@ -74,7 +75,7 @@ Python `None`, TypeScript `undefined`, Rust `None`).
 |------|-----------|---------|-------------|
 | UNKNOWN_TOOL | -32602 | `tools/call` (or a native EXECUTE) named a tool that does not exist or is not exposed to this session. The message never repeats the name (it is the caller's text): "unknown tool; tools/list names the tools this server offers"; the audit line records it as `<invalid>` unless it is plain | `dispatcher.rs` tools/call (AIKOQL-011) |
 | INVALID_ARGUMENT | -32602 | a tool argument the tool does not declare, or of the wrong JSON type or value. The message never repeats caller text: an undeclared argument is not named (the message lists the arguments the tool does take), a declared one is named, and no value is ever repeated. Each `batch` operation is checked as the tool it calls, before any runs: one bad operation refuses the whole batch and names its index. REST: 400, for the JSON body of a POST route that calls a tool, checked after the session (no session is still 401); GET query strings are not checked | `tool_registry.rs` `validate_args`, `dispatcher.rs`, `native.rs`, `api_rest.rs` `REST_TOOLS` (AIKOQL-003) |
-| ACCESS_DENIED | -32001 | a network session (TCP, HTTP `/mcp`, native) named a tenant other than its token's — in a tool's arguments, a `batch` operation, a `txn_stage` op, `resources/read`, `prompts/get`, `koql/query`, `koql/execute`, `aikoql/stream`, `koql/subscribe`, `koql/unsubscribe`, `resources/subscribe`, `resources/unsubscribe`, `notifications/subscribe`, `notifications/unsubscribe`, `notifications/ack`, or a native EXECUTE, PREPARE, QUERY, BEGIN, COMMIT or ROLLBACK — or a token with no tenant named one. A `tenant` that is `null` names none; `""`, a non-string or any other tenant is refused. Refused before the arguments are checked and before anything runs (a `batch` with one such operation runs none), and every refusal is audited exactly once (`denied:tenant`); the reply is a generic ACCESS_DENIED that names no tenant; the audit line records the tenant the caller named when it is plain (1 to 64 chars of `[A-Za-z0-9_:.-]`), else `<not plain>`. Naming the token's own tenant, or none, goes through; stdio is not refused. A TCP `session/init` naming any tenant (or roles, or an agent) is refused -32602 `INVALID_ARGUMENT` instead, audited once (`denied:tenant`, or `denied:identity` for roles or an agent). REST refuses a tenant the user may not use with 403 (`POST /api/v1/...` and the legacy `GET /api/...` routes alike), audited once (`denied:tenant`, label `rest`) | `session.rs` `refuse_foreign_tenant`, `dispatcher.rs`, `native.rs`, `api_rest.rs` `tenant_gate` |
+| ACCESS_DENIED | -32001 | a network session (TCP, HTTP `/mcp`, native) named a tenant other than its token's — in a tool's arguments, a `batch` operation, a `txn_stage` op, `resources/read`, `prompts/get`, `koql/query`, `koql/execute`, `aikoql/stream`, `koql/subscribe`, `koql/unsubscribe`, `resources/subscribe`, `resources/unsubscribe`, `notifications/subscribe`, `notifications/unsubscribe`, `notifications/ack`, or a native EXECUTE, PREPARE, QUERY, BEGIN, COMMIT or ROLLBACK — or a token with no tenant named one. A `tenant` that is `null` names none; `""`, a non-string or any other tenant is refused. Refused before the arguments are checked and before anything runs (a `batch` with one such operation runs none), and every refusal is audited exactly once (`denied:tenant`); the reply is a generic ACCESS_DENIED that names no tenant; the audit line records the tenant the caller named when it is plain (1 to 64 chars of `[A-Za-z0-9_:./-]`), else `<not plain>`. Naming the token's own tenant, or none, goes through; stdio is not refused. A TCP `session/init` naming any tenant (or roles, or an agent) is refused -32602 `INVALID_ARGUMENT` instead, audited once (`denied:tenant`, or `denied:identity` for roles or an agent). REST refuses a tenant the user may not use with 403 (`POST /api/v1/...` and the legacy `GET /api/...` routes alike), audited once (`denied:tenant`, label `rest`) | `session.rs` `refuse_foreign_tenant`, `dispatcher.rs`, `native.rs`, `api_rest.rs` `tenant_gate` |
 | UNKNOWN_ONTOLOGY_CONCEPT | -32602 | a query named a type or class the caller cannot see: none exists, or none it may read (the two read alike). Built-in `aikoql:` types are always known. REST: 404 on `POST /api/v1/aikoql` and `GET /api/aikoql`. SDK-012 code since protocol `errors.json` 15 codes | `error_codes.rs`, `semantic_query.rs` `check_known` (AIKOQL-004) |
 
 ## Query warnings
@@ -130,17 +131,17 @@ The `tool` label says what was called:
 | Label | When |
 |-------|------|
 | the tool name | `tools/call`, a native EXECUTE, REST routes that call a tool |
-| the method name | a JSON-RPC method refused or checked itself: `session/init`, `resources/read`, `prompts/get`, `koql/query`, `koql/execute`, `aikoql/stream`, `koql/subscribe`, `koql/unsubscribe`, `resources/subscribe`, `resources/unsubscribe`, `notifications/subscribe`, `notifications/unsubscribe`, `notifications/ack` |
+| the method name | a JSON-RPC method refused or checked itself: `session/init`, `resources/read`, `prompts/get`, `koql/query`, `koql/execute`, `aikoql/stream`, `koql/subscribe`, `koql/unsubscribe`, `resources/subscribe`, `resources/unsubscribe`, `notifications/subscribe`, `notifications/unsubscribe`, `notifications/ack`, and any unknown method |
 | `native:PREPARE`, `native:QUERY` | a native PREPARE or QUERY frame |
 | `txn_begin`, `txn_commit`, `txn_rollback` | a native BEGIN, COMMIT or ROLLBACK frame (named as the tools they run) |
 | `rest` | a REST request refused by the tenant gate (403) |
 | `chat`, `sources` | the chat and source-schema routes |
-| `<invalid>` | a label that is not plain (1 to 64 chars of `[A-Za-z0-9_:.-]`): a `tools/call` name is the caller's text, so it is never written back as sent |
+| `<invalid>` | a label that is not plain (1 to 64 chars of `[A-Za-z0-9_:./-]`): a `tools/call` name or an unknown method is the caller's text, so it is never written back as sent |
 
 Outcomes: `ok`, `error`, and `denied:<reason>`: `tenant` (a foreign tenant, see ACCESS_DENIED),
 `identity` (a TCP `session/init` setting roles or an agent), `run_id` (a `session/init` with
 `run_id: ""`, refused -32602 `INVALID_ARGUMENT` on every transport), `rate`, `capability`,
-`tenant-scope`, `scope`, `no-roles`, `unknown-tool`. A tenant in a `detail` follows the same rule
+`tenant-scope`, `scope`, `no-roles`, `unknown-tool`, `unknown-method` (a JSON-RPC method the server does not have). A tenant in a `detail` follows the same rule
 as the label: shown when plain, else `<not plain>`.
 
 ## Kernel error tags

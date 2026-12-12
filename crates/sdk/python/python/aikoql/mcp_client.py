@@ -78,14 +78,14 @@ class McpError(Exception):
     def from_rpc_error(cls, err: dict) -> "McpError":
         """A JSON-RPC error frame's ``error`` object as McpError (SDK-11). ``error.code`` is the
         protocol number only when it is a JSON integer (no fraction, no exponent, not a string or
-        a boolean) that fits in 64 bits; ``rpc_code`` keeps it (0 otherwise). The code is
+        a boolean) within ±(2**53-1), the range every SDK reads exactly; ``rpc_code`` keeps it (0 otherwise). The code is
         ``data.code`` when it is a non-empty string, else the number as a string, else INTERNAL —
         always a string, as in the other SDKs. An error member that is not an object is
         INTERNAL."""
         if not isinstance(err, dict):
             return cls(code="INTERNAL", message="")
         code = err.get("code")
-        number = code if type(code) is int and -2**63 <= code < 2**63 else None
+        number = code if type(code) is int and abs(code) <= 2**53 - 1 else None
         data = err.get("data")
         app = data.get("code") if isinstance(data, dict) else None
         e = cls(code=app if isinstance(app, str) and app else ("INTERNAL" if number is None else str(number)),

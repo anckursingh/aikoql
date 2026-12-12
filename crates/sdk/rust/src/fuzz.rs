@@ -82,12 +82,14 @@ struct NotifyChunk {
 }
 
 /// The RPC-error mapping: a JSON-RPC `error.code` is the protocol number only when it is a JSON
-/// integer literal that fits in 64 bits (serde_json reads a fraction or an exponent as a float);
+/// integer literal within ±(2^53-1), the range every SDK reads exactly (serde_json reads a
+/// fraction or an exponent as a float);
 /// the code is then its decimal form, else INTERNAL with no number. The message is verbatim. The
 /// Rust SDK keeps `.message` raw — only `Display` decorates it with `[code]` (a §16 divergence:
 /// TS/Java decorate the message itself, Go/Python/Rust keep it raw).
 pub fn map_rpc_error(code: &Value, message: &str) -> McpError {
-    let number = code.as_i64();
+    const MAX_SAFE: i64 = (1 << 53) - 1;
+    let number = code.as_i64().filter(|n| n.abs() <= MAX_SAFE);
     McpError {
         code: number.map_or_else(|| "INTERNAL".to_string(), |n| n.to_string()),
         message: message.to_string(),
@@ -320,6 +322,11 @@ pub fn check_error_frame(data: &[u8]) {
         (br#"{"code":null,"message":""}"#, "INTERNAL"),
         (br#"{"code":-32601.0,"message":""}"#, "INTERNAL"),
         (br#"{"code":1e3,"message":""}"#, "INTERNAL"),
+        (br#"{"code":9007199254740993,"message":""}"#, "INTERNAL"),
+        (
+            br#"{"code":9007199254740991,"message":""}"#,
+            "9007199254740991",
+        ),
     ];
     for (frame, want) in cases {
         let e: RpcError = serde_json::from_slice(frame).expect("embedded frame parses");

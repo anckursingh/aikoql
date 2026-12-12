@@ -616,11 +616,16 @@ pub(crate) fn handle_message(
         }
         m if m.starts_with("notifications/") => {}
         _ => {
+            // the method is the caller's text: audited bounded (audit_log), never repeated
+            crate::audit::audit_log(
+                db_path,
+                &session.agent_id,
+                method,
+                "denied:unknown-method",
+                "method not found",
+            );
             if let Some(id) = id {
-                write_frame(
-                    &mut *out,
-                    err_frame(&id, -32601, &format!("method not found: {}", method)),
-                );
+                write_frame(&mut *out, err_frame(&id, -32601, "method not found"));
             }
         }
     }
