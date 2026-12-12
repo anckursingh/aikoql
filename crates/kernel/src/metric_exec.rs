@@ -365,8 +365,9 @@ fn nodes(plan: &MetricPlan) -> Vec<&MetricPlan> {
 /// kernel's tenant rules decide), then kept only in this tenant. A caller scoped to another
 /// tenant may not name this one. Columns are authorized before any row is read; a container
 /// with no mask looked up refuses.
-/// `def` is the stored ontology `koid` at `version`, in the caller's scope and committed by
-/// `snapshot`: the answer names only an ontology its definition was read from.
+/// `def` is the stored ontology `koid` at `version`, in the caller's scope, and that version is
+/// the one the kernel's active-version record named at `snapshot`: the answer names only the
+/// active ontology its definition was read from.
 fn stored_as(
     k: &Kernel,
     tenant: Option<&str>,
@@ -397,9 +398,24 @@ fn stored_as(
             .map(|(_, ko)| ko)
             .ok_or_else(refused)?
     };
-    match OntologyDef::from_ko(&ko) {
-        Ok(stored) if ko.metadata.tenant.as_deref() == tenant && stored == *def => Ok(()),
-        _ => Err(refused()),
+    let stored = match OntologyDef::from_ko(&ko) {
+        Ok(stored) if ko.metadata.tenant.as_deref() == tenant && stored == *def => stored,
+        _ => return Err(refused()),
+    };
+    // and it is the version the kernel's active-version record named at the snapshot
+    use crate::knowledge::governance::{active_pointer_koid, ActiveOntology};
+    let pointer = active_pointer_koid(tenant, &stored.namespace, &koid);
+    let active = k
+        .object_at(&pointer, snapshot)
+        .map_err(ExecError::Kernel)?
+        .map(|r| ActiveOntology::of(&r))
+        .transpose()
+        .map_err(ExecError::Kernel)?;
+    match active {
+        Some(a) if a.ontology == koid && a.version == version => Ok(()),
+        _ => Err(ExecError::Invalid(
+            "the named ontology version was not active at the snapshot".into(),
+        )),
     }
 }
 

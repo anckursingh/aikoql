@@ -362,15 +362,24 @@ fn an_answer_names_only_the_stored_ontology_version_its_definition_came_from() {
     }
     let a = query(&k, &alice(), None, &def, &q, &named((koid, version), s)).unwrap();
     assert_eq!(a.provenance.ontology, Some((koid, version)));
-    // a later publication: the earlier version is still named by its own definition only
+    // a later publication moves the active version: each version answers only where it was
+    // the active one (red team F5/F6), and only with its own definition
     let mut next = def.clone();
     next.version = "2".into();
     let (next, (_, v2)) = publish_as(&k, None, Some(koid), version, &next);
     let later = k.snapshot_now();
-    let a = query(&k, &alice(), None, &def, &q, &named((koid, version), later)).unwrap();
+    let a = query(&k, &alice(), None, &next, &q, &named((koid, v2), later)).unwrap();
+    assert_eq!(a.provenance.ontology, Some((koid, v2)));
+    let a = query(&k, &alice(), None, &def, &q, &named((koid, version), s)).unwrap();
     assert_eq!(a.provenance.ontology, Some((koid, version)));
-    // the wrong definition for either version, or the later version at a snapshot before it
-    for (d, v, at) in [(&next, version, later), (&def, v2, later), (&next, v2, s)] {
+    // an earlier version after it was replaced, the wrong definition for either version, or
+    // the later version at a snapshot before it
+    for (d, v, at) in [
+        (&def, version, later),
+        (&next, version, later),
+        (&def, v2, later),
+        (&next, v2, s),
+    ] {
         match query(&k, &alice(), None, d, &q, &named((koid, v), at)) {
             Err(ExecError::Invalid(_)) => {}
             r => panic!("version {v}: {r:?}"),
