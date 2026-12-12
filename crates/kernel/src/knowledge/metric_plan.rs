@@ -402,6 +402,32 @@ fn plan_metric(
                 }
             }
         }
+        // parts read in different zones or by different times bucket and window different rows:
+        // combining them answers no question about time
+        if q.time.is_some() {
+            let mut leaves = Vec::new();
+            let mut todo: Vec<&MetricPlan> = planned.iter().collect();
+            while let Some(p) = todo.pop() {
+                match &p.body {
+                    PlanBody::Base(_) => leaves.push(p.metric.as_str()),
+                    PlanBody::Derived(parts) => todo.extend(parts),
+                }
+            }
+            let times: Vec<Option<&TimeSemantics>> = leaves
+                .iter()
+                .filter_map(|id| def.metrics.iter().find(|x| x.id == *id))
+                .map(|x| x.time.as_ref())
+                .collect();
+            if times.windows(2).any(|w| w[0] != w[1]) {
+                out.insert(finding(
+                    Category::MetricUndefined,
+                    format!(
+                        "metric '{}' combines parts timed differently: no question about time fits it",
+                        m.id
+                    ),
+                ));
+            }
+        }
         Some(PlanBody::Derived(planned))
     };
     let body = body?;
