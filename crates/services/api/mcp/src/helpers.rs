@@ -161,8 +161,12 @@ pub(crate) fn parse_evidence(args: &J) -> Result<Vec<Evidence>, String> {
                 .get("method")
                 .and_then(|m| m.as_str())
                 .ok_or("evidence entries need method")?;
-            let method = EvidenceMethod::from_str(method)
-                .ok_or_else(|| format!("unknown evidence method: {}", method))?;
+            // the method sent is the caller's text: refused with a fixed message, never repeated
+            let method = EvidenceMethod::from_str(method).ok_or(
+                "unknown evidence method (it takes: ast_extraction, doc_extraction, \
+                 test_observation, ci_observation, runtime_observation, agent_analysis, \
+                 llm_inference, human_provided, derivation)",
+            )?;
             let mut e = Evidence::new(source_artifact, method);
             if let Some(l) = ev.get("location").and_then(|l| l.as_str()) {
                 e = e.with_location(l);
