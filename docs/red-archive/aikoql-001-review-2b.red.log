@@ -1,0 +1,29 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.37s
+     Running unittests src/main.rs (target/debug/deps/aikoql-c1d6ef7aa6082ac0)
+
+running 2 tests
+test sources::registry_tests::a_secret_file_whose_path_holds_an_at_sign_registers ... FAILED
+test sources::registry_tests::a_tenant_without_its_own_ontology_is_held_by_the_global_active_one ... FAILED
+
+failures:
+
+---- sources::registry_tests::a_secret_file_whose_path_holds_an_at_sign_registers stdout ----
+
+thread 'sources::registry_tests::a_secret_file_whose_path_holds_an_at_sign_registers' (44363024) panicked at crates/services/api/mcp/src/sources/registry_tests.rs:1714:29:
+a path with @: {"ok":false,"error":{"code":"VALIDATION_ERROR","message":"invalid request: connection holds what looks like a connection string or credential; name a secret by reference only (connection: env:NAME or file:/path)","retryable":false,"suggestion":"Check the parameter types and required fields. Use tools/list for schemas","hint":"Arguments failed validation","next":"Check the parameter types and required fields. Use tools/list for schemas"}}
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- sources::registry_tests::a_tenant_without_its_own_ontology_is_held_by_the_global_active_one stdout ----
+
+thread 'sources::registry_tests::a_tenant_without_its_own_ontology_is_held_by_the_global_active_one' (44363025) panicked at crates/services/api/mcp/src/sources/registry_tests.rs:1750:14:
+called `Result::unwrap_err()` on an `Ok` value: Object {"removed": String("crm"), "tenant": String("acme"), "version": Number(2)}
+
+
+failures:
+    sources::registry_tests::a_secret_file_whose_path_holds_an_at_sign_registers
+    sources::registry_tests::a_tenant_without_its_own_ontology_is_held_by_the_global_active_one
+
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 877 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

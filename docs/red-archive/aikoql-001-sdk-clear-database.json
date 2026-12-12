@@ -5,5 +5,5 @@
   "captured_at": "2026-12-12T09:50:22Z",
   "captured_head": "3e87c85cd8c8c2fd230ddfc0c5fca2491329f9c2",
   "exit_code": 1,
-  "note": "RED (review 2 nit): no SDK can clear a source's database on update. Corpus cases corp-g16..g19 (clear_database sends database: null on update; refused with database, on register, or as an option) fail in Go, TypeScript, Python and Java here; the Rust pin's CASE_IDS (77) fails the same way (checked separately: the cargo lock was held by the server mutation run)."
+  "note": "RED (review 2 nit): no SDK can clear a source's database on update. Corpus cases corp-g16..g19 (clear_database sends database: null on update; refused with database, on register, or as an option) fail in Go, TypeScript, Python and Java in this log. Rust was not in this capture (the cargo lock was held by the server mutation run); it was observed after the fact, with crates/sdk/rust/src/fuzz.rs as at ea4739f2 and the pin of that commit: cargo test -p aikoql-sdk --test fuzz_corpus_pin exited 101, corp-g16 rust column drift (got {name} without database: null). That log is kept in the private evidence (review2/sdk-rust-red-at-ea4739f2.log)."
 }
