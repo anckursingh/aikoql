@@ -589,6 +589,7 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
     let (mut imported, mut unchanged) = (BTreeMap::new(), BTreeMap::new());
     let (mut truncated, mut skipped) = (Vec::new(), Vec::new());
     let mut pruned: BTreeMap<String, usize> = BTreeMap::new();
+    let mut refused: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let skip = |c: &str, why: String| json!({"container": c, "reason": why});
 
     // Objects are keyed by (container, primary key): never overwrite another source's.
@@ -644,6 +645,7 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
     let store = |objects: Vec<KnowledgeObject>, c: &str, prune: bool| -> Result<_, String> {
         let present: HashSet<KOID> = objects.iter().map(|o| o.koid).collect();
         let (mut wrote, mut same) = (0u64, 0u64);
+        let held_before = sink.held().len();
         for mut ko in objects {
             ko.metadata.tags.push(tag.clone());
             sort_edges(&mut ko);
@@ -672,7 +674,12 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
         } else {
             None
         };
-        Ok((wrote, same, gone))
+        // a held row (its id holds an object this import did not write) is refused alone
+        let held: Vec<String> = sink.held()[held_before..]
+            .iter()
+            .map(|k| k.to_hex())
+            .collect();
+        Ok((wrote, same - held.len() as u64, gone, held))
     };
     let mut done = Vec::new();
     for c in active {
@@ -740,9 +747,12 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
     for (c, outcome, cut) in done {
         match outcome {
             Err(why) => skipped.push(skip(c, why)),
-            Ok((wrote, same, gone)) => {
+            Ok((wrote, same, gone, held)) => {
                 if let Some(n) = gone {
                     pruned.insert(c.clone(), n);
+                }
+                if !held.is_empty() {
+                    refused.insert(c.clone(), held);
                 }
                 imported.insert(c.clone(), wrote);
                 unchanged.insert(c.clone(), same);
@@ -762,7 +772,7 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
     Ok(json!({
         "run_id": run_id, "imported": imported, "unchanged": unchanged,
         "pruned": pruned, "links": link_report, "relinked": relinked,
-        "truncated": truncated, "skipped": skipped,
+        "truncated": truncated, "skipped": skipped, "held": refused,
     }))
 }
 

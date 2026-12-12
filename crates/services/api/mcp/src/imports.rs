@@ -8,6 +8,7 @@ use crate::{
     KnowledgeObject, Lifecycle, LifecycleState, Metadata, Origin, ReferentialPolicy,
     RelationshipRef, RememberRequest, SecurityDescriptor, Subject, Value, KOID,
 };
+use aikoql_kernel::KError;
 /// Fresh default for `--run-id`: unique per invocation. Deliberately
 /// non-cryptographic — the key only scopes idempotency within one database.
 pub(crate) fn fresh_run_id() -> String {
@@ -57,6 +58,8 @@ pub(crate) struct ImportSink<'k> {
     /// Held only by a connector importer's sink (`ImportSink::importer`): its writes may set
     /// provenance tags. Any other sink's write is an ordinary one, refused if it adds them.
     grant: Option<aikoql_kernel::ImportGrant>,
+    /// Rows refused because their id holds an object this import did not write (see `put`).
+    held: std::sync::Mutex<Vec<KOID>>,
 }
 
 impl<'k> ImportSink<'k> {
@@ -72,6 +75,7 @@ impl<'k> ImportSink<'k> {
             subject,
             secrets,
             grant: None,
+            held: Default::default(),
         }
     }
 
@@ -89,11 +93,36 @@ impl<'k> ImportSink<'k> {
         }
     }
 
-    /// Commit one imported KO. `Ok(false)` = head already identical (skipped).
-    /// Errors are loud on purpose — a failed put means a failed run.
+    /// Commit one imported KO. `Ok(false)` = head already identical (skipped), or the row is
+    /// held (`held`). Other errors are loud on purpose — a failed put means a failed run.
+    ///
+    /// Import ids are computed from the source, so another writer may hold one first. The
+    /// importer never writes over an object it did not import (the kernel refuses it): that row is
+    /// refused alone, printed and listed in `held`, and the run goes on.
     pub(crate) fn put(&self, ko: KnowledgeObject, source: &str, note: &str) -> KResult<bool> {
         let ctx = KnowledgeContext::from(self.subject.clone());
         let head = self.kernel.get(ctx, &ko.koid).ok();
+        let provenance = ko
+            .metadata
+            .tags
+            .iter()
+            .any(|t| aikoql_kernel::knowledge::system_columns::is_provenance_tag(t));
+        let importing = self.grant.is_some() && provenance;
+        let hold = |koid: KOID| {
+            eprintln!(
+                "  Warning: row {koid} not imported: {}",
+                aikoql_kernel::knowledge::system_columns::IMPORT_TARGET_REFUSED
+            );
+            self.held.lock().unwrap().push(koid);
+            Ok(false)
+        };
+        if importing
+            && head
+                .as_ref()
+                .is_some_and(|h| !h.metadata.tags.iter().any(|t| t == "imported"))
+        {
+            return hold(ko.koid);
+        }
         if let Some(h) = &head {
             // ponytail: compares properties+relationships only — connector
             // metadata derives from the source schema and is stable per type.
@@ -101,6 +130,7 @@ impl<'k> ImportSink<'k> {
                 return Ok(false);
             }
         }
+        let unseen = head.is_none();
         let expected_version = Some(head.map(|h| h.version).unwrap_or(0));
         let idem = format!(
             "{source}-{}-{}-{}",
@@ -123,16 +153,25 @@ impl<'k> ImportSink<'k> {
             note: Some(note.into()),
             referential_policy: ReferentialPolicy::Permissive,
         };
-        let provenance = req
-            .metadata
-            .tags
-            .iter()
-            .any(|t| aikoql_kernel::knowledge::system_columns::is_provenance_tag(t));
-        match &self.grant {
-            Some(grant) if provenance => self.kernel.remember_imported(req, grant)?,
-            _ => self.kernel.remember(req)?,
+        let written = match &self.grant {
+            Some(grant) if provenance => self.kernel.remember_imported(req, grant),
+            _ => self.kernel.remember(req),
         };
-        Ok(true)
+        match written {
+            Ok(_) => Ok(true),
+            // an object the importer cannot see holds the id (one it can see is held above)
+            Err(KError::VersionConflict { expected: 0, .. } | KError::AccessDenied { .. })
+                if importing && unseen =>
+            {
+                hold(ko.koid)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// The rows this sink refused because their id holds an object it did not import.
+    pub(crate) fn held(&self) -> Vec<KOID> {
+        self.held.lock().unwrap().clone()
     }
 
     /// Tombstone head KOs of `type_name` whose KOIDs the source no longer
@@ -747,6 +786,72 @@ pub(crate) fn run_neo4j_import(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Import ids are computed from the source, so a writer may create one first. The importer
+    /// never takes such an object over: the row is held (refused alone, listed), the native object
+    /// is unchanged and the other rows import. Whether the importer may see the squatter or not.
+    #[test]
+    fn a005_a_squatted_import_id_is_held_not_taken_over() {
+        use aikoql_kernel::{AclEntry, Action, Effect};
+        let k = crate::sources::testkit::kernel();
+        let at = |n: u8| KOID([0xB5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, n]);
+        let meta = |tags: &[&str]| Metadata {
+            type_name: "crm:customers".into(),
+            tenant: None,
+            schema_version: 1,
+            tags: tags.iter().map(|t| t.to_string()).collect(),
+        };
+        let squat = |n: u8, acl: Vec<AclEntry>| {
+            let mut r = RememberRequest::create(Subject::new("alice"), meta(&["mine"]));
+            r.koid = Some(at(n));
+            r.expected_version = Some(0);
+            r.security = Some(SecurityDescriptor {
+                owner: "alice".into(),
+                acl,
+                classification: None,
+            });
+            // the row's own values: a squatter that looks unchanged is still not the import's
+            r.properties
+                .insert("name".into(), Value::Text("Ada".into()));
+            k.remember(r).unwrap();
+        };
+        let grant = |action| AclEntry {
+            principal: "importer".into(),
+            action,
+            effect: Effect::Allow,
+        };
+        squat(1, vec![]); // the importer can neither see nor write it
+        squat(2, vec![grant(Action::Read), grant(Action::Write)]);
+        squat(3, vec![grant(Action::Write)]);
+        let sink = ImportSink::importer(&k, "run-1".into(), Subject::new("importer"), vec![]);
+        let row = |n: u8| {
+            let mut ko = KnowledgeObject::new(
+                at(n),
+                meta(&["imported", "source:sqlite", "src:crm"]),
+                SecurityDescriptor {
+                    owner: "importer".into(),
+                    acl: vec![],
+                    classification: None,
+                },
+            );
+            ko.properties
+                .insert("name".into(), Value::Text("Ada".into()));
+            ko
+        };
+        for n in 1..=3 {
+            assert!(!sink.put(row(n), "t", "t").unwrap(), "row {n} is held");
+        }
+        assert!(sink.put(row(4), "t", "t").unwrap(), "a free id imports");
+        assert_eq!(sink.held(), vec![at(1), at(2), at(3)]);
+        let alice = Subject::new("alice");
+        for n in 1..=3 {
+            let ko = k.get(alice.clone(), &at(n)).unwrap();
+            assert_eq!(
+                (ko.version, ko.metadata.tags),
+                (1, vec!["mine".to_string()])
+            );
+        }
+    }
 
     /// AIKOQL-005: a failed run's marker is the importer's own record, a system type in the
     /// reserved `aikoql:` namespace the compiler, kernel and discovery already treat as built-in;

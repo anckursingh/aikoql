@@ -158,6 +158,24 @@ fn idem_scope(tenant: Option<&str>, key: &str) -> String {
     }
 }
 
+/// What a remember retry must repeat to be answered from its idempotency row: the caller, the
+/// path (importer or not), the tenant, type, tags as sent and the target. Properties are left
+/// out: callers rebuild them on a retry.
+fn idem_fingerprint(req: &RememberRequest, importer: bool) -> [u8; 32] {
+    let mut e = Enc::new();
+    e.str(&req.context.subject.name);
+    e.opt_str(req.context.subject.tenant.as_deref());
+    e.opt_str(req.metadata.tenant.as_deref());
+    e.str(&req.metadata.type_name);
+    e.u32(req.metadata.tags.len() as u32);
+    for t in &req.metadata.tags {
+        e.str(t);
+    }
+    e.raw(req.koid.unwrap_or(KOID::ZERO).as_bytes());
+    e.u8(u8::from(req.koid.is_some()) | (u8::from(importer) << 1));
+    sha256(&e.buf)
+}
+
 // ---------------------------------------------------------------------------
 // Audit-chain preimage: covers every field an attacker might flip.
 // ---------------------------------------------------------------------------
@@ -2096,7 +2114,7 @@ impl Kernel {
         origin: Origin,
         actor: &str,
         note: Option<String>,
-        idem: Option<&str>,
+        idem: Option<(&str, [u8; 32])>,
         prev_rels: Option<&[RelationshipRef]>,
         // AG-32b — a count-changing commit passes the tenant and its
         // post-change count; the row rides this batch (atomic with the
@@ -2209,7 +2227,7 @@ impl Kernel {
         if let Some((tenant, count)) = usage {
             batch.put(usage_row_key(tenant), count.to_le_bytes().to_vec());
         }
-        if let Some(k) = idem {
+        if let Some((k, request)) = idem {
             self.repo.put_idem(
                 &mut batch,
                 k,
@@ -2217,6 +2235,7 @@ impl Kernel {
                 ko.version,
                 commit_ts,
                 crate::storage::repository::IDEM_KIND_REMEMBER,
+                Some(&request),
             );
         }
         self.repo.write_batch(&batch)?;
@@ -2715,6 +2734,18 @@ impl Kernel {
 
     /// `remember_locked`, with the importer's grant when the write comes through
     /// `remember_imported`: the one place a single write may set provenance tags.
+    /// Whether `subject` may read `head` (a create has none to read). Only the yes/no is used:
+    /// the refusal's own error names the object.
+    fn may_read(&self, subject: &Subject, head: Option<&KnowledgeObject>) -> bool {
+        head.is_none_or(|h| {
+            self.auth
+                .read()
+                .unwrap()
+                .authorize(subject, h, Action::Read)
+                .is_ok()
+        })
+    }
+
     fn remember_locked_as(
         &self,
         pipe: &mut Pipeline,
@@ -2727,8 +2758,11 @@ impl Kernel {
             .idempotency_key
             .as_deref()
             .map(|k| idem_scope(req.metadata.tenant.as_deref(), k));
+        let fingerprint = idem_fingerprint(req, grant.is_some());
         if let Some(scoped) = &scoped_idem {
-            if let Some((koid, version, commit_ts, kind)) = self.repo.get_idem_tagged(scoped)? {
+            if let Some((koid, version, commit_ts, kind, request)) =
+                self.repo.get_idem_request(scoped)?
+            {
                 // T-70 (POC-4): a key held by a different op kind is a
                 // caller bug — replaying the foreign cell would return a
                 // koid this remember never minted (and in a batch, poison
@@ -2741,11 +2775,27 @@ impl Kernel {
                         crate::storage::repository::idem_kind_name(kind)
                     )));
                 }
+                // a retry is answered only for the same request (rows without a fingerprint
+                // predate it), from a caller who may still write the object; any other answer
+                // is one conflict that names no object
+                let head = self.head_object(&koid)?;
+                let may_write = head.as_ref().is_some_and(|h| {
+                    self.auth
+                        .read()
+                        .unwrap()
+                        .authorize(&req.context.subject, h, Action::Write)
+                        .is_ok()
+                });
+                if !may_write || request.is_some_and(|r| r != fingerprint) {
+                    return Err(KError::IdempotencyConflict(format!(
+                        "remember reuses idempotency key '{}' for a different request",
+                        req.idempotency_key.as_deref().unwrap_or_default()
+                    )));
+                }
                 // P3-008: replay returns the ORIGINAL mint seq — each commit
                 // pushed exactly one event ref, ordered by version, so the
                 // stored row recovers it without a storage-format change.
-                let journal_seq = self
-                    .head_object(&koid)?
+                let journal_seq = head
                     .and_then(|h| h.event_refs.get(version as usize - 1).map(|r| r.seq))
                     .unwrap_or(pipe.seq);
                 return Ok(Remembered {
@@ -2854,6 +2904,7 @@ impl Kernel {
             &req.metadata.tags,
             head.as_ref(),
             grant.is_some(),
+            self.may_read(&req.context.subject, head.as_ref()),
         )?;
         if req.referential_policy == ReferentialPolicy::Strict {
             for rel in &req.relationships {
@@ -3137,7 +3188,7 @@ impl Kernel {
             req.origin.clone(),
             &req.context.subject.name,
             req.note.clone(),
-            scoped_idem.as_deref(),
+            scoped_idem.as_deref().map(|k| (k, fingerprint)),
             head.as_ref().map(|h| h.relationships.as_slice()),
             usage_row.as_ref().map(|(t, n)| (t.as_str(), *n)),
         )?;
@@ -4252,6 +4303,7 @@ impl Kernel {
                 &req.metadata.tags,
                 r.head.as_ref(),
                 false,
+                self.may_read(&r.op.context.subject, r.head.as_ref()),
             )?;
             if req.referential_policy == ReferentialPolicy::Strict {
                 for rel in &req.relationships {

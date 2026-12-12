@@ -1120,6 +1120,7 @@ impl Kernel {
                 v,
                 self.clock_now(),
                 crate::storage::repository::IDEM_KIND_SUPERSEDE,
+                None,
             );
             self.repo.write_batch(&batch)?;
         }
@@ -1378,10 +1379,21 @@ impl Kernel {
                         crate::storage::repository::idem_kind_name(kind)
                     )));
                 }
-                let a_version = self
-                    .head_object(&req.subject)?
-                    .ok_or(KError::NotFound(req.subject))?
-                    .version;
+                // the replay answers only a caller who may still write the entity, with one
+                // conflict that names no object otherwise
+                let head = self.head_object(&req.subject)?;
+                let may_write = head.as_ref().is_some_and(|h| {
+                    self.auth
+                        .read()
+                        .unwrap()
+                        .authorize(&ctx.subject, h, Action::Write)
+                        .is_ok()
+                });
+                let Some(a_version) = head.filter(|_| may_write).map(|h| h.version) else {
+                    return Err(KError::IdempotencyConflict(format!(
+                        "split reuses idempotency key '{key}' for a different request"
+                    )));
+                };
                 return Ok(SplitResult {
                     original: (req.subject, a_version),
                     new_entity: (b_koid, b_version),

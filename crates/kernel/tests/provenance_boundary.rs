@@ -465,3 +465,118 @@ fn split_supersede_and_merge_of_imported_objects_keep_or_leave_provenance() {
     );
     ingest(&["ingest-dir", "auto"]).expect("ingest_observation with its own tags");
 }
+
+/// A caller who may write but not read an imported object: its provenance tags are dropped, as
+/// the handlers drop them, so every guess answers the same and the stored tags stay. Internal
+/// operations that restate the stored tags as that caller (split) keep working.
+#[test]
+fn a_write_only_caller_gets_one_answer_and_its_split_keeps_provenance() {
+    use aikoql_kernel::{AclEntry, Action, Effect, SecurityDescriptor, SplitRequest, Value};
+    let k = kernel();
+    let at = koid(80);
+    let mut r = create_at(importer(), at, &PROVENANCE);
+    r.properties
+        .insert("city".into(), Value::Text("Pune".into()));
+    r.security = Some(SecurityDescriptor {
+        owner: "importer".into(),
+        acl: vec![AclEntry {
+            principal: "bob".into(),
+            action: Action::Write,
+            effect: Effect::Allow,
+        }],
+        classification: None,
+    });
+    k.remember_imported(r, &ImportGrant::for_importer())
+        .unwrap();
+    let bob = Subject::new("bob");
+    assert!(k.get(bob.clone(), &at).is_err(), "bob may not read");
+    let mut split = SplitRequest::new(bob.clone(), at);
+    split
+        .b_properties
+        .insert("city".into(), Value::Text("Pune".into()));
+    split.reason = "two people".into();
+    k.split(split)
+        .expect("a write-only caller splits an imported object");
+    assert_eq!(
+        get(&k, &at).metadata.tags,
+        PROVENANCE.map(String::from).to_vec()
+    );
+    for guess in [
+        &["src:crm"][..],
+        &["src:other"],
+        &PROVENANCE,
+        &["source:mongodb"],
+    ] {
+        k.remember(RememberRequest::update(bob.clone(), at, meta(guess)))
+            .unwrap_or_else(|e| panic!("{guess:?}: {e}"));
+        assert_eq!(
+            get(&k, &at).metadata.tags,
+            PROVENANCE.map(String::from).to_vec()
+        );
+    }
+}
+
+/// An idempotent retry is answered only for the same request, from a caller who may still write
+/// the object; anything else is one conflict that names no object (red team F5/F6).
+#[test]
+fn a_replay_answers_only_the_same_request_from_a_caller_who_may_still_write() {
+    use aikoql_kernel::{
+        AclEntry, Action, Effect, KError, SecurityDescriptor, SplitRequest, Value,
+    };
+    let k = kernel();
+    let acl = |who: &[&str]| SecurityDescriptor {
+        owner: "alice".into(),
+        acl: who
+            .iter()
+            .map(|p| AclEntry {
+                principal: (*p).into(),
+                action: Action::Write,
+                effect: Effect::Allow,
+            })
+            .collect(),
+        classification: None,
+    };
+    let mut c = create_at(Subject::new("alice"), koid(90), &["x"]);
+    c.security = Some(acl(&["bob"]));
+    c.properties
+        .insert("city".into(), Value::Text("Pune".into()));
+    k.remember(c).unwrap();
+    let edit = || {
+        let mut r = RememberRequest::update(Subject::new("bob"), koid(90), meta(&["x"]));
+        r.properties
+            .insert("city".into(), Value::Text("Pune".into()));
+        r.idempotency_key = Some("bob-edit".into());
+        r
+    };
+    let first = k.remember(edit()).unwrap();
+    assert_eq!(
+        k.remember(edit()).unwrap().version,
+        first.version,
+        "same request replays"
+    );
+    let conflict = |r: Result<(), KError>, case: &str| match r {
+        Err(KError::IdempotencyConflict(m)) => assert!(!m.contains(&koid(90).to_string()), "{m}"),
+        other => panic!("{case}: {other:?}"),
+    };
+    let mut other_tags = edit();
+    other_tags.metadata.tags = vec!["y".into()]; // the same count, another tag
+    conflict(k.remember(other_tags).map(|_| ()), "different tags");
+    // alice withdraws bob's right to write: the same request no longer replays
+    let mut revoke = RememberRequest::update(Subject::new("alice"), koid(90), meta(&["x"]));
+    revoke
+        .properties
+        .insert("city".into(), Value::Text("Pune".into()));
+    revoke.security = Some(acl(&[]));
+    k.remember(revoke).unwrap();
+    conflict(k.remember(edit()).map(|_| ()), "revoked writer");
+    // split: a replay of the owner's key by a caller who may not write is refused
+    let mut split = SplitRequest::new(Subject::new("alice"), koid(90));
+    split
+        .b_properties
+        .insert("city".into(), Value::Text("Pune".into()));
+    split.reason = "two".into();
+    split.idempotency_key = Some("alice-split".into());
+    k.split(split.clone()).unwrap();
+    split.context = Subject::new("mallory").into();
+    conflict(k.split(split).map(|_| ()), "split replay by a non-writer");
+}

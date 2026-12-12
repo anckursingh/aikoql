@@ -1,0 +1,55 @@
+   Compiling aikoql-kernel v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/ingest-columns/crates/kernel)
+   Compiling aikoql-storage-v2 v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/ingest-columns/crates/storage/aikoql-v2)
+   Compiling aikoql-compiler v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/ingest-columns/crates/compiler)
+   Compiling aikoql-vector v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/ingest-columns/crates/engines/vector)
+   Compiling aikoql-scheduler v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/ingest-columns/crates/engines/scheduler)
+   Compiling aikoql-runtime v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/ingest-columns/crates/runtime)
+   Compiling aikoql-graph v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/ingest-columns/crates/engines/graph)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 7.02s
+     Running tests/redteam_provenance.rs (target/debug/deps/redteam_provenance-d1f3a273f1620b21)
+
+running 9 tests
+test rt06_transact_records_cannot_set_provenance ... ok
+test rt07_remember_retained_update_cannot_add_provenance ... ok
+test rt09_provenance_in_properties_or_extensions_is_not_provenance ... ok
+test rt08_lookalike_tags_are_ordinary_and_discovery_treats_the_object_as_native ... ok
+test rt04_ingest_observation_with_provenance_tags_is_refused_and_stores_nothing ... ok
+test rt01_write_only_caller_cannot_probe_the_stored_source_name_via_remember ... FAILED
+test rt02_write_only_caller_cannot_probe_the_stored_source_name_via_transact ... FAILED
+test rt03_foreign_tenant_writer_cannot_probe_a_global_objects_source_name ... FAILED
+test rt05_publish_ontology_metadata_cannot_carry_provenance_tags ... ok
+
+failures:
+
+---- rt01_write_only_caller_cannot_probe_the_stored_source_name_via_remember stdout ----
+
+thread 'rt01_write_only_caller_cannot_probe_the_stored_source_name_via_remember' (46845486) panicked at crates/kernel/tests/redteam_provenance.rs:150:5:
+assertion `left == right` failed: a write-only caller learns the stored src: of an object it cannot read (right guess vs wrong guess answer differently)
+  left: "ok"
+ right: "INVALID_OBJECT: provenance tags are set only by an importer: `imported`, one source kind and at most one source name, never changed by a later write"
+
+---- rt02_write_only_caller_cannot_probe_the_stored_source_name_via_transact stdout ----
+
+thread 'rt02_write_only_caller_cannot_probe_the_stored_source_name_via_transact' (46845487) panicked at crates/kernel/tests/redteam_provenance.rs:188:5:
+assertion `left == right` failed: transact: right vs wrong src: guess answer differently for an unreadable object
+  left: "ok"
+ right: "INVALID_OBJECT: provenance tags are set only by an importer: `imported`, one source kind and at most one source name, never changed by a later write"
+
+---- rt03_foreign_tenant_writer_cannot_probe_a_global_objects_source_name stdout ----
+
+thread 'rt03_foreign_tenant_writer_cannot_probe_a_global_objects_source_name' (46845488) panicked at crates/kernel/tests/redteam_provenance.rs:226:5:
+assertion `left == right` failed: a tenant-b writer learns tenant-less object's src: by guessing
+  left: "ok"
+ right: "INVALID_OBJECT: provenance tags are set only by an importer: `imported`, one source kind and at most one source name, never changed by a later write"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    rt01_write_only_caller_cannot_probe_the_stored_source_name_via_remember
+    rt02_write_only_caller_cannot_probe_the_stored_source_name_via_transact
+    rt03_foreign_tenant_writer_cannot_probe_a_global_objects_source_name
+
+test result: FAILED. 6 passed; 3 failed; 0 ignored; 0 measured; 10 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test redteam_provenance`
+EXIT=101

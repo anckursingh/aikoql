@@ -1,0 +1,9 @@
+{
+  "id": "redteam-importer-adopts-native",
+  "pre_fix_commit": "2a8edb18",
+  "command": "bash -c cargo test -j 2 -p aikoql-kernel --test redteam_provenance rt12 2>&1",
+  "captured_at": "2026-12-12T15:29:42Z",
+  "captured_head": "2a8edb18dec2383b0d7d2f7ccb957e90f0c2a797",
+  "exit_code": 101,
+  "note": "GREEN (red team F4): the importer writes only a new object or one it imported and may read; otherwise the kernel refuses with the classified IMPORT_TARGET_REFUSED. ImportSink::put holds such a row alone (printed, listed in `held`, counted out of `unchanged`, reported as `held` in the configured-source import result) and the run goes on - including a squatter the importer cannot see (VersionConflict at expected 0 / AccessDenied on an id it saw nothing at). Pinned by a005_a_squatted_import_id_is_held_not_taken_over. Mutants A2/C1/C2 caught (C1 and B3 after strengthening the tests: a squatter with the row's own values, a same-count tag change)."
+}

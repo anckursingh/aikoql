@@ -86,15 +86,24 @@ pub fn valid_source_name(name: &str) -> bool {
 const PROVENANCE_REFUSED: &str = "provenance tags are set only by an importer: `imported`, one \
      source kind and at most one source name, never changed by a later write";
 
+/// The importer's refusal to write over an object it did not import (or cannot read): an
+/// import id is computed from the source, so another writer may already hold it.
+pub const IMPORT_TARGET_REFUSED: &str =
+    "an import writes only objects it imported: this id holds another object";
+
 /// The tags a write stores, or a refusal. Called where the kernel builds the stored version,
 /// after the write is authorized, so a refusal never tells a caller who may not write anything
-/// about the object. `importer` says the write came through `remember_imported`.
+/// about the object. `importer` says the write came through `remember_imported`; `readable`
+/// says the caller may read the stored version (always true for a create).
 ///
 /// - Any other write may not add a provenance tag: a create carries none, and an update's are a
 ///   subset of the stored version's. The stored ones are always kept, so no write strips them.
-/// - The importer's tags have one shape: `imported`, exactly one `source:<kind>`, at most one
-///   `src:<name>`, each value passing [`valid_source_name`]; and an object that already has a
-///   source kind or name keeps it.
+///   A caller who may write but not read the object has its provenance tags dropped, as the
+///   MCP and REST handlers do, so its answer never depends on the stored tags.
+/// - The importer writes only a new object or one it imported and may read
+///   ([`IMPORT_TARGET_REFUSED`]). Its tags have one shape: `imported`, exactly one
+///   `source:<kind>`, at most one `src:<name>`, each value passing [`valid_source_name`]; and an
+///   object that already has a source kind or name keeps it.
 ///
 /// Provenance tags are a set: duplicates collapse and they are stored after the other tags in
 /// one order (`imported`, `source:*`, `src:*`). The other tags keep the caller's order.
@@ -102,6 +111,7 @@ pub fn provenance_checked(
     tags: &[String],
     head: Option<&crate::KnowledgeObject>,
     importer: bool,
+    readable: bool,
 ) -> crate::KResult<Vec<String>> {
     use std::collections::BTreeSet;
     let refuse = || Err(crate::KError::InvalidObject(PROVENANCE_REFUSED.into()));
@@ -121,6 +131,9 @@ pub fn provenance_checked(
         .filter(|t| is_provenance_tag(t))
         .collect();
     if importer {
+        if head.is_some() && (!readable || !kept.contains("imported")) {
+            return Err(crate::KError::InvalidObject(IMPORT_TARGET_REFUSED.into()));
+        }
         let of = |set: &BTreeSet<&str>, prefix: &str| -> Vec<String> {
             set.iter()
                 .filter_map(|t| t.strip_prefix(prefix))
@@ -138,6 +151,8 @@ pub fn provenance_checked(
         if !shaped || moved {
             return refuse();
         }
+    } else if !readable {
+        asked.clear();
     } else if !asked.is_subset(&kept) {
         return refuse();
     }
@@ -172,6 +187,36 @@ mod tests {
             k.properties.insert(p.to_string(), Value::Text("v".into()));
         }
         k
+    }
+
+    #[test]
+    fn a005_unreadable_or_native_targets_never_depend_on_stored_tags() {
+        let tags = |t: &[&str]| t.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let imported = ko("crm:c", &["imported", "source:postgres", "src:crm"], &[]);
+        let native = ko("Note", &["mine"], &[]);
+        // a writer who may not read: every guess is dropped, the stored tags stay
+        for guess in [
+            tags(&["src:crm"]),
+            tags(&["src:other"]),
+            tags(&["imported"]),
+        ] {
+            assert_eq!(
+                provenance_checked(&guess, Some(&imported), false, false).unwrap(),
+                tags(&["imported", "source:postgres", "src:crm"])
+            );
+        }
+        // the importer writes only a new object or one it imported and may read
+        let want = tags(&["imported", "source:sqlite", "src:crm"]);
+        let refused = Err(crate::KError::InvalidObject(IMPORT_TARGET_REFUSED.into()));
+        assert_eq!(
+            provenance_checked(&want, Some(&native), true, true),
+            refused
+        );
+        assert_eq!(
+            provenance_checked(&want, Some(&imported), true, false),
+            refused
+        );
+        assert!(provenance_checked(&want, None, true, false).is_ok());
     }
 
     #[test]

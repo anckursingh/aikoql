@@ -229,7 +229,13 @@ fn decode_journal(b: &[u8]) -> KResult<(u64, [u8; 32], u64)> {
     d.finish()?;
     Ok((s, a, t))
 }
-fn encode_idem(koid: &KOID, version: u64, commit_ts: u64, kind: u8) -> Vec<u8> {
+fn encode_idem(
+    koid: &KOID,
+    version: u64,
+    commit_ts: u64,
+    kind: u8,
+    request: Option<&[u8; 32]>,
+) -> Vec<u8> {
     let mut e = Enc::new();
     e.raw(koid.as_bytes());
     e.u64(version);
@@ -239,6 +245,11 @@ fn encode_idem(koid: &KOID, version: u64, commit_ts: u64, kind: u8) -> Vec<u8> {
     // replaying a foreign cell. Appended, not inlined, so rows written
     // before the tag decode leniently as kind None (legacy).
     e.u8(kind);
+    // the fingerprint of the request that wrote it, appended the same way: a retry is answered
+    // only for the same request
+    if let Some(h) = request {
+        e.hash256(h);
+    }
     e.buf
 }
 
@@ -956,8 +967,12 @@ impl KnowledgeRepository {
         version: u64,
         commit_ts: u64,
         kind: u8,
+        request: Option<&[u8; 32]>,
     ) {
-        batch.put(idem_key(key), encode_idem(koid, version, commit_ts, kind));
+        batch.put(
+            idem_key(key),
+            encode_idem(koid, version, commit_ts, kind, request),
+        );
     }
 
     /// AK-7: delete every idempotency row that resolves to `koid` (a legal erase must not leave the caller's key pointing at it). The rows are keyed by the caller's key, so this
@@ -990,6 +1005,18 @@ impl KnowledgeRepository {
     /// before the tag existed decode as kind None — replay as they always
     /// did (the cross-kind collision cannot be proven for them).
     pub fn get_idem_tagged(&self, key: &str) -> KResult<Option<(KOID, u64, u64, Option<u8>)>> {
+        Ok(self
+            .get_idem_request(key)?
+            .map(|(k, v, ts, kind, _)| (k, v, ts, kind)))
+    }
+
+    /// The idem row with its op-kind tag and the fingerprint of the request that wrote it (None
+    /// for a row written without one).
+    #[allow(clippy::type_complexity)]
+    pub fn get_idem_request(
+        &self,
+        key: &str,
+    ) -> KResult<Option<(KOID, u64, u64, Option<u8>, Option<[u8; 32]>)>> {
         match self.engine().get(&idem_key(key))? {
             Some(b) => {
                 let mut d = Dec::new(&b);
@@ -1001,7 +1028,12 @@ impl KnowledgeRepository {
                 } else {
                     None
                 };
-                Ok(Some((k, v, ts, kind)))
+                let request = if d.remaining() >= 32 {
+                    Some(d.hash256()?)
+                } else {
+                    None
+                };
+                Ok(Some((k, v, ts, kind, request)))
             }
             None => Ok(None),
         }
