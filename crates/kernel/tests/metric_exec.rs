@@ -947,10 +947,7 @@ fn every_part_reads_one_snapshot_and_a_write_during_the_query_is_not_seen() {
     )
     .unwrap();
     assert_eq!(table(&a), pairs(&[("", "50.000000")]));
-    assert_eq!(
-        clock.calls.load(std::sync::atomic::Ordering::SeqCst) > 1,
-        true
-    );
+    assert!(clock.calls.load(std::sync::atomic::Ordering::SeqCst) > 1);
     // the write did happen: a new query sees it
     let a = exec(&k, &ask("order_count", &[])).unwrap();
     assert_eq!(table(&a), pairs(&[("", "5")]));

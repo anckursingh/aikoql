@@ -232,6 +232,25 @@ pub fn prepare<'d>(def: &'d OntologyDef, id: &str) -> Result<Prepared<'d>, EvalE
     Ok(Prepared { metric, ty, types })
 }
 
+/// Check derived metric `id` once, like [`prepare`], for [`Prepared::combine`]: its parts are
+/// computed by the caller.
+pub fn prepare_derived<'d>(def: &'d OntologyDef, id: &str) -> Result<Prepared<'d>, EvalError> {
+    let refused = || EvalError::NotChecked(id.to_string());
+    let i = def
+        .metrics
+        .iter()
+        .position(|m| m.id == id)
+        .ok_or_else(refused)?;
+    let rejected = def.diagnostics().iter().any(|d| {
+        d.section() == "metrics" && d.element() == Some(i) && d.severity() == Severity::Error
+    });
+    if rejected {
+        return Err(refused());
+    }
+    let (metric, ty, types) = typed(def, id).ok_or_else(refused)?;
+    Ok(Prepared { metric, ty, types })
+}
+
 impl Prepared<'_> {
     fn ev<'e>(&'e self, env: &'e EvalEnv<'e>) -> Ev<'e> {
         let m = self.metric;
@@ -250,6 +269,36 @@ impl Prepared<'_> {
             warnings: Vec::new(),
             counted: 0,
         }
+    }
+
+    /// `(class, property, zone)` of the metric's time, when it has one.
+    pub fn time(&self) -> Option<(&str, &str, &str)> {
+        let t = self.metric.time.as_ref()?;
+        match &t.time {
+            SemanticRef::Property { class, property } => {
+                Some((class.as_str(), property.as_str(), t.timezone.as_str()))
+            }
+            _ => None,
+        }
+    }
+
+    /// The value of a group with no facts: the metric's declared `on_empty`.
+    pub fn on_empty(&self) -> MetricValue {
+        match self.metric.on_empty {
+            Some(OnEmpty::Zero) => zero(&self.ty.kind),
+            _ => MetricValue::Null,
+        }
+    }
+
+    /// A derived metric's value from its parts' values for one group, by metric id.
+    pub fn combine(
+        &self,
+        parts: &HashMap<String, MetricValue>,
+    ) -> Result<(MetricValue, Vec<EvalWarning>), EvalError> {
+        let env = EvalEnv::default();
+        let mut ev = self.ev(&env);
+        let v = ev.eval(&self.metric.expression, Scope::Parts(parts))?;
+        Ok((conform(v, &self.ty.kind)?, ev.warnings))
     }
 
     /// Whether `row` passes every filter of the metric: a row that does not is never counted,
@@ -387,6 +436,8 @@ fn bound(v: Option<&Value>) -> Option<Bound> {
 enum Scope<'r> {
     Row(&'r MetricRow),
     Group(&'r [&'r MetricRow]),
+    /// A derived metric's parts, by id, already computed for one group.
+    Parts(&'r HashMap<String, MetricValue>),
 }
 
 struct Ev<'e> {
@@ -414,7 +465,14 @@ impl Ev<'_> {
 
     fn eval(&mut self, e: &MetricExpr, at: Scope) -> Result<MetricValue, EvalError> {
         if let MetricExpr::Metric(id) = e {
-            return Err(EvalError::MetricReference(id.clone()));
+            let Scope::Parts(parts) = at else {
+                return Err(EvalError::MetricReference(id.clone()));
+            };
+            let v = parts
+                .get(id)
+                .cloned()
+                .ok_or_else(|| EvalError::MetricReference(id.clone()))?;
+            return conform(v, &self.ty(e)?.kind);
         }
         let ty = self.ty(e)?;
         let v = match e {

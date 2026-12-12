@@ -11,7 +11,8 @@ use crate::knowledge::governance::policy_digest;
 use crate::knowledge::kom::{Direction, KnowledgeObject, PropertyMap, KOID};
 use crate::knowledge::metric::{CmpOp, Literal, MetricExpr};
 use crate::knowledge::metric_eval::{
-    bucket, parse_date, prepare, EvalEnv, EvalError, MetricRow, MetricValue, TimeZones,
+    bucket, parse_date, prepare, prepare_derived, EvalEnv, EvalError, MetricRow, MetricValue,
+    Prepared, TimeZones,
 };
 use crate::knowledge::metric_plan::{hidden, BasePlan, FilterOp, Finding, MetricPlan, PlanBody};
 use crate::knowledge::ontology::OntologyDef;
@@ -154,15 +155,28 @@ pub fn run(
     // the deadline counts from the start of the call
     let timer = Timer::start(ctx.clock);
     let (zones, limits) = (ctx.zones, &ctx.limits);
-    let PlanBody::Base(base) = &plan.body else {
-        return Err(ExecError::Unsupported("a derived metric"));
-    };
-    let metric = def
-        .metrics
-        .iter()
-        .find(|m| m.id == plan.metric)
-        .filter(|m| policy_digest(&m.to_value()) == plan.digest)
-        .ok_or_else(|| ExecError::Invalid("the plan is not of this ontology's metric".into()))?;
+
+    // every metric of the plan, parts included, must be the one planned
+    let mut nodes = vec![plan];
+    let mut i = 0;
+    while i < nodes.len() {
+        if let PlanBody::Derived(parts) = &nodes[i].body {
+            nodes.extend(parts);
+        }
+        i += 1;
+    }
+    for n in &nodes {
+        let current = def
+            .metrics
+            .iter()
+            .find(|m| m.id == n.metric)
+            .is_some_and(|m| policy_digest(&m.to_value()) == n.digest);
+        if !current {
+            return Err(ExecError::Invalid(
+                "the plan is not of this ontology's metrics".into(),
+            ));
+        }
+    }
 
     // the tenant only narrows what the caller may already read: rows are read as the caller
     // (the kernel's tenant rules decide), then kept only in this tenant. A caller scoped to
@@ -173,192 +187,319 @@ pub fn run(
         }
         (s, t) => t.or(s),
     };
-    // authorize on the plan's columns before any row is read
+    // authorize on every part's columns before any row is read; a container with no mask
+    // looked up refuses
     let mut masks = HashMap::new();
-    for c in base.containers.values().flatten() {
-        masks.insert(
-            c.as_str(),
-            k.property_mask(subject, tenant, c)
-                .map_err(ExecError::Kernel)?,
-        );
+    for n in &nodes {
+        if let PlanBody::Base(b) = &n.body {
+            for c in b.containers.values().flatten() {
+                if !masks.contains_key(c.as_str()) {
+                    let m = k
+                        .property_mask(subject, tenant, c)
+                        .map_err(ExecError::Kernel)?;
+                    masks.insert(c.as_str(), m);
+                }
+            }
+        }
     }
-    let refused = hidden(plan, |c, col| masks.get(c).is_some_and(|m| m.hides(col)));
+    let refused = hidden(plan, |c, col| masks.get(c).is_none_or(|m| m.hides(col)));
     if !refused.is_empty() {
         return Err(ExecError::Refused(refused));
     }
 
-    // question filters and the time window are filters of the metric, so they type-check.
-    // shortcut: clones the ontology and re-checks it per query; cache per digest if it shows
+    // question filters and the time window are filters of each base metric, so they
+    // type-check. shortcut: clones the ontology and re-checks it per query; cache per digest
+    // if it shows
     let mut def2 = def.clone();
-    let m2 = def2
-        .metrics
-        .iter_mut()
-        .find(|m| m.id == plan.metric)
-        .expect("found above");
-    for f in &plan.filters {
-        m2.filters.push(compare(
-            cmp(f.op),
-            property(&f.class, &f.property),
-            f.value.clone(),
-        ));
-    }
-    let time = metric.time.as_ref().and_then(|t| match &t.time {
-        SemanticRef::Property { class, property } => {
-            Some((class.as_str(), property.as_str(), t.timezone.as_str()))
+    let mut filtered = std::collections::HashSet::new();
+    for n in &nodes {
+        let PlanBody::Base(_) = &n.body else { continue };
+        if !filtered.insert(n.metric.as_str()) {
+            continue; // a part met twice in the tree is filtered once
         }
-        _ => None,
-    });
-    if let Some(w) = &plan.time {
-        let Some((class, prop, _)) = time else {
-            return Err(ExecError::Invalid("the metric has no time".into()));
-        };
-        for (bound, op) in [(&w.from, CmpOp::Ge), (&w.to, CmpOp::Lt)] {
-            let Some(b) = bound else { continue };
-            // a YYYY-MM-DD bound is a local date in the metric's zone, anything else an instant
-            m2.filters.push(if parse_date(b).is_some() {
-                compare(
-                    op,
-                    MetricExpr::Call {
-                        function: "time_bucket".into(),
-                        args: vec![literal(Literal::Text("day".into())), property(class, prop)],
-                    },
-                    Literal::Date(b.clone()),
-                )
-            } else {
-                compare(op, property(class, prop), Literal::Timestamp(b.clone()))
-            });
+        let m2 = def2
+            .metrics
+            .iter_mut()
+            .find(|m| m.id == n.metric)
+            .expect("checked above");
+        let time = m2.time.as_ref().and_then(|t| match &t.time {
+            SemanticRef::Property { class, property } => {
+                Some((class.clone(), property.clone(), t.timezone.clone()))
+            }
+            _ => None,
+        });
+        for f in &n.filters {
+            m2.filters.push(compare(
+                cmp(f.op),
+                property(&f.class, &f.property),
+                f.value.clone(),
+            ));
+        }
+        if let Some(w) = &n.time {
+            let Some((class, prop, _)) = &time else {
+                return Err(ExecError::Invalid("the metric has no time".into()));
+            };
+            for (bound, op) in [(&w.from, CmpOp::Ge), (&w.to, CmpOp::Lt)] {
+                let Some(b) = bound else { continue };
+                // a YYYY-MM-DD bound is a local date in the metric's zone, anything else an
+                // instant
+                m2.filters.push(if parse_date(b).is_some() {
+                    compare(
+                        op,
+                        MetricExpr::Call {
+                            function: "time_bucket".into(),
+                            args: vec![literal(Literal::Text("day".into())), property(class, prop)],
+                        },
+                        Literal::Date(b.clone()),
+                    )
+                } else {
+                    compare(op, property(class, prop), Literal::Timestamp(b.clone()))
+                });
+            }
         }
     }
-    let prepared = prepare(&def2, &plan.metric).map_err(|e| match e {
+    let not_fit = |e| match e {
         EvalError::NotChecked(_) => {
             ExecError::Invalid("a question filter or time bound does not fit the metric".into())
         }
         e => ExecError::Eval(e),
-    })?;
-    let grain = plan.time.as_ref().and_then(|w| w.grain.as_deref());
+    };
+    let mut prepared = HashMap::new();
+    for n in &nodes {
+        let p = match &n.body {
+            PlanBody::Base(_) => prepare(&def2, &n.metric),
+            PlanBody::Derived(_) => prepare_derived(def, &n.metric),
+        }
+        .map_err(not_fit)?;
+        prepared.insert(n.metric.as_str(), p);
+    }
 
     let snapshot = k.snapshot_now();
     let mut r = Reader {
         k,
         subject,
         tenant,
-        base,
         snapshot,
         limits,
         timer,
         read: 0,
         bytes: 0,
+        peak: 0,
         targets: HashMap::new(),
-        followed: base.joins.iter().map(|j| j.relationship.as_str()).collect(),
     };
 
+    // rate tables every part reads, read once
     let mut rate_tables: BTreeMap<String, Vec<PropertyMap>> = BTreeMap::new();
-    for class in base.rates.keys() {
-        let mut rows = Vec::new();
-        for c in base.containers.get(class).into_iter().flatten() {
-            let koids = k.type_koids(c).map_err(ExecError::Kernel)?;
-            for chunk in koids.chunks(CHUNK) {
-                for held in r.read_chunk(c, chunk)? {
-                    r.hold(props_size(&held.props))?;
-                    rows.push(held.props);
+    for n in &nodes {
+        let PlanBody::Base(base) = &n.body else {
+            continue;
+        };
+        for class in base.rates.keys() {
+            if rate_tables.contains_key(class) {
+                continue;
+            }
+            let mut rows = Vec::new();
+            for c in base.containers.get(class).into_iter().flatten() {
+                let koids = k.type_koids(c).map_err(ExecError::Kernel)?;
+                for chunk in koids.chunks(CHUNK) {
+                    for held in r.read_chunk(base, c, chunk)? {
+                        r.hold(props_size(&held.props))?;
+                        rows.push(held.props);
+                    }
                 }
             }
+            rate_tables.insert(class.clone(), rows);
         }
-        rate_tables.insert(class.clone(), rows);
     }
     let env = EvalEnv {
         zones,
         rate_tables: Some(&rate_tables),
         ..Default::default()
     };
-
-    type Key = Vec<(bool, Vec<u8>)>;
-    let mut groups: BTreeMap<Key, (Vec<(String, Value)>, Vec<MetricRow>)> = BTreeMap::new();
-    let mut max_group_rows = 0usize;
-    for c in base.containers.get(&base.grain).into_iter().flatten() {
-        let koids = k.type_koids(c).map_err(ExecError::Kernel)?;
-        for chunk in koids.chunks(CHUNK) {
-            for held in r.read_chunk(c, chunk)? {
-                let row = r.join(held)?;
-                // a row the question's filters or window drop is never grouped or held
-                if !prepared.keeps(&row, &env).map_err(ExecError::Eval)? {
-                    continue;
-                }
-                let mut key = Vec::new();
-                for g in &plan.group_by {
-                    let v = row
-                        .get(&g.class)
-                        .and_then(|p| p.get(&g.property))
-                        .cloned()
-                        .unwrap_or(Value::Null);
-                    key.push((g.dimension.clone(), v));
-                }
-                if let (Some(grain), Some((class, prop, zone))) = (grain, time) {
-                    let stored = row
-                        .get(class)
-                        .and_then(|p| p.get(prop))
-                        .unwrap_or(&Value::Null);
-                    let v = match bucket(stored, grain, zone, zones).map_err(ExecError::Eval)? {
-                        MetricValue::Null => Value::Null,
-                        b => Value::Text(b.to_string()),
-                    };
-                    key.push(("time".to_string(), v));
-                }
-                // nulls sort last
-                let order: Key = key
-                    .iter()
-                    .map(|(_, v)| (matches!(v, Value::Null), encode_value(v)))
-                    .collect();
-                if !groups.contains_key(&order) {
-                    if groups.len() >= limits.max_groups {
-                        return Err(ExecError::Groups {
-                            limit: limits.max_groups,
-                        });
-                    }
-                    r.hold(order.iter().map(|(_, b)| b.len() + 1).sum())?;
-                    groups.insert(order.clone(), (key, Vec::new()));
-                }
-                let rows = &mut groups.get_mut(&order).expect("inserted above").1;
-                if rows.len() >= limits.max_rows_per_group {
-                    return Err(ExecError::GroupRows {
-                        limit: limits.max_rows_per_group,
-                    });
-                }
-                r.hold(row.iter().map(|(c, p)| c.len() + props_size(p)).sum())?;
-                rows.push(row);
-                max_group_rows = max_group_rows.max(rows.len());
-            }
-        }
-    }
-
-    let ungrouped = plan.group_by.is_empty() && grain.is_none();
-    if ungrouped && groups.is_empty() {
-        groups.insert(Vec::new(), (Vec::new(), Vec::new()));
-    }
-    let usage = Usage {
-        rows_read: r.read,
-        bytes: r.bytes,
-        groups: groups.len(),
-        max_group_rows,
+    let mut x = Exec {
+        r,
+        env: &env,
+        prepared: &prepared,
+        zones,
+        limits,
+        groups: 0,
+        max_group_rows: 0,
     };
-    let mut out = Vec::new();
-    for (_, (key, rows)) in groups {
-        r.timer.check(limits.deadline_ms)?;
-        let e = prepared.evaluate(&rows, &env).map_err(ExecError::Eval)?;
-        // a group no aggregate counts a row in has no facts
-        if ungrouped || e.counted > 0 {
-            out.push(GroupResult {
-                key,
-                value: e.value,
-                rows: e.counted,
-            });
-        }
-    }
+    let answer = x.node(plan)?;
+    let usage = Usage {
+        rows_read: x.r.read,
+        bytes: x.r.peak,
+        groups: x.groups,
+        max_group_rows: x.max_group_rows,
+    };
+    let ungrouped =
+        plan.group_by.is_empty() && plan.time.as_ref().and_then(|w| w.grain.as_ref()).is_none();
+    let groups = answer
+        .into_values()
+        .filter(|g| ungrouped || g.rows > 0)
+        .collect();
     Ok(Answer {
         snapshot,
-        groups: out,
+        groups,
         usage,
     })
+}
+
+type Key = Vec<(bool, Vec<u8>)>;
+
+/// One plan run: the reader every part shares, and what each part was prepared as.
+struct Exec<'a> {
+    r: Reader<'a>,
+    env: &'a EvalEnv<'a>,
+    prepared: &'a HashMap<&'a str, Prepared<'a>>,
+    zones: Option<&'a dyn TimeZones>,
+    limits: &'a Limits,
+    /// The most groups any one part formed.
+    groups: usize,
+    max_group_rows: usize,
+}
+
+impl Exec<'_> {
+    /// Every group of `plan` with facts (and the one group of an ungrouped question), by
+    /// ordered key. A group's `rows` is the most rows any aggregate counted in it.
+    fn node(&mut self, plan: &MetricPlan) -> Result<BTreeMap<Key, GroupResult>, ExecError> {
+        let prepared = &self.prepared[plan.metric.as_str()];
+        let ungrouped =
+            plan.group_by.is_empty() && plan.time.as_ref().and_then(|w| w.grain.as_ref()).is_none();
+        let parts = match &plan.body {
+            PlanBody::Base(base) => return self.base(plan, base),
+            PlanBody::Derived(parts) => parts,
+        };
+        let mut answers = Vec::new();
+        for p in parts {
+            answers.push((p.metric.as_str(), self.node(p)?));
+        }
+        let mut keys: BTreeMap<Key, Vec<(String, Value)>> = BTreeMap::new();
+        for (_, a) in &answers {
+            for (order, g) in a {
+                if g.rows > 0 || ungrouped {
+                    keys.entry(order.clone()).or_insert_with(|| g.key.clone());
+                }
+            }
+        }
+        let mut out = BTreeMap::new();
+        for (order, key) in keys {
+            self.r.timer.check(self.limits.deadline_ms)?;
+            let mut values = HashMap::new();
+            let mut rows = 0;
+            for (id, a) in &answers {
+                // a part with no facts in this group takes its own on_empty
+                let v = match a.get(&order) {
+                    Some(g) if g.rows > 0 => {
+                        rows = rows.max(g.rows);
+                        g.value.clone()
+                    }
+                    _ => self.prepared[id].on_empty(),
+                };
+                values.insert(id.to_string(), v);
+            }
+            let value = if rows == 0 {
+                prepared.on_empty()
+            } else {
+                prepared.combine(&values).map_err(ExecError::Eval)?.0
+            };
+            out.insert(order, GroupResult { key, value, rows });
+        }
+        Ok(out)
+    }
+
+    fn base(
+        &mut self,
+        plan: &MetricPlan,
+        base: &BasePlan,
+    ) -> Result<BTreeMap<Key, GroupResult>, ExecError> {
+        let prepared = &self.prepared[plan.metric.as_str()];
+        let zones = self.zones;
+        let limits = self.limits;
+        let grain = plan.time.as_ref().and_then(|w| w.grain.as_deref());
+        let time = prepared.time();
+        let mut groups: BTreeMap<Key, (Vec<(String, Value)>, Vec<MetricRow>)> = BTreeMap::new();
+        let before = self.r.bytes;
+        for c in base.containers.get(&base.grain).into_iter().flatten() {
+            let koids = self.r.k.type_koids(c).map_err(ExecError::Kernel)?;
+            for chunk in koids.chunks(CHUNK) {
+                for held in self.r.read_chunk(base, c, chunk)? {
+                    let row = self.r.join(base, held)?;
+                    // a row the question's filters or window drop is never grouped or held
+                    if !prepared.keeps(&row, self.env).map_err(ExecError::Eval)? {
+                        continue;
+                    }
+                    let mut key = Vec::new();
+                    for g in &plan.group_by {
+                        let v = row
+                            .get(&g.class)
+                            .and_then(|p| p.get(&g.property))
+                            .cloned()
+                            .unwrap_or(Value::Null);
+                        key.push((g.dimension.clone(), v));
+                    }
+                    if let (Some(grain), Some((class, prop, zone))) = (grain, time) {
+                        let stored = row
+                            .get(class)
+                            .and_then(|p| p.get(prop))
+                            .unwrap_or(&Value::Null);
+                        let v = match bucket(stored, grain, zone, zones).map_err(ExecError::Eval)? {
+                            MetricValue::Null => Value::Null,
+                            b => Value::Text(b.to_string()),
+                        };
+                        key.push(("time".to_string(), v));
+                    }
+                    // nulls sort last
+                    let order: Key = key
+                        .iter()
+                        .map(|(_, v)| (matches!(v, Value::Null), encode_value(v)))
+                        .collect();
+                    if !groups.contains_key(&order) {
+                        if groups.len() >= limits.max_groups {
+                            return Err(ExecError::Groups {
+                                limit: limits.max_groups,
+                            });
+                        }
+                        self.r.hold(order.iter().map(|(_, b)| b.len() + 1).sum())?;
+                        groups.insert(order.clone(), (key, Vec::new()));
+                    }
+                    let rows = &mut groups.get_mut(&order).expect("inserted above").1;
+                    if rows.len() >= limits.max_rows_per_group {
+                        return Err(ExecError::GroupRows {
+                            limit: limits.max_rows_per_group,
+                        });
+                    }
+                    self.r
+                        .hold(row.iter().map(|(c, p)| c.len() + props_size(p)).sum())?;
+                    rows.push(row);
+                    self.max_group_rows = self.max_group_rows.max(rows.len());
+                }
+            }
+        }
+        let ungrouped = plan.group_by.is_empty() && grain.is_none();
+        if ungrouped && groups.is_empty() {
+            groups.insert(Vec::new(), (Vec::new(), Vec::new()));
+        }
+        self.groups = self.groups.max(groups.len());
+        let mut out = BTreeMap::new();
+        for (order, (key, rows)) in groups {
+            self.r.timer.check(limits.deadline_ms)?;
+            let e = prepared
+                .evaluate(&rows, self.env)
+                .map_err(ExecError::Eval)?;
+            out.insert(
+                order,
+                GroupResult {
+                    key,
+                    value: e.value,
+                    rows: e.counted,
+                },
+            );
+        }
+        // the part's rows are no longer held once it is evaluated
+        self.r.release(self.r.bytes - before);
+        Ok(out)
+    }
 }
 
 /// Objects read from the store at a time: what is held past a limit is one chunk at most.
@@ -444,16 +585,15 @@ struct Reader<'a> {
     k: &'a Kernel,
     subject: &'a Subject,
     tenant: Option<&'a str>,
-    base: &'a BasePlan,
     snapshot: u64,
     limits: &'a Limits,
     timer: Timer<'a>,
     read: usize,
+    /// Bytes held now, and the most held at once.
     bytes: usize,
+    peak: usize,
     /// Join targets already read, by class and object: each is read once per query.
     targets: HashMap<(String, KOID), Option<Held>>,
-    /// Relationships some join follows: the only edges a row keeps.
-    followed: std::collections::HashSet<&'a str>,
 }
 
 impl Reader<'_> {
@@ -470,6 +610,7 @@ impl Reader<'_> {
     /// Charge `n` more bytes held, before they are kept.
     fn hold(&mut self, n: usize) -> Result<(), ExecError> {
         self.bytes = self.bytes.saturating_add(n);
+        self.peak = self.peak.max(self.bytes);
         if self.bytes > self.limits.max_bytes {
             return Err(ExecError::Bytes {
                 limit: self.limits.max_bytes,
@@ -478,9 +619,19 @@ impl Reader<'_> {
         Ok(())
     }
 
+    /// `n` bytes are no longer held.
+    fn release(&mut self, n: usize) {
+        self.bytes = self.bytes.saturating_sub(n);
+    }
+
     /// The readable rows of container `c` among `chunk`, in the caller's tenant. Only rows the
     /// caller is shown count, so a refusal says nothing of anyone else's.
-    fn read_chunk(&mut self, c: &str, chunk: &[KOID]) -> Result<Vec<Held>, ExecError> {
+    fn read_chunk(
+        &mut self,
+        base: &BasePlan,
+        c: &str,
+        chunk: &[KOID],
+    ) -> Result<Vec<Held>, ExecError> {
         self.timer.check(self.limits.deadline_ms)?;
         let objects = self
             .k
@@ -488,7 +639,7 @@ impl Reader<'_> {
             .map_err(ExecError::Kernel)?;
         let mut out = Vec::new();
         for ko in objects {
-            if let Some(held) = self.columns(c, ko) {
+            if let Some(held) = self.columns(base, c, ko) {
                 self.charge()?;
                 out.push(held);
             }
@@ -498,8 +649,7 @@ impl Reader<'_> {
 
     /// A grain row with every join the plan follows: none for an absent edge, the one target
     /// for one edge, an error for several.
-    fn join(&mut self, grain: Held) -> Result<MetricRow, ExecError> {
-        let base = self.base;
+    fn join(&mut self, base: &BasePlan, grain: Held) -> Result<MetricRow, ExecError> {
         let mut row = MetricRow::new();
         let mut edges: HashMap<&str, Vec<(String, KOID)>> = HashMap::new();
         edges.insert(base.grain.as_str(), grain.edges);
@@ -518,7 +668,7 @@ impl Reader<'_> {
             match to.as_slice() {
                 [] => {}
                 [t] => {
-                    if let Some(held) = self.target(&j.to, *t)? {
+                    if let Some(held) = self.target(base, &j.to, *t)? {
                         row.insert(j.to.clone(), held.props);
                         edges.insert(j.to.as_str(), held.edges);
                     }
@@ -535,7 +685,12 @@ impl Reader<'_> {
     }
 
     /// The one object of `class` an edge names, if the caller may read it.
-    fn target(&mut self, class: &str, koid: KOID) -> Result<Option<Held>, ExecError> {
+    fn target(
+        &mut self,
+        base: &BasePlan,
+        class: &str,
+        koid: KOID,
+    ) -> Result<Option<Held>, ExecError> {
         let key = (class.to_string(), koid);
         if let Some(hit) = self.targets.get(&key) {
             return Ok(hit.clone());
@@ -543,13 +698,13 @@ impl Reader<'_> {
         self.timer.check(self.limits.deadline_ms)?;
         self.charge()?;
         let mut found = None;
-        for c in self.base.containers.get(class).into_iter().flatten() {
+        for c in base.containers.get(class).into_iter().flatten() {
             let mut objects = self
                 .k
                 .scan_by_type_range_at(self.subject, c, &[koid], self.snapshot)
                 .map_err(ExecError::Kernel)?;
             if let Some(ko) = objects.pop() {
-                found = self.columns(c, ko);
+                found = self.columns(base, c, ko);
                 break;
             }
         }
@@ -561,12 +716,12 @@ impl Reader<'_> {
 
     /// The plan's columns of a row of container `c`, by canonical name, and its followed edges;
     /// none for another tenant's row.
-    fn columns(&self, c: &str, ko: KnowledgeObject) -> Option<Held> {
+    fn columns(&self, base: &BasePlan, c: &str, ko: KnowledgeObject) -> Option<Held> {
         if ko.metadata.tenant.as_deref() != self.tenant {
             return None;
         }
         let mut props = PropertyMap::new();
-        for (canonical, stored) in self.base.columns.get(c).into_iter().flatten() {
+        for (canonical, stored) in base.columns.get(c).into_iter().flatten() {
             if let Some(v) = ko.properties.get(stored) {
                 props.insert(canonical.clone(), v.clone());
             }
@@ -575,7 +730,8 @@ impl Reader<'_> {
             .relationships
             .into_iter()
             .filter(|e| {
-                e.direction == Direction::Outbound && self.followed.contains(e.rel_type.as_str())
+                e.direction == Direction::Outbound
+                    && base.joins.iter().any(|j| j.relationship == e.rel_type)
             })
             .map(|e| (e.rel_type, e.target))
             .collect();
