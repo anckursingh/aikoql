@@ -161,6 +161,9 @@ pub(crate) struct RuntimeEncryption {
     pub passphrase: Option<String>,
     /// Field-level policies: type_name → fields encrypted on remember.
     pub policies: std::collections::HashMap<String, Vec<String>>,
+    /// Decrypt-only fields of governed types, for records encrypted before governed writes
+    /// existed: read on get, never encrypted on a write.
+    pub legacy_decrypt: std::collections::HashMap<String, Vec<String>>,
 }
 
 /// P3-M1 (§53): one [auth].users row — argon2id hash + roles.
@@ -1504,6 +1507,44 @@ employee = ["salary", "ssn"]
              employee = [\"ssn\"]\n",
         );
         load_t(&argv(&["aikoql", "--config", &p]), None, None).expect("an ordinary type loads");
+    }
+
+    /// The decrypt-only setting that lets an upgraded database read its legacy ontologies: it
+    /// names governed types only, sits beside the ordinary policies, and leaves the refusal of an
+    /// ordinary policy on a governed type in force.
+    #[test]
+    fn legacy_decrypt_names_governed_types_only() {
+        let ont = aikoql_kernel::knowledge::ontology::ONTOLOGY_TYPE;
+        let p = tmp_toml(&format!(
+            "[encryption]\nenabled = true\npassphrase = \"pw\"\n\n[encryption.policies]\n\
+             employee = [\"ssn\"]\n\n[encryption.legacy_decrypt]\n\"{ont}\" = [\"version\"]\n"
+        ));
+        let cfg = load_t(&argv(&["aikoql", "--config", &p]), None, None)
+            .expect("decrypt-only on a governed type loads");
+        assert_eq!(
+            cfg.encryption.legacy_decrypt.get(ont),
+            Some(&vec!["version".to_string()])
+        );
+        assert!(!cfg.encryption.policies.contains_key(ont));
+
+        let p = tmp_toml(
+            "[encryption]\nenabled = true\npassphrase = \"pw\"\n\n\
+             [encryption.legacy_decrypt]\nemployee = [\"ssn\"]\n",
+        );
+        let err = load_t(&argv(&["aikoql", "--config", &p]), None, None)
+            .expect_err("decrypt-only on an ordinary type loaded");
+        assert!(
+            err.contains("legacy_decrypt") && err.contains("employee"),
+            "{err}"
+        );
+
+        let p = tmp_toml(&format!(
+            "[encryption]\nenabled = true\npassphrase = \"pw\"\n\n[encryption.policies]\n\
+             \"{ont}\" = [\"version\"]\n\n[encryption.legacy_decrypt]\n\"{ont}\" = [\"version\"]\n"
+        ));
+        let err = load_t(&argv(&["aikoql", "--config", &p]), None, None)
+            .expect_err("an ordinary policy on a governed type loaded beside decrypt-only");
+        assert!(err.contains("[encryption.policies]"), "{err}");
     }
 
     #[test]

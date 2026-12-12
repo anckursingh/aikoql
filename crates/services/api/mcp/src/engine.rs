@@ -328,6 +328,7 @@ mod tests {
             key_path: key.clone(),
             passphrase: Some("pw".into()),
             policies: [("Secret".to_string(), vec!["pin".to_string()])].into(),
+            legacy_decrypt: Default::default(),
         };
         let alice = Subject::new("alice");
         let write = |k: &aikoql_kernel::Kernel, t: &str, body: &str| {
@@ -388,6 +389,7 @@ mod tests {
             key_path: format!("{dir}.key"),
             passphrase: Some("pw".into()),
             policies: [("Secret".to_string(), vec!["pin".to_string()])].into(),
+            legacy_decrypt: Default::default(),
         }
     }
 
@@ -652,28 +654,27 @@ mod tests {
         }
     }
 
-    /// A database whose kernel carries a field-encryption policy on a governed type (a config
-    /// written before the config-load refusal): the DEK roll re-encrypts the ordinary objects, one
-    /// version each, and leaves every governed record at the version publication gave it.
-    #[test]
-    fn kr008_dek_roll_never_versions_a_governed_record() {
-        use aikoql_kernel::knowledge::governance::{Publication, DECISION_TYPE};
-        use aikoql_kernel::{Metadata, Subject};
-        let dir = scratch("kr008");
-        let mut enc = secret_enc(&dir);
-        enc.policies
-            .insert(DECISION_TYPE.to_string(), vec!["rationale".to_string()]);
-        enc.policies.insert(
+    const LEGACY_NS: [(Option<&str>, &str); 2] =
+        [(None, "legacy-shop"), (Some("acme"), "legacy-acme")];
+
+    /// A database as a release before governed writes left it: field encryption on with a policy
+    /// on the Ontology type, two ontologies (one per scope) saved through remember, which
+    /// encrypted their `version` field, and two ordinary secrets. Returns the ontologies' ids.
+    fn legacy_db(dir: &str) -> Vec<(aikoql_kernel::KOID, Option<&'static str>)> {
+        use aikoql_kernel::{Metadata, RememberRequest, Subject, Value};
+        let mut old = secret_enc(dir);
+        old.policies.insert(
             aikoql_kernel::knowledge::ontology::ONTOLOGY_TYPE.to_string(),
             vec!["version".to_string()],
         );
-        TEMP_PATHS.with(|t| t.borrow_mut().paths.push(enc.key_path.clone().into()));
-        let admin = Subject::with_roles("alice", &["admin"]);
-        let (secrets, governed) = {
-            let (k, _) = super::open_kernel(&dir, &enc, false, None).unwrap();
+        TEMP_PATHS.with(|t| t.borrow_mut().paths.push(old.key_path.clone().into()));
+        let (k, _) = super::open_kernel(dir, &old, false, None).unwrap();
+        let legacy = k.clone_handle().with_ungoverned_ontology_writes(true);
+        let mut out = Vec::new();
+        for (tenant, ns) in LEGACY_NS {
             let mut def = aikoql_kernel::OntologyDef {
-                namespace: "kr008".into(),
-                version: "1".into(),
+                namespace: ns.into(),
+                version: "7".into(),
                 ..Default::default()
             };
             def.classes.insert(
@@ -683,74 +684,158 @@ mod tests {
                     ..Default::default()
                 },
             );
-            let mut p = Publication::direct(
-                admin.clone(),
-                None,
-                0,
+            let mut subject = Subject::with_roles("alice", &["admin"]);
+            if let Some(t) = tenant {
+                subject = subject.in_tenant(t);
+            }
+            let mut ctx = aikoql_kernel::KnowledgeContext::new(subject);
+            ctx.tenant = tenant.map(String::from);
+            let mut req = RememberRequest::create(
+                ctx,
                 Metadata {
                     type_name: aikoql_kernel::knowledge::ontology::ONTOLOGY_TYPE.into(),
-                    tenant: None,
-                    schema_version: 1,
-                    tags: vec![],
-                },
-                def.to_property_map(),
-            );
-            p.decision.rationale = Some("the first cut".into());
-            let out = k.publish_ontology(p).unwrap();
-            // an ontology stored before writes were governed went through remember, which
-            // encrypts its policy fields: the roll has ciphertext to re-encrypt on it
-            let legacy = k.clone_handle().with_ungoverned_ontology_writes(true);
-            let mut req = aikoql_kernel::RememberRequest::create(
-                admin.clone(),
-                Metadata {
-                    type_name: aikoql_kernel::knowledge::ontology::ONTOLOGY_TYPE.into(),
-                    tenant: None,
+                    tenant: tenant.map(String::from),
                     schema_version: 1,
                     tags: vec![],
                 },
             );
-            def.namespace = "kr008-legacy".into();
             req.properties = def.to_property_map();
-            let old = legacy.remember(req).unwrap().koid;
-            drop(legacy);
-            let governed: Vec<_> = [out.koid, out.impact, out.decision, out.active, old]
-                .iter()
-                .map(|id| k.get(admin.clone(), id).unwrap())
-                .collect();
-            (
-                vec![
-                    put_secret(&k, Some("t1"), "alpha"),
-                    put_secret(&k, None, "beta"),
-                ],
-                governed,
-            )
-        };
-        assert_eq!(
-            super::roll_deks(&dir, &enc).unwrap(),
-            2,
-            "only the ordinary objects roll"
+            let r = legacy.remember(req).unwrap();
+            let raw = k.raw_object_at(&r.koid, r.commit_ts).unwrap().unwrap();
+            assert!(
+                matches!(raw.properties.get("version"), Some(Value::Bytes(_))),
+                "the legacy ontology holds ciphertext at rest"
+            );
+            out.push((r.koid, tenant));
+        }
+        drop(legacy);
+        put_secret(&k, Some("t1"), "alpha");
+        put_secret(&k, None, "beta");
+        out
+    }
+
+    /// The encryption settings an operator runs the new binary with, through the real config
+    /// loader: the ordinary policy, plus (or not) the decrypt-only setting for legacy ontologies.
+    fn loaded_enc(dir: &str, legacy_decrypt: bool) -> super::RuntimeEncryption {
+        let mut toml = format!(
+            "[encryption]\nenabled = true\nkey_path = \"{dir}.key\"\npassphrase = \"pw\"\n\n\
+             [encryption.policies]\nSecret = [\"pin\"]\n"
+        );
+        if legacy_decrypt {
+            toml.push_str("\n[encryption.legacy_decrypt]\nOntology = [\"version\"]\n");
+        }
+        let path = format!("{dir}.toml");
+        std::fs::write(&path, toml).unwrap();
+        TEMP_PATHS.with(|t| t.borrow_mut().paths.push(path.clone().into()));
+        let args: Vec<String> = ["aikoql", "--config", &path]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        crate::config::load(&args, None, None)
+            .expect("the post-upgrade config loads")
+            .encryption
+    }
+
+    /// One REST call as an admin, as the server routes it.
+    fn rest(
+        k: &aikoql_kernel::Kernel,
+        dir: &str,
+        method: &str,
+        path: &str,
+        body: serde_json::Value,
+    ) -> (String, serde_json::Value) {
+        use std::collections::HashMap;
+        use std::sync::Mutex;
+        let sessions = Mutex::new(HashMap::new());
+        sessions.lock().unwrap().insert(
+            "tok".into(),
+            crate::HttpSession {
+                username: "admin".into(),
+                roles: vec!["admin".into()],
+                created: std::time::Instant::now(),
+                ttl_secs: 86_400,
+            },
+        );
+        let rate = Mutex::new(crate::rate_limiter::RateLimiter::new(false, 1));
+        let (status, _ct, out) = crate::api_rest::route_v1(
+            method,
+            path,
+            &body.to_string(),
+            k,
+            dir,
+            &sessions,
+            Some("tok".into()),
+            &rate,
+            None,
+        );
+        (
+            status,
+            serde_json::from_str(&out).unwrap_or(serde_json::json!({ "raw": out })),
+        )
+    }
+
+    fn tenant_query(tenant: Option<&str>) -> String {
+        tenant.map(|t| format!("?tenant={t}")).unwrap_or_default()
+    }
+
+    /// The upgrade the review asked for: a database encrypted under the old governed-type policy,
+    /// opened with the supported post-upgrade config (the ordinary policy, plus decrypt-only for
+    /// the legacy ontologies) through the real loader. Both scopes' legacy ontologies read as
+    /// plaintext through REST, and the DEK roll is refused, naming the migration command, before
+    /// it swaps any key.
+    #[test]
+    fn kr008_an_upgraded_database_reads_its_legacy_ontologies_and_refuses_the_roll() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let dir = scratch("kr008");
+        let legacy = legacy_db(&dir);
+        let enc = loaded_enc(&dir, true);
+        {
+            let (k, _) = super::open_kernel(&dir, &enc, false, None).unwrap();
+            for (koid, tenant) in &legacy {
+                let (status, body) = rest(
+                    &k,
+                    &dir,
+                    "GET",
+                    &format!("/api/v1/get/{}{}", koid.to_hex(), tenant_query(*tenant)),
+                    serde_json::json!({}),
+                );
+                assert_eq!(status, "200 OK", "{body}");
+                assert_eq!(
+                    body["data"]["properties"]["version"], "7",
+                    "{tenant:?}: {body}"
+                );
+            }
+        }
+        let err = super::roll_deks(&dir, &enc).expect_err("a roll over legacy ciphertext");
+        assert!(
+            err.to_string().contains("aikoql key migrate-governed"),
+            "{err}"
         );
         let (k, _) = super::open_kernel(&dir, &enc, false, None).unwrap();
-        for (koid, tenant, _) in &secrets {
-            let subj = match tenant {
-                Some(t) => admin.clone().in_tenant(t),
-                None => admin.clone(),
-            };
-            assert_eq!(
-                k.get(subj, koid).unwrap().version,
-                2,
-                "an ordinary object rolled"
-            );
-        }
-        for before in governed {
-            let now = k.get(admin.clone(), &before.koid).unwrap();
-            assert_eq!(now.version, before.version, "{}", before.metadata.type_name);
-            assert_eq!(
-                now.properties, before.properties,
-                "{}",
-                before.metadata.type_name
-            );
-        }
+        assert_eq!(
+            k.field_envelope().unwrap().prev_key("t1"),
+            None,
+            "the refused roll swapped no key"
+        );
+    }
+
+    /// The review's scenario: an operator removed the governed-type policy to start the new
+    /// binary and configured nothing else. The server starts; the roll is refused, naming the
+    /// migration command, instead of stranding the legacy ciphertext under a retired key.
+    #[test]
+    fn kr010_without_legacy_decrypt_the_roll_is_refused_by_name() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let dir = scratch("kr010");
+        legacy_db(&dir);
+        let enc = loaded_enc(&dir, false);
+        drop(super::open_kernel(&dir, &enc, false, None).expect("the server starts"));
+        let err = super::roll_deks(&dir, &enc).expect_err("a roll over legacy ciphertext");
+        assert!(
+            err.to_string().contains("aikoql key migrate-governed"),
+            "{err}"
+        );
+        let (k, _) = super::open_kernel(&dir, &enc, false, None).unwrap();
+        assert_eq!(k.field_envelope().unwrap().prev_key("t1"), None);
     }
 
     /// AG-31 — kr007: the install guards fail closed BEFORE any AWS call:
