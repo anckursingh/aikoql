@@ -539,7 +539,7 @@ pub fn run(
             for c in base.containers.get(class).into_iter().flatten() {
                 // shortcut: the type index is read whole (KOID_LEN bytes per object of the type, every
                 // tenant's included) before any limit applies; it cannot be charged to the caller without
-                // leaking other tenants' counts. Upgrade when the storage engines get a bounded scan_from
+                // leaking other tenants' counts. Upgrade when the storage engines get a scan_from with a limit
                 let koids = k.type_koids(c).map_err(ExecError::Kernel)?;
                 for chunk in koids.chunks(CHUNK) {
                     for held in r.read_chunk(base, c, chunk)? {
@@ -721,7 +721,7 @@ impl Exec<'_> {
         for c in base.containers.get(&base.grain).into_iter().flatten() {
             // shortcut: the type index is read whole (KOID_LEN bytes per object of the type, every
             // tenant's included) before any limit applies; it cannot be charged to the caller without
-            // leaking other tenants' counts. Upgrade when the storage engines get a bounded scan_from
+            // leaking other tenants' counts. Upgrade when the storage engines get a scan_from with a limit
             let koids = self.r.k.type_koids(c).map_err(ExecError::Kernel)?;
             for chunk in koids.chunks(CHUNK) {
                 for held in self.r.read_chunk(base, c, chunk)? {
@@ -849,7 +849,7 @@ impl Exec<'_> {
         for c in base.containers.get(&base.grain).into_iter().flatten() {
             // shortcut: the type index is read whole (KOID_LEN bytes per object of the type, every
             // tenant's included) before any limit applies; it cannot be charged to the caller without
-            // leaking other tenants' counts. Upgrade when the storage engines get a bounded scan_from
+            // leaking other tenants' counts. Upgrade when the storage engines get a scan_from with a limit
             let koids = self.r.k.type_koids(c).map_err(ExecError::Kernel)?;
             for chunk in koids.chunks(CHUNK) {
                 for held in self.r.read_chunk(base, c, chunk)? {
@@ -1216,7 +1216,10 @@ impl Reader<'_> {
             }
         }
         // only a row the caller is shown is charged: an edge into another tenant's object, or
-        // to nothing, costs no budget (its lookup is bounded by the charged row that names it)
+        // to nothing, costs no budget (its lookup is paid for by the charged row that names it).
+        // shortcut: a foreign object is fetched and decoded before the tenant check, a dangling
+        // KOID only misses the index, so the two can differ in time (never in budget or refusal);
+        // upgrade with a tenant-scoped lookup in storage
         if found.is_some() {
             self.charge()?;
         }
