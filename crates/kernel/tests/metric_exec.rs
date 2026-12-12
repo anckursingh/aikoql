@@ -388,3 +388,27 @@ fn a_derived_metric_is_not_run_by_this_executor_yet() {
         Err(ExecError::Unsupported(_))
     ));
 }
+
+#[test]
+fn a_caller_scoped_to_one_tenant_may_not_name_another() {
+    let k = mk();
+    shop_data(&k, Some("acme"));
+    let mut bob = alice();
+    bob.tenant = Some("globex".into());
+    let p = planned(&ask("revenue", &[]));
+    assert!(matches!(
+        run(
+            &k,
+            &bob,
+            Some("acme"),
+            &shop_b(),
+            &p,
+            None,
+            &Limits::default()
+        ),
+        Err(ExecError::Invalid(_))
+    ));
+    // with no tenant named, the caller's own scope applies: globex has no orders
+    let a = run(&k, &bob, None, &shop_b(), &p, None, &Limits::default()).unwrap();
+    assert_eq!(table(&a), pairs(&[("", "0.00")]));
+}

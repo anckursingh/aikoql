@@ -5,13 +5,21 @@
 //! caller may read in its tenant, joins follow the stored edges the plan names, and every group
 //! is evaluated by `metric_eval` over rows built only from the columns the plan authorized.
 
-use crate::knowledge::metric_eval::{EvalError, MetricValue};
-use crate::knowledge::metric_plan::{Finding, MetricPlan};
+use crate::knowledge::codec::encode_value;
+use crate::knowledge::definitions::SemanticRef;
+use crate::knowledge::governance::policy_digest;
+use crate::knowledge::kom::{Direction, KnowledgeObject, PropertyMap, KOID};
+use crate::knowledge::metric::{CmpOp, Literal, MetricExpr};
+use crate::knowledge::metric_eval::{
+    bucket, prepare, EvalEnv, EvalError, MetricRow, MetricValue, TimeZones,
+};
+use crate::knowledge::metric_plan::{hidden, BasePlan, FilterOp, Finding, MetricPlan, PlanBody};
 use crate::knowledge::ontology::OntologyDef;
 use crate::transaction::kernel::Kernel;
 use crate::KError;
 use crate::Subject;
 use crate::Value;
+use std::collections::{BTreeMap, HashMap};
 
 /// Limits one metric query runs under. Each is a typed refusal naming the limit, never a value.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -72,9 +80,318 @@ pub fn run(
     tenant: Option<&str>,
     def: &OntologyDef,
     plan: &MetricPlan,
-    zones: Option<&dyn crate::knowledge::metric_eval::TimeZones>,
+    zones: Option<&dyn TimeZones>,
     limits: &Limits,
 ) -> Result<Answer, ExecError> {
-    let _ = (k, subject, tenant, def, plan, zones, limits);
-    Err(ExecError::Unsupported("not run yet"))
+    let PlanBody::Base(base) = &plan.body else {
+        return Err(ExecError::Unsupported("a derived metric"));
+    };
+    let metric = def
+        .metrics
+        .iter()
+        .find(|m| m.id == plan.metric)
+        .filter(|m| policy_digest(&m.to_value()) == plan.digest)
+        .ok_or_else(|| ExecError::Invalid("the plan is not of this ontology's metric".into()))?;
+
+    // rows are read as the caller pinned to the question's tenant (the kernel's tenant door);
+    // a caller scoped to another tenant may not name this one
+    let tenant = match (subject.tenant.as_deref(), tenant) {
+        (Some(s), Some(t)) if s != t => {
+            return Err(ExecError::Invalid("the tenant is not the caller's".into()))
+        }
+        (s, t) => t.or(s),
+    };
+    let mut scoped = subject.clone();
+    scoped.tenant = tenant.map(String::from);
+    let subject = &scoped;
+    // authorize on the plan's columns before any row is read
+    let mut masks = HashMap::new();
+    for c in base.containers.values().flatten() {
+        masks.insert(
+            c.as_str(),
+            k.property_mask(subject, tenant, c)
+                .map_err(ExecError::Kernel)?,
+        );
+    }
+    let refused = hidden(plan, |c, col| masks.get(c).is_some_and(|m| m.hides(col)));
+    if !refused.is_empty() {
+        return Err(ExecError::Refused(refused));
+    }
+
+    // question filters and the time window are filters of the metric, so they type-check
+    let mut def2 = def.clone();
+    let m2 = def2
+        .metrics
+        .iter_mut()
+        .find(|m| m.id == plan.metric)
+        .expect("found above");
+    for f in &plan.filters {
+        m2.filters.push(compare(
+            cmp(f.op),
+            property(&f.class, &f.property),
+            f.value.clone(),
+        ));
+    }
+    let time = metric.time.as_ref().and_then(|t| match &t.time {
+        SemanticRef::Property { class, property } => {
+            Some((class.as_str(), property.as_str(), t.timezone.as_str()))
+        }
+        _ => None,
+    });
+    if let Some(w) = &plan.time {
+        let Some((class, prop, _)) = time else {
+            return Err(ExecError::Invalid("the metric has no time".into()));
+        };
+        for (bound, op) in [(&w.from, CmpOp::Ge), (&w.to, CmpOp::Lt)] {
+            let Some(b) = bound else { continue };
+            // a YYYY-MM-DD bound is a local date in the metric's zone, anything else an instant
+            m2.filters.push(if b.len() == 10 {
+                compare(
+                    op,
+                    MetricExpr::Call {
+                        function: "time_bucket".into(),
+                        args: vec![literal(Literal::Text("day".into())), property(class, prop)],
+                    },
+                    Literal::Date(b.clone()),
+                )
+            } else {
+                compare(op, property(class, prop), Literal::Timestamp(b.clone()))
+            });
+        }
+    }
+    let prepared = prepare(&def2, &plan.metric).map_err(|e| match e {
+        EvalError::NotChecked(_) => {
+            ExecError::Invalid("a question filter or time bound does not fit the metric".into())
+        }
+        e => ExecError::Eval(e),
+    })?;
+    let grain = plan.time.as_ref().and_then(|w| w.grain.as_deref());
+
+    let snapshot = k.snapshot_now();
+    let mut r = Reader {
+        k,
+        subject,
+        tenant,
+        base,
+        snapshot,
+        read: 0,
+        limit: limits.max_rows_read,
+        targets: HashMap::new(),
+    };
+
+    let mut rate_tables: BTreeMap<String, Vec<PropertyMap>> = BTreeMap::new();
+    for class in base.rates.keys() {
+        let rows = r.class_rows(class)?;
+        rate_tables.insert(class.clone(), rows.into_iter().map(|(_, p)| p).collect());
+    }
+
+    let mut groups: BTreeMap<Vec<(bool, Vec<u8>)>, (Vec<(String, Value)>, Vec<MetricRow>)> =
+        BTreeMap::new();
+    for (ko, props) in r.class_rows(&base.grain)? {
+        let mut row = MetricRow::new();
+        let mut objects: HashMap<&str, KnowledgeObject> = HashMap::new();
+        row.insert(base.grain.clone(), props);
+        objects.insert(base.grain.as_str(), ko);
+        for j in &base.joins {
+            let Some(from) = objects.get(j.from.as_str()) else {
+                continue; // the class it joins from is absent: so is this one
+            };
+            let mut to: Vec<KOID> = from
+                .relationships
+                .iter()
+                .filter(|e| e.direction == Direction::Outbound && e.rel_type == j.relationship)
+                .map(|e| e.target)
+                .collect();
+            to.sort();
+            to.dedup();
+            match to.as_slice() {
+                [] => {}
+                [t] => {
+                    if let Some((ko, props)) = r.target(&j.to, *t)? {
+                        row.insert(j.to.clone(), props);
+                        objects.insert(j.to.as_str(), ko);
+                    }
+                }
+                _ => {
+                    return Err(ExecError::ManyEdges {
+                        class: j.from.clone(),
+                        relationship: j.relationship.clone(),
+                    })
+                }
+            }
+        }
+        let mut key = Vec::new();
+        for g in &plan.group_by {
+            let v = row
+                .get(&g.class)
+                .and_then(|p| p.get(&g.property))
+                .cloned()
+                .unwrap_or(Value::Null);
+            key.push((g.dimension.clone(), v));
+        }
+        if let (Some(grain), Some((class, prop, zone))) = (grain, time) {
+            let stored = row
+                .get(class)
+                .and_then(|p| p.get(prop))
+                .unwrap_or(&Value::Null);
+            let v = match bucket(stored, grain, zone, zones).map_err(ExecError::Eval)? {
+                MetricValue::Null => Value::Null,
+                b => Value::Text(b.to_string()),
+            };
+            key.push(("time".to_string(), v));
+        }
+        // nulls sort last
+        let order = key
+            .iter()
+            .map(|(_, v)| (matches!(v, Value::Null), encode_value(v)))
+            .collect();
+        groups
+            .entry(order)
+            .or_insert_with(|| (key, Vec::new()))
+            .1
+            .push(row);
+    }
+
+    let env = EvalEnv {
+        zones,
+        rate_tables: Some(&rate_tables),
+        ..Default::default()
+    };
+    let ungrouped = plan.group_by.is_empty() && grain.is_none();
+    if ungrouped && groups.is_empty() {
+        groups.insert(Vec::new(), (Vec::new(), Vec::new()));
+    }
+    let mut out = Vec::new();
+    for (_, (key, rows)) in groups {
+        let e = prepared.evaluate(&rows, &env).map_err(ExecError::Eval)?;
+        // a group no aggregate counts a row in has no facts
+        if ungrouped || e.counted > 0 {
+            out.push(GroupResult {
+                key,
+                value: e.value,
+                rows: e.counted,
+            });
+        }
+    }
+    Ok(Answer {
+        snapshot,
+        groups: out,
+    })
+}
+
+fn property(class: &str, property: &str) -> MetricExpr {
+    MetricExpr::Property {
+        class: class.into(),
+        property: property.into(),
+    }
+}
+
+fn literal(value: Literal) -> MetricExpr {
+    MetricExpr::Literal {
+        value,
+        unit: None,
+        currency: None,
+    }
+}
+
+fn compare(op: CmpOp, left: MetricExpr, right: Literal) -> MetricExpr {
+    MetricExpr::Compare {
+        op,
+        left: Box::new(left),
+        right: Box::new(literal(right)),
+    }
+}
+
+fn cmp(op: FilterOp) -> CmpOp {
+    match op {
+        FilterOp::Eq => CmpOp::Eq,
+        FilterOp::Ne => CmpOp::Ne,
+        FilterOp::Lt => CmpOp::Lt,
+        FilterOp::Le => CmpOp::Le,
+        FilterOp::Gt => CmpOp::Gt,
+        FilterOp::Ge => CmpOp::Ge,
+    }
+}
+
+/// Reads at one snapshot, counting every object against the rows-read limit.
+struct Reader<'a> {
+    k: &'a Kernel,
+    subject: &'a Subject,
+    tenant: Option<&'a str>,
+    base: &'a BasePlan,
+    snapshot: u64,
+    read: usize,
+    limit: usize,
+    /// Join targets already read, by class and object: each is read once per query.
+    targets: HashMap<(String, KOID), Option<(KnowledgeObject, PropertyMap)>>,
+}
+
+impl Reader<'_> {
+    fn charge(&mut self, n: usize) -> Result<(), ExecError> {
+        self.read = self.read.saturating_add(n);
+        if self.read > self.limit {
+            return Err(ExecError::RowsRead { limit: self.limit });
+        }
+        Ok(())
+    }
+
+    /// Every readable row of `class` in the caller's tenant, as canonical columns.
+    fn class_rows(
+        &mut self,
+        class: &str,
+    ) -> Result<Vec<(KnowledgeObject, PropertyMap)>, ExecError> {
+        let mut out = Vec::new();
+        for c in self.base.containers.get(class).into_iter().flatten() {
+            let koids = self.k.type_koids(c).map_err(ExecError::Kernel)?;
+            // refused before the objects are read
+            self.charge(koids.len())?;
+            let objects = self
+                .k
+                .scan_by_type_range_at(self.subject, c, &koids, self.snapshot)
+                .map_err(ExecError::Kernel)?;
+            out.extend(objects.into_iter().filter_map(|ko| self.columns(c, ko)));
+        }
+        Ok(out)
+    }
+
+    /// The one object of `class` an edge names, if the caller may read it.
+    fn target(
+        &mut self,
+        class: &str,
+        koid: KOID,
+    ) -> Result<Option<(KnowledgeObject, PropertyMap)>, ExecError> {
+        let key = (class.to_string(), koid);
+        if let Some(hit) = self.targets.get(&key) {
+            return Ok(hit.clone());
+        }
+        self.charge(1)?;
+        let mut found = None;
+        for c in self.base.containers.get(class).into_iter().flatten() {
+            let mut objects = self
+                .k
+                .scan_by_type_range_at(self.subject, c, &[koid], self.snapshot)
+                .map_err(ExecError::Kernel)?;
+            if let Some(ko) = objects.pop() {
+                found = self.columns(c, ko);
+                break;
+            }
+        }
+        self.targets.insert(key, found.clone());
+        Ok(found)
+    }
+
+    /// The plan's columns of a row of container `c`, by canonical name; none for another
+    /// tenant's row.
+    fn columns(&self, c: &str, ko: KnowledgeObject) -> Option<(KnowledgeObject, PropertyMap)> {
+        if ko.metadata.tenant.as_deref() != self.tenant {
+            return None;
+        }
+        let mut props = PropertyMap::new();
+        for (canonical, stored) in self.base.columns.get(c).into_iter().flatten() {
+            if let Some(v) = ko.properties.get(stored) {
+                props.insert(canonical.clone(), v.clone());
+            }
+        }
+        Some((ko, props))
+    }
 }

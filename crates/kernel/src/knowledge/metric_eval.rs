@@ -249,6 +249,7 @@ impl Prepared<'_> {
             rates: HashMap::new(),
             shapes: HashMap::new(),
             warnings: Vec::new(),
+            counted: 0,
         };
         let mut kept: Vec<&MetricRow> = Vec::with_capacity(rows.len());
         for r in rows {
@@ -274,7 +275,7 @@ impl Prepared<'_> {
             value,
             ty: self.ty.clone(),
             warnings: ev.warnings,
-            counted: 0,
+            counted: ev.counted,
         })
     }
 }
@@ -382,6 +383,8 @@ struct Ev<'e> {
     rates: HashMap<RateKey, Decimal>,
     shapes: HashMap<String, Shape>,
     warnings: Vec<EvalWarning>,
+    /// The most rows one aggregate has counted so far.
+    counted: usize,
 }
 
 impl Ev<'_> {
@@ -559,6 +562,7 @@ impl Ev<'_> {
         // budget stops the scan), MIN/MAX keep the best so far, exact sums keep a running total;
         // only a float sum keeps its terms, as bare f64s, for an order-free result
         let mut n = 0usize;
+        let mut passed = 0usize;
         let mut distinct = Distinct::default();
         let mut best: Option<MetricValue> = None;
         let mut int = 0i128;
@@ -572,6 +576,8 @@ impl Ev<'_> {
                     continue;
                 }
             }
+            passed += 1;
+            self.counted = self.counted.max(passed);
             let v = match self.eval(arg, Scope::Row(r))? {
                 MetricValue::Null => continue,
                 v => v,
@@ -669,16 +675,7 @@ impl Ev<'_> {
                 let zone = self
                     .zone
                     .ok_or_else(|| EvalError::NotChecked("time_bucket without a zone".into()))?;
-                let offset = |secs: i64| offset_at(self.env.zones, zone, secs);
-                Ok(if grain == "hour" {
-                    MetricValue::Timestamp(Instant {
-                        secs: hour_start(t.secs, offset)?,
-                        nanos: 0,
-                    })
-                } else {
-                    let day = (t.secs + i64::from(offset(t.secs)?)).div_euclid(86_400);
-                    MetricValue::Date(date_start(day, grain)?)
-                })
+                bucket_at(t, grain, zone, self.env.zones)
             }
             (
                 "convert_currency",
@@ -1133,6 +1130,38 @@ fn cast(v: MetricValue, to: &Kind) -> Result<MetricValue, EvalError> {
 
 /// Seconds east of UTC in `zone` at `secs`: `UTC` and `±HH:MM` are read here, any other name
 /// goes to the zone database, and one it does not know is an error (never UTC).
+/// The start of the `grain` bucket holding a stored time, in `zone`; null for a null or
+/// unreadable time. The one rule `time_bucket` and a question's time grain share.
+pub fn bucket(
+    stored: &Value,
+    grain: &str,
+    zone: &str,
+    zones: Option<&dyn TimeZones>,
+) -> Result<MetricValue, EvalError> {
+    match decode(stored, &Kind::Timestamp) {
+        Some(MetricValue::Timestamp(t)) => bucket_at(t, grain, zone, zones),
+        _ => Ok(MetricValue::Null),
+    }
+}
+
+fn bucket_at(
+    t: Instant,
+    grain: &str,
+    zone: &str,
+    zones: Option<&dyn TimeZones>,
+) -> Result<MetricValue, EvalError> {
+    let offset = |secs: i64| offset_at(zones, zone, secs);
+    Ok(if grain == "hour" {
+        MetricValue::Timestamp(Instant {
+            secs: hour_start(t.secs, offset)?,
+            nanos: 0,
+        })
+    } else {
+        let day = (t.secs + i64::from(offset(t.secs)?)).div_euclid(86_400);
+        MetricValue::Date(date_start(day, grain)?)
+    })
+}
+
 fn offset_at(zones: Option<&dyn TimeZones>, zone: &str, secs: i64) -> Result<i32, EvalError> {
     if zone == "UTC" {
         return Ok(0);
@@ -1383,6 +1412,7 @@ mod rate_cache_tests {
             rates: HashMap::new(),
             shapes: HashMap::new(),
             warnings: Vec::new(),
+            counted: 0,
         };
         for i in 0..1000i64 {
             let secs = 1_768_478_400 + i * 259; // 2026-01-15T12:00Z on, about three days
