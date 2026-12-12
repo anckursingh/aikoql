@@ -1270,6 +1270,12 @@ fn a_derived_metric_holds_its_parts_answers_and_join_targets_until_they_are_comb
     let bytes = |metric: &str| exec(&k, &ask(metric, &["region"])).unwrap().usage.bytes;
     // while order_count runs, revenue's answer and the customers both read are still held
     assert!(bytes("aov") > bytes("revenue").max(bytes("order_count")));
+    // but not the page revenue's index walk reserved (256 KOIDs, over 4 KiB): it ends with the walk
+    let kept = bytes("aov") - bytes("order_count");
+    assert!(
+        kept < 256 * 16,
+        "{kept} bytes of revenue's part outlived it"
+    );
 }
 
 // ---- C6 answerability: one check before any run -------------------------------------------------

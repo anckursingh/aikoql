@@ -1017,11 +1017,13 @@ fn once_each(warnings: Vec<EvalWarning>) -> Vec<EvalWarning> {
 /// most.
 const CHUNK: usize = 256;
 
-/// Where a walk of one type index stands: the cursor after the last page, and whether it ended.
+/// Where a walk of one type index stands: the cursor after the last page, whether it ended, and
+/// the bytes reserved for its page.
 #[derive(Default)]
 struct Walk {
     after: Option<Vec<u8>>,
     done: bool,
+    reserved: usize,
 }
 
 /// The bytes a row's values take, as stored.
@@ -1148,8 +1150,8 @@ impl Reader<'_> {
     }
 
     /// The readable rows of the next page of container `c`'s type index; none once it ends. The
-    /// deadline is checked before each page, the page is held while it is read, and a page that
-    /// takes the entries examined past the server's cap refuses, saying nothing of how many.
+    /// deadline is checked before each page, a full page is held for the whole walk, and a page
+    /// that takes the entries examined past the server's cap refuses, saying nothing of how many.
     fn page(
         &mut self,
         base: &BasePlan,
@@ -1160,6 +1162,12 @@ impl Reader<'_> {
             return Ok(None);
         }
         self.timer.check(self.limits.deadline_ms)?;
+        if walk.reserved == 0 {
+            // a full page and its cursor, whatever the page holds: bytes that followed the page's
+            // length would count other tenants' entries in the caller's usage and byte budget
+            walk.reserved = CHUNK * KOID_LEN + c.len() + 6 + KOID_LEN;
+            self.hold(walk.reserved)?;
+        }
         // one entry past the cap is enough to know it is passed
         let room = self.limits.max_index_entries.saturating_sub(self.examined);
         let page = self
@@ -1172,14 +1180,11 @@ impl Reader<'_> {
         }
         let Some(last) = page.last else {
             walk.done = true;
+            self.release(walk.reserved);
             return Ok(None);
         };
-        let size = page.koids.len() * KOID_LEN + last.len();
         walk.after = Some(last);
-        self.hold(size)?;
-        let rows = self.read_chunk(base, c, &page.koids);
-        self.release(size);
-        rows.map(Some)
+        self.read_chunk(base, c, &page.koids).map(Some)
     }
 
     /// The readable rows of container `c` among `chunk`, in the caller's tenant. Only rows the
