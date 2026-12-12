@@ -130,6 +130,10 @@ pub struct BasePlan {
     pub containers: BTreeMap<String, Vec<String>>,
     /// Properties read, by class.
     pub reads: BTreeMap<String, BTreeSet<String>>,
+    /// Rate tables `convert_currency` reads, by class, with the rate properties read.
+    pub rates: BTreeMap<String, BTreeSet<String>>,
+    /// For each container read (rate tables too): canonical property → stored column.
+    pub columns: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 /// Follow `relationship` from a row of `from` to the one row of `to` it names.
@@ -531,6 +535,8 @@ fn base(
         joins,
         containers,
         reads,
+        rates: BTreeMap::new(),
+        columns: BTreeMap::new(),
     })
 }
 
@@ -675,6 +681,13 @@ fn route<'d>(
         }
     }
     chosen.map(|(_, r)| r)
+}
+
+/// `source_inaccessible` for each class of `plan` holding a column `is_hidden(container, column)`
+/// hides from the caller: decided on the plan alone, before any row is read.
+pub fn hidden(plan: &MetricPlan, is_hidden: impl Fn(&str, &str) -> bool) -> Vec<Finding> {
+    let _ = (plan, is_hidden("", ""));
+    Vec::new()
 }
 
 /// Whether class `from` reaches class `to` along declared links (the reverse of a fan-out).

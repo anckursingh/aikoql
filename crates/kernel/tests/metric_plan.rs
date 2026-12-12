@@ -8,7 +8,7 @@ mod ontology_shop;
 
 use aikoql_kernel::knowledge::metric::{AggFunc, Literal};
 use aikoql_kernel::knowledge::metric_plan::{
-    plan, Category, FilterOp, GroupKey, Join, MetricPlan, PlanBody, PlanError, Question,
+    hidden, plan, Category, FilterOp, GroupKey, Join, MetricPlan, PlanBody, PlanError, Question,
     QuestionFilter, TimeWindow,
 };
 use aikoql_kernel::{
@@ -17,7 +17,7 @@ use aikoql_kernel::{
 };
 use ontology_shop::{agg, class, found, metric, pref, prop, shop};
 use proptest::prelude::*;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 fn link(name: &str, column: &str, target: &str) -> LinkDef {
     LinkDef {
@@ -555,6 +555,117 @@ fn refusals_never_echo_more_than_the_question_named() {
             assert!(!m.contains("<script>"), "{m}");
         }
     }
+}
+
+// ---- C3: stored columns, rate tables and authorization before any read ----------------------
+
+/// shop_b with an FxRate table and revenue_usd converting EUR orders to USD.
+fn shop_fx() -> OntologyDef {
+    let mut d = shop_b();
+    class(
+        &mut d,
+        "FxRate",
+        &[
+            ("from_currency", "Text"),
+            ("to_currency", "Text"),
+            ("rate", "Float"),
+        ],
+    );
+    d.mappings.push(mapping("FxRate", "shop:fxrate", vec![]));
+    let mut m = metric(
+        "revenue_usd",
+        agg(
+            AggFunc::Sum,
+            MetricExpr::Call {
+                function: "convert_currency".into(),
+                args: vec![
+                    prop("Order", "amount"),
+                    ontology_shop::lit(Literal::Text("USD".into())),
+                    ontology_shop::lit(Literal::Text("FxRate".into())),
+                ],
+            },
+        ),
+        Aggregation::Additive,
+    );
+    m.status = DefinitionStatus::Published;
+    m.time = timed("Order", "placed_at");
+    d.metrics.push(m);
+    d
+}
+
+#[test]
+fn the_plan_names_each_stored_column_as_the_mapping_renames_it() {
+    let mut d = shop_b();
+    // two stored columns map to amount: the first in column order is read
+    d.mappings[1].property_map = BTreeMap::from([
+        ("amt_b".into(), "amount".into()),
+        ("amt_a".into(), "amount".into()),
+    ]);
+    let p = plan(&d, &ask("revenue", &["region"])).unwrap();
+    let cols = &base(&p).columns;
+    assert_eq!(cols["shop:order"]["amount"], "amt_a");
+    // a property the mapping does not rename is stored under its own name
+    assert_eq!(cols["shop:order"]["placed_at"], "placed_at");
+    assert_eq!(cols["shop:customer"]["region"], "region");
+}
+
+#[test]
+fn rate_tables_are_part_of_the_plan() {
+    let p = plan(&shop_fx(), &ask("revenue_usd", &["region"])).unwrap();
+    let b = base(&p);
+    assert_eq!(
+        b.rates["FxRate"],
+        BTreeSet::from(["from_currency".into(), "rate".into(), "to_currency".into()])
+    );
+    assert_eq!(b.containers["FxRate"], vec!["shop:fxrate".to_string()]);
+    assert_eq!(b.columns["shop:fxrate"]["rate"], "rate");
+    let mut d = shop_fx();
+    d.mappings.retain(|m| m.class != "FxRate");
+    assert!(categories(plan(&d, &ask("revenue_usd", &[]))).contains(&Category::Unmapped));
+}
+
+#[test]
+fn a_hidden_column_refuses_the_question_naming_the_class_not_the_column() {
+    let p = plan(&shop_fx(), &ask("revenue_usd", &["region"])).unwrap();
+    assert!(hidden(&p, |_, _| false).is_empty());
+    // a hidden column the plan never reads changes nothing
+    assert!(hidden(&p, |c, col| c == "shop:customer" && col == "segment").is_empty());
+    for (container, column, class) in [
+        ("shop:customer", "region", "Customer"),
+        ("shop:order", "amount", "Order"),
+        ("shop:order", "placed_at", "Order"),
+        ("shop:fxrate", "rate", "FxRate"),
+    ] {
+        let f = hidden(&p, |c, col| c == container && col == column);
+        assert_eq!(f.len(), 1, "{container}.{column}: {f:?}");
+        assert_eq!(f[0].category, Category::SourceInaccessible);
+        assert!(f[0].message.contains(class), "{}", f[0].message);
+        assert!(!f[0].message.contains(column), "{}", f[0].message);
+    }
+    // the mask names stored columns: a renamed column is hidden by its stored name
+    let mut d = shop_fx();
+    d.mappings[1].property_map = BTreeMap::from([("amt".into(), "amount".into())]);
+    let p = plan(&d, &ask("revenue_usd", &[])).unwrap();
+    assert_eq!(
+        hidden(&p, |c, col| c == "shop:order" && col == "amt").len(),
+        1
+    );
+    assert!(hidden(&p, |c, col| c == "shop:order" && col == "amount").is_empty());
+}
+
+#[test]
+fn a_derived_metric_is_refused_when_any_part_reads_a_hidden_column() {
+    let mut d = shop_b();
+    d.metrics
+        .iter_mut()
+        .find(|m| m.id == "aov")
+        .unwrap()
+        .on_empty = Some(aikoql_kernel::OnEmpty::Zero);
+    let p = plan(&d, &ask("aov", &["region"])).unwrap();
+    assert_eq!(
+        hidden(&p, |c, col| c == "shop:order" && col == "amount").len(),
+        1
+    );
 }
 
 // ---- determinism -----------------------------------------------------------------------------

@@ -1,0 +1,8 @@
+{
+  "id": "plan-columns-and-auth",
+  "pre_fix_commit": "57a6ed5c",
+  "command": "bash -c CARGO_INCREMENTAL=0 cargo test -q -p aikoql-kernel --test metric_plan",
+  "captured_at": "2026-12-12T02:54:45Z",
+  "captured_head": "57a6ed5c2f1caf66700fcf1b592a4c59a637538e",
+  "exit_code": 101
+}
