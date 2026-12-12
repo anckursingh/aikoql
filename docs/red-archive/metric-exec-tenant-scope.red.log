@@ -1,0 +1,31 @@
+
+running 14 tests
+......... 9/14
+the_rows_read_limit_counts_only_the_caller_s_rows --- FAILED
+. 11/14
+naming_a_tenant_never_widens_an_unscoped_caller --- FAILED
+..
+failures:
+
+---- the_rows_read_limit_counts_only_the_caller_s_rows stdout ----
+
+thread 'the_rows_read_limit_counts_only_the_caller_s_rows' (41680972) panicked at crates/kernel/tests/metric_exec.rs:490:5:
+assertion failed: at(4).is_ok()
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- naming_a_tenant_never_widens_an_unscoped_caller stdout ----
+
+thread 'naming_a_tenant_never_widens_an_unscoped_caller' (41680969) panicked at crates/kernel/tests/metric_exec.rs:434:5:
+assertion `left == right` failed
+  left: [("", "200.00")]
+ right: [("", "0.00")]
+
+
+failures:
+    naming_a_tenant_never_widens_an_unscoped_caller
+    the_rows_read_limit_counts_only_the_caller_s_rows
+
+test result: FAILED. 12 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test metric_exec`
+EXIT=101

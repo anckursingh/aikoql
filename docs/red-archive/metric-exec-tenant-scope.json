@@ -1,0 +1,8 @@
+{
+  "id": "metric-exec-tenant-scope",
+  "pre_fix_commit": "9984d883",
+  "command": "bash -c CARGO_INCREMENTAL=0 cargo test -q -p aikoql-kernel --test metric_exec",
+  "captured_at": "2026-12-12T03:13:54Z",
+  "captured_head": "9984d8830fc5d8f0fea6504a34246bf8060978d4",
+  "exit_code": 101
+}
