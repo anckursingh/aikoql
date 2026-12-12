@@ -33,6 +33,7 @@ pub(crate) fn print_usage() {
         "  key rotate [DB]        Rotate the master key of an encrypted database (offline; rewraps, no re-encryption)\n",
         "  key change-passphrase NEW [DB]  Re-wrap the master key under a new passphrase (offline; the key itself does not change)\n",
         "  key roll-deks [DB]    Mint fresh tenant data keys and re-encrypt every encrypted field (offline)\n",
+        "  key migrate-governed [DB]  Republish legacy encrypted ontologies as plaintext (offline; before roll-deks)\n",
         "  key install [DB]      Wrap the master key under a new AWS KMS CMK (offline; IAM gates later opens)\n",
         "  hash-password PASSWORD Print an argon2id hash for [auth].users (aikoql.toml)\n",
         "  pitr --archive URL --to DIR [--until-seq N | --until-ms MS]  Restore from the archive\n",
@@ -355,6 +356,24 @@ pub(crate) fn dispatch(args: &[String], subcmd: Option<&str>, subcmd_idx: Option
                 }
                 true
             }
+            Some("migrate-governed") => {
+                let db = arg_after2.unwrap_or(DEFAULT_DB_PATH);
+                let cfg = crate::config::load(&[], None, None).unwrap_or_else(|e| {
+                    eprintln!("{e}");
+                    std::process::exit(1);
+                });
+                match crate::engine::migrate_governed(db, &cfg.encryption) {
+                    Ok(n) => println!(
+                        "{}",
+                        serde_json::json!({"migrated": true, "ontologies": n, "db": db})
+                    ),
+                    Err(e) => {
+                        eprintln!("key migrate-governed: {e}");
+                        std::process::exit(1);
+                    }
+                }
+                true
+            }
             Some("install") => {
                 // AG-31 cloud KMS: aikoql key install [DB] [--kms-region R]
                 // (i+3: past "key install" — arg_after2's slot, like rotate)
@@ -385,6 +404,7 @@ pub(crate) fn dispatch(args: &[String], subcmd: Option<&str>, subcmd_idx: Option
                 eprintln!("Usage: aikoql key rotate [DB_PATH]");
                 eprintln!("       aikoql key change-passphrase NEW_PASSPHRASE [DB_PATH]");
                 eprintln!("       aikoql key roll-deks [DB_PATH]");
+                eprintln!("       aikoql key migrate-governed [DB_PATH]");
                 eprintln!("       aikoql key install [DB_PATH] [--kms-region REGION]");
                 eprintln!("rotate rewraps every data key under a new master key — no data is");
                 eprintln!("re-encrypted — and the old key file no longer opens the database.");
@@ -394,6 +414,13 @@ pub(crate) fn dispatch(args: &[String], subcmd: Option<&str>, subcmd_idx: Option
                 eprintln!(
                     "field under them (one committed version per object). Stop the server first."
                 );
+                eprintln!(
+                    "migrate-governed republishes, through publication, the ontologies saved"
+                );
+                eprintln!(
+                    "with field encryption before governed writes, as plaintext; it reads them"
+                );
+                eprintln!("with [encryption.legacy_decrypt]. roll-deks refuses until it has run.");
                 eprintln!("install wraps the master key under a new AWS KMS CMK (aikoql/<db>) —");
                 eprintln!("AWS IAM gates every later open, the passphrase stops gating.");
                 std::process::exit(2);

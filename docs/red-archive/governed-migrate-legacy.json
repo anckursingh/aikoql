@@ -1,0 +1,9 @@
+{
+  "id": "governed-migrate-legacy",
+  "pre_fix_commit": "ba8b4b8758634b3ef6dd649005cacc47e80a4240",
+  "command": "cargo test -p aikoql --bin aikoql -- kr011 kr012",
+  "captured_at": "2026-12-12T12:59:30Z",
+  "captured_head": "ba8b4b8758634b3ef6dd649005cacc47e80a4240",
+  "exit_code": 101,
+  "note": "There was no migration (compile RED: engine::migrate_governed did not exist), so legacy ontology ciphertext could only be read through decrypt-only, never removed. aikoql key migrate-governed now decodes every governed head holding ciphertext with [encryption.legacy_decrypt] (refusing the whole run, nothing written, if one does not decode) and republishes each as plaintext through publish_ontology: one new version, an impact report with dependents_truncated, a decision, the active record moved; idempotency key legacy-decrypt:<koid>:<version>. One test edit after RED: kr011's save sends the tenant in the request body, as POST /api/v1/ontology requires (the RED query-string form was refused with 400)."
+}

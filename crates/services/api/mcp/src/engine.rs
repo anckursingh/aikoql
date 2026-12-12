@@ -177,6 +177,20 @@ pub(crate) fn roll_deks(db_path: &str, enc: &RuntimeEncryption) -> KResult<usize
     kernel.roll_field_deks()
 }
 
+/// Republish every governed record that still holds field ciphertext from before governed
+/// writes as plaintext, through publication (offline: the database must not be open elsewhere).
+/// Reads the legacy fields with [encryption.legacy_decrypt]. Run it before `key roll-deks`,
+/// which refuses while any such record remains.
+pub(crate) fn migrate_governed(db_path: &str, enc: &RuntimeEncryption) -> KResult<usize> {
+    if !enc.enabled {
+        return Err(KError::Store(
+            "the governed migration needs [encryption] enabled".into(),
+        ));
+    }
+    let (kernel, _admin, _ring) = open_kernel_with_ring(db_path, enc, false, None)?;
+    kernel.migrate_governed_ciphertext()
+}
+
 /// AG-31 — move the master KEK of an encrypted database into AWS KMS
 /// (offline: the database must not be open elsewhere). The KEK itself does
 /// not change — no data key moves — it is wrapped under a new CMK into the
@@ -916,8 +930,9 @@ mod tests {
                     &k,
                     &dir,
                     "POST",
-                    &format!("/api/v1/ontology{q}"),
-                    serde_json::json!({"definition": def, "expected_version": version}),
+                    "/api/v1/ontology",
+                    serde_json::json!({"definition": def, "expected_version": version,
+                                       "tenant": tenant}),
                 );
                 assert_eq!(status, "200 OK", "a save naming GET's version: {body}");
             }

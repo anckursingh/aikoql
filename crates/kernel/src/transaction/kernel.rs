@@ -1434,6 +1434,97 @@ impl Kernel {
         Ok(out)
     }
 
+    /// The one writer other than a person's publication that versions a governed record: each
+    /// governed head still holding legacy field ciphertext is decrypted with the decrypt-only
+    /// policies and republished as plaintext through `publish_ontology` (a new version, its
+    /// impact report and decision, the active record moved), never bumped in place. Offline.
+    /// Every record is decoded before anything is written; one that does not decode refuses the
+    /// whole run. Idempotent per version: a re-run after a crash republishes what is left.
+    /// Returns the number republished.
+    pub fn migrate_governed_ciphertext(&self) -> KResult<usize> {
+        use crate::knowledge::governance::Publication;
+        let ids = self.governed_ciphertext()?;
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let fc = self.field_crypto.clone().ok_or_else(|| {
+            KError::Store("the governed migration needs field encryption enabled".into())
+        })?;
+        let refuse = |koid: &KOID, why: &str| {
+            KError::Store(format!(
+                "governed migration refused, nothing written: {} {why}; name its encrypted \
+                 fields under [encryption.legacy_decrypt]",
+                koid.to_hex()
+            ))
+        };
+        let legacy = self.legacy_decrypt.read().unwrap().clone();
+        let mut plain = Vec::with_capacity(ids.len());
+        for koid in &ids {
+            let Some(mut ko) = self.head_object(koid)? else {
+                continue;
+            };
+            // only ontologies were ever written through remember; other governed types never held
+            // ciphertext, and publication republishes ontologies only
+            if ko.metadata.type_name != crate::knowledge::ontology::ONTOLOGY_TYPE {
+                return Err(refuse(koid, "is not an ontology"));
+            }
+            let policy = legacy
+                .get(&ko.metadata.type_name)
+                .ok_or_else(|| refuse(koid, "has no decrypt-only policy"))?;
+            let tenant = ko
+                .metadata
+                .tenant
+                .clone()
+                .unwrap_or_else(|| "default".into());
+            fc.decrypt_fields(
+                &tenant,
+                &ko.metadata.type_name.clone(),
+                &mut ko.properties,
+                policy,
+            )
+            .map_err(|e| refuse(koid, &format!("does not decrypt ({e})")))?;
+            if ko
+                .properties
+                .values()
+                .any(|v| matches!(v, Value::Bytes(b) if b.first() == Some(&0x01)))
+            {
+                return Err(refuse(koid, "still holds a field its policy does not name"));
+            }
+            plain.push(ko);
+        }
+        for ko in &plain {
+            let mut subject = Subject::with_roles("aikoql-migrate", &["admin"]);
+            if let Some(t) = &ko.metadata.tenant {
+                subject = subject.in_tenant(t);
+            }
+            let mut ctx = KnowledgeContext::new(subject);
+            ctx.tenant = ko.metadata.tenant.clone();
+            let mut p = Publication::direct(
+                ctx,
+                Some(ko.koid),
+                ko.version,
+                ko.metadata.clone(),
+                ko.properties.clone(),
+            );
+            p.security = Some(ko.security.clone());
+            p.note = Some("legacy field encryption removed".into());
+            p.decision.rationale = Some(
+                "aikoql key migrate-governed: the content is unchanged; field ciphertext written \
+                 before governed writes is replaced by its plaintext"
+                    .into(),
+            );
+            // the migration does not walk the dependents
+            p.dependents_truncated = true;
+            p.idempotency_key = Some(format!(
+                "legacy-decrypt:{}:{}",
+                ko.koid.to_hex(),
+                ko.version
+            ));
+            self.publish_ontology(p)?;
+        }
+        Ok(plain.len())
+    }
+
     /// Field-level decryption on a read: the type's policy under the reader's tenant, then a
     /// governed type's decrypt-only policy under the tenant the record was written in.
     fn decrypt_read(
