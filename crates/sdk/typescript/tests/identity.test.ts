@@ -66,6 +66,29 @@ test("identity follows every handshake and a failed one clears it", async (t) =>
   assert.equal(c.identity(), null, "a failed initialize clears the identity");
 });
 
+// A reply lands after a newer handshake: an identity is kept only from a request sent no earlier
+// than the one the current identity came from, and an initialize sent clears it. The request id is
+// the clock. The late replies are applied directly (a scripted server cannot time the gap between
+// a reply and its remember step).
+test("a late identity reply never replaces a newer one", async (t) => {
+  const addr = await scripted(t, (req) => {
+    if (req.method === "session/init") return [[sessionReply(req), 0]];
+    return [[initReply(req.id, MIN_SERVER_VERSION, session("tok")), 0]];
+  });
+  const c = await dial(t, addr);
+  const remember = (raw: unknown, id: number) =>
+    (c as unknown as { rememberIdentity(raw: unknown, id: number): void }).rememberIdentity(raw, id);
+  await c.initialize(); // request 1
+  assert.deepEqual(c.identity(), session("tok"));
+  await c.sessionInit({ run_id: "r1" }); // request 2
+  await c.initialize(); // request 3
+  remember({ session: session("tok", "stale") }, 2);
+  assert.deepEqual(c.identity(), session("tok"), "a session/init reply after a newer initialize");
+  await c.sessionInit({ run_id: "r2" }); // request 4
+  remember({ _meta: { session: session("late") } }, 3);
+  assert.deepEqual(c.identity(), session("tok", "r2"), "an initialize reply after a newer session/init");
+});
+
 test("a leader redirect shows the leader's identity", async (t) => {
   const leader = await scripted(t, (req) =>
     req.method === "initialize"

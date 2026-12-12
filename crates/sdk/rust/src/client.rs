@@ -1589,6 +1589,46 @@ mod tests {
         );
     }
 
+    /// A reply lands after a newer handshake: an identity is kept only from a request sent no
+    /// earlier than the one the current identity came from, and an initialize sent clears it. The
+    /// request id is the clock. The late replies are applied directly (a scripted server cannot
+    /// time the gap between a reply and its remember step).
+    #[tokio::test]
+    async fn a_late_identity_reply_never_replaces_a_newer_one() {
+        let addr = scripted(|req| {
+            if req["method"] == "session/init" {
+                return vec![(session_reply(&req), Duration::ZERO)];
+            }
+            let f = init_reply(&req["id"], MIN_SERVER_VERSION, Some(session("tok", None)));
+            vec![(f, Duration::ZERO)]
+        })
+        .await;
+        let c = dial(&addr).await;
+        c.initialize().await.unwrap(); // request 1
+        assert_eq!(c.identity(), tok(None));
+        c.session_init(run("r1")).await.unwrap(); // request 2
+        c.initialize().await.unwrap(); // request 3
+        c.remember_identity(
+            &serde_json::json!({"session": session("tok", Some("stale"))}),
+            2,
+        );
+        assert_eq!(
+            c.identity(),
+            tok(None),
+            "a session/init reply after a newer initialize"
+        );
+        c.session_init(run("r2")).await.unwrap(); // request 4
+        c.remember_identity(
+            &serde_json::json!({"_meta": {"session": session("late", None)}}),
+            3,
+        );
+        assert_eq!(
+            c.identity(),
+            tok(Some("r2")),
+            "an initialize reply after a newer session/init"
+        );
+    }
+
     /// SDK-07: a leader redirect re-runs initialize on the leader: identity() is the leader's report
     /// and the run_id set on the old server is not replayed (documented).
     #[tokio::test]

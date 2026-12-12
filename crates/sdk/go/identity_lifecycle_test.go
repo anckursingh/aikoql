@@ -102,6 +102,57 @@ func TestIdentityFollowsEveryHandshakeAndAFailedOneClearsIt(t *testing.T) {
 	check("a failed initialize", nil)
 }
 
+// A reply lands after a newer handshake: an identity is kept only from a request sent no earlier
+// than the one the current identity came from, and an initialize sent clears it. The request id
+// (assigned in send order) is the clock. The late replies are applied directly: the SDK serializes
+// round trips, so the race is the gap between a reply and its remember step, which a scripted
+// server cannot time.
+func TestALateIdentityReplyNeverReplacesANewerOne(t *testing.T) {
+	addr := fakeServer(t, func(t *testing.T, req rpcFrame) []rpcFrame {
+		if req.Method == "session/init" {
+			return []rpcFrame{{JSONRPC: "2.0", ID: req.ID, Result: sessionInitReply(req, "tok", "A")}}
+		}
+		return []rpcFrame{{JSONRPC: "2.0", ID: req.ID, Result: initReply(MIN_SERVER_VERSION, sessionJSON("tok", "", "A"))}}
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c, err := Dial(ctx, addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	tok := func(run string) *SessionIdentity {
+		return &SessionIdentity{AgentID: "tok", RunID: run, Tenant: "A", Roles: []string{"viewer"}, Source: "token"}
+	}
+	check := func(what string, want *SessionIdentity) {
+		t.Helper()
+		if got := c.Identity(); !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s: identity %+v, want %+v", what, got, want)
+		}
+	}
+	reply := func(run string) json.RawMessage {
+		raw, _ := json.Marshal(map[string]any{"session": sessionJSON("tok", run, "A")})
+		return raw
+	}
+	if err := c.Initialize(ctx); err != nil { // request 1
+		t.Fatal(err)
+	}
+	check("initialize", tok(""))
+	if err := c.SessionInit(ctx, SessionParams{RunID: "r1"}); err != nil { // request 2
+		t.Fatal(err)
+	}
+	if err := c.Initialize(ctx); err != nil { // request 3
+		t.Fatal(err)
+	}
+	c.rememberIdentity(reply("stale"), 2) // session/init sent before the latest initialize
+	check("a session/init reply after a newer initialize", tok(""))
+	if err := c.SessionInit(ctx, SessionParams{RunID: "r2"}); err != nil { // request 4
+		t.Fatal(err)
+	}
+	c.rememberIdentity(initReply(MIN_SERVER_VERSION, sessionJSON("late", "", "A")), 3)
+	check("an initialize reply after a newer session/init", tok("r2"))
+}
+
 // A NOT_LEADER redirect re-runs initialize on the leader: Identity() is then the leader's report,
 // and the run_id set with SessionInit on the old server is not replayed (documented).
 func TestALeaderRedirectShowsTheLeadersIdentity(t *testing.T) {

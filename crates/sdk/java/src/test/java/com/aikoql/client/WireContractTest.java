@@ -151,6 +151,33 @@ class WireContractTest {
         }
     }
 
+    /** A reply lands after a newer handshake: an identity is kept only from a request sent no
+     * earlier than the one the current identity came from, and an initialize sent clears it. The
+     * request id is the clock. The late replies are applied directly (a scripted server cannot time
+     * the gap between a reply and its remember step). */
+    @Test
+    void aLateIdentityReplyNeverReplacesANewerOne() throws Exception {
+        try (ServerSocket srv = Scripted.scripted(req -> {
+            long id = Scripted.num(req.fields.get("id"));
+            if ("session/init".equals(Json.jsonStr(req.fields.get("method")))) {
+                return List.of(new Scripted.Frame(sessionReply(req), 0));
+            }
+            return List.of(new Scripted.Frame(initReply(id, AikoqlClient.MIN_SERVER_VERSION, session("tok", null)), 0));
+        })) {
+            try (Connection c = AikoqlClient.dial("127.0.0.1:" + srv.getLocalPort())) {
+                c.initialize(null); // request 1
+                assertEquals(tok(null), c.identity());
+                c.sessionInit(null, "r1", null, null, null); // request 2
+                c.initialize(null); // request 3
+                c.rememberIdentity(Json.parse("{\"session\":" + session("tok", "stale") + "}"), 2);
+                assertEquals(tok(null), c.identity(), "a session/init reply after a newer initialize");
+                c.sessionInit(null, "r2", null, null, null); // request 4
+                c.rememberIdentity(Json.parse("{\"_meta\":{\"session\":" + session("late", null) + "}}"), 3);
+                assertEquals(tok("r2"), c.identity(), "an initialize reply after a newer session/init");
+            }
+        }
+    }
+
     /** A NOT_LEADER redirect re-runs initialize on the leader: identity() is the leader's report and
      * the run_id set on the old server is not replayed (documented). */
     @Test
