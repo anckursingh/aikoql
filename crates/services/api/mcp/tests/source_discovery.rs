@@ -523,3 +523,143 @@ fn a_live_postgres_source_works_end_to_end_and_its_password_never_leaks() {
         );
     }
 }
+
+/// BB-16 (AIKOQL-005) through the real server: a loader's `_source_row_number` (unique in every
+/// table it writes) and `_source_record_hash` are never class properties, identity keys or links,
+/// on the preview, a profile run, a recorded run or discovery over the imported objects; each
+/// response lists them under `excluded`; the column the operator re-admits is proposed.
+#[test]
+fn bb16_loader_columns_are_never_candidates_through_the_real_server() {
+    let root = std::env::temp_dir().join(format!("aikoql-srcdisc-bb16-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    common::register_temp_path(&root);
+    let fab = root.join("fab.sqlite");
+    make(
+        &fab,
+        "CREATE TABLE raw_lgd_district (district_code TEXT, district_name TEXT,
+             _source_row_number INTEGER NOT NULL, _source_record_hash TEXT NOT NULL);
+         CREATE UNIQUE INDEX raw_lgd_rn ON raw_lgd_district(_source_row_number);
+         CREATE TABLE raw_udyam_unit (unit_id TEXT, district_code TEXT,
+             _source_row_number INTEGER NOT NULL, _source_record_hash TEXT NOT NULL);
+         CREATE UNIQUE INDEX raw_udyam_rn ON raw_udyam_unit(_source_row_number);
+         INSERT INTO raw_lgd_district VALUES ('D1', 'North', 1, 'h1'), ('D2', 'South', 2, 'h2');
+         INSERT INTO raw_udyam_unit VALUES ('U1', 'D1', 1, 'h9'), ('U2', 'D2', 2, 'h8');",
+    );
+    let cfg = root.join("aikoql.toml");
+    std::fs::write(
+        &cfg,
+        "[[sources]]\nname = \"fab\"\nkind = \"sqlite\"\nurl_env = \"SD_FAB\"\n\
+         [sources.admit_reserved]\nraw_udyam_unit = [\"_source_record_hash\"]\n",
+    )
+    .unwrap();
+    let (db, log) = (root.join("db"), root.join("server.log"));
+    let srv = common::spawn_server(
+        &db,
+        &log,
+        &[
+            ("AIKOQL_ADMIN_PASSWORD", "pw"),
+            ("SD_FAB", fab.to_str().unwrap()),
+        ],
+        &["--config", cfg.to_str().unwrap()],
+    );
+    let health = common::wait_health(srv.port, Instant::now() + Duration::from_secs(60));
+    assert!(health.contains(" 200 "), "health: {health}");
+    let login = http(
+        srv.port,
+        "POST",
+        "/api/login",
+        None,
+        r#"{"username":"admin","password":"pw"}"#,
+    );
+    let token = json(&login)["token"].as_str().expect("token").to_string();
+    let call = |path: &str, body: serde_json::Value| {
+        let r = http(srv.port, "POST", path, Some(&token), &body.to_string());
+        assert_eq!(r.status, 200, "{path}: {}", r.body);
+        data(&r)
+    };
+    // the response with its own report taken out: nothing else may name a loader column
+    let rest = |mut v: serde_json::Value| {
+        for k in ["excluded", "readmitted"] {
+            v.as_object_mut().unwrap().remove(k);
+        }
+        v.to_string()
+    };
+    let fields = |v: &serde_json::Value, key: &str| -> Vec<String> {
+        v[key]
+            .as_array()
+            .unwrap_or_else(|| panic!("no {key}: {v}"))
+            .iter()
+            .map(|e| {
+                assert_eq!(e["reason"], "reserved_prefix", "{e}");
+                format!(
+                    "{}.{}",
+                    e["container"].as_str().unwrap(),
+                    e["field"].as_str().unwrap()
+                )
+            })
+            .collect()
+    };
+
+    call(
+        "/api/v1/sources/discover",
+        serde_json::json!({"source": "fab"}),
+    );
+    let p = call(
+        "/api/v1/sources/ontology",
+        serde_json::json!({"sources": ["fab"], "preview": true}),
+    );
+    assert_eq!(
+        fields(&p, "excluded"),
+        [
+            "raw_lgd_district._source_record_hash",
+            "raw_lgd_district._source_row_number",
+            "raw_udyam_unit._source_row_number",
+        ]
+    );
+    assert_eq!(
+        fields(&p, "readmitted"),
+        ["raw_udyam_unit._source_record_hash"]
+    );
+    let shown = rest(p.clone());
+    assert!(!shown.contains("source_row_number"), "{shown}");
+    assert!(
+        p["mappings"].to_string().contains("_source_record_hash"),
+        "re-admitted"
+    );
+
+    let prof = call(
+        "/api/v1/sources/discover",
+        serde_json::json!({"source": "fab", "mode": "profile"}),
+    );
+    assert_eq!(
+        (&prof["links"]["verified"], &prof["links"]["unverified"]),
+        (&serde_json::json!(0), &serde_json::json!(0)),
+        "no link through the loader's row number: {prof}"
+    );
+
+    let run = call(
+        "/api/v1/sources/proposals",
+        serde_json::json!({"sources": ["fab"]}),
+    );
+    assert_eq!(fields(&run, "excluded").len(), 3, "{run}");
+
+    call(
+        "/api/v1/sources/import",
+        serde_json::json!({"source": "fab", "containers": ["raw_lgd_district", "raw_udyam_unit"]}),
+    );
+    let d = call(
+        "/api/v1/discover-ontology",
+        serde_json::json!({"preview": true}),
+    );
+    assert_eq!(
+        fields(&d, "excluded"),
+        [
+            "fab:raw_lgd_district._source_record_hash",
+            "fab:raw_lgd_district._source_row_number",
+            "fab:raw_udyam_unit._source_row_number",
+        ]
+    );
+    eprintln!("BB16 preview: {}", serde_json::to_string(&p).unwrap());
+    eprintln!("BB16 discover_ontology: {d}");
+}
