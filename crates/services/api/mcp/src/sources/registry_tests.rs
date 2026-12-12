@@ -941,3 +941,39 @@ fn allow_list_entries_serve_only_their_own_scope() {
         },
     );
 }
+
+/// No ordinary tool forges a registration: `remember`, `batch` and an aikoql CREATE of the
+/// registration type are refused for an admin too, and nothing becomes a source.
+#[test]
+fn no_ordinary_tool_forges_a_registration() {
+    let rig = Rig::new("reg-forge");
+    let props = json!({"name": "evil", "state": "active",
+                       "config": "{\"name\":\"evil\",\"kind\":\"sqlite\",\"url_env\":\"PATH\"}"});
+    with_policy(vec![], &["SRC_"], &[], || {
+        for (tool, args) in [
+            (
+                "remember",
+                json!({"type_name": REGISTRATION, "properties": props.clone()}),
+            ),
+            (
+                "batch",
+                json!({"operations": [{"op": "remember", "type_name": REGISTRATION,
+                                       "properties": props.clone()}]}),
+            ),
+            (
+                "aikoql",
+                json!({"query": format!("CREATE (s:`{REGISTRATION}` {{name: 'evil', state: 'active'}})")}),
+            ),
+        ] {
+            for tenant in [None, Some("acme")] {
+                let out = rig.admin(tool, tenant, args.clone());
+                assert!(
+                    out.as_ref().is_err() || !out.as_ref().unwrap().to_string().contains("koid\""),
+                    "{tool} {tenant:?}: {out:?}"
+                );
+            }
+        }
+        assert_eq!(rig.registrations(), 0, "nothing forged");
+        assert!(rig.names(None).is_empty() && rig.names(Some("acme")).is_empty());
+    });
+}
