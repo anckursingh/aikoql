@@ -205,3 +205,29 @@ test("a frame that is JSON but not an object is skipped", async (t) => {
   const c = await dial(t, addr);
   assert.deepEqual(await c.callTool("probe", {}), { ok: true });
 });
+
+// A matched response with a malformed error member is still the answer: data.code counts only as a
+// non-empty string, a non-object error is INTERNAL, and a null error is no error (the result is
+// read), never a TypeError.
+test("a malformed or null error member is still the answer to its request", async (t) => {
+  const cases: Array<[string, string, number]> = [
+    [`{"code":-32602,"message":"bad args","data":{"code":17}}`, "-32602", -32602],
+    [`{"code":-32602,"message":"bad args","data":"unexpected"}`, "-32602", -32602],
+    [`"boom"`, "INTERNAL", 0],
+  ];
+  for (const [err, code, rpc] of cases) {
+    const addr = await scripted(t, (req) => [[`{"id":${JSON.stringify(req["id"])},"error":${err}}`, 0]]);
+    const c = await dial(t, addr);
+    await assert.rejects(c.callTool("health"), (e: unknown) => {
+      assert.ok(e instanceof McpError, `${err}: ${String(e)}`);
+      assert.deepEqual([e.code, e.rpcCode], [code, rpc], err);
+      return true;
+    });
+  }
+  const addr = await scripted(t, (req) => {
+    const ok = JSON.parse(toolResult(req["id"], { up: true })) as Record<string, unknown>;
+    return [[JSON.stringify({ ...ok, error: null }), 0]];
+  });
+  const c = await dial(t, addr);
+  assert.deepEqual(await c.callTool("health"), { up: true });
+});

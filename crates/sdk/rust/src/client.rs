@@ -1408,4 +1408,50 @@ mod tests {
         }
         assert_eq!(pages.load(Ordering::SeqCst), crate::fuzz::MAX_TOOL_PAGES);
     }
+    /// A JSON-RPC error whose code, data or message is not the expected shape is still the answer to
+    /// its request: never skipped as noise (the call would wait out its deadline). data.code counts
+    /// only as a non-empty string; otherwise the protocol number stands.
+    #[tokio::test]
+    async fn a_malformed_error_frame_is_still_the_answer_never_noise() {
+        let cases: [(&str, &str, i32); 6] = [
+            (
+                r#"{"code":-32602,"message":"bad args","data":{"code":17}}"#,
+                "-32602",
+                -32602,
+            ),
+            (
+                r#"{"code":-32602,"message":"bad args","data":"unexpected"}"#,
+                "-32602",
+                -32602,
+            ),
+            (
+                r#"{"code":-32602,"message":7,"data":{"code":"INVALID_ARGUMENT"}}"#,
+                "INVALID_ARGUMENT",
+                -32602,
+            ),
+            (
+                r#"{"code":-32602,"data":{"code":"INVALID_ARGUMENT"}}"#,
+                "INVALID_ARGUMENT",
+                -32602,
+            ),
+            (r#"{"message":"no code"}"#, "INTERNAL", 0),
+            (r#""boom""#, "INTERNAL", 0),
+        ];
+        for (err, code, rpc) in cases {
+            let addr = scripted(move |req| {
+                vec![(
+                    format!(r#"{{"id":{},"error":{err}}}"#, req["id"]),
+                    Duration::ZERO,
+                )]
+            })
+            .await;
+            let c = dial(&addr).await;
+            match tokio::time::timeout(Duration::from_secs(2), c.call_tool("health", None)).await {
+                Ok(Err(Error::Mcp(e))) => {
+                    assert_eq!((e.code.as_str(), e.rpc_code), (code, rpc), "{err}")
+                }
+                other => panic!("{err}: want Mcp({code}, {rpc}), got {other:?}"),
+            }
+        }
+    }
 }

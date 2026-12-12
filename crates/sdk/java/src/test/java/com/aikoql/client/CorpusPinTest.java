@@ -167,8 +167,11 @@ class CorpusPinTest {
                 return m;
             }
             case "rpc_codes" -> {
-                // Connection.rpcError — what the request loop throws; a non-numeric number is 0
-                AikoqlException e = Connection.rpcError(Json.dotGet(Json.parse(((Json.Str) input).v()), "error"));
+                // Connection.rpcError — what the request loop throws; a non-numeric number is 0; a
+                // null error is no error (the request loop's check, restated)
+                Json.Value err = Json.dotGet(Json.parse(((Json.Str) input).v()), "error");
+                if (err == null || err instanceof Json.Null) return "reject";
+                AikoqlException e = Connection.rpcError(err);
                 Map<String, Object> m = new LinkedHashMap<>();
                 m.put("code", e.getCode());
                 int rpc = 0;

@@ -86,8 +86,11 @@ def _classify(surface, inp):
         # decode_session_identity (mcp_client.py) — what McpClient.identity() returns
         return _decode_session_identity(json.loads(inp))
     if surface == "rpc_codes":
-        # McpError.from_rpc_error (mcp_client.py) — what _rpc raises
-        e = McpError.from_rpc_error(json.loads(inp)["error"])
+        # McpError.from_rpc_error (mcp_client.py) — what _rpc raises; a null error is no error
+        frame = json.loads(inp)
+        if frame.get("error") is None:
+            return "reject"
+        e = McpError.from_rpc_error(frame["error"])
         return {"code": e.code, "rpc_code": e.rpc_code}
     if surface in ("response_id", "nonfinite"):
         try:

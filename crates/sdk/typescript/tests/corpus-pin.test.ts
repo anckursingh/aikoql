@@ -98,8 +98,9 @@ function classify(surface: string, input: unknown): unknown {
       // decodeSessionIdentity (client.ts) — what Client.identity() returns
       return decodeSessionIdentity(JSON.parse(input as string));
     case "rpc_codes": {
-      // rpcError (client.ts) — what the request loop throws
-      const frame = JSON.parse(input as string) as { error: { code?: unknown; message?: string } };
+      // rpcError (client.ts) — what the request loop throws; a null error is no error
+      const frame = JSON.parse(input as string) as { error?: unknown };
+      if (frame.error === undefined || frame.error === null) return "reject";
       const e = rpcError(frame.error);
       return { code: e.code, rpc_code: e.rpcCode };
     }

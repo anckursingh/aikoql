@@ -107,3 +107,40 @@ func TestRealServerAnUnknownToolIsUnknownToolNotInternal(t *testing.T) {
 		t.Fatalf("a real tool still runs: %v", err)
 	}
 }
+
+// A JSON-RPC error whose data or message is not the shape this SDK expects is still the answer to
+// its request: the protocol number survives, data.code counts only as a non-empty string, and the
+// frame is never skipped as noise (which left the call waiting for its deadline).
+func TestAMalformedErrorFrameIsStillTheAnswerNeverNoise(t *testing.T) {
+	cases := []struct {
+		errJSON string
+		code    string
+		rpc     int
+	}{
+		{`{"code":-32602,"message":"bad args","data":{"code":"INVALID_ARGUMENT"}}`, CodeInvalidArgument, RPCInvalidParams},
+		{`{"code":-32602,"message":"bad args","data":{"code":17}}`, "-32602", RPCInvalidParams},
+		{`{"code":-32602,"message":"bad args","data":{"code":null}}`, "-32602", RPCInvalidParams},
+		{`{"code":-32602,"message":"bad args","data":{}}`, "-32602", RPCInvalidParams},
+		{`{"code":-32602,"message":"bad args","data":"unexpected"}`, "-32602", RPCInvalidParams},
+		{`{"code":-32602,"message":"bad args","data":{"code":""}}`, "-32602", RPCInvalidParams},
+		{`{"code":-32602,"message":7,"data":{"code":"INVALID_ARGUMENT"}}`, CodeInvalidArgument, RPCInvalidParams},
+		{`"boom"`, CodeInternal, 0},
+	}
+	for _, tc := range cases {
+		addr := fakeServer(t, func(t *testing.T, req rpcFrame) []rpcFrame {
+			return []rpcFrame{{JSONRPC: "2.0", ID: req.ID, Error: json.RawMessage(tc.errJSON)}}
+		})
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		c, err := Dial(ctx, addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = c.CallTool(ctx, "health", nil)
+		var me *McpError
+		if !errors.As(err, &me) || me.Code != tc.code || me.RPCCode != tc.rpc {
+			t.Errorf("%s: want Code=%q RPCCode=%d, got %v", tc.errJSON, tc.code, tc.rpc, err)
+		}
+		c.Close()
+		cancel()
+	}
+}
