@@ -1,0 +1,22 @@
+    Finished `test` profile [unoptimized] target(s) in 0.32s
+     Running tests/memory_consolidation.rs (target/debug/deps/memory_consolidation-c8e885010e1a0cf1)
+
+running 1 test
+test decay_skips_counts_for_erased_and_denied_records ... FAILED
+
+failures:
+
+---- decay_skips_counts_for_erased_and_denied_records stdout ----
+
+thread 'decay_skips_counts_for_erased_and_denied_records' (45670909) panicked at crates/engines/scheduler/tests/memory_consolidation.rs:504:10:
+a count for a record that is gone or denied does not end the pass: AccessDenied { subject: "consolidation", action: Write, koid: KOID(0000000f42400000000200000000a113) }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    decay_skips_counts_for_erased_and_denied_records
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.20s
+
+error: test failed, to rerun pass `-p aikoql-scheduler --test memory_consolidation`
+EXIT=101

@@ -1,0 +1,9 @@
+{
+  "id": "decay-skips-gone-records",
+  "pre_fix_commit": "91909edd5e14158a868ca18facbee4bef0ba5e47",
+  "command": "cargo test -p aikoql-scheduler --test memory_consolidation decay_skips_counts",
+  "captured_at": "2026-12-12T13:04:39Z",
+  "captured_head": "91909edd5e14158a868ca18facbee4bef0ba5e47",
+  "exit_code": 101,
+  "note": "Decay aborted the whole pass with AccessDenied (or NotFound, by map order) when an access count named a record denied to the job since the recall, or erased. It now classifies: NotFound or AccessDenied from the read or the salience write is skipped and counted (Decayed.skipped), a governed record is skipped, any other error propagates; authorization is unchanged. Test edits after RED: the result is now Decayed { demoted, skipped } and is asserted; the ordinary accessed memory is checked for a salience refresh (a refresh re-versions it, so it is not demoted), and a second, unaccessed expired session memory is checked for demotion. The RED failure (the pass ending with Err) precedes every changed assertion."
+}

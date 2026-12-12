@@ -8,7 +8,7 @@
 
 use aikoql_kernel::transaction::kernel::{KnowledgeContext, ManualClock, RememberRequest, Subject};
 use aikoql_kernel::*;
-use aikoql_scheduler::{consolidate, decay, ConsolidationJob};
+use aikoql_scheduler::{consolidate, decay, ConsolidationJob, Decayed};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -252,7 +252,9 @@ fn ag13d_decay_demotes_expired_low_salience_session_memories() {
     clock.tick(SESSION_TTL_MS / 2); // low/high/shared at 1.5×TTL, fresh at TTL/2
                                     // Access keeps hot memories alive — high was recalled once.
     k.record_access(std::slice::from_ref(&high));
-    let demoted = decay(&k, &subject(), SESSION_TTL_MS, DEMOTE_BELOW).unwrap();
+    let demoted = decay(&k, &subject(), SESSION_TTL_MS, DEMOTE_BELOW)
+        .unwrap()
+        .demoted;
     assert_eq!(demoted, 1, "only the expired low-salience memory demotes");
     let status = |koid: &KOID| {
         k.get(KnowledgeContext::new(subject()), koid)
@@ -446,8 +448,9 @@ fn consolidation_leaves_governed_records_alone() {
 
 /// An access count is taken at recall and flushed at the next decay, so the record may be gone
 /// by then (erased) or no longer the job's to touch (a deny policy deployed since). Neither may
-/// end the pass: the count is skipped, and an ordinary session memory later in the same batch
-/// still decays. Authorization is not loosened: the denied record is left as it was.
+/// end the pass: the count is skipped, an ordinary memory in the same batch still has its
+/// salience refreshed, and an expired session memory is still demoted. Authorization is not
+/// loosened: the denied record is left as it was.
 #[test]
 fn decay_skips_counts_for_erased_and_denied_records() {
     let (k, clock) = open_clocked("decay-gone");
@@ -467,6 +470,7 @@ fn decay_skips_counts_for_erased_and_denied_records() {
         k.remember(req).unwrap().koid
     };
     let ordinary = memory(&k, "session", Origin::Agent("ag13".into()));
+    let stale = memory(&k, "session", Origin::Agent("ag13".into()));
     clock.tick(SESSION_TTL_MS + SESSION_TTL_MS / 2);
     k.record_access(&[erased, denied, ordinary]);
     k.forget(
@@ -480,6 +484,7 @@ fn decay_skips_counts_for_erased_and_denied_records() {
     let before = k
         .get(KnowledgeContext::new(Subject::new("ag13")), &denied)
         .unwrap();
+    let ordinary_before = k.get(KnowledgeContext::new(subject()), &ordinary).unwrap();
     let mut policy = RememberRequest::create(
         KnowledgeContext::new(subject()),
         Metadata {
@@ -500,14 +505,33 @@ fn decay_skips_counts_for_erased_and_denied_records() {
     }
     k.remember(policy).unwrap();
 
-    decay(&k, &subject(), SESSION_TTL_MS, DEMOTE_BELOW)
+    let decayed = decay(&k, &subject(), SESSION_TTL_MS, DEMOTE_BELOW)
         .expect("a count for a record that is gone or denied does not end the pass");
     assert_eq!(
-        k.get(KnowledgeContext::new(subject()), &ordinary)
+        decayed,
+        Decayed {
+            demoted: 1,
+            skipped: 2
+        }
+    );
+    let ordinary_after = k.get(KnowledgeContext::new(subject()), &ordinary).unwrap();
+    assert_eq!(
+        ordinary_after.version,
+        ordinary_before.version + 1,
+        "the ordinary memory's count in the same batch refreshed its salience"
+    );
+    assert_ne!(
+        ordinary_after.extensions.get(KnowledgeObject::EXT_SALIENCE),
+        ordinary_before
+            .extensions
+            .get(KnowledgeObject::EXT_SALIENCE)
+    );
+    assert_eq!(
+        k.get(KnowledgeContext::new(subject()), &stale)
             .unwrap()
             .epistemic_status(),
         EpistemicStatus::Superseded,
-        "the ordinary memory in the same batch decayed"
+        "the expired session memory was demoted"
     );
     assert_eq!(
         k.get(KnowledgeContext::new(Subject::new("ag13")), &denied)
