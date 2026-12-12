@@ -841,6 +841,171 @@ mod tests {
         assert_eq!(k.field_envelope().unwrap().prev_key("t1"), None);
     }
 
+    /// The impact reports publication stored for one ontology.
+    fn impacts_of(
+        k: &aikoql_kernel::Kernel,
+        koid: &aikoql_kernel::KOID,
+    ) -> Vec<aikoql_kernel::KnowledgeObject> {
+        let subj = aikoql_kernel::Subject::with_roles("system", &["admin"]).internal();
+        k.scan_by_type(&subj, aikoql_kernel::knowledge::governance::IMPACT_TYPE)
+            .unwrap()
+            .into_iter()
+            .filter(|ko| {
+                ko.properties.get("ontology") == Some(&aikoql_kernel::Value::Text(koid.to_hex()))
+            })
+            .collect()
+    }
+
+    /// The upgrade path end to end: the migration republishes each legacy ontology through
+    /// publication as plaintext (one new version, an impact report that says its dependents are
+    /// unknown); REST then serves it as the active ontology and a save naming GET's version lands.
+    /// The roll re-encrypts the ordinary objects only; after a restart a re-run of the roll moves
+    /// nothing and the ontologies still read as plaintext. A second migration finds nothing.
+    #[test]
+    fn kr011_migrate_governed_then_roll_restart_and_reroll() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let _serial = crate::http::ontology_serial();
+        let dir = scratch("kr011");
+        let legacy = legacy_db(&dir);
+        let enc = loaded_enc(&dir, true);
+        assert_eq!(super::migrate_governed(&dir, &enc).unwrap(), 2);
+        {
+            let (k, _) = super::open_kernel(&dir, &enc, false, None).unwrap();
+            assert!(k.governed_ciphertext().unwrap().is_empty());
+            for ((koid, tenant), (_, ns)) in legacy.iter().zip(LEGACY_NS) {
+                // history is served as stored, never decrypted
+                let subj = aikoql_kernel::Subject::with_roles("system", &["admin"]).internal();
+                let head = k
+                    .history(subj, koid)
+                    .unwrap()
+                    .into_iter()
+                    .map(|(_, ko)| ko)
+                    .max_by_key(|ko| ko.version)
+                    .unwrap();
+                assert_eq!(head.version, 2, "one publication, never an in-place bump");
+                assert_eq!(
+                    head.properties.get("version"),
+                    Some(&aikoql_kernel::Value::Text("7".into())),
+                    "plaintext at rest"
+                );
+                let impacts = impacts_of(&k, koid);
+                assert_eq!(impacts.len(), 1, "{tenant:?}");
+                assert_eq!(
+                    impacts[0].properties.get("dependents_truncated"),
+                    Some(&aikoql_kernel::Value::Bool(true)),
+                    "the migration does not know the dependents"
+                );
+                let q = tenant_query(*tenant);
+                let (status, body) = rest(
+                    &k,
+                    &dir,
+                    "GET",
+                    &format!("/api/v1/ontology{q}"),
+                    serde_json::json!({}),
+                );
+                assert_eq!(status, "200 OK", "{body}");
+                assert_eq!(body["data"]["properties"]["version"], "7", "{body}");
+                let version = body["data"]["version"].as_u64().expect("a version");
+                assert_eq!(version, 2, "{body}");
+                let def = serde_json::json!({
+                    "namespace": ns, "version": "7",
+                    "classes": [{"name": "Thing"}, {"name": "More"}],
+                    "relationships": [], "mappings": [],
+                });
+                let (status, body) = rest(
+                    &k,
+                    &dir,
+                    "POST",
+                    &format!("/api/v1/ontology{q}"),
+                    serde_json::json!({"definition": def, "expected_version": version}),
+                );
+                assert_eq!(status, "200 OK", "a save naming GET's version: {body}");
+            }
+        }
+        assert_eq!(
+            super::roll_deks(&dir, &enc).unwrap(),
+            2,
+            "the two secrets only"
+        );
+        // a restart, then the roll again: it resumes the committed roll and finds nothing to move
+        assert_eq!(super::roll_deks(&dir, &enc).unwrap(), 0);
+        let (k, _) = super::open_kernel(&dir, &enc, false, None).unwrap();
+        for (koid, tenant) in &legacy {
+            let (status, body) = rest(
+                &k,
+                &dir,
+                "GET",
+                &format!("/api/v1/get/{}{}", koid.to_hex(), tenant_query(*tenant)),
+                serde_json::json!({}),
+            );
+            assert_eq!(status, "200 OK", "{body}");
+            assert_eq!(body["data"]["properties"]["version"], "7", "{body}");
+            assert_eq!(body["data"]["version"], 3, "migration + one save: {body}");
+        }
+        drop(k);
+        assert_eq!(super::migrate_governed(&dir, &enc).unwrap(), 0);
+    }
+
+    /// Without the decrypt-only setting the migration cannot read the legacy fields: it is
+    /// refused, naming the setting, and writes nothing.
+    #[test]
+    fn kr012_migrate_governed_without_legacy_decrypt_is_refused_by_name() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let dir = scratch("kr012");
+        let legacy = legacy_db(&dir);
+        let enc = loaded_enc(&dir, false);
+        let err = super::migrate_governed(&dir, &enc).expect_err("a migration with no key map");
+        assert!(
+            err.to_string().contains("[encryption.legacy_decrypt]"),
+            "{err}"
+        );
+        let (k, _) = super::open_kernel(&dir, &enc, false, None).unwrap();
+        assert_eq!(k.governed_ciphertext().unwrap().len(), 2);
+        for (koid, _) in &legacy {
+            assert!(impacts_of(&k, koid).is_empty(), "nothing was published");
+        }
+    }
+
+    /// Decrypt-only never encrypts: an ontology written while it is configured is stored as
+    /// plaintext, even through the legacy remember path.
+    #[test]
+    fn kr013_legacy_decrypt_never_encrypts_a_write() {
+        use aikoql_kernel::{Metadata, RememberRequest, Subject, Value};
+        let _guard = ENV_LOCK.lock().unwrap();
+        let dir = scratch("kr013");
+        let enc = loaded_enc(&dir, true);
+        let (k, _) = super::open_kernel(&dir, &enc, false, None).unwrap();
+        let legacy = k.clone_handle().with_ungoverned_ontology_writes(true);
+        let mut def = aikoql_kernel::OntologyDef {
+            namespace: "kr013".into(),
+            version: "7".into(),
+            ..Default::default()
+        };
+        def.classes.insert(
+            "Thing".into(),
+            aikoql_kernel::ClassDef {
+                name: "Thing".into(),
+                ..Default::default()
+            },
+        );
+        let mut req = RememberRequest::create(
+            Subject::with_roles("alice", &["admin"]),
+            Metadata {
+                type_name: aikoql_kernel::knowledge::ontology::ONTOLOGY_TYPE.into(),
+                tenant: None,
+                schema_version: 1,
+                tags: vec![],
+            },
+        );
+        req.properties = def.to_property_map();
+        let r = legacy.remember(req).unwrap();
+        let raw = k.raw_object_at(&r.koid, r.commit_ts).unwrap().unwrap();
+        assert_eq!(
+            raw.properties.get("version"),
+            Some(&Value::Text("7".into()))
+        );
+    }
+
     /// AG-31 — kr007: the install guards fail closed BEFORE any AWS call:
     /// no encryption config, a missing key file, and a key file that is
     /// already a KMS pointer.
