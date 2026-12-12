@@ -108,6 +108,22 @@ pub(crate) fn handle_message(
             return;
         }
     }
+    // a method whose scope is the session's (sub_scope) takes no tenant: naming another one is
+    // refused and audited, as koql/subscribe refuses it
+    if matches!(
+        method,
+        "resources/subscribe"
+            | "resources/unsubscribe"
+            | "notifications/subscribe"
+            | "notifications/unsubscribe"
+            | "notifications/ack"
+            | "koql/unsubscribe"
+    ) {
+        let params = msg.get("params").cloned().unwrap_or(J::Null);
+        if let Err(message) = crate::session::refuse_foreign_tenant(&params, session) {
+            return refuse_tenant(stdout, &id, &message, db_path, session, method);
+        }
+    }
     let mut out = stdout.lock().unwrap(); // justified: Mutex poison is unrecoverable
     match method {
         "initialize" => {
@@ -317,16 +333,47 @@ pub(crate) fn handle_message(
                     || params.get("roles").is_some()
                     || params.get("agent_id").is_some())
             {
+                let message = "TCP identity is server-assigned by --tcp-token; agent_id/tenant/roles cannot be set per session";
+                let (outcome, detail) = match params.get("tenant") {
+                    Some(t) => (
+                        "denied:tenant",
+                        format!(
+                            "INVALID_ARGUMENT: session/init named tenant {}",
+                            crate::session::shown_tenant(t.as_str())
+                        ),
+                    ),
+                    None => ("denied:identity", format!("INVALID_ARGUMENT: {message}")),
+                };
+                crate::audit::audit_log(db_path, &session.agent_id, method, outcome, &detail);
                 if let Some(id) = id {
                     write_frame(
                         &mut *out,
-                        crate::protocol::coded_err_frame(&id, -32602, crate::tool_registry::INVALID_ARGUMENT,
-                            "TCP identity is server-assigned by --tcp-token; agent_id/tenant/roles cannot be set per session"),
+                        crate::protocol::coded_err_frame(
+                            &id,
+                            -32602,
+                            crate::tool_registry::INVALID_ARGUMENT,
+                            message,
+                        ),
                     );
                 }
             } else {
                 let frame = match tool_session_init(&params, session) {
                     Ok(resp) => json!({"jsonrpc":"2.0","id":id.clone(),"result":resp}),
+                    Err(e) if crate::session::reject_empty_run_id(&params).is_err() => {
+                        crate::audit::audit_log(
+                            db_path,
+                            &session.agent_id,
+                            method,
+                            "denied:run_id",
+                            &format!("INVALID_ARGUMENT: {e}"),
+                        );
+                        crate::protocol::coded_err_frame(
+                            id.as_ref().unwrap_or(&J::Null),
+                            -32602,
+                            crate::tool_registry::INVALID_ARGUMENT,
+                            &e,
+                        )
+                    }
                     Err(e) => crate::protocol::coded_err_frame(
                         id.as_ref().unwrap_or(&J::Null),
                         -32602,

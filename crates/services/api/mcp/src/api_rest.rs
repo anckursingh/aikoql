@@ -66,7 +66,14 @@ pub fn route_v1(
     }
 
     // the tenant a call names is checked against the signed-in user before any route runs
-    let tenant = match tenant_gate(method, path, &folded_body, token.as_deref(), sessions) {
+    let tenant = match tenant_gate(
+        method,
+        path,
+        &folded_body,
+        token.as_deref(),
+        sessions,
+        db_path,
+    ) {
         Ok(t) => t,
         Err((code, body)) => return json_response(code, &body),
     };
@@ -1356,6 +1363,7 @@ pub(crate) fn tenant_gate(
     body: &str,
     token: Option<&str>,
     sessions: &Mutex<HashMap<String, crate::HttpSession>>,
+    db_path: &str,
 ) -> Result<Option<String>, (u16, J)> {
     let body: J = serde_json::from_str(body).unwrap_or(J::Null);
     let tenant = requested_tenant(method, path, &body).map_err(|e| (400, json!({ "error": e })))?;
@@ -1365,6 +1373,15 @@ pub(crate) fn tenant_gate(
             TenantAccess::Only(ts) => ts.contains(t),
         };
         if !allowed {
+            // justified: Mutex poison is unrecoverable
+            let user = token
+                .and_then(|t| sessions.lock().unwrap().get(t).map(|s| s.username.clone()))
+                .unwrap_or_default();
+            let detail = format!(
+                "403: tenant {} not allowed",
+                crate::session::shown_tenant(Some(t))
+            );
+            crate::audit::audit_log(db_path, &user, "rest", "denied:tenant", &detail);
             return Err((403, json!({"error": "tenant not allowed"})));
         }
     }
@@ -3355,6 +3372,11 @@ mod tests {
 
     #[test]
     fn the_tenant_gate_reads_every_request_one_way_and_tools_get_what_it_checked() {
+        // the refusals are audited: into a scratch log, removed at the end
+        let audit_db = std::env::temp_dir()
+            .join(format!("tenant-gate-fuzz-{}", std::process::id()))
+            .to_string_lossy()
+            .to_string();
         let sessions = Mutex::new(HashMap::new());
         for (tok, role) in [("adm", "admin"), ("vw", "viewer")] {
             sessions.lock().unwrap().insert(
@@ -3403,7 +3425,8 @@ mod tests {
                     w => w,
                 };
                 // GET: the query string, read exactly as the reference reads it
-                let got = tenant_gate("GET", &path, "", Some(tok), &sessions).map_err(|e| e.0);
+                let got =
+                    tenant_gate("GET", &path, "", Some(tok), &sessions, &audit_db).map_err(|e| e.0);
                 assert_eq!(
                     got,
                     decide(oracle_get(&path)),
@@ -3422,12 +3445,13 @@ mod tests {
                     &body,
                     Some(tok),
                     &sessions,
+                    &audit_db,
                 )
                 .map_err(|e| e.0);
                 assert_eq!(got, decide(want), "seed {seed} {tok} POST {body}");
                 if oracle_get(&path) != Ok(None) {
-                    let got =
-                        tenant_gate("POST", &path, &body, Some(tok), &sessions).map_err(|e| e.0);
+                    let got = tenant_gate("POST", &path, &body, Some(tok), &sessions, &audit_db)
+                        .map_err(|e| e.0);
                     assert_eq!(got, Err(400), "seed {seed} {tok} POST with a query tenant");
                 }
                 // whatever passed is exactly what the tool reads
@@ -3442,6 +3466,7 @@ mod tests {
                 }
             }
         }
+        let _ = std::fs::remove_file(crate::audit::audit_log_path(&audit_db));
     }
 
     // ---- source schema discovery routes ----

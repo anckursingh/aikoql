@@ -36,8 +36,19 @@ pub(crate) fn audit_log_path(db_path: &str) -> String {
     format!("{db_path}.audit.log")
 }
 
-/// Append a JSON line to the audit log.
+/// Plain caller text that an audit line or a refusal may repeat: 1 to 64 chars of
+/// `[A-Za-z0-9_:.-]`. Anything else is the caller's own text and is never written back.
+pub(crate) fn plain(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_:.-".contains(&b))
+}
+
+/// Append a JSON line to the audit log. A `tool` label that is not [`plain`] (a tools/call name is
+/// the caller's text, checked after the tenant) is recorded as `<invalid>`.
 pub(crate) fn audit_log(db_path: &str, agent_id: &str, tool: &str, outcome: &str, detail: &str) {
+    let tool = if plain(tool) { tool } else { "<invalid>" };
     let log_path = audit_log_path(db_path);
     let ts = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

@@ -241,6 +241,7 @@ pub(crate) fn identity_json(session: &McpSession) -> J {
 }
 
 pub(crate) fn tool_session_init(args: &J, session: &mut McpSession) -> Result<J, String> {
+    reject_empty_run_id(args)?;
     reject_empty_tenant(args)?;
     if session.trust_mode == TrustMode::Tcp {
         // PRR-2: TCP identity is server-assigned from --tcp-token. On the
@@ -292,6 +293,14 @@ pub(crate) fn tool_session_init(args: &J, session: &mut McpSession) -> Result<J,
         "established": true,
         "note": "Session identity established. Subsequent tool calls in this connection inherit this context."
     }))
+}
+
+/// An empty run_id is refused, as an empty tenant is: it would scope nothing.
+pub(crate) fn reject_empty_run_id(args: &J) -> Result<(), String> {
+    if args.get("run_id").and_then(J::as_str) == Some("") {
+        return Err("invalid run_id: must be a non-empty string when provided".into());
+    }
+    Ok(())
 }
 
 /// P2c (P3-009 LOW): a tenant that is present but empty is an invisible
@@ -402,12 +411,13 @@ pub(crate) fn refuse_foreign_tenant(args: &J, session: &McpSession) -> Result<()
 }
 
 /// The tenant a network call names that is not its token's (any non-null `tenant` other than the
-/// session's, in the arguments, a batch operation or a txn_stage `op`), as the caller wrote it,
-/// cut to 64 chars. Depth is bounded by serde_json's nesting limit (128).
-fn foreign_tenant(args: &J, session: &McpSession) -> Option<String> {
+/// session's, in the arguments, a batch operation or a txn_stage `op`): the name when it is
+/// plain (see [`crate::audit::plain`]), else `<not plain>` — a refusal and its audit line never
+/// repeat the caller's raw text. Depth is bounded by serde_json's nesting limit (128).
+pub(crate) fn foreign_tenant(args: &J, session: &McpSession) -> Option<String> {
     if let Some(t) = args.get("tenant").filter(|t| !t.is_null()) {
         if t.as_str().is_none() || t.as_str() != session.tenant.as_deref() {
-            return Some(t.to_string().chars().take(64).collect());
+            return Some(shown_tenant(t.as_str()));
         }
     }
     if let Some(op) = args.get("op").filter(|op| op.is_object()) {
@@ -418,6 +428,13 @@ fn foreign_tenant(args: &J, session: &McpSession) -> Option<String> {
     args.get("operations")
         .and_then(J::as_array)
         .and_then(|ops| ops.iter().find_map(|op| foreign_tenant(op, session)))
+}
+
+/// A tenant as a refusal or an audit line may show it: the name when plain, else `<not plain>`.
+pub(crate) fn shown_tenant(t: Option<&str>) -> String {
+    t.filter(|t| crate::audit::plain(t))
+        .unwrap_or("<not plain>")
+        .to_string()
 }
 
 /// Is the caller the platform's own view: an admin, or the local operator (no roles, and not a

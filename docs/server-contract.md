@@ -45,7 +45,9 @@ aikoql serve <db-path> \
   `tenant`, `roles` and `identity_source` (`token` on a network session: the
   identity its token maps to, which no request can change, so a `session/init`
   naming a tenant, roles or an agent is refused -32602 `INVALID_ARGUMENT`;
-  `client` over stdio, set by the caller).
+  `client` over stdio, set by the caller). A `run_id` that is `""` is refused
+  -32602 `INVALID_ARGUMENT` on every transport, as an empty tenant is; each
+  refusal is audited once (see error-codes.md, Audit lines).
 
 ### Session identity in the SDKs
 

@@ -1714,7 +1714,7 @@ pub(crate) fn handle_http(
 
     let mut set_cookie: Option<String> = None;
     let legacy_tenant = if legacy_read(route) {
-        api_rest::tenant_gate(method, path, &body_str, token.as_deref(), sessions)
+        api_rest::tenant_gate(method, path, &body_str, token.as_deref(), sessions, db_path)
     } else {
         Ok(None)
     };
