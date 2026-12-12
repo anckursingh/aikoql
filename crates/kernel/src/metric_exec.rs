@@ -11,7 +11,7 @@ use crate::knowledge::governance::policy_digest;
 use crate::knowledge::kom::{Direction, KnowledgeObject, PropertyMap, KOID};
 use crate::knowledge::metric::{CmpOp, Literal, MetricExpr};
 use crate::knowledge::metric_eval::{
-    bucket, prepare, EvalEnv, EvalError, MetricRow, MetricValue, TimeZones,
+    bucket, parse_date, prepare, EvalEnv, EvalError, MetricRow, MetricValue, TimeZones,
 };
 use crate::knowledge::metric_plan::{hidden, BasePlan, FilterOp, Finding, MetricPlan, PlanBody};
 use crate::knowledge::ontology::OntologyDef;
@@ -24,7 +24,8 @@ use std::collections::{BTreeMap, HashMap};
 /// Limits one metric query runs under. Each is a typed refusal naming the limit, never a value.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Limits {
-    /// Objects read: grain rows, join targets and rate rows together.
+    /// Rows read: grain and rate rows the caller is shown, and each join target its rows
+    /// name, together. Rows the caller may not read are not counted.
     pub max_rows_read: usize,
 }
 
@@ -93,17 +94,15 @@ pub fn run(
         .filter(|m| policy_digest(&m.to_value()) == plan.digest)
         .ok_or_else(|| ExecError::Invalid("the plan is not of this ontology's metric".into()))?;
 
-    // rows are read as the caller pinned to the question's tenant (the kernel's tenant door);
-    // a caller scoped to another tenant may not name this one
+    // the tenant only narrows what the caller may already read: rows are read as the caller
+    // (the kernel's tenant rules decide), then kept only in this tenant. A caller scoped to
+    // another tenant may not name this one.
     let tenant = match (subject.tenant.as_deref(), tenant) {
         (Some(s), Some(t)) if s != t => {
             return Err(ExecError::Invalid("the tenant is not the caller's".into()))
         }
         (s, t) => t.or(s),
     };
-    let mut scoped = subject.clone();
-    scoped.tenant = tenant.map(String::from);
-    let subject = &scoped;
     // authorize on the plan's columns before any row is read
     let mut masks = HashMap::new();
     for c in base.containers.values().flatten() {
@@ -118,7 +117,8 @@ pub fn run(
         return Err(ExecError::Refused(refused));
     }
 
-    // question filters and the time window are filters of the metric, so they type-check
+    // question filters and the time window are filters of the metric, so they type-check.
+    // shortcut: clones the ontology and re-checks it per query; cache per digest if it shows
     let mut def2 = def.clone();
     let m2 = def2
         .metrics
@@ -145,7 +145,7 @@ pub fn run(
         for (bound, op) in [(&w.from, CmpOp::Ge), (&w.to, CmpOp::Lt)] {
             let Some(b) = bound else { continue };
             // a YYYY-MM-DD bound is a local date in the metric's zone, anything else an instant
-            m2.filters.push(if b.len() == 10 {
+            m2.filters.push(if parse_date(b).is_some() {
                 compare(
                     op,
                     MetricExpr::Call {
@@ -343,13 +343,20 @@ impl Reader<'_> {
         let mut out = Vec::new();
         for c in self.base.containers.get(class).into_iter().flatten() {
             let koids = self.k.type_koids(c).map_err(ExecError::Kernel)?;
-            // refused before the objects are read
-            self.charge(koids.len())?;
-            let objects = self
-                .k
-                .scan_by_type_range_at(self.subject, c, &koids, self.snapshot)
-                .map_err(ExecError::Kernel)?;
-            out.extend(objects.into_iter().filter_map(|ko| self.columns(c, ko)));
+            // only rows the caller is shown count, so a refusal says nothing of anyone else's;
+            // reading in chunks keeps what is held past the limit to one chunk
+            for chunk in koids.chunks(256) {
+                let objects = self
+                    .k
+                    .scan_by_type_range_at(self.subject, c, chunk, self.snapshot)
+                    .map_err(ExecError::Kernel)?;
+                for ko in objects {
+                    if let Some(row) = self.columns(c, ko) {
+                        self.charge(1)?;
+                        out.push(row);
+                    }
+                }
+            }
         }
         Ok(out)
     }
