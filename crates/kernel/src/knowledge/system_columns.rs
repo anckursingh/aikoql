@@ -205,12 +205,20 @@ mod tests {
                 &["imported", "source:mongodb"],
                 &["_id", "_ts", "kind"],
             ),
-            // a native object's own `labels` and `source` are business
+            // a native object's own `labels`, `source` and `_draft` are business
             ko("Note", &[], &["labels", "source", "_draft"]),
         ];
         let (def, excluded) = discover_ontology_with(&kos, &|_, _| false);
         let pd = &def.property_defs;
-        for kept in ["district_code", "name", "_id", "kind", "labels", "source"] {
+        for kept in [
+            "district_code",
+            "name",
+            "_id",
+            "kind",
+            "labels",
+            "source",
+            "_draft",
+        ] {
             assert!(pd.contains_key(kept), "{kept} must stay a candidate");
         }
         for gone in [
@@ -218,7 +226,6 @@ mod tests {
             "_source_record_hash",
             "rel:KNOWS",
             "_ts",
-            "_draft",
         ] {
             assert!(!pd.contains_key(gone), "{gone} must not be a candidate");
         }
@@ -231,7 +238,6 @@ mod tests {
             // ordered by source kind, type, property
             vec![
                 ("events", "_ts", "reserved_prefix"),
-                ("Note", "_draft", "reserved_prefix"),
                 ("Person", "labels", "importer_added"),
                 ("Person", "rel:KNOWS", "importer_added"),
                 ("raw:district", "_source_record_hash", "reserved_prefix"),
@@ -241,7 +247,7 @@ mod tests {
         let sources: Vec<&str> = excluded.iter().map(|e| e.source.as_str()).collect();
         assert_eq!(
             sources,
-            ["mongodb", "native", "neo4j", "neo4j", "postgres", "postgres"]
+            ["mongodb", "neo4j", "neo4j", "postgres", "postgres"]
         );
         // the plain entry point is the same rule with nothing re-admitted
         assert_eq!(discover_ontology(&kos).property_defs, def.property_defs);
@@ -260,6 +266,67 @@ mod tests {
         assert!(!def.property_defs.contains_key("_source_row_number"));
         assert_eq!(excluded.len(), 1);
         assert_eq!(excluded[0].field, "_source_row_number");
+    }
+
+    /// A property the owner wrote with `remember` is their data, whatever its name: the prefix
+    /// rule is about what a loader put into a source, so it applies to imported objects only.
+    #[test]
+    fn a005_native_objects_keep_their_own_underscore_properties() {
+        let kos = vec![
+            ko("Note", &[], &["_foo", "name"]),
+            // a kind tag without `imported` is the owner's own tag, not an import
+            ko("Memo", &["source:sqlite"], &["_bar"]),
+            ko(
+                "crm:customers",
+                &["imported", "source:sqlite", "src:crm"],
+                &["_source_row_number", "name"],
+            ),
+        ];
+        let (def, excluded) = discover_ontology_with(&kos, &|_, _| false);
+        for kept in ["_foo", "_bar", "name"] {
+            assert!(
+                def.property_defs.contains_key(kept),
+                "{kept} is the owner's"
+            );
+        }
+        assert!(!def.property_defs.contains_key("_source_row_number"));
+        let fields: Vec<&str> = excluded.iter().map(|e| e.field.as_str()).collect();
+        assert_eq!(fields, ["_source_row_number"]);
+    }
+
+    /// `excluded[].source` names the configured source an object was imported through (the
+    /// importer's `src:<name>` tag, the instance `find_source` looks up), and falls back to the
+    /// source kind only for an import with no configured source (a CLI import).
+    #[test]
+    fn a005_excluded_source_names_the_configured_source_else_the_kind() {
+        let kos = vec![
+            ko(
+                "crm:customers",
+                &["imported", "source:sqlite", "src:crm"],
+                &["_source_row_number", "name"],
+            ),
+            ko("raw", &["imported", "source:postgres"], &["_load_ts", "id"]),
+            ko(
+                "Person",
+                &["imported", "source:neo4j", "src:graph"],
+                &["labels", "name"],
+            ),
+        ];
+        let (_, excluded) = discover_ontology_with(&kos, &|_, _| false);
+        let got: std::collections::BTreeSet<(&str, &str)> = excluded
+            .iter()
+            .map(|e| (e.container.as_str(), e.source.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("Person", "graph"),
+                ("crm:customers", "crm"),
+                ("raw", "postgres")
+            ]
+            .into_iter()
+            .collect()
+        );
     }
 
     /// Seeded: hostile names (control characters, look-alikes, case variants, colliding
@@ -313,8 +380,9 @@ mod tests {
                     .iter()
                     .find_map(|t| t.strip_prefix("source:"));
                 for p in k.properties.keys() {
+                    let imported = k.metadata.tags.iter().any(|t| t == "imported");
                     let out = importer_added(&k.metadata.tags, p)
-                        .or_else(|| reserved(p, kind.unwrap_or("native")));
+                        .or_else(|| reserved(p, kind.unwrap_or("native")).filter(|_| imported));
                     if let Some(r) = out {
                         want_out.insert((k.metadata.type_name.clone(), p.clone(), r));
                     }

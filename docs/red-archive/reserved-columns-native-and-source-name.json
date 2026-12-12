@@ -1,0 +1,8 @@
+{
+  "id": "reserved-columns-native-and-source-name",
+  "pre_fix_commit": "28152f3b",
+  "command": "bash -c cargo test -p aikoql-kernel --lib system_columns",
+  "captured_at": "2026-12-12T08:30:53Z",
+  "captured_head": "28152f3b20af77201c6ec5b43e7505f7fc9a6df0",
+  "exit_code": 101
+}
