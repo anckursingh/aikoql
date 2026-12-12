@@ -1760,6 +1760,29 @@ fn two_rows_on_an_account_s_latest_date_are_an_error_naming_no_value() {
 }
 
 #[test]
+fn two_instants_on_one_day_are_ordered_by_the_instant_and_only_the_same_instant_ties() {
+    let k = mk();
+    let c = put(&k, "shop:customer", None, &[("region", text("EU"))], &[]);
+    let d = balance_def_at_instants();
+    // inserted latest-first, so the pick cannot ride on load order
+    balance(&k, Some("A1"), c, "2026-02-10T10:00:00Z", "20.00");
+    balance(&k, Some("A1"), c, "2026-02-10T09:00:00Z", "10.00");
+    balance(&k, Some("A2"), c, "2026-02-11T09:00:00.000000002Z", "7.00");
+    balance(&k, Some("A2"), c, "2026-02-11T09:00:00.000000001Z", "5.00");
+    for metric in ["closing", "closing_cf"] {
+        let a = on_balances(&k, &d, &monthly(metric, &[], None)).unwrap();
+        assert_eq!(table(&a), pairs(&[("2026-02-01", "27.00")]), "{metric}");
+    }
+    balance(&k, Some("A3"), c, "2026-02-12T08:00:00Z", "1.00");
+    balance(&k, Some("A3"), c, "2026-02-12T08:00:00Z", "2.00");
+    let err = on_balances(&k, &d, &monthly("closing", &[], None)).unwrap_err();
+    assert!(
+        matches!(&err, ExecError::SemiAdditiveTie { at } if at == "Balance.as_of"),
+        "{err:?}"
+    );
+}
+
+#[test]
 fn a_row_with_no_entity_is_an_error() {
     let k = mk();
     let c = put(&k, "shop:customer", None, &[("region", text("EU"))], &[]);
