@@ -159,6 +159,115 @@ fn pairs(xs: &[(&str, &str)]) -> Vec<(String, String)> {
         .collect()
 }
 
+/// A plan is the one the ontology gives for its question, or it does not run: each section of a
+/// real plan edited in place, the metric id and digest kept, is refused as invalid before any
+/// row is read (a zero row budget would refuse a read as rows_read instead).
+#[test]
+fn a_plan_edited_after_planning_is_refused_before_any_read() {
+    use aikoql_kernel::knowledge::metric_plan::{Join, PlanBody};
+    let k = mk();
+    shop_data(&k, None);
+    let q = ask("revenue", &["region"]);
+    let good = planned(&q);
+    let mut other_q = ask("revenue", &["region"]);
+    other_q.filters = vec![QuestionFilter {
+        dimension: "region".into(),
+        op: FilterOp::Eq,
+        value: Literal::Text("EU".into()),
+    }];
+    other_q.time = Some(TimeWindow {
+        grain: Some("month".into()),
+        ..Default::default()
+    });
+    let other = planned(&other_q);
+    let edits: Vec<(&str, Box<dyn Fn(&mut MetricPlan)>)> = vec![
+        ("group_by", Box::new(|p| p.group_by.clear())),
+        ("filters", Box::new(|p| p.filters = other.filters.clone())),
+        ("time", Box::new(|p| p.time = other.time.clone())),
+        (
+            "containers",
+            Box::new(|p| {
+                if let PlanBody::Base(b) = &mut p.body {
+                    for cs in b.containers.values_mut() {
+                        *cs = vec!["shop:orderline".into()];
+                    }
+                }
+            }),
+        ),
+        (
+            "columns",
+            Box::new(|p| {
+                if let PlanBody::Base(b) = &mut p.body {
+                    for cols in b.columns.values_mut() {
+                        for stored in cols.values_mut() {
+                            *stored = "status".into();
+                        }
+                    }
+                }
+            }),
+        ),
+        (
+            "joins",
+            Box::new(|p| {
+                if let PlanBody::Base(b) = &mut p.body {
+                    b.joins.push(Join {
+                        from: "Order".into(),
+                        relationship: "placed_by".into(),
+                        to: "Order".into(),
+                    });
+                }
+            }),
+        ),
+        (
+            "reads",
+            Box::new(|p| {
+                if let PlanBody::Base(b) = &mut p.body {
+                    b.reads
+                        .entry("Order".into())
+                        .or_default()
+                        .insert("status".into());
+                }
+            }),
+        ),
+        (
+            "rates",
+            Box::new(|p| {
+                if let PlanBody::Base(b) = &mut p.body {
+                    b.rates
+                        .entry("Order".into())
+                        .or_default()
+                        .insert("status".into());
+                }
+            }),
+        ),
+        (
+            "link_columns",
+            Box::new(|p| {
+                if let PlanBody::Base(b) = &mut p.body {
+                    b.link_columns.clear();
+                }
+            }),
+        ),
+    ];
+    let mut ctx = Context::default();
+    ctx.limits.max_rows_read = 0;
+    for (section, edit) in &edits {
+        let mut forged = good.clone();
+        edit(&mut forged);
+        assert_ne!(forged, good, "{section}: the edit changed nothing");
+        assert_eq!(
+            (forged.metric.as_str(), forged.digest.as_str()),
+            (good.metric.as_str(), good.digest.as_str())
+        );
+        match run(&k, &alice(), None, &shop_b(), &forged, &ctx) {
+            Err(ExecError::Invalid(_)) => {}
+            other => panic!("{section}: {other:?}"),
+        }
+    }
+    // the unedited plan still runs
+    assert!(exec(&k, &q).is_ok());
+}
+
 #[test]
 fn revenue_by_region_keeps_a_row_with_no_edge_under_a_null_region() {
     let k = mk();
