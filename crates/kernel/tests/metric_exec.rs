@@ -6,9 +6,12 @@
 mod ontology_shop;
 
 use aikoql_kernel::knowledge::metric::{AggFunc, Literal};
+use aikoql_kernel::knowledge::metric_plan::Finding;
 use aikoql_kernel::knowledge::metric_plan::{plan, Category, FilterOp, QuestionFilter, TimeWindow};
 use aikoql_kernel::knowledge::metric_plan::{MetricPlan, Question};
-use aikoql_kernel::metric_exec::{run, Answer, Context, ExecError, Limits, Provenance};
+use aikoql_kernel::metric_exec::{
+    answerable, query, run, Answer, Context, ExecError, Limits, Provenance,
+};
 use aikoql_kernel::*;
 use ontology_shop::{agg, class, dimension, mapping, metric, prop, shop_b};
 use std::sync::Arc;
@@ -1262,4 +1265,178 @@ fn a_derived_metric_holds_its_parts_answers_and_join_targets_until_they_are_comb
     let bytes = |metric: &str| exec(&k, &ask(metric, &["region"])).unwrap().usage.bytes;
     // while order_count runs, revenue's answer and the customers both read are still held
     assert!(bytes("aov") > bytes("revenue").max(bytes("order_count")));
+}
+
+// ---- C6 answerability: one check before any run -------------------------------------------------
+
+fn hide_amount(k: &Kernel) {
+    let mut req = RememberRequest::create(
+        Subject::with_roles("root", &["admin"]),
+        Metadata {
+            type_name: "aikoql:policy".into(),
+            tenant: None,
+            schema_version: 1,
+            tags: vec![],
+        },
+    );
+    for (key, v) in [
+        ("name", text("hide-amount")),
+        ("effect", text("deny")),
+        ("principal", text("alice")),
+        ("action", text("read")),
+        ("resource_type", text("shop:order")),
+        ("properties", Value::List(vec![text("amount")])),
+    ] {
+        req.properties.insert(key.into(), v);
+    }
+    k.remember(req).unwrap();
+}
+
+fn findings_of(r: Result<impl std::fmt::Debug, ExecError>) -> Vec<Finding> {
+    match r {
+        Err(ExecError::Refused(f)) => f,
+        other => panic!("not refused: {other:?}"),
+    }
+}
+
+#[test]
+fn answerable_and_query_agree_on_every_question() {
+    let questions = [
+        ask("revenue", &[]),
+        ask("revenue", &["region"]),
+        ask("aov", &[]),
+        ask("profit", &["planet"]),
+        ask("revenue", &["sku"]),
+        ask("revenue", &["segment"]),
+    ];
+    for hidden in [false, true] {
+        let k = mk();
+        shop_data(&k, None);
+        if hidden {
+            hide_amount(&k);
+        }
+        for q in &questions {
+            let ctx = Context::default();
+            let a = answerable(&k, &alice(), None, &shop_b(), q, &ctx);
+            let r = query(&k, &alice(), None, &shop_b(), q, &ctx);
+            match (&a, &r) {
+                (Ok(p), Ok(_)) => assert_eq!(p, &plan(&shop_b(), q).unwrap()),
+                (Err(ExecError::Refused(x)), Err(ExecError::Refused(y))) => assert_eq!(x, y),
+                _ => panic!("{q:?} hidden={hidden}: answerable {a:?} but query {r:?}"),
+            }
+        }
+    }
+}
+
+#[test]
+fn answerable_refuses_a_hidden_column_without_reading_a_row() {
+    let k = mk();
+    shop_data(&k, None);
+    hide_amount(&k);
+    let f = findings_of(answerable(
+        &k,
+        &alice(),
+        None,
+        &shop_b(),
+        &ask("revenue", &[]),
+        &Context::default(),
+    ));
+    assert_eq!(f.len(), 1, "{f:?}");
+    assert_eq!(f[0].category, Category::SourceInaccessible);
+}
+
+#[test]
+fn answerable_applies_the_same_tenant_rule_as_run() {
+    let k = mk();
+    shop_data(&k, Some("acme"));
+    let scoped = Subject::in_tenant(alice(), "acme");
+    let q = ask("revenue", &[]);
+    let ctx = Context::default();
+    assert!(matches!(
+        answerable(&k, &scoped, Some("globex"), &shop_b(), &q, &ctx),
+        Err(ExecError::Invalid(_))
+    ));
+    assert!(answerable(&k, &scoped, Some("acme"), &shop_b(), &q, &ctx).is_ok());
+    assert!(answerable(&k, &scoped, None, &shop_b(), &q, &ctx).is_ok());
+}
+
+#[test]
+fn a_malformed_question_is_invalid_not_a_category() {
+    let k = mk();
+    let r = answerable(
+        &k,
+        &alice(),
+        None,
+        &shop_b(),
+        &ask("", &[]),
+        &Context::default(),
+    );
+    assert!(matches!(r, Err(ExecError::Invalid(_))), "{r:?}");
+}
+
+#[test]
+fn a_budget_the_question_exceeds_is_evidence_insufficient() {
+    let k = mk();
+    shop_data(&k, None);
+    let ctx = Context {
+        limits: Limits {
+            max_rows_read: 3,
+            ..Limits::default()
+        },
+        ..Default::default()
+    };
+    let err = query(&k, &alice(), None, &shop_b(), &ask("revenue", &[]), &ctx).unwrap_err();
+    assert!(matches!(err, ExecError::RowsRead { limit: 3 }), "{err:?}");
+    let f = err.findings();
+    assert_eq!(f.len(), 1, "{f:?}");
+    assert_eq!(f[0].category, Category::EvidenceInsufficient);
+    // every budget is this category; nothing else is
+    for e in [
+        ExecError::RowsRead { limit: 1 },
+        ExecError::GroupRows { limit: 1 },
+        ExecError::Groups { limit: 1 },
+        ExecError::Bytes { limit: 1 },
+        ExecError::Deadline { limit_ms: 1 },
+    ] {
+        let f = e.findings();
+        assert_eq!(f.len(), 1, "{e:?}");
+        assert_eq!(f[0].category, Category::EvidenceInsufficient, "{e:?}");
+    }
+    for e in [ExecError::Invalid("x".into()), ExecError::Unsupported("x")] {
+        assert!(e.findings().is_empty(), "{e:?}");
+    }
+}
+
+#[test]
+fn a_semi_additive_metric_is_not_summed_before_it_is_supported() {
+    let k = mk();
+    shop_data(&k, None);
+    let mut d = shop_b();
+    d.metrics[0].aggregation = Some(Aggregation::SemiAdditive {
+        non_additive_over: vec!["region".into()],
+    });
+    let mut q = ask("revenue", &[]);
+    q.time = Some(TimeWindow {
+        grain: Some("month".into()),
+        ..Default::default()
+    });
+    let p = plan(&d, &q).unwrap();
+    let r = run(&k, &alice(), None, &d, &p, &Context::default());
+    assert!(matches!(r, Err(ExecError::Unsupported(_))), "{r:?}");
+}
+
+#[test]
+fn a_mapped_class_with_no_rows_answers_its_on_empty() {
+    let k = mk();
+    let a = query(
+        &k,
+        &alice(),
+        None,
+        &shop_b(),
+        &ask("revenue", &[]),
+        &Context::default(),
+    )
+    .unwrap();
+    assert_eq!(a.groups.len(), 1, "{:?}", a.groups);
+    assert_eq!(a.usage.rows_read, 0);
 }

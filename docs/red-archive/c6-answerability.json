@@ -1,0 +1,8 @@
+{
+  "id": "c6-answerability",
+  "pre_fix_commit": "e300d1610cb1f543e5e121e3503d3888fc751945",
+  "command": "bash -c CARGO_INCREMENTAL=0 cargo test -q --no-fail-fast -p aikoql-kernel --test metric_exec --test metric_plan",
+  "captured_at": "2026-12-12T08:19:30Z",
+  "captured_head": "e300d1610cb1f543e5e121e3503d3888fc751945",
+  "exit_code": 101
+}

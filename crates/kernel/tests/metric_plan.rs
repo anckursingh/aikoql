@@ -792,3 +792,86 @@ fn parts_timed_differently_cannot_answer_a_question_about_time() {
     // with no time in the question, how the parts are timed does not matter
     assert!(plan(&d, &ask("aov", &[])).is_ok());
 }
+
+// ---- C6 answerability: every category that applies ---------------------------------------------
+
+fn semi_additive_revenue() -> OntologyDef {
+    let mut d = shop_b();
+    d.metrics[0].aggregation = Some(Aggregation::SemiAdditive {
+        non_additive_over: vec!["region".into()],
+    });
+    d
+}
+
+#[test]
+fn a_semi_additive_metric_needs_a_time_grain() {
+    let d = semi_additive_revenue();
+    assert_eq!(
+        categories(plan(&d, &ask("revenue", &[]))),
+        BTreeSet::from([Category::TimeRangeUnsupported])
+    );
+    let mut windowed = ask("revenue", &[]);
+    windowed.time = Some(TimeWindow {
+        from: Some("2026-01-01".into()),
+        to: Some("2026-02-01".into()),
+        grain: None,
+    });
+    assert_eq!(
+        categories(plan(&d, &windowed)),
+        BTreeSet::from([Category::TimeRangeUnsupported]),
+        "a window without a grain still sums across time"
+    );
+    let mut monthly = ask("revenue", &[]);
+    monthly.time = Some(TimeWindow {
+        grain: Some("month".into()),
+        ..Default::default()
+    });
+    assert!(plan(&d, &monthly).is_ok(), "{:?}", plan(&d, &monthly));
+}
+
+#[test]
+fn a_metric_that_does_not_resolve_still_reports_the_dimensions_it_cannot_find() {
+    let mut d = shop_b();
+    let sales = aikoql_kernel::TermAlias {
+        text: "sales".into(),
+        locale: None,
+        preferred: false,
+        source: None,
+    };
+    d.metrics[0].aliases = vec![sales.clone()];
+    d.metrics[1].aliases = vec![sales];
+    assert_eq!(
+        categories(plan(&d, &ask("sales", &["planet"]))),
+        BTreeSet::from([Category::Ambiguous, Category::ConceptAbsent])
+    );
+    let r = refused(plan(&d, &ask("profit", &["planet", "moon"])));
+    assert_eq!(r.len(), 3, "the metric and both dimensions: {r:?}");
+    assert!(
+        r.iter().all(|(c, _)| *c == Category::ConceptAbsent),
+        "{r:?}"
+    );
+    // a known dimension is not reported against a metric that does not resolve
+    let r = refused(plan(&d, &ask("profit", &["region"])));
+    assert_eq!(r.len(), 1, "{r:?}");
+}
+
+#[test]
+fn every_category_that_applies_is_reported_together() {
+    let mut d = shop_b();
+    d.metrics[0].status = DefinitionStatus::Draft;
+    d.metrics[0].time = None;
+    let mut q = ask("revenue", &["sku", "planet", "segment"]);
+    q.time = Some(TimeWindow {
+        grain: Some("month".into()),
+        ..Default::default()
+    });
+    assert_eq!(
+        categories(plan(&d, &q)),
+        BTreeSet::from([
+            Category::ConceptAbsent,
+            Category::MetricUndefined,
+            Category::RelationshipMissing,
+            Category::TimeRangeUnsupported,
+        ])
+    );
+}

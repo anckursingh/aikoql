@@ -14,7 +14,9 @@ use crate::knowledge::metric_eval::{
     bucket, parse_date, prepare, prepare_derived, EvalEnv, EvalError, EvalWarning, MetricRow,
     MetricValue, Prepared, TimeZones,
 };
-use crate::knowledge::metric_plan::{hidden, BasePlan, FilterOp, Finding, MetricPlan, PlanBody};
+use crate::knowledge::metric_plan::{
+    hidden, BasePlan, FilterOp, Finding, MetricPlan, PlanBody, Question,
+};
 use crate::knowledge::ontology::OntologyDef;
 use crate::transaction::kernel::{Clock, Kernel};
 use crate::KError;
@@ -164,6 +166,37 @@ pub enum ExecError {
 }
 
 /// Run `plan` (planned against `def`) for `subject` in `tenant`.
+impl ExecError {
+    /// The answerability findings this error stands for (RED stub).
+    pub fn findings(&self) -> Vec<Finding> {
+        Vec::new()
+    }
+}
+
+/// The check `query` runs first (RED stub).
+pub fn answerable(
+    _k: &Kernel,
+    _subject: &Subject,
+    _tenant: Option<&str>,
+    _def: &OntologyDef,
+    _q: &Question,
+    _ctx: &Context,
+) -> Result<MetricPlan, ExecError> {
+    Err(ExecError::Unsupported("answerable"))
+}
+
+/// Plan, check and run one question (RED stub).
+pub fn query(
+    _k: &Kernel,
+    _subject: &Subject,
+    _tenant: Option<&str>,
+    _def: &OntologyDef,
+    _q: &Question,
+    _ctx: &Context,
+) -> Result<Answer, ExecError> {
+    Err(ExecError::Unsupported("query"))
+}
+
 pub fn run(
     k: &Kernel,
     subject: &Subject,
