@@ -1,0 +1,8 @@
+{
+  "id": "reserved-columns-ingestion",
+  "pre_fix_commit": "6106f597",
+  "command": "bash -c cargo test -p aikoql-ingestion --test system_columns",
+  "captured_at": "2026-12-12T07:34:09Z",
+  "captured_head": "6106f5973a698c0af97985df0c076f421ee56bd3",
+  "exit_code": 101
+}

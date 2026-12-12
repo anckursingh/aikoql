@@ -70,6 +70,7 @@ fn propose(links: &[LinkSuggestion]) -> Vec<Proposed> {
         name: "shop",
         kind: "sqlite",
         meta: &meta,
+        admit: &aikoql_ingestion::NO_ADMIT,
     }];
     let snaps: BTreeMap<String, String> = [("shop".to_string(), "fp-shop".to_string())].into();
     let ctx = ProposalContext {
@@ -90,6 +91,7 @@ fn a_name_rule_link_keeps_its_proposal_id() {
         name: "shop",
         kind: "sqlite",
         meta: &meta,
+        admit: &aikoql_ingestion::NO_ADMIT,
     }];
     let snaps: BTreeMap<String, String> = [("shop".to_string(), "fp-shop".to_string())].into();
     let ctx = ProposalContext {
@@ -242,6 +244,7 @@ fn every_name_rule_link_says_no_check_stands_behind_it_and_why() {
         name: "shop",
         kind: "sqlite",
         meta: &meta,
+        admit: &aikoql_ingestion::NO_ADMIT,
     }];
     let links = aikoql_ingestion::suggest_links(&inputs, &BTreeMap::new());
     let verification = |from: &str| {

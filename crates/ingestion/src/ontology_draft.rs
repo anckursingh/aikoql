@@ -8,6 +8,7 @@ use crate::connector_bridge::{
     class_name_for_container, ConnectorMetadata, ContainerInfo, FieldInfo, Provenance,
 };
 use crate::ontology::{connector_type_to_value_type, to_snake_case};
+use crate::system_columns::ExcludedColumn;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -15,7 +16,13 @@ pub struct SourceInput<'a> {
     pub name: &'a str,
     pub kind: &'a str,
     pub meta: &'a ConnectorMetadata,
+    /// Reserved (system / ingestion) columns the operator re-admits as candidates, by container,
+    /// exact names (`[sources.admit_reserved]`; AIKOQL-005). [`NO_ADMIT`] for none.
+    pub admit: &'a BTreeMap<String, Vec<String>>,
 }
+
+/// No reserved column re-admitted.
+pub static NO_ADMIT: BTreeMap<String, Vec<String>> = BTreeMap::new();
 
 /// Two `"<source>.<container>"` references a human decided are the same concept.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -49,6 +56,8 @@ pub struct DefinitionDraft {
     pub definition: Value,
     pub classes: Vec<DraftClass>,
     pub warnings: Vec<String>,
+    /// System, ingestion and provenance columns left out of the draft, with the reason.
+    pub excluded: Vec<ExcludedColumn>,
 }
 
 /// One physical container of one source, on its way to a class.
@@ -865,6 +874,7 @@ pub fn definition_from_sources_all(
         }),
         classes,
         warnings,
+        excluded: Vec::new(),
     }
 }
 
@@ -930,6 +940,7 @@ mod tests {
                 name: "shop",
                 kind: "postgres",
                 meta: &m,
+                admit: &NO_ADMIT,
             }],
             &[],
         );
@@ -973,6 +984,7 @@ mod tests {
                 name: "shop",
                 kind: "postgres",
                 meta: &m,
+                admit: &NO_ADMIT,
             }],
             &[],
         );
@@ -996,11 +1008,13 @@ mod tests {
                     name: "crm",
                     kind: "postgres",
                     meta: &a,
+                    admit: &NO_ADMIT,
                 },
                 SourceInput {
                     name: "shop",
                     kind: "sqlite",
                     meta: &b,
+                    admit: &NO_ADMIT,
                 },
             ],
             &[],
@@ -1035,11 +1049,13 @@ mod tests {
                     name: "crm",
                     kind: "postgres",
                     meta: &a,
+                    admit: &NO_ADMIT,
                 },
                 SourceInput {
                     name: "shop",
                     kind: "sqlite",
                     meta: &b,
+                    admit: &NO_ADMIT,
                 },
             ],
             &[ClassMerge {
@@ -1083,11 +1099,13 @@ mod tests {
                     name: "crm",
                     kind: "postgres",
                     meta: &a,
+                    admit: &NO_ADMIT,
                 },
                 SourceInput {
                     name: "shop",
                     kind: "mongodb",
                     meta: &b,
+                    admit: &NO_ADMIT,
                 },
             ],
             &[ClassMerge {
@@ -1134,11 +1152,13 @@ mod tests {
                     name: "crm",
                     kind: "postgres",
                     meta: &a,
+                    admit: &NO_ADMIT,
                 },
                 SourceInput {
                     name: "billing",
                     kind: "postgres",
                     meta: &b,
+                    admit: &NO_ADMIT,
                 },
             ],
             &[],
@@ -1206,11 +1226,13 @@ mod tests {
                     name: "crm",
                     kind: "postgres",
                     meta: &a,
+                    admit: &NO_ADMIT,
                 },
                 SourceInput {
                     name: "shop",
                     kind: "sqlite",
                     meta: &b,
+                    admit: &NO_ADMIT,
                 },
             ],
             &[ClassMerge {
@@ -1306,6 +1328,7 @@ mod tests {
                 name: "crm",
                 kind: "postgres",
                 meta: &a,
+                admit: &NO_ADMIT,
             }],
             &[ClassMerge {
                 a: "crm.customers".into(),
@@ -1341,11 +1364,13 @@ mod tests {
                     name: "a",
                     kind: "postgres",
                     meta: &a,
+                    admit: &NO_ADMIT,
                 },
                 SourceInput {
                     name: "b",
                     kind: "sqlite",
                     meta: &b,
+                    admit: &NO_ADMIT,
                 },
             ],
             &[],
@@ -1388,6 +1413,7 @@ mod tests {
                 name: "x",
                 kind: "postgres",
                 meta: &m,
+                admit: &NO_ADMIT,
             }],
             &[],
         );
@@ -1413,6 +1439,7 @@ mod tests {
                 name: "crm",
                 kind: "mongodb",
                 meta: &m,
+                admit: &NO_ADMIT,
             }],
             &[],
         );
@@ -1446,6 +1473,7 @@ mod tests {
                 name: "crm",
                 kind: "mongodb",
                 meta: &m,
+                admit: &NO_ADMIT,
             }],
             &[],
         );
@@ -1483,6 +1511,7 @@ mod tests {
                 name: "crm",
                 kind: "mongodb",
                 meta: &m,
+                admit: &NO_ADMIT,
             }],
             &[],
         );
@@ -1518,6 +1547,7 @@ mod tests {
                 name: "crm",
                 kind: "mongodb",
                 meta: &m,
+                admit: &NO_ADMIT,
             }],
             &[],
         );
@@ -1595,6 +1625,7 @@ mod tests {
                     name: "crm",
                     kind: "mongodb",
                     meta: &m,
+                    admit: &NO_ADMIT,
                 }],
                 &[],
             );
@@ -1639,6 +1670,7 @@ mod tests {
                 name: "g",
                 kind: "neo4j",
                 meta: &m,
+                admit: &NO_ADMIT,
             }],
             &[],
         );
@@ -1690,6 +1722,7 @@ mod tests {
                 name,
                 kind,
                 meta: m,
+                admit: &NO_ADMIT,
             }],
             &[],
         )
@@ -1824,11 +1857,13 @@ mod tests {
                     name: "olap",
                     kind: "clickhouse",
                     meta: &a,
+                    admit: &NO_ADMIT,
                 },
                 SourceInput {
                     name: "crm",
                     kind: "postgres",
                     meta: &b,
+                    admit: &NO_ADMIT,
                 },
             ],
             &[],
@@ -1865,6 +1900,7 @@ mod tests {
                 name: "crm",
                 kind: "postgres",
                 meta: &m,
+                admit: &NO_ADMIT,
             }],
             &[],
             &BTreeMap::new(),
@@ -1975,11 +2011,13 @@ mod tests {
                     name: "olap",
                     kind: "clickhouse",
                     meta: &a,
+                    admit: &NO_ADMIT,
                 },
                 SourceInput {
                     name: "crm",
                     kind: "postgres",
                     meta: &b,
+                    admit: &NO_ADMIT,
                 },
             ],
             &[],
@@ -2251,6 +2289,7 @@ mod tests {
                 name: "olap",
                 kind: "clickhouse",
                 meta: &m,
+                admit: &NO_ADMIT,
             }],
             &[],
             &ids,
@@ -2267,6 +2306,7 @@ mod tests {
                 name: "olap",
                 kind: "clickhouse",
                 meta: &m,
+                admit: &NO_ADMIT,
             }],
             &[],
             &bad,
@@ -2289,7 +2329,8 @@ mod tests {
             &[SourceInput {
                 name: "olap",
                 kind: "clickhouse",
-                meta: &m
+                meta: &m,
+                admit: &NO_ADMIT
             }],
             &[],
             &unk
@@ -2312,6 +2353,7 @@ mod tests {
                 name: "x",
                 kind: "postgres",
                 meta: &m,
+                admit: &NO_ADMIT,
             }],
             &[],
         );

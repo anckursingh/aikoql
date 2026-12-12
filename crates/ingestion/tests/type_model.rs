@@ -105,6 +105,7 @@ fn inputs(meta: &ConnectorMetadata) -> [SourceInput<'_>; 1] {
         name: "crm",
         kind: "postgres",
         meta,
+        admit: &aikoql_ingestion::NO_ADMIT,
     }]
 }
 

@@ -2173,6 +2173,7 @@ mod tests {
                 name: db,
                 kind: "sqlite",
                 meta: &m,
+                admit: &aikoql_ingestion::NO_ADMIT,
             }];
             let here =
                 |l: &serde_json::Value| l["dataset"] == ds.as_str() && l["db"] == db.as_str();

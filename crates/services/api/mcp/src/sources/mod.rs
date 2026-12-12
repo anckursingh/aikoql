@@ -368,6 +368,7 @@ mod draft_tests {
                 name: "shop",
                 kind: "postgres",
                 meta: &m,
+                admit: &aikoql_ingestion::NO_ADMIT,
             }],
             &[],
         );

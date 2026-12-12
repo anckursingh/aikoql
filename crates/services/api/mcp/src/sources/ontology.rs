@@ -469,6 +469,7 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
             name: &s.name,
             kind: s.kind.as_str(),
             meta: m,
+            admit: &aikoql_ingestion::NO_ADMIT,
         })
         .collect();
     let draft = definition_from_sources_all(&inputs, &merges, &identities, &links, &asserts);

@@ -774,11 +774,13 @@ mod tests {
                 name: "crm",
                 kind: "postgres",
                 meta: a,
+                admit: &crate::NO_ADMIT,
             },
             SourceInput {
                 name: "shop",
                 kind: "mongodb",
                 meta: b,
+                admit: &crate::NO_ADMIT,
             },
         ])
     }
@@ -803,6 +805,7 @@ mod tests {
                 name: n,
                 kind: "postgres",
                 meta: m,
+                admit: &crate::NO_ADMIT,
             })
             .collect();
         let (kept, cut) = suggest_merges_counted(&inputs);
@@ -889,6 +892,7 @@ mod tests {
             name: "olap",
             kind: "clickhouse",
             meta: m,
+            admit: &crate::NO_ADMIT,
         }])
         .into_iter()
         .map(|s| (s.container.clone(), s))
@@ -954,11 +958,13 @@ mod tests {
                     name: "olap",
                     kind: "clickhouse",
                     meta: ch,
+                    admit: &crate::NO_ADMIT,
                 },
                 SourceInput {
                     name: "crm",
                     kind: "postgres",
                     meta: pg,
+                    admit: &crate::NO_ADMIT,
                 },
             ],
             &std::collections::BTreeMap::new(),
@@ -1018,11 +1024,13 @@ mod tests {
                     name: "olap",
                     kind: "clickhouse",
                     meta: &ch,
+                    admit: &crate::NO_ADMIT,
                 },
                 SourceInput {
                     name: "crm",
                     kind: "postgres",
                     meta: &pg,
+                    admit: &crate::NO_ADMIT,
                 },
             ],
             &ids,
@@ -1130,12 +1138,14 @@ mod tests {
             suggest_identities(&[SourceInput {
                 name: "olap",
                 kind: "clickhouse",
-                meta: &m
+                meta: &m,
+                admit: &crate::NO_ADMIT
             }]),
             suggest_identities(&[SourceInput {
                 name: "olap",
                 kind: "clickhouse",
-                meta: &m
+                meta: &m,
+                admit: &crate::NO_ADMIT
             }])
         );
         let empty = meta("clickhouse", "olap", &[("t", &[])]);
@@ -1272,6 +1282,7 @@ mod tests {
             name: "crm",
             kind: "postgres",
             meta: &m,
+            admit: &crate::NO_ADMIT,
         }]);
         assert!(s.is_empty(), "{s:?}");
     }

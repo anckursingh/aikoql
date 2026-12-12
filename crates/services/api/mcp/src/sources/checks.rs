@@ -1088,6 +1088,7 @@ mod tests {
                 name: "crm",
                 kind: "postgres",
                 meta: &meta,
+                admit: &aikoql_ingestion::NO_ADMIT,
             }],
             &[],
         );
@@ -1151,11 +1152,13 @@ mod tests {
                         name: "pg",
                         kind: "postgres",
                         meta: &ma,
+                        admit: &aikoql_ingestion::NO_ADMIT,
                     },
                     aikoql_ingestion::SourceInput {
                         name: "mongo",
                         kind: "mongodb",
                         meta: &mb,
+                        admit: &aikoql_ingestion::NO_ADMIT,
                     },
                 ],
                 &[],
