@@ -1,0 +1,8 @@
+{
+  "id": "reserved-columns-provenance-tags-handler",
+  "pre_fix_commit": "cee497ac",
+  "command": "bash -c cargo test -p aikoql --bin aikoql remember_refuses_provenance_tags",
+  "captured_at": "2026-12-12T09:05:48Z",
+  "captured_head": "cee497ac846b5c37f294ac0420809b54628e340b",
+  "exit_code": 101
+}

@@ -753,6 +753,45 @@ pub(crate) fn call_tool(
 
 #[cfg(test)]
 mod aikoql_tool_help_tests {
+    /// AIKOQL-005: `imported`, `source:<kind>` and `src:<source>` say an importer wrote the
+    /// object; discovery trusts them. A caller may not set them on a native write — not on
+    /// remember, not inside a batch — and the refusal names the argument, never the tag.
+    #[test]
+    fn a005_provenance_tags_are_refused_on_remember_and_inside_a_batch() {
+        use serde_json::json;
+        for tag in ["imported", "source:sqlite", "src:secret-crm"] {
+            let e = super::validate_args(
+                "remember",
+                &json!({"type_name": "Note", "tags": ["mine", tag]}),
+            )
+            .unwrap_err();
+            assert!(e.starts_with("INVALID_ARGUMENT: remember: "), "{e}");
+            assert!(e.contains("argument 'tags'"), "{e}");
+            assert!(!e.contains("secret-crm") && !e.contains("sqlite"), "{e}");
+            let e = super::validate_args(
+                "batch",
+                &json!({"operations": [
+                    {"tool": "remember", "args": {"type_name": "Note"}},
+                    {"tool": "remember", "args": {"type_name": "Note", "tags": [tag]}},
+                ]}),
+            )
+            .unwrap_err();
+            assert!(e.starts_with("INVALID_ARGUMENT: batch: operation 1"), "{e}");
+        }
+        // look-alikes are the owner's own words
+        for tag in [
+            "source",
+            "sources:x",
+            "Imported",
+            "srcx",
+            "my-src:x",
+            "agent-memory",
+        ] {
+            super::validate_args("remember", &json!({"type_name": "Note", "tags": [tag]}))
+                .unwrap_or_else(|e| panic!("{tag}: {e}"));
+        }
+    }
+
     /// AIKOQL-003: a batch operation is checked as the tool it calls, before any operation runs —
     /// one bad operation refuses the whole batch, named by its index, never by its value.
     #[test]

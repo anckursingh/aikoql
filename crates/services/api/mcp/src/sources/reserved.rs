@@ -403,18 +403,36 @@ mod tests {
                 "x",
             )
             .unwrap();
-            for tenant in [Some("tenant-b"), None] {
-                let mut put = json!({
-                    "subject": "admin", "roles": ["admin"], "type_name": "fab:raw_udyam_unit",
-                    "properties": {"unit_id": "B1", "_source_record_hash": "hb", "_b_only": 1},
-                    // rows a CLI import left (a remembered object's own `_` names are its owner's)
-                    "tags": ["imported", "source:sqlite"],
-                    "visibility": "shared",
-                });
-                if let Some(t) = tenant {
-                    put["tenant"] = json!(t);
+            // rows an import left in tenant B and in the untenanted scope, written through the
+            // importer's own path (a native write may not carry provenance tags)
+            let admin = aikoql_kernel::Subject::with_roles("admin", &["admin"]);
+            let sink = crate::imports::ImportSink::new(&k, "b-run".into(), admin.clone(), vec![]);
+            for (n, tenant) in [(1u8, Some("tenant-b")), (2, None)] {
+                let mut ko = aikoql_kernel::KnowledgeObject::new(
+                    aikoql_kernel::KOID([n; 16]),
+                    aikoql_kernel::Metadata {
+                        type_name: "fab:raw_udyam_unit".into(),
+                        tenant: tenant.map(String::from),
+                        schema_version: 1,
+                        tags: vec!["imported".into(), "source:sqlite".into()],
+                    },
+                    aikoql_kernel::SecurityDescriptor {
+                        owner: "admin".into(),
+                        acl: vec![],
+                        classification: None,
+                    },
+                );
+                for (key, v) in [
+                    ("unit_id", aikoql_kernel::Value::Text("B1".into())),
+                    (
+                        "_source_record_hash",
+                        aikoql_kernel::Value::Text("hb".into()),
+                    ),
+                    ("_b_only", aikoql_kernel::Value::Int(1)),
+                ] {
+                    ko.properties.insert(key.into(), v);
                 }
-                crate::tools::tool_remember(&k, &put).unwrap();
+                sink.put(ko, "cli", "rows a CLI import left").unwrap();
             }
             let discover = |tenant: &str| {
                 crate::tools::tool_discover_ontology(
@@ -458,6 +476,26 @@ mod tests {
                 "{ra:?}"
             );
         });
+    }
+
+    /// AIKOQL-005: the remember handler itself refuses a provenance tag, so no path that reaches
+    /// it (a client that skipped the protocol check included) can make a native object look
+    /// imported and hide its own `_draft`, `labels` or `rel:*` from discovery.
+    #[test]
+    fn remember_refuses_provenance_tags_and_writes_nothing() {
+        let k = kernel();
+        for tag in ["imported", "source:neo4j", "src:secret-crm"] {
+            let e = crate::tools::tool_remember(
+                &k,
+                &json!({"subject": "admin", "roles": ["admin"], "type_name": "A005Native",
+                        "properties": {"_draft": 1, "labels": "mine"}, "tags": [tag]}),
+            )
+            .unwrap_err();
+            assert!(e.starts_with("INVALID_ARGUMENT"), "{e}");
+            assert!(!e.contains("secret-crm") && !e.contains("neo4j"), "{e}");
+        }
+        let admin = aikoql_kernel::Subject::with_roles("admin", &["admin"]);
+        assert!(k.scan_by_type(&admin, "A005Native").unwrap().is_empty());
     }
 
     /// Leaving a column out of the ontology hides nothing: it stays on the imported objects, and a

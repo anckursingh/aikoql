@@ -1775,6 +1775,23 @@ mod tests {
         m3_cleanup(k, db);
     }
 
+    /// AIKOQL-005: REST remember refuses a provenance tag (400 INVALID_ARGUMENT), never echoes
+    /// it, and writes nothing.
+    #[test]
+    fn a005_rest_remember_refuses_provenance_tags() {
+        let (k, db) = m3_kernel("a005-tags");
+        let body = serde_json::json!({"type_name": "A005Note", "properties": {"_draft": 1},
+                                      "tags": ["src:secret-crm"]});
+        let (status, out) = m3_call(&k, &db, "POST", "/api/v1/remember", body);
+        assert_eq!(status, "400 Bad Request", "{out}");
+        let text = out.to_string();
+        assert!(text.contains("INVALID_ARGUMENT"), "{text}");
+        assert!(!text.contains("secret-crm"), "{text}");
+        let admin = crate::Subject::with_roles("admin", &["admin"]);
+        assert!(k.scan_by_type(&admin, "A005Note").unwrap().is_empty());
+        m3_cleanup(k, db);
+    }
+
     /// The graph route reads its query string: a type filter keeps only that type, and detail
     /// brings the properties.
     #[test]

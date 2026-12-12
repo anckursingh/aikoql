@@ -1,0 +1,8 @@
+{
+  "id": "reserved-columns-provenance-tags-http",
+  "pre_fix_commit": "cee497ac",
+  "command": "bash -c cargo test -p aikoql --test mcp_http a005_provenance",
+  "captured_at": "2026-12-12T09:05:54Z",
+  "captured_head": "cee497ac846b5c37f294ac0420809b54628e340b",
+  "exit_code": 101
+}
