@@ -4,5 +4,6 @@
   "command": "bash -c cargo test -p aikoql --bin aikoql sources::registry_tests::an_ontology_published_between_the_mapping_check_and_the_write_blocks_removal",
   "captured_at": "2026-12-12T08:27:06Z",
   "captured_head": "290bce824d3270f728694dfb658a2601103af0e0",
-  "exit_code": 101
+  "exit_code": 101,
+  "note": "RED: removal ran its mapping check, then wrote in a separate commit; an ontology published in the gap (park hook source_remove:checked) mapped the source and the removal still committed (removed v2). GREEN: the decisive mapping check runs as a guard inside the registration's kernel commit, under the pipe lock every write takes (Kernel::write_source_registration_checked / transact_guarded); the early check stays for the message. Mutations killed: guard = Ok, kernel skips the guard, guard before the lock."
 }

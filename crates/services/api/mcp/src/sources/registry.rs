@@ -438,6 +438,7 @@ fn write(
     expected: u64,
     state: &str,
     op: &str,
+    check: &dyn Fn() -> Result<(), String>,
 ) -> Result<(u64, String), String> {
     let config = stored_config(cfg)?;
     let fp = fingerprint(&config);
@@ -455,8 +456,17 @@ fn write(
         props.insert(key.into(), Value::Text(v.into()));
     }
     props.insert("schema_version".into(), Value::Int(1));
-    match k.write_source_registration(who, &cfg.name, expected, props) {
+    // `check` runs under the commit lock; its refusal comes back as it said it
+    let refusal = std::cell::RefCell::new(None);
+    let guard = || {
+        check().map_err(|e| {
+            *refusal.borrow_mut() = Some(e);
+            KError::InvalidObject("the registration's check refused it".into())
+        })
+    };
+    match k.write_source_registration_checked(who, &cfg.name, expected, props, &guard) {
         Ok(r) => Ok((r.version, fp)),
+        Err(_) if refusal.borrow().is_some() => Err(refusal.take().unwrap_or_default()),
         Err(KError::VersionConflict { .. }) if op == "register" => Err(precondition(format!(
             "source {} is already registered in this scope; use source_update",
             cfg.name
@@ -553,7 +563,7 @@ fn register(k: &Kernel, args: &J) -> Result<(J, String), String> {
         None => 0,
     };
     let containers = test_connection(&cfg)?;
-    let (version, fp) = write(k, &who, &cfg, expected, ACTIVE, "register")?;
+    let (version, fp) = write(k, &who, &cfg, expected, ACTIVE, "register", &|| Ok(()))?;
     let mut out = reply(&cfg, version, &fp);
     out["tested"] = json!({"containers": containers});
     let detail = format!(
@@ -618,7 +628,7 @@ fn update(k: &Kernel, args: &J) -> Result<(J, String), String> {
     }
     let cfg = config_from(o, old, &registration_policy())?;
     let containers = test_connection(&cfg)?;
-    let (version, fp) = write(k, &who, &cfg, version, ACTIVE, "update")?;
+    let (version, fp) = write(k, &who, &cfg, version, ACTIVE, "update", &|| Ok(()))?;
     let mut out = reply(&cfg, version, &fp);
     out["tested"] = json!({"containers": containers});
     let detail = format!(
@@ -688,12 +698,12 @@ fn remove(k: &Kernel, args: &J) -> Result<(J, String), String> {
     let who = actor(args, tenant.as_deref())?;
     let name = super::name_arg(o.get("name"), "name")?;
     let (cfg, version) = current(k, tenant.as_deref(), &name)?;
-    // shortcut: an ontology published between this check and the write below can map a source
-    // that is then removed (single admin action, rare); its next save or drift check reports it
-    let classes = mapped_by(k, &cfg)?;
-    super::park("source_remove:checked");
-    if !classes.is_empty() {
-        return Err(precondition(format!(
+    let unmapped = || -> Result<(), String> {
+        let classes = mapped_by(k, &cfg)?;
+        if classes.is_empty() {
+            return Ok(());
+        }
+        Err(precondition(format!(
             "source {name} is still mapped by {} (classes: {}); remove those mappings first",
             if classes.len() == 1 {
                 "an ontology"
@@ -701,9 +711,13 @@ fn remove(k: &Kernel, args: &J) -> Result<(J, String), String> {
                 "ontologies"
             },
             classes.join(", ")
-        )));
-    }
-    let (version, fp) = write(k, &who, &cfg, version, REMOVED, "remove")?;
+        )))
+    };
+    // the early answer, before the commit lock is taken
+    unmapped()?;
+    super::park("source_remove:checked");
+    // the answer that decides: under the commit lock, so no ontology commits between it and the write
+    let (version, fp) = write(k, &who, &cfg, version, REMOVED, "remove", &unmapped)?;
     let out = json!({"removed": cfg.name, "tenant": cfg.tenant, "version": version});
     Ok((out, format!("v={version} fp={fp}")))
 }

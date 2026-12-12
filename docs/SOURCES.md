@@ -508,8 +508,10 @@ mid-import then resume; a silent source; and route fuzz.
   an administrator is a global operator. A source's tenant keeps tenants' data apart, but it is not an
   authorization boundary between mutually untrusting tenants; per-user tenancy would be an auth-model change.
 - No Studio form for adding a source: registration is through the MCP tools and REST routes above.
-- Removal checks the scope's ontologies, then writes. An ontology published between the two can map a source
-  that is then removed; its next save or drift check reports the missing source.
+- Removal decides under the store's commit lock, which every write takes (one writing node per database; a
+  standby refuses writes), so no ontology can be published between its mapping check and its write. An
+  ontology saved *after* a removal that maps the removed name is treated like one naming any unknown source:
+  it saves with a warning, and its drift check reports the missing source.
 - A registration names a secret that lives on the server (an environment variable or a file); there is no vault
   reference yet.
 - Publishing merges relationships by name: a discovered link whose name already connects other classes is

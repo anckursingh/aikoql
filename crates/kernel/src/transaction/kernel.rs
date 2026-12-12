@@ -3708,6 +3708,20 @@ impl Kernel {
         expected_version: u64,
         props: PropertyMap,
     ) -> KResult<Remembered> {
+        self.write_source_registration_checked(subject, name, expected_version, props, &|| Ok(()))
+    }
+
+    /// `write_source_registration`, with `check` run under the commit lock just before the write:
+    /// every write that committed before is visible to it, and none can commit between it and
+    /// the write. An `Err` from `check` stores nothing and is returned as it is.
+    pub fn write_source_registration_checked(
+        &self,
+        subject: &Subject,
+        name: &str,
+        expected_version: u64,
+        props: PropertyMap,
+        check: &dyn Fn() -> KResult<()>,
+    ) -> KResult<Remembered> {
         use crate::knowledge::governance::{source_registration_koid, SOURCE_REGISTRATION_TYPE};
         let tenant = subject.tenant.as_deref();
         let koid = source_registration_koid(tenant, name);
@@ -3752,7 +3766,7 @@ impl Kernel {
         let op = TransactionOp::new(subject.clone(), req);
         Self::refuse_managed_extensions(&op.request)?;
         let mut out = self
-            .transact_inner(vec![op], None, None, Writer::SourceRegistry)?
+            .transact_guarded(vec![op], None, None, Writer::SourceRegistry, Some(check))?
             .0;
         out.pop()
             .ok_or_else(|| KError::Store("a source registration write stored nothing".into()))
@@ -4061,6 +4075,19 @@ impl Kernel {
         txn_id: Option<&str>,
         writer: Writer,
     ) -> KResult<(Vec<Remembered>, bool)> {
+        self.transact_guarded(ops, schema_row, txn_id, writer, None)
+    }
+
+    /// `transact_inner`, with `guard` run first under the commit lock (reads only: it must not
+    /// write or take the lock). An `Err` from it commits nothing.
+    fn transact_guarded(
+        &self,
+        ops: Vec<TransactionOp>,
+        schema_row: Option<&Schema>,
+        txn_id: Option<&str>,
+        writer: Writer,
+        guard: Option<&dyn Fn() -> KResult<()>>,
+    ) -> KResult<(Vec<Remembered>, bool)> {
         if ops.is_empty() && txn_id.is_none() {
             let Some(schema) = schema_row else {
                 return Ok((Vec::new(), false));
@@ -4076,6 +4103,9 @@ impl Kernel {
             return Ok((Vec::new(), false));
         }
         let mut pipe = self.pipe.lock().unwrap();
+        if let Some(guard) = guard {
+            guard()?;
+        }
 
         // P5-M10/P5-M20: recorded retry. The check sits under the pipe lock
         // so a concurrent same-id commit can never slip between the check and
@@ -7419,6 +7449,35 @@ mod tests {
             schema_version: 1,
             tags: vec![],
         }
+    }
+
+    /// AIKOQL-001: a source registration's check runs under the commit lock, so no write can
+    /// commit between it and the registration; a refusing check stores nothing.
+    #[test]
+    fn a_registration_check_runs_under_the_commit_lock_and_a_refusal_stores_nothing() {
+        let (k, _) = kernel();
+        let admin = Subject::with_roles("ops", &["admin"]);
+        let props = || {
+            let mut p = PropertyMap::new();
+            p.insert("name".into(), Value::Text("crm".into()));
+            p
+        };
+        let held = std::cell::Cell::new(false);
+        k.write_source_registration_checked(&admin, "crm", 0, props(), &|| {
+            held.set(k.pipe.try_lock().is_err());
+            Ok(())
+        })
+        .unwrap();
+        assert!(held.get(), "the check ran while the commit lock was held");
+        let refused = k.write_source_registration_checked(&admin, "crm2", 0, props(), &|| {
+            Err(KError::InvalidObject("mapped".into()))
+        });
+        assert!(refused.is_err());
+        let koid = crate::knowledge::governance::source_registration_koid(None, "crm2");
+        assert!(matches!(
+            k.get(KnowledgeContext::from(admin.clone()), &koid),
+            Err(KError::NotFound(_))
+        ));
     }
 
     #[test]
