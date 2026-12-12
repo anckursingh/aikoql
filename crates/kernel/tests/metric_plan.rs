@@ -889,3 +889,50 @@ fn every_category_that_applies_is_reported_together() {
         ])
     );
 }
+
+// ---- C9 adversarial: a question's lists are bounded before any lookup ----
+
+#[test]
+fn a_question_with_more_dimensions_or_filters_than_the_cap_is_invalid_before_any_lookup() {
+    use aikoql_kernel::knowledge::metric_plan::{MAX_FILTERS, MAX_GROUP_BY};
+    let names = |n: usize| (0..n).map(|i| format!("x{i}")).collect::<Vec<_>>();
+    let filters = |n: usize| {
+        (0..n)
+            .map(|i| QuestionFilter {
+                dimension: format!("d{i}"),
+                op: FilterOp::Eq,
+                value: Literal::Text("EU".into()),
+            })
+            .collect::<Vec<_>>()
+    };
+    // at the cap: planned as usual (every unknown name is a finding)
+    let at = Question {
+        metric: "revenue".into(),
+        group_by: names(MAX_GROUP_BY),
+        filters: filters(MAX_FILTERS),
+        ..Default::default()
+    };
+    let found = refused(plan(&shop_b(), &at));
+    assert!(!found.is_empty() && found.len() <= MAX_GROUP_BY + MAX_FILTERS + 1);
+    // one past it: refused whole, with one message naming the cap, never a finding per name
+    for q in [
+        Question {
+            group_by: names(MAX_GROUP_BY + 1),
+            ..at.clone()
+        },
+        Question {
+            filters: filters(MAX_FILTERS + 1),
+            ..at.clone()
+        },
+        Question {
+            metric: "no such metric".into(),
+            group_by: names(100_000),
+            ..Default::default()
+        },
+    ] {
+        match plan(&shop_b(), &q) {
+            Err(PlanError::Invalid(m)) => assert!(m.contains("at most"), "{m}"),
+            other => panic!("{other:?}"),
+        }
+    }
+}

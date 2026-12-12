@@ -433,3 +433,49 @@ fn a_value_keeps_its_kind_and_a_decimal_stays_exact() {
     let d = aikoql_kernel::knowledge::decimal::Decimal::parse("10.50").unwrap();
     assert_eq!(value(&MetricValue::Decimal(d)), json!("10.50"));
 }
+
+/// C9 adversarial: a huge question costs bounded work and gets a bounded reply. Lists past a
+/// small cap are refused as malformed before any planning; a long name is refused by length;
+/// neither is echoed.
+#[test]
+fn a_huge_question_gets_a_small_reply_and_no_echo() {
+    with_revenue(|k| {
+        let big = "<b>".repeat(350_000); // about 1 MiB
+        let many = |item: J, n: usize| J::Array(vec![item; n]);
+        let filter = json!({"dimension": "region", "op": "=", "value": "EU"});
+        let cases = [
+            json!({"metric": big.clone()}),
+            json!({"metric": "revenue", "group_by": many(json!("x"), 100_000)}),
+            json!({"metric": "revenue",
+                   "group_by": (0..100_000).map(|i| format!("x{i}")).collect::<Vec<_>>()}),
+            json!({"metric": "revenue", "filters": (0..100_000)
+                .map(|i| json!({"dimension": format!("d{i}"), "op": "=", "value": 1}))
+                .collect::<Vec<_>>()}),
+            json!({"metric": "revenue", "group_by": many(json!("region"), 10_000)}),
+            json!({"metric": "revenue", "group_by": [big.clone()]}),
+            json!({"metric": "revenue", "filters": many(filter, 100_000)}),
+            json!({"metric": "revenue",
+                   "filters": [{"dimension": "region", "op": "=", "value": big.clone()}]}),
+            json!({"metric": "revenue", "time": {"from": big.clone()}}),
+        ];
+        for args in cases {
+            let started = std::time::Instant::now();
+            let reply = match tool_metric_query(k, &admin(args.clone()), &db()) {
+                Ok(out) => out.to_string(),
+                Err(e) => e,
+            };
+            let what = &args.to_string()[..80];
+            assert!(
+                reply.len() < 4096,
+                "{what}: a reply of {} bytes",
+                reply.len()
+            );
+            assert!(!reply.contains("<b>"), "{what}: echoes the input");
+            assert!(
+                started.elapsed().as_secs() < 5,
+                "{what}: took {:?}",
+                started.elapsed()
+            );
+        }
+    });
+}
