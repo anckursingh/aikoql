@@ -60,7 +60,11 @@ as the string members of an array. Every `initialize` replaces the identity:
 until it succeeds there is none, so a failed one (a refused token, an RPC
 error, a server older than the SDK minimum) leaves none, and one whose result
 reports no session leaves none. Each successful `session/init` replaces it; a
-refused one leaves it as it was. After a NOT_LEADER redirect the SDK re-runs
+refused one leaves it as it was. A reply is late, and never replaces the
+identity, when its request was sent before the latest `initialize` or before
+the request the current identity came from; the request id, assigned in send
+order, is the clock (pinned by a test in each SDK; the corpus cannot express
+timing). After a NOT_LEADER redirect the SDK re-runs
 `initialize` on the leader, so the identity is the leader's report and a
 `run_id` set with `session/init` on the old server is not carried over. The
 returned identity is a copy (Java: an immutable record), safe to read from any

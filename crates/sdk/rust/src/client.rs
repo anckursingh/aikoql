@@ -139,7 +139,9 @@ struct Inner {
     /// The trust a leader hint is dialed with too (None: plaintext).
     tls: Option<Tls>,
     /// SDK-07: the session identity the server last reported (initialize, session_init).
-    identity: std::sync::Mutex<Option<crate::fuzz::SessionIdentity>>,
+    /// With it, the request id it came from: an initialize sent sets that id (and clears the
+    /// identity), and a reply to an earlier request is late and never replaces it.
+    identity: std::sync::Mutex<(Option<crate::fuzz::SessionIdentity>, u64)>,
 }
 
 /// One MCP JSON-RPC connection to an aikoql server. Clone shares the
@@ -186,7 +188,7 @@ impl Client {
                 }),
                 addr: std::sync::Mutex::new(addr.to_string()),
                 tls,
-                identity: std::sync::Mutex::new(None),
+                identity: std::sync::Mutex::new((None, 0)),
             }),
         })
     }
@@ -299,8 +301,14 @@ impl Client {
     /// Sends one JSON-RPC request and returns its result frame, skipping
     /// pushed notifications by id correlation (§3.3).
     pub async fn request(&self, method: &str, params: Option<Value>) -> Result<Value, Error> {
+        Ok(self.request_id(method, params).await?.0)
+    }
+
+    /// `request`, also returning the request's id (ids are assigned under the io lock in send
+    /// order; 0 over the native protocol, which reports no identity).
+    async fn request_id(&self, method: &str, params: Option<Value>) -> Result<(Value, u64), Error> {
         if self.inner.native.load(Ordering::Relaxed) {
-            return self.native_request(method, params).await;
+            return Ok((self.native_request(method, params).await?, 0));
         }
         let mut guard = self.inner.io.lock().await;
         if self.inner.closed.load(Ordering::Relaxed) {
@@ -310,6 +318,11 @@ impl Client {
             .as_mut()
             .ok_or_else(|| Error::Mcp(McpError::unavailable()))?;
         let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed) + 1;
+        if method == "initialize" {
+            // a handshake sent replaces the identity: until its reply there is none, and a reply
+            // to any earlier request is late
+            *self.inner.identity.lock().unwrap() = (None, id);
+        }
         let frame = serde_json::to_string(&RpcRequest {
             jsonrpc: "2.0",
             id,
@@ -344,7 +357,7 @@ impl Client {
             if let Some(e) = err {
                 return Err(Error::Mcp(e));
             }
-            return Ok(result.unwrap_or(Value::Null));
+            return Ok((result.unwrap_or(Value::Null), id));
         }
     }
 
@@ -472,39 +485,50 @@ impl Client {
             params.insert("token".into(), Value::String(token));
         }
         // a handshake replaces the identity: until it succeeds there is none
-        *self.inner.identity.lock().unwrap() = None;
-        let raw = self
-            .request("initialize", Some(Value::Object(params)))
+        self.inner.identity.lock().unwrap().0 = None;
+        let (raw, id) = self
+            .request_id("initialize", Some(Value::Object(params)))
             .await?;
-        let identity = crate::fuzz::decode_session_identity(&raw);
+        let reported = raw.clone();
         let res: InitResponse = serde_json::from_value(raw).map_err(Error::Json)?;
         let server = &res.server_info.version;
         if version_less(&parse_version(server), &parse_version(MIN_SERVER_VERSION)) {
             return Err(Error::Mcp(McpError::version_mismatch(server)));
         }
-        *self.inner.identity.lock().unwrap() = identity;
+        self.remember_identity(&reported, id);
         Ok(())
+    }
+
+    /// Keeps the identity a successful handshake result reports (none leaves none), unless the
+    /// reply is late: its request (id) was sent before the one the current identity came from,
+    /// or before the latest initialize.
+    fn remember_identity(&self, result: &Value, id: u64) {
+        let identity = crate::fuzz::decode_session_identity(result);
+        let mut me = self.inner.identity.lock().unwrap();
+        if id >= me.1 {
+            *me = (identity, id);
+        }
     }
 
     /// The session identity the server last reported (initialize, session_init); None before the
     /// handshake, and over the native protocol, which does not report one. Makes no request
     /// (SDK-07).
     pub fn identity(&self) -> Option<crate::fuzz::SessionIdentity> {
-        self.inner.identity.lock().unwrap().clone()
+        self.inner.identity.lock().unwrap().0.clone()
     }
 
     /// Establishes session identity (MRFC-0040); subsequent calls inherit
     /// it. On TCP the identity is server-assigned by --tcp-token, so
     /// agent_id must be omitted there — only run_id is per-session.
     pub async fn session_init(&self, p: SessionParams) -> Result<(), Error> {
-        let raw = self
-            .request(
+        let (raw, id) = self
+            .request_id(
                 "session/init",
                 Some(serde_json::to_value(p).map_err(Error::Json)?),
             )
             .await?;
         if !self.inner.native.load(Ordering::Relaxed) {
-            *self.inner.identity.lock().unwrap() = crate::fuzz::decode_session_identity(&raw);
+            self.remember_identity(&raw, id);
         }
         Ok(())
     }
@@ -1595,11 +1619,18 @@ mod tests {
     /// time the gap between a reply and its remember step).
     #[tokio::test]
     async fn a_late_identity_reply_never_replaces_a_newer_one() {
-        let addr = scripted(|req| {
+        let mut inits = 0;
+        let addr = scripted(move |req| {
             if req["method"] == "session/init" {
                 return vec![(session_reply(&req), Duration::ZERO)];
             }
-            let f = init_reply(&req["id"], MIN_SERVER_VERSION, Some(session("tok", None)));
+            inits += 1; // the third handshake fails
+            let version = if inits == 3 {
+                "0.0.1"
+            } else {
+                MIN_SERVER_VERSION
+            };
+            let f = init_reply(&req["id"], version, Some(session("tok", None)));
             vec![(f, Duration::ZERO)]
         })
         .await;
@@ -1626,6 +1657,16 @@ mod tests {
             c.identity(),
             tok(Some("r2")),
             "an initialize reply after a newer session/init"
+        );
+        assert!(c.initialize().await.is_err(), "request 5, refused");
+        c.remember_identity(
+            &serde_json::json!({"session": session("tok", Some("r2"))}),
+            4,
+        );
+        assert_eq!(
+            c.identity(),
+            None,
+            "a session/init reply after a failed initialize"
         );
     }
 

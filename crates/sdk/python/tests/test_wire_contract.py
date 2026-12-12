@@ -136,10 +136,13 @@ def test_a_late_identity_reply_never_replaces_a_newer_one():
     earlier than the one the current identity came from, and an initialize sent clears it. The
     request id is the clock. The late replies are applied directly (a scripted server cannot time
     the gap between a reply and its remember step)."""
+    inits = []
+
     def respond(req):
         if req["method"] == "session/init":
             return [_session_reply(req)]
-        return [_init_reply(req, None, _session("tok"))]
+        inits.append(1)
+        return [_init_reply(req, "0.0.1" if len(inits) == 3 else None, _session("tok"))]
 
     with ScriptedServer(respond=respond) as srv:
         c = McpClient("127.0.0.1", srv.port).connect(timeout=5)
@@ -154,6 +157,10 @@ def test_a_late_identity_reply_never_replaces_a_newer_one():
             c._remember_identity({"_meta": {"session": _session("late")}}, 3)
             assert c.identity() == _session("tok", "r2"), \
                 "an initialize reply after a newer session/init"
+            with pytest.raises(McpError):
+                c.initialize()  # request 5, refused: the third handshake fails
+            c._remember_identity({"session": _session("tok", "r2")}, 4)
+            assert c.identity() is None, "a session/init reply after a failed initialize"
         finally:
             c.close()
 

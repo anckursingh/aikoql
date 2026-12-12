@@ -164,6 +164,9 @@ type Client struct {
 	addr string
 	// identity is the session identity the server last reported (SDK-07), under mu.
 	identity *SessionIdentity
+	// identityID is the request id identity came from (an initialize sent sets it and clears
+	// identity); a reply from an earlier request is late and never replaces it. Under mu.
+	identityID int64
 }
 
 // Dial opens a TCP connection to addr ("host:port"). The handshake is
@@ -428,12 +431,18 @@ func classifyID(want, got int64) int {
 
 // request sends one JSON-RPC request and returns its result frame,
 // skipping pushed notifications by id correlation.
-func (c *Client) request(ctx context.Context, method string, params any) (result json.RawMessage, err error) {
+func (c *Client) request(ctx context.Context, method string, params any) (json.RawMessage, error) {
+	raw, _, err := c.requestID(ctx, method, params)
+	return raw, err
+}
+
+// requestID is request, also returning the request's id: ids are assigned under mu in send order.
+func (c *Client) requestID(ctx context.Context, method string, params any) (result json.RawMessage, id int64, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	clear, err := c.applyDeadline(ctx)
 	if err != nil {
-		return nil, err
+		return nil, id, err
 	}
 	defer func() {
 		if cerr := clear(); cerr != nil {
@@ -441,14 +450,19 @@ func (c *Client) request(ctx context.Context, method string, params any) (result
 		}
 	}()
 	c.nextID++
-	id := c.nextID
+	id = c.nextID
+	if method == "initialize" {
+		// a handshake sent replaces the identity: until its reply there is none, and a reply to
+		// any earlier request is late
+		c.identity, c.identityID = nil, id
+	}
 	frame, err := json.Marshal(rpcRequest{JSONRPC: "2.0", ID: id, Method: method, Params: params})
 	if err != nil {
-		return nil, fmt.Errorf("aikoql: marshal %s: %w", method, err)
+		return nil, id, fmt.Errorf("aikoql: marshal %s: %w", method, err)
 	}
 	if _, err := c.tr.Write(append(frame, '\n')); err != nil {
 		c.closed = true // the transport is gone — latch
-		return nil, fmt.Errorf("aikoql: send %s: %w", method, err)
+		return nil, id, fmt.Errorf("aikoql: send %s: %w", method, err)
 	}
 	for {
 		line, err := c.readLine()
@@ -457,7 +471,7 @@ func (c *Client) request(ctx context.Context, method string, params any) (result
 			// marks DeadlineExceeded — either one is the frozen TIMEOUT.
 			if errors.Is(ctx.Err(), context.DeadlineExceeded) ||
 				errors.Is(err, os.ErrDeadlineExceeded) {
-				return nil, &McpError{
+				return nil, id, &McpError{
 					Code:      "TIMEOUT",
 					Message:   fmt.Sprintf("no response for request %d within the deadline", id),
 					Retryable: true,
@@ -471,9 +485,9 @@ func (c *Client) request(ctx context.Context, method string, params any) (result
 			c.closed = true
 			var me *McpError
 			if errors.As(err, &me) {
-				return nil, err // keep the code (FRAME_TOO_LARGE)
+				return nil, id, err // keep the code (FRAME_TOO_LARGE)
 			}
-			return nil, fmt.Errorf("aikoql: read %s: %w", method, err)
+			return nil, id, fmt.Errorf("aikoql: read %s: %w", method, err)
 		}
 		var resp rpcResponse
 		if err := json.Unmarshal([]byte(line), &resp); err != nil {
@@ -483,16 +497,16 @@ func (c *Client) request(ctx context.Context, method string, params any) (result
 		case corrSkip:
 			continue
 		case corrProtocol:
-			return nil, &McpError{
+			return nil, id, &McpError{
 				Code:       "PROTOCOL_ERROR",
 				Message:    fmt.Sprintf("response id %d does not match request %d", resp.ID, id),
 				Suggestion: "Check SDK/server version pairing.",
 			}
 		}
 		if resp.Error != nil {
-			return nil, resp.Error.mcpError()
+			return nil, id, resp.Error.mcpError()
 		}
-		return resp.Result, nil
+		return resp.Result, id, nil
 	}
 }
 
@@ -623,7 +637,7 @@ func (c *Client) Initialize(ctx context.Context) error {
 	c.mu.Lock()
 	c.identity = nil
 	c.mu.Unlock()
-	raw, err := c.request(ctx, "initialize", params)
+	raw, id, err := c.requestID(ctx, "initialize", params)
 	if err != nil {
 		return fmt.Errorf("aikoql: initialize: %w", err)
 	}
@@ -642,7 +656,7 @@ func (c *Client) Initialize(ctx context.Context) error {
 			Suggestion: "Upgrade the aikoql server to a supported version",
 		}
 	}
-	c.rememberIdentity(raw)
+	c.rememberIdentity(raw, id)
 	return nil
 }
 
@@ -712,13 +726,16 @@ func (c *Client) Identity() *SessionIdentity {
 	return &id
 }
 
-// rememberIdentity keeps the identity a successful handshake result reports; a result reporting
-// none leaves none.
-func (c *Client) rememberIdentity(result json.RawMessage) {
-	id := decodeSessionIdentity(result)
+// rememberIdentity keeps the identity a successful handshake result reports (a result reporting
+// none leaves none), unless the reply is late: its request (id) was sent before the one the
+// current identity came from, or before the latest initialize.
+func (c *Client) rememberIdentity(result json.RawMessage, id int64) {
+	ident := decodeSessionIdentity(result)
 	c.mu.Lock()
-	c.identity = id
-	c.mu.Unlock()
+	defer c.mu.Unlock()
+	if id >= c.identityID {
+		c.identity, c.identityID = ident, id
+	}
 }
 
 // SessionParams establishes session identity (MRFC-0040). On TCP the
@@ -733,11 +750,11 @@ type SessionParams struct {
 
 // SessionInit establishes session identity; subsequent calls inherit it.
 func (c *Client) SessionInit(ctx context.Context, p SessionParams) error {
-	raw, err := c.request(ctx, "session/init", p)
+	raw, id, err := c.requestID(ctx, "session/init", p)
 	if err != nil {
 		return fmt.Errorf("aikoql: session/init: %w", err)
 	}
-	c.rememberIdentity(raw)
+	c.rememberIdentity(raw, id)
 	return nil
 }
 

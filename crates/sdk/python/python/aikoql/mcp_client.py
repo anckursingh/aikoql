@@ -269,6 +269,9 @@ class McpClient:
         self.port = port
         # SDK-07: the session identity the server last reported (initialize, session_init)
         self._identity: Optional[dict] = None
+        # the request id _identity came from: an initialize sent sets it (and clears _identity),
+        # and a reply to an earlier request is late and never replaces it
+        self._identity_id = 0
         # P3-M1 servers require a --tcp-token: it rides initialize params.
         self.token = token
         # A server started with --tls-cert/--tls-key: the context's trust
@@ -362,6 +365,11 @@ class McpClient:
 
     def _rpc(self, method: str, params: Optional[dict] = None,
              timeout: Optional[float] = None) -> dict:
+        return self._rpc_id(method, params, timeout)[0]
+
+    def _rpc_id(self, method: str, params: Optional[dict] = None,
+                timeout: Optional[float] = None) -> Tuple[dict, int]:
+        """_rpc, also returning the request's id (ids are assigned in send order)."""
         if self._sock is None or self._dead:
             # A call on a closed (or transport-failed) client fails
             # observably (§7 principle 11: a dead connection never
@@ -372,14 +380,26 @@ class McpClient:
                 suggestion="Connect again.",
             )
         self._next_id += 1
-        req = {"jsonrpc": "2.0", "id": self._next_id, "method": method}
+        rid = self._next_id
+        if method == "initialize":
+            # a handshake sent replaces the identity: until its reply there is none, and a reply
+            # to any earlier request is late
+            self._identity, self._identity_id = None, rid
+        req = {"jsonrpc": "2.0", "id": rid, "method": method}
         if params is not None:
             req["params"] = params
         self._send(req)
-        resp = self._recv_response(self._next_id, timeout)
+        resp = self._recv_response(rid, timeout)
         if resp.get("error") is not None:  # a null error is no error
             raise McpError.from_rpc_error(resp["error"])
-        return resp.get("result", resp)
+        return resp.get("result", resp), rid
+
+    def _remember_identity(self, result: dict, request_id: int) -> None:
+        """Keep the identity a successful handshake result reports (none leaves none), unless
+        the reply is late: its request was sent before the one the current identity came from,
+        or before the latest initialize."""
+        if request_id >= self._identity_id:
+            self._identity, self._identity_id = decode_session_identity(result), request_id
 
     @staticmethod
     def _deadline_error(expected_id: int, timeout: float) -> McpError:
@@ -453,7 +473,7 @@ class McpClient:
             params["token"] = self.token
         # a handshake replaces the identity: until it succeeds there is none
         self._identity = None
-        result = self._rpc("initialize", params)
+        result, rid = self._rpc_id("initialize", params)
         # P5-M12 (ND-12): fail fast on a server older than the contract
         # minimum (docs/version-compatibility.md). A newer server is fine —
         # forward-compatible optimism, no upper bound.
@@ -470,7 +490,7 @@ class McpClient:
                 retryable=False,
                 suggestion="Upgrade the aikoql server to a supported version",
             )
-        self._identity = decode_session_identity(result)
+        self._remember_identity(result, rid)
         return result
 
     def list_tools(self) -> list:
@@ -520,8 +540,8 @@ class McpClient:
             params["tenant"] = tenant
         if roles:
             params["roles"] = roles
-        result = self._rpc("session/init", params)
-        self._identity = decode_session_identity(result)
+        result, rid = self._rpc_id("session/init", params)
+        self._remember_identity(result, rid)
         return result
 
     def call_tool(self, name: str, arguments: Optional[dict] = None) -> dict:

@@ -161,6 +161,9 @@ export class Client {
   private closed = false;
   // SDK-07: the session identity the server last reported (initialize, sessionInit)
   private sessionIdentity: SessionIdentity | null = null;
+  // the request id sessionIdentity came from: an initialize sent sets it (and clears the
+  // identity), and a reply to an earlier request is late and never replaces it
+  private identityId = 0;
   private cfg: ClientConfig = { name: "aikoql-ts-sdk", version: CLIENT_VERSION };
   private chain: Promise<unknown> = Promise.resolve();
   // The open stream's release (null when none): close() cancels a
@@ -233,9 +236,24 @@ export class Client {
     params?: unknown,
     signal?: AbortSignal,
   ): Promise<unknown> {
+    return (await this.requestId(method, params, signal)).result;
+  }
+
+  /** request, also returning the request's id (ids are assigned in send order). */
+  private async requestId(
+    method: string,
+    params?: unknown,
+    signal?: AbortSignal,
+  ): Promise<{ result: unknown; id: number }> {
     return this.withLock(async () => {
       if (this.closed) throw McpError.unavailable();
       const id = ++this.nextId;
+      if (method === "initialize") {
+        // a handshake sent replaces the identity: until its reply there is none, and a reply to
+        // any earlier request is late
+        this.sessionIdentity = null;
+        this.identityId = id;
+      }
       const frame: Record<string, unknown> = { jsonrpc: "2.0", id, method };
       if (params !== undefined) frame.params = params;
       this.transport.write(JSON.stringify(frame));
@@ -269,9 +287,18 @@ export class Client {
         if (resp["error"] !== undefined && resp["error"] !== null) {
           throw rpcError(resp["error"]); // a null error is no error
         }
-        return resp["result"] ?? null;
+        return { result: resp["result"] ?? null, id };
       }
     });
+  }
+
+  /** Keeps the identity a successful handshake result reports (none leaves none), unless the
+   * reply is late: its request (id) was sent before the one the current identity came from, or
+   * before the latest initialize. */
+  private rememberIdentity(raw: unknown, id: number): void {
+    if (id < this.identityId) return;
+    this.sessionIdentity = decodeSessionIdentity(raw);
+    this.identityId = id;
   }
 
   /** Performs the MCP handshake (protocol version, client info, token)
@@ -285,14 +312,13 @@ export class Client {
     };
     if (this.cfg.token !== undefined) params.token = this.cfg.token;
     this.sessionIdentity = null; // a handshake replaces the identity: until it succeeds there is none
-    const raw = (await this.request("initialize", params, opts.signal)) as {
-      serverInfo?: { version?: string };
-    };
+    const { result, id } = await this.requestId("initialize", params, opts.signal);
+    const raw = result as { serverInfo?: { version?: string } };
     const server = raw?.serverInfo?.version ?? "";
     if (versionLess(parseVersion(server), parseVersion(MIN_SERVER_VERSION))) {
       throw McpError.versionMismatch(server);
     }
-    this.sessionIdentity = decodeSessionIdentity(raw);
+    this.rememberIdentity(raw, id);
   }
 
   /** Every tool the server lists for this session, following nextCursor (SDK-02). A server
@@ -334,7 +360,8 @@ export class Client {
    * it. On TCP the identity is server-assigned by --tcp-token, so
    * agent_id must be omitted there — only run_id is per-session. */
   async sessionInit(p: SessionParams): Promise<void> {
-    this.sessionIdentity = decodeSessionIdentity(await this.request("session/init", p));
+    const { result, id } = await this.requestId("session/init", p);
+    this.rememberIdentity(result, id);
   }
 
   /** Calls any registered MCP tool by name and returns its data payload —

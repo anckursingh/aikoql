@@ -108,11 +108,17 @@ func TestIdentityFollowsEveryHandshakeAndAFailedOneClearsIt(t *testing.T) {
 // round trips, so the race is the gap between a reply and its remember step, which a scripted
 // server cannot time.
 func TestALateIdentityReplyNeverReplacesANewerOne(t *testing.T) {
+	inits := 0
 	addr := fakeServer(t, func(t *testing.T, req rpcFrame) []rpcFrame {
 		if req.Method == "session/init" {
 			return []rpcFrame{{JSONRPC: "2.0", ID: req.ID, Result: sessionInitReply(req, "tok", "A")}}
 		}
-		return []rpcFrame{{JSONRPC: "2.0", ID: req.ID, Result: initReply(MIN_SERVER_VERSION, sessionJSON("tok", "", "A"))}}
+		inits++
+		version := MIN_SERVER_VERSION
+		if inits == 3 {
+			version = "0.0.1" // the third handshake fails
+		}
+		return []rpcFrame{{JSONRPC: "2.0", ID: req.ID, Result: initReply(version, sessionJSON("tok", "", "A"))}}
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -151,6 +157,11 @@ func TestALateIdentityReplyNeverReplacesANewerOne(t *testing.T) {
 	}
 	c.rememberIdentity(initReply(MIN_SERVER_VERSION, sessionJSON("late", "", "A")), 3)
 	check("an initialize reply after a newer session/init", tok("r2"))
+	if err := c.Initialize(ctx); err == nil { // request 5, refused
+		t.Fatal("want VERSION_MISMATCH")
+	}
+	c.rememberIdentity(reply("r2"), 4)
+	check("a session/init reply after a failed initialize", nil)
 }
 
 // A NOT_LEADER redirect re-runs initialize on the leader: Identity() is then the leader's report,

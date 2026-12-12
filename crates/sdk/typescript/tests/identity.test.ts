@@ -71,9 +71,11 @@ test("identity follows every handshake and a failed one clears it", async (t) =>
 // the clock. The late replies are applied directly (a scripted server cannot time the gap between
 // a reply and its remember step).
 test("a late identity reply never replaces a newer one", async (t) => {
+  let inits = 0;
   const addr = await scripted(t, (req) => {
     if (req.method === "session/init") return [[sessionReply(req), 0]];
-    return [[initReply(req.id, MIN_SERVER_VERSION, session("tok")), 0]];
+    inits++; // the third handshake fails
+    return [[initReply(req.id, inits === 3 ? "0.0.1" : MIN_SERVER_VERSION, session("tok")), 0]];
   });
   const c = await dial(t, addr);
   const remember = (raw: unknown, id: number) =>
@@ -87,6 +89,9 @@ test("a late identity reply never replaces a newer one", async (t) => {
   await c.sessionInit({ run_id: "r2" }); // request 4
   remember({ _meta: { session: session("late") } }, 3);
   assert.deepEqual(c.identity(), session("tok", "r2"), "an initialize reply after a newer session/init");
+  await assert.rejects(c.initialize()); // request 5, refused
+  remember({ session: session("tok", "r2") }, 4);
+  assert.equal(c.identity(), null, "a session/init reply after a failed initialize");
 });
 
 test("a leader redirect shows the leader's identity", async (t) => {

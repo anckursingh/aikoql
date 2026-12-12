@@ -42,6 +42,9 @@ public final class Connection implements AutoCloseable {
     final ReentrantLock lock = new ReentrantLock();
     /** SDK-07: the session identity the server last reported (initialize, sessionInit). */
     private volatile SessionIdentity identity;
+    /** The request id {@code identity} came from, under {@code lock}: an initialize sent sets it
+     * (and clears the identity), and a reply to an earlier request is late and never replaces it. */
+    private long identityId;
     private int nextId;
     private boolean closed;
     private String token;
@@ -89,6 +92,12 @@ public final class Connection implements AutoCloseable {
             throws AikoqlException {
         if (closed) throw AikoqlException.unavailable();
         long id = ++nextId;
+        if ("initialize".equals(method)) {
+            // a handshake sent replaces the identity: until its reply there is none, and a reply
+            // to any earlier request is late
+            identity = null;
+            identityId = id;
+        }
         Map<String, Object> frame = new LinkedHashMap<>();
         frame.put("jsonrpc", "2.0");
         frame.put("id", id);
@@ -220,10 +229,12 @@ public final class Connection implements AutoCloseable {
         params.put("clientInfo", ci);
         if (token != null) params.put("token", token);
         Json.Value raw;
+        long sent;
         identity = null; // a handshake replaces the identity: until it succeeds there is none
         lock.lock();
         try {
             raw = request("initialize", params, dl);
+            sent = nextId; // this request's id: no other request runs while the lock is held
         } finally {
             lock.unlock();
         }
@@ -231,7 +242,23 @@ public final class Connection implements AutoCloseable {
         if (versionLess(parseVersion(server), parseVersion(AikoqlClient.MIN_SERVER_VERSION))) {
             throw AikoqlException.versionMismatch(server);
         }
-        identity = decodeSessionIdentity(raw);
+        rememberIdentity(raw, sent);
+    }
+
+    /** Keeps the identity a successful handshake result reports (none leaves none), unless the
+     * reply is late: its request (id) was sent before the one the current identity came from, or
+     * before the latest initialize. */
+    void rememberIdentity(Json.Value raw, long id) {
+        SessionIdentity reported = decodeSessionIdentity(raw);
+        lock.lock();
+        try {
+            if (id >= identityId) {
+                identity = reported;
+                identityId = id;
+            }
+        } finally {
+            lock.unlock();
+        }
     }
 
     /** Every tool the server lists for this session, following nextCursor (SDK-02). A server
@@ -331,7 +358,7 @@ public final class Connection implements AutoCloseable {
         if (roles != null) args.put("roles", roles);
         lock.lock();
         try {
-            identity = decodeSessionIdentity(request("session/init", args, dl));
+            rememberIdentity(request("session/init", args, dl), nextId);
         } finally {
             lock.unlock();
         }

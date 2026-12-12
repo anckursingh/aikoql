@@ -157,12 +157,14 @@ class WireContractTest {
      * the gap between a reply and its remember step). */
     @Test
     void aLateIdentityReplyNeverReplacesANewerOne() throws Exception {
+        int[] inits = {0};
         try (ServerSocket srv = Scripted.scripted(req -> {
             long id = Scripted.num(req.fields.get("id"));
             if ("session/init".equals(Json.jsonStr(req.fields.get("method")))) {
                 return List.of(new Scripted.Frame(sessionReply(req), 0));
             }
-            return List.of(new Scripted.Frame(initReply(id, AikoqlClient.MIN_SERVER_VERSION, session("tok", null)), 0));
+            String version = ++inits[0] == 3 ? "0.0.1" : AikoqlClient.MIN_SERVER_VERSION; // the third fails
+            return List.of(new Scripted.Frame(initReply(id, version, session("tok", null)), 0));
         })) {
             try (Connection c = AikoqlClient.dial("127.0.0.1:" + srv.getLocalPort())) {
                 c.initialize(null); // request 1
@@ -174,6 +176,9 @@ class WireContractTest {
                 c.sessionInit(null, "r2", null, null, null); // request 4
                 c.rememberIdentity(Json.parse("{\"_meta\":{\"session\":" + session("late", null) + "}}"), 3);
                 assertEquals(tok("r2"), c.identity(), "an initialize reply after a newer session/init");
+                assertThrows(AikoqlException.class, () -> c.initialize(null)); // request 5, refused
+                c.rememberIdentity(Json.parse("{\"session\":" + session("tok", "r2") + "}"), 4);
+                assertEquals(null, c.identity(), "a session/init reply after a failed initialize");
             }
         }
     }
