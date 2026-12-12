@@ -378,6 +378,46 @@ mod tests {
         });
     }
 
+    /// Leaving a column out of the ontology hides nothing: it stays on the imported objects, and a
+    /// query of the physical type, and of the published class in raw and in semantic mode (an
+    /// unmapped column passes through under its own name), still returns it.
+    #[test]
+    fn bb16_published_class_hides_nothing_from_raw_reads() {
+        let (k, db) = (kernel(), fabric_db("a005-read"));
+        with(sqlite_source("fab", None), &db, || {
+            tool_sources_discover(&k, &json!({"source": "fab"}), "x").unwrap();
+            let p = tool_sources_ontology(&k, &json!({"sources": ["fab"]}), "x").unwrap();
+            let r = tool_sources_ontology(
+                &k,
+                &json!({"sources": ["fab"], "preview": false, "fingerprints": p["fingerprints"],
+                        "roles": ["admin"]}),
+                "x",
+            )
+            .unwrap();
+            assert_eq!(r["saved"], true, "{r}");
+            tool_sources_import(
+                &k,
+                &json!({"source": "fab", "containers": ["raw_lgd_district"]}),
+                "x",
+            )
+            .unwrap();
+            let q = |query: &str, mode: Option<&str>| {
+                let mut a = json!({"query": query, "roles": ["admin"]});
+                if let Some(m) = mode {
+                    a["mode"] = json!(m);
+                }
+                crate::tools::tool_aikoql(&k, &a).unwrap().to_string()
+            };
+            let physical = q("MATCH fab:raw_lgd_district RETURN *", None);
+            assert!(physical.contains("_source_row_number"), "{physical}");
+            let raw = q("MATCH RawLgdDistrict RETURN *", Some("raw"));
+            assert!(raw.contains("_source_row_number"), "{raw}");
+            let semantic = q("MATCH RawLgdDistrict RETURN *", Some("semantic"));
+            assert!(semantic.contains("district_code"), "{semantic}");
+            assert!(semantic.contains("\"_source_row_number\":"), "{semantic}");
+        });
+    }
+
     #[test]
     fn admit_reserved_parses_and_its_names_are_checked() {
         let cfg: SourceConfig = toml::from_str(
