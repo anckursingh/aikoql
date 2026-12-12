@@ -1,0 +1,8 @@
+{
+  "id": "metric-planner",
+  "pre_fix_commit": "c64018a4",
+  "command": "bash -c CARGO_INCREMENTAL=0 cargo test -q -p aikoql-kernel --test metric_plan",
+  "captured_at": "2026-12-12T02:46:56Z",
+  "captured_head": "c64018a49ff7e86ddb0fa622fdc24a65d1851754",
+  "exit_code": 101
+}

@@ -1,0 +1,585 @@
+//! PR 11 C2: the metric planner. A question names a metric, dimensions to group by, filters
+//! and a time window; the plan says which grain rows to read, which N:1 joins to follow and
+//! which properties each class gives. A fan-out (1:N) path, several routes to one class, an
+//! undeclared or contradicted relationship, an unmapped class, a draft metric and a dimension
+//! the metric does not declare are refused with their answerability category, never guessed.
+
+mod ontology_shop;
+
+use aikoql_kernel::knowledge::metric::{AggFunc, Literal};
+use aikoql_kernel::knowledge::metric_plan::{
+    plan, Category, FilterOp, GroupKey, Join, MetricPlan, PlanBody, PlanError, Question,
+    QuestionFilter, TimeWindow,
+};
+use aikoql_kernel::{
+    Aggregation, Cardinality, DefinitionStatus, DimensionDef, LinkDef, MappingEntry, MetricExpr,
+    OntologyDef, RelDef, SemanticRef, TimeSemantics,
+};
+use ontology_shop::{agg, class, found, metric, pref, prop, shop};
+use proptest::prelude::*;
+use std::collections::BTreeSet;
+
+fn link(name: &str, column: &str, target: &str) -> LinkDef {
+    LinkDef {
+        name: name.into(),
+        column: column.into(),
+        target_source: "shop".into(),
+        target_type: target.into(),
+        target_column: column.into(),
+        ..Default::default()
+    }
+}
+
+fn mapping(class: &str, container: &str, links: Vec<LinkDef>) -> MappingEntry {
+    MappingEntry {
+        source: "shop".into(),
+        physical_type: container.into(),
+        class: class.into(),
+        links,
+        ..Default::default()
+    }
+}
+
+fn reference(name: &str, from: &str, to: &str) -> RelDef {
+    RelDef {
+        name: name.into(),
+        domain: Some(from.into()),
+        range: Some(to.into()),
+        cardinality: Some(Cardinality::ManyToOne),
+        ..Default::default()
+    }
+}
+
+fn dimension(id: &str, class: &str, property: &str) -> DimensionDef {
+    DimensionDef {
+        id: id.into(),
+        name: id.into(),
+        aliases: vec![],
+        description: None,
+        property: pref(class, property),
+        levels: vec![],
+        unit: None,
+        evidence_refs: vec![],
+        status: DefinitionStatus::Published,
+    }
+}
+
+fn timed(class: &str, property: &str) -> Option<TimeSemantics> {
+    Some(TimeSemantics {
+        time: SemanticRef::Property {
+            class: class.into(),
+            property: property.into(),
+        },
+        timezone: "UTC".into(),
+    })
+}
+
+/// Dataset B's shape: lines of orders placed by customers, every reference N:1 and mapped.
+fn shop_b() -> OntologyDef {
+    let mut d = shop();
+    class(
+        &mut d,
+        "Customer",
+        &[("region", "Text"), ("segment", "Text")],
+    );
+    class(
+        &mut d,
+        "OrderLine",
+        &[("sku", "Text"), ("line_amount", "Float")],
+    );
+    let line = d.property_defs.get_mut("line_amount").unwrap();
+    line.currency = Some("EUR".into());
+    line.decimal = Some((12, 2));
+    d.relationships.clear();
+    d.insert_relationship(reference("placed_by", "Order", "Customer"));
+    d.insert_relationship(reference("line_of", "OrderLine", "Order"));
+    d.dimensions = vec![
+        dimension("region", "Customer", "region"),
+        dimension("segment", "Customer", "segment"),
+        dimension("sku", "OrderLine", "sku"),
+    ];
+    d.mappings = vec![
+        mapping("Customer", "shop:customer", vec![]),
+        mapping(
+            "Order",
+            "shop:order",
+            vec![link("placed_by", "customer_id", "shop:customer")],
+        ),
+        mapping(
+            "OrderLine",
+            "shop:orderline",
+            vec![link("line_of", "order_id", "shop:order")],
+        ),
+    ];
+    for m in &mut d.metrics {
+        m.status = DefinitionStatus::Published;
+        m.time = timed("Order", "placed_at");
+    }
+    // revenue declares sku, yet Order to OrderLine fans out: declared is not answerable
+    d.metrics[0].dimensions = vec!["region".into(), "sku".into()];
+    let mut line_revenue = metric(
+        "line_revenue",
+        MetricExpr::Agg {
+            func: AggFunc::Sum,
+            arg: Box::new(prop("OrderLine", "line_amount")),
+            filter: Some(Box::new(MetricExpr::Compare {
+                op: aikoql_kernel::knowledge::metric::CmpOp::Eq,
+                left: Box::new(prop("Order", "status")),
+                right: Box::new(ontology_shop::lit(Literal::Text("paid".into()))),
+            })),
+        },
+        Aggregation::Additive,
+    );
+    line_revenue.grain = vec![SemanticRef::Class("OrderLine".into())];
+    line_revenue.dimensions = vec!["sku".into(), "region".into()];
+    line_revenue.status = DefinitionStatus::Published;
+    line_revenue.time = timed("Order", "placed_at");
+    d.metrics.push(line_revenue);
+    assert!(
+        found(&d)
+            .iter()
+            .all(|(c, s, _)| s != "metrics" || c.starts_with("ONT-W")),
+        "{:?}",
+        found(&d)
+    );
+    d
+}
+
+fn ask(metric: &str, group_by: &[&str]) -> Question {
+    Question {
+        metric: metric.into(),
+        group_by: group_by.iter().map(|g| g.to_string()).collect(),
+        ..Default::default()
+    }
+}
+
+fn base(p: &MetricPlan) -> &aikoql_kernel::knowledge::metric_plan::BasePlan {
+    match &p.body {
+        PlanBody::Base(b) => b,
+        PlanBody::Derived(_) => panic!("derived: {p:?}"),
+    }
+}
+
+fn refused(r: Result<MetricPlan, PlanError>) -> Vec<(Category, String)> {
+    match r {
+        Err(PlanError::Unanswerable(f)) => f.into_iter().map(|f| (f.category, f.message)).collect(),
+        other => panic!("not refused: {other:?}"),
+    }
+}
+
+fn categories(r: Result<MetricPlan, PlanError>) -> BTreeSet<Category> {
+    refused(r).into_iter().map(|(c, _)| c).collect()
+}
+
+fn join(from: &str, rel: &str, to: &str) -> Join {
+    Join {
+        from: from.into(),
+        relationship: rel.into(),
+        to: to.into(),
+    }
+}
+
+// ---- answerable ------------------------------------------------------------------------------
+
+#[test]
+fn revenue_by_region_joins_order_to_customer() {
+    let p = plan(&shop_b(), &ask("revenue", &["region"])).unwrap();
+    assert_eq!(p.metric, "revenue");
+    assert_eq!(p.digest.len(), 64);
+    assert_eq!(
+        p.group_by,
+        vec![GroupKey {
+            dimension: "region".into(),
+            class: "Customer".into(),
+            property: "region".into(),
+        }]
+    );
+    let b = base(&p);
+    assert_eq!(b.grain, "Order");
+    assert_eq!(b.joins, vec![join("Order", "placed_by", "Customer")]);
+    assert_eq!(b.containers["Order"], vec!["shop:order".to_string()]);
+    assert_eq!(b.containers["Customer"], vec!["shop:customer".to_string()]);
+    assert_eq!(
+        b.reads["Order"],
+        BTreeSet::from(["amount".to_string(), "placed_at".to_string()])
+    );
+    assert_eq!(b.reads["Customer"], BTreeSet::from(["region".to_string()]));
+}
+
+#[test]
+fn an_ungrouped_question_reads_only_the_grain() {
+    let p = plan(&shop_b(), &ask("revenue", &[])).unwrap();
+    let b = base(&p);
+    assert!(b.joins.is_empty(), "{:?}", b.joins);
+    assert_eq!(b.reads.keys().collect::<Vec<_>>(), vec!["Order"]);
+}
+
+#[test]
+fn every_class_the_metric_touches_is_joined_not_only_the_dimensions() {
+    // line revenue by sku needs no dimension join, yet reads Order.status and Order.placed_at
+    let p = plan(&shop_b(), &ask("line_revenue", &["sku"])).unwrap();
+    let b = base(&p);
+    assert_eq!(b.grain, "OrderLine");
+    assert_eq!(b.joins, vec![join("OrderLine", "line_of", "Order")]);
+    assert_eq!(
+        b.reads["Order"],
+        BTreeSet::from(["placed_at".to_string(), "status".to_string()])
+    );
+    // two hops, in the order to follow them
+    let p = plan(&shop_b(), &ask("line_revenue", &["region"])).unwrap();
+    assert_eq!(
+        base(&p).joins,
+        vec![
+            join("OrderLine", "line_of", "Order"),
+            join("Order", "placed_by", "Customer"),
+        ]
+    );
+}
+
+#[test]
+fn question_filters_and_the_time_window_are_planned() {
+    let mut q = ask("revenue", &["region"]);
+    q.filters = vec![QuestionFilter {
+        dimension: "segment".into(),
+        op: FilterOp::Eq,
+        value: Literal::Text("smb".into()),
+    }];
+    q.time = Some(TimeWindow {
+        from: Some("2026-02-01".into()),
+        to: Some("2026-03-01".into()),
+        grain: Some("month".into()),
+    });
+    // a filter dimension need not be a group dimension, but the metric must declare it
+    let mut d = shop_b();
+    d.metrics[0].dimensions.push("segment".into());
+    let p = plan(&d, &q).unwrap();
+    assert_eq!(p.filters.len(), 1);
+    assert_eq!(
+        (p.filters[0].class.as_str(), p.filters[0].property.as_str()),
+        ("Customer", "segment")
+    );
+    assert_eq!(p.time, q.time);
+    assert_eq!(
+        base(&p).reads["Customer"],
+        BTreeSet::from(["region".to_string(), "segment".to_string()])
+    );
+}
+
+#[test]
+fn an_alias_names_the_metric() {
+    let mut d = shop_b();
+    d.metrics[0].aliases = vec![aikoql_kernel::TermAlias {
+        text: "sales".into(),
+        locale: None,
+        preferred: false,
+        source: None,
+    }];
+    assert_eq!(plan(&d, &ask("sales", &[])).unwrap().metric, "revenue");
+}
+
+#[test]
+fn a_derived_metric_plans_each_part_against_the_same_question() {
+    let mut d = shop_b();
+    d.metrics
+        .iter_mut()
+        .find(|m| m.id == "aov")
+        .unwrap()
+        .on_empty = Some(aikoql_kernel::OnEmpty::Zero);
+    let p = plan(&d, &ask("aov", &["region"])).unwrap();
+    let PlanBody::Derived(parts) = &p.body else {
+        panic!("not derived: {p:?}")
+    };
+    let ids: Vec<&str> = parts.iter().map(|x| x.metric.as_str()).collect();
+    assert_eq!(ids, vec!["order_count", "revenue"]);
+    for part in parts {
+        assert_eq!(part.group_by, p.group_by);
+        assert_eq!(
+            base(part).joins,
+            vec![join("Order", "placed_by", "Customer")]
+        );
+    }
+}
+
+// ---- refused ----------------------------------------------------------------------------------
+
+#[test]
+fn a_path_that_fans_out_is_refused_and_says_so() {
+    // revenue declares sku, but each order has many lines: summing per sku double-counts
+    let r = refused(plan(&shop_b(), &ask("revenue", &["sku"])));
+    assert_eq!(r.len(), 1, "{r:?}");
+    assert_eq!(r[0].0, Category::RelationshipMissing);
+    assert!(r[0].1.contains("fans out"), "{}", r[0].1);
+    // line revenue by sku is fine: the sku is on the grain
+    assert!(plan(&shop_b(), &ask("line_revenue", &["sku"])).is_ok());
+}
+
+#[test]
+fn unknown_names_are_concept_absent() {
+    assert_eq!(
+        categories(plan(&shop_b(), &ask("profit", &[]))),
+        BTreeSet::from([Category::ConceptAbsent])
+    );
+    assert_eq!(
+        categories(plan(&shop_b(), &ask("revenue", &["planet"]))),
+        BTreeSet::from([Category::ConceptAbsent])
+    );
+}
+
+#[test]
+fn a_dimension_the_metric_does_not_declare_is_metric_undefined() {
+    let r = refused(plan(&shop_b(), &ask("revenue", &["segment"])));
+    assert_eq!(r[0].0, Category::MetricUndefined, "{r:?}");
+    assert!(r[0].1.contains("segment"), "{}", r[0].1);
+}
+
+#[test]
+fn only_published_or_certified_metrics_run() {
+    for (status, runs) in [
+        (DefinitionStatus::Published, true),
+        (DefinitionStatus::Certified, true),
+        (DefinitionStatus::Draft, false),
+        (DefinitionStatus::Approved, false),
+        (DefinitionStatus::ReviewRequired, false),
+        (DefinitionStatus::Deprecated, false),
+        (DefinitionStatus::Discovered, false),
+    ] {
+        let mut d = shop_b();
+        d.metrics[0].status = status;
+        let r = plan(&d, &ask("revenue", &[]));
+        if runs {
+            assert!(r.is_ok(), "{status:?}: {r:?}");
+        } else {
+            let r = refused(r);
+            assert_eq!(r[0].0, Category::MetricUndefined, "{status:?}");
+        }
+    }
+}
+
+#[test]
+fn a_metric_that_fails_its_checks_is_metric_undefined() {
+    let mut d = shop_b();
+    d.metrics[0].expression = agg(AggFunc::Sum, prop("Customer", "region"));
+    assert!(categories(plan(&d, &ask("revenue", &[]))).contains(&Category::MetricUndefined));
+}
+
+#[test]
+fn several_routes_to_one_class_are_ambiguous_never_the_shortest() {
+    let mut d = shop_b();
+    // a line also names its customer directly: OrderLine to Customer two ways
+    d.insert_relationship(reference("ship_to", "OrderLine", "Customer"));
+    d.mappings[2]
+        .links
+        .push(link("ship_to", "customer_id", "shop:customer"));
+    let r = refused(plan(&d, &ask("line_revenue", &["region"])));
+    assert_eq!(r[0].0, Category::Ambiguous, "{r:?}");
+    assert!(
+        r[0].1.contains("ship_to") && r[0].1.contains("line_of"),
+        "{}",
+        r[0].1
+    );
+}
+
+#[test]
+fn a_link_without_a_declared_relationship_is_not_a_join() {
+    let mut d = shop_b();
+    d.relationships.clear();
+    d.insert_relationship(reference("line_of", "OrderLine", "Order"));
+    let r = refused(plan(&d, &ask("revenue", &["region"])));
+    assert_eq!(r[0].0, Category::RelationshipMissing, "{r:?}");
+    // declared between other classes is not declared for this link either
+    let mut d = shop_b();
+    d.relationships.clear();
+    d.insert_relationship(reference("placed_by", "OrderLine", "Customer"));
+    d.insert_relationship(reference("line_of", "OrderLine", "Order"));
+    assert_eq!(
+        categories(plan(&d, &ask("revenue", &["region"]))),
+        BTreeSet::from([Category::RelationshipMissing])
+    );
+}
+
+#[test]
+fn a_declared_cardinality_that_allows_many_targets_contradicts_the_link() {
+    for c in [Cardinality::OneToMany, Cardinality::ManyToMany] {
+        let mut d = shop_b();
+        d.insert_relationship(RelDef {
+            cardinality: Some(c.clone()),
+            ..reference("placed_by", "Order", "Customer")
+        });
+        let r = refused(plan(&d, &ask("revenue", &["region"])));
+        assert_eq!(r[0].0, Category::RelationshipMissing, "{c:?}");
+        assert!(r[0].1.contains("fans out"), "{c:?}: {}", r[0].1);
+    }
+    // 1:1 and an undeclared cardinality never fan out
+    for c in [Some(Cardinality::OneToOne), None] {
+        let mut d = shop_b();
+        d.insert_relationship(RelDef {
+            cardinality: c.clone(),
+            ..reference("placed_by", "Order", "Customer")
+        });
+        assert!(plan(&d, &ask("revenue", &["region"])).is_ok(), "{c:?}");
+    }
+}
+
+#[test]
+fn an_unmapped_class_is_unmapped() {
+    let mut d = shop_b();
+    d.mappings.retain(|m| m.class != "Customer");
+    assert!(categories(plan(&d, &ask("revenue", &["region"]))).contains(&Category::Unmapped));
+    let mut d = shop_b();
+    d.mappings.retain(|m| m.class != "Order");
+    assert!(categories(plan(&d, &ask("revenue", &[]))).contains(&Category::Unmapped));
+}
+
+#[test]
+fn a_link_to_a_container_no_mapping_maps_is_not_a_join() {
+    let mut d = shop_b();
+    d.mappings[1].links = vec![link("placed_by", "customer_id", "shop:client")];
+    assert_eq!(
+        categories(plan(&d, &ask("revenue", &["region"]))),
+        BTreeSet::from([Category::RelationshipMissing])
+    );
+}
+
+#[test]
+fn a_grain_in_several_containers_with_different_links_is_ambiguous() {
+    let mut d = shop_b();
+    // a second order container whose rows name their customer by another relationship
+    d.insert_relationship(reference("billed_to", "Order", "Customer"));
+    d.mappings.push(mapping(
+        "Order",
+        "shop:order_archive",
+        vec![link("billed_to", "customer_id", "shop:customer")],
+    ));
+    let r = refused(plan(&d, &ask("revenue", &["region"])));
+    assert_eq!(r[0].0, Category::Ambiguous, "{r:?}");
+    assert!(r[0].1.contains("shop:order_archive"), "{}", r[0].1);
+    // the same links in both containers are one plan over both
+    let mut d = shop_b();
+    d.mappings.push(mapping(
+        "Order",
+        "shop:order_archive",
+        vec![link("placed_by", "customer_id", "shop:customer")],
+    ));
+    let p = plan(&d, &ask("revenue", &["region"])).unwrap();
+    assert_eq!(
+        base(&p).containers["Order"],
+        vec!["shop:order".to_string(), "shop:order_archive".to_string()]
+    );
+}
+
+#[test]
+fn a_time_grain_needs_the_metric_s_time() {
+    let mut d = shop_b();
+    d.metrics[0].time = None;
+    let mut q = ask("revenue", &[]);
+    q.time = Some(TimeWindow {
+        grain: Some("month".into()),
+        ..Default::default()
+    });
+    assert!(categories(plan(&d, &q)).contains(&Category::TimeRangeUnsupported));
+}
+
+#[test]
+fn a_derived_part_must_declare_every_group_dimension() {
+    let mut d = shop_b();
+    let aov = d.metrics.iter_mut().find(|m| m.id == "aov").unwrap();
+    aov.dimensions = vec!["region".into(), "segment".into()];
+    aov.on_empty = Some(aikoql_kernel::OnEmpty::Zero);
+    let r = refused(plan(&d, &ask("aov", &["segment"])));
+    assert_eq!(r[0].0, Category::MetricUndefined, "{r:?}");
+    assert!(
+        r[0].1.contains("revenue") || r[0].1.contains("order_count"),
+        "{}",
+        r[0].1
+    );
+}
+
+#[test]
+fn a_lattice_with_too_many_routes_is_ambiguous_and_quick() {
+    // seven diamonds in a row: 2^7 = 128 routes from the grain to the last class
+    let mut d = shop_b();
+    let mut prev = "Order".to_string();
+    for i in 0..7 {
+        let (a, b, next) = (format!("A{i}"), format!("B{i}"), format!("J{i}"));
+        for c in [&a, &b, &next] {
+            class(&mut d, c, &[]);
+            d.mappings.push(mapping(c, &format!("shop:{c}"), vec![]));
+        }
+        for (from, to) in [(&prev, &a), (&prev, &b), (&a, &next), (&b, &next)] {
+            let name = format!("{from}_{to}");
+            d.insert_relationship(reference(&name, from, to));
+            let m = d.mappings.iter_mut().find(|m| &m.class == from).unwrap();
+            m.links.push(link(&name, "k", &format!("shop:{to}")));
+        }
+        prev = next;
+    }
+    class(&mut d, &prev, &[("depth", "Text")]);
+    d.dimensions.push(dimension("deep", &prev, "depth"));
+    d.metrics[0].dimensions.push("deep".into());
+    let started = std::time::Instant::now();
+    assert_eq!(
+        categories(plan(&d, &ask("revenue", &["deep"]))),
+        BTreeSet::from([Category::Ambiguous])
+    );
+    assert!(started.elapsed().as_secs() < 5);
+}
+
+#[test]
+fn a_malformed_question_is_invalid_not_unanswerable() {
+    let mut q = ask("revenue", &["region", "region"]);
+    assert!(matches!(plan(&shop_b(), &q), Err(PlanError::Invalid(_))));
+    q.group_by = vec!["region".into()];
+    q.time = Some(TimeWindow {
+        grain: Some("fortnight".into()),
+        ..Default::default()
+    });
+    assert!(matches!(plan(&shop_b(), &q), Err(PlanError::Invalid(_))));
+    q.time = Some(TimeWindow {
+        from: Some("2026-13-01".into()),
+        ..Default::default()
+    });
+    assert!(matches!(plan(&shop_b(), &q), Err(PlanError::Invalid(_))));
+    q.time = Some(TimeWindow {
+        from: Some("2026-03-01".into()),
+        to: Some("2026-02-01".into()),
+        grain: None,
+    });
+    assert!(matches!(plan(&shop_b(), &q), Err(PlanError::Invalid(_))));
+}
+
+#[test]
+fn refusals_never_echo_more_than_the_question_named() {
+    let hostile = "<script>x</script>";
+    for q in [ask(hostile, &[]), ask("revenue", &[hostile])] {
+        for (_, m) in refused(plan(&shop_b(), &q)) {
+            assert!(!m.contains("<script>"), "{m}");
+        }
+    }
+}
+
+// ---- determinism -----------------------------------------------------------------------------
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 64, rng_seed: proptest::test_runner::RngSeed::Fixed(20261212), ..ProptestConfig::default() })]
+    /// The same ontology in any section order gives the same plan.
+    #[test]
+    fn section_order_never_changes_the_plan(seed in any::<u64>()) {
+        let d = shop_b();
+        let mut s = d.clone();
+        let mut x = seed | 1;
+        let mut next = move |n: usize| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; (x % n as u64) as usize };
+        for i in (1..s.metrics.len()).rev() { let j = next(i + 1); s.metrics.swap(i, j); }
+        for i in (1..s.dimensions.len()).rev() { let j = next(i + 1); s.dimensions.swap(i, j); }
+        for i in (1..s.mappings.len()).rev() { let j = next(i + 1); s.mappings.swap(i, j); }
+        for q in [ask("revenue", &["region"]), ask("line_revenue", &["region", "sku"]), ask("aov", &["region"])] {
+            prop_assert_eq!(plan(&d, &q), plan(&s, &q));
+        }
+    }
+}
+
+#[test]
+fn the_shared_fixture_is_unchanged() {
+    // the planner tests build on ontology_shop: its metrics keep their ids and grain
+    let ids: Vec<String> = shop_b().metrics.iter().map(|m| m.id.clone()).collect();
+    assert_eq!(ids, vec!["revenue", "order_count", "aov", "line_revenue"]);
+}

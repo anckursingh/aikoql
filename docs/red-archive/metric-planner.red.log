@@ -1,0 +1,162 @@
+
+running 24 tests
+a_derived_metric_plans_each_part_against_the_same_question --- FAILED
+a_grain_in_several_containers_with_different_links_is_ambiguous --- FAILED
+a_dimension_the_metric_does_not_declare_is_metric_undefined --- FAILED
+a_link_without_a_declared_relationship_is_not_a_join --- FAILED
+a_link_to_a_container_no_mapping_maps_is_not_a_join --- FAILED
+a_metric_that_fails_its_checks_is_metric_undefined --- FAILED
+a_derived_part_must_declare_every_group_dimension --- FAILED
+a_declared_cardinality_that_allows_many_targets_contradicts_the_link --- FAILED
+. 9/24
+a_path_that_fans_out_is_refused_and_says_so --- FAILED
+an_alias_names_the_metric --- FAILED
+a_lattice_with_too_many_routes_is_ambiguous_and_quick --- FAILED
+an_ungrouped_question_reads_only_the_grain --- FAILED
+a_time_grain_needs_the_metric_s_time --- FAILED
+question_filters_and_the_time_window_are_planned --- FAILED
+revenue_by_region_joins_order_to_customer --- FAILED
+. 17/24
+an_unmapped_class_is_unmapped --- FAILED
+every_class_the_metric_touches_is_joined_not_only_the_dimensions --- FAILED
+several_routes_to_one_class_are_ambiguous_never_the_shortest --- FAILED
+only_published_or_certified_metrics_run --- FAILED
+refusals_never_echo_more_than_the_question_named --- FAILED
+unknown_names_are_concept_absent --- FAILED
+.
+failures:
+
+---- a_derived_metric_plans_each_part_against_the_same_question stdout ----
+
+thread 'a_derived_metric_plans_each_part_against_the_same_question' (41633013) panicked at crates/kernel/tests/metric_plan.rs:288:48:
+called `Result::unwrap()` on an `Err` value: Invalid("not planned yet")
+
+---- a_grain_in_several_containers_with_different_links_is_ambiguous stdout ----
+
+thread 'a_grain_in_several_containers_with_different_links_is_ambiguous' (41633016) panicked at crates/kernel/tests/metric_plan.rs:166:18:
+not refused: Err(Invalid("not planned yet"))
+
+---- a_dimension_the_metric_does_not_declare_is_metric_undefined stdout ----
+
+thread 'a_dimension_the_metric_does_not_declare_is_metric_undefined' (41633015) panicked at crates/kernel/tests/metric_plan.rs:166:18:
+not refused: Err(Invalid("not planned yet"))
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- a_link_without_a_declared_relationship_is_not_a_join stdout ----
+
+thread 'a_link_without_a_declared_relationship_is_not_a_join' (41633019) panicked at crates/kernel/tests/metric_plan.rs:166:18:
+not refused: Err(Invalid("not planned yet"))
+
+---- a_link_to_a_container_no_mapping_maps_is_not_a_join stdout ----
+
+thread 'a_link_to_a_container_no_mapping_maps_is_not_a_join' (41633018) panicked at crates/kernel/tests/metric_plan.rs:166:18:
+not refused: Err(Invalid("not planned yet"))
+
+---- a_metric_that_fails_its_checks_is_metric_undefined stdout ----
+
+thread 'a_metric_that_fails_its_checks_is_metric_undefined' (41633021) panicked at crates/kernel/tests/metric_plan.rs:166:18:
+not refused: Err(Invalid("not planned yet"))
+
+---- a_derived_part_must_declare_every_group_dimension stdout ----
+
+thread 'a_derived_part_must_declare_every_group_dimension' (41633014) panicked at crates/kernel/tests/metric_plan.rs:166:18:
+not refused: Err(Invalid("not planned yet"))
+
+---- a_declared_cardinality_that_allows_many_targets_contradicts_the_link stdout ----
+
+thread 'a_declared_cardinality_that_allows_many_targets_contradicts_the_link' (41633012) panicked at crates/kernel/tests/metric_plan.rs:166:18:
+not refused: Err(Invalid("not planned yet"))
+
+---- a_path_that_fans_out_is_refused_and_says_so stdout ----
+
+thread 'a_path_that_fans_out_is_refused_and_says_so' (41633022) panicked at crates/kernel/tests/metric_plan.rs:166:18:
+not refused: Err(Invalid("not planned yet"))
+
+---- an_alias_names_the_metric stdout ----
+
+thread 'an_alias_names_the_metric' (41633024) panicked at crates/kernel/tests/metric_plan.rs:277:45:
+called `Result::unwrap()` on an `Err` value: Invalid("not planned yet")
+
+---- a_lattice_with_too_many_routes_is_ambiguous_and_quick stdout ----
+
+thread 'a_lattice_with_too_many_routes_is_ambiguous_and_quick' (41633017) panicked at crates/kernel/tests/metric_plan.rs:166:18:
+not refused: Err(Invalid("not planned yet"))
+
+---- an_ungrouped_question_reads_only_the_grain stdout ----
+
+thread 'an_ungrouped_question_reads_only_the_grain' (41633025) panicked at crates/kernel/tests/metric_plan.rs:211:51:
+called `Result::unwrap()` on an `Err` value: Invalid("not planned yet")
+
+---- a_time_grain_needs_the_metric_s_time stdout ----
+
+thread 'a_time_grain_needs_the_metric_s_time' (41633023) panicked at crates/kernel/tests/metric_plan.rs:166:18:
+not refused: Err(Invalid("not planned yet"))
+
+---- question_filters_and_the_time_window_are_planned stdout ----
+
+thread 'question_filters_and_the_time_window_are_planned' (41633029) panicked at crates/kernel/tests/metric_plan.rs:255:26:
+called `Result::unwrap()` on an `Err` value: Invalid("not planned yet")
+
+---- revenue_by_region_joins_order_to_customer stdout ----
+
+thread 'revenue_by_region_joins_order_to_customer' (41633031) panicked at crates/kernel/tests/metric_plan.rs:186:59:
+called `Result::unwrap()` on an `Err` value: Invalid("not planned yet")
+
+---- an_unmapped_class_is_unmapped stdout ----
+
+thread 'an_unmapped_class_is_unmapped' (41633026) panicked at crates/kernel/tests/metric_plan.rs:166:18:
+not refused: Err(Invalid("not planned yet"))
+
+---- every_class_the_metric_touches_is_joined_not_only_the_dimensions stdout ----
+
+thread 'every_class_the_metric_touches_is_joined_not_only_the_dimensions' (41633027) panicked at crates/kernel/tests/metric_plan.rs:220:61:
+called `Result::unwrap()` on an `Err` value: Invalid("not planned yet")
+
+---- several_routes_to_one_class_are_ambiguous_never_the_shortest stdout ----
+
+thread 'several_routes_to_one_class_are_ambiguous_never_the_shortest' (41633033) panicked at crates/kernel/tests/metric_plan.rs:166:18:
+not refused: Err(Invalid("not planned yet"))
+
+---- only_published_or_certified_metrics_run stdout ----
+
+thread 'only_published_or_certified_metrics_run' (41633028) panicked at crates/kernel/tests/metric_plan.rs:350:13:
+Published: Err(Invalid("not planned yet"))
+
+---- refusals_never_echo_more_than_the_question_named stdout ----
+
+thread 'refusals_never_echo_more_than_the_question_named' (41633030) panicked at crates/kernel/tests/metric_plan.rs:166:18:
+not refused: Err(Invalid("not planned yet"))
+
+---- unknown_names_are_concept_absent stdout ----
+
+thread 'unknown_names_are_concept_absent' (41633035) panicked at crates/kernel/tests/metric_plan.rs:166:18:
+not refused: Err(Invalid("not planned yet"))
+
+
+failures:
+    a_declared_cardinality_that_allows_many_targets_contradicts_the_link
+    a_derived_metric_plans_each_part_against_the_same_question
+    a_derived_part_must_declare_every_group_dimension
+    a_dimension_the_metric_does_not_declare_is_metric_undefined
+    a_grain_in_several_containers_with_different_links_is_ambiguous
+    a_lattice_with_too_many_routes_is_ambiguous_and_quick
+    a_link_to_a_container_no_mapping_maps_is_not_a_join
+    a_link_without_a_declared_relationship_is_not_a_join
+    a_metric_that_fails_its_checks_is_metric_undefined
+    a_path_that_fans_out_is_refused_and_says_so
+    a_time_grain_needs_the_metric_s_time
+    an_alias_names_the_metric
+    an_ungrouped_question_reads_only_the_grain
+    an_unmapped_class_is_unmapped
+    every_class_the_metric_touches_is_joined_not_only_the_dimensions
+    only_published_or_certified_metrics_run
+    question_filters_and_the_time_window_are_planned
+    refusals_never_echo_more_than_the_question_named
+    revenue_by_region_joins_order_to_customer
+    several_routes_to_one_class_are_ambiguous_never_the_shortest
+    unknown_names_are_concept_absent
+
+test result: FAILED. 3 passed; 21 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test metric_plan`
+EXIT=101
