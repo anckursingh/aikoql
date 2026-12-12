@@ -32,13 +32,14 @@ JSON-RPC 2.0 `error.code` on TCP/stdio frames. All server-produced.
 A JSON-RPC error that has a stable meaning carries it as a string in
 `error.data.code`, beside the protocol number in `error.code`. SDKs report
 `data.code` as the error's code and keep the number separately (Go:
-`McpError.RPCCode`). The native protocol sends `INVALID_ARGUMENT` as its
-error frame's `code`.
+`McpError.RPCCode`). The native protocol sends the same application code as
+its error frame's `code` (a dispatch refusal with no name keeps the number).
 
 | Code | Wire code | Meaning | Produced by |
 |------|-----------|---------|-------------|
 | UNKNOWN_TOOL | -32602 | `tools/call` named a tool that does not exist or is not exposed to this session | `dispatcher.rs` tools/call (AIKOQL-011) |
 | INVALID_ARGUMENT | -32602 | a tool argument the tool does not declare, or of the wrong JSON type or value; the message names the argument, never its value. Each `batch` operation is checked as the tool it calls, before any runs: one bad operation refuses the whole batch and names its index. REST: 400, for the JSON body of a POST route that calls a tool, checked after the session (no session is still 401); GET query strings are not checked | `tool_registry.rs` `validate_args`, `dispatcher.rs`, `native.rs`, `api_rest.rs` `REST_TOOLS` (AIKOQL-003) |
+| ACCESS_DENIED | -32001 | a network session (TCP, HTTP `/mcp`, native) named a tenant other than its token's — in a tool's arguments, a `batch` operation, a `txn_stage` op, `resources/read`, `prompts/get` or a native PREPARE — or a token with no tenant named one. Refused before the arguments are checked, and audited (`denied:tenant`); the message repeats only the tenant the caller named. Naming the token's own tenant, or none, goes through; stdio is not refused. REST refuses a tenant the user may not use with 403 | `session.rs` `refuse_foreign_tenant`, `dispatcher.rs`, `native.rs` |
 | UNKNOWN_ONTOLOGY_CONCEPT | -32602 | a query named a type or class the caller cannot see: none exists, or none it may read (the two read alike). Built-in `aikoql:` types are always known. REST: 404 on `POST /api/v1/aikoql` and `GET /api/aikoql`. SDK-012 code since protocol `errors.json` 15 codes | `error_codes.rs`, `semantic_query.rs` `check_known` (AIKOQL-004) |
 
 ## Query warnings

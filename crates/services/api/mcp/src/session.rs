@@ -377,22 +377,42 @@ pub(crate) fn inject_session_forced(args: &J, session: &McpSession) -> J {
 pub(crate) fn inject_for_session(args: &J, session: &McpSession) -> Result<J, String> {
     match session.trust_mode {
         TrustMode::Stdio => Ok(inject_session(args, session)),
-        TrustMode::Tcp => match foreign_tenant(args, session) {
-            Some(named) => Err(format!(
-                "tenant {named}: a network session runs in its token's tenant; \
-                 name no tenant, or the token's own"
-            )),
-            None => Ok(inject_session_forced(args, session)),
-        },
+        TrustMode::Tcp => {
+            refuse_foreign_tenant(args, session)?;
+            Ok(inject_session_forced(args, session))
+        }
+    }
+}
+
+/// The refusal for a network call naming another tenant than its token's (in its arguments, a
+/// batch operation or a txn_stage op); stdio is never refused. Callers that do not inject
+/// identity (resources/read, prompts/get, native PREPARE) and tools/call, before it validates
+/// arguments, check this first.
+pub(crate) fn refuse_foreign_tenant(args: &J, session: &McpSession) -> Result<(), String> {
+    if session.trust_mode != TrustMode::Tcp {
+        return Ok(());
+    }
+    match foreign_tenant(args, session) {
+        Some(named) => Err(format!(
+            "tenant {named}: a network session runs in its token's tenant; \
+             name no tenant, or the token's own"
+        )),
+        None => Ok(()),
     }
 }
 
 /// The tenant a network call names that is not its token's (any non-null `tenant` other than the
-/// session's, in the arguments or a batch operation), as the caller wrote it, cut to 64 chars.
+/// session's, in the arguments, a batch operation or a txn_stage `op`), as the caller wrote it,
+/// cut to 64 chars. Depth is bounded by serde_json's nesting limit (128).
 fn foreign_tenant(args: &J, session: &McpSession) -> Option<String> {
     if let Some(t) = args.get("tenant").filter(|t| !t.is_null()) {
         if t.as_str().is_none() || t.as_str() != session.tenant.as_deref() {
             return Some(t.to_string().chars().take(64).collect());
+        }
+    }
+    if let Some(op) = args.get("op").filter(|op| op.is_object()) {
+        if let Some(named) = foreign_tenant(op, session) {
+            return Some(named);
         }
     }
     args.get("operations")

@@ -404,6 +404,18 @@ pub(crate) fn handle_native_client(
                     );
                     continue;
                 }
+                // a foreign tenant is refused first, whatever else is wrong with the call, and audited
+                if let Err(message) = crate::session::refuse_foreign_tenant(&args, &session) {
+                    audit_log(
+                        db_path.as_ref(),
+                        &session.agent_id,
+                        &tool,
+                        "denied:tenant",
+                        &format!("ACCESS_DENIED: {message}"),
+                    );
+                    refuse_tenant(&writer, header.request_id, &message);
+                    continue;
+                }
                 // AIKOQL-003: the client's own arguments, checked before the session's identity
                 if crate::tool_registry::is_known_tool(&tool) {
                     if let Err(message) = crate::tool_registry::validate_args(&tool, &args) {
@@ -455,6 +467,10 @@ pub(crate) fn handle_native_client(
             }
             nat::PREPARE => {
                 let prep: J = serde_json::from_slice(&payload).unwrap_or(J::Null);
+                if let Err(message) = crate::session::refuse_foreign_tenant(&prep, &session) {
+                    refuse_tenant(&writer, header.request_id, &message);
+                    continue;
+                }
                 let query = prep
                     .get("aikoql")
                     .and_then(|v| v.as_str())

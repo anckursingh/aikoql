@@ -562,6 +562,10 @@ mod tcp_auth_tests {
     impl TcpClient {
         fn connect(addr: std::net::SocketAddr) -> Self {
             let stream = TcpStream::connect(addr).expect("connect");
+            // a server that never answers fails the test instead of hanging the run
+            stream
+                .set_read_timeout(Some(std::time::Duration::from_secs(60)))
+                .unwrap();
             let reader = BufReader::new(stream.try_clone().unwrap());
             TcpClient {
                 stream,

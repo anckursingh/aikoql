@@ -337,6 +337,17 @@ pub(crate) fn handle_message(
                 .unwrap_or("")
                 .to_string();
             let args = params.get("arguments").cloned().unwrap_or(J::Null);
+            // a foreign tenant is refused first, whatever else is wrong with the call, and audited
+            if let Err(message) = crate::session::refuse_foreign_tenant(&args, session) {
+                crate::audit::audit_log(
+                    db_path.as_ref(),
+                    &session.agent_id,
+                    &name,
+                    "denied:tenant",
+                    &format!("ACCESS_DENIED: {message}"),
+                );
+                return refuse_tenant(stdout, &id, &message);
+            }
             // AIKOQL-003: what the client sent, checked before the session adds its identity; an
             // unknown tool is left to call_tool (UNKNOWN_TOOL)
             if crate::tool_registry::is_known_tool(&name) {
@@ -437,6 +448,10 @@ pub(crate) fn handle_message(
         }
         "resources/read" => {
             let params = msg.get("params").cloned().unwrap_or(J::Null);
+            if let Err(message) = crate::session::refuse_foreign_tenant(&params, session) {
+                drop(out); // refuse_tenant takes the lock itself
+                return refuse_tenant(stdout, &id, &message);
+            }
             let result = crate::resources::resources_read(k, session, &params);
             if let Some(id) = id {
                 let frame = match result {
@@ -516,6 +531,10 @@ pub(crate) fn handle_message(
         }
         "prompts/get" => {
             let params = msg.get("params").cloned().unwrap_or(J::Null);
+            if let Err(message) = crate::session::refuse_foreign_tenant(&params, session) {
+                drop(out); // refuse_tenant takes the lock itself
+                return refuse_tenant(stdout, &id, &message);
+            }
             let result = crate::prompts::prompts_get(k, session, &params);
             if let Some(id) = id {
                 let frame = match result {
