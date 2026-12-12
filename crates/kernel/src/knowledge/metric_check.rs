@@ -308,7 +308,10 @@ impl Cx<'_> {
             let timestamp = match &t.time {
                 SemanticRef::Property { class, property } => {
                     has_property(self.def, self.unlisted, class, property)
-                        && self.property_kind(property) == Some(Kind::Timestamp)
+                        && matches!(
+                            self.property_kind(property),
+                            Some(Kind::Timestamp | Kind::Date)
+                        )
                 }
                 _ => false,
             };
@@ -775,7 +778,10 @@ impl Cx<'_> {
                     .time
                     .as_ref()
                     .is_some_and(|t| is_timezone(&t.timezone));
-                if !TIME_GRAINS.contains(&grain) || t.kind != Kind::Timestamp || !zoned {
+                // a date buckets by day or coarser; it has no hours
+                let bucketable =
+                    t.kind == Kind::Timestamp || (t.kind == Kind::Date && grain != "hour");
+                if !TIME_GRAINS.contains(&grain) || !bucketable || !zoned {
                     return self.no("ONT-TYPE-008");
                 }
                 let kind = if grain == "hour" {

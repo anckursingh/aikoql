@@ -84,6 +84,15 @@ pub enum PeriodValue {
     CarryForward,
 }
 
+impl PeriodValue {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            PeriodValue::LastInPeriod => "last_in_period",
+            PeriodValue::CarryForward => "carry_forward",
+        }
+    }
+}
+
 /// What a metric returns when nothing contributes to it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OnEmpty {
@@ -514,9 +523,13 @@ impl Aggregation {
         let class = match self {
             Aggregation::Additive => "additive",
             Aggregation::SemiAdditive {
-                non_additive_over, ..
+                non_additive_over,
+                period_value,
+                entity,
             } => {
                 put_texts(&mut m, "non_additive_over", non_additive_over);
+                put_text(&mut m, "period_value", period_value.as_str());
+                put(&mut m, "entity", entity.to_value());
                 "semi_additive"
             }
             Aggregation::NonAdditive => "non_additive",
@@ -530,15 +543,20 @@ impl Aggregation {
         let m = as_map(v)?;
         Ok(match req_text(m, "class")?.as_str() {
             "semi_additive" => {
-                only(m, &["class", "non_additive_over"])?;
+                only(m, &["class", "non_additive_over", "period_value", "entity"])?;
                 let over = texts(m, "non_additive_over")?;
                 if over.is_empty() {
                     return bad("a semi-additive metric names no dimension it cannot sum over");
                 }
+                let period_value = match req_text(m, "period_value")?.as_str() {
+                    "last_in_period" => PeriodValue::LastInPeriod,
+                    "carry_forward" => PeriodValue::CarryForward,
+                    _ => return bad("period_value is not last_in_period or carry_forward"),
+                };
                 Aggregation::SemiAdditive {
                     non_additive_over: over,
-                    period_value: PeriodValue::LastInPeriod,
-                    entity: SemanticRef::Class(String::new()),
+                    period_value,
+                    entity: SemanticRef::decode(req(m, "entity")?)?,
                 }
             }
             c => {

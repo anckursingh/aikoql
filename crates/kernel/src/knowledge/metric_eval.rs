@@ -798,8 +798,11 @@ impl Ev<'_> {
                     ..
                 }, x],
             ) => {
-                let MetricValue::Timestamp(t) = self.eval(x, at)? else {
-                    return Ok(MetricValue::Null);
+                let t = match self.eval(x, at)? {
+                    MetricValue::Timestamp(t) => t,
+                    // a date is already local: bucketed as it is, never shifted by a zone
+                    MetricValue::Date(d) => return date_bucket(d, grain),
+                    _ => return Ok(MetricValue::Null),
                 };
                 let zone = self
                     .zone
@@ -1274,10 +1277,71 @@ pub fn bucket(
     zone: &str,
     zones: Option<&dyn TimeZones>,
 ) -> Result<MetricValue, EvalError> {
-    match decode(stored, &Kind::Timestamp) {
-        Some(MetricValue::Timestamp(t)) => bucket_at(t, grain, zone, zones),
-        _ => Ok(MetricValue::Null),
+    match local(stored) {
+        Some(Local::Date(d)) => date_bucket(d, grain),
+        Some(Local::Instant(t)) => bucket_at(t, grain, zone, zones),
+        None => Ok(MetricValue::Null),
     }
+}
+
+/// A stored time: a date (already local) or an instant.
+enum Local {
+    Date(i64),
+    Instant(Instant),
+}
+
+fn local(stored: &Value) -> Option<Local> {
+    match decode(stored, &Kind::Date) {
+        Some(MetricValue::Date(d)) => Some(Local::Date(d)),
+        _ => match decode(stored, &Kind::Timestamp) {
+            Some(MetricValue::Timestamp(t)) => Some(Local::Instant(t)),
+            _ => None,
+        },
+    }
+}
+
+/// The local day (days since 1970-01-01) of a stored time in `zone`; a date is its own day.
+pub fn local_day(
+    stored: &Value,
+    zone: &str,
+    zones: Option<&dyn TimeZones>,
+) -> Result<Option<i64>, EvalError> {
+    Ok(match local(stored) {
+        Some(Local::Date(d)) => Some(d),
+        Some(Local::Instant(t)) => {
+            Some((t.secs + i64::from(offset_at(zones, zone, t.secs)?)).div_euclid(86_400))
+        }
+        None => None,
+    })
+}
+
+/// The first day of the `grain` (not `hour`) holding `day`.
+pub fn bucket_start(day: i64, grain: &str) -> Result<i64, EvalError> {
+    date_start(day, grain)
+}
+
+/// The first day of the bucket after the one starting on `start`.
+pub fn next_bucket(start: i64, grain: &str) -> Result<i64, EvalError> {
+    let (y, m, _) = civil_from_days(start);
+    let months = |n: u32| {
+        let k = i64::from(m - 1 + n);
+        days_from_civil(y + k.div_euclid(12), (k.rem_euclid(12) + 1) as u32, 1)
+    };
+    Ok(match grain {
+        "day" => start + 1,
+        "week" => start + 7,
+        "month" => months(1),
+        "quarter" => months(3),
+        "year" => days_from_civil(y + 1, 1, 1),
+        g => return Err(EvalError::NotChecked(format!("time grain {g}"))),
+    })
+}
+
+fn date_bucket(day: i64, grain: &str) -> Result<MetricValue, EvalError> {
+    if grain == "hour" {
+        return Err(EvalError::NotChecked("a date has no hours".into()));
+    }
+    Ok(MetricValue::Date(date_start(day, grain)?))
 }
 
 fn bucket_at(

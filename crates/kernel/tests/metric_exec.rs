@@ -1920,3 +1920,14 @@ fn answerable_and_query_agree_on_semi_additive_questions() {
         }
     }
 }
+
+#[test]
+fn a_window_on_a_date_timed_metric_keeps_its_first_day() {
+    let k = mk();
+    balance_data(&k);
+    let feb = Some(("2026-02-01", "2026-03-01"));
+    let a = on_balances(&k, &balance_def(), &monthly("deposits", &[], feb)).unwrap();
+    // A3's 2026-02-01 row is inside February's window; A2's 2026-02-28 too
+    assert_eq!(table(&a), pairs(&[("2026-02-01", "1750.00")]));
+    assert_eq!(a.groups[0].rows, 3);
+}

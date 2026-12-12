@@ -365,6 +365,13 @@ pub const DIAGNOSTIC_CODES: &[DiagnosticCode] = &[
         remediation: "combine metrics about the same thing, or restate one at the other's grain",
     },
     DiagnosticCode {
+        code: "ONT-METRIC-008",
+        area: "METRIC",
+        severity: Severity::Error,
+        summary: "a semi-additive metric over time has no time, or its entity is not a property of the one class in its grain",
+        remediation: "declare the metric's time, one class in its grain, and an entity property of that class",
+    },
+    DiagnosticCode {
         code: "ONT-MAP-001",
         area: "MAP",
         severity: Severity::Error,

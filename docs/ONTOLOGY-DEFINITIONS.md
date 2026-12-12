@@ -234,6 +234,7 @@ work.
 | `ONT-METRIC-005` | error | a semi-additive metric is summed across a dimension it cannot sum over, or cannot be sliced by it |
 | `ONT-METRIC-006` | error | a metric's aggregation class does not match its expression |
 | `ONT-METRIC-007` | error | a derived metric combines metrics of different grains |
+| `ONT-METRIC-008` | error | a semi-additive metric over time has no time, or its entity is not a property of the one class in its grain |
 | `ONT-TYPE-001` | error | an operand's kind does not fit its operator, aggregate or function |
 | `ONT-TYPE-002` | error | values in two units are combined, or a metric's declared unit is not the unit it gives |
 | `ONT-TYPE-003` | error | amounts in two currencies are combined without a conversion |

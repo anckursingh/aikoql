@@ -14,7 +14,7 @@ use crate::knowledge::diagnostics::Severity;
 use crate::knowledge::governance::policy_digest;
 use crate::knowledge::metric::{Literal, MetricExpr};
 use crate::knowledge::metric_check::TIME_GRAINS;
-use crate::knowledge::metric_eval::{parse_date, parse_timestamp};
+use crate::knowledge::metric_eval::{bucket_start, parse_date, parse_timestamp};
 use crate::knowledge::ontology::{Cardinality, MappingEntry, OntologyDef};
 use crate::knowledge::validate::nodes;
 use std::collections::{BTreeMap, BTreeSet};
@@ -346,6 +346,41 @@ fn plan_metric(
             ),
         );
     }
+    let time_type = match &m.time {
+        Some(TimeSemantics {
+            time: SemanticRef::Property { property, .. },
+            ..
+        }) => def
+            .property_defs
+            .get(property)
+            .map(|p| p.value_type.as_str()),
+        _ => None,
+    };
+    let grain = q.time.as_ref().and_then(|t| t.grain.as_deref());
+    if time_type == Some("Date") && grain == Some("hour") {
+        no(
+            Category::TimeRangeUnsupported,
+            format!("metric '{}' is timed by a date, which has no hours", m.id),
+        );
+    }
+    // a semi-additive metric picks one row per bucket: a window selects whole buckets
+    if let (Some(Aggregation::SemiAdditive { .. }), Some(t), Some(g)) =
+        (&m.aggregation, &q.time, grain)
+    {
+        let whole = |b: &Option<String>| match b {
+            None => true,
+            Some(b) => parse_date(b).is_some_and(|d| bucket_start(d, g).is_ok_and(|s| s == d)),
+        };
+        if !whole(&t.from) || !whole(&t.to) {
+            no(
+                Category::TimeRangeUnsupported,
+                format!(
+                    "metric '{}' is semi-additive: the window must start and end on whole {g} buckets, as dates",
+                    m.id
+                ),
+            );
+        }
+    }
     if time_asked && m.time.is_none() {
         no(
             Category::TimeRangeUnsupported,
@@ -526,6 +561,14 @@ fn base(
         time: SemanticRef::Property { class, property },
         ..
     }) = &m.time
+    {
+        read(class, property);
+    }
+    // a semi-additive metric picks rows per entity: its entity is read (and authorized) too
+    if let Some(Aggregation::SemiAdditive {
+        entity: SemanticRef::Property { class, property },
+        ..
+    }) = &m.aggregation
     {
         read(class, property);
     }

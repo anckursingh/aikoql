@@ -6,14 +6,14 @@
 //! is evaluated by `metric_eval` over rows built only from the columns the plan authorized.
 
 use crate::knowledge::codec::encode_value;
-use crate::knowledge::definitions::Aggregation;
 use crate::knowledge::definitions::SemanticRef;
+use crate::knowledge::definitions::{Aggregation, MetricDef, PeriodValue};
 use crate::knowledge::governance::policy_digest;
 use crate::knowledge::kom::{Direction, KnowledgeObject, PropertyMap, KOID};
 use crate::knowledge::metric::{CmpOp, Literal, MetricExpr};
 use crate::knowledge::metric_eval::{
-    bucket, parse_date, prepare, prepare_derived, EvalEnv, EvalError, EvalWarning, MetricRow,
-    MetricValue, Prepared, TimeZones,
+    bucket, bucket_start, local_day, next_bucket, parse_date, prepare, prepare_derived, EvalEnv,
+    EvalError, EvalWarning, MetricRow, MetricValue, Prepared, TimeZones,
 };
 use crate::knowledge::metric_plan::{
     hidden, plan, BasePlan, Category, FilterOp, Finding, MetricPlan, PlanBody, PlanError, Question,
@@ -212,7 +212,51 @@ pub fn answerable(
         PlanError::Unanswerable(f) => ExecError::Refused(f),
     })?;
     admit(k, subject, tenant, &p)?;
+    supported(def, &p)?;
     Ok(p)
+}
+
+/// The semi-additive metric `id`, with what it cannot sum over, its period value and entity.
+type SemiAdditive<'d> = (&'d MetricDef, &'d [String], PeriodValue, &'d SemanticRef);
+
+fn semi_additive<'d>(def: &'d OntologyDef, id: &str) -> Option<SemiAdditive<'d>> {
+    let m = def.metrics.iter().find(|m| m.id == id)?;
+    match &m.aggregation {
+        Some(Aggregation::SemiAdditive {
+            non_additive_over,
+            period_value,
+            entity,
+        }) => Some((m, non_additive_over, *period_value, entity)),
+        _ => None,
+    }
+}
+
+/// What this executor evaluates: a semi-additive metric only over its own time, asked on its
+/// own, with no currency conversion (the rate date of a carried row is not decided).
+fn supported(def: &OntologyDef, plan: &MetricPlan) -> Result<(), ExecError> {
+    for n in nodes(plan) {
+        let Some((m, over, _, _)) = semi_additive(def, &n.metric) else {
+            continue;
+        };
+        if !std::ptr::eq(n, plan) {
+            return Err(ExecError::Unsupported(
+                "a derived metric over a semi-additive part",
+            ));
+        }
+        if over != ["time"] {
+            return Err(ExecError::Unsupported("semi-additive over a dimension"));
+        }
+        let converts = std::iter::once(&m.expression)
+            .chain(&m.filters)
+            .flat_map(crate::knowledge::validate::nodes)
+            .any(|e| matches!(e, MetricExpr::Call { function, .. } if function == "convert_currency"));
+        if converts {
+            return Err(ExecError::Unsupported(
+                "a currency conversion in a semi-additive metric",
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Plan, check and run one question: `answerable`, then `run`.
@@ -308,19 +352,15 @@ pub fn run(
     }
 
     let tenant = admit(k, subject, tenant, plan)?;
-    // semi-additive metrics are refused until C7 evaluates them: summing one is a wrong answer
-    if nodes.iter().any(|n| {
-        def.metrics.iter().any(|m| {
-            m.id == n.metric && matches!(m.aggregation, Some(Aggregation::SemiAdditive { .. }))
-        })
-    }) {
-        return Err(ExecError::Unsupported("semi-additive metrics"));
-    }
+    supported(def, plan)?;
 
     // question filters and the time window are filters of each base metric, so they
     // type-check. shortcut: clones the ontology and re-checks it per query; cache per digest
     // if it shows
     let mut def2 = def.clone();
+    // a semi-additive metric's question filters apply to the row picked for each entity, and
+    // its window selects buckets: before the pick only the metric's own filters run
+    let mut def3 = def.clone();
     let mut filtered = std::collections::HashSet::new();
     for n in &nodes {
         let PlanBody::Base(_) = &n.body else { continue };
@@ -341,6 +381,19 @@ pub fn run(
         // the question's own filters and window go first: cheap comparisons on the row decide
         // before the metric's filters convert anything, so a row the question excludes is never
         // converted (nor fails the query, nor enters the provenance)
+        if semi_additive(def, &n.metric).is_some() {
+            let m3 = def3
+                .metrics
+                .iter_mut()
+                .find(|m| m.id == n.metric)
+                .expect("checked above");
+            m3.filters = n
+                .filters
+                .iter()
+                .map(|f| compare(cmp(f.op), property(&f.class, &f.property), f.value.clone()))
+                .collect();
+            continue;
+        }
         let own = std::mem::take(&mut m2.filters);
         for f in &n.filters {
             m2.filters.push(compare(
@@ -387,6 +440,15 @@ pub fn run(
         }
         .map_err(not_fit)?;
         prepared.insert(n.metric.as_str(), p);
+    }
+    let mut after = HashMap::new();
+    for n in &nodes {
+        if semi_additive(def, &n.metric).is_some() {
+            after.insert(
+                n.metric.as_str(),
+                prepare(&def3, &n.metric).map_err(not_fit)?,
+            );
+        }
     }
 
     let snapshot = k.snapshot_now();
@@ -440,6 +502,8 @@ pub fn run(
         r,
         env: &env,
         prepared: &prepared,
+        after: &after,
+        def,
         zones,
         limits,
         groups: 0,
@@ -496,6 +560,9 @@ struct Exec<'a> {
     r: Reader<'a>,
     env: &'a EvalEnv<'a>,
     prepared: &'a HashMap<&'a str, Prepared<'a>>,
+    /// Each semi-additive metric's question filters, run on the rows it picks.
+    after: &'a HashMap<&'a str, Prepared<'a>>,
+    def: &'a OntologyDef,
     zones: Option<&'a dyn TimeZones>,
     limits: &'a Limits,
     /// The most groups any one part formed.
@@ -572,6 +639,9 @@ impl Exec<'_> {
         plan: &MetricPlan,
         base: &BasePlan,
     ) -> Result<BTreeMap<Key, GroupResult>, ExecError> {
+        if let Some((_, _, period, entity)) = semi_additive(self.def, &plan.metric) {
+            return self.semi(plan, base, period, entity);
+        }
         let all: &HashMap<&str, Prepared> = self.prepared;
         let prepared = &all[plan.metric.as_str()];
         // one evaluation state for the part's whole run: rates found for a filter serve the sum
@@ -665,6 +735,185 @@ impl Exec<'_> {
         // the part's rows are no longer held once it is evaluated
         self.r.release(row_bytes);
         // each group's value is held with its key until the answer is returned
+        let values: usize = out.values().map(|g| g.value.to_string().len()).sum();
+        self.r.hold(values)?;
+        Ok(out)
+    }
+}
+
+impl Exec<'_> {
+    /// A semi-additive metric over time: in each time bucket each entity stands for the one row
+    /// `period` picks (the latest inside the bucket, or the latest up to its end), then the
+    /// question's filters run on the picked rows, which group and aggregate as usual. The window
+    /// selects whole buckets; rows before it still carry forward. Each row is read once.
+    fn semi(
+        &mut self,
+        plan: &MetricPlan,
+        base: &BasePlan,
+        period: PeriodValue,
+        entity: &SemanticRef,
+    ) -> Result<BTreeMap<Key, GroupResult>, ExecError> {
+        let prepared = &self.prepared[plan.metric.as_str()];
+        let mut session = prepared.session(self.env);
+        let mut picks = self.after[plan.metric.as_str()].session(self.env);
+        let limits = self.limits;
+        let window = plan.time.as_ref();
+        let grain = window.and_then(|w| w.grain.as_deref()).ok_or_else(|| {
+            ExecError::Invalid("a semi-additive question has no time grain".into())
+        })?;
+        let (tclass, tprop, zone) = prepared
+            .time()
+            .ok_or_else(|| ExecError::Invalid("the metric has no time".into()))?;
+        let SemanticRef::Property {
+            class: eclass,
+            property: eprop,
+        } = entity
+        else {
+            return Err(ExecError::Invalid(
+                "the metric's entity is not a property".into(),
+            ));
+        };
+
+        // every kept row once, with its entity and local day
+        let mut rows: Vec<MetricRow> = Vec::new();
+        let mut by_entity: BTreeMap<Vec<u8>, Vec<(i64, usize)>> = BTreeMap::new();
+        let mut row_bytes = 0usize;
+        for c in base.containers.get(&base.grain).into_iter().flatten() {
+            let koids = self.r.k.type_koids(c).map_err(ExecError::Kernel)?;
+            for chunk in koids.chunks(CHUNK) {
+                for held in self.r.read_chunk(base, c, chunk)? {
+                    let row = self.r.join(base, held)?;
+                    if !session.keeps(&row).map_err(ExecError::Eval)? {
+                        continue;
+                    }
+                    let e = match row.get(eclass).and_then(|p| p.get(eprop)) {
+                        None | Some(Value::Null) => {
+                            return Err(ExecError::SemiAdditiveEntity {
+                                at: format!("{eclass}.{eprop}"),
+                            })
+                        }
+                        Some(v) => encode_value(v),
+                    };
+                    let stored = row.get(tclass).and_then(|p| p.get(tprop));
+                    let day = local_day(stored.unwrap_or(&Value::Null), zone, self.zones)
+                        .map_err(ExecError::Eval)?;
+                    // a row with no time belongs to no bucket
+                    let Some(day) = day else { continue };
+                    let size: usize = row.iter().map(|(c, p)| c.len() + props_size(p)).sum();
+                    self.r.hold(size)?;
+                    row_bytes += size;
+                    by_entity.entry(e).or_default().push((day, rows.len()));
+                    rows.push(row);
+                }
+            }
+        }
+
+        // the buckets: from the first to the last holding any kept row, then the window's
+        let first = by_entity.values().flatten().map(|(d, _)| *d).min();
+        let last = by_entity.values().flatten().map(|(d, _)| *d).max();
+        let bound = |b: Option<&String>| b.and_then(|b| parse_date(b));
+        let (from, to) = (
+            bound(window.and_then(|w| w.from.as_ref())),
+            bound(window.and_then(|w| w.to.as_ref())),
+        );
+        let mut buckets = Vec::new();
+        if let (Some(first), Some(last)) = (first, last) {
+            let mut b = bucket_start(first, grain).map_err(ExecError::Eval)?;
+            while b <= last {
+                self.r.timer.check(limits.deadline_ms)?;
+                if from.is_none_or(|f| b >= f) && to.is_none_or(|t| b < t) {
+                    buckets.push(b);
+                }
+                b = next_bucket(b, grain).map_err(ExecError::Eval)?;
+            }
+        }
+
+        // per entity and bucket, the latest row on or before the bucket's end (and, last in
+        // period, inside it); two rows on that latest day are an error
+        let mut groups: BTreeMap<Key, (Vec<(String, Value)>, Vec<MetricRow>)> = BTreeMap::new();
+        let mut picked_bytes = 0usize;
+        for mut days in by_entity.into_values() {
+            days.sort_unstable();
+            let mut next = 0;
+            for &b in &buckets {
+                self.r.timer.check(limits.deadline_ms)?;
+                let end = next_bucket(b, grain).map_err(ExecError::Eval)?;
+                while next < days.len() && days[next].0 < end {
+                    next += 1;
+                }
+                let Some(&(day, i)) = next.checked_sub(1).map(|j| &days[j]) else {
+                    continue;
+                };
+                if period == PeriodValue::LastInPeriod && day < b {
+                    continue;
+                }
+                if next >= 2 && days[next - 2].0 == day {
+                    return Err(ExecError::SemiAdditiveTie {
+                        at: format!("{tclass}.{tprop}"),
+                    });
+                }
+                let row = &rows[i];
+                if !picks.keeps(row).map_err(ExecError::Eval)? {
+                    continue;
+                }
+                let mut key = Vec::new();
+                for g in &plan.group_by {
+                    let v = row
+                        .get(&g.class)
+                        .and_then(|p| p.get(&g.property))
+                        .cloned()
+                        .unwrap_or(Value::Null);
+                    key.push((g.dimension.clone(), v));
+                }
+                key.push((
+                    "time".to_string(),
+                    Value::Text(MetricValue::Date(b).to_string()),
+                ));
+                let order: Key = key
+                    .iter()
+                    .map(|(_, v)| (matches!(v, Value::Null), encode_value(v)))
+                    .collect();
+                if !groups.contains_key(&order) {
+                    if groups.len() >= limits.max_groups {
+                        return Err(ExecError::Groups {
+                            limit: limits.max_groups,
+                        });
+                    }
+                    self.r.hold(order.iter().map(|(_, b)| b.len() + 1).sum())?;
+                    groups.insert(order.clone(), (key, Vec::new()));
+                }
+                let members = &mut groups.get_mut(&order).expect("inserted above").1;
+                if members.len() >= limits.max_rows_per_group {
+                    return Err(ExecError::GroupRows {
+                        limit: limits.max_rows_per_group,
+                    });
+                }
+                // a carried row stands in several buckets: each copy is held
+                let size: usize = row.iter().map(|(c, p)| c.len() + props_size(p)).sum();
+                self.r.hold(size)?;
+                picked_bytes += size;
+                members.push(row.clone());
+                self.max_group_rows = self.max_group_rows.max(members.len());
+            }
+        }
+        drop(rows);
+        self.r.release(row_bytes);
+        self.groups = self.groups.max(groups.len());
+        let mut out = BTreeMap::new();
+        for (order, (key, members)) in groups {
+            self.r.timer.check(limits.deadline_ms)?;
+            let e = session.evaluate(&members).map_err(ExecError::Eval)?;
+            out.insert(
+                order,
+                GroupResult {
+                    key,
+                    value: e.value,
+                    rows: e.counted,
+                    warnings: once_each(e.warnings),
+                },
+            );
+        }
+        self.r.release(picked_bytes);
         let values: usize = out.values().map(|g| g.value.to_string().len()).sum();
         self.r.hold(values)?;
         Ok(out)

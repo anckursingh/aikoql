@@ -346,7 +346,7 @@ fn structure(def: &OntologyDef, idx: &Index, f: &mut Findings) {
         };
         if m.grain.iter().any(missing)
             || !m.dimensions.iter().all(dim)
-            || !semi_over.iter().all(dim)
+            || !semi_over.iter().all(|d| d == TIME || dim(d))
             || m.time.as_ref().is_some_and(|t| missing(&t.time))
             || !expr_resolves(def, idx, &m.expression)
             || !m.filters.iter().all(|e| expr_resolves(def, idx, e))
@@ -498,6 +498,9 @@ fn additive(idx: &Index, e: &MetricExpr) -> bool {
     true
 }
 
+/// In `non_additive_over`, the metric's own time rather than a dimension.
+const TIME: &str = "time";
+
 fn semantics(def: &OntologyDef, idx: &Index, f: &mut Findings) {
     for (i, m) in def.metrics.iter().enumerate() {
         let sliced = |d: &str| m.dimensions.iter().any(|x| x == d);
@@ -536,8 +539,35 @@ fn semantics(def: &OntologyDef, idx: &Index, f: &mut Findings) {
             non_additive_over, ..
         }) = &m.aggregation
         {
-            if !non_additive_over.iter().all(|d| sliced(d)) {
+            if !non_additive_over.iter().all(|d| d == TIME || sliced(d)) {
                 f.add("ONT-METRIC-005", "metrics", i);
+            }
+            // over time: the metric has a time, and its entity is a property of its one grain
+            // class, so each entity's rows can be ordered and picked
+            if let Some(Aggregation::SemiAdditive { entity, .. }) = &m.aggregation {
+                // the grain's one class (dimensions in the grain aside)
+                let classes: Vec<&String> = m
+                    .grain
+                    .iter()
+                    .filter_map(|g| match g {
+                        SemanticRef::Class(c) => Some(c),
+                        _ => None,
+                    })
+                    .collect();
+                let entity_ok = match (entity, classes.as_slice()) {
+                    (SemanticRef::Property { class, property }, [grain]) => {
+                        class == *grain
+                            && def
+                                .classes
+                                .get(class)
+                                .is_some_and(|c| c.properties.iter().any(|p| p == property))
+                    }
+                    _ => false,
+                };
+                let timed = !non_additive_over.iter().any(|d| d == TIME) || m.time.is_some();
+                if !entity_ok || !timed {
+                    f.add("ONT-METRIC-008", "metrics", i);
+                }
             }
         }
         // summing or averaging a metric again: never a non-additive or derived one, and a
