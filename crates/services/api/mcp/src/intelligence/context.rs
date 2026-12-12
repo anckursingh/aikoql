@@ -77,6 +77,13 @@ pub(crate) fn build_context(
             return Err("CONTEXT_TOO_LARGE: class metadata exceeds the configured cap".into());
         }
     }
+    let visible_classes: BTreeSet<String> =
+        classes.iter().map(|class| class.name.clone()).collect();
+    for class in &mut classes {
+        class.relationships.retain(|name| {
+            relationship_targets_visible(ontology, name, &class.name, &visible_classes)
+        });
+    }
     let ontology_version = Some(format!("{}:{}", identity.koid.to_hex(), identity.version));
     let payload = bounded_payload(
         format!("ast-{}", aikoql_compiler::parser::ast::AST_VERSION),
@@ -290,7 +297,12 @@ pub(crate) fn validate_visible_references(
         .find(|candidate| candidate.name == class_name)
         .ok_or_else(unavailable_reference)?;
     validate_class_fields(ontology, query, visible_class)?;
-    validate_class_relationship(query, visible_class)
+    let visible_classes = snapshot
+        .classes
+        .iter()
+        .map(|class| class.name.clone())
+        .collect();
+    validate_class_relationship(ontology, query, class_name, visible_class, &visible_classes)
 }
 
 fn visible_class_name<'a>(
@@ -336,14 +348,23 @@ fn validate_class_fields(
 }
 
 fn validate_class_relationship(
+    ontology: &OntologyRegistry,
     query: &MatchStatement,
+    class_name: &str,
     visible_class: &ClassContext,
+    visible_classes: &BTreeSet<String>,
 ) -> Result<(), String> {
     if let Some(traverse) = &query.traverse {
         if !visible_class
             .relationships
             .iter()
             .any(|name| name == &traverse.relation)
+            || !relationship_targets_visible(
+                ontology,
+                &traverse.relation,
+                class_name,
+                visible_classes,
+            )
         {
             return Err(unavailable_reference());
         }
@@ -351,11 +372,41 @@ fn validate_class_relationship(
     Ok(())
 }
 
+fn relationship_targets_visible(
+    ontology: &OntologyRegistry,
+    relationship_name: &str,
+    class_name: &str,
+    visible_classes: &BTreeSet<String>,
+) -> bool {
+    let mut matching = ontology
+        .definition()
+        .relationships
+        .values()
+        .filter(|relationship| {
+            relationship.name == relationship_name
+                && relationship
+                    .domain
+                    .as_deref()
+                    .is_none_or(|domain| domain == class_name)
+        })
+        .peekable();
+    matching.peek().is_some()
+        && matching.all(|relationship| {
+            relationship
+                .range
+                .as_deref()
+                .is_some_and(|range| visible_classes.contains(range))
+        })
+}
+
 fn validate_visible_raw_type(
     kernel: &Kernel,
     caller: &Subject,
     query: &MatchStatement,
 ) -> Result<(), String> {
+    if query.traverse.is_some() {
+        return Err(unavailable_reference());
+    }
     if !kernel
         .type_known_to(caller, &query.entity)
         .map_err(|_| unavailable_reference())?
@@ -410,7 +461,7 @@ fn unavailable_reference() -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{build_context, supported_features};
+    use super::{build_context, supported_features, validate_visible_references};
     use crate::chat::stub::{kernel, seed};
     use crate::{OntologyRegistry, Subject, Value};
 
@@ -559,5 +610,98 @@ mod tests {
         assert_eq!(first.classes, second.classes);
         assert_eq!(first.omitted_classes, 20 - first.classes.len());
         assert!(serde_json::to_vec(&first).unwrap().len() <= 900);
+    }
+
+    #[test]
+    fn ac044_mapped_physical_source_and_property_resolve_to_visible_class() {
+        let k = kernel();
+        seed(
+            &k,
+            Some("ac044-source"),
+            "crm_customer",
+            &[("full_name", "Ada")],
+        );
+        let caller = Subject::scoped("alice".into(), vec![], Some("ac044-source".into()));
+        let query =
+            match aikoql_compiler::parser::parse("MATCH crm_customer RETURN full_name").unwrap() {
+                aikoql_compiler::parser::ast::Statement::Match(query) => query,
+                _ => panic!("expected a MATCH query"),
+            };
+
+        assert!(validate_visible_references(&k, &caller, &ontology(), &query).is_ok());
+    }
+
+    #[test]
+    fn ac044_relationship_target_must_be_caller_visible() {
+        use aikoql_kernel::knowledge::ontology::RelDef;
+
+        let k = kernel();
+        seed(
+            &k,
+            Some("ac044-relationship"),
+            "crm_customer",
+            &[("city", "Amsterdam")],
+        );
+        let caller = Subject::scoped("alice".into(), vec![], Some("ac044-relationship".into()));
+        let mut def = aikoql_kernel::knowledge::ontology::OntologyDef {
+            namespace: "crm".into(),
+            version: "1.0.0".into(),
+            ..Default::default()
+        };
+        def.classes.insert(
+            "Customer".into(),
+            aikoql_kernel::knowledge::ontology::ClassDef {
+                name: "Customer".into(),
+                properties: vec!["city".into()],
+                ..Default::default()
+            },
+        );
+        def.classes.insert(
+            "Contact".into(),
+            aikoql_kernel::knowledge::ontology::ClassDef {
+                name: "Contact".into(),
+                ..Default::default()
+            },
+        );
+        def.property_defs.insert(
+            "city".into(),
+            aikoql_kernel::knowledge::ontology::PropertyDef {
+                name: "city".into(),
+                value_type: "Text".into(),
+                ..Default::default()
+            },
+        );
+        def.mappings
+            .push(aikoql_kernel::knowledge::ontology::MappingEntry {
+                source: "crm_source".into(),
+                physical_type: "crm_customer".into(),
+                class: "Customer".into(),
+                property_map: [("city".into(), "city".into())].into_iter().collect(),
+                ..Default::default()
+            });
+        def.insert_relationship(RelDef {
+            name: "knows".into(),
+            domain: Some("Customer".into()),
+            range: Some("Contact".into()),
+            ..Default::default()
+        });
+        let ontology = OntologyRegistry::new(def).unwrap().with_identity(
+            aikoql_kernel::knowledge::ontology::OntologyIdentity {
+                koid: crate::KOID::from_bytes([4; 16]),
+                version: 1,
+                semantic_version: Some("1.0.0".into()),
+            },
+        );
+        let query = match aikoql_compiler::parser::parse("MATCH Customer TRAVERSE knows RETURN *")
+            .unwrap()
+        {
+            aikoql_compiler::parser::ast::Statement::Match(query) => query,
+            _ => panic!("expected a MATCH query"),
+        };
+
+        assert!(validate_visible_references(&k, &caller, &ontology, &query).is_err());
+
+        seed(&k, Some("ac044-relationship"), "Contact", &[]);
+        assert!(validate_visible_references(&k, &caller, &ontology, &query).is_ok());
     }
 }
