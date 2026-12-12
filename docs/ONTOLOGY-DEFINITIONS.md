@@ -72,9 +72,10 @@ A question about a semi-additive metric needs a time grain of a day or coarser
 (`time_range_unsupported` otherwise). Its window selects whole buckets and must start and end on
 bucket boundaries, given as dates; rows before the window still carry forward into it. The
 question's filters apply to the row picked for each entity, so an account that moved region
-counts only where its picked row puts it. Two rows of one entity on its latest day in a bucket
-stop the query with an error naming the time property, never a value; so does a row with no
-entity. The metric's time may be a `Date`, which is bucketed as it is, never shifted by a time
+counts only where its picked row puts it. Rows are ordered by their full time: of two rows on
+one day, the later instant is picked. Two rows of one entity at its latest time in a bucket (the
+same date, or the same instant) stop the query with an error naming the time property, never a
+value; so does a row with no entity. The metric's time may be a `Date`, which is bucketed as it is, never shifted by a time
 zone. Not evaluated yet (refused as unsupported): semi-additive over a dimension, a derived metric
 over a semi-additive part, and `convert_currency` inside a semi-additive metric.
 

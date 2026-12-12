@@ -13,7 +13,7 @@ use crate::knowledge::kom::{Direction, KnowledgeObject, PropertyMap, KOID};
 use crate::knowledge::metric::{CmpOp, Literal, MetricExpr};
 use crate::knowledge::metric_eval::{
     bucket, bucket_start, local_day, next_bucket, parse_date, prepare, prepare_derived, EvalEnv,
-    EvalError, EvalWarning, MetricRow, MetricValue, Prepared, TimeZones,
+    EvalError, EvalWarning, Instant, MetricRow, MetricValue, Prepared, TimeZones,
 };
 use crate::knowledge::metric_plan::{
     hidden, plan, BasePlan, Category, FilterOp, Finding, MetricPlan, PlanBody, PlanError, Question,
@@ -844,7 +844,7 @@ impl Exec<'_> {
 
         // every kept row once, with its entity and local day
         let mut rows: Vec<MetricRow> = Vec::new();
-        let mut by_entity: BTreeMap<Vec<u8>, Vec<(i64, usize)>> = BTreeMap::new();
+        let mut by_entity: BTreeMap<Vec<u8>, Vec<(i64, Option<Instant>, usize)>> = BTreeMap::new();
         let mut row_bytes = 0usize;
         for c in base.containers.get(&base.grain).into_iter().flatten() {
             // shortcut: the type index is read whole (KOID_LEN bytes per object of the type, every
@@ -869,19 +869,19 @@ impl Exec<'_> {
                     let day = local_day(stored.unwrap_or(&Value::Null), zone, self.zones)
                         .map_err(ExecError::Eval)?;
                     // a row with no time belongs to no bucket
-                    let Some(day) = day else { continue };
+                    let Some((day, at)) = day else { continue };
                     let size: usize = row.iter().map(|(c, p)| c.len() + props_size(p)).sum();
                     self.r.hold(size)?;
                     row_bytes += size;
-                    by_entity.entry(e).or_default().push((day, rows.len()));
+                    by_entity.entry(e).or_default().push((day, at, rows.len()));
                     rows.push(row);
                 }
             }
         }
 
         // the buckets: from the first to the last holding any kept row, then the window's
-        let first = by_entity.values().flatten().map(|(d, _)| *d).min();
-        let last = by_entity.values().flatten().map(|(d, _)| *d).max();
+        let first = by_entity.values().flatten().map(|(d, _, _)| *d).min();
+        let last = by_entity.values().flatten().map(|(d, _, _)| *d).max();
         let bound = |b: Option<&String>| b.and_then(|b| parse_date(b));
         let (from, to) = (
             bound(window.and_then(|w| w.from.as_ref())),
@@ -904,7 +904,7 @@ impl Exec<'_> {
         }
 
         // per entity and bucket, the latest row on or before the bucket's end (and, last in
-        // period, inside it); two rows on that latest day are an error
+        // period, inside it); two rows at that latest time (a date's day, or one instant) are an error
         let mut groups: BTreeMap<Key, (Vec<(String, Value)>, Vec<MetricRow>)> = BTreeMap::new();
         let mut picked_bytes = 0usize;
         for mut days in by_entity.into_values() {
@@ -916,13 +916,14 @@ impl Exec<'_> {
                 while next < days.len() && days[next].0 < end {
                     next += 1;
                 }
-                let Some(&(day, i)) = next.checked_sub(1).map(|j| &days[j]) else {
+                let Some(&(day, at, i)) = next.checked_sub(1).map(|j| &days[j]) else {
                     continue;
                 };
                 if period == PeriodValue::LastInPeriod && day < b {
                     continue;
                 }
-                if next >= 2 && days[next - 2].0 == day {
+                // a date ties on the day, an instant only on the same instant
+                if next >= 2 && (days[next - 2].0, days[next - 2].1) == (day, at) {
                     return Err(ExecError::SemiAdditiveTie {
                         at: format!("{tclass}.{tprop}"),
                     });

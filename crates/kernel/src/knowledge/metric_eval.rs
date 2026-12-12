@@ -1342,17 +1342,19 @@ fn local(stored: &Value) -> Option<Local> {
     }
 }
 
-/// The local day (days since 1970-01-01) of a stored time in `zone`; a date is its own day.
+/// The local day (days since 1970-01-01) of a stored time in `zone`, and the instant itself
+/// (none for a date, which is its own day): the day buckets a row, the instant orders it.
 pub fn local_day(
     stored: &Value,
     zone: &str,
     zones: Option<&dyn TimeZones>,
-) -> Result<Option<i64>, EvalError> {
+) -> Result<Option<(i64, Option<Instant>)>, EvalError> {
     Ok(match local(stored) {
-        Some(Local::Date(d)) => Some(d),
-        Some(Local::Instant(t)) => {
-            Some((t.secs + i64::from(offset_at(zones, zone, t.secs)?)).div_euclid(86_400))
-        }
+        Some(Local::Date(d)) => Some((d, None)),
+        Some(Local::Instant(t)) => Some((
+            (t.secs + i64::from(offset_at(zones, zone, t.secs)?)).div_euclid(86_400),
+            Some(t),
+        )),
         None => None,
     })
 }
