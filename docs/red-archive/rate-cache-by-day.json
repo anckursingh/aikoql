@@ -1,0 +1,8 @@
+{
+  "id": "rate-cache-by-day",
+  "pre_fix_commit": "d9901d2c",
+  "command": "bash -c CARGO_INCREMENTAL=0 cargo test -q -p aikoql-kernel --lib date_bounded_rates",
+  "captured_at": "2026-12-12T02:29:56Z",
+  "captured_head": "d9901d2c61d3c0f83dd3f37f78a3eb8c05f6ecca",
+  "exit_code": 101
+}

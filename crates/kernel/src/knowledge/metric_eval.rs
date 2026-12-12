@@ -1319,3 +1319,57 @@ mod distinct_budget_tests {
         panic!("897 integers stayed within 60 000 bytes");
     }
 }
+
+#[cfg(test)]
+mod rate_cache_tests {
+    use super::*;
+
+    /// Advisor review (C1b): with date bounds a rate depends only on the row's local day, so
+    /// 1000 timestamped rows over four local days hold at most four cached rates, not one a row.
+    #[test]
+    fn date_bounded_rates_are_cached_by_day_not_by_row() {
+        let mut fx = PropertyMap::new();
+        for (k, v) in [
+            ("from_currency", "EUR"),
+            ("to_currency", "USD"),
+            ("rate", "1.084500"),
+            ("effective_from", "2026-01-01"),
+        ] {
+            fx.insert(k.into(), Value::Text(v.into()));
+        }
+        let tables = BTreeMap::from([("FxRate".to_string(), vec![fx])]);
+        let env = EvalEnv {
+            rate_tables: Some(&tables),
+            ..EvalEnv::default()
+        };
+        let types = HashMap::new();
+        let mut ev = Ev {
+            types: &types,
+            env: &env,
+            zone: Some("-05:00"),
+            time: Some(("Sale", "at")),
+            rates: HashMap::new(),
+            warnings: Vec::new(),
+        };
+        for i in 0..1000i64 {
+            let secs = 1_768_478_400 + i * 259; // 2026-01-15T12:00Z on, about three days
+            let mut p = PropertyMap::new();
+            let (y, m, d) = civil_from_days(secs.div_euclid(86_400));
+            let hms = secs.rem_euclid(86_400);
+            p.insert(
+                "at".into(),
+                Value::Text(format!(
+                    "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+                    hms / 3600,
+                    hms / 60 % 60,
+                    hms % 60
+                )),
+            );
+            let row = MetricRow::from([("Sale".to_string(), p)]);
+            let r = ev.rate("FxRate", "EUR", "USD", None, Scope::Row(&row));
+            assert!(r.is_ok(), "{r:?}");
+        }
+        // 259 s × 1000 spans 2026-01-15 07:00 to 2026-01-18 07:00 in -05:00: four local days
+        assert!(ev.rates.len() <= 4, "{} cached rates", ev.rates.len());
+    }
+}
