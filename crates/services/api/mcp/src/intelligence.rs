@@ -574,28 +574,66 @@ mod tests {
     }
 
     #[test]
-    fn ac046_unadvertised_ordering_is_rejected_during_preflight() {
-        let kernel = crate::chat::stub::kernel();
-        crate::chat::stub::seed(
-            &kernel,
-            Some("intel-feature-gate"),
-            "crm_customer",
-            &[("city", "Amsterdam")],
-        );
-        let caller = Subject::scoped("alice".into(), vec![], Some("intel-feature-gate".into()));
-        let request = crate::intelligence::contracts::parse_request(
-            r#"{"schema_version":"2.0.0","question":"Find records","mode":"preview"}"#,
-        )
-        .unwrap();
-        let error = super::preflight_query(
-            &kernel,
-            &caller,
-            &test_customer_ontology(),
-            &request,
-            "MATCH Customer ORDER BY city RETURN *",
-        )
-        .unwrap_err();
-        assert!(!error.is_empty());
+    fn ac046_feature_matrix_rejects_every_unadvertised_query_feature() {
+        use aikoql_compiler::parser::ast::Statement;
+
+        let cases = [
+            (
+                "similarity",
+                "MATCH Customer SIMILAR TO \"Amsterdam\" RETURN *",
+            ),
+            ("traversal", "MATCH Customer TRAVERSE knows RETURN *"),
+            ("as_of", "MATCH Customer AS_OF 1000 RETURN *"),
+            ("historical", "MATCH Customer HISTORICAL RETURN *"),
+            ("between", "MATCH Customer BETWEEN 1000 AND 2000 RETURN *"),
+            ("epistemic", "MATCH Customer EPISTEMIC verified RETURN *"),
+            (
+                "provenance",
+                "MATCH Customer SOURCE \"source.pdf\" RETURN *",
+            ),
+            ("offset", "MATCH Customer LIMIT 10 OFFSET 2 RETURN *"),
+            ("ordering", "MATCH Customer ORDER BY city RETURN *"),
+            (
+                "aggregation",
+                "MATCH Customer GROUP BY city, COUNT(*) RETURN *",
+            ),
+            (
+                "join",
+                "MATCH Customer JOIN Order ON id == customer_id RETURN *",
+            ),
+            ("explain", "MATCH Customer RETURN EXPLAIN"),
+        ];
+        for (feature, source) in cases {
+            let Statement::Match(query) = aikoql_compiler::parser::parse(source)
+                .unwrap_or_else(|error| panic!("{feature} case must parse: {error}"))
+            else {
+                panic!("{feature} case must parse as MATCH");
+            };
+            assert!(
+                super::validate_advertised_features(&query).is_err(),
+                "unadvertised {feature} was accepted: {source}"
+            );
+        }
+    }
+
+    #[test]
+    fn ac046_advertised_read_feature_matrix_is_accepted() {
+        use aikoql_compiler::parser::ast::Statement;
+
+        for source in [
+            "MATCH Customer RETURN *",
+            "MATCH Customer WHERE city == \"Amsterdam\" RETURN *",
+            "MATCH Customer RETURN city",
+            "MATCH Customer LIMIT 10 RETURN *",
+        ] {
+            let Statement::Match(query) = aikoql_compiler::parser::parse(source).unwrap() else {
+                panic!("expected MATCH: {source}");
+            };
+            assert!(
+                super::validate_advertised_features(&query).is_ok(),
+                "advertised read feature was rejected: {source}"
+            );
+        }
     }
 
     #[test]
