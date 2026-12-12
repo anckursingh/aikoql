@@ -4391,3 +4391,22 @@ fn t11_approval_commits_reason_claims_as_inferred() {
         "provenance back to the premise"
     );
 }
+
+/// AK-7: an erase removes the record from every type index it was ever in: a record re-typed
+/// before the erase keeps no entry under its old type (the writers keep old-type entries, and a
+/// rebuild keeps one for every type a kept version had).
+#[test]
+fn t10l_an_erase_removes_every_type_index_entry_of_a_retyped_record() {
+    let (k, _c) = mk();
+    let x = create_fact(&k, &alice(), "fact");
+    k.remember(RememberRequest::update(alice(), x, meta("note")))
+        .unwrap();
+    assert!(k.type_koids("fact").unwrap().contains(&x));
+    erase(&k, &x);
+    for ty in ["fact", "note"] {
+        assert!(
+            !k.type_koids(ty).unwrap().contains(&x),
+            "the erased record is still in the {ty} index"
+        );
+    }
+}
