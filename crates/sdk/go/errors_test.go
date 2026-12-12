@@ -26,7 +26,7 @@ func decodeRPCError(t *testing.T, frame string) *McpError {
 }
 
 func TestAProtocolErrorKeepsItsNumberAndNamesItsApplicationCode(t *testing.T) {
-	e := decodeRPCError(t, `{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"unknown tool: x","data":{"code":"UNKNOWN_TOOL"}}}`)
+	e := decodeRPCError(t, `{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"unknown tool; tools/list names the tools this server offers","data":{"code":"UNKNOWN_TOOL"}}}`)
 	if e.Code != CodeUnknownTool || e.RPCCode != RPCInvalidParams {
 		t.Fatalf("got Code=%q RPCCode=%d", e.Code, e.RPCCode)
 	}

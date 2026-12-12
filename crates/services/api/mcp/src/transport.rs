@@ -1197,6 +1197,15 @@ mod tcp_auth_tests {
                 "no tool envelope for an unknown name: {r}"
             );
             assert!(!r.to_string().contains("INTERNAL"), "{r}");
+            // the name is the caller's text: the reply never repeats it
+            assert!(!r.to_string().contains("this_tool_does_not_exist"), "{r}");
+            assert!(
+                r["error"]["message"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("tools/list"),
+                "the reply points at tools/list: {r}"
+            );
             // a real tool still runs
             let h = c.call("health", json!({}));
             assert_eq!(h["result"]["isError"], false, "{token}: {h}");
