@@ -94,4 +94,129 @@ class WireContractTest {
             }
         }
     }
+
+    // -- SDK-07: identity lifecycle ---------------------------------------------------------------
+
+    private static String session(String agent, String run) {
+        return "{\"agent_id\":\"" + agent + "\",\"run_id\":" + (run == null ? "null" : "\"" + run + "\"")
+                + ",\"tenant\":\"A\",\"roles\":[\"viewer\"],\"identity_source\":\"token\"}";
+    }
+
+    private static String initReply(long id, String version, String session) {
+        return "{\"id\":" + id + ",\"result\":{\"serverInfo\":{\"version\":\"" + version + "\"}"
+                + (session == null ? "" : ",\"_meta\":{\"session\":" + session + "}") + "}}";
+    }
+
+    private static String sessionReply(Json.Obj req) {
+        Json.Value run = Json.dotGet(req, "params.run_id");
+        return "{\"id\":" + Scripted.num(req.fields.get("id")) + ",\"result\":{\"session\":"
+                + session("tok", run instanceof Json.Str r ? r.v() : null) + "}}";
+    }
+
+    private static SessionIdentity tok(String run) {
+        return new SessionIdentity("tok", run, "A", List.of("viewer"), "token");
+    }
+
+    @Test
+    void identityFollowsEveryHandshakeAndAFailedOneClearsIt() throws Exception {
+        int[] inits = {0};
+        try (ServerSocket srv = Scripted.scripted(req -> {
+            long id = Scripted.num(req.fields.get("id"));
+            if ("session/init".equals(Json.jsonStr(req.fields.get("method")))) {
+                return List.of(new Scripted.Frame(sessionReply(req), 0));
+            }
+            String reply = switch (++inits[0]) {
+                case 1 -> initReply(id, AikoqlClient.MIN_SERVER_VERSION, session("tok", null));
+                case 2 -> initReply(id, AikoqlClient.MIN_SERVER_VERSION, null);
+                default -> initReply(id, "0.0.1", session("old", null));
+            };
+            return List.of(new Scripted.Frame(reply, 0));
+        })) {
+            try (Connection c = AikoqlClient.dial("127.0.0.1:" + srv.getLocalPort())) {
+                assertEquals(null, c.identity());
+                c.initialize(null);
+                assertEquals(tok(null), c.identity());
+                for (String run : List.of("r1", "r2")) { // a repeated session/init replaces it
+                    c.sessionInit(null, run, null, null, null);
+                    assertEquals(tok(run), c.identity());
+                }
+                c.initialize(null);
+                assertEquals(null, c.identity(), "an initialize reporting no session");
+                c.sessionInit(null, "r3", null, null, null);
+                assertEquals(tok("r3"), c.identity());
+                AikoqlException e = assertThrows(AikoqlException.class, () -> c.initialize(null));
+                assertEquals("VERSION_MISMATCH", e.getCode());
+                assertEquals(null, c.identity(), "a failed initialize clears the identity");
+            }
+        }
+    }
+
+    /** A NOT_LEADER redirect re-runs initialize on the leader: identity() is the leader's report and
+     * the run_id set on the old server is not replayed (documented). */
+    @Test
+    void aLeaderRedirectShowsTheLeadersIdentity() throws Exception {
+        try (ServerSocket leader = Scripted.scripted(req -> {
+            long id = Scripted.num(req.fields.get("id"));
+            return List.of(new Scripted.Frame("initialize".equals(Json.jsonStr(req.fields.get("method")))
+                    ? initReply(id, AikoqlClient.MIN_SERVER_VERSION, session("tok", null))
+                    : Scripted.toolResult(id, "{\"koid\":\"ko-1\"}"), 0));
+        })) {
+            String hint = "127.0.0.1:" + leader.getLocalPort();
+            try (ServerSocket fenced = Scripted.scripted(req -> {
+                long id = Scripted.num(req.fields.get("id"));
+                String m = Json.jsonStr(req.fields.get("method"));
+                if (m.equals("initialize")) {
+                    return List.of(new Scripted.Frame(initReply(id, AikoqlClient.MIN_SERVER_VERSION, session("tok", null)), 0));
+                }
+                if (m.equals("session/init")) return List.of(new Scripted.Frame(sessionReply(req), 0));
+                String text = "{\"ok\":false,\"error\":{\"code\":\"NOT_LEADER\",\"message\":\"not leader\",\"leader\":\"" + hint + "\"}}";
+                return List.of(new Scripted.Frame("{\"id\":" + id + ",\"result\":{\"content\":[{\"text\":"
+                        + Json.stringify(new Json.Str(text)) + "}],\"isError\":true}}", 0));
+            })) {
+                try (Connection c = AikoqlClient.dial("127.0.0.1:" + fenced.getLocalPort())) {
+                    c.initialize(null);
+                    c.sessionInit(null, "r1", null, null, null);
+                    assertEquals("r1", c.identity().runId());
+                    c.callTool("remember", Map.of("type_name", "note"), null);
+                    assertEquals(tok(null), c.identity());
+                    assertThrows(UnsupportedOperationException.class, () -> c.identity().roles().add("admin"));
+                }
+            }
+        }
+    }
+
+    /** identity() may be read from any thread while sessionInit runs: each read is a whole,
+     * immutable snapshot. */
+    @Test
+    void identityReadsAreSnapshotsDuringSessionInit() throws Exception {
+        try (ServerSocket srv = Scripted.scripted(req -> {
+            long id = Scripted.num(req.fields.get("id"));
+            return List.of(new Scripted.Frame("initialize".equals(Json.jsonStr(req.fields.get("method")))
+                    ? initReply(id, AikoqlClient.MIN_SERVER_VERSION, session("tok", null))
+                    : sessionReply(req), 0));
+        })) {
+            try (Connection c = AikoqlClient.dial("127.0.0.1:" + srv.getLocalPort())) {
+                c.initialize(null);
+                java.util.concurrent.atomic.AtomicBoolean stop = new java.util.concurrent.atomic.AtomicBoolean();
+                java.util.concurrent.atomic.AtomicReference<String> bad = new java.util.concurrent.atomic.AtomicReference<>();
+                List<Thread> readers = new ArrayList<>();
+                for (int t = 0; t < 4; t++) {
+                    Thread th = new Thread(() -> {
+                        while (!stop.get()) {
+                            SessionIdentity id = c.identity();
+                            if (id == null || !id.agentId().equals("tok") || !id.roles().equals(List.of("viewer"))) {
+                                bad.compareAndSet(null, String.valueOf(id));
+                            }
+                        }
+                    });
+                    th.start();
+                    readers.add(th);
+                }
+                for (int i = 0; i < 50; i++) c.sessionInit(null, "r" + i, null, null, null);
+                stop.set(true);
+                for (Thread th : readers) th.join();
+                assertEquals(null, bad.get(), "a torn or missing identity was read");
+            }
+        }
+    }
 }

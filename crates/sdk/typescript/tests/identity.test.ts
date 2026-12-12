@@ -6,7 +6,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { MIN_SERVER_VERSION } from "../src/client.ts";
-import { dial, respond, scripted } from "./helpers.ts";
+import { McpError } from "../src/error.ts";
+import { dial, respond, scripted, toolResult } from "./helpers.ts";
 
 test("the default client identity is the package version", async (t) => {
   const pkg = JSON.parse(
@@ -23,4 +24,67 @@ test("the default client identity is the package version", async (t) => {
   const c = await dial(t, addr);
   await c.initialize();
   assert.equal(sent!.version, pkg.version, "the default identity must be the manifest version");
+});
+
+// SDK-07 lifecycle, on scripted servers.
+const session = (agent: string, run: string | null = null) => ({
+  agent_id: agent, run_id: run, tenant: "A", roles: ["viewer"], identity_source: "token",
+});
+function initReply(id: unknown, version: string, s?: object): string {
+  return JSON.stringify({ id, result: { serverInfo: { name: "aikoql-mcp", version }, ...(s ? { _meta: { session: s } } : {}) } });
+}
+function sessionReply(req: Record<string, unknown>): string {
+  const run = ((req.params ?? {}) as { run_id?: string }).run_id ?? null;
+  return JSON.stringify({ id: req.id, result: { session: session("tok", run), established: true } });
+}
+
+test("identity follows every handshake and a failed one clears it", async (t) => {
+  let inits = 0;
+  const addr = await scripted(t, (req) => {
+    if (req.method === "session/init") return [[sessionReply(req), 0]];
+    inits++;
+    const reply = [
+      initReply(req.id, MIN_SERVER_VERSION, session("tok")),
+      initReply(req.id, MIN_SERVER_VERSION),
+      initReply(req.id, "0.0.1", session("old")),
+    ][inits - 1]!;
+    return [[reply, 0]];
+  });
+  const c = await dial(t, addr);
+  assert.equal(c.identity(), null);
+  await c.initialize();
+  assert.deepEqual(c.identity(), session("tok"));
+  for (const run of ["r1", "r2"]) {
+    await c.sessionInit({ run_id: run }); // a repeated session/init replaces the identity
+    assert.deepEqual(c.identity(), session("tok", run));
+  }
+  await c.initialize();
+  assert.equal(c.identity(), null, "an initialize reporting no session");
+  await c.sessionInit({ run_id: "r3" });
+  assert.deepEqual(c.identity(), session("tok", "r3"));
+  await assert.rejects(c.initialize(), (e: unknown) => e instanceof McpError && e.code === "VERSION_MISMATCH");
+  assert.equal(c.identity(), null, "a failed initialize clears the identity");
+});
+
+test("a leader redirect shows the leader's identity", async (t) => {
+  const leader = await scripted(t, (req) =>
+    req.method === "initialize"
+      ? [[initReply(req.id, MIN_SERVER_VERSION, session("tok")), 0]]
+      : [[toolResult(req.id, { koid: "ko-1" }), 0]],
+  );
+  const fenced = await scripted(t, (req) => {
+    if (req.method === "initialize") return [[initReply(req.id, MIN_SERVER_VERSION, session("tok")), 0]];
+    if (req.method === "session/init") return [[sessionReply(req), 0]];
+    const error = { code: "NOT_LEADER", message: "not leader", retryable: true, leader };
+    return [[JSON.stringify({ id: req.id, result: { content: [{ text: JSON.stringify({ ok: false, error }) }], isError: true } }), 0]];
+  });
+  const c = (await dial(t, fenced)).withToken("t");
+  await c.initialize();
+  await c.sessionInit({ run_id: "r1" });
+  assert.equal(c.identity()?.run_id, "r1");
+  await c.callTool("remember", { type_name: "note" });
+  // the leader's report; the run_id set on the old server is not replayed
+  assert.deepEqual(c.identity(), session("tok"));
+  c.identity()!.roles.push("admin");
+  assert.deepEqual(c.identity()!.roles, ["viewer"], "identity() is a snapshot");
 });

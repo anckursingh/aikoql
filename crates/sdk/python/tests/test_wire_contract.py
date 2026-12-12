@@ -77,3 +77,88 @@ def test_decode_tool_envelope_seeded_fuzz():
             assert flag is not True, result
             continue
         assert flag in (None, False), result
+
+
+# -- SDK-07: identity lifecycle -------------------------------------------------------------------
+
+def _session(agent, run=None, tenant="A"):
+    return {"agent_id": agent, "run_id": run, "tenant": tenant, "roles": ["viewer"],
+            "identity_source": "token"}
+
+
+def _init_reply(req, version, session=None):
+    from aikoql.mcp_client import MIN_SERVER_VERSION
+    result = {"serverInfo": {"name": "aikoql-mcp", "version": version or MIN_SERVER_VERSION}}
+    if session is not None:
+        result["_meta"] = {"session": session}
+    return {"id": req["id"], "result": result}
+
+
+def _session_reply(req, agent="tok"):
+    run = (req.get("params") or {}).get("run_id")
+    return {"id": req["id"], "result": {"session": _session(agent, run), "established": True}}
+
+
+def test_identity_follows_every_handshake_and_a_failed_one_clears_it():
+    inits = []
+
+    def respond(req):
+        if req["method"] == "session/init":
+            return [_session_reply(req)]
+        inits.append(1)
+        return [{1: _init_reply(req, None, _session("tok")),
+                 2: _init_reply(req, None),
+                 3: _init_reply(req, "0.0.1", _session("old"))}[len(inits)]]
+
+    with ScriptedServer(respond=respond) as srv:
+        c = McpClient("127.0.0.1", srv.port).connect(timeout=5)
+        try:
+            assert c.identity() is None
+            c.initialize()
+            assert c.identity() == _session("tok")
+            for run in ("r1", "r2"):  # a repeated session/init replaces the identity
+                c.session_init(run_id=run)
+                assert c.identity() == _session("tok", run)
+            c.initialize()
+            assert c.identity() is None, "an initialize reporting no session"
+            c.session_init(run_id="r3")
+            assert c.identity() == _session("tok", "r3")
+            with pytest.raises(McpError) as e:
+                c.initialize()
+            assert e.value.code == "VERSION_MISMATCH"
+            assert c.identity() is None, "a failed initialize clears the identity"
+        finally:
+            c.close()
+
+
+def test_a_leader_redirect_shows_the_leaders_identity():
+    def lead(req):
+        if req["method"] == "initialize":
+            return [_init_reply(req, None, _session("tok"))]
+        return [{"id": req["id"], "result": tool_result({"ok": True, "data": {"koid": "ko-1"}})}]
+
+    with ScriptedServer(respond=lead) as leader:
+        hint = f"127.0.0.1:{leader.port}"
+
+        def fenced(req):
+            if req["method"] == "initialize":
+                return [_init_reply(req, None, _session("tok"))]
+            if req["method"] == "session/init":
+                return [_session_reply(req)]
+            err = {"code": "NOT_LEADER", "message": "not leader", "retryable": True, "leader": hint}
+            return [{"id": req["id"], "result": tool_result({"ok": False, "error": err})}]
+
+        with ScriptedServer(respond=fenced) as f:
+            c = McpClient("127.0.0.1", f.port, "t").connect(timeout=5)
+            try:
+                c.initialize()
+                c.session_init(run_id="r1")
+                assert c.identity()["run_id"] == "r1"
+                c.call_tool("remember", {"type_name": "note"})
+                # the leader's report; the run_id set on the old server is not replayed
+                assert c.identity() == _session("tok")
+                snap = c.identity()
+                snap["roles"].append("admin")
+                assert c.identity()["roles"] == ["viewer"], "identity() is a snapshot"
+            finally:
+                c.close()

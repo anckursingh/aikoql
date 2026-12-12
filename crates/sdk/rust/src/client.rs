@@ -1454,4 +1454,144 @@ mod tests {
             }
         }
     }
+    fn session(agent: &str, run: Option<&str>) -> Value {
+        serde_json::json!({"agent_id": agent, "run_id": run, "tenant": "A", "roles": ["viewer"],
+                           "identity_source": "token"})
+    }
+
+    fn init_reply(id: &Value, version: &str, session: Option<Value>) -> String {
+        let mut r = serde_json::json!({"serverInfo": {"name": "aikoql-mcp", "version": version}});
+        if let Some(s) = session {
+            r["_meta"] = serde_json::json!({"session": s});
+        }
+        serde_json::json!({"id": id, "result": r}).to_string()
+    }
+
+    fn session_reply(req: &Value) -> String {
+        let s = session("tok", req["params"]["run_id"].as_str());
+        serde_json::json!({"id": req["id"], "result": {"session": s, "established": true}})
+            .to_string()
+    }
+
+    fn tok(run: Option<&str>) -> Option<crate::fuzz::SessionIdentity> {
+        crate::fuzz::decode_session_identity(&serde_json::json!({"session": session("tok", run)}))
+    }
+
+    fn run(r: &str) -> SessionParams {
+        SessionParams {
+            run_id: Some(r.into()),
+            ..Default::default()
+        }
+    }
+
+    /// SDK-07: identity() follows every handshake; a handshake that fails clears it.
+    #[tokio::test]
+    async fn identity_follows_every_handshake_and_a_failed_one_clears_it() {
+        let mut inits = 0;
+        let addr = scripted(move |req| {
+            if req["method"] == "session/init" {
+                return vec![(session_reply(&req), Duration::ZERO)];
+            }
+            inits += 1;
+            let f = match inits {
+                1 => init_reply(&req["id"], MIN_SERVER_VERSION, Some(session("tok", None))),
+                2 => init_reply(&req["id"], MIN_SERVER_VERSION, None),
+                _ => init_reply(&req["id"], "0.0.1", Some(session("old", None))),
+            };
+            vec![(f, Duration::ZERO)]
+        })
+        .await;
+        let c = dial(&addr).await;
+        assert_eq!(c.identity(), None);
+        c.initialize().await.unwrap();
+        assert_eq!(c.identity(), tok(None));
+        for r in ["r1", "r2"] {
+            // a repeated session/init replaces the identity
+            c.session_init(run(r)).await.unwrap();
+            assert_eq!(c.identity(), tok(Some(r)));
+        }
+        c.initialize().await.unwrap();
+        assert_eq!(c.identity(), None, "an initialize reporting no session");
+        c.session_init(run("r3")).await.unwrap();
+        assert_eq!(c.identity(), tok(Some("r3")));
+        match c.initialize().await {
+            Err(Error::Mcp(e)) => assert_eq!(e.code, "VERSION_MISMATCH"),
+            other => panic!("want VERSION_MISMATCH, got {other:?}"),
+        }
+        assert_eq!(
+            c.identity(),
+            None,
+            "a failed initialize clears the identity"
+        );
+    }
+
+    /// SDK-07: a leader redirect re-runs initialize on the leader: identity() is the leader's report
+    /// and the run_id set on the old server is not replayed (documented).
+    #[tokio::test]
+    async fn a_leader_redirect_shows_the_leaders_identity() {
+        let leader = scripted(|req| {
+            let f = if req["method"] == "initialize" {
+                init_reply(&req["id"], MIN_SERVER_VERSION, Some(session("tok", None)))
+            } else {
+                tool_result(&req["id"], serde_json::json!({"koid": "ko-1"}))
+            };
+            vec![(f, Duration::ZERO)]
+        })
+        .await;
+        let hint = leader.clone();
+        let fenced = scripted(move |req| {
+            let f = match req["method"].as_str() {
+                Some("initialize") => {
+                    init_reply(&req["id"], MIN_SERVER_VERSION, Some(session("tok", None)))
+                }
+                Some("session/init") => session_reply(&req),
+                _ => not_leader(&req["id"], Some(&hint)),
+            };
+            vec![(f, Duration::ZERO)]
+        })
+        .await;
+        let c = dial(&fenced).await.with_token("t");
+        c.initialize().await.unwrap();
+        c.session_init(run("r1")).await.unwrap();
+        assert_eq!(c.identity(), tok(Some("r1")));
+        c.call_tool("remember", None).await.unwrap();
+        assert_eq!(c.identity(), tok(None));
+    }
+
+    /// SDK-07: identity() may be read from other tasks while session_init runs; each read is a
+    /// whole snapshot (a clone under the lock).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn identity_reads_are_snapshots_during_session_init() {
+        let addr = scripted(|req| {
+            let f = if req["method"] == "initialize" {
+                init_reply(&req["id"], MIN_SERVER_VERSION, Some(session("tok", None)))
+            } else {
+                session_reply(&req)
+            };
+            vec![(f, Duration::ZERO)]
+        })
+        .await;
+        let c = Arc::new(dial(&addr).await);
+        c.initialize().await.unwrap();
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let readers: Vec<_> = (0..4)
+            .map(|_| {
+                let (c, stop) = (c.clone(), stop.clone());
+                tokio::spawn(async move {
+                    while !stop.load(Ordering::SeqCst) {
+                        let id = c.identity().expect("an identity is always set");
+                        assert_eq!((id.agent_id.as_str(), id.roles.len()), ("tok", 1));
+                        tokio::task::yield_now().await;
+                    }
+                })
+            })
+            .collect();
+        for i in 0..50 {
+            c.session_init(run(&format!("r{i}"))).await.unwrap();
+        }
+        stop.store(true, Ordering::SeqCst);
+        for r in readers {
+            r.await.unwrap();
+        }
+    }
 }
