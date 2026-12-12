@@ -299,6 +299,82 @@ mod tests {
         });
     }
 
+    /// Two tenants: tenant A's source re-admits `_source_record_hash` of `fab:raw_udyam_unit`;
+    /// tenant B holds objects of the same type name. B's discovery names only B's columns, and A's
+    /// re-admission never applies to B's objects (nor to the platform's untenanted ones).
+    #[test]
+    fn bb16_readmission_is_the_owning_tenants_only_and_reports_never_cross_tenants() {
+        let (k, db) = (kernel(), fabric_db("a005-tenants"));
+        let mut src = sqlite_source("fab", Some("tenant-a"));
+        src.admit_reserved = BTreeMap::from([(
+            "raw_udyam_unit".to_string(),
+            vec!["_source_record_hash".to_string()],
+        )]);
+        with(src, &db, || {
+            let a = json!({"source": "fab", "tenant": "tenant-a"});
+            tool_sources_discover(&k, &a, "x").unwrap();
+            tool_sources_import(
+                &k,
+                &json!({"source": "fab", "tenant": "tenant-a",
+                        "containers": ["raw_lgd_district", "raw_udyam_unit"]}),
+                "x",
+            )
+            .unwrap();
+            for tenant in [Some("tenant-b"), None] {
+                let mut put = json!({
+                    "subject": "admin", "roles": ["admin"], "type_name": "fab:raw_udyam_unit",
+                    "properties": {"unit_id": "B1", "_source_record_hash": "hb", "_b_only": 1},
+                    "visibility": "shared",
+                });
+                if let Some(t) = tenant {
+                    put["tenant"] = json!(t);
+                }
+                crate::tools::tool_remember(&k, &put).unwrap();
+            }
+            let discover = |tenant: &str| {
+                crate::tools::tool_discover_ontology(
+                    &k,
+                    &json!({"subject": "admin", "roles": ["admin"], "tenant": tenant,
+                            "preview": true}),
+                )
+                .unwrap()
+            };
+            let fields = |r: &J| -> Vec<String> {
+                r["excluded"]
+                    .as_array()
+                    .unwrap_or_else(|| panic!("{r}"))
+                    .iter()
+                    .map(|e| {
+                        format!(
+                            "{}.{}",
+                            e["container"].as_str().unwrap(),
+                            e["field"].as_str().unwrap()
+                        )
+                    })
+                    .collect()
+            };
+            // B: its own columns only, and A's re-admission does not apply to them
+            assert_eq!(
+                fields(&discover("tenant-b")),
+                [
+                    "fab:raw_udyam_unit._b_only",
+                    "fab:raw_udyam_unit._source_record_hash"
+                ]
+            );
+            // A: its own columns, the re-admitted one not among them, nothing of B's
+            let ra = fields(&discover("tenant-a"));
+            assert!(!ra.iter().any(|f| f.ends_with("._b_only")), "{ra:?}");
+            assert!(
+                !ra.contains(&"fab:raw_udyam_unit._source_record_hash".to_string()),
+                "{ra:?}"
+            );
+            assert!(
+                ra.contains(&"fab:raw_udyam_unit._source_row_number".to_string()),
+                "{ra:?}"
+            );
+        });
+    }
+
     #[test]
     fn admit_reserved_parses_and_its_names_are_checked() {
         let cfg: SourceConfig = toml::from_str(
