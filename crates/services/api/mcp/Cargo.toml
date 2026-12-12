@@ -73,6 +73,10 @@ embedding-openai = ["aikoql-semantic/embedding-openai"]
 cuda = ["embedding-candle", "aikoql-semantic/cuda"]
 metal = ["embedding-candle", "aikoql-semantic/metal"]
 
+# O_NOFOLLOW / O_NONBLOCK for secret files (already in the tree through other crates)
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.189"
+
 [dev-dependencies]
 # Live-connector certification (MVP-QA-001 Suite D/E): tests seed/update rows
 # through the same drivers the providers use, then assert via the kernel crate

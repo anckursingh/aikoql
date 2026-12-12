@@ -79,6 +79,10 @@ pub(crate) struct SourceConfig {
     /// The canonical path of a file holding the connection string.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url_file: Option<String>,
+    /// A runtime registration (not a source of the server's file): its secret file must still be
+    /// inside the allow-list each time it is read. Never stored.
+    #[serde(skip)]
+    pub registered: bool,
     pub database: Option<String>,
     pub tenant: Option<String>,
     #[serde(default = "d_sample")]
@@ -187,7 +191,10 @@ impl SourceConfig {
             return Ok(c.clone());
         }
         if let Some(path) = &self.url_file {
-            return read_secret_file(&self.name, path);
+            let allowed = self
+                .registered
+                .then(|| registry::file_dirs_for(&registration_policy(), self.tenant.as_deref()));
+            return read_secret_file(&self.name, path, allowed.as_deref());
         }
         match std::env::var(&self.url_env) {
             Ok(v) if !v.trim().is_empty() => Ok(v),
@@ -228,25 +235,74 @@ pub(crate) fn file_path_ok(path: &str) -> bool {
             .any(|part| part == "." || part == "..")
 }
 
-/// The connection string a secret file holds. The file must still be at the canonical path it
-/// was named by (a symlink put in its place since is refused), a regular file, and small. Errors
-/// name the path, never the content.
-fn read_secret_file(source: &str, path: &str) -> Result<String, String> {
+/// The connection string a secret file holds. The checks apply to the file actually opened: it is
+/// opened without following a symlink in its last part (nor blocking on a FIFO), must be a regular
+/// file of at most `MAX_SECRET_FILE` bytes, and must still be the file at its canonical path, the
+/// same device and inode, so a directory above it swapped for a symlink is refused. A registered
+/// source's file must also be inside one of `allowed`. Errors name the path, never the content.
+pub(crate) fn read_secret_file(
+    source: &str,
+    path: &str,
+    allowed: Option<&[std::path::PathBuf]>,
+) -> Result<String, String> {
+    use std::io::Read;
     let unreadable = || format!("source {source}: secret file {path} can't be read");
-    let canonical = std::fs::canonicalize(path).map_err(|_| unreadable())?;
-    if canonical.to_str() != Some(path) {
-        return Err(format!(
-            "source {source}: secret file {path} is not at its canonical path"
-        ));
-    }
-    let meta = std::fs::metadata(&canonical).map_err(|_| unreadable())?;
-    if !meta.is_file() || meta.len() > MAX_SECRET_FILE {
-        return Err(format!(
+    let too_big = || {
+        format!(
             "source {source}: secret file {path} must be a regular file of at most {MAX_SECRET_FILE} bytes"
-        ));
-    }
+        )
+    };
+    let moved = || format!("source {source}: secret file {path} is not at its canonical path");
     park("secret_file:read");
-    let text = std::fs::read_to_string(&canonical).map_err(|_| unreadable())?;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = opts.open(path).map_err(|e| {
+        // a symlink in the file's own place: O_NOFOLLOW refuses it
+        #[cfg(unix)]
+        if e.raw_os_error() == Some(libc::ELOOP) {
+            return moved();
+        }
+        let _ = e;
+        unreadable()
+    })?;
+    let opened = file.metadata().map_err(|_| unreadable())?;
+    park("secret_file:opened");
+    if !opened.is_file() {
+        return Err(too_big());
+    }
+    let at = std::path::Path::new(path);
+    if std::fs::canonicalize(at).ok().as_deref() != Some(at) {
+        return Err(moved());
+    }
+    // shortcut: off unix the open follows symlinks and there is no inode to compare, so only the
+    // canonical-path check above holds; upgrade when the Windows build opens by handle
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let now = std::fs::symlink_metadata(at).map_err(|_| moved())?;
+        if (now.dev(), now.ino()) != (opened.dev(), opened.ino()) {
+            return Err(moved());
+        }
+    }
+    if let Some(dirs) = allowed {
+        if !dirs.iter().any(|d| at.starts_with(d) && at != d) {
+            return Err(format!(
+                "source {source}: secret file {path} is outside the server's allow-list for this scope"
+            ));
+        }
+    }
+    let mut text = String::new();
+    file.take(MAX_SECRET_FILE + 1)
+        .read_to_string(&mut text)
+        .map_err(|_| unreadable())?;
+    if text.len() as u64 > MAX_SECRET_FILE {
+        return Err(too_big());
+    }
     match text.trim() {
         "" => Err(format!("source {source}: secret file {path} is empty")),
         t => Ok(t.to_string()),
@@ -594,6 +650,7 @@ mod config_tests {
             kind,
             url_env: "PATH".into(),
             url_file: None,
+            registered: false,
             database: None,
             tenant: None,
             sample_limit: d_sample(),

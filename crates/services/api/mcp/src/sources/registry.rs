@@ -26,6 +26,7 @@ use crate::{json, Kernel, KnowledgeContext, Subject, Value, J};
 use aikoql_kernel::knowledge::governance::{source_registration_koid, SOURCE_REGISTRATION_TYPE};
 use aikoql_kernel::{KError, KnowledgeObject, PropertyMap};
 use sha2::{Digest, Sha256};
+use std::path::PathBuf;
 
 const ACTIVE: &str = "active";
 const REMOVED: &str = "removed";
@@ -71,7 +72,11 @@ fn decode(ko: &KnowledgeObject) -> Option<SourceConfig> {
     let tenant = ko.metadata.tenant.clone();
     let cfg = text(ko, "config")
         .and_then(|c| serde_json::from_str::<SourceConfig>(c).ok())
-        .map(|c| SourceConfig { tenant, ..c })
+        .map(|c| SourceConfig {
+            tenant,
+            registered: true,
+            ..c
+        })
         .filter(|c| {
             c.validate().is_ok()
                 && text(ko, "name") == Some(c.name.as_str())
@@ -207,6 +212,20 @@ fn entries_for(list: &[String], tenant: Option<&str>, fits: impl Fn(&str) -> boo
         .collect()
 }
 
+/// The canonical directories the allow-list gives `tenant`'s secret files.
+pub(crate) fn file_dirs_for(policy: &RegistrationPolicy, tenant: Option<&str>) -> Vec<PathBuf> {
+    let part = |t: &str| {
+        t != "."
+            && t != ".."
+            && t.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+    };
+    entries_for(&policy.file_dirs, tenant, part)
+        .iter()
+        .filter_map(|d| std::fs::canonicalize(d).ok())
+        .collect()
+}
+
 /// The secret reference `conn` as `(url_env, url_file)`, once it is inside the allow-list for
 /// `tenant`. The file is named by its canonical path. No error echoes the reference.
 fn parse_reference(
@@ -245,33 +264,24 @@ fn parse_reference(
         let Ok(canonical) = std::fs::canonicalize(path) else {
             return unreadable();
         };
-        let part = |t: &str| {
-            t != "."
-                && t != ".."
-                && t.chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
-        };
-        let inside = entries_for(&policy.file_dirs, tenant, part)
+        let dirs = file_dirs_for(policy, tenant);
+        if !dirs
             .iter()
-            .filter_map(|d| std::fs::canonicalize(d).ok())
-            .any(|d| canonical.starts_with(&d) && canonical != d);
-        if !inside {
+            .any(|d| canonical.starts_with(d) && &canonical != d)
+        {
             return not_allowed("file");
         }
-        match std::fs::metadata(&canonical) {
-            Ok(m) if m.is_file() && m.len() <= super::MAX_SECRET_FILE => {}
-            Ok(_) => {
-                return Err(format!(
-                    "{INVALID}connection: the file must be a regular file of at most {} bytes",
-                    super::MAX_SECRET_FILE
-                ))
-            }
-            Err(_) => return unreadable(),
-        }
-        return match canonical.to_str() {
-            Some(c) => Ok((String::new(), Some(c.to_string()))),
-            None => unreadable(),
+        let Some(c) = canonical.to_str() else {
+            return unreadable();
         };
+        // the same open and checks every later read makes
+        if super::read_secret_file("new", c, Some(&dirs)).is_err() {
+            return Err(format!(
+                "{INVALID}connection: the file must be a readable regular file of at most {} bytes",
+                super::MAX_SECRET_FILE
+            ));
+        }
+        return Ok((String::new(), Some(c.to_string())));
     }
     Err(format!(
         "{INVALID}connection must be a reference, env:NAME or file:/absolute/path; \
@@ -373,6 +383,7 @@ fn defaults(name: String, kind: SourceKind, tenant: Option<String>) -> SourceCon
         kind,
         url_env: String::new(),
         url_file: None,
+        registered: true,
         database: None,
         tenant,
         sample_limit: super::d_sample(),

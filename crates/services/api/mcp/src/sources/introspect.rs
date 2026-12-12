@@ -1627,6 +1627,7 @@ mod tests {
             kind,
             url_env: "PATH".into(),
             url_file: None,
+            registered: false,
             database: None,
             tenant: None,
             sample_limit: 100,

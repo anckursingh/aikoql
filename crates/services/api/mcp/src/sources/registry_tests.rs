@@ -994,6 +994,82 @@ fn a_secret_files_directory_swapped_for_a_symlink_before_the_read_is_never_read_
     });
 }
 
+/// A directory swapped for a symlink before the open and swapped back before the path is checked
+/// still leaves the wrong file open: the opened file's inode is compared, not only the path.
+#[cfg(unix)]
+#[test]
+fn a_secret_file_swapped_and_swapped_back_around_the_open_is_refused() {
+    let rig = Rig::new("reg-swapback");
+    let db = crm_db("reg-swapback-db");
+    let decoy_db = crm_db("reg-swapback-decoy");
+    let file = rig.secret("global", "crm.url", db.to_str().unwrap());
+    rig.secret("decoy", "crm.url", decoy_db.to_str().unwrap());
+    let global = rig.dir.join("global");
+    with_policy(vec![], &[], &[&dir_str(&global)], || {
+        rig.admin(
+            "source_register",
+            None,
+            sqlite("crm", &format!("file:{file}")),
+        )
+        .unwrap();
+        let (g, decoy, real) = (
+            global.clone(),
+            rig.dir.join("decoy"),
+            global.with_file_name("global.real"),
+        );
+        let (g2, real2) = (g.clone(), real.clone());
+        super::park_at("secret_file:read", move || {
+            std::fs::rename(&g, &real).unwrap();
+            std::os::unix::fs::symlink(&decoy, &g).unwrap();
+        });
+        super::park_at("secret_file:opened", move || {
+            std::fs::remove_file(&g2).unwrap();
+            std::fs::rename(&real2, &g2).unwrap();
+        });
+        let read = super::find_source(&rig.k, "crm", None)
+            .unwrap()
+            .connection();
+        let e = read.expect_err("the decoy was read");
+        assert!(e.contains("canonical path"), "{e}");
+    });
+}
+
+/// A FIFO put in a secret file's place is refused at once: the read never waits for a writer.
+#[cfg(unix)]
+#[test]
+fn a_fifo_in_a_secret_files_place_is_refused_without_blocking() {
+    let rig = Rig::new("reg-fifo");
+    let db = crm_db("reg-fifo-db");
+    let file = rig.secret("global", "crm.url", db.to_str().unwrap());
+    let global = dir_str(&rig.dir.join("global"));
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let watch = done.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(120));
+        if !watch.load(std::sync::atomic::Ordering::SeqCst) {
+            eprintln!("reading a FIFO secret file blocked for 120s");
+            std::process::exit(101);
+        }
+    });
+    with_policy(vec![], &[], &[&global], || {
+        rig.admin(
+            "source_register",
+            None,
+            sqlite("crm", &format!("file:{file}")),
+        )
+        .unwrap();
+        std::fs::remove_file(&file).unwrap();
+        let c = std::ffi::CString::new(file.clone()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0, "mkfifo");
+        let read = super::find_source(&rig.k, "crm", None)
+            .unwrap()
+            .connection();
+        done.store(true, std::sync::atomic::Ordering::SeqCst);
+        let e = read.expect_err("a FIFO is not a secret file");
+        assert!(e.contains("regular file"), "{e}");
+    });
+}
+
 /// A registered source's secret file must still be inside a directory the server's allow-list
 /// gives its scope when it is read: narrowing the allow-list stops it being read.
 #[test]

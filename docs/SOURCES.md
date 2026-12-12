@@ -46,7 +46,13 @@ Unknown keys are rejected. With no `[[sources]]`, nothing changes and Studio say
 "No sources configured".
 
 A `url_file` is read at each use, so rotating the secret needs no restart. It must be a regular file
-of at most 64 KiB, named by its canonical path: a symlink put in its place later is refused.
+of at most 64 KiB, named by its canonical path. The checks apply to the file actually opened: the open
+does not follow a symlink in the file's place or wait on a FIFO, and after it the path must still be
+canonical and name the same file (device and inode) as the one opened, so a symlink put in its place,
+or in place of a directory above it, is refused. (On Windows only the canonical-path check applies.)
+A runtime registration's file must also still be inside a directory the `[source_registration]`
+allow-list gives its scope each time it is read: narrowing the allow-list stops existing registrations
+that point outside it (they stay listed and can be updated or removed).
 
 ## Registering a source at runtime
 
