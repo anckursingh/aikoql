@@ -176,6 +176,11 @@ pub enum ExecError {
 }
 
 impl ExecError {
+    /// A stable, lower-case code for the outcome (RED stub).
+    pub fn code(&self) -> &'static str {
+        "internal"
+    }
+
     /// The answerability findings this error stands for: a refusal's own, and
     /// `evidence_insufficient` for a budget the question needed more than. Budgets charge only
     /// rows the caller may read, so the finding says nothing about anyone else's data.

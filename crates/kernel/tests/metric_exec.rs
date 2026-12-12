@@ -2003,3 +2003,71 @@ fn hour_buckets_and_instant_windows_are_refused_where_they_cannot_run() {
         assert!(matches!(r, Err(ExecError::Refused(_))), "{q:?}: {r:?}");
     }
 }
+
+// ---- C8: every failure has a stable code the surfaces return ------------------------------------
+
+#[test]
+fn every_failure_has_a_stable_code() {
+    use aikoql_kernel::knowledge::metric_eval::EvalError;
+    for (e, code) in [
+        (ExecError::Refused(vec![]), "unanswerable"),
+        (ExecError::RowsRead { limit: 1 }, "evidence_insufficient"),
+        (ExecError::GroupRows { limit: 1 }, "evidence_insufficient"),
+        (ExecError::Groups { limit: 1 }, "evidence_insufficient"),
+        (ExecError::Bytes { limit: 1 }, "evidence_insufficient"),
+        (ExecError::Deadline { limit_ms: 1 }, "evidence_insufficient"),
+        (ExecError::Unsupported("x"), "unsupported"),
+        (ExecError::Invalid("x".into()), "invalid_question"),
+        (
+            ExecError::SemiAdditiveTie { at: "B.t".into() },
+            "semi_additive_tie",
+        ),
+        (
+            ExecError::SemiAdditiveEntity { at: "B.e".into() },
+            "semi_additive_entity_missing",
+        ),
+        (
+            ExecError::ManyEdges {
+                class: "A".into(),
+                relationship: "r".into(),
+            },
+            "fan_out",
+        ),
+        (ExecError::Eval(EvalError::Overflow), "overflow"),
+        (
+            ExecError::Eval(EvalError::DistinctBudget),
+            "evidence_insufficient",
+        ),
+        (
+            ExecError::Eval(EvalError::UnknownZone("Mars/Base".into())),
+            "unknown_time_zone",
+        ),
+    ] {
+        assert_eq!(e.code(), code, "{e:?}");
+    }
+    // from real rows: a missing code, an invalid code and a date before the first rate
+    let failing = |code: Value, at: &str| {
+        let k = mk();
+        fx_data(&k);
+        put(
+            &k,
+            "shop:sale",
+            None,
+            &[("price", text("75.00")), ("code", code), ("at", text(at))],
+            &[],
+        );
+        run_on(&k, &fx_def(), &ask("usd_sales", &[]), &Context::default()).unwrap_err()
+    };
+    assert_eq!(
+        failing(Value::Null, "2026-01-09T10:00:00Z").code(),
+        "currency_code_missing"
+    );
+    assert_eq!(
+        failing(text("<script>eu"), "2026-01-09T10:00:00Z").code(),
+        "currency_code_invalid"
+    );
+    assert_eq!(
+        failing(text("EUR"), "2025-12-31T10:00:00Z").code(),
+        "rate_missing"
+    );
+}

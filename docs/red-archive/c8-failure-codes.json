@@ -1,0 +1,8 @@
+{
+  "id": "c8-failure-codes",
+  "pre_fix_commit": "78dc7d210f9d8541a1850c51a24ff45cf7d0a95e",
+  "command": "bash -c CARGO_INCREMENTAL=0 cargo test -q -p aikoql-kernel --test metric_exec every_failure",
+  "captured_at": "2026-12-12T08:55:42Z",
+  "captured_head": "78dc7d210f9d8541a1850c51a24ff45cf7d0a95e",
+  "exit_code": 101
+}
