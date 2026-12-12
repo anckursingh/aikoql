@@ -6,6 +6,8 @@ pub(crate) mod import;
 pub(crate) mod introspect;
 pub(crate) mod ontology;
 pub(crate) mod proposals;
+#[cfg(test)]
+mod registry_tests;
 pub(crate) mod resolve;
 pub(crate) mod service;
 pub(crate) mod store;
@@ -213,6 +215,20 @@ static TEST_CONNS: std::sync::Mutex<std::collections::BTreeMap<String, String>> 
     std::sync::Mutex::new(std::collections::BTreeMap::new());
 #[cfg(test)]
 static TEST_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// The runtime-registration allow-list the tests run under (env-variable prefixes, secret-file
+/// directories). Set only inside `with_test_sources`, which serialises the tests that use it.
+#[cfg(test)]
+static TEST_POLICY: std::sync::Mutex<(Vec<String>, Vec<String>)> =
+    std::sync::Mutex::new((Vec::new(), Vec::new()));
+
+#[cfg(test)]
+pub(crate) fn set_test_registration_policy(env_prefixes: &[&str], file_dirs: &[&str]) {
+    *TEST_POLICY.lock().unwrap_or_else(|e| e.into_inner()) = (
+        env_prefixes.iter().map(|s| s.to_string()).collect(),
+        file_dirs.iter().map(|s| s.to_string()).collect(),
+    );
+}
 
 /// Run `f` with `sources` as the configured list; serialised across tests.
 #[cfg(test)]

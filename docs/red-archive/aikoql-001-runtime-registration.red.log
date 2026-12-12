@@ -1,0 +1,65 @@
+   Compiling aikoql v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/slice-c-sources/crates/services/api/mcp)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 11.71s
+     Running unittests src/main.rs (target/debug/deps/aikoql-dbcfa0722a2eb9f2)
+
+running 7 tests
+test sources::registry_tests::secrets_are_references_and_never_leave_the_server ... FAILED
+test sources::registry_tests::removing_a_source_with_live_mappings_is_a_failed_precondition ... FAILED
+test sources::registry_tests::a_registered_source_is_discovered_and_imported_without_a_restart ... FAILED
+test sources::registry_tests::duplicate_update_and_remove_follow_the_documented_semantics ... FAILED
+test sources::registry_tests::registration_config_fuzz_never_panics_and_accepts_only_valid_configs ... FAILED
+test sources::registry_tests::only_an_admin_registers_and_a_tenant_never_sees_another_tenants_source ... FAILED
+test sources::registry_tests::a_registration_survives_a_restart ... FAILED
+
+failures:
+
+---- sources::registry_tests::secrets_are_references_and_never_leave_the_server stdout ----
+
+thread 'sources::registry_tests::secrets_are_references_and_never_leave_the_server' (42027779) panicked at crates/services/api/mcp/src/sources/registry_tests.rs:480:9:
+unknown tool: source_register
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- sources::registry_tests::removing_a_source_with_live_mappings_is_a_failed_precondition stdout ----
+
+thread 'sources::registry_tests::removing_a_source_with_live_mappings_is_a_failed_precondition' (42027778) panicked at crates/services/api/mcp/src/sources/registry_tests.rs:558:10:
+called `Result::unwrap()` on an `Err` value: "unknown tool: source_register"
+
+---- sources::registry_tests::a_registered_source_is_discovered_and_imported_without_a_restart stdout ----
+
+thread 'sources::registry_tests::a_registered_source_is_discovered_and_imported_without_a_restart' (42027773) panicked at crates/services/api/mcp/src/sources/registry_tests.rs:179:33:
+register: unknown tool: source_register
+
+---- sources::registry_tests::duplicate_update_and_remove_follow_the_documented_semantics stdout ----
+
+thread 'sources::registry_tests::duplicate_update_and_remove_follow_the_documented_semantics' (42027775) panicked at crates/services/api/mcp/src/sources/registry_tests.rs:221:14:
+called `Result::unwrap()` on an `Err` value: "unknown tool: source_register"
+
+---- sources::registry_tests::registration_config_fuzz_never_panics_and_accepts_only_valid_configs stdout ----
+
+thread 'sources::registry_tests::registration_config_fuzz_never_panics_and_accepts_only_valid_configs' (42027777) panicked at crates/services/api/mcp/src/sources/registry_tests.rs:792:5:
+the fuzz never produced a valid registration
+
+---- sources::registry_tests::only_an_admin_registers_and_a_tenant_never_sees_another_tenants_source stdout ----
+
+thread 'sources::registry_tests::only_an_admin_registers_and_a_tenant_never_sees_another_tenants_source' (42027776) panicked at crates/services/api/mcp/src/sources/registry_tests.rs:341:17:
+source_register ["developer"]: unknown tool: source_register
+
+---- sources::registry_tests::a_registration_survives_a_restart stdout ----
+
+thread 'sources::registry_tests::a_registration_survives_a_restart' (42027774) panicked at crates/services/api/mcp/src/sources/registry_tests.rs:601:10:
+called `Result::unwrap()` on an `Err` value: "unknown tool: source_register"
+
+
+failures:
+    sources::registry_tests::a_registered_source_is_discovered_and_imported_without_a_restart
+    sources::registry_tests::a_registration_survives_a_restart
+    sources::registry_tests::duplicate_update_and_remove_follow_the_documented_semantics
+    sources::registry_tests::only_an_admin_registers_and_a_tenant_never_sees_another_tenants_source
+    sources::registry_tests::registration_config_fuzz_never_panics_and_accepts_only_valid_configs
+    sources::registry_tests::removing_a_source_with_live_mappings_is_a_failed_precondition
+    sources::registry_tests::secrets_are_references_and_never_leave_the_server
+
+test result: FAILED. 0 passed; 7 failed; 0 ignored; 0 measured; 848 filtered out; finished in 0.07s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

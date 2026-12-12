@@ -1,0 +1,8 @@
+{
+  "id": "aikoql-001-runtime-registration",
+  "pre_fix_commit": "0d334bf6",
+  "command": "bash -c cargo test -p aikoql --bin aikoql sources::registry_tests",
+  "captured_at": "2026-12-12T07:34:38Z",
+  "captured_head": "0d334bf60aa907d2ee060e2d38b9a05379b49c5d",
+  "exit_code": 101
+}
