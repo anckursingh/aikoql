@@ -1,0 +1,8 @@
+{
+  "id": "c7-review-carry-and-parity",
+  "pre_fix_commit": "8fbfd583062c6772ca7c2c1e7b364b596e863d52",
+  "command": "bash -c CARGO_INCREMENTAL=0 cargo test -q --no-fail-fast -p aikoql-kernel --test metric_exec",
+  "captured_at": "2026-12-12T08:49:52Z",
+  "captured_head": "8fbfd583062c6772ca7c2c1e7b364b596e863d52",
+  "exit_code": 101
+}

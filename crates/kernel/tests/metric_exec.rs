@@ -1931,3 +1931,75 @@ fn a_window_on_a_date_timed_metric_keeps_its_first_day() {
     assert_eq!(table(&a), pairs(&[("2026-02-01", "1750.00")]));
     assert_eq!(a.groups[0].rows, 3);
 }
+
+// ---- C7 review: carry past the last row; parity for hour and instant windows --------------------
+
+#[test]
+fn carry_forward_reaches_a_window_after_the_last_row() {
+    let k = mk();
+    let c = put(&k, "shop:customer", None, &[("region", text("EU"))], &[]);
+    balance(&k, Some("A1"), c, "2026-01-15", "500.00");
+    let d = balance_def();
+    let march = Some(("2026-03-01", "2026-04-01"));
+    let a = on_balances(&k, &d, &monthly("closing_cf", &[], march)).unwrap();
+    assert_eq!(table(&a), pairs(&[("2026-03-01", "500.00")]));
+    let q = monthly("closing_cf", &[], Some(("2026-02-01", "2026-04-01")));
+    let a = on_balances(&k, &d, &q).unwrap();
+    assert_eq!(
+        table(&a),
+        pairs(&[("2026-02-01", "500.00"), ("2026-03-01", "500.00")])
+    );
+    // last in period carries nothing into a month with no row
+    let a = on_balances(&k, &d, &monthly("closing", &[], march)).unwrap();
+    assert!(a.groups.is_empty(), "{:?}", a.groups);
+}
+
+/// The balance metrics timed by an instant instead of a date.
+fn balance_def_at_instants() -> OntologyDef {
+    let mut d = balance_def();
+    d.property_defs.get_mut("as_of").unwrap().value_type = "DateTime".into();
+    d
+}
+
+#[test]
+fn hour_buckets_and_instant_windows_are_refused_where_they_cannot_run() {
+    let k = mk();
+    let c = put(&k, "shop:customer", None, &[("region", text("EU"))], &[]);
+    balance(&k, Some("A1"), c, "2026-01-15", "500.00");
+    let hourly = |metric: &str| {
+        let mut q = ask(metric, &[]);
+        q.time = Some(TimeWindow {
+            grain: Some("hour".into()),
+            ..Default::default()
+        });
+        q
+    };
+    let instants = |metric: &str| {
+        let mut q = ask(metric, &[]);
+        q.time = Some(TimeWindow {
+            from: Some("2026-01-01T00:00:00Z".into()),
+            to: Some("2026-02-01T00:00:00Z".into()),
+            grain: None,
+        });
+        q
+    };
+    let cases = [
+        // a semi-additive metric picks per day bucket or coarser
+        (balance_def_at_instants(), hourly("closing")),
+        // a date-timed metric is windowed by dates
+        (balance_def(), instants("deposits")),
+    ];
+    for (d, q) in cases {
+        let a = answerable(&k, &alice(), None, &d, &q, &ny());
+        match &a {
+            Err(ExecError::Refused(f)) => assert!(
+                f.iter()
+                    .any(|f| f.category == Category::TimeRangeUnsupported),
+                "{q:?}: {f:?}"
+            ),
+            other => panic!("{q:?}: {other:?}"),
+        }
+        let r = on_balances(&k, &d, &q);
+        assert!(matches!(r, Err(ExecError::Refused(_))), "{q:?}: {r:?}");
+    }
+}
