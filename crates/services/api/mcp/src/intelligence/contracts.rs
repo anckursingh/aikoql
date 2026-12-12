@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 pub(crate) const SCHEMA_VERSION: &str = "2.0.0";
-const MAX_QUESTION_CHARS: usize = 8_000;
+pub(crate) const MAX_QUESTION_CHARS: usize = 8_000;
 pub(crate) const MAX_ROWS: u32 = 1_000;
 
 fn default_true() -> bool {

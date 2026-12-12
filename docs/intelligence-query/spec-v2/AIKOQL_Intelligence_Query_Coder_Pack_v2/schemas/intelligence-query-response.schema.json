@@ -64,9 +64,9 @@
       }
     },
     "model": {
-      "type": [
-        "object",
-        "null"
+      "anyOf": [
+        { "$ref": "#/$defs/provider_manifest" },
+        { "type": "null" }
       ]
     },
     "timing": {
@@ -86,6 +86,63 @@
         "object",
         "null"
       ]
+    }
+  },
+  "$defs": {
+    "provider_manifest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "manifest_version", "plugin_id", "capability", "provider", "model",
+        "schemas", "grammar", "data_handling", "resource_limits"
+      ],
+      "properties": {
+        "manifest_version": { "const": "1.0.0" },
+        "plugin_id": { "const": "aikoql.intelligence.query" },
+        "capability": { "const": "query_generation" },
+        "provider": { "const": "openai_compatible" },
+        "model": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "schemas": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["request", "response", "generated_query"],
+          "properties": {
+            "request": { "const": "intelligence-query-request/2.0.0" },
+            "response": { "const": "intelligence-query-response/2.0.0" },
+            "generated_query": { "const": "generated-query/2.0.0" }
+          }
+        },
+        "grammar": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["version", "features"],
+          "properties": {
+            "version": { "pattern": "^ast-[0-9]+$" },
+            "features": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": { "enum": ["match", "where", "projection", "limit"] }
+            }
+          }
+        },
+        "data_handling": { "type": "string", "maxLength": 512 },
+        "resource_limits": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "max_question_chars", "max_context_bytes", "max_rows", "timeout_secs",
+            "max_provider_response_bytes", "max_concurrent_generations"
+          ],
+          "properties": {
+            "max_question_chars": { "type": "integer", "minimum": 1 },
+            "max_context_bytes": { "type": "integer", "minimum": 1 },
+            "max_rows": { "type": "integer", "minimum": 1, "maximum": 1000 },
+            "timeout_secs": { "type": "integer", "minimum": 1 },
+            "max_provider_response_bytes": { "type": "integer", "minimum": 1 },
+            "max_concurrent_generations": { "type": "integer", "minimum": 1 }
+          }
+        }
+      }
     }
   }
 }

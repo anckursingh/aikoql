@@ -38,10 +38,13 @@ Base: `origin/main` at `87412f4d` (2026-12-12), working branch
 - `POST /api/v1/intelligence/query` and MCP `intelligence_query` expose the
   preview flow. The response uses the pack's response envelope. REST previews
   write a minimal audit event without logging the prompt, query, or rows.
+- Successful previews include an AC-035 versioned provider manifest describing
+  schemas, the configured model/protocol, supported grammar, data handling, and
+  resource limits. Endpoint URLs and credential names are excluded.
 - Execute mode, clarification/conversation state, and natural-language answer
   synthesis fail closed until execution evidence, state binding, and citation
-  validation are implemented. Row limits are required in generated KOQL when
-  requested.
+  validation are implemented. Generated KOQL must include a positive row limit;
+  the server defaults to 1,000 rows and accepts a lower request cap.
 
 ## Traceability and evidence
 
@@ -52,6 +55,7 @@ Base: `origin/main` at `87412f4d` (2026-12-12), working branch
 | AC-023/024 | `intelligence/context.rs`, `generation_prompt` | `ac023_context_advertises_only_the_conservative_read_surface`; `ac024_context_budget_truncation_is_deterministic_and_explicit` |
 | AC-025 (preview generation drift) | `ensure_context_current` | `ac025_preview_refuses_when_visible_policy_changes_during_generation`; `ac025_context_snapshot_refuses_a_newer_ontology_version` |
 | AC-030 (generated output schema/state exclusivity) | `intelligence.rs` | `ac030_generated_output_contract_requires_one_validated_state`; `ac030_ambiguous_generation_returns_a_contract_refusal_without_state_binding` |
+| AC-035 (provider manifest) | `intelligence/manifest.rs`, response schema | `ac035_manifest_is_versioned_complete_and_contains_no_provider_secrets` |
 | AC-083 (generation concurrency bound) | `GenerationGate` | `ac083_generation_gate_caps_parallel_calls_and_releases_on_drop`; existing REST and MCP per-principal rate limiters remain active |
 | AC-032/034/037 | `intelligence.rs`, existing `chat/client.rs` | `ac048_preview_uses_model_and_preflight_without_exposing_rows`; existing `chat::client` timeout/body-bound tests |
 | AC-040/041/042 | `validate_read_query` | `ac040_accepts_one_complete_match_statement`; `ac041_rejects_every_non_read_statement_before_dispatch`; `ac042_rejects_trailing_tokens_and_second_statements` |
@@ -62,10 +66,12 @@ Base: `origin/main` at `87412f4d` (2026-12-12), working branch
 | AC-013 (REST), AC-012 (MCP) | REST `scoped()` and MCP session injection / tool validation | `intelligence_rest_requires_auth_and_rejects_forged_identity`; `intelligence_query_contract_rejects_client_supplied_identity` |
 | Preview-only safety | REST and MCP entry points | `intelligence_rest_refuses_execute_until_governance_gates_are_complete`; `intelligence_query` schema advertises preview only |
 
-Commands run for this slice: `cargo fmt --check`; `cargo clippy -p aikoql
---all-targets -- -D warnings`; targeted `cargo test -p aikoql --bin aikoql
-intelligence::` (20 passed); `cargo test -p aikoql --bin aikoql` (868 passed,
-1 ignored); full-package clippy passed; and `git diff --check`. Architecture
+Verification across this slice: the initial package test run passed 868 tests
+with one ignored; later AC-044 (4), AC-046 (2), AC-047 (1), AC-048 (1), and
+AC-035 (1) focused tests passed. Package clippy (`cargo clippy -p aikoql
+--all-targets -- -D warnings`), formatting, and `git diff --check` passed after
+the corresponding changes. The full package test suite has not been rerun
+since those follow-up tests were added. Architecture
 hygiene, skip-drift, test-environment hygiene, shuffle wiring, and
 disposition-head gates passed through Git Bash. The red-archive gate did not
 complete: its 1,000+ per-manifest Python launches exceeded this Windows
@@ -80,7 +86,7 @@ The package-wide baseline and its existing local embedding-model failure are rec
 This is an internal preview slice, not beta-ready execution. Remaining pack
 requirements include: the remaining AC-044 provenance/source reference matrix; AC-047 execution deadlines and cost/resource budgets (traversal depth remains gated while traversal is unsupported); execution-boundary drift checks; clarification tokens
 bound to caller/tenant/ontology/expiry; feature-by-feature grammar
-capability verification; provider plugin manifest and request cancellation;
+capability verification; provider request cancellation;
 governed execution with repeated
 authorization; evidence envelopes and claim/citation validation; complete
 execution/denial audit schema and telemetry; prompt-injection corpus; SDK

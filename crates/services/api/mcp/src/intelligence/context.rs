@@ -6,7 +6,7 @@ use serde::Serialize;
 use sha2::Digest;
 use std::collections::BTreeSet;
 
-const MAX_CONTEXT_BYTES: usize = 64 * 1024;
+pub(crate) const MAX_CONTEXT_BYTES: usize = 64 * 1024;
 const MAX_CONTEXT_CLASSES: usize = 256;
 const MAX_CONTEXT_PROPERTIES: usize = 2_048;
 
@@ -277,7 +277,7 @@ fn visible_aliases(ontology: &OntologyRegistry, class: &str) -> Vec<String> {
     out.into_iter().collect()
 }
 
-fn supported_features() -> Vec<&'static str> {
+pub(crate) fn supported_features() -> Vec<&'static str> {
     vec!["match", "where", "projection", "limit"]
 }
 

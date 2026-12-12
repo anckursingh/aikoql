@@ -51,10 +51,29 @@
   ],
   "warnings": [],
   "model": {
-    "plugin_id": "aikoql.query.generate",
-    "provider": "example-provider",
+    "manifest_version": "1.0.0",
+    "plugin_id": "aikoql.intelligence.query",
+    "capability": "query_generation",
+    "provider": "openai_compatible",
     "model": "example-model",
-    "version": "1.0"
+    "schemas": {
+      "request": "intelligence-query-request/2.0.0",
+      "response": "intelligence-query-response/2.0.0",
+      "generated_query": "generated-query/2.0.0"
+    },
+    "grammar": {
+      "version": "ast-1",
+      "features": ["match", "where", "projection", "limit"]
+    },
+    "data_handling": "caller-visible ontology metadata, question, locale/time-zone hints and row limit are sent to the configured endpoint; result rows are excluded and credentials never enter the prompt or manifest",
+    "resource_limits": {
+      "max_question_chars": 8000,
+      "max_context_bytes": 65536,
+      "max_rows": 1000,
+      "timeout_secs": 60,
+      "max_provider_response_bytes": 262144,
+      "max_concurrent_generations": 4
+    }
   },
   "timing": {
     "generation_ms": 620,

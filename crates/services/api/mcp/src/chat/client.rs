@@ -6,7 +6,7 @@ use std::io::Read;
 use std::time::Duration;
 
 /// Cap on the model's reply body.
-const MAX_BODY: usize = 256 * 1024;
+pub(crate) const MAX_BODY: usize = 256 * 1024;
 
 /// Set once at startup when `[chat]` is present; absent = chat disabled.
 pub(crate) static CHAT_CONFIG: std::sync::OnceLock<ChatConfig> = std::sync::OnceLock::new();

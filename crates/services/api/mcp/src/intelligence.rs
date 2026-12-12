@@ -2,6 +2,7 @@ use aikoql_compiler::parser::ast::{MatchStatement, Projection, Statement};
 
 mod context;
 mod contracts;
+mod manifest;
 
 use crate::chat::client::Generate;
 use crate::{Kernel, Subject};
@@ -204,10 +205,12 @@ pub(crate) fn preview(
         .ok_or(crate::chat::NOT_CONFIGURED)?;
     let model = crate::chat::client::HttpModel::new(config.clone());
     let tenant = caller.tenant.clone();
-    preview_request(kernel, caller, &request, &ontology, &model, || {
+    let mut response = preview_request(kernel, caller, &request, &ontology, &model, || {
         crate::http::registry_for(tenant.as_deref())
             .ok_or_else(|| "intelligence ontology changed during generation".to_string())
-    })
+    })?;
+    manifest::attach_manifest(&mut response, config)?;
+    Ok(response)
 }
 
 fn preview_request(
