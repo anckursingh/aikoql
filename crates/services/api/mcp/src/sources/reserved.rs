@@ -229,6 +229,77 @@ mod tests {
         });
     }
 
+    /// A link check stored before AIKOQL-005, on the schema that is still current (same
+    /// fingerprint), holds a verified link, a rejected link, a considered pair and a junction
+    /// through `_source_row_number`. Reusing it must not bring the loader column back: what names a
+    /// reserved column is left out (unless the operator re-admits it), the rest of the record
+    /// stands.
+    #[test]
+    fn bb16_a_stored_link_check_never_brings_back_a_loader_column() {
+        let legacy = |status: &str, from: &str, to: &str| {
+            aikoql_ingestion::link_from_json(&json!({
+                "name": "raw_lgd_district", "from": from, "to": to, "confidence": 0.9,
+                "evidence": ["values"], "predicate": "raw_lgd_district",
+                "join": {"from": [from], "to": [to], "cardinality": "many_to_one"},
+                "signals": [], "score": 0.9,
+                "verification": {"status": status, "reason": null, "method": "probe",
+                                 "checked": 2, "found": 2, "observed_at": 1}
+            }))
+            .expect("a link as link_json writes it")
+        };
+        let rn = |c: &str| format!("fab.{c}._source_row_number");
+        let record = crate::sources::introspect::LinkRecord {
+            verified: aikoql_ingestion::Verified {
+                links: vec![
+                    legacy("verified", &rn("raw_udyam_unit"), &rn("raw_lgd_district")),
+                    legacy(
+                        "verified",
+                        "fab.raw_udyam_unit.district_code",
+                        "fab.raw_lgd_district.district_code",
+                    ),
+                ],
+                rejected: vec![legacy(
+                    "rejected",
+                    &rn("raw_lgd_district"),
+                    &rn("raw_udyam_unit"),
+                )],
+                junctions: vec!["fab.raw_udyam_unit".into()],
+                ..Default::default()
+            },
+            considered: vec![(rn("raw_udyam_unit"), "fab.raw_lgd_district".into())],
+            ..Default::default()
+        };
+        let preview = |src: SourceConfig, tag: &str| {
+            let (k, db) = (kernel(), fabric_db(tag));
+            with(src.clone(), &db, || {
+                tool_sources_discover(&k, &json!({"source": "fab"}), "x").unwrap();
+                let meta = store::latest_snapshot(&k, &src).unwrap().unwrap();
+                assert!(store::record_links(&k, &src, &meta.fingerprint(), &record).unwrap());
+                tool_sources_ontology(&k, &json!({"sources": ["fab"]}), "x").unwrap()
+            })
+        };
+        let r = preview(sqlite_source("fab", None), "a005-legacy");
+        let rest = without_report(r.clone());
+        assert!(!rest.contains("_source_row_number"), "{rest}");
+        assert_eq!(r["junctions"], json!([]), "{r}");
+        assert!(
+            r["links"]
+                .to_string()
+                .contains("fab.raw_udyam_unit.district_code"),
+            "the record's business link stands: {r}"
+        );
+        // the operator re-admits the column in both tables: the stored link is theirs again
+        let mut src = sqlite_source("fab", None);
+        src.admit_reserved = ["raw_lgd_district", "raw_udyam_unit"]
+            .map(|c| (c.to_string(), vec!["_source_row_number".to_string()]))
+            .into();
+        let r = preview(src, "a005-legacy-admit");
+        assert!(
+            r["links"].to_string().contains(&rn("raw_udyam_unit")),
+            "re-admitted: {r}"
+        );
+    }
+
     #[test]
     fn bb16_operator_readmits_a_reserved_column_and_the_audit_says_so() {
         let (k, db) = (kernel(), fabric_db("a005-admit"));
