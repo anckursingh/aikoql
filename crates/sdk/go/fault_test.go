@@ -78,9 +78,9 @@ func faultEnv(t *testing.T, bin, proxy, mode string, extra ...string) (addr stri
 		if err := srv.Start(); err != nil {
 			t.Fatalf("spawn server: %v", err)
 		}
-		if up, err := waitUp(srvAddr, nil, &srvErr); !up {
-			kill(srv)
-			t.Fatalf("server never came up: %v", err)
+		if up, err := waitUp(srvAddr, nil); !up {
+			kill(srv) // reaps it, so its stderr is complete and no longer written
+			t.Fatalf("server never came up: %v\nstderr:\n%s", err, srvErr.String())
 		}
 
 		probe2, err := net.Listen("tcp", "127.0.0.1:0")
@@ -108,7 +108,7 @@ func faultEnv(t *testing.T, bin, proxy, mode string, extra ...string) (addr stri
 			_, _ = px.Process.Wait()
 			close(pxDone)
 		}()
-		if up, err := waitUp(pxAddr, pxDone, &pxErr); up {
+		if up, err := waitUp(pxAddr, pxDone); up {
 			stop = func() {
 				kill(px)
 				kill(srv)
@@ -118,19 +118,19 @@ func faultEnv(t *testing.T, bin, proxy, mode string, extra ...string) (addr stri
 			kill(px)
 			kill(srv)
 			if attempt == 2 {
-				t.Fatalf("proxy never came up: %v", err)
+				t.Fatalf("proxy never came up: %v\nstderr:\n%s", err, pxErr.String())
 			}
 		}
 	}
 	return "", nil
 }
 
-// waitUp polls a dial retry until addr accepts; a reaped process (or its
-// stderr on the never-came-up path) rides the error. A nil reaped channel
-// disables the death check — the server side never dies.
-func waitUp(addr string, reaped <-chan struct{}, stderr *bytes.Buffer) (bool, error) {
+// waitUp polls a dial retry until addr accepts, for 30 s (a cold start under -race beside other
+// servers can pass 10 s). A nil reaped channel disables the death check — the server side never
+// dies. It never reads the process's stderr: the caller does, after kill has reaped the process.
+func waitUp(addr string, reaped <-chan struct{}) (bool, error) {
 	var lastErr error
-	for i := 0; i < 100; i++ {
+	for i := 0; i < 300; i++ {
 		conn, err := net.DialTimeout("tcp", addr, time.Second)
 		if err == nil {
 			if cerr := conn.Close(); cerr != nil {
@@ -141,12 +141,12 @@ func waitUp(addr string, reaped <-chan struct{}, stderr *bytes.Buffer) (bool, er
 		lastErr = err
 		select {
 		case <-reaped:
-			return false, errors.New("process exited:\n" + stderr.String())
+			return false, errors.New("process exited")
 		default:
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	return false, errors.New("no listener on " + addr + ": " + lastErr.Error() + "\nstderr:\n" + stderr.String())
+	return false, errors.New("no listener on " + addr + ": " + lastErr.Error())
 }
 
 func kill(cmd *exec.Cmd) {
