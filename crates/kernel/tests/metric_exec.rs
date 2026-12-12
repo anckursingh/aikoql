@@ -2182,3 +2182,62 @@ fn a_groups_rows_are_the_rows_that_gave_a_value_and_a_group_of_nulls_is_still_li
     let a = exec(&k, &ask("revenue", &["region"])).unwrap();
     assert_eq!(table(&a), pairs(&[("EU", "100.00"), ("IN", "null")]));
 }
+
+/// Review (Codex, merged range): an edge into another tenant's object is not followed and not
+/// charged. Only rows the caller is shown count against the rows-read budget, joined rows
+/// included, so the answer at a limit is the same whatever the edge points at.
+#[test]
+fn an_edge_into_another_tenant_is_not_charged_to_the_rows_read_budget() {
+    let k = mk();
+    let globex = put(
+        &k,
+        "shop:customer",
+        Some("globex"),
+        &[("region", text("GLOBEX"))],
+        &[],
+    );
+    let acme = put(
+        &k,
+        "shop:customer",
+        Some("acme"),
+        &[("region", text("EU"))],
+        &[],
+    );
+    let order = |by: KOID| {
+        put(
+            &k,
+            "shop:order",
+            Some("acme"),
+            &[
+                ("amount", text("10.00")),
+                ("status", text("paid")),
+                ("placed_at", text("2026-01-10T12:00:00Z")),
+            ],
+            &[("placed_by", by)],
+        )
+    };
+    order(acme);
+    order(globex);
+    let root = Subject::with_roles("root", &["admin"]);
+    let at = |n: usize| {
+        run(
+            &k,
+            &root,
+            Some("acme"),
+            &shop_b(),
+            &planned(&ask("revenue", &["region"])),
+            &Context {
+                limits: Limits {
+                    max_rows_read: n,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        )
+    };
+    // shown: two acme orders and one acme customer; the globex customer is neither read into
+    // the answer nor charged
+    let a = at(3).unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(table(&a), pairs(&[("EU", "10.00"), ("null", "10.00")]));
+    assert!(matches!(at(2), Err(ExecError::RowsRead { .. })));
+}
