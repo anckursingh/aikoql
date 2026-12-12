@@ -1414,11 +1414,15 @@ impl Kernel {
         Ok(())
     }
 
-    /// Governed heads that still hold field ciphertext (a top-level `Bytes` value with the
-    /// field-ciphertext version byte), oldest key first.
+    /// Live governed heads that still hold field ciphertext (a top-level `Bytes` value with the
+    /// field-ciphertext version byte), oldest key first. A forgotten one is left out: it gets no
+    /// publication, and its ciphertext stays readable under the generation the roll keeps.
     pub fn governed_ciphertext(&self) -> KResult<Vec<KOID>> {
         let mut out = Vec::new();
-        for (koid, _version, ts, _state) in self.scan_heads()? {
+        for (koid, _version, ts, state) in self.scan_heads()? {
+            if state == LifecycleState::Deleted {
+                continue;
+            }
             let Some(ko) = self.repo.get_object_version(&koid, ts)? else {
                 continue;
             };

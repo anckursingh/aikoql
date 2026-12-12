@@ -1,0 +1,24 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.61s
+     Running unittests src/main.rs (target/debug/deps/aikoql-dbcfa0722a2eb9f2)
+
+running 1 test
+test engine::tests::kr014_a_forgotten_legacy_ontology_is_not_republished ... FAILED
+
+failures:
+
+---- engine::tests::kr014_a_forgotten_legacy_ontology_is_not_republished stdout ----
+
+thread 'engine::tests::kr014_a_forgotten_legacy_ontology_is_not_republished' (46537069) panicked at crates/services/api/mcp/src/engine.rs:1055:9:
+assertion `left == right` failed: the live legacy ontology only
+  left: 2
+ right: 1
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    engine::tests::kr014_a_forgotten_legacy_ontology_is_not_republished
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 856 filtered out; finished in 3.87s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

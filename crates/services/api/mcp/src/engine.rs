@@ -1063,16 +1063,14 @@ mod tests {
                 impacts_of(&k, &gone).is_empty(),
                 "a forgotten ontology got a publication"
             );
-            let subj = Subject::with_roles("system", &["admin"]).internal();
-            let head = k
-                .history(subj, &gone)
+            let (_, version, _, state) = k
+                .scan_heads()
                 .unwrap()
                 .into_iter()
-                .map(|(_, ko)| ko)
-                .max_by_key(|ko| ko.version)
+                .find(|(koid, ..)| *koid == gone)
                 .unwrap();
-            assert_eq!(head.version, 2, "saved, then forgotten; nothing after");
-            assert_eq!(head.lifecycle.state, LifecycleState::Deleted);
+            assert_eq!(version, 2, "saved, then forgotten; nothing after");
+            assert_eq!(state, LifecycleState::Deleted);
         }
         assert_eq!(
             super::roll_deks(&dir, &enc).unwrap(),

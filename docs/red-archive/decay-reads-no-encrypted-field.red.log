@@ -1,0 +1,23 @@
+   Compiling aikoql-scheduler v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-ade36716cbeb4e78f/crates/engines/scheduler)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.53s
+     Running tests/memory_consolidation.rs (target/debug/deps/memory_consolidation-0737ff68b9261a26)
+
+running 1 test
+test decay_reads_no_encrypted_field ... FAILED
+
+failures:
+
+---- decay_reads_no_encrypted_field stdout ----
+
+thread 'decay_reads_no_encrypted_field' (46537364) panicked at crates/engines/scheduler/tests/memory_consolidation.rs:609:10:
+a field that does not decrypt does not end the pass: Store("field decrypt: unsupported crypto version or truncated data")
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    decay_reads_no_encrypted_field
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 10 filtered out; finished in 1.24s
+
+error: test failed, to rerun pass `-p aikoql-scheduler --test memory_consolidation`
+EXIT=101

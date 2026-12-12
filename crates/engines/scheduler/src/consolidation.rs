@@ -94,7 +94,13 @@ pub fn decay(
     // record is not the job's to touch any more, and the rest of the pass goes on
     let gone = |e: &KError| matches!(e, KError::NotFound(_) | KError::AccessDenied { .. });
     for (koid, n) in &counts {
-        match k.get(KnowledgeContext::new(subject.clone()), koid) {
+        // the type is all decay reads: an authorized head read that decrypts no field, so a field
+        // that does not decrypt cannot end the pass
+        match k.get_at(
+            KnowledgeContext::new(subject.clone()),
+            koid,
+            k.snapshot_now(),
+        ) {
             // the kernel refuses to version a governed record outside publication, so it carries
             // no salience
             Ok(ko) if is_governed_type(&ko.metadata.type_name) => continue,
