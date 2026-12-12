@@ -657,12 +657,7 @@ mod tests {
             );
         }
 
-        // Idempotent: a second roll finds nothing to migrate. Fresh open —
-        // the kernel above must be dropped first (the database lock is
-        // exclusive).
-        assert_eq!(super::roll_deks(&dir, &enc).unwrap(), 0);
-
-        // A KEK rotation after the roll rewraps the previous generation too
+        // (a second roll is a new rotation: kr015.) A KEK rotation after the roll rewraps the previous generation too
         // (or historical versions are unreadable under the new KEK).
         super::rotate_keys(&dir, &enc).unwrap();
         {
@@ -944,8 +939,9 @@ mod tests {
             2,
             "the two secrets only"
         );
-        // a restart, then the roll again: it resumes the committed roll and finds nothing to move
-        assert_eq!(super::roll_deks(&dir, &enc).unwrap(), 0);
+        // a restart, then the roll again: a new rotation, the two secrets move again and the
+        // migrated ontologies (plaintext) are untouched
+        assert_eq!(super::roll_deks(&dir, &enc).unwrap(), 2);
         let (k, _) = super::open_kernel(&dir, &enc, false, None).unwrap();
         for (koid, tenant) in &legacy {
             let (status, body) = rest(
@@ -1077,6 +1073,74 @@ mod tests {
             2,
             "the roll runs: the two secrets"
         );
+    }
+
+    /// Every roll is a real rotation: an operator rolling twice (after a suspected leak) gets
+    /// fresh data keys both times and every encrypted field moves both times, across restarts
+    /// and a KEK rotation between them; each retired generation still opens the history it
+    /// encrypted.
+    #[test]
+    fn kr015_every_roll_mints_a_new_generation_and_keeps_the_old_ones() {
+        use aikoql_kernel::security::crypto::{Aes256Gcm, Crypto};
+        use aikoql_kernel::security::{EncryptionPolicy, FieldCrypto};
+        use aikoql_kernel::Subject;
+        use std::sync::Arc;
+        let dir = scratch("kr015");
+        let enc = secret_enc(&dir);
+        TEMP_PATHS.with(|t| t.borrow_mut().paths.push(enc.key_path.clone().into()));
+        let key_of = |dir: &str| {
+            let (k, _) = super::open_kernel(dir, &enc, false, None).unwrap();
+            let key = k.field_envelope().unwrap().tenant_key("t1").unwrap();
+            key
+        };
+        let want = {
+            let (k, _) = super::open_kernel(&dir, &enc, false, None).unwrap();
+            vec![
+                put_secret(&k, Some("t1"), "alpha"),
+                put_secret(&k, None, "beta"),
+            ]
+        };
+        let gen0 = key_of(&dir);
+        assert_eq!(super::roll_deks(&dir, &enc).unwrap(), 2, "first roll");
+        let gen1 = key_of(&dir);
+        super::rotate_keys(&dir, &enc).unwrap();
+        assert_eq!(
+            super::roll_deks(&dir, &enc).unwrap(),
+            2,
+            "a second roll moves every field again"
+        );
+        let gen2 = key_of(&dir);
+        assert_ne!(gen1, gen0, "the first roll minted a generation");
+        assert_ne!(gen2, gen1, "the second roll minted another");
+        assert_ne!(gen2, gen0);
+        read_all(&dir, &enc, &want);
+
+        let (k, _) = super::open_kernel(&dir, &enc, false, None).unwrap();
+        let fc = FieldCrypto::new(
+            Arc::new(Crypto::new(Box::new(Aes256Gcm::new()))),
+            k.field_envelope().unwrap(),
+        );
+        let policy = EncryptionPolicy::new(["pin"]);
+        let admin = Subject::with_roles("system", &["admin"]).internal();
+        for (koid, tenant, pin) in &want {
+            let history = k.history(admin.clone(), koid).unwrap();
+            assert_eq!(
+                history.iter().map(|(_, ko)| ko.version).max(),
+                Some(3),
+                "one version per roll"
+            );
+            // the history each retired generation encrypted still opens
+            for (_, ko) in history {
+                let mut props = ko.properties.clone();
+                let tenant = tenant.as_deref().unwrap_or("default");
+                fc.decrypt_fields(tenant, "Secret", &mut props, &policy)
+                    .unwrap_or_else(|e| panic!("version {} of {koid:?}: {e}", ko.version));
+                assert_eq!(
+                    props.get("pin"),
+                    Some(&aikoql_kernel::Value::Text(pin.clone()))
+                );
+            }
+        }
     }
 
     /// AG-31 — kr007: the install guards fail closed BEFORE any AWS call:
