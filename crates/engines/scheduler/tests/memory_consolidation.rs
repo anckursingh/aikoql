@@ -627,3 +627,37 @@ fn decay_reads_no_encrypted_field() {
         "the expired session memory was demoted"
     );
 }
+
+/// The job's unscoped admin refreshes a tenant's record too: decay is a cross-tenant service, and
+/// a tenant's access counts must not be skipped as "denied".
+#[test]
+fn decay_refreshes_a_tenant_record() {
+    let k = open("decay-tenant");
+    let mut ctx = KnowledgeContext::new(Subject::new("ag13").in_tenant("acme"));
+    ctx.tenant = Some("acme".into());
+    let mut req = RememberRequest::create(
+        ctx,
+        Metadata {
+            type_name: "Memory".into(),
+            tenant: Some("acme".into()),
+            schema_version: 1,
+            tags: vec![],
+        },
+    );
+    req.origin = Origin::Agent("ag13".into());
+    req.properties
+        .insert("scope".into(), Value::Text("shared".into()));
+    let koid = k.remember(req).unwrap().koid;
+    let before = k.scan_heads().unwrap().into_iter().find(|h| h.0 == koid).unwrap().1;
+    k.record_access(std::slice::from_ref(&koid));
+    assert_eq!(
+        decay(&k, &subject(), SESSION_TTL_MS, DEMOTE_BELOW).unwrap(),
+        Decayed {
+            demoted: 0,
+            skipped: 0
+        },
+        "the tenant's count is applied, not skipped"
+    );
+    let after = k.scan_heads().unwrap().into_iter().find(|h| h.0 == koid).unwrap().1;
+    assert_eq!(after, before + 1, "its salience was refreshed");
+}
