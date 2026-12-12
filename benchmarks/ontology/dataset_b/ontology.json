@@ -1,0 +1,1225 @@
+{
+ "name": "dataset_b",
+ "version": 1,
+ "format_note": "Intended definitions. PR 11 adds: currency_property, the 4th convert_currency argument (rate type), the Date value type, the semi-additive entity and period_value (last_in_period | carry_forward, required), and the question's time grain. Each lands with a codec fixture and the write-gate path in its commit; the loader (C8) must refuse, not drop, anything it cannot map. Invoice is deliberately unmapped; CreditNote is mapped and empty.",
+ "classes": {
+  "Customer": {
+   "properties": [
+    {
+     "name": "customer_id",
+     "value_type": "Text",
+     "nullable": false
+    },
+    {
+     "name": "region",
+     "value_type": "Text",
+     "nullable": false
+    },
+    {
+     "name": "segment",
+     "value_type": "Text",
+     "nullable": false
+    }
+   ]
+  },
+  "Order": {
+   "properties": [
+    {
+     "name": "order_id",
+     "value_type": "Text",
+     "nullable": false
+    },
+    {
+     "name": "customer_id",
+     "value_type": "Text",
+     "nullable": false
+    },
+    {
+     "name": "placed_at",
+     "value_type": "DateTime",
+     "nullable": false
+    },
+    {
+     "name": "currency",
+     "value_type": "Text",
+     "nullable": false
+    },
+    {
+     "name": "amount",
+     "value_type": "Float",
+     "nullable": true,
+     "decimal": [
+      18,
+      2
+     ],
+     "currency_property": "currency"
+    },
+    {
+     "name": "status",
+     "value_type": "Text",
+     "nullable": false
+    }
+   ]
+  },
+  "OrderLine": {
+   "properties": [
+    {
+     "name": "line_id",
+     "value_type": "Text",
+     "nullable": false
+    },
+    {
+     "name": "order_id",
+     "value_type": "Text",
+     "nullable": false
+    },
+    {
+     "name": "sku",
+     "value_type": "Text",
+     "nullable": false
+    },
+    {
+     "name": "qty",
+     "value_type": "Int",
+     "nullable": false
+    },
+    {
+     "name": "unit_price",
+     "value_type": "Float",
+     "nullable": false,
+     "decimal": [
+      18,
+      2
+     ],
+     "currency_property": "currency"
+    },
+    {
+     "name": "currency",
+     "value_type": "Text",
+     "nullable": false
+    }
+   ]
+  },
+  "Refund": {
+   "properties": [
+    {
+     "name": "refund_id",
+     "value_type": "Text",
+     "nullable": false
+    },
+    {
+     "name": "order_id",
+     "value_type": "Text",
+     "nullable": false
+    },
+    {
+     "name": "refunded_at",
+     "value_type": "DateTime",
+     "nullable": false
+    },
+    {
+     "name": "amount",
+     "value_type": "Float",
+     "nullable": false,
+     "decimal": [
+      18,
+      2
+     ],
+     "currency_property": "currency"
+    },
+    {
+     "name": "currency",
+     "value_type": "Text",
+     "nullable": false
+    }
+   ]
+  },
+  "FxRate": {
+   "properties": [
+    {
+     "name": "rate_id",
+     "value_type": "Text",
+     "nullable": false
+    },
+    {
+     "name": "from_currency",
+     "value_type": "Text",
+     "nullable": false
+    },
+    {
+     "name": "to_currency",
+     "value_type": "Text",
+     "nullable": false
+    },
+    {
+     "name": "rate",
+     "value_type": "Float",
+     "nullable": false,
+     "decimal": [
+      18,
+      6
+     ]
+    },
+    {
+     "name": "rate_type",
+     "value_type": "Text",
+     "nullable": false
+    },
+    {
+     "name": "effective_from",
+     "value_type": "Date",
+     "nullable": false
+    },
+    {
+     "name": "effective_to",
+     "value_type": "Date",
+     "nullable": true
+    }
+   ]
+  },
+  "AccountBalance": {
+   "properties": [
+    {
+     "name": "entry_id",
+     "value_type": "Text",
+     "nullable": false
+    },
+    {
+     "name": "account_id",
+     "value_type": "Text",
+     "nullable": false
+    },
+    {
+     "name": "customer_id",
+     "value_type": "Text",
+     "nullable": false
+    },
+    {
+     "name": "as_of",
+     "value_type": "Date",
+     "nullable": false
+    },
+    {
+     "name": "balance",
+     "value_type": "Float",
+     "nullable": false,
+     "decimal": [
+      18,
+      2
+     ],
+     "currency": "USD"
+    }
+   ]
+  },
+  "BalanceTie": {
+   "properties": [
+    {
+     "name": "entry_id",
+     "value_type": "Text",
+     "nullable": false
+    },
+    {
+     "name": "account_id",
+     "value_type": "Text",
+     "nullable": false
+    },
+    {
+     "name": "customer_id",
+     "value_type": "Text",
+     "nullable": false
+    },
+    {
+     "name": "as_of",
+     "value_type": "Date",
+     "nullable": false
+    },
+    {
+     "name": "balance",
+     "value_type": "Float",
+     "nullable": false,
+     "decimal": [
+      18,
+      2
+     ],
+     "currency": "USD"
+    }
+   ]
+  },
+  "LegacyOrderA": {
+   "properties": [
+    {
+     "name": "order_id",
+     "value_type": "Text",
+     "nullable": false
+    },
+    {
+     "name": "placed_at",
+     "value_type": "DateTime",
+     "nullable": false
+    },
+    {
+     "name": "currency",
+     "value_type": "Text",
+     "nullable": true
+    },
+    {
+     "name": "amount",
+     "value_type": "Float",
+     "nullable": false,
+     "decimal": [
+      18,
+      2
+     ],
+     "currency_property": "currency"
+    }
+   ]
+  },
+  "LegacyOrderB": {
+   "properties": [
+    {
+     "name": "order_id",
+     "value_type": "Text",
+     "nullable": false
+    },
+    {
+     "name": "placed_at",
+     "value_type": "DateTime",
+     "nullable": false
+    },
+    {
+     "name": "currency",
+     "value_type": "Text",
+     "nullable": false
+    },
+    {
+     "name": "amount",
+     "value_type": "Float",
+     "nullable": false,
+     "decimal": [
+      18,
+      2
+     ],
+     "currency_property": "currency"
+    }
+   ]
+  },
+  "EarlyOrder": {
+   "properties": [
+    {
+     "name": "order_id",
+     "value_type": "Text",
+     "nullable": false
+    },
+    {
+     "name": "placed_at",
+     "value_type": "DateTime",
+     "nullable": false
+    },
+    {
+     "name": "currency",
+     "value_type": "Text",
+     "nullable": false
+    },
+    {
+     "name": "amount",
+     "value_type": "Float",
+     "nullable": false,
+     "decimal": [
+      18,
+      2
+     ],
+     "currency_property": "currency"
+    }
+   ]
+  },
+  "Invoice": {
+   "properties": [
+    {
+     "name": "invoice_id",
+     "value_type": "Text",
+     "nullable": false
+    },
+    {
+     "name": "total",
+     "value_type": "Float",
+     "nullable": false,
+     "decimal": [
+      18,
+      2
+     ],
+     "currency": "USD"
+    }
+   ]
+  },
+  "CreditNote": {
+   "properties": [
+    {
+     "name": "note_id",
+     "value_type": "Text",
+     "nullable": false
+    },
+    {
+     "name": "total",
+     "value_type": "Float",
+     "nullable": false,
+     "decimal": [
+      18,
+      2
+     ],
+     "currency": "USD"
+    }
+   ]
+  }
+ },
+ "relationships": [
+  {
+   "name": "order_customer",
+   "from": "Order.customer_id",
+   "to": "Customer.customer_id",
+   "cardinality": "N:1",
+   "status": "published"
+  },
+  {
+   "name": "line_order",
+   "from": "OrderLine.order_id",
+   "to": "Order.order_id",
+   "cardinality": "N:1",
+   "status": "published"
+  },
+  {
+   "name": "refund_order",
+   "from": "Refund.order_id",
+   "to": "Order.order_id",
+   "cardinality": "N:1",
+   "status": "published"
+  },
+  {
+   "name": "balance_customer",
+   "from": "AccountBalance.customer_id",
+   "to": "Customer.customer_id",
+   "cardinality": "N:1",
+   "status": "published"
+  },
+  {
+   "name": "tie_customer",
+   "from": "BalanceTie.customer_id",
+   "to": "Customer.customer_id",
+   "cardinality": "N:1",
+   "status": "published"
+  }
+ ],
+ "dimensions": [
+  {
+   "id": "region",
+   "property": {
+    "kind": "property",
+    "class": "Customer",
+    "property": "region"
+   }
+  },
+  {
+   "id": "sku",
+   "property": {
+    "kind": "property",
+    "class": "OrderLine",
+    "property": "sku"
+   }
+  },
+  {
+   "id": "segment",
+   "property": {
+    "kind": "property",
+    "class": "Customer",
+    "property": "segment"
+   }
+  }
+ ],
+ "metrics": [
+  {
+   "id": "revenue_usd",
+   "name": "revenue usd",
+   "expression": {
+    "op": "sum",
+    "arg": {
+     "op": "call",
+     "function": "convert_currency",
+     "args": [
+      {
+       "op": "property",
+       "class": "Order",
+       "property": "amount"
+      },
+      {
+       "op": "literal",
+       "type": "text",
+       "value": "USD"
+      },
+      {
+       "op": "literal",
+       "type": "text",
+       "value": "FxRate"
+      },
+      {
+       "op": "literal",
+       "type": "text",
+       "value": "closing"
+      }
+     ]
+    },
+    "filter": {
+     "op": "eq",
+     "left": {
+      "op": "property",
+      "class": "Order",
+      "property": "status"
+     },
+     "right": {
+      "op": "literal",
+      "type": "text",
+      "value": "paid"
+     }
+    }
+   },
+   "grain": [
+    {
+     "kind": "class",
+     "class": "Order"
+    }
+   ],
+   "dimensions": [
+    "region",
+    "sku"
+   ],
+   "aggregation": {
+    "class": "additive"
+   },
+   "on_empty": "zero",
+   "status": "published",
+   "time": {
+    "time": {
+     "kind": "property",
+     "class": "Order",
+     "property": "placed_at"
+    },
+    "timezone": "America/New_York"
+   },
+   "aliases": [
+    {
+     "name": "sales"
+    }
+   ]
+  },
+  {
+   "id": "order_count",
+   "name": "order count",
+   "expression": {
+    "op": "count",
+    "arg": {
+     "op": "property",
+     "class": "Order",
+     "property": "order_id"
+    },
+    "filter": {
+     "op": "eq",
+     "left": {
+      "op": "property",
+      "class": "Order",
+      "property": "status"
+     },
+     "right": {
+      "op": "literal",
+      "type": "text",
+      "value": "paid"
+     }
+    }
+   },
+   "grain": [
+    {
+     "kind": "class",
+     "class": "Order"
+    }
+   ],
+   "dimensions": [
+    "region",
+    "segment"
+   ],
+   "aggregation": {
+    "class": "additive"
+   },
+   "on_empty": "zero",
+   "status": "published",
+   "time": {
+    "time": {
+     "kind": "property",
+     "class": "Order",
+     "property": "placed_at"
+    },
+    "timezone": "America/New_York"
+   }
+  },
+  {
+   "id": "distinct_customers",
+   "name": "distinct customers",
+   "expression": {
+    "op": "count_distinct",
+    "arg": {
+     "op": "property",
+     "class": "Order",
+     "property": "customer_id"
+    },
+    "filter": {
+     "op": "eq",
+     "left": {
+      "op": "property",
+      "class": "Order",
+      "property": "status"
+     },
+     "right": {
+      "op": "literal",
+      "type": "text",
+      "value": "paid"
+     }
+    }
+   },
+   "grain": [
+    {
+     "kind": "class",
+     "class": "Order"
+    }
+   ],
+   "dimensions": [
+    "region"
+   ],
+   "aggregation": {
+    "class": "non_additive"
+   },
+   "on_empty": "zero",
+   "status": "published",
+   "time": {
+    "time": {
+     "kind": "property",
+     "class": "Order",
+     "property": "placed_at"
+    },
+    "timezone": "America/New_York"
+   }
+  },
+  {
+   "id": "avg_order_value_usd",
+   "name": "avg order value usd",
+   "expression": {
+    "op": "div",
+    "left": {
+     "op": "metric",
+     "id": "revenue_usd"
+    },
+    "right": {
+     "op": "metric",
+     "id": "order_count"
+    }
+   },
+   "grain": [
+    {
+     "kind": "class",
+     "class": "Order"
+    }
+   ],
+   "dimensions": [
+    "region"
+   ],
+   "aggregation": {
+    "class": "derived"
+   },
+   "on_empty": "zero",
+   "status": "published",
+   "time": {
+    "time": {
+     "kind": "property",
+     "class": "Order",
+     "property": "placed_at"
+    },
+    "timezone": "America/New_York"
+   }
+  },
+  {
+   "id": "line_revenue_usd",
+   "name": "line revenue usd",
+   "expression": {
+    "op": "sum",
+    "arg": {
+     "op": "call",
+     "function": "convert_currency",
+     "args": [
+      {
+       "op": "mul",
+       "left": {
+        "op": "property",
+        "class": "OrderLine",
+        "property": "unit_price"
+       },
+       "right": {
+        "op": "property",
+        "class": "OrderLine",
+        "property": "qty"
+       }
+      },
+      {
+       "op": "literal",
+       "type": "text",
+       "value": "USD"
+      },
+      {
+       "op": "literal",
+       "type": "text",
+       "value": "FxRate"
+      },
+      {
+       "op": "literal",
+       "type": "text",
+       "value": "closing"
+      }
+     ]
+    },
+    "filter": {
+     "op": "eq",
+     "left": {
+      "op": "property",
+      "class": "Order",
+      "property": "status"
+     },
+     "right": {
+      "op": "literal",
+      "type": "text",
+      "value": "paid"
+     }
+    }
+   },
+   "grain": [
+    {
+     "kind": "class",
+     "class": "OrderLine"
+    }
+   ],
+   "dimensions": [
+    "sku",
+    "region"
+   ],
+   "aggregation": {
+    "class": "additive"
+   },
+   "on_empty": "zero",
+   "status": "published",
+   "time": {
+    "time": {
+     "kind": "property",
+     "class": "Order",
+     "property": "placed_at"
+    },
+    "timezone": "America/New_York"
+   },
+   "aliases": [
+    {
+     "name": "sales"
+    }
+   ]
+  },
+  {
+   "id": "refund_total_usd",
+   "name": "refund total usd",
+   "expression": {
+    "op": "sum",
+    "arg": {
+     "op": "call",
+     "function": "convert_currency",
+     "args": [
+      {
+       "op": "property",
+       "class": "Refund",
+       "property": "amount"
+      },
+      {
+       "op": "literal",
+       "type": "text",
+       "value": "USD"
+      },
+      {
+       "op": "literal",
+       "type": "text",
+       "value": "FxRate"
+      },
+      {
+       "op": "literal",
+       "type": "text",
+       "value": "closing"
+      }
+     ]
+    }
+   },
+   "grain": [
+    {
+     "kind": "class",
+     "class": "Refund"
+    }
+   ],
+   "dimensions": [
+    "region"
+   ],
+   "aggregation": {
+    "class": "additive"
+   },
+   "on_empty": "zero",
+   "status": "published",
+   "time": {
+    "time": {
+     "kind": "property",
+     "class": "Refund",
+     "property": "refunded_at"
+    },
+    "timezone": "America/New_York"
+   }
+  },
+  {
+   "id": "closing_balance_usd",
+   "name": "closing balance usd",
+   "expression": {
+    "op": "sum",
+    "arg": {
+     "op": "property",
+     "class": "AccountBalance",
+     "property": "balance"
+    }
+   },
+   "grain": [
+    {
+     "kind": "class",
+     "class": "AccountBalance"
+    }
+   ],
+   "dimensions": [
+    "region"
+   ],
+   "aggregation": {
+    "class": "semi_additive",
+    "non_additive_over": [
+     "time"
+    ],
+    "period_value": "last_in_period"
+   },
+   "on_empty": "zero",
+   "status": "published",
+   "time": {
+    "time": {
+     "kind": "property",
+     "class": "AccountBalance",
+     "property": "as_of"
+    },
+    "timezone": "America/New_York"
+   },
+   "entity": {
+    "class": "AccountBalance",
+    "property": "account_id"
+   }
+  },
+  {
+   "id": "forecast_revenue",
+   "name": "forecast revenue",
+   "expression": {
+    "op": "sum",
+    "arg": {
+     "op": "call",
+     "function": "convert_currency",
+     "args": [
+      {
+       "op": "property",
+       "class": "Order",
+       "property": "amount"
+      },
+      {
+       "op": "literal",
+       "type": "text",
+       "value": "USD"
+      },
+      {
+       "op": "literal",
+       "type": "text",
+       "value": "FxRate"
+      },
+      {
+       "op": "literal",
+       "type": "text",
+       "value": "closing"
+      }
+     ]
+    }
+   },
+   "grain": [
+    {
+     "kind": "class",
+     "class": "Order"
+    }
+   ],
+   "dimensions": [],
+   "aggregation": {
+    "class": "additive"
+   },
+   "on_empty": "zero",
+   "status": "draft",
+   "time": {
+    "time": {
+     "kind": "property",
+     "class": "Order",
+     "property": "placed_at"
+    },
+    "timezone": "America/New_York"
+   }
+  },
+  {
+   "id": "invoice_total",
+   "name": "invoice total",
+   "expression": {
+    "op": "sum",
+    "arg": {
+     "op": "property",
+     "class": "Invoice",
+     "property": "total"
+    }
+   },
+   "grain": [
+    {
+     "kind": "class",
+     "class": "Invoice"
+    }
+   ],
+   "dimensions": [],
+   "aggregation": {
+    "class": "additive"
+   },
+   "on_empty": "zero",
+   "status": "published"
+  },
+  {
+   "id": "legacy_a_revenue_usd",
+   "name": "legacy a revenue usd",
+   "expression": {
+    "op": "sum",
+    "arg": {
+     "op": "call",
+     "function": "convert_currency",
+     "args": [
+      {
+       "op": "property",
+       "class": "LegacyOrderA",
+       "property": "amount"
+      },
+      {
+       "op": "literal",
+       "type": "text",
+       "value": "USD"
+      },
+      {
+       "op": "literal",
+       "type": "text",
+       "value": "FxRate"
+      },
+      {
+       "op": "literal",
+       "type": "text",
+       "value": "closing"
+      }
+     ]
+    }
+   },
+   "grain": [
+    {
+     "kind": "class",
+     "class": "LegacyOrderA"
+    }
+   ],
+   "dimensions": [],
+   "aggregation": {
+    "class": "additive"
+   },
+   "on_empty": "zero",
+   "status": "published",
+   "time": {
+    "time": {
+     "kind": "property",
+     "class": "LegacyOrderA",
+     "property": "placed_at"
+    },
+    "timezone": "America/New_York"
+   }
+  },
+  {
+   "id": "legacy_b_revenue_usd",
+   "name": "legacy b revenue usd",
+   "expression": {
+    "op": "sum",
+    "arg": {
+     "op": "call",
+     "function": "convert_currency",
+     "args": [
+      {
+       "op": "property",
+       "class": "LegacyOrderB",
+       "property": "amount"
+      },
+      {
+       "op": "literal",
+       "type": "text",
+       "value": "USD"
+      },
+      {
+       "op": "literal",
+       "type": "text",
+       "value": "FxRate"
+      },
+      {
+       "op": "literal",
+       "type": "text",
+       "value": "closing"
+      }
+     ]
+    }
+   },
+   "grain": [
+    {
+     "kind": "class",
+     "class": "LegacyOrderB"
+    }
+   ],
+   "dimensions": [],
+   "aggregation": {
+    "class": "additive"
+   },
+   "on_empty": "zero",
+   "status": "published",
+   "time": {
+    "time": {
+     "kind": "property",
+     "class": "LegacyOrderB",
+     "property": "placed_at"
+    },
+    "timezone": "America/New_York"
+   }
+  },
+  {
+   "id": "early_revenue_usd",
+   "name": "early revenue usd",
+   "expression": {
+    "op": "sum",
+    "arg": {
+     "op": "call",
+     "function": "convert_currency",
+     "args": [
+      {
+       "op": "property",
+       "class": "EarlyOrder",
+       "property": "amount"
+      },
+      {
+       "op": "literal",
+       "type": "text",
+       "value": "USD"
+      },
+      {
+       "op": "literal",
+       "type": "text",
+       "value": "FxRate"
+      },
+      {
+       "op": "literal",
+       "type": "text",
+       "value": "closing"
+      }
+     ]
+    }
+   },
+   "grain": [
+    {
+     "kind": "class",
+     "class": "EarlyOrder"
+    }
+   ],
+   "dimensions": [],
+   "aggregation": {
+    "class": "additive"
+   },
+   "on_empty": "zero",
+   "status": "published",
+   "time": {
+    "time": {
+     "kind": "property",
+     "class": "EarlyOrder",
+     "property": "placed_at"
+    },
+    "timezone": "America/New_York"
+   }
+  },
+  {
+   "id": "tie_balance",
+   "name": "tie balance",
+   "expression": {
+    "op": "sum",
+    "arg": {
+     "op": "property",
+     "class": "BalanceTie",
+     "property": "balance"
+    }
+   },
+   "grain": [
+    {
+     "kind": "class",
+     "class": "BalanceTie"
+    }
+   ],
+   "dimensions": [
+    "region"
+   ],
+   "aggregation": {
+    "class": "semi_additive",
+    "non_additive_over": [
+     "time"
+    ],
+    "period_value": "last_in_period"
+   },
+   "on_empty": "zero",
+   "status": "published",
+   "time": {
+    "time": {
+     "kind": "property",
+     "class": "BalanceTie",
+     "property": "as_of"
+    },
+    "timezone": "America/New_York"
+   },
+   "entity": {
+    "class": "BalanceTie",
+    "property": "account_id"
+   }
+  },
+  {
+   "id": "closing_balance_cf_usd",
+   "name": "closing balance carried forward usd",
+   "expression": {
+    "op": "sum",
+    "arg": {
+     "op": "property",
+     "class": "AccountBalance",
+     "property": "balance"
+    }
+   },
+   "grain": [
+    {
+     "kind": "class",
+     "class": "AccountBalance"
+    }
+   ],
+   "dimensions": [
+    "region"
+   ],
+   "aggregation": {
+    "class": "semi_additive",
+    "non_additive_over": [
+     "time"
+    ],
+    "period_value": "carry_forward"
+   },
+   "on_empty": "zero",
+   "status": "published",
+   "time": {
+    "time": {
+     "kind": "property",
+     "class": "AccountBalance",
+     "property": "as_of"
+    },
+    "timezone": "America/New_York"
+   },
+   "entity": {
+    "class": "AccountBalance",
+    "property": "account_id"
+   }
+  },
+  {
+   "id": "credit_note_total",
+   "name": "credit note total",
+   "expression": {
+    "op": "sum",
+    "arg": {
+     "op": "property",
+     "class": "CreditNote",
+     "property": "total"
+    }
+   },
+   "grain": [
+    {
+     "kind": "class",
+     "class": "CreditNote"
+    }
+   ],
+   "dimensions": [],
+   "aggregation": {
+    "class": "additive"
+   },
+   "on_empty": "zero",
+   "status": "published"
+  }
+ ],
+ "mappings": [
+  {
+   "class": "Customer",
+   "source": "shop",
+   "container": "customer"
+  },
+  {
+   "class": "Order",
+   "source": "shop",
+   "container": "order"
+  },
+  {
+   "class": "OrderLine",
+   "source": "shop",
+   "container": "orderline"
+  },
+  {
+   "class": "Refund",
+   "source": "shop",
+   "container": "refund"
+  },
+  {
+   "class": "FxRate",
+   "source": "shop",
+   "container": "fxrate"
+  },
+  {
+   "class": "AccountBalance",
+   "source": "shop",
+   "container": "accountbalance"
+  },
+  {
+   "class": "BalanceTie",
+   "source": "shop",
+   "container": "balancetie"
+  },
+  {
+   "class": "LegacyOrderA",
+   "source": "shop",
+   "container": "legacyordera"
+  },
+  {
+   "class": "LegacyOrderB",
+   "source": "shop",
+   "container": "legacyorderb"
+  },
+  {
+   "class": "EarlyOrder",
+   "source": "shop",
+   "container": "earlyorder"
+  },
+  {
+   "class": "CreditNote",
+   "source": "shop",
+   "container": "creditnote"
+  }
+ ]
+}

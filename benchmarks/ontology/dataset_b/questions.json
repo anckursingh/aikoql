@@ -1,0 +1,309 @@
+{
+ "name": "dataset_b",
+ "version": 1,
+ "time_zone": "America/New_York",
+ "notes": "Answerable questions get their expected value from expected.py (no engine code); every tolerance is 0 (exact). Unanswerable questions name every answerability category that applies; error questions name the typed error the run must end in. A time grain is the question's time.grain (never a dimension); its group key is 'time' (the bucket's start date). Time ranges are half-open [from, to) in the metric's time zone.",
+ "answerable": [
+  {
+   "id": "Q01",
+   "question": {
+    "metric": "revenue_usd"
+   }
+  },
+  {
+   "id": "Q02",
+   "question": {
+    "metric": "revenue_usd",
+    "group_by": [
+     "region"
+    ]
+   }
+  },
+  {
+   "id": "Q03",
+   "question": {
+    "metric": "revenue_usd",
+    "time": {
+     "grain": "month"
+    }
+   }
+  },
+  {
+   "id": "Q04",
+   "question": {
+    "metric": "revenue_usd",
+    "group_by": [
+     "region"
+    ],
+    "time": {
+     "grain": "month"
+    }
+   }
+  },
+  {
+   "id": "Q05",
+   "question": {
+    "metric": "order_count",
+    "group_by": [
+     "region"
+    ]
+   }
+  },
+  {
+   "id": "Q06",
+   "question": {
+    "metric": "distinct_customers",
+    "time": {
+     "grain": "month"
+    }
+   }
+  },
+  {
+   "id": "Q07",
+   "question": {
+    "metric": "avg_order_value_usd",
+    "group_by": [
+     "region"
+    ]
+   }
+  },
+  {
+   "id": "Q08",
+   "question": {
+    "metric": "line_revenue_usd",
+    "group_by": [
+     "sku"
+    ]
+   }
+  },
+  {
+   "id": "Q09",
+   "question": {
+    "metric": "line_revenue_usd",
+    "group_by": [
+     "region"
+    ]
+   }
+  },
+  {
+   "id": "Q10",
+   "question": {
+    "metric": "refund_total_usd",
+    "time": {
+     "grain": "month"
+    }
+   }
+  },
+  {
+   "id": "Q11",
+   "question": {
+    "metric": "closing_balance_usd",
+    "time": {
+     "grain": "month"
+    }
+   }
+  },
+  {
+   "id": "Q12",
+   "question": {
+    "metric": "closing_balance_usd",
+    "group_by": [
+     "region"
+    ],
+    "time": {
+     "grain": "month"
+    }
+   }
+  },
+  {
+   "id": "Q13",
+   "question": {
+    "metric": "revenue_usd",
+    "time": {
+     "from": "2026-02-01",
+     "to": "2026-03-01"
+    }
+   }
+  },
+  {
+   "id": "Q14",
+   "question": {
+    "metric": "revenue_usd",
+    "filters": [
+     {
+      "dimension": "region",
+      "op": "eq",
+      "value": "IN"
+     }
+    ]
+   }
+  },
+  {
+   "id": "Q15",
+   "question": {
+    "metric": "credit_note_total"
+   }
+  },
+  {
+   "id": "Q16",
+   "question": {
+    "metric": "distinct_customers"
+   }
+  },
+  {
+   "id": "Q17",
+   "question": {
+    "metric": "closing_balance_cf_usd",
+    "time": {
+     "grain": "month"
+    }
+   }
+  },
+  {
+   "id": "Q18",
+   "question": {
+    "metric": "order_count",
+    "group_by": [
+     "segment"
+    ]
+   }
+  }
+ ],
+ "unanswerable": [
+  {
+   "id": "U01",
+   "question": {
+    "metric": "revenue_usd",
+    "group_by": [
+     "sku"
+    ]
+   },
+   "categories": [
+    "relationship_missing"
+   ],
+   "why": "sku is a declared dimension of revenue_usd, but it sits on OrderLine, 1:N from Order: grouping order revenue by it fans out and double-counts"
+  },
+  {
+   "id": "U02",
+   "question": {
+    "metric": "gross_margin"
+   },
+   "categories": [
+    "concept_absent"
+   ],
+   "why": "no such metric"
+  },
+  {
+   "id": "U03",
+   "question": {
+    "metric": "forecast_revenue"
+   },
+   "categories": [
+    "metric_undefined"
+   ],
+   "why": "the metric is a draft"
+  },
+  {
+   "id": "U04",
+   "question": {
+    "metric": "closing_balance_usd"
+   },
+   "categories": [
+    "time_range_unsupported"
+   ],
+   "why": "a semi-additive metric needs time.grain"
+  },
+  {
+   "id": "U05",
+   "question": {
+    "metric": "invoice_total"
+   },
+   "categories": [
+    "unmapped"
+   ],
+   "why": "Invoice has no mapping and no imported objects"
+  },
+  {
+   "id": "U06",
+   "question": {
+    "metric": "sales"
+   },
+   "categories": [
+    "ambiguous"
+   ],
+   "why": "the alias 'sales' names revenue_usd and line_revenue_usd"
+  },
+  {
+   "id": "U07",
+   "question": {
+    "metric": "revenue_usd",
+    "group_by": [
+     "warehouse"
+    ]
+   },
+   "categories": [
+    "concept_absent"
+   ],
+   "why": "no such dimension"
+  },
+  {
+   "id": "U08",
+   "question": {
+    "metric": "revenue_usd",
+    "group_by": [
+     "segment"
+    ]
+   },
+   "categories": [
+    "metric_undefined"
+   ],
+   "why": "segment exists (order_count declares it) but revenue_usd does not declare it: the metric is not defined for that slicing; concept_absent would be wrong"
+  }
+ ],
+ "errors": [
+  {
+   "id": "E01",
+   "question": {
+    "metric": "legacy_a_revenue_usd"
+   },
+   "error": "currency_code_missing",
+   "names": "LegacyOrderA.currency",
+   "never_echoes": []
+  },
+  {
+   "id": "E02",
+   "question": {
+    "metric": "legacy_b_revenue_usd"
+   },
+   "error": "currency_code_invalid",
+   "names": "LegacyOrderB.currency",
+   "never_echoes": [
+    "<script>eu"
+   ]
+  },
+  {
+   "id": "E03",
+   "question": {
+    "metric": "tie_balance",
+    "time": {
+     "grain": "month"
+    }
+   },
+   "error": "semi_additive_tie",
+   "names": "BalanceTie.as_of",
+   "never_echoes": [
+    "10.00",
+    "20.00"
+   ]
+  },
+  {
+   "id": "E04",
+   "question": {
+    "metric": "early_revenue_usd"
+   },
+   "error": "rate_missing",
+   "names": "EUR to USD closing 2025-12-31",
+   "never_echoes": []
+  }
+ ]
+}
