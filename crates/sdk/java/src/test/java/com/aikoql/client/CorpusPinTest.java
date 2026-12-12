@@ -42,7 +42,7 @@ class CorpusPinTest {
             "corp-f01", "corp-f02", "corp-f03",
             "corp-t13", "corp-p06", "corp-p07", "corp-p08", "corp-p09", "corp-p10", "corp-p11",
             "corp-t14",
-            "corp-g01", "corp-g02", "corp-g03", "corp-g04", "corp-g05", "corp-g06", "corp-g07", "corp-g08", "corp-g09", "corp-g10", "corp-g11", "corp-g12", "corp-g13", "corp-g14", "corp-g15");
+            "corp-g01", "corp-g02", "corp-g03", "corp-g04", "corp-g05", "corp-g06", "corp-g07", "corp-g08", "corp-g09", "corp-g10", "corp-g11", "corp-g12", "corp-g13", "corp-g14", "corp-g15", "corp-g16", "corp-g17", "corp-g18", "corp-g19");
 
     private static final Set<String> SURFACES = Set.of(
             "version", "rpc_error", "response_id", "nonfinite", "notify", "correlation",

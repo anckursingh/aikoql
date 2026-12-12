@@ -13,7 +13,7 @@ use aikoql_sdk::fuzz::{
 };
 use serde_json::{json, Value};
 
-const CASE_IDS: [&str; 73] = [
+const CASE_IDS: [&str; 77] = [
     "corp-v01", "corp-v02", "corp-v03", "corp-v04", "corp-v05", "corp-e01", "corp-e02", "corp-e03",
     "corp-e04", "corp-e05", "corp-r01", "corp-r02", "corp-n01", "corp-s01", "corp-s02", "corp-s03",
     "corp-c01", "corp-c02", "corp-c03", "corp-c04", "corp-t01", "corp-t02", "corp-t03", "corp-t04",
@@ -23,7 +23,7 @@ const CASE_IDS: [&str; 73] = [
     "corp-f02", "corp-f03", "corp-t13", "corp-p06", "corp-p07", "corp-p08", "corp-p09", "corp-p10",
     "corp-p11", "corp-t14", "corp-g01", "corp-g02", "corp-g03", "corp-g04", "corp-g05", "corp-g06",
     "corp-g07", "corp-g08", "corp-g09", "corp-g10", "corp-g11", "corp-g12", "corp-g13", "corp-g14",
-    "corp-g15",
+    "corp-g15", "corp-g16", "corp-g17", "corp-g18", "corp-g19",
 ];
 const SURFACES: [&str; 12] = [
     "version",

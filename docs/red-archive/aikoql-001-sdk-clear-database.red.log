@@ -1,0 +1,108 @@
+--- FAIL: TestCorpusPin (0.00s)
+    corpus_test.go:311: case corp-g16 (source_args): go column drift — got {"arguments":{"name":"crm"},"tool":"source_update"}, want {"tool": "source_update", "arguments": {"name": "crm", "database": null}}
+    corpus_test.go:311: case corp-g17 (source_args): go column drift — got {"arguments":{"database":"main","name":"crm"},"tool":"source_update"}, want {"error": "INVALID_ARGUMENT"}
+    corpus_test.go:311: case corp-g18 (source_args): go column drift — got {"arguments":{"connection":"env:CRM_URL","kind":"postgres","name":"crm"},"tool":"source_register"}, want {"error": "INVALID_ARGUMENT"}
+    corpus_test.go:311: case corp-g19 (source_args): go column drift — got {"arguments":{"clear_database":true,"name":"crm"},"tool":"source_update"}, want {"error": "INVALID_ARGUMENT"}
+FAIL
+FAIL	github.com/anckursingh/aikoql/crates/sdk/go	0.093s
+FAIL
+✖ the §16 corpus pin (2.018583ms)
+✔ sourceArgs seeded fuzz: a refusal never repeats the connection; a call sends only a reference (AIKOQL-001) (22.93625ms)
+ℹ tests 2
+ℹ suites 0
+ℹ pass 1
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 376.239
+
+✖ failing tests:
+
+test at tests/corpus-pin.test.ts:132:1
+✖ the §16 corpus pin (2.018583ms)
+  AssertionError [ERR_ASSERTION]: case corp-g16 (source_args): typescript column drift — got {"tool":"source_update","arguments":{"name":"crm"}}, want {"tool":"source_update","arguments":{"name":"crm","database":null}}
+  + actual - expected
+  
+    {
+      arguments: {
+  -     database: null,
+        name: 'crm'
+      },
+      tool: 'source_update'
+    }
+  
+      at TestContext.<anonymous> (file:///Users/pukku/coding/aikoql/.claude/worktrees/slice-c-sources/crates/sdk/typescript/tests/corpus-pin.test.ts:146:12)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.start (node:internal/test_runner/test:1262:17)
+      at startSubtestAfterBootstrap (node:internal/test_runner/harness:387:17) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: { tool: 'source_update', arguments: { name: 'crm' } },
+    expected: { tool: 'source_update', arguments: { name: 'crm', database: null } },
+    operator: 'deepStrictEqual',
+    diff: 'simple'
+  }
+F.                                                                       [100%]
+=================================== FAILURES ===================================
+_______________________________ test_corpus_pin ________________________________
+
+    def test_corpus_pin():
+        spec = _load()
+        cases = spec["cases"]
+        by_id = {c["id"]: c for c in cases}
+        for cid in CASE_IDS:
+            assert cid in by_id, f"case {cid} is gone from the §16 corpus — a removed case is a coverage loss"
+        have_surfaces = {c["surface"] for c in cases}
+        for s in SURFACES:
+            assert s in have_surfaces, f"surface {s} has no cases in the §16 corpus"
+        for c in cases:
+            assert "python" in c["expected"], f"case {c['id']} has no python column in the §16 corpus"
+            got = _classify(c["surface"], c["input"])
+            want = c["expected"]["python"]
+>           assert got == want, (
+                f"case {c['id']} ({c['surface']}): python column drift — "
+                f"got {got!r}, want {want!r}"
+            )
+E           AssertionError: case corp-g16 (source_args): python column drift — got {'tool': 'source_update', 'arguments': {'name': 'crm'}}, want {'tool': 'source_update', 'arguments': {'name': 'crm', 'database': None}}
+E           assert {'tool': 'sou...name': 'crm'}} == {'tool': 'sou...abase': None}}
+E             
+E             Omitting 1 identical items, use -vv to show
+E             Differing items:
+E             {'arguments': {'name': 'crm'}} != {'arguments': {'name': 'crm', 'database': None}}
+E             Use -v to get more diff
+
+tests/test_corpus_pin.py:164: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_corpus_pin.py::test_corpus_pin - AssertionError: case corp-...
+1 failed, 1 passed in 0.46s
+[ERROR] Tests run: 2, Failures: 1, Errors: 0, Skipped: 0, Time elapsed: 0.119 s <<< FAILURE! -- in com.aikoql.client.CorpusPinTest
+[ERROR] com.aikoql.client.CorpusPinTest.corpusPin -- Time elapsed: 0.060 s <<< FAILURE!
+org.opentest4j.AssertionFailedError: case corp-g16 (source_args): java column drift ==> expected: <{"tool":"source_update","arguments":{"name":"crm","database":null}}> but was: <{"tool":"source_update","arguments":{"name":"crm"}}>
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
+	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
+	at org.junit.jupiter.api.AssertEquals.failNotEqual(AssertEquals.java:197)
+	at org.junit.jupiter.api.AssertEquals.assertEquals(AssertEquals.java:182)
+	at org.junit.jupiter.api.Assertions.assertEquals(Assertions.java:1156)
+	at com.aikoql.client.CorpusPinTest.corpusPin(CorpusPinTest.java:269)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:583)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1612)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1612)
+
+[ERROR] Failures: 
+[ERROR]   CorpusPinTest.corpusPin:269 case corp-g16 (source_args): java column drift ==> expected: <{"tool":"source_update","arguments":{"name":"crm","database":null}}> but was: <{"tool":"source_update","arguments":{"name":"crm"}}>
+[ERROR] Tests run: 2, Failures: 1, Errors: 0, Skipped: 0
+[ERROR] Failed to execute goal org.apache.maven.plugins:maven-surefire-plugin:3.5.2:test (default-test) on project aikoql-client: There are test failures.
+[ERROR] 
+[ERROR] See /Users/pukku/coding/aikoql/.claude/worktrees/slice-c-sources/crates/sdk/java/target/surefire-reports for the individual test results.
+[ERROR] See dump files (if any exist) [date].dump, [date]-jvmRun[N].dump and [date].dumpstream.
+[ERROR] -> [Help 1]
+[ERROR] 
+[ERROR] To see the full stack trace of the errors, re-run Maven with the -e switch.
+[ERROR] Re-run Maven using the -X switch to enable full debug logging.
+[ERROR] 
+[ERROR] For more information about the errors and possible solutions, please read the following articles:
+[ERROR] [Help 1] http://cwiki.apache.org/confluence/display/MAVEN/MojoFailureException
+go=1 ts=1 py=1 java=1
+EXIT=1
