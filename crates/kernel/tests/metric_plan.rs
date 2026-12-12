@@ -758,3 +758,37 @@ fn the_shared_fixture_is_unchanged() {
     let ids: Vec<String> = shop_b().metrics.iter().map(|m| m.id.clone()).collect();
     assert_eq!(ids, vec!["revenue", "order_count", "aov", "line_revenue"]);
 }
+
+#[test]
+fn parts_timed_differently_cannot_answer_a_question_about_time() {
+    let mut d = shop_b();
+    // order_count's days start five and a half hours before revenue's
+    d.metrics
+        .iter_mut()
+        .find(|m| m.id == "order_count")
+        .unwrap()
+        .time
+        .as_mut()
+        .unwrap()
+        .timezone = "+05:30".into();
+    let mut q = ask("aov", &[]);
+    q.time = Some(TimeWindow {
+        grain: Some("month".into()),
+        ..Default::default()
+    });
+    let r = refused(plan(&d, &q));
+    assert!(
+        r.iter().any(|(c, m)| *c == Category::MetricUndefined
+            && m.contains("aov")
+            && m.contains("timed differently")),
+        "{r:?}"
+    );
+    // a window alone is a question about time too
+    q.time = Some(TimeWindow {
+        from: Some("2026-02-01".into()),
+        ..Default::default()
+    });
+    assert!(plan(&d, &q).is_err());
+    // with no time in the question, how the parts are timed does not matter
+    assert!(plan(&d, &ask("aov", &[])).is_ok());
+}

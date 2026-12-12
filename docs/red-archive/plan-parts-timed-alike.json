@@ -1,0 +1,8 @@
+{
+  "id": "plan-parts-timed-alike",
+  "pre_fix_commit": "f6ef29d9",
+  "command": "bash -c CARGO_INCREMENTAL=0 cargo test -q -p aikoql-kernel --test metric_plan",
+  "captured_at": "2026-12-12T07:31:11Z",
+  "captured_head": "f6ef29d9251f3589ee13a731a71606e594839848",
+  "exit_code": 101
+}
