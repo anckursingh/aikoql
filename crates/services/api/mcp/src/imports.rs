@@ -787,6 +787,31 @@ pub(crate) fn run_neo4j_import(
 mod tests {
     use super::*;
 
+    /// A refused write at a free id is a failure, never a held row: a held row is only one whose
+    /// id another object holds.
+    #[test]
+    fn a005_a_refused_import_write_at_a_free_id_fails_the_put() {
+        let k = crate::sources::testkit::kernel();
+        let sink = ImportSink::importer(&k, "run-1".into(), Subject::new("importer"), vec![]);
+        let ko = KnowledgeObject::new(
+            KOID([0xB6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]),
+            Metadata {
+                type_name: "crm:customers".into(),
+                tenant: None,
+                schema_version: 1,
+                tags: vec!["imported".into(), "source:sqlite".into()],
+            },
+            // owned by someone else: a non-admin importer may not create it
+            SecurityDescriptor {
+                owner: "alice".into(),
+                acl: vec![],
+                classification: None,
+            },
+        );
+        assert!(sink.put(ko, "t", "t").is_err());
+        assert!(sink.held().is_empty());
+    }
+
     /// Import ids are computed from the source, so a writer may create one first. The importer
     /// never takes such an object over: the row is held (refused alone, listed), the native object
     /// is unchanged and the other rows import. Whether the importer may see the squatter or not.
