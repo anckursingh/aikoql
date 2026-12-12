@@ -51,6 +51,22 @@ The aggregation class is one of:
 - `non_additive`;
 - `derived`, for an expression over other metrics.
 
+## Amounts in several currencies
+
+A money property has either a fixed `currency` (an ISO 4217 code) or a `currency_property`: the
+name of a Text property of the same class that holds each row's code. Use the second when one
+table holds amounts in several currencies.
+
+```json
+{"name": "amount", "type": "Float", "precision": 18, "scale": 2, "currency_property": "currency"}
+```
+
+Amounts of one row may be added, subtracted, divided by each other or multiplied by a number
+before a conversion. They may also be counted. They are never summed, averaged, ranged or compared
+until `convert_currency` turns each row into one currency (`ONT-TYPE-012`). When a metric runs, a
+row with an amount and no code, or a code that is not three upper-case letters, stops the metric
+with an error that names the property and never the stored value.
+
 ## Validation
 
 Every write of an ontology is decoded and validated, whichever tool makes it: `save_ontology`,
@@ -183,6 +199,8 @@ work.
 | `ONT-STRUCT-007` | error | an item refers to a class, property, relationship, metric, dimension or constraint the ontology does not define |
 | `ONT-STRUCT-008` | error | a name, label, statement, alias or list that must not be empty is empty |
 | `ONT-STRUCT-009` | error | a term's label or alias names a different class than the class of that name, or than another term with the same text |
+| `ONT-STRUCT-010` | warning | a term's text means something else in another term of its domain and locale, or the term prefers two aliases in one locale |
+| `ONT-STRUCT-011` | error | a property's `currency_property` is not a Text property its class lists, the property is not a number, or it also has a fixed currency |
 | `ONT-METRIC-001` | error | a metric does not declare its aggregation class or what it returns when nothing contributes |
 | `ONT-METRIC-002` | warning | a metric divides by a literal zero, which always gives null |
 | `ONT-METRIC-003` | error | a metric's grain is empty, or names a metric, a relationship or a dimension the metric is not sliced by |
@@ -200,6 +218,8 @@ work.
 | `ONT-TYPE-008` | error | a time bucket or a metric's time property is not a timestamp, the grain is unknown, or the time zone is missing or malformed |
 | `ONT-TYPE-009` | error | a condition or filter is not a boolean |
 | `ONT-TYPE-010` | error | an aggregate is nested in another or in a filter, or a row value escapes every aggregate |
+| `ONT-TYPE-011` | error | a metric that is not a number returns zero when nothing contributes |
+| `ONT-TYPE-012` | error | an amount whose currency varies by row is summed, averaged, ranged, compared or combined with another currency before a conversion |
 | `ONT-GRAPH-001` | error | a metric refers to itself through other metrics, or to a metric that does |
 | `ONT-GRAPH-002` | error | a dimension hierarchy repeats a level, names a parent level it does not have, or loops |
 | `ONT-MAP-001` | error | a mapping names a container its source's recorded schema does not have |

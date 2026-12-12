@@ -211,6 +211,13 @@ pub const DIAGNOSTIC_CODES: &[DiagnosticCode] = &[
         remediation: "give each meaning its own text, scope the terms to different domains or locales, or prefer one alias per locale",
     },
     DiagnosticCode {
+        code: "ONT-STRUCT-011",
+        area: "STRUCT",
+        severity: Severity::Error,
+        summary: "a property's currency_property is not a Text property its class lists, the property is not a number, or it also has a fixed currency",
+        remediation: "point currency_property at a Text property of the same class holding each row's ISO 4217 code, on a numeric amount without a fixed currency",
+    },
+    DiagnosticCode {
         code: "ONT-METRIC-001",
         area: "METRIC",
         severity: Severity::Error,
@@ -293,6 +300,13 @@ pub const DIAGNOSTIC_CODES: &[DiagnosticCode] = &[
         severity: Severity::Error,
         summary: "a metric that is not a number returns zero when nothing contributes",
         remediation: "set on_empty to null for a text, boolean, date or timestamp metric",
+    },
+    DiagnosticCode {
+        code: "ONT-TYPE-012",
+        area: "TYPE",
+        severity: Severity::Error,
+        summary: "an amount whose currency varies by row is summed, averaged, ranged, compared or combined with another currency before a conversion",
+        remediation: "convert_currency each row first, then aggregate",
     },
     DiagnosticCode {
         code: "ONT-METRIC-002",

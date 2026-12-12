@@ -11,7 +11,8 @@ use crate::knowledge::ontology::OntologyDef;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The sections in their reporting order.
-const ORDER: [&str; 6] = [
+const ORDER: [&str; 7] = [
+    "property_defs",
     "mappings",
     "terms",
     "metrics",
@@ -37,6 +38,7 @@ impl Findings {
 pub(crate) fn diagnostics(def: &OntologyDef) -> Vec<Diagnostic> {
     let mut f = Findings(BTreeSet::new());
     let idx = Index::of(def);
+    currency_properties(def, &mut f);
     mappings(def, &mut f);
     structure(def, &idx, &mut f);
     let checked = crate::knowledge::metric_check::check(def);
@@ -218,6 +220,29 @@ fn ids<'a>(f: &mut Findings, section: &str, ids: impl Iterator<Item = &'a str>) 
 /// A physical type holds one set of rows (an import never writes another source's type), so a
 /// class reads it one way: a later mapping of the same class and physical type must equal the
 /// first apart from its source.
+/// A per-row currency names a Text property listed by every class that lists the amount, on a
+/// numeric amount with no fixed currency.
+fn currency_properties(def: &OntologyDef, f: &mut Findings) {
+    for (i, pd) in def.property_defs.values().enumerate() {
+        let Some(code) = &pd.currency_property else {
+            continue;
+        };
+        let text = def
+            .property_defs
+            .get(code)
+            .is_some_and(|c| c.value_type == "Text");
+        let numeric = matches!(pd.value_type.as_str(), "Int" | "Float");
+        let listed = def
+            .classes
+            .values()
+            .filter(|c| c.properties.contains(&pd.name))
+            .all(|c| c.properties.contains(code));
+        if !text || !numeric || !listed || pd.currency.is_some() {
+            f.add("ONT-STRUCT-011", "property_defs", i);
+        }
+    }
+}
+
 fn mappings(def: &OntologyDef, f: &mut Findings) {
     let mut first: std::collections::BTreeMap<(&str, &str), &crate::MappingEntry> =
         std::collections::BTreeMap::new();

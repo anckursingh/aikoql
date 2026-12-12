@@ -65,6 +65,13 @@ pub enum EvalError {
     DistinctBudget,
     /// A time zone the zone database does not know.
     UnknownZone(String),
+    /// A row's currency code is missing or is not three upper-case letters. Names the property,
+    /// never the stored value.
+    CurrencyCode {
+        class: String,
+        property: String,
+        problem: &'static str,
+    },
     /// A rate table cannot convert `from` into `to`.
     Rates {
         table: String,
@@ -89,6 +96,11 @@ impl std::fmt::Display for EvalError {
             EvalError::Overflow => f.write_str("a result does not fit its type"),
             EvalError::DistinctBudget => f.write_str("count distinct is past its memory budget"),
             EvalError::UnknownZone(z) => write!(f, "unknown time zone {z}"),
+            EvalError::CurrencyCode {
+                class,
+                property,
+                problem,
+            } => write!(f, "{class}.{property}: {problem}"),
             EvalError::Rates {
                 table,
                 from,
@@ -226,6 +238,27 @@ impl Prepared<'_> {
             ty: self.ty.clone(),
             warnings: ev.warnings,
         })
+    }
+}
+
+/// The ISO 4217 code a row holds in `class.property`, for an amount in a per-row currency.
+fn row_code(at: Scope, class: String, property: String) -> Result<String, EvalError> {
+    let fail = |problem| EvalError::CurrencyCode {
+        class: class.clone(),
+        property: property.clone(),
+        problem,
+    };
+    let Scope::Row(r) = at else {
+        return Err(EvalError::NotChecked(
+            "a property outside an aggregate".into(),
+        ));
+    };
+    match r.get(&class).and_then(|p| p.get(&property)) {
+        None | Some(Value::Null) => Err(fail("an amount has no currency code")),
+        Some(Value::Text(c)) if c.len() == 3 && c.bytes().all(|b| b.is_ascii_uppercase()) => {
+            Ok(c.clone())
+        }
+        Some(_) => Err(fail("a currency code that is not three upper-case letters")),
     }
 }
 
@@ -551,11 +584,21 @@ impl Ev<'_> {
                     ..
                 }],
             ) => {
-                let from = self.ty(amount)?.currency.ok_or_else(|| {
-                    EvalError::NotChecked("convert_currency of an untagged amount".into())
-                })?;
+                let t = self.ty(amount)?;
                 let v = self.eval(amount, at)?;
-                if v == MetricValue::Null || from == *to {
+                if v == MetricValue::Null {
+                    return Ok(v);
+                }
+                let from = match (t.currency, t.currency_property) {
+                    (Some(code), _) => code,
+                    (None, Some((class, property))) => row_code(at, class, property)?,
+                    (None, None) => {
+                        return Err(EvalError::NotChecked(
+                            "convert_currency of an untagged amount".into(),
+                        ))
+                    }
+                };
+                if from == *to {
                     return Ok(v);
                 }
                 let r = self.rate(table, &from, to)?;

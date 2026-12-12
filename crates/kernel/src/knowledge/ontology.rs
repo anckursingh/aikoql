@@ -356,6 +356,7 @@ const PROP_KEYS: &[&str] = &[
     "nullable",
     "unit",
     "currency",
+    "currency_property",
     "precision",
     "scale",
 ];
@@ -708,6 +709,9 @@ impl OntologyDef {
             if let Some(c) = &pd.currency {
                 pm.insert("currency".into(), Value::Text(c.clone()));
             }
+            if let Some(c) = &pd.currency_property {
+                pm.insert("currency_property".into(), Value::Text(c.clone()));
+            }
             if let Some((p, sc)) = pd.decimal {
                 pm.insert("precision".into(), Value::Int(i64::from(p)));
                 pm.insert("scale".into(), Value::Int(i64::from(sc)));
@@ -893,6 +897,12 @@ impl OntologyDef {
             let nullable = opt_bool(pm, "nullable", &what)?.unwrap_or(false);
             let unit = opt_text(pm, "unit", &what)?;
             let currency = opt_text(pm, "currency", &what)?;
+            let currency_property = opt_text(pm, "currency_property", &what)?;
+            if currency.is_some() && currency_property.is_some() {
+                return Err(KError::InvalidObject(format!(
+                    "{what}: an amount has either a fixed currency or a currency_property, not both"
+                )));
+            }
             let decimal = match (
                 opt_u32(pm, "precision", &what)?,
                 opt_u32(pm, "scale", &what)?,
@@ -919,7 +929,7 @@ impl OntologyDef {
                     nullable,
                     unit,
                     currency,
-                    currency_property: None,
+                    currency_property,
                     decimal,
                     extra: Extra::unknown(pm, PROP_KEYS),
                 },

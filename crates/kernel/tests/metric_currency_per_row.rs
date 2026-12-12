@@ -141,7 +141,7 @@ fn currency_property_must_name_a_text_property_its_class_lists() {
         let mut d = sales();
         d.property_defs.get_mut("price").unwrap().currency_property = Some(target.into());
         assert!(
-            codes(&d).contains(&"ONT-STRUCT-010".to_string()),
+            codes(&d).contains(&"ONT-STRUCT-011".to_string()),
             "{target}: {:?}",
             codes(&d)
         );
@@ -155,7 +155,7 @@ fn currency_property_is_for_a_numeric_amount() {
     let code = d.property_defs.get_mut("code").unwrap();
     code.currency_property = Some("code".into());
     assert!(
-        codes(&d).contains(&"ONT-STRUCT-010".to_string()),
+        codes(&d).contains(&"ONT-STRUCT-011".to_string()),
         "{:?}",
         codes(&d)
     );
@@ -186,7 +186,7 @@ fn a_per_row_amount_is_never_aggregated_or_compared_before_conversion() {
     for func in [AggFunc::Sum, AggFunc::Avg, AggFunc::Min, AggFunc::Max] {
         let d = with(agg(func, prop("Sale", "price")));
         assert!(
-            codes(&d).contains(&"ONT-TYPE-011".to_string()),
+            codes(&d).contains(&"ONT-TYPE-012".to_string()),
             "{func:?}: {:?}",
             codes(&d)
         );
@@ -210,7 +210,7 @@ fn a_per_row_amount_is_never_aggregated_or_compared_before_conversion() {
         },
     ));
     assert!(
-        codes(&d).contains(&"ONT-TYPE-011".to_string()),
+        codes(&d).contains(&"ONT-TYPE-012".to_string()),
         "{:?}",
         codes(&d)
     );
