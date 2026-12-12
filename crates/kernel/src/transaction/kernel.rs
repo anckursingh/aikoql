@@ -7457,22 +7457,30 @@ mod tests {
     fn a_registration_check_runs_under_the_commit_lock_and_a_refusal_stores_nothing() {
         let (k, _) = kernel();
         let admin = Subject::with_roles("ops", &["admin"]);
-        let props = || {
+        let props = |name: &str| {
             let mut p = PropertyMap::new();
-            p.insert("name".into(), Value::Text("crm".into()));
+            p.insert("name".into(), Value::Text(name.into()));
             p
         };
         let held = std::cell::Cell::new(false);
-        k.write_source_registration_checked(&admin, "crm", 0, props(), &|| {
+        k.write_source_registration_checked(&admin, "crm", 0, props("crm"), &|| {
             held.set(k.pipe.try_lock().is_err());
             Ok(())
         })
         .unwrap();
         assert!(held.get(), "the check ran while the commit lock was held");
-        let refused = k.write_source_registration_checked(&admin, "crm2", 0, props(), &|| {
-            Err(KError::InvalidObject("mapped".into()))
-        });
-        assert!(refused.is_err());
+        // a write every other check accepts: only the guard refuses it
+        let ran = std::cell::Cell::new(false);
+        let refused =
+            k.write_source_registration_checked(&admin, "crm2", 0, props("crm2"), &|| {
+                ran.set(true);
+                Err(KError::InvalidObject("mapped".into()))
+            });
+        assert!(ran.get(), "the guard ran");
+        assert!(
+            matches!(&refused, Err(KError::InvalidObject(m)) if m == "mapped"),
+            "the guard's refusal: {refused:?}"
+        );
         let koid = crate::knowledge::governance::source_registration_koid(None, "crm2");
         assert!(matches!(
             k.get(KnowledgeContext::from(admin.clone()), &koid),
