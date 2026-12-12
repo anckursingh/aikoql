@@ -54,8 +54,10 @@ A `tools/call` result is read the same way by all five SDKs (corpus surface
 `tool_envelope`). The result must be an object. Its text is the first element
 of `content` that is an object with a string `text` member: image, audio,
 resource and other blocks before it are skipped, later blocks are ignored, and
-there is no text when no element qualifies. `structuredContent` is not read;
-the server always writes the text block. `isError: true` is a failure;
+there is no text when no element qualifies. `structuredContent` is not read:
+the server sends it beside the text block for the core tools that list an
+`outputSchema` (the same data), and always writes the text block, so the text
+is the one payload every tool has. `isError: true` is a failure;
 `false`, absent or `null` is a success; any other `isError` — `0`, `1`,
 `"false"` included — is malformed (an error, never data). A success is the text parsed as JSON (malformed when it is
 not JSON). A failure is a typed error when its text is the envelope
