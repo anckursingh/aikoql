@@ -17,7 +17,9 @@ Base: `origin/main` at `87412f4d` (2026-12-12), working branch
   in the hashed model context; required grammar and ontology metadata are
   retained or the request fails closed.
 - The model adapter receives constrained JSON context and user text marked as
-  untrusted. Its output is parsed against the pack's strict generated-query
+  untrusted. Fixed generation constraints follow the JSON-encoded question so
+  injection-shaped text cannot replace the final safety contract. Its output
+  is parsed against the pack's strict generated-query
   contract (intent, nullable query and clarification, bounded confidence and
   optional filter/temporal/aggregation metadata). Read, ambiguous and
   unsupported states are mutually exclusive. Ambiguous and unsupported output
@@ -56,6 +58,7 @@ Base: `origin/main` at `87412f4d` (2026-12-12), working branch
 | AC-025 (preview generation drift) | `ensure_context_current` | `ac025_preview_refuses_when_visible_policy_changes_during_generation`; `ac025_context_snapshot_refuses_a_newer_ontology_version` |
 | AC-030 (generated output schema/state exclusivity) | `intelligence.rs` | `ac030_generated_output_contract_requires_one_validated_state`; `ac030_ambiguous_generation_returns_a_contract_refusal_without_state_binding` |
 | AC-031 | strict `GeneratedQuery` and `GeneratedIntent` deserialization | `ac031_generated_output_rejects_identity_policy_credentials_and_evidence` |
+| AC-081 (partial: prompt boundary) | `generation_prompt` | `ac081_prompt_keeps_injection_shaped_question_inside_data_boundary` |
 | AC-033 | `preflight_query`, `validate_row_limit` | `ac033_confidence_cannot_bypass_policy_or_row_budget` |
 | AC-035 (provider manifest) | `intelligence/manifest.rs`, response schema | `ac035_manifest_is_versioned_complete_and_contains_no_provider_secrets` |
 | AC-083 (generation concurrency bound) | `GenerationGate` | `ac083_generation_gate_caps_parallel_calls_and_releases_on_drop`; existing REST and MCP per-principal rate limiters remain active |
