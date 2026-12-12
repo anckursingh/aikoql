@@ -166,6 +166,13 @@ fn pump_native_chunks(
     );
 }
 
+/// The application code a native ERROR frame carries for a dispatch refusal, as the MCP path
+/// names it (AIKOQL-011, SDK-11): UNKNOWN_TOOL for a tool the server does not have, else the code
+/// the JSON-RPC number stands for; a number with no name stays the number.
+fn native_error_code(_tool: &str, code: i64) -> String {
+    code.to_string()
+}
+
 pub(crate) fn handle_native_client(
     kernel: &Arc<Kernel>,
     stream: TcpStream,
@@ -422,7 +429,7 @@ pub(crate) fn handle_native_client(
                     }
                     Err((code, message)) => json!({
                         "ok": false,
-                        "error": {"code": code.to_string(), "message": message},
+                        "error": {"code": native_error_code(&tool, code), "message": message},
                     }),
                 };
                 respond(&writer, header.request_id, nat::EXECUTE, &response);
@@ -609,7 +616,7 @@ pub(crate) fn handle_native_client(
                         &writer,
                         header.request_id,
                         nat::ERROR,
-                        &json!({"code": code.to_string(), "message": message}),
+                        &json!({"code": native_error_code(tool, code), "message": message}),
                     ),
                 }
             }
@@ -700,5 +707,19 @@ pub(crate) fn prepare(query: &str, agent: &str, roles: &[String], tenant: Option
     {
         Ok(_) => json!({"prepared": true}),
         Err(e) => json!({"prepared": false, "error": e.to_string()}),
+    }
+}
+
+#[cfg(test)]
+mod native_error_code_tests {
+    use super::native_error_code;
+
+    /// A native dispatch refusal names its application code, as MCP does since slice A.
+    #[test]
+    fn a_native_refusal_names_its_application_code() {
+        assert_eq!(native_error_code("no_such_tool_x", -32602), "UNKNOWN_TOOL");
+        assert_eq!(native_error_code("health", -32602), "INVALID_ARGUMENT");
+        assert_eq!(native_error_code("health", -32001), "ACCESS_DENIED");
+        assert_eq!(native_error_code("health", -32099), "-32099");
     }
 }

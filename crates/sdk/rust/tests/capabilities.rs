@@ -99,4 +99,9 @@ async fn list_tools_over_the_native_protocol_is_a_typed_error() {
         other => panic!("native list_tools: want a typed error, got {other:?}"),
     }
     assert!(c.preflight(&["health"]).await.is_err());
+    // an unknown tool over native is named as over MCP (AIKOQL-011), not by its JSON-RPC number
+    match c.call_tool("no_such_tool_native", None).await {
+        Err(aikoql_sdk::Error::Mcp(e)) => assert_eq!(e.code, "UNKNOWN_TOOL", "{e}"),
+        other => panic!("native unknown tool: want UNKNOWN_TOOL, got {other:?}"),
+    }
 }
