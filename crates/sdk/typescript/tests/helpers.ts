@@ -51,7 +51,8 @@ export function respond(id: unknown, version: string): string {
 export function toolResult(id: unknown, data: unknown): string {
   return JSON.stringify({
     id,
-    result: { content: [{ text: JSON.stringify({ ok: true, data }) }], isError: false },
+    // as the server writes a success: the bare data, isError false (SDK-03)
+    result: { content: [{ text: JSON.stringify(data) }], isError: false },
   });
 }
 

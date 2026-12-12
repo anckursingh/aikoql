@@ -203,10 +203,18 @@ const DAY_MILLIS: u64 = 86_400_000;
 
 /// The scope's active ontology and the caller, confined to the scope's tenant.
 fn scope(k: &Kernel, args: &crate::J) -> Result<(crate::KnowledgeObject, Subject), String> {
+    let (head, subject) = scope_head(k, args)?;
+    Ok((head.ok_or("not found: no ontology in this scope")?, subject))
+}
+
+/// The scope's active ontology head, None when the scope has none yet.
+fn scope_head(
+    k: &Kernel,
+    args: &crate::J,
+) -> Result<(Option<crate::KnowledgeObject>, Subject), String> {
     crate::session::reject_empty_tenant(args)?;
     let tenant = args.get("tenant").and_then(|t| t.as_str());
-    let (head, _) = crate::http::active_ontology_for(k, tenant)
-        .ok_or("not found: no ontology in this scope")?;
+    let head = crate::http::active_ontology_for(k, tenant).map(|(head, _)| head);
     let mut subject = crate::session::subject_of(args);
     subject.tenant = tenant.map(str::to_string);
     Ok((head, subject))
@@ -315,7 +323,7 @@ fn records_by_version(
 /// (a version) page through them; `version` reads one version with its definition.
 pub(crate) fn tool_ontology_history(k: &Kernel, args: &crate::J) -> Result<crate::J, String> {
     use aikoql_kernel::knowledge::governance::{DECIDES, DECISION_TYPE, DESCRIBES, IMPACT_TYPE};
-    let (head, subject) = scope(k, args)?;
+    let (head, subject) = scope_head(k, args)?;
     let limit = opt_u64(args, "limit")?.unwrap_or(100);
     if !(1..=MAX_HISTORY).contains(&limit) {
         return Err(format!("bad limit: 1 to {MAX_HISTORY}"));
@@ -325,6 +333,14 @@ pub(crate) fn tool_ontology_history(k: &Kernel, args: &crate::J) -> Result<crate
         return Err("bad before: a version, from 1".into());
     }
     let only = opt_u64(args, "version")?;
+    // AIKOQL-008: a scope with no ontology yet has an empty history (the caller's access to the
+    // scope was decided before the tool runs); one version of it is still not found
+    let Some(head) = head else {
+        if let Some(v) = only {
+            return Err(format!("not found: version {v} of this ontology"));
+        }
+        return Ok(serde_json::json!({"koid": null, "versions": [], "more": false}));
+    };
     let mut versions = k
         .history(subject.clone(), &head.koid)
         .map_err(|e| e.to_string())?;
@@ -1272,9 +1288,23 @@ mod tests {
                 "{bad}"
             );
         }
-        // another tenant has no history here, and is told nothing of acme's
-        let e = tool_ontology_history(&k, &admin(Some("globex"))).expect_err("no ontology");
-        assert!(!e.contains(v1["koid"].as_str().unwrap()), "{e}");
+        // AIKOQL-008: a scope with no ontology has an empty history, not an error, and is told
+        // nothing of acme's
+        let h = tool_ontology_history(&k, &admin(Some("globex"))).expect("an empty history");
+        assert_eq!(h, json!({"koid": null, "versions": [], "more": false}));
+        // one version of an empty history is still not found; bad pages are still refused
+        for bad in [
+            json!({"version": 1}),
+            json!({"limit": 0}),
+            json!({"before": 0}),
+        ] {
+            let e = tool_ontology_history(&k, &with(&admin(Some("globex")), bad.clone()))
+                .expect_err("refused");
+            assert!(!e.contains(v1["koid"].as_str().unwrap()), "{bad}: {e}");
+        }
+        let e = tool_ontology_history(&k, &with(&admin(Some("globex")), json!({"version": 1})))
+            .unwrap_err();
+        assert!(e.starts_with("not found"), "{e}");
     }
 
     /// A reviewer certifies an element through the tool; the status reads it back, then reads

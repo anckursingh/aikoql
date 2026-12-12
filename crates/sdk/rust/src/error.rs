@@ -20,6 +20,12 @@ pub struct McpError {
     /// R4d), when the server knows it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub leader: Option<String>,
+    /// SDK-11: the JSON-RPC error number of a protocol-level refusal; 0 for a tool failure.
+    #[serde(default, skip)]
+    pub rpc_code: i32,
+    /// The failed tool's answer text exactly as the server sent it (SDK-03).
+    #[serde(default, skip)]
+    pub raw: Option<Box<str>>,
 }
 
 impl McpError {
@@ -31,6 +37,8 @@ impl McpError {
             retryable: true,
             suggestion: "Retry with backoff; the request may have committed.".into(),
             leader: None,
+            raw: None,
+            rpc_code: 0,
         }
     }
 
@@ -43,6 +51,8 @@ impl McpError {
             retryable: false,
             suggestion: "Connect again.".into(),
             leader: None,
+            raw: None,
+            rpc_code: 0,
         }
     }
 
@@ -53,6 +63,8 @@ impl McpError {
             retryable: false,
             suggestion: "Check SDK/server version pairing.".into(),
             leader: None,
+            raw: None,
+            rpc_code: 0,
         }
     }
 
@@ -63,6 +75,15 @@ impl McpError {
             retryable: false,
             suggestion: "Upgrade the aikoql server to a supported version".into(),
             leader: None,
+            raw: None,
+            rpc_code: 0,
+        }
+    }
+
+    pub(crate) fn internal(message: String) -> Self {
+        McpError {
+            code: "INTERNAL".into(),
+            ..Self::invalid_argument(message)
         }
     }
 
@@ -73,6 +94,8 @@ impl McpError {
             retryable: false,
             suggestion: String::new(),
             leader: None,
+            raw: None,
+            rpc_code: 0,
         }
     }
 }

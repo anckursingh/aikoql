@@ -74,9 +74,15 @@ func fakeServer(t *testing.T, respond func(t *testing.T, req rpcFrame) []rpcFram
 	return ln.Addr().String()
 }
 
-func toolResult(payload any) json.RawMessage {
-	text, _ := json.Marshal(payload)
-	env, _ := json.Marshal(map[string]any{"content": []map[string]any{{"text": string(text)}}})
+// toolResult writes an {ok, data | error} answer the way the server does: a success is the bare
+// data with isError false, a failure the whole envelope with isError true.
+func toolResult(payload map[string]any) json.RawMessage {
+	body, isError := payload["data"], payload["ok"] == false
+	if isError {
+		body = payload
+	}
+	text, _ := json.Marshal(body)
+	env, _ := json.Marshal(map[string]any{"content": []map[string]any{{"text": string(text)}}, "isError": isError})
 	return env
 }
 
@@ -346,7 +352,7 @@ func TestStdioHelper(t *testing.T) {
 				Result: infoReply("aikoql-mcp")})
 		case "tools/call":
 			out, _ = json.Marshal(rpcFrame{JSONRPC: "2.0", ID: req.ID,
-				Result: toolResult(map[string]any{"koid": "helper1"})})
+				Result: toolResult(map[string]any{"ok": true, "data": map[string]any{"koid": "helper1"}})})
 		default:
 			continue
 		}

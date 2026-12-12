@@ -72,9 +72,14 @@ export function versionLess(a: number[], b: number[]): boolean {
 
 /** An RPC-level error keeps only code/message; codes normalize to their
  * string form (string-encoded and numeric codes both occur). */
-export function rpcError(e: { code?: unknown; message?: string }): McpError {
-  const code = e.code === undefined || e.code === null ? "" : String(e.code);
-  return new McpError(code === "" ? "INTERNAL" : code, e.message ?? "", false, "");
+export function rpcError(e: { code?: unknown; message?: string; data?: unknown }): McpError {
+  const raw = e.code === undefined || e.code === null ? "" : String(e.code);
+  // SDK-11: a server that names the application code (data.code) is believed over the number
+  const app = (e.data as { code?: unknown } | null | undefined)?.code;
+  const code = typeof app === "string" && app !== "" ? app : raw;
+  const err = new McpError(code === "" ? "INTERNAL" : code, e.message ?? "", false, "");
+  if (typeof e.code === "number" && Number.isInteger(e.code)) err.rpcCode = e.code;
+  return err;
 }
 
 /** The frozen §3.3 correlation rules, restated: a smaller id is skipped
@@ -122,6 +127,8 @@ export class Client {
   private transport: Transport;
   private nextId = 0;
   private closed = false;
+  // SDK-07: the session identity the server last reported (initialize, sessionInit)
+  private sessionIdentity: SessionIdentity | null = null;
   private cfg: ClientConfig = { name: "aikoql-ts-sdk", version: CLIENT_VERSION };
   private chain: Promise<unknown> = Promise.resolve();
   // The open stream's release (null when none): close() cancels a
@@ -252,13 +259,49 @@ export class Client {
     if (versionLess(parseVersion(server), parseVersion(MIN_SERVER_VERSION))) {
       throw McpError.versionMismatch(server);
     }
+    this.sessionIdentity = decodeSessionIdentity(raw);
+  }
+
+  /** Every tool the server lists for this session, following nextCursor (SDK-02). A server
+   * without tools/list rejects with McpError rpcCode -32601, never an empty list. On a server
+   * running the core tool profile, a tool outside the listed groups is not listed. */
+  async listTools(): Promise<ToolInfo[]> {
+    const tools: ToolInfo[] = [];
+    const seen = new Set<string>();
+    let cursor: string | null = null;
+    for (let pages = 1; ; pages++) {
+      const page = decodeToolsPage(await this.request("tools/list", cursor ? { cursor } : undefined));
+      tools.push(...page.tools);
+      if (page.next === null) return tools;
+      if (seen.has(page.next)) {
+        throw new McpError("INTERNAL", `tools/list repeated the cursor ${JSON.stringify(page.next)}`, false, "");
+      }
+      if (pages >= MAX_TOOL_PAGES) {
+        throw new McpError("INTERNAL", `tools/list sent more than ${MAX_TOOL_PAGES} pages`, false, "");
+      }
+      seen.add(page.next);
+      cursor = page.next;
+    }
+  }
+
+  /** The names in `required` the server does not list; empty when all are there. Calls none of
+   * them (SDK-02). */
+  async preflight(required: string[]): Promise<string[]> {
+    return missingTools(await this.listTools(), required);
+  }
+
+  /** The session identity the server last reported (initialize, sessionInit); null before the
+   * handshake. Makes no request (SDK-07). */
+  identity(): SessionIdentity | null {
+    const id = this.sessionIdentity;
+    return id === null ? null : { ...id, roles: [...id.roles] };
   }
 
   /** Establishes session identity (MRFC-0040); subsequent calls inherit
    * it. On TCP the identity is server-assigned by --tcp-token, so
    * agent_id must be omitted there — only run_id is per-session. */
   async sessionInit(p: SessionParams): Promise<void> {
-    await this.request("session/init", p);
+    this.sessionIdentity = decodeSessionIdentity(await this.request("session/init", p));
   }
 
   /** Calls any registered MCP tool by name and returns its data payload —
@@ -301,44 +344,7 @@ export class Client {
   ): Promise<unknown> {
     const params: Record<string, unknown> = { name };
     if (args !== undefined) params.arguments = args;
-    const raw = (await this.request("tools/call", params, opts.signal)) as {
-      content?: Array<{ text?: string }>;
-    };
-    const text = raw?.content?.[0]?.text ?? "";
-    let payload: Record<string, unknown>;
-    try {
-      payload = JSON.parse(text) as Record<string, unknown>;
-    } catch (e) {
-      throw McpError.json(String(e));
-    }
-    // Mirrors the Python SDK: an absent "ok" means success; the "data"
-    // field, when present, wraps the payload.
-    if (payload["ok"] === false) {
-      if (payload["error"] !== undefined) {
-        const e = payload["error"] as {
-          code?: string;
-          message?: string;
-          retryable?: boolean;
-          suggestion?: string;
-          leader?: string;
-        };
-        throw new McpError(
-          e.code ?? "INTERNAL",
-          e.message ?? "",
-          e.retryable ?? false,
-          e.suggestion ?? "",
-          e.leader,
-        );
-      }
-      throw new McpError(
-        "INTERNAL",
-        `tool ${name} failed without an error envelope`,
-        false,
-        "",
-      );
-    }
-    if (payload["data"] !== undefined) return payload["data"];
-    return payload;
+    return decodeToolEnvelope(name, await this.request("tools/call", params, opts.signal));
   }
 
   /** Runs a streaming query. Yields the response frame (the first data
@@ -545,4 +551,111 @@ export async function withDeadline<T>(
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** The tools/call result frame's payload. The frame's isError decides failure, never the
+ * payload's own field names (SDK-03): a success is the first text block whole; a failure is the
+ * server's {ok: false, error: {...}} envelope as McpError, or INTERNAL when the text is not that
+ * envelope. The failed answer's text is kept as `McpError.raw`. */
+export function decodeToolEnvelope(name: string, result: unknown): unknown {
+  const raw = result as { content?: Array<{ text?: string }>; isError?: unknown };
+  const text = raw?.content?.[0]?.text ?? "";
+  if (raw?.isError === true) {
+    let e: { code?: string; message?: string; retryable?: boolean; suggestion?: string; leader?: string } | undefined;
+    try {
+      const parsed = JSON.parse(text) as { ok?: unknown; error?: unknown };
+      if (parsed !== null && parsed.ok === false && typeof parsed.error === "object" && parsed.error !== null) {
+        e = parsed.error as typeof e;
+      }
+    } catch {
+      // not the error envelope: an INTERNAL failure below
+    }
+    const err = e
+      ? new McpError(e.code || "INTERNAL", e.message ?? "", e.retryable ?? false, e.suggestion ?? "", e.leader)
+      : new McpError("INTERNAL", `tool ${name} failed without an error envelope`, false, "");
+    err.raw = text;
+    throw err;
+  }
+  try {
+    return JSON.parse(text) as unknown;
+  } catch (e) {
+    throw McpError.json(String(e));
+  }
+}
+
+/** The identity the server says a session runs as (SDK-07). `identity_source` is "token" when the
+ * server assigned it from --tcp-token (TCP; a client cannot change it) and "client" when it is
+ * the stdio caller's own. */
+export interface SessionIdentity {
+  agent_id: string;
+  run_id: string | null;
+  tenant: string | null;
+  roles: string[];
+  identity_source: string;
+}
+
+/** The session identity an initialize result (`_meta.session`) or a session/init result
+ * (`session`) reports; null when it reports none. */
+export function decodeSessionIdentity(result: unknown): SessionIdentity | null {
+  const r = (result ?? {}) as { session?: unknown; _meta?: { session?: unknown } | null };
+  const s = (isObject(r.session) ? r.session : r._meta?.session) as Record<string, unknown> | undefined;
+  if (!isObject(s)) return null;
+  const text = (v: unknown): string | null => (typeof v === "string" ? v : null);
+  return {
+    agent_id: text(s.agent_id) ?? "",
+    run_id: text(s.run_id),
+    tenant: text(s.tenant),
+    roles: Array.isArray(s.roles) ? s.roles.filter((x): x is string => typeof x === "string") : [],
+    identity_source: text(s.identity_source) ?? "",
+  };
+}
+
+function isObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+/** Bounds one listing: a server that never stops sending new cursors gets INTERNAL, not unbounded
+ * work (SDK-02). */
+export const MAX_TOOL_PAGES = 256;
+
+/** One tool as the server lists it (SDK-02). */
+export interface ToolInfo {
+  name: string;
+  description: string;
+  inputSchema: unknown;
+}
+
+/** One MCP tools/list result page: its tools (an entry without a string name is skipped) and the
+ * next page's cursor (null on the last). A page without a tools array throws McpError INTERNAL. */
+export function decodeToolsPage(result: unknown): { tools: ToolInfo[]; next: string | null } {
+  const list = isObject(result) ? result.tools : undefined;
+  if (!Array.isArray(list)) throw new McpError("INTERNAL", "tools/list answered without a tools list", false, "");
+  const tools: ToolInfo[] = [];
+  for (const t of list) {
+    if (!isObject(t) || typeof t.name !== "string" || t.name === "") continue;
+    tools.push({
+      name: t.name,
+      description: typeof t.description === "string" ? t.description : "",
+      inputSchema: "inputSchema" in t ? t.inputSchema : {}, // {} only when absent: null stays null
+    });
+  }
+  const next = (result as Record<string, unknown>).nextCursor;
+  if (next !== undefined && next !== null && typeof next !== "string") {
+    // a cursor that is not a string is malformed: ending the listing there would hide tools
+    throw new McpError("INTERNAL", "tools/list answered with a nextCursor that is not a string", false, "");
+  }
+  return { tools, next: next ? next : null };
+}
+
+/** The names in `required` the listing lacks, in the order asked, each once. */
+export function missingTools(listed: ToolInfo[], required: string[]): string[] {
+  const have = new Set(listed.map((t) => t.name));
+  const missing: string[] = [];
+  for (const name of required) {
+    if (!have.has(name)) {
+      missing.push(name);
+      have.add(name); // each name once
+    }
+  }
+  return missing;
 }

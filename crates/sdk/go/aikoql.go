@@ -73,6 +73,8 @@ type McpError struct {
 	// Leader is the leader's client address on a NOT_LEADER refusal
 	// (MRFC-0080 R4d), when the server knows it.
 	Leader string `json:"leader,omitempty"`
+	// Raw is the failed tool's answer text exactly as the server sent it (SDK-03).
+	Raw json.RawMessage `json:"-"`
 }
 
 // The AIKOQL application codes. A server may send a code not listed here; it is kept as sent.
@@ -158,6 +160,8 @@ type Client struct {
 	// addr is the TCP address dialed ("" over stdio) — moved by a
 	// NOT_LEADER leader hint.
 	addr string
+	// identity is the session identity the server last reported (SDK-07), under mu.
+	identity *SessionIdentity
 }
 
 // Dial opens a TCP connection to addr ("host:port"). The handshake is
@@ -616,6 +620,7 @@ func (c *Client) Initialize(ctx context.Context) error {
 	if err := json.Unmarshal(raw, &res); err != nil {
 		return fmt.Errorf("aikoql: initialize response: %w", err)
 	}
+	c.rememberIdentity(raw)
 	if versionLess(parseVersion(res.ServerInfo.Version), parseVersion(MIN_SERVER_VERSION)) {
 		return &McpError{
 			Code:       "VERSION_MISMATCH",
@@ -624,6 +629,56 @@ func (c *Client) Initialize(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// SessionIdentity is the identity the server says a session runs as (SDK-07). Source is "token"
+// when the server assigned it from --tcp-token (TCP; a client cannot change it) and "client" when
+// it is the stdio caller's own. Tenant and RunID are "" when unset.
+type SessionIdentity struct {
+	AgentID string   `json:"agent_id"`
+	RunID   string   `json:"run_id"`
+	Tenant  string   `json:"tenant"`
+	Roles   []string `json:"roles"`
+	Source  string   `json:"identity_source"`
+}
+
+// decodeSessionIdentity reads the identity an initialize result (_meta.session) or a
+// session/init result (session) reports; nil when it reports none. (corpus surface identity)
+func decodeSessionIdentity(result json.RawMessage) *SessionIdentity {
+	var r struct {
+		Meta struct {
+			Session *SessionIdentity `json:"session"`
+		} `json:"_meta"`
+		Session *SessionIdentity `json:"session"`
+	}
+	if json.Unmarshal(result, &r) != nil {
+		return nil
+	}
+	if r.Session != nil {
+		return r.Session
+	}
+	return r.Meta.Session
+}
+
+// Identity is the session identity the server last reported (Initialize, SessionInit), or nil
+// before the handshake or from a server that does not report one. It makes no request.
+func (c *Client) Identity() *SessionIdentity {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.identity == nil {
+		return nil
+	}
+	id := *c.identity
+	id.Roles = append([]string(nil), id.Roles...)
+	return &id
+}
+
+// rememberIdentity keeps the identity a handshake result reports; a result reporting none keeps nothing.
+func (c *Client) rememberIdentity(result json.RawMessage) {
+	id := decodeSessionIdentity(result)
+	c.mu.Lock()
+	c.identity = id
+	c.mu.Unlock()
 }
 
 // SessionParams establishes session identity (MRFC-0040). On TCP the
@@ -638,10 +693,11 @@ type SessionParams struct {
 
 // SessionInit establishes session identity; subsequent calls inherit it.
 func (c *Client) SessionInit(ctx context.Context, p SessionParams) error {
-	_, err := c.request(ctx, "session/init", p)
+	raw, err := c.request(ctx, "session/init", p)
 	if err != nil {
 		return fmt.Errorf("aikoql: session/init: %w", err)
 	}
+	c.rememberIdentity(raw)
 	return nil
 }
 
@@ -691,9 +747,11 @@ func (c *Client) callTool(ctx context.Context, name string, arguments any) (json
 	return decodeToolEnvelope(name, raw)
 }
 
-// decodeToolEnvelope decodes the MCP tools/call envelope: the first content
-// text block carries the tool's own {ok, data, error} payload (the name is
-// only used in error text). (FuzzDecodeToolEnvelope.)
+// decodeToolEnvelope decodes the MCP tools/call result (the name is only used in error text).
+// The frame's isError decides failure, never the payload's own field names (SDK-03): a success is
+// the first text block whole; a failure is the server's {ok:false, error:{...}} envelope as an
+// *McpError, or INTERNAL when the text is not that envelope, the raw text kept either way.
+// (FuzzDecodeToolEnvelope, corpus surface tool_envelope.)
 func decodeToolEnvelope(name string, raw json.RawMessage) (json.RawMessage, error) {
 	var env struct {
 		Content []struct {
@@ -708,24 +766,23 @@ func decodeToolEnvelope(name string, raw json.RawMessage) (json.RawMessage, erro
 	if len(env.Content) > 0 {
 		text = env.Content[0].Text
 	}
-	var data struct {
-		OK    *bool           `json:"ok"`
-		Data  json.RawMessage `json:"data"`
-		Error *McpError       `json:"error"`
-	}
-	if err := json.Unmarshal([]byte(text), &data); err != nil {
-		return nil, fmt.Errorf("aikoql: %s payload: %w", name, err)
-	}
-	// Mirrors the Python SDK: an absent "ok" means success; the "data"
-	// field, when present, wraps the payload.
-	if data.OK != nil && !*data.OK {
-		if data.Error != nil {
-			return nil, fmt.Errorf("aikoql: %s: %w", name, data.Error)
+	if env.IsError {
+		var failed struct {
+			OK    *bool     `json:"ok"`
+			Error *McpError `json:"error"`
 		}
-		return nil, &McpError{Code: "INTERNAL", Message: fmt.Sprintf("tool %s failed without an error envelope", name)}
+		e := &McpError{Code: CodeInternal, Message: fmt.Sprintf("tool %s failed without an error envelope", name)}
+		if json.Unmarshal([]byte(text), &failed) == nil && failed.OK != nil && !*failed.OK && failed.Error != nil {
+			e = failed.Error
+			if e.Code == "" {
+				e.Code = CodeInternal
+			}
+		}
+		e.Raw = json.RawMessage(text)
+		return nil, fmt.Errorf("aikoql: %s: %w", name, e)
 	}
-	if len(data.Data) > 0 {
-		return data.Data, nil
+	if !json.Valid([]byte(text)) {
+		return nil, fmt.Errorf("aikoql: %s payload is not JSON", name)
 	}
 	return json.RawMessage(text), nil
 }

@@ -11,6 +11,7 @@ package aikoql
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"reflect"
 	"testing"
@@ -23,12 +24,21 @@ var corpusCaseIDs = []string{
 	"corp-r01", "corp-r02", "corp-n01",
 	"corp-s01", "corp-s02", "corp-s03",
 	"corp-c01", "corp-c02", "corp-c03", "corp-c04",
+	"corp-t01", "corp-t02", "corp-t03", "corp-t04", "corp-t05", "corp-t06",
+	"corp-t07", "corp-t08", "corp-t09", "corp-t10", "corp-t11", "corp-t12",
+	"corp-e06", "corp-k01", "corp-k02", "corp-k03", "corp-k04", "corp-k05",
+	"corp-i01", "corp-i02", "corp-i03", "corp-i04",
+	"corp-p01", "corp-p02", "corp-p03", "corp-p04", "corp-p05",
+	"corp-f01", "corp-f02", "corp-f03",
+	"corp-t13", "corp-p06", "corp-p07", "corp-p08", "corp-p09", "corp-p10", "corp-p11",
 }
 
 // The frozen §16 surfaces.
 var corpusSurfaces = map[string]bool{
 	"version": true, "rpc_error": true, "response_id": true,
 	"nonfinite": true, "notify": true, "correlation": true,
+	"tool_envelope": true, "rpc_codes": true, "identity": true,
+	"tools_page": true, "preflight": true,
 }
 
 // The §16 stream the notify verdicts run against (the Go loop's
@@ -128,6 +138,101 @@ func corpusEvaluate(surface string, input json.RawMessage) (string, error) {
 			"verdict": "yield",
 			"pair":    map[string]any{"stream_id": sid, "done": done},
 		})
+		return string(out), err
+	case "tools_page":
+		var result string
+		if err := json.Unmarshal(input, &result); err != nil {
+			return "", err
+		}
+		tools, next, err := decodeToolsPage(json.RawMessage(result))
+		if err != nil {
+			return `"malformed"`, nil
+		}
+		names := []string{}
+		schemas := []json.RawMessage{}
+		for _, t := range tools {
+			names = append(names, t.Name)
+			schemas = append(schemas, t.InputSchema)
+		}
+		var nextV any
+		if next != "" {
+			nextV = next
+		}
+		out, err := json.Marshal(map[string]any{"names": names, "next": nextV, "schemas": schemas})
+		return string(out), err
+	case "preflight":
+		var in struct {
+			Listed   []string `json:"listed"`
+			Required []string `json:"required"`
+		}
+		if err := json.Unmarshal(input, &in); err != nil {
+			return "", err
+		}
+		var listed []ToolInfo
+		for _, n := range in.Listed {
+			listed = append(listed, ToolInfo{Name: n})
+		}
+		missing := missingTools(listed, in.Required)
+		if missing == nil {
+			missing = []string{}
+		}
+		out, err := json.Marshal(missing)
+		return string(out), err
+	case "identity":
+		var result string
+		if err := json.Unmarshal(input, &result); err != nil {
+			return "", err
+		}
+		id := decodeSessionIdentity(json.RawMessage(result))
+		if id == nil {
+			return "null", nil
+		}
+		orNull := func(s string) any {
+			if s == "" {
+				return nil
+			}
+			return s
+		}
+		roles := id.Roles
+		if roles == nil {
+			roles = []string{}
+		}
+		out, err := json.Marshal(map[string]any{
+			"agent_id": id.AgentID, "run_id": orNull(id.RunID), "tenant": orNull(id.Tenant),
+			"roles": roles, "identity_source": id.Source,
+		})
+		return string(out), err
+	case "rpc_codes":
+		var frame string
+		if err := json.Unmarshal(input, &frame); err != nil {
+			return "", err
+		}
+		var resp rpcResponse
+		if err := json.Unmarshal([]byte(frame), &resp); err != nil || resp.Error == nil {
+			return `"reject"`, nil
+		}
+		me := resp.Error.mcpError()
+		out, err := json.Marshal(map[string]any{"code": me.Code, "rpc_code": me.RPCCode})
+		return string(out), err
+	case "tool_envelope":
+		var frame string
+		if err := json.Unmarshal(input, &frame); err != nil {
+			return "", err
+		}
+		data, err := decodeToolEnvelope("t", json.RawMessage(frame))
+		var me *McpError
+		switch {
+		case errors.As(err, &me):
+			out, err := json.Marshal(map[string]string{"verdict": "error", "code": me.Code})
+			return string(out), err
+		case err != nil:
+			return `{"verdict":"malformed"}`, nil
+		}
+		var v any
+		if err := json.Unmarshal(data, &v); err != nil {
+			return `{"verdict":"malformed"}`, nil
+		}
+		out, err := json.Marshal(map[string]any{"verdict": "ok", "data": v})
 		return string(out), err
 	case "correlation":
 		var pair struct {

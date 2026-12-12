@@ -7,22 +7,33 @@
 //! drift here is a client drift, not a test artifact.
 
 use aikoql_sdk::fuzz::{
-    classify_id, decode_notify, decode_response, parse_version, Corr, RpcResponse,
+    classify_id, decode_notify, decode_response, decode_session_identity, decode_tool_envelope,
+    decode_tools_page, missing_tools, parse_version, Corr, RpcResponse, ToolInfo,
 };
 use serde_json::{json, Value};
 
-const CASE_IDS: [&str; 20] = [
+const CASE_IDS: [&str; 57] = [
     "corp-v01", "corp-v02", "corp-v03", "corp-v04", "corp-v05", "corp-e01", "corp-e02", "corp-e03",
     "corp-e04", "corp-e05", "corp-r01", "corp-r02", "corp-n01", "corp-s01", "corp-s02", "corp-s03",
-    "corp-c01", "corp-c02", "corp-c03", "corp-c04",
+    "corp-c01", "corp-c02", "corp-c03", "corp-c04", "corp-t01", "corp-t02", "corp-t03", "corp-t04",
+    "corp-t05", "corp-t06", "corp-t07", "corp-t08", "corp-t09", "corp-t10", "corp-t11", "corp-t12",
+    "corp-e06", "corp-k01", "corp-k02", "corp-k03", "corp-k04", "corp-k05", "corp-i01", "corp-i02",
+    "corp-i03", "corp-i04", "corp-p01", "corp-p02", "corp-p03", "corp-p04", "corp-p05", "corp-f01",
+    "corp-f02", "corp-f03", "corp-t13", "corp-p06", "corp-p07", "corp-p08", "corp-p09", "corp-p10",
+    "corp-p11",
 ];
-const SURFACES: [&str; 6] = [
+const SURFACES: [&str; 11] = [
     "version",
     "rpc_error",
     "response_id",
     "nonfinite",
     "notify",
     "correlation",
+    "tool_envelope",
+    "rpc_codes",
+    "identity",
+    "tools_page",
+    "preflight",
 ];
 
 /// The §16 stream the notify verdicts run against (the client loop's
@@ -75,6 +86,67 @@ fn evaluate(surface: &str, input: &Value) -> Value {
             let want = input["want"].as_u64().expect("want is a number");
             let got = input["got"].as_u64().expect("got is a number");
             Value::String(corr_name(classify_id(want, got)).into())
+        }
+        "identity" => {
+            // decode_session_identity — what Client::identity returns
+            let result: Value =
+                serde_json::from_str(input.as_str().expect("result input is a string"))
+                    .expect("the result is JSON");
+            serde_json::to_value(decode_session_identity(&result)).expect("identity serializes")
+        }
+        "rpc_codes" => {
+            // decode_response — the request loop's error mapping
+            match decode_response(input.as_str().expect("frame input is a string")) {
+                Some((_, Some(e), _)) => json!({"code": e.code, "rpc_code": e.rpc_code}),
+                _ => json!("reject"),
+            }
+        }
+        "tool_envelope" => {
+            // decode_tool_envelope — the real tools/call decoder; a JSON error is malformed
+            let frame: Value =
+                serde_json::from_str(input.as_str().expect("frame input is a string"))
+                    .expect("the frame is JSON");
+            match decode_tool_envelope("t", frame) {
+                Ok(data) => json!({"verdict": "ok", "data": data}),
+                Err(aikoql_sdk::Error::Mcp(e)) => json!({"verdict": "error", "code": e.code}),
+                Err(_) => json!({"verdict": "malformed"}),
+            }
+        }
+        "tools_page" => {
+            // decode_tools_page — one page of Client::list_tools
+            let result: Value =
+                serde_json::from_str(input.as_str().expect("result input is a string"))
+                    .expect("the result is JSON");
+            match decode_tools_page(&result) {
+                Ok((tools, next)) => json!({
+                    "names": tools.iter().map(|t| t.name.clone()).collect::<Vec<_>>(),
+                    "next": next,
+                    "schemas": tools.iter().map(|t| t.input_schema.clone()).collect::<Vec<_>>(),
+                }),
+                Err(_) => json!("malformed"),
+            }
+        }
+        "preflight" => {
+            // missing_tools — Client::preflight's verdict over a listing
+            let names = |k: &str| -> Vec<String> {
+                input[k]
+                    .as_array()
+                    .expect("a names list")
+                    .iter()
+                    .map(|n| n.as_str().expect("a name").to_string())
+                    .collect()
+            };
+            let listed: Vec<ToolInfo> = names("listed")
+                .into_iter()
+                .map(|name| ToolInfo {
+                    name,
+                    description: String::new(),
+                    input_schema: Value::Null,
+                })
+                .collect();
+            let required = names("required");
+            let required: Vec<&str> = required.iter().map(String::as_str).collect();
+            json!(missing_tools(&listed, &required))
         }
         other => panic!("unknown surface {other}"),
     }
@@ -130,5 +202,70 @@ fn corpus_pin() {
             got, *want,
             "case {id} ({surface}): rust column drift — got {got}, want {want}"
         );
+    }
+}
+
+/// A seeded generator (splitmix64) of arbitrary JSON, biased toward tools/list shapes.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
+    fn json(&mut self, depth: u32) -> Value {
+        const KEYS: [&str; 6] = [
+            "tools",
+            "nextCursor",
+            "name",
+            "description",
+            "inputSchema",
+            "x",
+        ];
+        match self.below(8) {
+            0 => Value::Null,
+            1 => json!(self.below(2) == 0),
+            2 => json!(self.below(20_000) as f64 / 100.0 - 100.0),
+            3 => json!(["", "c", "health", "\u{0}", "é"][self.below(5) as usize]),
+            4 | 5 if depth > 0 => {
+                Value::Array((0..self.below(4)).map(|_| self.json(depth - 1)).collect())
+            }
+            _ if depth > 0 => {
+                let mut o = serde_json::Map::new();
+                for _ in 0..self.below(4) {
+                    let k = KEYS[self.below(6) as usize];
+                    o.insert(k.into(), self.json(depth - 1));
+                }
+                Value::Object(o)
+            }
+            _ => json!("s"),
+        }
+    }
+}
+
+/// SDK-02 robustness: any page decodes to tools with non-empty names, or to INTERNAL — never a
+/// panic and never another error.
+#[test]
+fn decode_tools_page_seeded_fuzz() {
+    let mut r = Rng(20261211);
+    for _ in 0..5000 {
+        let mut page = r.json(3);
+        if page.is_object() && r.below(2) == 0 {
+            page["tools"] = Value::Array((0..r.below(5)).map(|_| r.json(2)).collect());
+        }
+        match decode_tools_page(&page) {
+            Ok((tools, next)) => {
+                assert!(tools.iter().all(|t| !t.name.is_empty()), "{page}");
+                assert!(next.as_deref() != Some(""), "{page}");
+            }
+            Err(aikoql_sdk::Error::Mcp(e)) => assert_eq!(e.code, "INTERNAL", "{page}"),
+            Err(e) => panic!("{page}: want INTERNAL, got {e:?}"),
+        }
     }
 }

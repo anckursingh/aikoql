@@ -166,6 +166,26 @@ fn pump_native_chunks(
     );
 }
 
+/// A native call that named another tenant than its token's: ACCESS_DENIED, as REST's 403.
+fn refuse_tenant(writer: &Writer, request_id: u64, message: &str) {
+    respond(
+        writer,
+        request_id,
+        nat::ERROR,
+        &json!({"code": "ACCESS_DENIED", "message": message}),
+    );
+}
+
+/// The application code a native ERROR frame carries for a dispatch refusal, as the MCP path
+/// names it (AIKOQL-011, SDK-11): UNKNOWN_TOOL for a tool the server does not have, else the code
+/// the JSON-RPC number stands for; a number with no name stays the number.
+fn native_error_code(tool: &str, code: i64) -> String {
+    if !crate::tool_registry::is_known_tool(tool) {
+        return "UNKNOWN_TOOL".to_string(); // as the MCP dispatcher names it (dispatcher.rs)
+    }
+    crate::protocol::app_code(code).map_or_else(|| code.to_string(), str::to_string)
+}
+
 pub(crate) fn handle_native_client(
     kernel: &Arc<Kernel>,
     stream: TcpStream,
@@ -384,6 +404,18 @@ pub(crate) fn handle_native_client(
                     );
                     continue;
                 }
+                // a foreign tenant is refused first, whatever else is wrong with the call, and audited
+                if let Err(message) = crate::session::refuse_foreign_tenant(&args, &session) {
+                    audit_log(
+                        db_path.as_ref(),
+                        &session.agent_id,
+                        &tool,
+                        "denied:tenant",
+                        &format!("ACCESS_DENIED: {message}"),
+                    );
+                    refuse_tenant(&writer, header.request_id, &message);
+                    continue;
+                }
                 // AIKOQL-003: the client's own arguments, checked before the session's identity
                 if crate::tool_registry::is_known_tool(&tool) {
                     if let Err(message) = crate::tool_registry::validate_args(&tool, &args) {
@@ -396,7 +428,13 @@ pub(crate) fn handle_native_client(
                         continue;
                     }
                 }
-                let args = inject_for_session(&args, &session);
+                let args = match inject_for_session(&args, &session) {
+                    Ok(a) => a,
+                    Err(message) => {
+                        refuse_tenant(&writer, header.request_id, &message);
+                        continue;
+                    }
+                };
                 let response = match crate::tool_registry::call_tool(
                     kernel,
                     &tool,
@@ -422,13 +460,17 @@ pub(crate) fn handle_native_client(
                     }
                     Err((code, message)) => json!({
                         "ok": false,
-                        "error": {"code": code.to_string(), "message": message},
+                        "error": {"code": native_error_code(&tool, code), "message": message},
                     }),
                 };
                 respond(&writer, header.request_id, nat::EXECUTE, &response);
             }
             nat::PREPARE => {
                 let prep: J = serde_json::from_slice(&payload).unwrap_or(J::Null);
+                if let Err(message) = crate::session::refuse_foreign_tenant(&prep, &session) {
+                    refuse_tenant(&writer, header.request_id, &message);
+                    continue;
+                }
                 let query = prep
                     .get("aikoql")
                     .and_then(|v| v.as_str())
@@ -443,10 +485,16 @@ pub(crate) fn handle_native_client(
                 respond(&writer, header.request_id, nat::PREPARE, &response);
             }
             nat::QUERY => {
-                let args = inject_for_session(
+                let args = match inject_for_session(
                     &serde_json::from_slice::<J>(&payload).unwrap_or(J::Null),
                     &session,
-                );
+                ) {
+                    Ok(a) => a,
+                    Err(message) => {
+                        refuse_tenant(&writer, header.request_id, &message);
+                        continue;
+                    }
+                };
                 let query = args
                     .get("query")
                     .and_then(|q| q.as_str())
@@ -564,10 +612,16 @@ pub(crate) fn handle_native_client(
                     nat::COMMIT => "txn_commit",
                     _ => "txn_rollback",
                 };
-                let args = inject_for_session(
+                let args = match inject_for_session(
                     &serde_json::from_slice::<J>(&payload).unwrap_or(J::Null),
                     &session,
-                );
+                ) {
+                    Ok(a) => a,
+                    Err(message) => {
+                        refuse_tenant(&writer, header.request_id, &message);
+                        continue;
+                    }
+                };
                 match crate::tool_registry::call_tool(
                     kernel,
                     tool,
@@ -609,7 +663,7 @@ pub(crate) fn handle_native_client(
                         &writer,
                         header.request_id,
                         nat::ERROR,
-                        &json!({"code": code.to_string(), "message": message}),
+                        &json!({"code": native_error_code(tool, code), "message": message}),
                     ),
                 }
             }
@@ -700,5 +754,19 @@ pub(crate) fn prepare(query: &str, agent: &str, roles: &[String], tenant: Option
     {
         Ok(_) => json!({"prepared": true}),
         Err(e) => json!({"prepared": false, "error": e.to_string()}),
+    }
+}
+
+#[cfg(test)]
+mod native_error_code_tests {
+    use super::native_error_code;
+
+    /// A native dispatch refusal names its application code, as MCP does since slice A.
+    #[test]
+    fn a_native_refusal_names_its_application_code() {
+        assert_eq!(native_error_code("no_such_tool_x", -32602), "UNKNOWN_TOOL");
+        assert_eq!(native_error_code("health", -32602), "INVALID_ARGUMENT");
+        assert_eq!(native_error_code("health", -32001), "ACCESS_DENIED");
+        assert_eq!(native_error_code("health", -32099), "-32099");
     }
 }

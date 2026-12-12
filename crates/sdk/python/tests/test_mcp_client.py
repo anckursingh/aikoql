@@ -149,3 +149,22 @@ class TestStreaming:
             assert len(koids) == 50, "All results should have unique KOIDs"
         finally:
             c.close()
+
+
+def test_list_tools_and_preflight_on_a_real_server(mcp_server):
+    """SDK-02: the server's own tool list, with schemas; preflight names what is missing and
+    calls nothing."""
+    host_port, _, token = mcp_server
+    host, _, port = host_port.partition(":")
+    c = McpClient(host, int(port), token).connect()
+    try:
+        c.initialize()
+        tools = c.list_tools()
+        names = [t["name"] for t in tools]
+        assert len(names) >= 50 and len(set(names)) == len(names)
+        assert all(t["inputSchema"].get("type") == "object" and t["description"] for t in tools)
+        assert c.preflight(["health", "remember", "no_such_tool_sdk02"]) == ["no_such_tool_sdk02"]
+        ident = c.identity()
+        assert ident["identity_source"] == "token" and ident["roles"] == ["admin"]
+    finally:
+        c.close()

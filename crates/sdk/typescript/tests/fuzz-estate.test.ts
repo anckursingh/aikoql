@@ -162,13 +162,13 @@ test("the frame-cap property", async () => {
 test("the envelope property", async () => {
   await fcAssert(
     asyncProperty(jsonValue(), async (env) => {
-      // ok:true round-trips the data payload.
+      // a success round-trips the data payload whole, whatever its own fields are named.
       await withResponder(
         (req) => [
           JSON.stringify({
             id: req["id"],
             result: {
-              content: [{ text: JSON.stringify({ ok: true, data: env }) }],
+              content: [{ text: JSON.stringify(env) }],
               isError: false,
             },
           }),
@@ -183,14 +183,14 @@ test("the envelope property", async () => {
           }
         },
       );
-      // ok:false never escapes as success — the frozen INTERNAL.
+      // isError never escapes as success — INTERNAL when the text is not the error envelope.
       await withResponder(
         (req) => [
           JSON.stringify({
             id: req["id"],
             result: {
               content: [{ text: JSON.stringify({ ok: false, data: env }) }],
-              isError: false,
+              isError: true,
             },
           }),
         ],

@@ -3,6 +3,7 @@
 Talks to a aikoql server over TCP. No native dependencies.
 """
 
+import itertools
 import json
 import socket
 import ssl
@@ -67,7 +68,23 @@ class McpError(Exception):
         self.suggestion = suggestion
         # MRFC-0080 R4d: the leader's client address on a NOT_LEADER refusal
         self.leader = leader
+        # SDK-11: the JSON-RPC error number of a protocol-level refusal; 0 for a tool failure
+        self.rpc_code = 0
         super().__init__(f"[{code}] {message}")
+
+    @classmethod
+    def from_rpc_error(cls, err: dict) -> "McpError":
+        """A JSON-RPC error frame's ``error`` object as McpError (SDK-11): the application code is
+        ``data.code`` when the server names one, else the code as sent; ``rpc_code`` keeps the
+        protocol number (0 when the code is not a number)."""
+        code = err.get("code", "INTERNAL")
+        data = err.get("data")
+        app = data.get("code") if isinstance(data, dict) else None
+        e = cls(code=app if isinstance(app, str) and app else code,
+                message=err.get("message", str(err)))
+        if isinstance(code, int) and not isinstance(code, bool):
+            e.rpc_code = code
+        return e
 
     @classmethod
     def from_response(cls, err: dict) -> "McpError":
@@ -131,6 +148,87 @@ class Transaction:
         return result
 
 
+# Bounds one listing: a server that never stops sending new cursors gets INTERNAL, not unbounded
+# work (SDK-02).
+MAX_TOOL_PAGES = 256
+
+
+def decode_tools_page(result: dict):
+    """One MCP tools/list result page (SDK-02): ``(tools, next_cursor)`` — each tool a dict with
+    name, description and inputSchema (an entry without a string name is skipped); next_cursor
+    is None on the last page. A page without a tools list raises McpError INTERNAL."""
+    tools = result.get("tools") if isinstance(result, dict) else None
+    if not isinstance(tools, list):
+        raise McpError("INTERNAL", "tools/list answered without a tools list")
+    nxt = result.get("nextCursor")
+    if nxt is not None and not isinstance(nxt, str):
+        # a cursor that is not a string is malformed: ending the listing there would hide tools
+        raise McpError("INTERNAL", "tools/list answered with a nextCursor that is not a string")
+    page = [
+        {"name": t["name"],
+         "description": t["description"] if isinstance(t.get("description"), str) else "",
+         "inputSchema": t["inputSchema"] if "inputSchema" in t else {}}
+        for t in tools
+        if isinstance(t, dict) and isinstance(t.get("name"), str) and t["name"]
+    ]
+    return page, (nxt or None)
+
+
+def missing_tools(listed, required):
+    """The names in ``required`` the listing lacks, in the order asked, each once."""
+    have = {t["name"] for t in listed}
+    missing = []
+    for name in required:
+        if name not in have:
+            missing.append(name)
+            have.add(name)  # each name once
+    return missing
+
+
+def decode_session_identity(result: dict) -> Optional[dict]:
+    """The session identity an initialize result (``_meta.session``) or a session/init result
+    (``session``) reports — agent_id, run_id, tenant, roles, identity_source (SDK-07); None when
+    it reports none."""
+    if not isinstance(result, dict):
+        return None
+    s = result.get("session")
+    if not isinstance(s, dict):
+        meta = result.get("_meta")
+        s = meta.get("session") if isinstance(meta, dict) else None
+    if not isinstance(s, dict):
+        return None
+    return {
+        "agent_id": s.get("agent_id", ""),
+        "run_id": s.get("run_id"),
+        "tenant": s.get("tenant"),
+        "roles": list(s.get("roles") or []),
+        "identity_source": s.get("identity_source", ""),
+    }
+
+
+def decode_tool_envelope(result: dict, name: str = "t"):
+    """The tools/call result frame's payload. The frame's isError decides failure, never the
+    payload's own field names (SDK-03): a success is the first text block whole; a failure is the
+    server's {ok: false, error: {...}} envelope as McpError, or INTERNAL when the text is not that
+    envelope. The failed answer's text is kept as ``McpError.raw``."""
+    content = result.get("content") or [{}]
+    text = content[0].get("text", "")
+    if result.get("isError") is True:
+        try:
+            body = json.loads(text)
+        except ValueError:
+            body = None
+        err = body.get("error") if isinstance(body, dict) and body.get("ok") is False else None
+        if isinstance(err, dict):
+            e = McpError.from_response(err)
+            e.code = e.code or "INTERNAL"
+        else:
+            e = McpError("INTERNAL", f"tool {name} failed without an error envelope")
+        e.raw = text
+        raise e
+    return json.loads(text)
+
+
 class McpClient:
     """JSON-RPC 2.0 client for aikoql over TCP."""
 
@@ -138,6 +236,8 @@ class McpClient:
                  tls: Optional[ssl.SSLContext] = None):
         self.host = host
         self.port = port
+        # SDK-07: the session identity the server last reported (initialize, session_init)
+        self._identity: Optional[dict] = None
         # P3-M1 servers require a --tcp-token: it rides initialize params.
         self.token = token
         # A server started with --tls-cert/--tls-key: the context's trust
@@ -247,11 +347,7 @@ class McpClient:
         self._send(req)
         resp = self._recv_response(self._next_id, timeout)
         if "error" in resp:
-            err = resp["error"]
-            raise McpError(
-                code=err.get("code", "INTERNAL"),
-                message=err.get("message", str(err)),
-            )
+            raise McpError.from_rpc_error(resp["error"])
         return resp.get("result", resp)
 
     @staticmethod
@@ -341,7 +437,38 @@ class McpClient:
                 retryable=False,
                 suggestion="Upgrade the aikoql server to a supported version",
             )
+        self._identity = decode_session_identity(result)
         return result
+
+    def list_tools(self) -> list:
+        """Every tool the server lists for this session, following nextCursor (SDK-02). A server
+        without tools/list raises McpError with ``rpc_code`` -32601, never an empty list. On a
+        server running the core tool profile, a tool outside the listed groups is not listed."""
+        tools, seen, cursor = [], set(), None
+        for pages in itertools.count(1):
+            page, nxt = decode_tools_page(
+                self._rpc("tools/list", {"cursor": cursor} if cursor else None))
+            tools.extend(page)
+            if nxt is None:
+                return tools
+            if nxt in seen:
+                raise McpError("INTERNAL", f"tools/list repeated the cursor {nxt!r}")
+            if pages >= MAX_TOOL_PAGES:
+                raise McpError("INTERNAL", f"tools/list sent more than {MAX_TOOL_PAGES} pages")
+            seen.add(nxt)
+            cursor = nxt
+
+    def preflight(self, required) -> list:
+        """The names in ``required`` the server does not list; empty when all are there. Calls
+        none of them (SDK-02)."""
+        return missing_tools(self.list_tools(), required)
+
+    def identity(self) -> Optional[dict]:
+        """The session identity the server last reported (initialize, session_init): agent_id,
+        run_id, tenant, roles and identity_source — "token" when the server assigned it from
+        --tcp-token (TCP; a client cannot change it), "client" when it is the stdio caller's own.
+        None before the handshake. Makes no request (SDK-07)."""
+        return None if self._identity is None else dict(self._identity, roles=list(self._identity["roles"]))
 
     def session_init(self, agent_id: Optional[str] = None, run_id: Optional[str] = None,
                      tenant: Optional[str] = None, roles: Optional[List[str]] = None):
@@ -359,7 +486,9 @@ class McpClient:
             params["tenant"] = tenant
         if roles:
             params["roles"] = roles
-        return self._rpc("session/init", params)
+        result = self._rpc("session/init", params)
+        self._identity = decode_session_identity(result)
+        return result
 
     def call_tool(self, name: str, arguments: Optional[dict] = None) -> dict:
         """Call an MCP tool. Returns the parsed data payload.
@@ -388,13 +517,7 @@ class McpClient:
         params: Dict[str, Any] = {"name": name}
         if arguments:
             params["arguments"] = arguments
-        result = self._rpc("tools/call", params)
-        # Unwrap MCP content envelope.
-        text = result.get("content", [{}])[0].get("text", "{}")
-        data = json.loads(text)
-        if not data.get("ok", True):
-            raise McpError.from_response(data.get("error", {}))
-        return data.get("data", data)
+        return decode_tool_envelope(self._rpc("tools/call", params), name)
 
     # -- Tool wrappers (high-level API) ---------------------------------
 

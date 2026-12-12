@@ -33,11 +33,28 @@ pub struct RpcResponse {
 pub struct RpcError {
     pub code: Value,
     pub message: String,
+    #[serde(default)]
+    pub data: Option<Value>,
 }
 
 impl RpcError {
     pub(crate) fn mcp_error(self) -> McpError {
-        map_rpc_error(&self.code, &self.message)
+        let mut e = map_rpc_error(&self.code, &self.message);
+        // SDK-11: the protocol number is kept; a server that names the application code
+        // (data.code) is believed over the number
+        if let Some(n) = self.code.as_i64().and_then(|n| i32::try_from(n).ok()) {
+            e.rpc_code = n;
+        }
+        if let Some(app) = self
+            .data
+            .as_ref()
+            .and_then(|d| d.get("code"))
+            .and_then(Value::as_str)
+            .filter(|c| !c.is_empty())
+        {
+            e.code = app.to_string();
+        }
+        e
     }
 }
 
@@ -72,6 +89,8 @@ pub fn map_rpc_error(code: &Value, message: &str) -> McpError {
         retryable: false,
         suggestion: String::new(),
         leader: None,
+        raw: None,
+        rpc_code: 0,
     }
 }
 
@@ -149,6 +168,8 @@ pub fn map_native_error(payload: &[u8]) -> McpError {
         retryable: false,
         suggestion: String::new(),
         leader: None,
+        raw: None,
+        rpc_code: 0,
     }
 }
 
@@ -490,4 +511,161 @@ pub fn check_auth_frame(data: &[u8]) {
             (*want_code, *want_msg)
         );
     }
+}
+
+/// The tools/call result frame's payload (`name` is only used in error text). The frame's
+/// isError decides failure, never the payload's own field names (SDK-03): a success is the first
+/// text block whole; a failure is the server's {ok: false, error: {...}} envelope as
+/// `Error::Mcp`, or INTERNAL when the text is not that envelope, the raw text kept either way.
+pub fn decode_tool_envelope(name: &str, raw: Value) -> Result<Value, crate::error::Error> {
+    use crate::error::Error;
+    let env: ToolEnvelope = serde_json::from_value(raw).map_err(Error::Json)?;
+    let text = env
+        .content
+        .first()
+        .map(|c| c.text.clone())
+        .unwrap_or_default();
+    if env.is_error {
+        let mut e = serde_json::from_str::<ToolFailure>(&text)
+            .ok()
+            .filter(|f| f.ok == Some(false))
+            .and_then(|f| f.error)
+            .unwrap_or_else(|| {
+                McpError::internal(format!("tool {name} failed without an error envelope"))
+            });
+        if e.code.is_empty() {
+            e.code = "INTERNAL".into();
+        }
+        e.raw = Some(text.into());
+        return Err(Error::Mcp(e));
+    }
+    serde_json::from_str(&text).map_err(Error::Json)
+}
+
+#[derive(Deserialize)]
+struct ToolEnvelope {
+    #[serde(default)]
+    content: Vec<ToolContent>,
+    #[serde(default, rename = "isError")]
+    is_error: bool,
+}
+
+#[derive(Deserialize)]
+struct ToolContent {
+    #[serde(default)]
+    text: String,
+}
+
+#[derive(Deserialize)]
+struct ToolFailure {
+    #[serde(default)]
+    ok: Option<bool>,
+    #[serde(default)]
+    error: Option<McpError>,
+}
+
+/// The identity the server says a session runs as (SDK-07). `identity_source` is "token" when the
+/// server assigned it from --tcp-token (TCP; a client cannot change it) and "client" when it is
+/// the stdio caller's own.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, Deserialize)]
+pub struct SessionIdentity {
+    pub agent_id: String,
+    pub run_id: Option<String>,
+    pub tenant: Option<String>,
+    pub roles: Vec<String>,
+    pub identity_source: String,
+}
+
+/// The session identity an initialize result (`_meta.session`) or a session/init result
+/// (`session`) reports; None when it reports none. (corpus surface identity)
+pub fn decode_session_identity(result: &Value) -> Option<SessionIdentity> {
+    let s = match result.get("session") {
+        Some(s @ Value::Object(_)) => s,
+        _ => result.get("_meta")?.get("session")?,
+    };
+    let s = s.as_object()?;
+    let text = |k: &str| s.get(k).and_then(Value::as_str).map(str::to_string);
+    Some(SessionIdentity {
+        agent_id: text("agent_id").unwrap_or_default(),
+        run_id: text("run_id"),
+        tenant: text("tenant"),
+        roles: s
+            .get("roles")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(|r| r.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        identity_source: text("identity_source").unwrap_or_default(),
+    })
+}
+
+/// Bounds one listing: a server that never stops sending new cursors gets INTERNAL, not unbounded
+/// work (SDK-02).
+pub const MAX_TOOL_PAGES: usize = 256;
+
+/// One tool as the server lists it (SDK-02): its name, description and input JSON Schema.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, Deserialize)]
+pub struct ToolInfo {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default, rename = "inputSchema")]
+    pub input_schema: Value,
+}
+
+/// One tools/list result: its tools (an entry without a name is skipped) and the cursor of the
+/// next page (None on the last). (corpus surface tools_page)
+pub fn decode_tools_page(
+    result: &Value,
+) -> Result<(Vec<ToolInfo>, Option<String>), crate::error::Error> {
+    let Some(list) = result.get("tools").and_then(Value::as_array) else {
+        return Err(crate::error::Error::Mcp(McpError::internal(
+            "tools/list answered without a tools list".into(),
+        )));
+    };
+    let tools = list
+        .iter()
+        .filter_map(|t| {
+            let name = t.get("name")?.as_str().filter(|n| !n.is_empty())?;
+            Some(ToolInfo {
+                name: name.to_string(),
+                description: t
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                input_schema: t
+                    .get("inputSchema")
+                    .cloned()
+                    .unwrap_or_else(|| Value::Object(Default::default())),
+            })
+        })
+        .collect();
+    let next = match result.get("nextCursor") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(c)) => Some(c.clone()).filter(|c| !c.is_empty()),
+        // a cursor that is not a string is malformed: ending the listing there would hide tools
+        Some(_) => {
+            return Err(crate::error::Error::Mcp(McpError::internal(
+                "tools/list answered with a nextCursor that is not a string".into(),
+            )))
+        }
+    };
+    Ok((tools, next))
+}
+
+/// The names in `required` that `listed` lacks, in the order given, each once. (corpus surface
+/// preflight)
+pub fn missing_tools(listed: &[ToolInfo], required: &[&str]) -> Vec<String> {
+    let mut have: std::collections::HashSet<&str> =
+        listed.iter().map(|t| t.name.as_str()).collect();
+    // insert() is true only for a name not yet seen: absent, and named once
+    required
+        .iter()
+        .filter(|n| have.insert(n))
+        .map(|n| n.to_string())
+        .collect()
 }

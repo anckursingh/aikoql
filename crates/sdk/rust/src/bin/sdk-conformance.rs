@@ -99,13 +99,14 @@ fn json_eq(a: &Value, b: &Value) -> bool {
     }
 }
 
-fn map_code(code: &str) -> String {
+fn map_code(e: &aikoql_sdk::McpError) -> String {
     // Wire surfaces → SDK-012 codes: the server's -32001 token rejection
-    // is AUTHENTICATION_FAILED to the caller.
-    if code == "-32001" {
+    // is AUTHENTICATION_FAILED to the caller — by its protocol number, kept beside data.code
+    // (SDK-11), as the Go and Java runners read it.
+    if e.code == "-32001" || e.rpc_code == -32001 {
         "AUTHENTICATION_FAILED".into()
     } else {
-        code.into()
+        e.code.clone()
     }
 }
 
@@ -421,7 +422,7 @@ impl Runner {
             match self.run_op(op).await {
                 Err(e) => {
                     let code = match &e {
-                        Error::Mcp(m) => map_code(&m.code),
+                        Error::Mcp(m) => map_code(m),
                         other => format!("{other:?}"),
                     };
                     if expect == code {

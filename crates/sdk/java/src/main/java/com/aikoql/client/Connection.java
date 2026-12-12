@@ -1,10 +1,13 @@
 package com.aikoql.client;
 
 import java.security.SecureRandom;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.locks.ReentrantLock;
 
 // One MCP JSON-RPC session to an aikoql server: newline frames, id
@@ -37,6 +40,8 @@ public final class Connection implements AutoCloseable {
      * always under {@code lock}. */
     Transport transport;
     final ReentrantLock lock = new ReentrantLock();
+    /** SDK-07: the session identity the server last reported (initialize, sessionInit). */
+    private volatile SessionIdentity identity;
     private int nextId;
     private boolean closed;
     private String token;
@@ -205,6 +210,92 @@ public final class Connection implements AutoCloseable {
         if (versionLess(parseVersion(server), parseVersion(AikoqlClient.MIN_SERVER_VERSION))) {
             throw AikoqlException.versionMismatch(server);
         }
+        identity = decodeSessionIdentity(raw);
+    }
+
+    /** Every tool the server lists for this session, following nextCursor (SDK-02). A server
+     * without tools/list throws AikoqlException with rpc code -32601, never an empty list. On a
+     * server running the core tool profile, a tool outside the listed groups is not listed. */
+    public List<ToolInfo> listTools(Deadline dl) throws AikoqlException {
+        List<ToolInfo> tools = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        String cursor = null;
+        lock.lock();
+        try {
+            for (int pages = 1; ; pages++) {
+                ToolsPage page = decodeToolsPage(
+                        request("tools/list", cursor == null ? null : Map.of("cursor", cursor), dl));
+                tools.addAll(page.tools());
+                if (page.next() == null) return List.copyOf(tools);
+                if (!seen.add(page.next())) {
+                    throw new AikoqlException("INTERNAL",
+                            "tools/list repeated the cursor \"" + page.next() + "\"");
+                }
+                if (pages >= MAX_TOOL_PAGES) {
+                    throw new AikoqlException("INTERNAL",
+                            "tools/list sent more than " + MAX_TOOL_PAGES + " pages");
+                }
+                cursor = page.next();
+            }
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** The names in {@code required} the server does not list; empty when all are there. Calls
+     * none of them (SDK-02). */
+    public List<String> preflight(List<String> required, Deadline dl) throws AikoqlException {
+        return missingTools(listTools(dl), required);
+    }
+
+    /** Bounds one listing: a server that never stops sending new cursors gets INTERNAL, not
+     * unbounded work (SDK-02). */
+    static final int MAX_TOOL_PAGES = 256;
+
+    /** One tools/list result page: its tools and the next page's cursor (null on the last). */
+    record ToolsPage(List<ToolInfo> tools, String next) {}
+
+    /** One MCP tools/list result page (an entry without a string name is skipped); a page
+     * without a tools array throws INTERNAL. (corpus surface tools_page) */
+    static ToolsPage decodeToolsPage(Json.Value result) throws AikoqlException {
+        if (!(Json.dotGet(result, "tools") instanceof Json.Arr list)) {
+            throw new AikoqlException("INTERNAL", "tools/list answered without a tools list");
+        }
+        List<ToolInfo> tools = new ArrayList<>();
+        for (Json.Value t : list.items) {
+            if (!(t instanceof Json.Obj o) || !(o.fields.get("name") instanceof Json.Str name)
+                    || name.v().isEmpty()) {
+                continue;
+            }
+            Json.Value schema = o.fields.get("inputSchema");
+            tools.add(new ToolInfo(name.v(), text(o, "description", ""),
+                    schema == null ? Json.parse("{}") : schema));
+        }
+        Json.Value cursor = Json.dotGet(result, "nextCursor");
+        if (cursor != null && !(cursor instanceof Json.Null) && !(cursor instanceof Json.Str)) {
+            // a cursor that is not a string is malformed: ending the listing there would hide tools
+            throw new AikoqlException("INTERNAL",
+                    "tools/list answered with a nextCursor that is not a string");
+        }
+        String next = cursor instanceof Json.Str c && !c.v().isEmpty() ? c.v() : null;
+        return new ToolsPage(List.copyOf(tools), next);
+    }
+
+    /** The names in {@code required} the listing lacks, in the order asked, each once. */
+    static List<String> missingTools(List<ToolInfo> listed, List<String> required) {
+        Set<String> have = new HashSet<>();
+        for (ToolInfo t : listed) have.add(t.name());
+        List<String> missing = new ArrayList<>();
+        for (String name : required) {
+            if (have.add(name)) missing.add(name); // absent: name it, once
+        }
+        return List.copyOf(missing);
+    }
+
+    /** The session identity the server last reported (initialize, sessionInit); null before the
+     * handshake. Makes no request (SDK-07). */
+    public SessionIdentity identity() {
+        return identity;
     }
 
     /** Establishes session identity (MRFC-0040); subsequent calls inherit
@@ -219,7 +310,7 @@ public final class Connection implements AutoCloseable {
         if (roles != null) args.put("roles", roles);
         lock.lock();
         try {
-            request("session/init", args, dl);
+            identity = decodeSessionIdentity(request("session/init", args, dl));
         } finally {
             lock.unlock();
         }
@@ -274,22 +365,45 @@ public final class Connection implements AutoCloseable {
         return decodeToolEnvelope(name, raw);
     }
 
-    /** The pure tools/call envelope decode: the inner text payload out of
-     * the result frame. Mirrors the Python SDK: an absent "ok" means
-     * success; the "data" field, when present, wraps the payload; ok:false
-     * throws the mapped error. */
+    /** The session identity an initialize result (_meta.session) or a session/init result
+     * (session) reports; null when it reports none. (corpus surface identity) */
+    static SessionIdentity decodeSessionIdentity(Json.Value result) {
+        Json.Value s = Json.dotGet(result, "session");
+        if (!(s instanceof Json.Obj)) s = Json.dotGet(result, "_meta.session");
+        if (!(s instanceof Json.Obj o)) return null;
+        List<String> roles = new ArrayList<>();
+        if (o.fields.get("roles") instanceof Json.Arr a) {
+            for (Json.Value r : a.items) {
+                if (r instanceof Json.Str str) roles.add(str.v());
+            }
+        }
+        return new SessionIdentity(
+                text(o, "agent_id", ""), text(o, "run_id", null), text(o, "tenant", null),
+                List.copyOf(roles), text(o, "identity_source", ""));
+    }
+
+    private static String text(Json.Obj o, String key, String absent) {
+        return o.fields.get(key) instanceof Json.Str s ? s.v() : absent;
+    }
+
+    /** The pure tools/call envelope decode. The frame's isError decides failure, never the
+     * payload's own field names (SDK-03): a success is the first text block whole; a failure is
+     * the server's {ok:false, error:{...}} envelope as the mapped error, or INTERNAL when the text
+     * is not that envelope, the raw text kept either way. */
     static Json.Value decodeToolEnvelope(String toolName, Json.Value raw)
             throws AikoqlException {
-        String text = Json.jsonStr(Json.dotGet(raw, "content.0.text"));
-        Json.Value payload;
-        try {
-            payload = Json.parse(text);
-        } catch (AikoqlException e) {
-            throw AikoqlException.json(e.getMessage());
-        }
-        Json.Value ok = Json.dotGet(payload, "ok");
-        if (ok instanceof Json.Bool b && !b.v()) {
-            Json.Value err = Json.dotGet(payload, "error");
+        Json.Value block = Json.dotGet(raw, "content.0.text");
+        String text = block == null ? "" : Json.jsonStr(block);
+        if (Json.dotGet(raw, "isError") instanceof Json.Bool flag && flag.v()) {
+            Json.Value err = null;
+            try {
+                Json.Value body = Json.parse(text);
+                if (Json.dotGet(body, "ok") instanceof Json.Bool ok && !ok.v()) {
+                    err = Json.dotGet(body, "error");
+                }
+            } catch (AikoqlException notJson) {
+                // not the error envelope: an INTERNAL failure below
+            }
             if (err instanceof Json.Obj o) {
                 String code = Json.jsonStr(o.fields.get("code"));
                 if (code.isEmpty()) code = "INTERNAL";
@@ -299,14 +413,17 @@ public final class Connection implements AutoCloseable {
                 String suggestion = Json.jsonStr(o.fields.get("suggestion"));
                 String leader = Json.jsonStr(o.fields.get("leader"));
                 throw new AikoqlException(code, message, retryable, suggestion, null,
-                        leader.isEmpty() ? null : leader);
+                        leader.isEmpty() ? null : leader).withRaw(text);
             }
             throw new AikoqlException(
-                    "INTERNAL", "tool " + toolName + " failed without an error envelope");
+                    "INTERNAL", "tool " + toolName + " failed without an error envelope")
+                    .withRaw(text);
         }
-        Json.Value data = Json.dotGet(payload, "data");
-        if (data != null) return data;
-        return payload;
+        try {
+            return Json.parse(text);
+        } catch (AikoqlException e) {
+            throw AikoqlException.json(e.getMessage());
+        }
     }
 
     /** Runs a streaming query. Yields the response frame (the first data

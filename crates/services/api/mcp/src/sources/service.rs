@@ -674,12 +674,20 @@ mod tests {
                     trust_mode: TrustMode::Tcp,
                     ..Default::default()
                 };
-                let args = inject_for_session(&args, &session);
+                let args = inject_for_session(&args, &session).unwrap();
                 crate::tool_registry::call_tool(&k, tool, &args, "x", &mut session, None, &txns)
             };
-            // the call names another tenant: the session's tenant must win
-            let discover = json!({"source": "crm", "mode": "profile", "tenant": "globex"});
-            let profiles = json!({"source": "crm", "tenant": "globex"});
+            // naming another tenant over the network is refused, never answered in the session's
+            let named = json!({"source": "crm", "tenant": "globex"});
+            let tcp = McpSession {
+                tenant: Some("acme".into()),
+                trust_mode: TrustMode::Tcp,
+                ..Default::default()
+            };
+            assert!(inject_for_session(&named, &tcp).is_err());
+            // the session's tenant applies
+            let discover = json!({"source": "crm", "mode": "profile"});
+            let profiles = json!({"source": "crm"});
             for (tool, args) in [
                 ("discover_source", &discover),
                 ("source_profiles", &profiles),

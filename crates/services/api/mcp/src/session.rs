@@ -224,6 +224,22 @@ impl Default for McpSession {
         }
     }
 }
+/// SDK-07: the identity a session runs as, and where it came from — "token" when the server
+/// assigned it from --tcp-token (a client cannot change it), "client" when it is the stdio
+/// caller's own. initialize (`_meta.session`) and session/init (`session`) both report it.
+pub(crate) fn identity_json(session: &McpSession) -> J {
+    json!({
+        "agent_id": session.agent_id,
+        "run_id": session.run_id,
+        "tenant": session.tenant,
+        "roles": session.roles,
+        "identity_source": match session.trust_mode {
+            TrustMode::Tcp => "token",
+            TrustMode::Stdio => "client",
+        },
+    })
+}
+
 pub(crate) fn tool_session_init(args: &J, session: &mut McpSession) -> Result<J, String> {
     reject_empty_tenant(args)?;
     if session.trust_mode == TrustMode::Tcp {
@@ -242,12 +258,7 @@ pub(crate) fn tool_session_init(args: &J, session: &mut McpSession) -> Result<J,
             .and_then(|v| v.as_str())
             .map(String::from);
         return Ok(json!({
-            "session": {
-                "agent_id": session.agent_id,
-                "run_id": session.run_id,
-                "tenant": session.tenant,
-                "roles": session.roles,
-            },
+            "session": identity_json(session),
             "established": true,
             "note": "TCP identity is server-assigned by --tcp-token; only run_id is per-session."
         }));
@@ -277,12 +288,7 @@ pub(crate) fn tool_session_init(args: &J, session: &mut McpSession) -> Result<J,
         // justified: absent roles param → empty role list
         .unwrap_or_default();
     Ok(json!({
-        "session": {
-            "agent_id": session.agent_id,
-            "run_id": session.run_id,
-            "tenant": session.tenant,
-            "roles": session.roles,
-        },
+        "session": identity_json(session),
         "established": true,
         "note": "Session identity established. Subsequent tool calls in this connection inherit this context."
     }))
@@ -365,12 +371,53 @@ pub(crate) fn inject_session_forced(args: &J, session: &McpSession) -> J {
     a
 }
 
-/// Dispatch on trust mode: stdio fills-if-absent, TCP forces.
-pub(crate) fn inject_for_session(args: &J, session: &McpSession) -> J {
+/// Dispatch on trust mode: stdio fills-if-absent, TCP forces. A network call that names a tenant
+/// other than its token's (in its arguments or any batch operation) is refused, never silently
+/// answered in the token's tenant: the Err is the refusal message (ACCESS_DENIED, as REST's 403).
+pub(crate) fn inject_for_session(args: &J, session: &McpSession) -> Result<J, String> {
     match session.trust_mode {
-        TrustMode::Stdio => inject_session(args, session),
-        TrustMode::Tcp => inject_session_forced(args, session),
+        TrustMode::Stdio => Ok(inject_session(args, session)),
+        TrustMode::Tcp => {
+            refuse_foreign_tenant(args, session)?;
+            Ok(inject_session_forced(args, session))
+        }
     }
+}
+
+/// The refusal for a network call naming another tenant than its token's (in its arguments, a
+/// batch operation or a txn_stage op); stdio is never refused. Callers that do not inject
+/// identity (resources/read, prompts/get, native PREPARE) and tools/call, before it validates
+/// arguments, check this first.
+pub(crate) fn refuse_foreign_tenant(args: &J, session: &McpSession) -> Result<(), String> {
+    if session.trust_mode != TrustMode::Tcp {
+        return Ok(());
+    }
+    match foreign_tenant(args, session) {
+        Some(named) => Err(format!(
+            "tenant {named}: a network session runs in its token's tenant; \
+             name no tenant, or the token's own"
+        )),
+        None => Ok(()),
+    }
+}
+
+/// The tenant a network call names that is not its token's (any non-null `tenant` other than the
+/// session's, in the arguments, a batch operation or a txn_stage `op`), as the caller wrote it,
+/// cut to 64 chars. Depth is bounded by serde_json's nesting limit (128).
+fn foreign_tenant(args: &J, session: &McpSession) -> Option<String> {
+    if let Some(t) = args.get("tenant").filter(|t| !t.is_null()) {
+        if t.as_str().is_none() || t.as_str() != session.tenant.as_deref() {
+            return Some(t.to_string().chars().take(64).collect());
+        }
+    }
+    if let Some(op) = args.get("op").filter(|op| op.is_object()) {
+        if let Some(named) = foreign_tenant(op, session) {
+            return Some(named);
+        }
+    }
+    args.get("operations")
+        .and_then(J::as_array)
+        .and_then(|ops| ops.iter().find_map(|op| foreign_tenant(op, session)))
 }
 
 /// Is the caller the platform's own view: an admin, or the local operator (no roles, and not a
@@ -696,8 +743,62 @@ mod tests {
         assert!(f.get("tenant").is_none());
         // Stdio keeps fill-if-absent behavior.
         s.trust_mode = TrustMode::Stdio;
-        let f = inject_for_session(&args, &s);
+        let f = inject_for_session(&args, &s).unwrap();
         assert_eq!(f["subject"], "mallory");
+    }
+
+    /// A network call naming another tenant than its token's is refused, in its arguments and in
+    /// any batch operation; naming its own tenant, or none, goes through; stdio is unchanged.
+    #[test]
+    fn a_network_call_naming_another_tenant_is_refused() {
+        let mut s = McpSession {
+            trust_mode: TrustMode::Tcp,
+            tool_groups: Default::default(),
+            agent_id: "tcp-agent".into(),
+            tenant: Some("acme".into()),
+            roles: vec!["editor".into()],
+            ..Default::default()
+        };
+        assert!(inject_for_session(&json!({"tenant": "other"}), &s).is_err());
+        assert!(inject_for_session(&json!({"tenant": 7}), &s).is_err());
+        assert!(inject_for_session(
+            &json!({"operations": [{"op": "get", "koid": "k"}, {"op": "get", "tenant": "other"}]}),
+            &s
+        )
+        .is_err());
+        // a txn_stage op carries its own arguments
+        assert!(inject_for_session(
+            &json!({"txn_id": "t", "op": {"action": "create", "tenant": "other"}}),
+            &s
+        )
+        .is_err());
+        assert_eq!(
+            inject_for_session(&json!({"tenant": "acme"}), &s).unwrap()["tenant"],
+            "acme"
+        );
+        assert_eq!(
+            inject_for_session(&json!({}), &s).unwrap()["tenant"],
+            "acme"
+        );
+        assert_eq!(
+            inject_for_session(&json!({"tenant": null}), &s).unwrap()["tenant"],
+            "acme"
+        );
+        let refused = inject_for_session(&json!({"tenant": "other"}), &s).unwrap_err();
+        assert!(
+            !refused.contains("acme"),
+            "the refusal names no tenant but the caller's own: {refused}"
+        );
+        // a token without a tenant: naming one is refused too (it would be stripped, unscoped)
+        s.tenant = None;
+        assert!(inject_for_session(&json!({"tenant": "acme"}), &s).is_err());
+        assert!(inject_for_session(&json!({}), &s).is_ok());
+        // stdio: the caller's own process, its tenant argument is its choice
+        s.trust_mode = TrustMode::Stdio;
+        assert_eq!(
+            inject_for_session(&json!({"tenant": "other"}), &s).unwrap()["tenant"],
+            "other"
+        );
     }
 
     #[test]
@@ -716,7 +817,7 @@ mod tests {
             json!({"confine_paths": "no"}),
         ] {
             assert_eq!(
-                inject_for_session(&sent, &s)["confine_paths"],
+                inject_for_session(&sent, &s).unwrap()["confine_paths"],
                 json!(true),
                 "{sent}"
             );
@@ -724,6 +825,7 @@ mod tests {
         // the local stdio process is its own trust boundary: nothing is added
         s.trust_mode = TrustMode::Stdio;
         assert!(inject_for_session(&json!({}), &s)
+            .unwrap()
             .get("confine_paths")
             .is_none());
     }

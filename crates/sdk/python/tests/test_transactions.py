@@ -17,7 +17,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent.parent / "python"))
 from aikoql import McpClient, McpError, Transaction
 
-from scripted import ScriptedServer
+from scripted import ScriptedServer, tool_result
 
 
 def _client(port):
@@ -25,9 +25,7 @@ def _client(port):
 
 
 def _envelope(rid, data):
-    text = json.dumps({"ok": True, "data": data})
-    return {"jsonrpc": "2.0", "id": rid,
-            "result": {"content": [{"type": "text", "text": text}]}}
+    return {"jsonrpc": "2.0", "id": rid, "result": tool_result({"ok": True, "data": data})}
 
 
 def _responder():
