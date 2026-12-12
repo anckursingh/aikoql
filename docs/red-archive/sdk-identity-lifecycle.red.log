@@ -5,13 +5,30 @@
 --- FAIL: TestIdentityFollowsEveryHandshakeAndAFailedOneClearsIt (0.00s)
     identity_lifecycle_test.go:101: a failed initialize: identity &{AgentID:old RunID: Tenant:A Roles:[viewer] Source:token}, want <nil>
 FAIL
-FAIL	github.com/anckursingh/aikoql/crates/sdk/go	0.162s
+FAIL	github.com/anckursingh/aikoql/crates/sdk/go	0.133s
 FAIL
-error: unexpected argument 'leader' found
 
-Usage: cargo test [OPTIONS] [TESTNAME] [-- [ARGS]...]
+running 3 tests
+. 1/3
+client::tests::identity_follows_every_handshake_and_a_failed_one_clears_it --- FAILED
+.
+failures:
 
-For more information, try '--help'.
+---- client::tests::identity_follows_every_handshake_and_a_failed_one_clears_it stdout ----
+
+thread 'client::tests::identity_follows_every_handshake_and_a_failed_one_clears_it' (42397504) panicked at crates/sdk/rust/src/client.rs:1521:9:
+assertion `left == right` failed: a failed initialize clears the identity
+  left: Some(SessionIdentity { agent_id: "tok", run_id: Some("r3"), tenant: Some("A"), roles: ["viewer"], identity_source: "token" })
+ right: None
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    client::tests::identity_follows_every_handshake_and_a_failed_one_clears_it
+
+test result: FAILED. 2 passed; 1 failed; 0 ignored; 0 measured; 19 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p aikoql-sdk --lib`
 
 running 3 tests
 ...
@@ -25,7 +42,7 @@ failures:
 
 ---- corpus_pin stdout ----
 
-thread 'corpus_pin' (42383870) panicked at crates/sdk/rust/tests/fuzz_corpus_pin.rs:203:9:
+thread 'corpus_pin' (42397586) panicked at crates/sdk/rust/tests/fuzz_corpus_pin.rs:203:9:
 assertion `left == right` failed: case corp-i05 (identity): rust column drift — got {"agent_id":"","identity_source":"","roles":["viewer","editor"],"run_id":"","tenant":null}, want {"agent_id":"","identity_source":"","roles":["viewer","editor"],"run_id":null,"tenant":null}
   left: Object {"agent_id": String(""), "identity_source": String(""), "roles": Array [String("viewer"), String("editor")], "run_id": String(""), "tenant": Null}
  right: Object {"agent_id": String(""), "identity_source": String(""), "roles": Array [String("viewer"), String("editor")], "run_id": Null, "tenant": Null}
@@ -73,7 +90,7 @@ _______ test_identity_follows_every_handshake_and_a_failed_one_clears_it _______
 E               AssertionError: a failed initialize clears the identity
 E               assert {'agent_id': 'tok', 'run_id': 'r3', 'tenant': 'A', 'roles': ['viewer'], ...} is None
 E                +  where {'agent_id': 'tok', 'run_id': 'r3', 'tenant': 'A', 'roles': ['viewer'], ...} = identity()
-E                +    where identity = <aikoql.mcp_client.McpClient object at 0x10b547a70>.identity
+E                +    where identity = <aikoql.mcp_client.McpClient object at 0x1095142f0>.identity
 
 tests/test_wire_contract.py:129: AssertionError
 _______________________________ test_corpus_pin ________________________________
@@ -100,21 +117,21 @@ E           assert {'agent_id': ...editor'], ...} == {'agent_id': ...editor'], .
 E             
 E             Differing items:
 E             {'roles': ['viewer', 5, None, 'editor']} != {'roles': ['viewer', 'editor']}
-E             {'identity_source': True} != {'identity_source': ''}
+E             {'run_id': ''} != {'run_id': None}
 E             {'tenant': 7} != {'tenant': None}
 E             {'agent_id': 3} != {'agent_id': ''}
-E             {'run_id': ''} != {'run_id': None}
+E             {'identity_source': True} != {'identity_source': ''}
 E             Use -v to get more diff
 
 tests/test_corpus_pin.py:159: AssertionError
 =========================== short test summary info ============================
 FAILED tests/test_wire_contract.py::test_identity_follows_every_handshake_and_a_failed_one_clears_it
 FAILED tests/test_corpus_pin.py::test_corpus_pin - AssertionError: case corp-...
-2 failed, 6 passed in 0.17s
-✖ the §16 corpus pin (2.105958ms)
-✔ the default client identity is the package version (4.549375ms)
-✖ identity follows every handshake and a failed one clears it (3.878417ms)
-✔ a leader redirect shows the leader's identity (3.341584ms)
+2 failed, 6 passed in 0.12s
+✖ the §16 corpus pin (2.077833ms)
+✔ the default client identity is the package version (3.849792ms)
+✖ identity follows every handshake and a failed one clears it (2.322791ms)
+✔ a leader redirect shows the leader's identity (1.465541ms)
 ℹ tests 4
 ℹ suites 0
 ℹ pass 2
@@ -122,12 +139,12 @@ FAILED tests/test_corpus_pin.py::test_corpus_pin - AssertionError: case corp-...
 ℹ cancelled 0
 ℹ skipped 0
 ℹ todo 0
-ℹ duration_ms 234.206708
+ℹ duration_ms 183.290625
 
 ✖ failing tests:
 
 test at tests/corpus-pin.test.ts:121:1
-✖ the §16 corpus pin (2.105958ms)
+✖ the §16 corpus pin (2.077833ms)
   AssertionError [ERR_ASSERTION]: case corp-i05 (identity): typescript column drift — got {"agent_id":"","run_id":"","tenant":null,"roles":["viewer","editor"],"identity_source":""}, want {"agent_id":"","run_id":null,"tenant":null,"roles":["viewer","editor"],"identity_source":""}
   + actual - expected
   
@@ -157,7 +174,7 @@ test at tests/corpus-pin.test.ts:121:1
   }
 
 test at tests/identity.test.ts:41:1
-✖ identity follows every handshake and a failed one clears it (3.878417ms)
+✖ identity follows every handshake and a failed one clears it (2.322791ms)
   AssertionError [ERR_ASSERTION]: a failed initialize clears the identity
   + actual - expected
   
@@ -183,8 +200,8 @@ test at tests/identity.test.ts:41:1
     operator: 'strictEqual',
     diff: 'simple'
   }
-[ERROR] Tests run: 5, Failures: 1, Errors: 0, Skipped: 0, Time elapsed: 0.185 s <<< FAILURE! -- in com.aikoql.client.WireContractTest
-[ERROR] com.aikoql.client.WireContractTest.identityFollowsEveryHandshakeAndAFailedOneClearsIt -- Time elapsed: 0.066 s <<< FAILURE!
+[ERROR] Tests run: 5, Failures: 1, Errors: 0, Skipped: 0, Time elapsed: 0.125 s <<< FAILURE! -- in com.aikoql.client.WireContractTest
+[ERROR] com.aikoql.client.WireContractTest.identityFollowsEveryHandshakeAndAFailedOneClearsIt -- Time elapsed: 0.043 s <<< FAILURE!
 org.opentest4j.AssertionFailedError: a failed initialize clears the identity ==> expected: <null> but was: <SessionIdentity[agentId=tok, runId=r3, tenant=A, roles=[viewer], identitySource=token]>
 	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
 	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
@@ -196,8 +213,8 @@ org.opentest4j.AssertionFailedError: a failed initialize clears the identity ==>
 	at java.base/java.util.ArrayList.forEach(ArrayList.java:1612)
 	at java.base/java.util.ArrayList.forEach(ArrayList.java:1612)
 
-[ERROR] Tests run: 1, Failures: 1, Errors: 0, Skipped: 0, Time elapsed: 0.030 s <<< FAILURE! -- in com.aikoql.client.CorpusPinTest
-[ERROR] com.aikoql.client.CorpusPinTest.corpusPin -- Time elapsed: 0.027 s <<< FAILURE!
+[ERROR] Tests run: 1, Failures: 1, Errors: 0, Skipped: 0, Time elapsed: 0.014 s <<< FAILURE! -- in com.aikoql.client.CorpusPinTest
+[ERROR] com.aikoql.client.CorpusPinTest.corpusPin -- Time elapsed: 0.012 s <<< FAILURE!
 org.opentest4j.AssertionFailedError: case corp-i05 (identity): java column drift ==> expected: <{"agent_id":"","run_id":null,"tenant":null,"roles":["viewer","editor"],"identity_source":""}> but was: <{"agent_id":"","run_id":"","tenant":null,"roles":["viewer","editor"],"identity_source":""}>
 	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
 	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)

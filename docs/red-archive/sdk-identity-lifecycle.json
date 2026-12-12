@@ -1,8 +1,8 @@
 {
   "id": "sdk-identity-lifecycle",
   "pre_fix_commit": "bbedbed0",
-  "command": "bash -c rc=0; (cd crates/sdk/go && go test -race -count=1 -run 'TestIdentity|TestALeaderRedirect|TestCorpusPin' .) || rc=1; cargo test -q -p aikoql-sdk --lib identity leader || rc=1; cargo test -q -p aikoql-sdk --lib leader || rc=1; cargo test -q -p aikoql-sdk --test fuzz_corpus_pin || rc=1; (cd crates/sdk/python && /private/tmp/claude-501/-Users-pukku-coding-aikoql--claude-worktrees-feature-enterprise-tiers/ea015b83-c5f1-4c50-a55a-4cc452ed6780/scratchpad/venv/bin/python -m pytest -q tests/test_wire_contract.py tests/test_corpus_pin.py) || rc=1; (cd crates/sdk/typescript && node --test tests/identity.test.ts tests/corpus-pin.test.ts) || rc=1; (cd crates/sdk/java && mvn -q -o test -Dtest='WireContractTest,CorpusPinTest') || rc=1; exit $rc",
-  "captured_at": "2026-12-12T08:15:37Z",
-  "captured_head": "bbedbed0555e1238a30d01872b3d92c804ee86a8",
+  "command": "bash -c rc=0; (cd crates/sdk/go && go test -race -count=1 -run 'TestIdentity|TestALeaderRedirect|TestCorpusPin' .) || rc=1; cargo test -q -p aikoql-sdk --lib identity || rc=1; cargo test -q -p aikoql-sdk --lib leader || rc=1; cargo test -q -p aikoql-sdk --test fuzz_corpus_pin || rc=1; (cd crates/sdk/python && /private/tmp/claude-501/-Users-pukku-coding-aikoql--claude-worktrees-feature-enterprise-tiers/ea015b83-c5f1-4c50-a55a-4cc452ed6780/scratchpad/venv/bin/python -m pytest -q tests/test_wire_contract.py tests/test_corpus_pin.py) || rc=1; (cd crates/sdk/typescript && node --test tests/identity.test.ts tests/corpus-pin.test.ts) || rc=1; (cd crates/sdk/java && mvn -q -o test -Dtest='WireContractTest,CorpusPinTest') || rc=1; exit $rc",
+  "captured_at": "2026-12-12T08:16:08Z",
+  "captured_head": "bd83da950290ced3ed61570a0f44addf2bc805db",
   "exit_code": 1
 }
