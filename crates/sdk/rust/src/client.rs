@@ -10,7 +10,8 @@
 
 use crate::error::{Error, McpError};
 use crate::fuzz::{
-    decode_notify, decode_response, map_native_error, parse_version, version_less, RpcResponse,
+    decode_notify, decode_response, decode_tool_envelope, map_native_error, parse_version,
+    version_less, RpcResponse,
 };
 use aikoql_native as nat;
 use rustls::pki_types::{pem::PemObject, CertificateDer, ServerName};
@@ -137,6 +138,8 @@ struct Inner {
     addr: std::sync::Mutex<String>,
     /// The trust a leader hint is dialed with too (None: plaintext).
     tls: Option<Tls>,
+    /// SDK-07: the session identity the server last reported (initialize, session_init).
+    identity: std::sync::Mutex<Option<crate::fuzz::SessionIdentity>>,
 }
 
 /// One MCP JSON-RPC connection to an aikoql server. Clone shares the
@@ -183,6 +186,7 @@ impl Client {
                 }),
                 addr: std::sync::Mutex::new(addr.to_string()),
                 tls,
+                identity: std::sync::Mutex::new(None),
             }),
         })
     }
@@ -431,6 +435,8 @@ impl Client {
                     retryable: false,
                     suggestion: String::new(),
                     leader: None,
+                    raw: None,
+                    rpc_code: 0,
                 }));
             }
             return Ok(env.get("data").cloned().unwrap_or(env));
@@ -468,24 +474,89 @@ impl Client {
         let raw = self
             .request("initialize", Some(Value::Object(params)))
             .await?;
+        let identity = crate::fuzz::decode_session_identity(&raw);
         let res: InitResponse = serde_json::from_value(raw).map_err(Error::Json)?;
         let server = &res.server_info.version;
         if version_less(&parse_version(server), &parse_version(MIN_SERVER_VERSION)) {
             return Err(Error::Mcp(McpError::version_mismatch(server)));
         }
+        *self.inner.identity.lock().unwrap() = identity;
         Ok(())
+    }
+
+    /// The session identity the server last reported (initialize, session_init); None before the
+    /// handshake, and over the native protocol, which does not report one. Makes no request
+    /// (SDK-07).
+    pub fn identity(&self) -> Option<crate::fuzz::SessionIdentity> {
+        self.inner.identity.lock().unwrap().clone()
     }
 
     /// Establishes session identity (MRFC-0040); subsequent calls inherit
     /// it. On TCP the identity is server-assigned by --tcp-token, so
     /// agent_id must be omitted there — only run_id is per-session.
     pub async fn session_init(&self, p: SessionParams) -> Result<(), Error> {
-        self.request(
-            "session/init",
-            Some(serde_json::to_value(p).map_err(Error::Json)?),
-        )
-        .await?;
+        let raw = self
+            .request(
+                "session/init",
+                Some(serde_json::to_value(p).map_err(Error::Json)?),
+            )
+            .await?;
+        if !self.inner.native.load(Ordering::Relaxed) {
+            *self.inner.identity.lock().unwrap() = crate::fuzz::decode_session_identity(&raw);
+        }
         Ok(())
+    }
+
+    /// Every tool the server lists for this session (MCP tools/list), following nextCursor
+    /// across pages (SDK-02). A server without tools/list answers an error with rpc_code -32601,
+    /// never an empty list. On a server running the core tool profile, a tool outside the listed
+    /// groups is not listed (it can still be called). Over the native protocol it refuses the
+    /// same way (rpc_code -32601) without sending a request.
+    pub async fn list_tools(&self) -> Result<Vec<crate::fuzz::ToolInfo>, Error> {
+        if self.inner.native.load(Ordering::Relaxed) {
+            // the native protocol has no tools/list: refuse as an old server does, before sending
+            let mut e = crate::fuzz::map_rpc_error(
+                &Value::from(-32601),
+                "tools/list is not available over the native protocol",
+            );
+            e.rpc_code = -32601;
+            return Err(Error::Mcp(e));
+        }
+        let mut tools = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut cursor: Option<String> = None;
+        let mut pages = 0;
+        loop {
+            pages += 1;
+            let params = cursor.take().map(|c| serde_json::json!({ "cursor": c }));
+            let (page, next) =
+                crate::fuzz::decode_tools_page(&self.request("tools/list", params).await?)?;
+            tools.extend(page);
+            let Some(next) = next else {
+                return Ok(tools);
+            };
+            if !seen.insert(next.clone()) {
+                return Err(Error::Mcp(McpError::internal(format!(
+                    "tools/list repeated the cursor {next:?}"
+                ))));
+            }
+            if pages >= crate::fuzz::MAX_TOOL_PAGES {
+                return Err(Error::Mcp(McpError::internal(format!(
+                    "tools/list sent more than {} pages",
+                    crate::fuzz::MAX_TOOL_PAGES
+                ))));
+            }
+            cursor = Some(next);
+        }
+    }
+
+    /// The names in `required` the server does not list, in the order given, each once; empty
+    /// means every tool is there. Calls none of them (SDK-02).
+    pub async fn preflight(&self, required: &[&str]) -> Result<Vec<String>, Error> {
+        Ok(crate::fuzz::missing_tools(
+            &self.list_tools().await?,
+            required,
+        ))
     }
 
     /// Calls any registered MCP tool by name and returns its data payload —
@@ -533,31 +604,7 @@ impl Client {
             // request() already unwrapped the {ok:true, data} envelope.
             return Ok(raw);
         }
-        let env: ToolEnvelope = serde_json::from_value(raw).map_err(Error::Json)?;
-        let text = env
-            .content
-            .first()
-            .map(|c| c.text.clone())
-            .unwrap_or_default();
-        let payload: ToolPayload = serde_json::from_str(&text).map_err(Error::Json)?;
-        // Mirrors the Python SDK: an absent "ok" means success; the "data"
-        // field, when present, wraps the payload.
-        if payload.ok == Some(false) {
-            if let Some(e) = payload.error {
-                return Err(Error::Mcp(e));
-            }
-            return Err(Error::Mcp(McpError {
-                code: "INTERNAL".into(),
-                message: format!("tool {name} failed without an error envelope"),
-                retryable: false,
-                suggestion: String::new(),
-                leader: None,
-            }));
-        }
-        if let Some(data) = payload.data {
-            return Ok(data);
-        }
-        serde_json::from_str(&text).map_err(Error::Json)
+        decode_tool_envelope(name, raw)
     }
 
     /// Runs a streaming query. Yields the response frame (the first data
@@ -640,6 +687,8 @@ async fn native_send(
             retryable: false,
             suggestion: String::new(),
             leader: None,
+            raw: None,
+            rpc_code: 0,
         }));
     }
     let header = nat::header_bytes(0, request_id, msg_type, payload.len() as u32);
@@ -685,6 +734,8 @@ async fn native_recv(io: &mut Io) -> Result<(u16, u64, Vec<u8>), Error> {
                 retryable: false,
                 suggestion: String::new(),
                 leader: None,
+                raw: None,
+                rpc_code: 0,
             }),
             other => Error::Io(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
@@ -856,28 +907,6 @@ struct ServerInfo {
 }
 
 #[derive(Deserialize)]
-struct ToolEnvelope {
-    #[serde(default)]
-    content: Vec<ToolContent>,
-}
-
-#[derive(Deserialize)]
-struct ToolContent {
-    #[serde(default)]
-    text: String,
-}
-
-#[derive(Deserialize)]
-struct ToolPayload {
-    #[serde(default)]
-    ok: Option<bool>,
-    #[serde(default)]
-    data: Option<Value>,
-    #[serde(default)]
-    error: Option<McpError>,
-}
-
-#[derive(Deserialize)]
 struct StreamHead {
     stream_id: String,
     #[serde(default)]
@@ -938,7 +967,8 @@ mod tests {
     }
 
     fn tool_result(id: &Value, data: Value) -> String {
-        let text = serde_json::to_string(&serde_json::json!({"ok": true, "data": data})).unwrap();
+        // as the server writes a success: the bare data, isError false (SDK-03)
+        let text = data.to_string();
         serde_json::json!({"id": id, "result": {"content": [{"text": text}], "isError": false}})
             .to_string()
     }
@@ -1277,5 +1307,105 @@ mod tests {
         // The late frame for request 1 arrives during this call and is
         // skipped (id 1 < id 2); the real answer for id 2 lands.
         c.initialize().await.unwrap();
+    }
+
+    fn tools_page(id: &Value, names: &[&str], next: Option<&str>) -> String {
+        let tools: Vec<Value> = names
+            .iter()
+            .map(|n| serde_json::json!({"name": n, "description": n, "inputSchema": {"type": "object"}}))
+            .collect();
+        let mut page = serde_json::json!({"tools": tools});
+        if let Some(c) = next {
+            page["nextCursor"] = serde_json::json!(c);
+        }
+        serde_json::json!({"id": id, "result": page}).to_string()
+    }
+
+    /// SDK-02: list_tools follows the pages; preflight only lists, never calls a tool.
+    #[tokio::test]
+    async fn list_tools_follows_pages_and_preflight_calls_no_tool() {
+        let saw = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let s = saw.clone();
+        let addr = scripted(move |req| {
+            let cursor = req["params"]["cursor"].as_str().unwrap_or("").to_string();
+            s.lock()
+                .unwrap()
+                .push(format!("{}:{cursor}", req["method"].as_str().unwrap()));
+            let f = if cursor.is_empty() {
+                tools_page(&req["id"], &["health", "remember"], Some("c2"))
+            } else {
+                tools_page(&req["id"], &["get"], None)
+            };
+            vec![(f, Duration::ZERO)]
+        })
+        .await;
+        let c = dial(&addr).await;
+        let tools = c.list_tools().await.unwrap();
+        let names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, ["health", "remember", "get"]);
+        assert_eq!(tools[0].input_schema, serde_json::json!({"type": "object"}));
+        let missing = c
+            .preflight(&["remember", "no_such_tool", "get"])
+            .await
+            .unwrap();
+        assert_eq!(missing, ["no_such_tool"]);
+        for m in saw.lock().unwrap().iter() {
+            assert!(
+                m == "tools/list:" || m == "tools/list:c2",
+                "preflight sent {m}; it must only list"
+            );
+        }
+    }
+
+    /// SDK-02: a cursor that repeats is an INTERNAL error, not a loop; an old server is -32601.
+    #[tokio::test]
+    async fn list_tools_refuses_a_repeated_cursor_and_names_an_old_server() {
+        let looping = scripted(|req| {
+            vec![(
+                tools_page(&req["id"], &["health"], Some("same")),
+                Duration::ZERO,
+            )]
+        })
+        .await;
+        let c = dial(&looping).await;
+        match tokio::time::timeout(Duration::from_secs(5), c.list_tools()).await {
+            Ok(Err(Error::Mcp(e))) => assert_eq!(e.code, "INTERNAL"),
+            other => panic!("a repeating cursor: want INTERNAL, got {other:?}"),
+        }
+        let old = scripted(|req| {
+            let f = serde_json::json!({"id": req["id"], "error": {"code": -32601, "message": "method not found"}});
+            vec![(f.to_string(), Duration::ZERO)]
+        })
+        .await;
+        let c2 = dial(&old).await;
+        match c2.list_tools().await {
+            Err(Error::Mcp(e)) => assert_eq!(e.rpc_code, -32601),
+            other => panic!("an old server: want rpc_code -32601, got {other:?}"),
+        }
+    }
+
+    /// SDK-02: a server that keeps sending new cursors is stopped at the page cap.
+    #[tokio::test]
+    async fn an_endless_listing_stops_at_the_page_cap() {
+        let pages = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let p = pages.clone();
+        let addr = scripted(move |req| {
+            let n = p.fetch_add(1, Ordering::SeqCst) + 1;
+            let f = if n > 2000 {
+                // an uncapped client: stop it with a non-INTERNAL error
+                serde_json::json!({"id": req["id"], "error": {"code": -32000, "message": "x"}})
+                    .to_string()
+            } else {
+                tools_page(&req["id"], &["health"], Some(&format!("c{n}")))
+            };
+            vec![(f, Duration::ZERO)]
+        })
+        .await;
+        let c = dial(&addr).await;
+        match c.list_tools().await {
+            Err(Error::Mcp(e)) => assert_eq!(e.code, "INTERNAL"),
+            other => panic!("an endless listing: want INTERNAL, got {other:?}"),
+        }
+        assert_eq!(pages.load(Ordering::SeqCst), crate::fuzz::MAX_TOOL_PAGES);
     }
 }

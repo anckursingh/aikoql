@@ -29,6 +29,10 @@ _spec.loader.exec_module(_mcp)
 McpError = _mcp.McpError
 _parse_version = _mcp._parse_version
 _stream_notify = _mcp._stream_notify
+_decode_tool_envelope = _mcp.decode_tool_envelope
+_decode_session_identity = _mcp.decode_session_identity
+_decode_tools_page = _mcp.decode_tools_page
+_missing_tools = _mcp.missing_tools
 
 CORPUS = ROOT / "sdk-fuzz-corpus" / "corpus.json"
 
@@ -38,8 +42,17 @@ CASE_IDS = [
     "corp-r01", "corp-r02", "corp-n01",
     "corp-s01", "corp-s02", "corp-s03",
     "corp-c01", "corp-c02", "corp-c03", "corp-c04",
+    "corp-t01", "corp-t02", "corp-t03", "corp-t04", "corp-t05", "corp-t06",
+    "corp-t07", "corp-t08", "corp-t09", "corp-t10", "corp-t11", "corp-t12",
+    "corp-e06", "corp-k01", "corp-k02", "corp-k03", "corp-k04", "corp-k05",
+    "corp-i01", "corp-i02", "corp-i03", "corp-i04",
+    "corp-p01", "corp-p02", "corp-p03", "corp-p04", "corp-p05",
+    "corp-f01", "corp-f02", "corp-f03",
+    "corp-t13", "corp-p06", "corp-p07", "corp-p08", "corp-p09", "corp-p10", "corp-p11",
 ]
-SURFACES = ["version", "rpc_error", "response_id", "nonfinite", "notify", "correlation"]
+SURFACES = ["version", "rpc_error", "response_id", "nonfinite", "notify", "correlation",
+            "tool_envelope", "rpc_codes", "identity",
+            "tools_page", "preflight"]
 
 
 def _load():
@@ -58,8 +71,24 @@ def _classify(surface, inp):
         frame = json.loads(inp)
         err = frame.get("error")
         # McpError.from_response (mcp_client.py) — the real error renderer.
-        e = McpError.from_response(err)
+        e = McpError.from_rpc_error(err)
         return {"code": e.code, "message": e.message}
+    if surface == "tools_page":
+        try:
+            tools, nxt = _decode_tools_page(json.loads(inp))
+        except McpError:
+            return "malformed"
+        return {"names": [t["name"] for t in tools], "next": nxt,
+                "schemas": [t["inputSchema"] for t in tools]}
+    if surface == "preflight":
+        return _missing_tools([{"name": n} for n in inp["listed"]], inp["required"])
+    if surface == "identity":
+        # decode_session_identity (mcp_client.py) — what McpClient.identity() returns
+        return _decode_session_identity(json.loads(inp))
+    if surface == "rpc_codes":
+        # McpError.from_rpc_error (mcp_client.py) — what _rpc raises
+        e = McpError.from_rpc_error(json.loads(inp)["error"])
+        return {"code": e.code, "rpc_code": e.rpc_code}
     if surface in ("response_id", "nonfinite"):
         try:
             frame = json.loads(inp)
@@ -97,6 +126,15 @@ def _classify(surface, inp):
         if got > want:
             return "protocol"
         return "match"
+    if surface == "tool_envelope":
+        # decode_tool_envelope (mcp_client.py) — the real tools/call decoder
+        try:
+            data = _decode_tool_envelope(json.loads(inp))
+        except McpError as e:
+            return {"verdict": "error", "code": e.code}
+        except Exception:
+            return {"verdict": "malformed"}
+        return {"verdict": "ok", "data": data}
     raise AssertionError(f"unknown surface {surface}")
 
 

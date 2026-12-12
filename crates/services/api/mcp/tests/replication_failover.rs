@@ -585,6 +585,8 @@ fn a_fenced_node_refuses_writes_after_a_restart() {
     // R4d: machine-readable, with the newer leader's client address
     let err: J = serde_json::from_str(res["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(err["error"]["code"], json!("NOT_LEADER"), "{err}");
+    // every SDK reads a failure as typed only inside the {ok:false,error} envelope (SDK-03)
+    assert_eq!(err["ok"], json!(false), "{err}");
     assert_eq!(err["error"]["leader"], json!("10.0.0.9:7070"), "{err}");
 }
 
@@ -766,6 +768,8 @@ fn ha_standby_takes_over_when_the_leader_dies() {
     );
     let err: J = serde_json::from_str(res["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(err["error"]["code"], json!("NOT_LEADER"), "{err}");
+    // every SDK reads a failure as typed only inside the {ok:false,error} envelope (SDK-03)
+    assert_eq!(err["ok"], json!(false), "{err}");
     assert_eq!(err["error"]["leader"], json!("a.internal:7070"), "{err}");
 
     let t = std::time::Instant::now();
@@ -1706,6 +1710,8 @@ fn a_read_replica_serves_converging_reads_and_refuses_writes() {
     assert_eq!(res["isError"], json!(true), "a replica took a write: {res}");
     let err: J = serde_json::from_str(res["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(err["error"]["code"], json!("NOT_LEADER"), "{err}");
+    // every SDK reads a failure as typed only inside the {ok:false,error} envelope (SDK-03)
+    assert_eq!(err["ok"], json!(false), "{err}");
     assert_eq!(err["error"]["leader"], json!("db1.internal:7070"), "{err}");
 }
 
@@ -1776,6 +1782,8 @@ fn a_replica_can_feed_another_replica() {
     );
     let err: J = serde_json::from_str(res["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(err["error"]["code"], json!("NOT_LEADER"), "{err}");
+    // every SDK reads a failure as typed only inside the {ok:false,error} envelope (SDK-03)
+    assert_eq!(err["ok"], json!(false), "{err}");
     assert_eq!(err["error"]["leader"], json!("db1.internal:7070"), "{err}");
     drop(r1);
 }

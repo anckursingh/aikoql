@@ -47,7 +47,10 @@ def map_code(e):
     is AUTHENTICATION_FAILED to the caller. Codes arrive as JSON numbers
     or strings — normalize before comparing against the vector."""
     code = str(e.code)
-    return "AUTHENTICATION_FAILED" if code == "-32001" else code
+    # the protocol number, kept beside data.code (SDK-11), as the Go and Java runners read it
+    if code == "-32001" or getattr(e, "rpc_code", 0) == -32001:
+        return "AUTHENTICATION_FAILED"
+    return code
 
 
 class Runner:

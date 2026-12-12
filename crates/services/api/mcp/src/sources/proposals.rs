@@ -1938,11 +1938,13 @@ mod tests {
                         trust_mode: TrustMode::Tcp,
                         ..Default::default()
                     };
-                    // the call names another tenant: the session's tenant must win
+                    // naming another tenant over the network is refused (asserted below); the
+                    // session's tenant applies
                     let args = inject_for_session(
-                        &serde_json::json!({"sources": ["crm", "shop"], "tenant": "globex"}),
+                        &serde_json::json!({"sources": ["crm", "shop"]}),
                         &session,
-                    );
+                    )
+                    .unwrap();
                     crate::tool_registry::call_tool(
                         &k,
                         "record_discovery_run",
@@ -1954,8 +1956,17 @@ mod tests {
                     )
                 };
                 let call = |roles: &[&str]| call_as(Some("acme"), roles);
-                // an untenanted token cannot name a tenant: its `tenant` is dropped, and acme's
-                // sources are not found outside acme
+                let acme = McpSession {
+                    tenant: Some("acme".into()),
+                    trust_mode: TrustMode::Tcp,
+                    ..Default::default()
+                };
+                assert!(inject_for_session(
+                    &serde_json::json!({"sources": ["crm", "shop"], "tenant": "globex"}),
+                    &acme
+                )
+                .is_err());
+                // an untenanted token sees no tenant: acme's sources are not found outside acme
                 let untenanted = format!("{:?}", call_as(None, &["admin"]));
                 assert!(untenanted.contains("source not found"), "{untenanted}");
                 assert_eq!(reserved(&k, None), 0, "an untenanted call wrote");

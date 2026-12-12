@@ -18,7 +18,7 @@ from aikoql import McpError, PreparedStatement
 from aikoql.mcp_client import McpClient
 
 from conftest import restartable_server
-from scripted import ScriptedServer
+from scripted import ScriptedServer, tool_result
 from test_pool import _envelope, _responder
 
 
@@ -48,11 +48,9 @@ def _invalid_query_responder():
     def respond(req):
         if req["params"]["name"] != "aikoql":
             raise AssertionError(f"unexpected tool {req['params']['name']!r}")
-        text = json.dumps({"ok": False, "error": {
+        return [{"jsonrpc": "2.0", "id": req["id"], "result": tool_result({"ok": False, "error": {
             "code": "INVALID_QUERY", "message": "could not compile the query",
-        }})
-        return [{"jsonrpc": "2.0", "id": req["id"],
-                 "result": {"content": [{"type": "text", "text": text}]}}]
+        }})}]
 
     return respond
 

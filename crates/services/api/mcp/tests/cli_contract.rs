@@ -308,7 +308,7 @@ fn cl01b_error_code_source_completeness() {
     }
     app.sort();
     app.dedup();
-    assert_eq!(app.len(), 3, "application-code extraction drifted: {app:?}");
+    assert_eq!(app.len(), 4, "application-code extraction drifted: {app:?}");
     let warning = |v: &str| v.len() == 10 && v.starts_with("AIKOQL10");
     let mut warnings = consts(&format!("{mcp}/semantic_query.rs"), &warning);
     warnings.extend(consts(

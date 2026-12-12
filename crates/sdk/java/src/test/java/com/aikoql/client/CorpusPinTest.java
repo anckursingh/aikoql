@@ -33,10 +33,19 @@ class CorpusPinTest {
             "corp-e01", "corp-e02", "corp-e03", "corp-e04", "corp-e05",
             "corp-r01", "corp-r02", "corp-n01",
             "corp-s01", "corp-s02", "corp-s03",
-            "corp-c01", "corp-c02", "corp-c03", "corp-c04");
+            "corp-c01", "corp-c02", "corp-c03", "corp-c04",
+            "corp-t01", "corp-t02", "corp-t03", "corp-t04", "corp-t05", "corp-t06",
+            "corp-t07", "corp-t08", "corp-t09", "corp-t10", "corp-t11", "corp-t12",
+            "corp-e06", "corp-k01", "corp-k02", "corp-k03", "corp-k04", "corp-k05",
+            "corp-i01", "corp-i02", "corp-i03", "corp-i04",
+            "corp-p01", "corp-p02", "corp-p03", "corp-p04", "corp-p05",
+            "corp-f01", "corp-f02", "corp-f03",
+            "corp-t13", "corp-p06", "corp-p07", "corp-p08", "corp-p09", "corp-p10", "corp-p11");
 
     private static final Set<String> SURFACES = Set.of(
-            "version", "rpc_error", "response_id", "nonfinite", "notify", "correlation");
+            "version", "rpc_error", "response_id", "nonfinite", "notify", "correlation",
+            "tool_envelope", "rpc_codes", "identity",
+            "tools_page", "preflight");
 
     private static Path repoRoot() {
         Path dir = Path.of(System.getProperty("user.dir")).toAbsolutePath();
@@ -119,6 +128,74 @@ class CorpusPinTest {
                 long want = (long) ((Json.Num) Json.dotGet(input, "want")).v();
                 long got = (long) ((Json.Num) Json.dotGet(input, "got")).v();
                 return corrName(Connection.classifyID(want, got));
+            }
+            case "tools_page" -> {
+                try {
+                    Connection.ToolsPage page =
+                            Connection.decodeToolsPage(Json.parse(((Json.Str) input).v()));
+                    Map<String, Object> m = new LinkedHashMap<>();
+                    m.put("names", page.tools().stream().map(ToolInfo::name).toList());
+                    m.put("next", page.next());
+                    m.put("schemas", page.tools().stream().map(ToolInfo::inputSchema).toList());
+                    return m;
+                } catch (AikoqlException e) {
+                    return "malformed";
+                }
+            }
+            case "preflight" -> {
+                List<ToolInfo> listed = new java.util.ArrayList<>();
+                for (Json.Value n : ((Json.Arr) Json.dotGet(input, "listed")).items) {
+                    listed.add(new ToolInfo(((Json.Str) n).v(), "", null));
+                }
+                List<String> required = new java.util.ArrayList<>();
+                for (Json.Value n : ((Json.Arr) Json.dotGet(input, "required")).items) {
+                    required.add(((Json.Str) n).v());
+                }
+                return Connection.missingTools(listed, required);
+            }
+            case "identity" -> {
+                // Connection.decodeSessionIdentity — what Connection.identity() returns
+                SessionIdentity id =
+                        Connection.decodeSessionIdentity(Json.parse(((Json.Str) input).v()));
+                if (id == null) return null;
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("agent_id", id.agentId());
+                m.put("run_id", id.runId());
+                m.put("tenant", id.tenant());
+                m.put("roles", id.roles());
+                m.put("identity_source", id.identitySource());
+                return m;
+            }
+            case "rpc_codes" -> {
+                // Connection.rpcError — what the request loop throws; a non-numeric number is 0
+                AikoqlException e = Connection.rpcError(Json.dotGet(Json.parse(((Json.Str) input).v()), "error"));
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("code", e.getCode());
+                int rpc = 0;
+                try {
+                    rpc = Integer.parseInt(e.getRpcCode());
+                } catch (NumberFormatException notANumber) {
+                    // a string code: no protocol number
+                }
+                m.put("rpc_code", rpc);
+                return m;
+            }
+            case "tool_envelope" -> {
+                // Connection.decodeToolEnvelope — the real tools/call decoder; a JSON error is malformed
+                Map<String, Object> m = new LinkedHashMap<>();
+                try {
+                    Json.Value data = Connection.decodeToolEnvelope("t", Json.parse(((Json.Str) input).v()));
+                    m.put("verdict", "ok");
+                    m.put("data", data);
+                } catch (AikoqlException e) {
+                    if (e.getCode().equals("JSON")) {
+                        m.put("verdict", "malformed");
+                    } else {
+                        m.put("verdict", "error");
+                        m.put("code", e.getCode());
+                    }
+                }
+                return m;
             }
             default -> throw new AssertionError("unknown surface " + surface);
         }

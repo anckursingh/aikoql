@@ -4,7 +4,7 @@
 // transport is a Transport-implementation swap (§25 "where applicable");
 // no embedded mode (the kernel is Rust-only).
 
-export { Client, MIN_SERVER_VERSION, withDeadline } from "./client.ts";
+export { Client, MIN_SERVER_VERSION, withDeadline, type SessionIdentity, type ToolInfo } from "./client.ts";
 export { McpError } from "./error.ts";
 export { TcpTransport, type Transport } from "./tcp.ts";
 export { Pool, PooledConn, type PoolConfig, type PoolStats } from "./pool.ts";

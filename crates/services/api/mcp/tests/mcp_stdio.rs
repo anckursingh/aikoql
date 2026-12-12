@@ -2316,3 +2316,27 @@ fn an_undeclared_tool_argument_is_invalid_argument_over_stdio() {
     );
     assert!(ok.get("error").is_none(), "{ok}");
 }
+
+/// SDK-07: over stdio the identity is the client's own (the OS process boundary is the trust
+/// boundary): initialize and session/init report it, named as client-supplied.
+#[test]
+fn sdk07_stdio_identity_is_the_clients_own_and_named_so() {
+    let db = tmp_db("sdk07");
+    let mut c = McpClient::start(&db);
+    let init = c.request_frame(
+        "initialize",
+        json!({"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "sdk07", "version": "0"}}),
+    );
+    let s = &init["result"]["_meta"]["session"];
+    assert_eq!(s["identity_source"], "client", "{init}");
+    assert_eq!(s["agent_id"], "mcp-agent", "{init}");
+    assert!(s["tenant"].is_null(), "{init}");
+    let r = c.request_frame(
+        "session/init",
+        json!({"agent_id": "a1", "tenant": "t1", "roles": ["viewer"]}),
+    );
+    let s = &r["result"]["session"];
+    assert_eq!(s["identity_source"], "client", "{r}");
+    assert_eq!(s["tenant"], "t1", "{r}");
+    assert_eq!(s["roles"], json!(["viewer"]), "{r}");
+}

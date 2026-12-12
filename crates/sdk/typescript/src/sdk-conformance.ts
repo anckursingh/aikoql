@@ -79,8 +79,9 @@ function dotGet(obj: unknown, path: string): unknown {
 
 /** Wire surfaces → SDK-012 codes: the server's -32001 token rejection is
  * AUTHENTICATION_FAILED to the caller. */
-function mapCode(code: string): string {
-  return code === "-32001" ? "AUTHENTICATION_FAILED" : code;
+function mapCode(e: McpError): string {
+  // the protocol number, kept beside data.code (SDK-11), as the Go and Java runners read it
+  return e.code === "-32001" || e.rpcCode === -32001 ? "AUTHENTICATION_FAILED" : e.code;
 }
 
 function props(v: unknown): Record<string, unknown> | undefined {
@@ -363,7 +364,7 @@ class Runner {
           throw new Error(`op ${i} ${JSON.stringify(op["op"])}: ${(e as Error).message}`);
         }
       } catch (e) {
-        const code = e instanceof McpError ? mapCode(e.code) : (e as Error).message;
+        const code = e instanceof McpError ? mapCode(e) : (e as Error).message;
         if (expect === code) continue;
         if (expect !== "") {
           throw new Error(`op ${i} ${JSON.stringify(op["op"])}: expected error ${expect}, got ${code}: ${(e as Error).message}`);

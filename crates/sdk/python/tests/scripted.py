@@ -12,6 +12,14 @@ import threading
 import time
 
 
+def tool_result(payload):
+    """An {ok, data | error} answer as the server writes it: a success is the bare data with
+    isError false, a failure the whole envelope with isError true (SDK-03)."""
+    failed = payload.get("ok") is False
+    body = payload if failed else payload.get("data", payload)
+    return {"content": [{"type": "text", "text": json.dumps(body)}], "isError": failed}
+
+
 def frame_bytes(f):
     if isinstance(f, str):
         return (f + "\n").encode()
