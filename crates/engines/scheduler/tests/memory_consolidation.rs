@@ -455,11 +455,11 @@ fn consolidation_leaves_governed_records_alone() {
 fn decay_skips_counts_for_erased_and_denied_records() {
     let (k, clock) = open_clocked("decay-gone");
     let erased = memory(&k, "session", Origin::Agent("ag13".into()));
-    let denied = {
+    let restricted = |ty: &str| {
         let mut req = RememberRequest::create(
             KnowledgeContext::new(Subject::new("ag13")),
             Metadata {
-                type_name: "restricted".into(),
+                type_name: ty.into(),
                 tenant: None,
                 schema_version: 1,
                 tags: vec![],
@@ -469,10 +469,13 @@ fn decay_skips_counts_for_erased_and_denied_records() {
             .insert("body".into(), Value::Text("kept from the job".into()));
         k.remember(req).unwrap().koid
     };
+    // denied outright, and readable by the job but not writable (the salience write is refused)
+    let denied = restricted("restricted");
+    let read_only = restricted("read-only");
     let ordinary = memory(&k, "session", Origin::Agent("ag13".into()));
     let stale = memory(&k, "session", Origin::Agent("ag13".into()));
     clock.tick(SESSION_TTL_MS + SESSION_TTL_MS / 2);
-    k.record_access(&[erased, denied, ordinary]);
+    k.record_access(&[erased, denied, read_only, ordinary]);
     k.forget(
         KnowledgeContext::new(subject()),
         &erased,
@@ -484,26 +487,34 @@ fn decay_skips_counts_for_erased_and_denied_records() {
     let before = k
         .get(KnowledgeContext::new(Subject::new("ag13")), &denied)
         .unwrap();
+    let read_only_before = k.get(KnowledgeContext::new(subject()), &read_only).unwrap();
     let ordinary_before = k.get(KnowledgeContext::new(subject()), &ordinary).unwrap();
-    let mut policy = RememberRequest::create(
-        KnowledgeContext::new(subject()),
-        Metadata {
-            type_name: "aikoql:policy".into(),
-            tenant: None,
-            schema_version: 1,
-            tags: vec![],
-        },
-    );
-    for (key, v) in [
-        ("name", "keep-the-job-out"),
-        ("effect", "deny"),
-        ("principal", "consolidation"),
-        ("action", "*"),
-        ("resource_type", "restricted"),
+    // the job runs as an admin, which an object's own ACL never restricts: only a deployed Deny
+    // takes access away from it
+    for (name, action, ty) in [
+        ("keep-the-job-out", "*", "restricted"),
+        ("job-reads-only", "write", "read-only"),
     ] {
-        policy.properties.insert(key.into(), Value::Text(v.into()));
+        let mut policy = RememberRequest::create(
+            KnowledgeContext::new(subject()),
+            Metadata {
+                type_name: "aikoql:policy".into(),
+                tenant: None,
+                schema_version: 1,
+                tags: vec![],
+            },
+        );
+        for (key, v) in [
+            ("name", name),
+            ("effect", "deny"),
+            ("principal", "consolidation"),
+            ("action", action),
+            ("resource_type", ty),
+        ] {
+            policy.properties.insert(key.into(), Value::Text(v.into()));
+        }
+        k.remember(policy).unwrap();
     }
-    k.remember(policy).unwrap();
 
     let decayed = decay(&k, &subject(), SESSION_TTL_MS, DEMOTE_BELOW)
         .expect("a count for a record that is gone or denied does not end the pass");
@@ -511,7 +522,7 @@ fn decay_skips_counts_for_erased_and_denied_records() {
         decayed,
         Decayed {
             demoted: 1,
-            skipped: 2
+            skipped: 3
         }
     );
     let ordinary_after = k.get(KnowledgeContext::new(subject()), &ordinary).unwrap();
@@ -538,5 +549,10 @@ fn decay_skips_counts_for_erased_and_denied_records() {
             .unwrap(),
         before,
         "the denied record was left as it was"
+    );
+    assert_eq!(
+        k.get(KnowledgeContext::new(subject()), &read_only).unwrap(),
+        read_only_before,
+        "the record the job may only read was left as it was"
     );
 }
