@@ -1311,15 +1311,19 @@ fn cast(v: MetricValue, to: &Kind) -> Result<MetricValue, EvalError> {
 
 /// Seconds east of UTC in `zone` at `secs`: `UTC` and `±HH:MM` are read here, any other name
 /// goes to the zone database, and one it does not know is an error (never UTC).
-/// The start of the `grain` bucket holding a stored time, in `zone`; null for a null or
-/// unreadable time. The one rule `time_bucket` and a question's time grain share.
+/// The start of the `grain` bucket holding a stored time, in `zone`; null for a null time. The
+/// one rule `time_bucket` and a question's time grain share. `at` names the time property and
+/// `date` says it is declared a Date (else a DateTime): a value that is not its declared kind is
+/// `Decode`, never a null bucket.
 pub fn bucket(
     stored: &Value,
+    at: (&str, &str),
+    date: bool,
     grain: &str,
     zone: &str,
     zones: Option<&dyn TimeZones>,
 ) -> Result<MetricValue, EvalError> {
-    match local(stored) {
+    match local(stored, at, date)? {
         Some(Local::Date(d)) => date_bucket(d, grain),
         Some(Local::Instant(t)) => bucket_at(t, grain, zone, zones),
         None => Ok(MetricValue::Null),
@@ -1332,13 +1336,25 @@ enum Local {
     Instant(Instant),
 }
 
-fn local(stored: &Value) -> Option<Local> {
-    match decode(stored, &Kind::Date) {
-        Some(MetricValue::Date(d)) => Some(Local::Date(d)),
-        _ => match decode(stored, &Kind::Timestamp) {
-            Some(MetricValue::Timestamp(t)) => Some(Local::Instant(t)),
-            _ => None,
-        },
+/// A stored time read by its declared kind: none for null, `Decode` for anything else that is
+/// not that kind (a leap second, an impossible offset, a date in a DateTime property).
+fn local(
+    stored: &Value,
+    (class, property): (&str, &str),
+    date: bool,
+) -> Result<Option<Local>, EvalError> {
+    if matches!(stored, Value::Null) {
+        return Ok(None);
+    }
+    let kind = if date { Kind::Date } else { Kind::Timestamp };
+    match decode(stored, &kind) {
+        Some(MetricValue::Date(d)) => Ok(Some(Local::Date(d))),
+        Some(MetricValue::Timestamp(t)) => Ok(Some(Local::Instant(t))),
+        _ => Err(EvalError::Decode {
+            class: class.to_string(),
+            property: property.to_string(),
+            kind: kind_name(&kind),
+        }),
     }
 }
 
@@ -1346,10 +1362,12 @@ fn local(stored: &Value) -> Option<Local> {
 /// (none for a date, which is its own day): the day buckets a row, the instant orders it.
 pub fn local_day(
     stored: &Value,
+    at: (&str, &str),
+    date: bool,
     zone: &str,
     zones: Option<&dyn TimeZones>,
 ) -> Result<Option<(i64, Option<Instant>)>, EvalError> {
-    Ok(match local(stored) {
+    Ok(match local(stored, at, date)? {
         Some(Local::Date(d)) => Some((d, None)),
         Some(Local::Instant(t)) => Some((
             (t.secs + i64::from(offset_at(zones, zone, t.secs)?)).div_euclid(86_400),

@@ -802,7 +802,10 @@ impl Exec<'_> {
                             .get(class)
                             .and_then(|p| p.get(prop))
                             .unwrap_or(&Value::Null);
-                        let v = match bucket(stored, grain, zone, zones).map_err(ExecError::Eval)? {
+                        let date = is_date(self.def, prop);
+                        let v = match bucket(stored, (class, prop), date, grain, zone, zones)
+                            .map_err(ExecError::Eval)?
+                        {
                             MetricValue::Null => Value::Null,
                             b => Value::Text(b.to_string()),
                         };
@@ -921,8 +924,15 @@ impl Exec<'_> {
                         Some(v) => encode_value(v),
                     };
                     let stored = row.get(tclass).and_then(|p| p.get(tprop));
-                    let day = local_day(stored.unwrap_or(&Value::Null), zone, self.zones)
-                        .map_err(ExecError::Eval)?;
+                    let date = is_date(self.def, tprop);
+                    let day = local_day(
+                        stored.unwrap_or(&Value::Null),
+                        (tclass, tprop),
+                        date,
+                        zone,
+                        self.zones,
+                    )
+                    .map_err(ExecError::Eval)?;
                     // a row with no time belongs to no bucket
                     let Some((day, at)) = day else { continue };
                     let size: usize = row.iter().map(|(c, p)| c.len() + props_size(p)).sum();
@@ -1122,6 +1132,13 @@ struct Held {
     id: (KOID, u64),
     props: PropertyMap,
     edges: Vec<(String, KOID)>,
+}
+
+/// Whether the time property `prop` is declared a Date (else it is read as a DateTime).
+fn is_date(def: &OntologyDef, prop: &str) -> bool {
+    def.property_defs
+        .get(prop)
+        .is_some_and(|p| p.value_type == "Date")
 }
 
 /// Times the deadline from the start of the query.
