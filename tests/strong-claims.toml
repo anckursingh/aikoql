@@ -864,7 +864,7 @@ evidence = "ag20b_unfiltered_query_keeps_the_bounded_pool"
 
 [[claim]]
 file = "crates/kernel/src/knowledge/metric_plan.rs"
-line = 223
+line = 226
 text = "/// one is a finding, so a question's lists are bounded before any lookup: the reply stays small"
 evidence = "a_question_with_more_dimensions_or_filters_than_the_cap_is_invalid_before_any_lookup"
 
