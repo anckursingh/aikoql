@@ -2595,8 +2595,13 @@ pub(crate) mod metric_over_imported_rows {
     /// Runs `f` on a store holding the imported orders and customers and the owner's refined,
     /// published ontology: `revenue` (sum of Order.total, by `region`, timed on `placed_at`).
     pub(crate) fn with_revenue(f: impl FnOnce(&Kernel)) {
+        with_revenue_on(kernel(), f)
+    }
+
+    /// [`with_revenue`] on a kernel the caller opened (over a storage engine of its own).
+    pub(crate) fn with_revenue_on(k: std::sync::Arc<Kernel>, f: impl FnOnce(&Kernel)) {
         let _serial = crate::http::ontology_serial();
-        let (k, db) = (kernel(), tmp_db("metric-import"));
+        let db = tmp_db("metric-import");
         make(
             &db,
             "CREATE TABLE customers (id TEXT PRIMARY KEY, region TEXT);

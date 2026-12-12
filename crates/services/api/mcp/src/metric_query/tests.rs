@@ -547,3 +547,171 @@ fn a_network_caller_asks_only_in_its_own_tenant() {
         }
     });
 }
+
+/// The governed type indexes the ontology lookup reads (`repository.rs`'s `type/<name>/`).
+const GOVERNED: [&[u8]; 2] = [b"type/aikoql:active-ontology/", b"type/Ontology/"];
+
+/// A memory engine that can fail reads of one governed index and counts how they are read.
+#[derive(Default)]
+struct Probe {
+    inner: aikoql_kernel::MemoryEngine,
+    /// Index into [`GOVERNED`] of the index whose reads fail, plus one; 0 for none.
+    fail: std::sync::atomic::AtomicUsize,
+    whole: std::sync::atomic::AtomicUsize,
+    widest: std::sync::atomic::AtomicUsize,
+}
+
+impl Probe {
+    fn governed(&self, prefix: &[u8]) -> aikoql_kernel::KResult<bool> {
+        use std::sync::atomic::Ordering::SeqCst;
+        let hit = GOVERNED.iter().position(|g| prefix.starts_with(g));
+        if hit.is_some_and(|i| self.fail.load(SeqCst) == i + 1) {
+            return Err(aikoql_kernel::KError::Store("injected read failure".into()));
+        }
+        Ok(hit.is_some())
+    }
+}
+
+impl aikoql_kernel::StorageEngine for Probe {
+    fn get(&self, key: &[u8]) -> aikoql_kernel::KResult<Option<Vec<u8>>> {
+        self.inner.get(key)
+    }
+    fn scan(&self, prefix: &[u8]) -> aikoql_kernel::KResult<Vec<(Vec<u8>, Vec<u8>)>> {
+        if self.governed(prefix)? {
+            self.whole.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        self.inner.scan(prefix)
+    }
+    fn scan_from(
+        &self,
+        prefix: &[u8],
+        start: &[u8],
+    ) -> aikoql_kernel::KResult<Vec<(Vec<u8>, Vec<u8>)>> {
+        if self.governed(prefix)? {
+            self.whole.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        self.inner.scan_from(prefix, start)
+    }
+    fn predecessor(
+        &self,
+        prefix: &[u8],
+        at: &[u8],
+    ) -> aikoql_kernel::KResult<Option<(Vec<u8>, Vec<u8>)>> {
+        self.inner.predecessor(prefix, at)
+    }
+    fn scan_page(
+        &self,
+        prefix: &[u8],
+        after: Option<&[u8]>,
+        limit: usize,
+    ) -> aikoql_kernel::KResult<Vec<(Vec<u8>, Vec<u8>)>> {
+        if self.governed(prefix)? {
+            self.widest
+                .fetch_max(limit, std::sync::atomic::Ordering::SeqCst);
+        }
+        self.inner.scan_page(prefix, after, limit)
+    }
+    fn write_batch(&self, batch: &aikoql_kernel::WriteBatch) -> aikoql_kernel::KResult<()> {
+        self.inner.write_batch(batch)
+    }
+}
+
+fn probed() -> (std::sync::Arc<Probe>, std::sync::Arc<Kernel>) {
+    let probe = std::sync::Arc::new(Probe::default());
+    let k = Kernel::open(
+        probe.clone(),
+        std::sync::Arc::new(aikoql_kernel::ManualClock::new(10_000)),
+        0xBEEF,
+    )
+    .unwrap();
+    (probe, std::sync::Arc::new(k))
+}
+
+/// A failed read of either governed index is a failure with a stable code, never "this scope has
+/// no published ontology".
+#[test]
+fn a_failed_ontology_lookup_is_a_failure_never_concept_absent() {
+    for which in 1..=GOVERNED.len() {
+        let (probe, k) = probed();
+        crate::sources::import::metric_over_imported_rows::with_revenue_on(k, |k| {
+            probe.fail.store(which, std::sync::atomic::Ordering::SeqCst);
+            let out = tool_metric_query(k, &admin(json!({"metric": "revenue"})), &db()).unwrap();
+            assert_eq!(out["outcome"], "failed", "index {which}: {out}");
+            assert_eq!(out["code"], "internal", "index {which}: {out}");
+            assert!(!out.to_string().contains("injected"), "{out}");
+        });
+    }
+}
+
+/// `publications` ontologies published in another tenant.
+fn crowd(k: &Kernel, publications: usize) {
+    use aikoql_kernel::knowledge::governance::{DecisionInput, Publication};
+    let (ko, _) = crate::http::active_ontology_for(k, None).unwrap();
+    let base = OntologyDef::from_ko(&ko).unwrap();
+    for i in 0..publications {
+        let mut def = base.clone();
+        def.namespace = format!("crowd{i}");
+        k.publish_ontology(Publication {
+            context: aikoql_kernel::KnowledgeContext::new(aikoql_kernel::Subject::with_roles(
+                "globex-admin",
+                &["admin"],
+            )),
+            koid: None,
+            expected_version: 0,
+            metadata: aikoql_kernel::Metadata {
+                type_name: aikoql_kernel::knowledge::ontology::ONTOLOGY_TYPE.into(),
+                tenant: Some("globex".into()),
+                schema_version: 1,
+                tags: vec![],
+            },
+            properties: def.to_property_map(),
+            security: None,
+            note: None,
+            decision: DecisionInput {
+                kind: "publish".into(),
+                policy: "direct".into(),
+                policy_version: 1,
+                rationale: Some("crowd".into()),
+                evidence: vec![],
+                evidence_versions: Default::default(),
+                expected_policy_generation: None,
+                proposal: None,
+            },
+            dependents: vec![],
+            dependents_truncated: false,
+            rolled_back_from: None,
+            idempotency_key: None,
+        })
+        .expect("published");
+    }
+}
+
+/// The ontology lookup reads the governed indexes a page at a time under the server's cap on
+/// index entries, which the rows' walk shares: another tenant's publications can make a question
+/// refuse, saying nothing of how many, and are never read whole.
+#[test]
+fn the_ontology_lookup_pages_the_governed_indexes_under_the_index_cap() {
+    let (probe, k) = probed();
+    crate::sources::import::metric_over_imported_rows::with_revenue_on(k, |k| {
+        crowd(k, 40);
+        use std::sync::atomic::Ordering::SeqCst;
+        probe.whole.store(0, SeqCst);
+        let q = admin(json!({"metric": "revenue"}));
+        let out = ask(k, &q, &db(), true, &Limits::default()).unwrap();
+        assert_eq!(out["outcome"], "answered", "{out}");
+        assert_eq!(
+            probe.whole.load(SeqCst),
+            0,
+            "a governed index was read whole"
+        );
+        assert!(probe.widest.load(SeqCst) <= 256, "a page past 256 entries");
+        // the rows' walk alone fits in 30 entries; the lookup's 80 do not
+        let server = Limits {
+            max_index_entries: 30,
+            ..Limits::default()
+        };
+        let out = ask(k, &q, &db(), true, &server).unwrap();
+        assert_eq!(out["code"], "scan_limit", "{out}");
+        assert!(!out.to_string().contains("globex"), "{out}");
+    });
+}
