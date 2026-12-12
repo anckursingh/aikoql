@@ -162,6 +162,18 @@ fn a_question_never_raises_the_server_limits() {
 }
 
 #[test]
+fn a_question_may_not_name_the_index_entries_cap() {
+    // a cap the caller could move would let it measure other tenants' data
+    let r = parse(&json!({"metric": "m", "limits": {"max_index_entries": 1}}));
+    assert!(r.is_err(), "the cap was accepted from a question");
+    let (_, asked) = parse(&json!({"metric": "m"})).unwrap();
+    assert_eq!(
+        Limits::default().lower(&asked).max_index_entries,
+        Limits::default().max_index_entries
+    );
+}
+
+#[test]
 fn a_scope_with_no_published_ontology_refuses_as_concept_absent() {
     with_revenue(|k| {
         let out = tool_metric_query(
@@ -418,6 +430,16 @@ fn each_failure_has_its_outcome_and_a_message_that_names_no_stored_value() {
     )));
     assert_eq!(out["code"], "internal");
     assert!(!out.to_string().contains("SECRET"), "{out}");
+    // the server's cap on index entries examined names no count and no tenant
+    let out = failure(&ExecError::IndexEntries);
+    assert_eq!(
+        (out["outcome"].as_str(), out["code"].as_str()),
+        (Some("failed"), Some("scan_limit"))
+    );
+    assert_eq!(
+        out["message"],
+        "the question would examine more stored objects than this server allows"
+    );
     // a budget is a refusal with its category
     let out = failure(&ExecError::Groups { limit: 1 });
     assert_eq!(out["outcome"], "refused");

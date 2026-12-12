@@ -1,0 +1,25 @@
+   Compiling aikoql-kernel v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/metric-bounded-scan/crates/kernel)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.61s
+     Running tests/metric_exec.rs (target/debug/deps/metric_exec-b082736983ad1f60)
+
+running 1 test
+test a_shared_type_index_is_read_in_pages_never_whole ... FAILED
+
+failures:
+
+---- a_shared_type_index_is_read_in_pages_never_whole stdout ----
+
+thread 'a_shared_type_index_is_read_in_pages_never_whole' (45920594) panicked at crates/kernel/tests/metric_exec.rs:2429:9:
+assertion `left == right` failed: the usage moved with another tenant's entries
+  left: Usage { rows_read: 4, bytes: 896, groups: 1, max_group_rows: 4, rate_lookups: 0 }
+ right: Usage { rows_read: 4, bytes: 253, groups: 1, max_group_rows: 4, rate_lookups: 0 }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    a_shared_type_index_is_read_in_pages_never_whole
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 69 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test metric_exec`
+EXIT=101

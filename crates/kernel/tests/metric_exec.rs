@@ -804,6 +804,7 @@ fn a_question_may_lower_a_limit_never_raise_it() {
         max_groups: 10,
         max_bytes: 1_000,
         deadline_ms: None,
+        max_index_entries: 500,
     };
     let asked = Limits {
         max_rows_read: 1_000,
@@ -811,6 +812,7 @@ fn a_question_may_lower_a_limit_never_raise_it() {
         max_groups: 20,
         max_bytes: 10,
         deadline_ms: Some(7),
+        max_index_entries: 500,
     };
     assert_eq!(
         server.lower(&asked),
@@ -820,6 +822,7 @@ fn a_question_may_lower_a_limit_never_raise_it() {
             max_groups: 10,
             max_bytes: 10,
             deadline_ms: Some(7),
+            max_index_entries: 500,
         }
     );
     // a server deadline stays when the question asks for none or a longer one
@@ -1570,6 +1573,12 @@ fn a_derived_metric_holds_its_parts_answers_and_join_targets_until_they_are_comb
     let bytes = |metric: &str| exec(&k, &ask(metric, &["region"])).unwrap().usage.bytes;
     // while order_count runs, revenue's answer and the customers both read are still held
     assert!(bytes("aov") > bytes("revenue").max(bytes("order_count")));
+    // but not the page revenue's index walk reserved (256 KOIDs, over 4 KiB): it ends with the walk
+    let kept = bytes("aov") - bytes("order_count");
+    assert!(
+        kept < 256 * 16,
+        "{kept} bytes of revenue's part outlived it"
+    );
 }
 
 // ---- C6 answerability: one check before any run -------------------------------------------------
@@ -2342,6 +2351,7 @@ fn every_failure_has_a_stable_code() {
         (ExecError::Groups { limit: 1 }, "evidence_insufficient"),
         (ExecError::Bytes { limit: 1 }, "evidence_insufficient"),
         (ExecError::Deadline { limit_ms: 1 }, "evidence_insufficient"),
+        (ExecError::IndexEntries, "scan_limit"),
         (ExecError::Unsupported("x"), "unsupported"),
         (ExecError::Invalid("x".into()), "invalid_question"),
         (
@@ -2566,4 +2576,339 @@ fn an_edge_into_another_tenant_is_not_charged_to_the_rows_read_budget() {
     let a = at(3).unwrap_or_else(|e| panic!("{e:?}"));
     assert_eq!(table(&a), pairs(&[("EU", "10.00"), ("null", "10.00")]));
     assert!(matches!(at(2), Err(ExecError::RowsRead { .. })));
+}
+
+// ---- PR 11 review: the type index is read page by page, under a server cap ----------------------
+
+/// What a query read of the type index: whole-index scans, entries handed out by pages, and the
+/// largest page asked for.
+#[derive(Default)]
+struct IndexReads {
+    whole: std::sync::atomic::AtomicU64,
+    entries: std::sync::atomic::AtomicU64,
+    widest: std::sync::atomic::AtomicU64,
+}
+
+impl IndexReads {
+    fn now(&self) -> (u64, u64, u64) {
+        use std::sync::atomic::Ordering::SeqCst;
+        (
+            self.whole.load(SeqCst),
+            self.entries.load(SeqCst),
+            self.widest.load(SeqCst),
+        )
+    }
+}
+
+/// The type-index key prefix (`repository.rs`'s `P_TYPE`).
+const TYPE_INDEX: &[u8] = b"type/";
+
+/// A memory engine that counts how the type index is read.
+struct CountingIndex {
+    inner: MemoryEngine,
+    reads: Arc<IndexReads>,
+}
+
+impl StorageEngine for CountingIndex {
+    fn get(&self, key: &[u8]) -> KResult<Option<Vec<u8>>> {
+        self.inner.get(key)
+    }
+    fn scan(&self, prefix: &[u8]) -> KResult<Vec<(Vec<u8>, Vec<u8>)>> {
+        if prefix.starts_with(TYPE_INDEX) {
+            self.reads
+                .whole
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        self.inner.scan(prefix)
+    }
+    fn scan_from(&self, prefix: &[u8], start: &[u8]) -> KResult<Vec<(Vec<u8>, Vec<u8>)>> {
+        if prefix.starts_with(TYPE_INDEX) {
+            self.reads
+                .whole
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        self.inner.scan_from(prefix, start)
+    }
+    fn predecessor(&self, prefix: &[u8], at: &[u8]) -> KResult<Option<(Vec<u8>, Vec<u8>)>> {
+        self.inner.predecessor(prefix, at)
+    }
+    fn scan_page(
+        &self,
+        prefix: &[u8],
+        after: Option<&[u8]>,
+        limit: usize,
+    ) -> KResult<Vec<(Vec<u8>, Vec<u8>)>> {
+        let page = self.inner.scan_page(prefix, after, limit)?;
+        if prefix.starts_with(TYPE_INDEX) {
+            use std::sync::atomic::Ordering::SeqCst;
+            self.reads.entries.fetch_add(page.len() as u64, SeqCst);
+            self.reads.widest.fetch_max(limit as u64, SeqCst);
+        }
+        Ok(page)
+    }
+    fn write_batch(&self, batch: &WriteBatch) -> KResult<()> {
+        self.inner.write_batch(batch)
+    }
+}
+
+fn counted() -> (Kernel, Arc<IndexReads>) {
+    let reads = Arc::new(IndexReads::default());
+    let engine = CountingIndex {
+        inner: MemoryEngine::new(),
+        reads: reads.clone(),
+    };
+    let clock = Arc::new(ManualClock::new(10_000));
+    (
+        Kernel::open(Arc::new(engine), clock, 0xC0FFEE).unwrap(),
+        reads,
+    )
+}
+
+/// Orders of another tenant crowding the type index the caller's few orders share.
+const CROWD: usize = 3_000;
+
+/// acme's shop data among `CROWD` globex orders.
+fn crowded() -> (Kernel, Arc<IndexReads>) {
+    crowded_by(CROWD)
+}
+
+/// acme's shop data among `n` globex orders.
+fn crowded_by(n: usize) -> (Kernel, Arc<IndexReads>) {
+    let (k, reads) = counted();
+    shop_data(&k, Some("acme"));
+    for i in 0..n {
+        put(
+            &k,
+            "shop:order",
+            Some("globex"),
+            &[
+                ("amount", text("1.00")),
+                ("status", text("paid")),
+                (
+                    "placed_at",
+                    text(&format!("2026-01-{:02}T00:00:00Z", 1 + i % 28)),
+                ),
+            ],
+            &[],
+        );
+    }
+    (k, reads)
+}
+
+fn acme_revenue(k: &Kernel, group_by: &[&str], ctx: &Context) -> Result<Answer, ExecError> {
+    run(
+        k,
+        &alice().in_tenant("acme"),
+        Some("acme"),
+        &shop_b(),
+        &planned(&ask("revenue", group_by)),
+        ctx,
+    )
+}
+
+/// The type index's size, every tenant's entries included (read after the query under test).
+fn index_size(k: &Kernel, ty: &str) -> u64 {
+    k.type_koids(ty).unwrap().len() as u64
+}
+
+#[test]
+fn a_shared_type_index_is_read_in_pages_never_whole() {
+    // a crowd smaller than a page, and one of many pages
+    for crowd in [50, CROWD] {
+        a_crowd_is_read_in_pages(crowd);
+    }
+}
+
+fn a_crowd_is_read_in_pages(crowd: usize) {
+    let (k, reads) = crowded_by(crowd);
+    for group_by in [&[][..], &["region"][..]] {
+        let (whole, entries, _) = reads.now();
+        let a = acme_revenue(&k, group_by, &Context::default()).unwrap();
+        let (whole2, entries2, widest) = reads.now();
+        assert_eq!(whole2 - whole, 0, "the whole type index was read");
+        assert!(widest <= 256, "a page of {widest} entries");
+        // every page together reads the index once; pages never re-read an entry
+        assert_eq!(entries2 - entries, (crowd + 4) as u64);
+        // the answer is the one a store without the crowd gives, and so is the usage: bytes
+        // held or rows read that moved with another tenant's entries would count them
+        let plain = mk();
+        shop_data(&plain, Some("acme"));
+        let p = acme_revenue(&plain, group_by, &Context::default()).unwrap();
+        assert_eq!(table(&a), table(&p));
+        assert_eq!(
+            a.usage, p.usage,
+            "the usage moved with another tenant's entries"
+        );
+    }
+    assert_eq!(index_size(&k, "shop:order"), (crowd + 4) as u64);
+}
+
+#[test]
+fn a_low_index_cap_refuses_before_the_whole_index_is_read() {
+    let (k, reads) = crowded();
+    let capped = |cap: usize| Context {
+        limits: Limits {
+            max_index_entries: cap,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let (whole, entries, _) = reads.now();
+    let e = acme_revenue(&k, &[], &capped(300)).unwrap_err();
+    let (whole2, entries2, _) = reads.now();
+    assert!(matches!(e, ExecError::IndexEntries), "{e:?}");
+    assert_eq!(whole2 - whole, 0, "the whole type index was read");
+    assert!(
+        entries2 - entries <= 301,
+        "{} entries examined under a cap of 300",
+        entries2 - entries
+    );
+    // the refusal names no count and no tenant, and claims nothing of the caller's evidence
+    assert_eq!(e.code(), "scan_limit");
+    assert!(e.findings().is_empty());
+    let said = format!("{e:?} {}", e.code());
+    assert!(!said.chars().any(|c| c.is_ascii_digit()), "{said}");
+    assert!(!said.contains("globex") && !said.contains("acme"), "{said}");
+    // the cap counts entries examined: the index itself passes, one fewer refuses
+    let size = CROWD + 4;
+    assert!(acme_revenue(&k, &[], &capped(size)).is_ok());
+    assert!(matches!(
+        acme_revenue(&k, &[], &capped(size - 1)),
+        Err(ExecError::IndexEntries)
+    ));
+}
+
+#[test]
+fn a_question_cannot_lower_the_index_cap() {
+    let server = Limits {
+        max_index_entries: 1_000,
+        ..Default::default()
+    };
+    for asked in [1, 999, 1_000, usize::MAX] {
+        let asked = Limits {
+            max_index_entries: asked,
+            ..Default::default()
+        };
+        assert_eq!(server.lower(&asked).max_index_entries, 1_000);
+    }
+}
+
+#[test]
+fn the_deadline_is_checked_before_each_index_page() {
+    let (k, reads) = crowded();
+    // past the deadline at once: no page may be read
+    let clock = Jump {
+        calls: Default::default(),
+        jump: 1,
+    };
+    let ctx = Context {
+        limits: Limits {
+            deadline_ms: Some(0),
+            ..Default::default()
+        },
+        clock: Some(&clock),
+        ..Default::default()
+    };
+    let (_, entries, _) = reads.now();
+    assert!(matches!(
+        acme_revenue(&k, &[], &ctx),
+        Err(ExecError::Deadline { limit_ms: 0 })
+    ));
+    assert_eq!(
+        reads.now().1 - entries,
+        0,
+        "a page was read past the deadline"
+    );
+}
+
+/// A clock one millisecond further on at every read.
+struct Step(std::sync::atomic::AtomicU64);
+
+impl Clock for Step {
+    fn millis(&self) -> u64 {
+        1_000 + self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+#[test]
+fn a_low_deadline_stops_the_index_walk_part_way() {
+    let (k, reads) = crowded();
+    let clock = Step(Default::default());
+    let ctx = Context {
+        limits: Limits {
+            deadline_ms: Some(4),
+            ..Default::default()
+        },
+        clock: Some(&clock),
+        ..Default::default()
+    };
+    let (_, entries, _) = reads.now();
+    assert!(matches!(
+        acme_revenue(&k, &[], &ctx),
+        Err(ExecError::Deadline { limit_ms: 4 })
+    ));
+    let read = reads.now().1 - entries;
+    assert!(
+        read < (CROWD / 2) as u64,
+        "{read} entries read under a 4 ms deadline"
+    );
+}
+
+#[test]
+fn rate_tables_and_semi_additive_scans_page_the_index_too() {
+    // rates: the rate table is read by pages and is under the cap
+    let (k, reads) = counted();
+    fx_data(&k);
+    let plain = mk();
+    fx_data(&plain);
+    let d = fx_def();
+    let q = ask("usd_sales", &["code"]);
+    let (whole, _, _) = reads.now();
+    let a = run_on(&k, &d, &q, &Context::default()).unwrap();
+    assert_eq!(reads.now().0 - whole, 0, "a whole type index was read");
+    assert_eq!(
+        table(&a),
+        table(&run_on(&plain, &d, &q, &Context::default()).unwrap())
+    );
+    // four rate rows and five sales: a cap of four stops the rates or the sales
+    let cap = |n: usize| Context {
+        limits: Limits {
+            max_index_entries: n,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    assert!(matches!(
+        run_on(&k, &d, &q, &cap(3)),
+        Err(ExecError::IndexEntries)
+    ));
+    assert!(run_on(&k, &d, &q, &cap(9)).is_ok());
+    assert!(matches!(
+        run_on(&k, &d, &q, &cap(8)),
+        Err(ExecError::IndexEntries)
+    ));
+
+    // semi-additive: the balance rows are read by pages and are under the cap
+    let (k, reads) = counted();
+    balance_data(&k);
+    let plain = mk();
+    balance_data(&plain);
+    let d = balance_def();
+    let q = monthly("closing", &[], None);
+    let (whole, _, _) = reads.now();
+    let a = on_balances(&k, &d, &q).unwrap();
+    assert_eq!(reads.now().0 - whole, 0, "a whole type index was read");
+    assert_eq!(table(&a), table(&on_balances(&plain, &d, &q).unwrap()));
+    let capped = |n: usize| Context {
+        limits: Limits {
+            max_index_entries: n,
+            ..Default::default()
+        },
+        ..ny()
+    };
+    assert!(query(&k, &alice(), None, &d, &q, &capped(9)).is_ok());
+    assert!(matches!(
+        query(&k, &alice(), None, &d, &q, &capped(8)),
+        Err(ExecError::IndexEntries)
+    ));
 }

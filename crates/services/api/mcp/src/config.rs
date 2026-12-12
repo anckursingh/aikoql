@@ -262,6 +262,7 @@ struct TomlMetricQuery {
     max_groups: Option<u64>,
     max_bytes: Option<u64>,
     deadline_ms: Option<u64>,
+    max_index_entries: Option<u64>,
 }
 
 #[derive(Deserialize, Default)]
@@ -546,6 +547,9 @@ pub(crate) fn load(
             }
             if let Some(n) = positive(m.deadline_ms, "deadline_ms")? {
                 l.deadline_ms = Some(n);
+            }
+            if let Some(n) = positive(m.max_index_entries, "max_index_entries")? {
+                l.max_index_entries = size(n);
             }
         }
         if let Some(r) = t.rate_limit {
@@ -1738,7 +1742,11 @@ employee = ["salary", "ssn"]
         assert_eq!(cfg.metric_limits.max_rows_read, 10);
         assert_eq!(cfg.metric_limits.deadline_ms, Some(500));
         assert_eq!(cfg.metric_limits.max_groups, Limits::default().max_groups);
+        let p = tmp_toml("[metric_query]\nmax_index_entries = 5000\n");
+        let cfg = load_t(&argv(&["aikoql", "--config", &p]), None, None).unwrap();
+        assert_eq!(cfg.metric_limits.max_index_entries, 5000);
         for bad in [
+            "[metric_query]\nmax_index_entries = 0\n",
             "[metric_query]\nmax_rows_read = 0\n",
             "[metric_query]\ndeadline_ms = 0\n",
             "[metric_query]\nmax_row_read = 5\n",

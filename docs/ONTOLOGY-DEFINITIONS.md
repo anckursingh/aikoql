@@ -246,7 +246,7 @@ viewer may call them.
 - **Time.** The window is half-open, `[from, to)`. A `YYYY-MM-DD` bound is a local date in the
   metric's zone; RFC 3339 is an instant. Grains: `hour`, `day`, `week`, `month`, `quarter`, `year`.
 - **Limits.** The server's limits come from `[metric_query]`. A question may lower them, never
-  raise them.
+  raise them, except `max_index_entries`, which a question cannot name.
 - **Rows.** Rows are read as the caller, under its tenant and property rules. A column the caller
   may not read refuses the question before any row is read.
 
@@ -297,7 +297,14 @@ max_rows_per_group = 1000000
 max_groups = 100000
 max_bytes = 268435456          # bytes held while the query runs
 deadline_ms = 30000
+max_index_entries = 10000000   # type-index entries examined, every tenant's included
 ```
+
+A query reads each class's type index a page at a time, checking the deadline before each page.
+The index holds every tenant's objects, so `max_index_entries` is the server's alone: a cap a
+question could lower would let it measure how many objects other tenants hold. Past it the answer
+is `failed` with code `scan_limit`, naming no count. The deadline is the bound a question sets on
+its own work.
 
 Each question writes one `metric_question` audit line: who asked, the tool, the metric, the outcome
 and its code, never a value or a filter. Over MCP the call also gets the tool-call line every tool

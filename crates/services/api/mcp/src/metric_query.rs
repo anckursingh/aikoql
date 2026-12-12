@@ -142,6 +142,10 @@ fn message(e: &ExecError) -> String {
         }
         ExecError::SemiAdditiveEntity { at } => format!("a row has no {at}"),
         ExecError::Unsupported(m) => m.to_string(),
+        // the cap counts every tenant's objects: the message names no count and no tenant
+        ExecError::IndexEntries => {
+            "the question would examine more stored objects than this server allows".into()
+        }
         ExecError::Eval(e) => e.to_string(),
         // the kernel's own error may name what the caller does not see
         _ => "the query could not be run".into(),
@@ -244,6 +248,7 @@ fn parse(args: &J) -> Result<(Question, Limits), String> {
         max_groups: usize::MAX,
         max_bytes: usize::MAX,
         deadline_ms: None,
+        max_index_entries: usize::MAX,
     };
     if let Some(l) = args.get("limits").filter(|l| !l.is_null()) {
         let keys = [

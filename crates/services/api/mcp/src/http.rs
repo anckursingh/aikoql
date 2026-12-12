@@ -166,6 +166,9 @@ pub(crate) fn active_ontology_for_at(
 ) -> Option<(KnowledgeObject, &'static str)> {
     use aikoql_kernel::knowledge::governance::{ActiveOntology, ACTIVE_ONTOLOGY_TYPE};
     let subj = Subject::with_roles("system", &["admin"]).internal();
+    // shortcut: reads the two governed type indexes whole (one entry per published ontology and
+    // per activation, every tenant's): they grow with publications, never with a question; page
+    // with `type_koids_page` if publication counts grow large
     let scan = |ty: &str| match snap {
         None => k.scan_by_type(&subj, ty),
         Some(s) => k
