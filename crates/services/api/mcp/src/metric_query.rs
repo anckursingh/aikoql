@@ -52,18 +52,22 @@ fn ask(k: &Kernel, args: &J, db_path: &str, run: bool, server: &Limits) -> Resul
     let tenant = subject.tenant.clone();
     // one moment for the whole answer: the ontology active at it and every row read at it
     let snap = k.snapshot_now();
-    let out = match crate::http::active_ontology_for_at(k, tenant.as_deref(), Some(snap)) {
-        None => refused(
+    // the ontology lookup and the rows share one deadline and one cap on index entries
+    let limits = server.lower(&asked);
+    let mut budget = metric_exec::IndexBudget::start(&limits, None);
+    let out = match crate::http::active_ontology_bounded(k, tenant.as_deref(), snap, &mut budget) {
+        Err(e) => failure(&e),
+        Ok(None) => refused(
             &["concept_absent"],
             vec![json!({"category": "concept_absent",
                         "message": "this scope has no published ontology"})],
         ),
-        Some((ko, _)) => {
+        Ok(Some((ko, _))) => {
             let def = OntologyDef::from_ko(&ko).map_err(|e| format!("invalid ontology: {e}"))?;
             let zones = aikoql_runtime::zones::BundledZones;
             let ctx = Context {
                 zones: Some(&zones),
-                limits: server.lower(&asked),
+                limits: budget.rest(),
                 clock: None,
                 ontology: Some((ko.koid, ko.version)),
                 snapshot: Some(snap),

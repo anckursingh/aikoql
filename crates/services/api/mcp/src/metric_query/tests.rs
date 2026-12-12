@@ -713,5 +713,25 @@ fn the_ontology_lookup_pages_the_governed_indexes_under_the_index_cap() {
         let out = ask(k, &q, &db(), true, &server).unwrap();
         assert_eq!(out["code"], "scan_limit", "{out}");
         assert!(!out.to_string().contains("globex"), "{out}");
+        // one cap per question: the smallest that answers covers the lookup and the rows
+        let governed: usize = ["aikoql:active-ontology", "Ontology"]
+            .iter()
+            .map(|t| k.type_koids(t).unwrap().len())
+            .sum();
+        let at = |cap: usize| {
+            let server = Limits {
+                max_index_entries: cap,
+                ..Limits::default()
+            };
+            ask(k, &q, &db(), true, &server).unwrap()["outcome"] == "answered"
+        };
+        let least = (governed..governed + 100)
+            .find(|c| at(*c))
+            .expect("answers");
+        assert!(
+            least > governed,
+            "the rows were not charged after the lookup"
+        );
+        assert!(!at(least - 1));
     });
 }

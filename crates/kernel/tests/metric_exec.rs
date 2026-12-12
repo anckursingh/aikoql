@@ -12,7 +12,7 @@ use aikoql_kernel::knowledge::metric_plan::{
 };
 use aikoql_kernel::knowledge::metric_plan::{MetricPlan, Question};
 use aikoql_kernel::metric_exec::{
-    answerable, query, run, Answer, Context, ExecError, Limits, Provenance,
+    answerable, query, run, Answer, Context, ExecError, IndexBudget, Limits, Provenance,
 };
 use aikoql_kernel::*;
 use ontology_shop::{agg, class, dimension, mapping, metric, prop, shop_b};
@@ -3058,6 +3058,61 @@ fn the_deadline_is_checked_before_each_index_page() {
         0,
         "a page was read past the deadline"
     );
+}
+
+/// A lookup a query makes before its rows (the scope's ontology) walks a type index under the
+/// same budget: no page past the deadline, every tenant's entries counted against the cap, only
+/// the scope's objects kept, and the deadline and cap left handed on to the rows.
+#[test]
+fn an_index_budget_pages_under_the_deadline_and_cap_and_hands_on_the_rest() {
+    let (k, reads) = crowded_by(300);
+    let root = Subject::with_roles("root", &["admin"]);
+    let s = k.snapshot_now();
+    let n = index_size(&k, "shop:order") as usize;
+    let jump = Jump {
+        calls: Default::default(),
+        jump: 1,
+    };
+    let late = Limits {
+        deadline_ms: Some(0),
+        ..Default::default()
+    };
+    let mut b = IndexBudget::start(&late, Some(&jump));
+    let (_, entries, _) = reads.now();
+    assert!(matches!(
+        b.scan_at(&k, &root, "shop:order", Some("acme"), s),
+        Err(ExecError::Deadline { limit_ms: 0 })
+    ));
+    assert_eq!(
+        reads.now().1 - entries,
+        0,
+        "a page was read past the deadline"
+    );
+    let clock = ManualClock::new(0);
+    let room = Limits {
+        deadline_ms: Some(100),
+        max_index_entries: n + 5,
+        ..Default::default()
+    };
+    let mut b = IndexBudget::start(&room, Some(&clock));
+    let got = b.scan_at(&k, &root, "shop:order", Some("acme"), s).unwrap();
+    assert_eq!(got.len(), 4, "acme's four orders, none of globex's");
+    assert!(got
+        .iter()
+        .all(|o| o.metadata.tenant.as_deref() == Some("acme")));
+    clock.tick(30);
+    let rest = b.rest();
+    assert_eq!(rest.max_index_entries, 5, "the entries examined are spent");
+    assert_eq!(rest.deadline_ms, Some(70), "the time taken is spent");
+    let tight = Limits {
+        max_index_entries: n - 1,
+        ..Default::default()
+    };
+    let mut b = IndexBudget::start(&tight, None);
+    assert!(matches!(
+        b.scan_at(&k, &root, "shop:order", Some("acme"), s),
+        Err(ExecError::IndexEntries)
+    ));
 }
 
 /// A clock one millisecond further on at every read.

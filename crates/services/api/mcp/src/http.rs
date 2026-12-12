@@ -15,6 +15,8 @@ use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::RwLock;
 
+use aikoql_kernel::metric_exec::{ExecError, IndexBudget};
+
 // ---- S-8 (POC-4): hot-reloadable compile-time ontology ----
 
 /// The process-wide ontology slot: the startup load, the studio's
@@ -149,45 +151,81 @@ pub(crate) fn active_ontology(k: &Kernel) -> Option<(KnowledgeObject, &'static s
 /// The same selection within one scope: `None` = the untenanted (global)
 /// ontologies, `Some(t)` = tenant `t`'s own. An ontology publication activated counts only at
 /// the exact version the kernel's active record names, never a later one written around it.
+/// A lookup that fails reads as no ontology here; a metric question uses
+/// [`active_ontology_bounded`], which reports it.
 pub(crate) fn active_ontology_for(
     k: &Kernel,
     tenant: Option<&str>,
 ) -> Option<(KnowledgeObject, &'static str)> {
-    active_ontology_for_at(k, tenant, None)
+    let subj = Subject::with_roles("system", &["admin"]).internal();
+    let mut scan = |ty: &str| {
+        Ok(k.scan_by_type(&subj, ty)
+            .map_err(ExecError::Kernel)?
+            .into_iter()
+            .filter(|ko| ko.metadata.tenant.as_deref() == tenant)
+            .collect())
+    };
+    select_in_scope(k, tenant, None, &mut scan).ok().flatten()
 }
 
-/// The scope's active ontology as of snapshot `snap` (now when none): the activation records,
-/// the ontology heads and the versions are all read at it, so a metric answer can name the
-/// ontology that was active at the snapshot its rows were read at.
+/// The scope's active ontology as of snapshot `snap` (now when none), with no limit on the
+/// lookup and a failure read as no ontology. For tests and tools that need no bound.
+#[cfg(test)]
 pub(crate) fn active_ontology_for_at(
     k: &Kernel,
     tenant: Option<&str>,
     snap: Option<u64>,
 ) -> Option<(KnowledgeObject, &'static str)> {
+    let unbounded = aikoql_kernel::metric_exec::Limits {
+        deadline_ms: None,
+        max_index_entries: usize::MAX,
+        ..Default::default()
+    };
+    let mut budget = IndexBudget::start(&unbounded, None);
+    let snap = snap.unwrap_or_else(|| k.snapshot_now());
+    active_ontology_bounded(k, tenant, snap, &mut budget)
+        .ok()
+        .flatten()
+}
+
+/// The scope's active ontology as of snapshot `snap`: the activation records, the ontology heads
+/// and the versions are all read at it, so a metric answer can name the ontology that was active
+/// at the snapshot its rows were read at. The two governed type indexes are walked a page at a
+/// time under `budget` (the question's deadline and index cap, every tenant's entries counted);
+/// a failed read is an error, never "no ontology". Governed records are never re-typed, forgotten
+/// or erased, so walking their index live finds every record the snapshot holds.
+pub(crate) fn active_ontology_bounded(
+    k: &Kernel,
+    tenant: Option<&str>,
+    snap: u64,
+    budget: &mut IndexBudget,
+) -> Result<Option<(KnowledgeObject, &'static str)>, ExecError> {
+    let subj = Subject::with_roles("system", &["admin"]).internal();
+    let mut scan = |ty: &str| budget.scan_at(k, &subj, ty, tenant, snap);
+    select_in_scope(k, tenant, Some(snap), &mut scan)
+}
+
+/// The active ontology among the scope's activation records and ontology heads, as `scan` reads
+/// them (each already of the scope). An activation record that does not decode, or a history
+/// that cannot be read, is an error: neither stands in for the version the kernel activated.
+fn select_in_scope(
+    k: &Kernel,
+    tenant: Option<&str>,
+    snap: Option<u64>,
+    scan: &mut dyn FnMut(&str) -> Result<Vec<KnowledgeObject>, ExecError>,
+) -> Result<Option<(KnowledgeObject, &'static str)>, ExecError> {
     use aikoql_kernel::knowledge::governance::{ActiveOntology, ACTIVE_ONTOLOGY_TYPE};
     let subj = Subject::with_roles("system", &["admin"]).internal();
-    // shortcut: reads the two governed type indexes whole (one entry per published ontology and
-    // per activation, every tenant's): they grow with publications, never with a question; page
-    // with `type_koids_page` if publication counts grow large
-    let scan = |ty: &str| match snap {
-        None => k.scan_by_type(&subj, ty),
-        Some(s) => k
-            .type_koids(ty)
-            .and_then(|ids| k.scan_by_type_range_at(&subj, ty, &ids, s)),
-    };
-    let records: Vec<ActiveOntology> = scan(ACTIVE_ONTOLOGY_TYPE)
-        .ok()?
-        .into_iter()
-        .filter(|r| r.metadata.tenant.as_deref() == tenant)
-        .filter_map(|r| ActiveOntology::of(&r).ok())
-        .collect();
-    // from the records, not from what loads: an activated ontology whose version cannot be read is
-    // left out, never brought back at its head
+    let records: Vec<ActiveOntology> = scan(ACTIVE_ONTOLOGY_TYPE)?
+        .iter()
+        .map(ActiveOntology::of)
+        .collect::<Result<_, _>>()
+        .map_err(ExecError::Kernel)?;
+    // from the records, not from what loads: an activated ontology whose version is gone is left
+    // out, never brought back at its head
     let activated: std::collections::BTreeSet<KOID> = records.iter().map(|a| a.ontology).collect();
-    let mut heads: std::collections::BTreeMap<KOID, KnowledgeObject> = scan(ONTOLOGY_TYPE)
-        .ok()?
+    let mut heads: std::collections::BTreeMap<KOID, KnowledgeObject> = scan(ONTOLOGY_TYPE)?
         .into_iter()
-        .filter(|ko| ko.metadata.tenant.as_deref() == tenant)
         .map(|ko| (ko.koid, ko))
         .collect();
     let mut kos: Vec<KnowledgeObject> = Vec::with_capacity(records.len());
@@ -196,12 +234,13 @@ pub(crate) fn active_ontology_for_at(
         let found = match heads.remove(&a.ontology) {
             // publication moves the record with every version, so the head is the usual answer
             Some(head) if head.version == a.version => Some(head),
-            _ => k.history(subj.clone(), &a.ontology).ok().and_then(|h| {
-                h.into_iter()
-                    .filter(|(ts, _)| snap.is_none_or(|s| *ts <= s))
-                    .map(|(_, ko)| ko)
-                    .find(|ko| ko.version == a.version && ko.metadata.tenant.as_deref() == tenant)
-            }),
+            _ => k
+                .history(subj.clone(), &a.ontology)
+                .map_err(ExecError::Kernel)?
+                .into_iter()
+                .filter(|(ts, _)| snap.is_none_or(|s| *ts <= s))
+                .map(|(_, ko)| ko)
+                .find(|ko| ko.version == a.version && ko.metadata.tenant.as_deref() == tenant),
         };
         match found {
             Some(ko) => kos.push(ko),
@@ -217,7 +256,7 @@ pub(crate) fn active_ontology_for_at(
                 .filter(|ko| !activated.contains(&ko.koid)),
         );
     }
-    select_active(&kos, &activated).map(|(ko, source)| (ko.clone(), source))
+    Ok(select_active(&kos, &activated).map(|(ko, source)| (ko.clone(), source)))
 }
 
 /// The active ontology among one scope's Ontology KOs: a manual one (no `auto-discovered` tag) before

@@ -299,14 +299,17 @@ max_rows_per_group = 1000000
 max_groups = 100000
 max_bytes = 268435456          # bytes held while the query runs
 deadline_ms = 30000
-max_index_entries = 10000000   # type-index entries examined, every tenant's included
+max_index_entries = 10000000   # type-index entries examined, every tenant's, ontology lookup included
 ```
 
 A query reads each class's type index a page at a time, checking the deadline before each page.
-The index holds every tenant's objects, so `max_index_entries` is the server's alone: a cap a
-question could lower would let it measure how many objects other tenants hold. Past it the answer
-is `failed` with code `scan_limit`, naming no count. The deadline is the bound a question sets on
-its own work.
+Finding the scope's active ontology reads the ontology and activation indexes the same way, under
+the same deadline and the same cap: one question, one deadline and one `max_index_entries`, the
+lookup's entries and the rows' together. The indexes hold every tenant's objects, so
+`max_index_entries` is the server's alone: a cap a question could lower would let it measure how
+many objects other tenants hold. Past it the answer is `failed` with code `scan_limit`, naming no
+count. The deadline is the bound a question sets on its own work. An ontology lookup that cannot
+be read is `failed` with code `internal`, never `concept_absent`.
 
 Each question writes one `metric_question` audit line: who asked, the tool, the metric, the outcome
 and its code, never a value or a filter. Over MCP the call also gets the tool-call line every tool

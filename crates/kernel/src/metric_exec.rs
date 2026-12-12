@@ -1140,14 +1140,87 @@ impl<'a> Timer<'a> {
         let Some(limit_ms) = deadline_ms else {
             return Ok(());
         };
-        let elapsed = match self {
-            Timer::Clock(c, start) => c.millis().saturating_sub(*start),
-            Timer::Monotonic(t) => u64::try_from(t.elapsed().as_millis()).unwrap_or(u64::MAX),
-        };
-        if elapsed > limit_ms {
+        if self.elapsed_ms() > limit_ms {
             return Err(ExecError::Deadline { limit_ms });
         }
         Ok(())
+    }
+
+    fn elapsed_ms(&self) -> u64 {
+        match self {
+            Timer::Clock(c, start) => c.millis().saturating_sub(*start),
+            Timer::Monotonic(t) => u64::try_from(t.elapsed().as_millis()).unwrap_or(u64::MAX),
+        }
+    }
+}
+
+/// The limits of a lookup a query makes before its rows (the scope's ontology): it walks type
+/// indexes a page at a time with the deadline checked before each page, counts the entries it
+/// examines, every tenant's, against `max_index_entries`, and hands what is left to the query.
+pub struct IndexBudget<'a> {
+    limits: Limits,
+    timer: Timer<'a>,
+    examined: usize,
+}
+
+impl<'a> IndexBudget<'a> {
+    /// The budget of one query under `limits`, timed on `clock` (monotonic time when none).
+    pub fn start(limits: &Limits, clock: Option<&'a dyn Clock>) -> Self {
+        IndexBudget {
+            limits: limits.clone(),
+            timer: Timer::start(clock),
+            examined: 0,
+        }
+    }
+
+    /// The objects of type `ty` in `tenant` that `subject` may read, at snapshot `snap`. Another
+    /// tenant's objects are examined and dropped, never kept.
+    pub fn scan_at(
+        &mut self,
+        k: &Kernel,
+        subject: &Subject,
+        ty: &str,
+        tenant: Option<&str>,
+        snap: u64,
+    ) -> Result<Vec<KnowledgeObject>, ExecError> {
+        let mut out = Vec::new();
+        let mut after: Option<Vec<u8>> = None;
+        loop {
+            self.timer.check(self.limits.deadline_ms)?;
+            let room = self.limits.max_index_entries.saturating_sub(self.examined);
+            let page = k
+                .type_koids_page(ty, after.as_deref(), CHUNK.min(room.saturating_add(1)))
+                .map_err(ExecError::Kernel)?;
+            self.examined = self.examined.saturating_add(page.examined);
+            if self.examined > self.limits.max_index_entries {
+                return Err(ExecError::IndexEntries);
+            }
+            let Some(last) = page.last else {
+                return Ok(out);
+            };
+            after = Some(last);
+            let objects = k
+                .scan_by_type_range_at(subject, ty, &page.koids, snap)
+                .map_err(ExecError::Kernel)?;
+            out.extend(
+                objects
+                    .into_iter()
+                    .filter(|o| o.metadata.tenant.as_deref() == tenant),
+            );
+        }
+    }
+
+    /// The limits left for the query that follows: its deadline less the time spent, its cap on
+    /// index entries less the entries examined. One query, one deadline and one cap.
+    pub fn rest(&self) -> Limits {
+        Limits {
+            deadline_ms: self
+                .limits
+                .deadline_ms
+                .map(|d| d.saturating_sub(self.timer.elapsed_ms())),
+            max_index_entries: self.limits.max_index_entries.saturating_sub(self.examined),
+            ..self.limits.clone()
+        }
     }
 }
 
