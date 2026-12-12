@@ -4,5 +4,6 @@
   "command": "bash -c CARGO_INCREMENTAL=0 cargo test -q --no-fail-fast -p aikoql-kernel --test metric_exec --test metric_plan",
   "captured_at": "2026-12-12T08:19:30Z",
   "captured_head": "e300d1610cb1f543e5e121e3503d3888fc751945",
-  "exit_code": 101
+  "exit_code": 101,
+  "note": "GREEN: answerable() = plan + the shared admit() (tenant narrowing, masks, hidden) that run() now calls too; query() = answerable then run; ExecError::findings() maps every budget error to evidence_insufficient (budgets charge only visible rows, so no leak); an unresolved metric still reports unknown group_by/filter dimensions; a semi-additive metric without a time grain is time_range_unsupported, and run() refuses a semi-additive metric as Unsupported until C7. every_category_that_applies_is_reported_together passed at RED (characterization). The filter-dimension assertion was added at GREEN after a surviving mutant."
 }

@@ -6,6 +6,7 @@
 //! is evaluated by `metric_eval` over rows built only from the columns the plan authorized.
 
 use crate::knowledge::codec::encode_value;
+use crate::knowledge::definitions::Aggregation;
 use crate::knowledge::definitions::SemanticRef;
 use crate::knowledge::governance::policy_digest;
 use crate::knowledge::kom::{Direction, KnowledgeObject, PropertyMap, KOID};
@@ -15,7 +16,7 @@ use crate::knowledge::metric_eval::{
     MetricValue, Prepared, TimeZones,
 };
 use crate::knowledge::metric_plan::{
-    hidden, BasePlan, FilterOp, Finding, MetricPlan, PlanBody, Question,
+    hidden, plan, BasePlan, Category, FilterOp, Finding, MetricPlan, PlanBody, PlanError, Question,
 };
 use crate::knowledge::ontology::OntologyDef;
 use crate::transaction::kernel::{Clock, Kernel};
@@ -165,85 +166,92 @@ pub enum ExecError {
     Kernel(KError),
 }
 
-/// Run `plan` (planned against `def`) for `subject` in `tenant`.
 impl ExecError {
-    /// The answerability findings this error stands for (RED stub).
+    /// The answerability findings this error stands for: a refusal's own, and
+    /// `evidence_insufficient` for a budget the question needed more than. Budgets charge only
+    /// rows the caller may read, so the finding says nothing about anyone else's data.
     pub fn findings(&self) -> Vec<Finding> {
-        Vec::new()
+        let budget = match self {
+            ExecError::Refused(f) => return f.clone(),
+            ExecError::RowsRead { .. } => "rows read",
+            ExecError::GroupRows { .. } => "rows per group",
+            ExecError::Groups { .. } => "groups",
+            ExecError::Bytes { .. } => "memory",
+            ExecError::Deadline { .. } => "time",
+            _ => return Vec::new(),
+        };
+        vec![Finding {
+            category: Category::EvidenceInsufficient,
+            message: format!("answering needs more than the {budget} budget allows"),
+        }]
     }
 }
 
-/// The check `query` runs first (RED stub).
+/// The check `query` runs before any row is read: the question plans against `def`, the tenant
+/// is the caller's, and the caller may read every column the plan needs. A question with a
+/// category is `Refused` with every finding that applies; a malformed one is `Invalid`.
 pub fn answerable(
-    _k: &Kernel,
-    _subject: &Subject,
-    _tenant: Option<&str>,
-    _def: &OntologyDef,
-    _q: &Question,
-    _ctx: &Context,
-) -> Result<MetricPlan, ExecError> {
-    Err(ExecError::Unsupported("answerable"))
-}
-
-/// Plan, check and run one question (RED stub).
-pub fn query(
-    _k: &Kernel,
-    _subject: &Subject,
-    _tenant: Option<&str>,
-    _def: &OntologyDef,
-    _q: &Question,
-    _ctx: &Context,
-) -> Result<Answer, ExecError> {
-    Err(ExecError::Unsupported("query"))
-}
-
-pub fn run(
     k: &Kernel,
     subject: &Subject,
     tenant: Option<&str>,
     def: &OntologyDef,
-    plan: &MetricPlan,
+    q: &Question,
+    _ctx: &Context,
+) -> Result<MetricPlan, ExecError> {
+    let p = plan(def, q).map_err(|e| match e {
+        PlanError::Invalid(m) => ExecError::Invalid(m),
+        PlanError::Unanswerable(f) => ExecError::Refused(f),
+    })?;
+    admit(k, subject, tenant, &p)?;
+    Ok(p)
+}
+
+/// Plan, check and run one question: `answerable`, then `run`.
+pub fn query(
+    k: &Kernel,
+    subject: &Subject,
+    tenant: Option<&str>,
+    def: &OntologyDef,
+    q: &Question,
     ctx: &Context,
 ) -> Result<Answer, ExecError> {
-    // the deadline counts from the start of the call
-    let timer = Timer::start(ctx.clock);
-    let (zones, limits) = (ctx.zones, &ctx.limits);
+    let p = answerable(k, subject, tenant, def, q, ctx)?;
+    run(k, subject, tenant, def, &p, ctx)
+}
 
-    // every metric of the plan, parts included, must be the one planned
-    let mut nodes = vec![plan];
+/// Every metric of `plan`, parts included.
+fn nodes(plan: &MetricPlan) -> Vec<&MetricPlan> {
+    let mut out = vec![plan];
     let mut i = 0;
-    while i < nodes.len() {
-        if let PlanBody::Derived(parts) = &nodes[i].body {
-            nodes.extend(parts);
+    while i < out.len() {
+        if let PlanBody::Derived(parts) = &out[i].body {
+            out.extend(parts);
         }
         i += 1;
     }
-    for n in &nodes {
-        let current = def
-            .metrics
-            .iter()
-            .find(|m| m.id == n.metric)
-            .is_some_and(|m| policy_digest(&m.to_value()) == n.digest);
-        if !current {
-            return Err(ExecError::Invalid(
-                "the plan is not of this ontology's metrics".into(),
-            ));
-        }
-    }
+    out
+}
 
-    // the tenant only narrows what the caller may already read: rows are read as the caller
-    // (the kernel's tenant rules decide), then kept only in this tenant. A caller scoped to
-    // another tenant may not name this one.
+/// The tenant rows are kept in, once the caller may read every column `plan` needs.
+///
+/// The tenant only narrows what the caller may already read: rows are read as the caller (the
+/// kernel's tenant rules decide), then kept only in this tenant. A caller scoped to another
+/// tenant may not name this one. Columns are authorized before any row is read; a container
+/// with no mask looked up refuses.
+fn admit<'t>(
+    k: &Kernel,
+    subject: &'t Subject,
+    tenant: Option<&'t str>,
+    plan: &MetricPlan,
+) -> Result<Option<&'t str>, ExecError> {
     let tenant = match (subject.tenant.as_deref(), tenant) {
         (Some(s), Some(t)) if s != t => {
             return Err(ExecError::Invalid("the tenant is not the caller's".into()))
         }
         (s, t) => t.or(s),
     };
-    // authorize on every part's columns before any row is read; a container with no mask
-    // looked up refuses
     let mut masks = HashMap::new();
-    for n in &nodes {
+    for n in nodes(plan) {
         if let PlanBody::Base(b) = &n.body {
             for c in b.containers.values().flatten() {
                 if !masks.contains_key(c.as_str()) {
@@ -258,6 +266,46 @@ pub fn run(
     let refused = hidden(plan, |c, col| masks.get(c).is_none_or(|m| m.hides(col)));
     if !refused.is_empty() {
         return Err(ExecError::Refused(refused));
+    }
+    Ok(tenant)
+}
+
+/// Run `plan` (planned against `def`) for `subject` in `tenant`.
+pub fn run(
+    k: &Kernel,
+    subject: &Subject,
+    tenant: Option<&str>,
+    def: &OntologyDef,
+    plan: &MetricPlan,
+    ctx: &Context,
+) -> Result<Answer, ExecError> {
+    // the deadline counts from the start of the call
+    let timer = Timer::start(ctx.clock);
+    let (zones, limits) = (ctx.zones, &ctx.limits);
+
+    // every metric of the plan, parts included, must be the one planned
+    let nodes = nodes(plan);
+    for n in &nodes {
+        let current = def
+            .metrics
+            .iter()
+            .find(|m| m.id == n.metric)
+            .is_some_and(|m| policy_digest(&m.to_value()) == n.digest);
+        if !current {
+            return Err(ExecError::Invalid(
+                "the plan is not of this ontology's metrics".into(),
+            ));
+        }
+    }
+
+    let tenant = admit(k, subject, tenant, plan)?;
+    // semi-additive metrics are refused until C7 evaluates them: summing one is a wrong answer
+    if nodes.iter().any(|n| {
+        def.metrics.iter().any(|m| {
+            m.id == n.metric && matches!(m.aggregation, Some(Aggregation::SemiAdditive { .. }))
+        })
+    }) {
+        return Err(ExecError::Unsupported("semi-additive metrics"));
     }
 
     // question filters and the time window are filters of each base metric, so they

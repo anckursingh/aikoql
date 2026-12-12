@@ -850,6 +850,15 @@ fn a_metric_that_does_not_resolve_still_reports_the_dimensions_it_cannot_find() 
         r.iter().all(|(c, _)| *c == Category::ConceptAbsent),
         "{r:?}"
     );
+    let mut filtered = ask("profit", &[]);
+    filtered.filters = vec![QuestionFilter {
+        dimension: "galaxy".into(),
+        op: FilterOp::Eq,
+        value: Literal::Text("x".into()),
+    }];
+    let r = refused(plan(&d, &filtered));
+    assert_eq!(r.len(), 2, "the metric and the filter's dimension: {r:?}");
+    assert!(r.iter().any(|(_, m)| m.contains("filters[0]")), "{r:?}");
     // a known dimension is not reported against a metric that does not resolve
     let r = refused(plan(&d, &ask("profit", &["region"])));
     assert_eq!(r.len(), 1, "{r:?}");

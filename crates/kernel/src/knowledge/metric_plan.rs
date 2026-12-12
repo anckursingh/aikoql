@@ -7,7 +7,9 @@
 //! to the target class. A path that would fan out (1:N) or that has several routes is refused,
 //! never picked.
 
-use crate::knowledge::definitions::{DefinitionStatus, MetricDef, SemanticRef, TimeSemantics};
+use crate::knowledge::definitions::{
+    Aggregation, DefinitionStatus, MetricDef, SemanticRef, TimeSemantics,
+};
 use crate::knowledge::diagnostics::Severity;
 use crate::knowledge::governance::policy_digest;
 use crate::knowledge::metric::{Literal, MetricExpr};
@@ -180,7 +182,29 @@ const MAX_STEPS: usize = MAX_ROUTES * 64;
 /// Plan `q` against `def`: the plan, or every finding that applies.
 pub fn plan(def: &OntologyDef, q: &Question) -> Result<MetricPlan, PlanError> {
     check_question(q)?;
-    let metric = resolve(def, &q.metric).map_err(|f| PlanError::Unanswerable(vec![f]))?;
+    let metric = match resolve(def, &q.metric) {
+        Ok(m) => m,
+        Err(f) => {
+            // every category that applies: the dimensions are still looked up
+            let mut findings = BTreeSet::from([f]);
+            let named = q
+                .group_by
+                .iter()
+                .enumerate()
+                .map(|(i, g)| (format!("group_by[{i}]"), g));
+            let filtered = q.filters.iter().enumerate();
+            let filtered = filtered.map(|(i, f)| (format!("filters[{i}]"), &f.dimension));
+            for (what, id) in named.chain(filtered) {
+                if !def.dimensions.iter().any(|d| &d.id == id) {
+                    findings.insert(finding(
+                        Category::ConceptAbsent,
+                        format!("{what} names no dimension the ontology defines"),
+                    ));
+                }
+            }
+            return Err(PlanError::Unanswerable(findings.into_iter().collect()));
+        }
+    };
     let failing = failing_metrics(def);
     let mut findings = BTreeSet::new();
     let p = plan_metric(def, metric, q, &failing, &mut findings);
@@ -312,6 +336,16 @@ fn plan_metric(
         .time
         .as_ref()
         .is_some_and(|t| t.grain.is_some() || t.from.is_some() || t.to.is_some());
+    let grain_asked = q.time.as_ref().is_some_and(|t| t.grain.is_some());
+    if matches!(m.aggregation, Some(Aggregation::SemiAdditive { .. })) && !grain_asked {
+        no(
+            Category::TimeRangeUnsupported,
+            format!(
+                "metric '{}' is semi-additive: it cannot be summed across time, so the question needs a time grain",
+                m.id
+            ),
+        );
+    }
     if time_asked && m.time.is_none() {
         no(
             Category::TimeRangeUnsupported,
