@@ -21,7 +21,8 @@ export class McpError extends Error {
   leader?: string;
   /** SDK-11: the JSON-RPC error number of a protocol-level refusal; 0 for a tool failure. */
   rpcCode = 0;
-  /** The failed tool's answer text exactly as the server sent it (SDK-03). */
+  /** The failed tool's answer text exactly as the server sent it (SDK-03): the result's first text
+   * block, "" when there is none; undefined for an error that is not a tool failure. */
   raw?: string;
 
   constructor(code: string, message: string, retryable = false, suggestion = "", leader?: string) {

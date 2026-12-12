@@ -302,3 +302,63 @@ fn rpc_error_seeded_fuzz() {
         }
     }
 }
+
+/// Robustness: any tools/call result decodes to data, `Error::Mcp` or `Error::Json` — never a
+/// panic. A failure is exactly isError true, its raw the first text block's text; an isError that
+/// is neither boolean nor null is malformed.
+#[test]
+fn decode_tool_envelope_seeded_fuzz() {
+    const KEYS: [&str; 8] = [
+        "content",
+        "isError",
+        "type",
+        "text",
+        "structuredContent",
+        "ok",
+        "error",
+        "code",
+    ];
+    let mut r = Rng(20261212);
+    for _ in 0..5000 {
+        let mut result = r.json_with(3, &KEYS);
+        if result.is_object() && r.below(2) == 0 {
+            let blocks = (0..=r.below(3))
+                .map(|_| {
+                    let text = r
+                        .json_with(2, &["ok", "error", "code", "message"])
+                        .to_string();
+                    if r.below(2) == 0 {
+                        r.json_with(1, &KEYS)
+                    } else {
+                        json!({"type": "text", "text": text})
+                    }
+                })
+                .collect();
+            result["content"] = Value::Array(blocks);
+        }
+        let want = result["content"]
+            .as_array()
+            .and_then(|c| c.iter().find_map(|b| b.as_object()?.get("text")?.as_str()))
+            .unwrap_or_default()
+            .to_string();
+        let flag = result.get("isError").cloned();
+        let out = decode_tool_envelope("t", result.clone());
+        match (flag, out) {
+            (Some(Value::Bool(true)), Err(aikoql_sdk::Error::Mcp(e))) => {
+                assert!(!e.code.is_empty(), "{result}");
+                assert_eq!(e.raw.as_deref(), Some(want.as_str()), "{result}");
+            }
+            (Some(Value::Bool(true)), other) => panic!("{result}: want a failure, got {other:?}"),
+            (Some(f), out) if !f.is_null() && !f.is_boolean() => {
+                assert!(
+                    matches!(out, Err(aikoql_sdk::Error::Json(_))),
+                    "{result}: {out:?}"
+                )
+            }
+            (_, Err(aikoql_sdk::Error::Mcp(e))) => {
+                panic!("{result}: failure without isError: {e:?}")
+            }
+            _ => {}
+        }
+    }
+}

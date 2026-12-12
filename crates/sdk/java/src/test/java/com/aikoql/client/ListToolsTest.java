@@ -104,7 +104,11 @@ class ListToolsTest {
     }
 
     private static Object randomJson(Random r, int depth) {
-        String[] keys = {"tools", "nextCursor", "name", "description", "inputSchema", "x"};
+        return randomJson(r, depth, new String[] {"tools", "nextCursor", "name", "description", "inputSchema", "x"});
+    }
+
+    /** A seeded generator of arbitrary JSON, biased toward objects with the given keys. */
+    static Object randomJson(Random r, int depth, String[] keys) {
         int k = r.nextInt(8);
         if (k == 0) return null;
         if (k == 1) return r.nextBoolean();
@@ -112,12 +116,12 @@ class ListToolsTest {
         if (k == 3) return new String[] {"", "c", "health", "\u0000", "\u00e9"}[r.nextInt(5)];
         if (k <= 5 && depth > 0) {
             List<Object> arr = new ArrayList<>();
-            for (int i = r.nextInt(4); i > 0; i--) arr.add(randomJson(r, depth - 1));
+            for (int i = r.nextInt(4); i > 0; i--) arr.add(randomJson(r, depth - 1, keys));
             return arr;
         }
         if (depth > 0) {
             Map<String, Object> obj = new LinkedHashMap<>();
-            for (int i = r.nextInt(4); i > 0; i--) obj.put(keys[r.nextInt(keys.length)], randomJson(r, depth - 1));
+            for (int i = r.nextInt(4); i > 0; i--) obj.put(keys[r.nextInt(keys.length)], randomJson(r, depth - 1, keys));
             return obj;
         }
         return "s";

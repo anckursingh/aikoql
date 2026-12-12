@@ -531,54 +531,67 @@ pub fn check_auth_frame(data: &[u8]) {
 }
 
 /// The tools/call result frame's payload (`name` is only used in error text). The frame's
-/// isError decides failure, never the payload's own field names (SDK-03): a success is the first
-/// text block whole; a failure is the server's {ok: false, error: {...}} envelope as
-/// `Error::Mcp`, or INTERNAL when the text is not that envelope, the raw text kept either way.
+/// isError decides failure, never the payload's own field names (SDK-03): true fails; false,
+/// absent or null succeeds; any other value is malformed (`Error::Json`). The text is the first
+/// content element that is an object with a string `text` (other blocks are skipped; "" when there
+/// is none); structuredContent is not read. A success is that text whole; a failure is the
+/// server's {ok: false, error: {...}} envelope as `Error::Mcp`, each field read on its own, or
+/// INTERNAL when the text is not that envelope, the raw text kept exactly either way.
 pub fn decode_tool_envelope(name: &str, raw: Value) -> Result<Value, crate::error::Error> {
     use crate::error::Error;
-    let env: ToolEnvelope = serde_json::from_value(raw).map_err(Error::Json)?;
-    let text = env
-        .content
-        .first()
-        .map(|c| c.text.clone())
+    use serde::de::Error as _;
+    let Value::Object(result) = raw else {
+        return Err(Error::Json(serde_json::Error::custom(format!(
+            "tool {name} answered a result that is not an object"
+        ))));
+    };
+    let text = result
+        .get("content")
+        .and_then(Value::as_array)
+        .and_then(|c| c.iter().find_map(|b| b.as_object()?.get("text")?.as_str()))
         .unwrap_or_default();
-    if env.is_error {
-        let mut e = serde_json::from_str::<ToolFailure>(&text)
-            .ok()
-            .filter(|f| f.ok == Some(false))
-            .and_then(|f| f.error)
-            .unwrap_or_else(|| {
-                McpError::internal(format!("tool {name} failed without an error envelope"))
-            });
-        if e.code.is_empty() {
-            e.code = "INTERNAL".into();
+    match result.get("isError") {
+        Some(Value::Bool(true)) => Err(Error::Mcp(tool_failure(name, text))),
+        None | Some(Value::Null | Value::Bool(false)) => {
+            serde_json::from_str(text).map_err(Error::Json)
         }
-        e.raw = Some(text.into());
-        return Err(Error::Mcp(e));
+        Some(other) => Err(Error::Json(serde_json::Error::custom(format!(
+            "tool {name} answered isError {other}, not a boolean"
+        )))),
     }
-    serde_json::from_str(&text).map_err(Error::Json)
 }
 
-#[derive(Deserialize)]
-struct ToolEnvelope {
-    #[serde(default)]
-    content: Vec<ToolContent>,
-    #[serde(default, rename = "isError")]
-    is_error: bool,
-}
-
-#[derive(Deserialize)]
-struct ToolContent {
-    #[serde(default)]
-    text: String,
-}
-
-#[derive(Deserialize)]
-struct ToolFailure {
-    #[serde(default)]
-    ok: Option<bool>,
-    #[serde(default)]
-    error: Option<McpError>,
+/// A failed tool's text as McpError: the {ok: false, error: {...}} envelope's fields, each read on
+/// its own (code only as a non-empty string, else INTERNAL), or INTERNAL when the text is not that
+/// envelope. `raw` is the text exactly.
+fn tool_failure(name: &str, text: &str) -> McpError {
+    let body: Option<Value> = serde_json::from_str(text).ok();
+    let err = body
+        .as_ref()
+        .filter(|b| b.get("ok") == Some(&Value::Bool(false)))
+        .and_then(|b| b.get("error")?.as_object());
+    let mut e = match err {
+        Some(o) => {
+            let s = |k: &str| o.get(k).and_then(Value::as_str).unwrap_or_default();
+            McpError {
+                code: Some(s("code"))
+                    .filter(|c| !c.is_empty())
+                    .unwrap_or("INTERNAL")
+                    .to_string(),
+                message: s("message").to_string(),
+                retryable: o.get("retryable") == Some(&Value::Bool(true)),
+                suggestion: s("suggestion").to_string(),
+                leader: Some(s("leader"))
+                    .filter(|l| !l.is_empty())
+                    .map(str::to_string),
+                rpc_code: 0,
+                raw: None,
+            }
+        }
+        None => McpError::internal(format!("tool {name} failed without an error envelope")),
+    };
+    e.raw = Some(text.into());
+    e
 }
 
 /// The identity the server says a session runs as (SDK-07). `identity_source` is "token" when the

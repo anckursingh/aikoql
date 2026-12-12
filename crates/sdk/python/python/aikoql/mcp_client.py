@@ -213,25 +213,43 @@ def decode_session_identity(result: dict) -> Optional[dict]:
 
 def decode_tool_envelope(result: dict, name: str = "t"):
     """The tools/call result frame's payload. The frame's isError decides failure, never the
-    payload's own field names (SDK-03): a success is the first text block whole; a failure is the
-    server's {ok: false, error: {...}} envelope as McpError, or INTERNAL when the text is not that
-    envelope. The failed answer's text is kept as ``McpError.raw``."""
-    content = result.get("content") or [{}]
-    text = content[0].get("text", "")
-    if result.get("isError") is True:
-        try:
-            body = json.loads(text)
-        except ValueError:
-            body = None
-        err = body.get("error") if isinstance(body, dict) and body.get("ok") is False else None
-        if isinstance(err, dict):
-            e = McpError.from_response(err)
-            e.code = e.code or "INTERNAL"
-        else:
-            e = McpError("INTERNAL", f"tool {name} failed without an error envelope")
-        e.raw = text
-        raise e
+    payload's own field names (SDK-03): True fails; False, absent or None succeeds; any other value
+    is malformed (ValueError). The text is the first content element that is a dict with a str
+    ``text`` (other blocks are skipped; "" when there is none); structuredContent is not read. A
+    success is that text whole (ValueError when it is not JSON); a failure is the server's
+    {ok: false, error: {...}} envelope as McpError, each field read on its own, or INTERNAL when the
+    text is not that envelope. The failed text is kept exactly as ``McpError.raw``."""
+    if not isinstance(result, dict):
+        raise ValueError(f"tool {name} answered a result that is not an object")
+    content = result.get("content")
+    text = next((b["text"] for b in content if isinstance(b, dict) and isinstance(b.get("text"), str)),
+                "") if isinstance(content, list) else ""
+    failed = result.get("isError")
+    if failed is True:
+        raise _tool_failure(name, text)
+    if failed not in (None, False):
+        raise ValueError(f"tool {name} answered isError {failed!r}, not a boolean")
     return json.loads(text)
+
+
+def _tool_failure(name: str, text: str) -> McpError:
+    """A failed tool's text as McpError: the {ok: false, error: {...}} envelope's fields, each read on
+    its own (code only as a non-empty str, else INTERNAL), or INTERNAL when the text is not that
+    envelope. ``raw`` is the text exactly."""
+    try:
+        body = json.loads(text)
+    except ValueError:
+        body = None
+    err = body.get("error") if isinstance(body, dict) and body.get("ok") is False else None
+    if isinstance(err, dict):
+        def s(k):
+            return err[k] if isinstance(err.get(k), str) else ""
+        e = McpError(s("code") or "INTERNAL", s("message"), err.get("retryable") is True,
+                     s("suggestion"), s("leader") or None)
+    else:
+        e = McpError("INTERNAL", f"tool {name} failed without an error envelope")
+    e.raw = text
+    return e
 
 
 class McpClient:

@@ -46,6 +46,24 @@ error member that is `null` is no error. A response that matches its request is
 never discarded because its error member is malformed: the SDK raises it, so a
 call cannot wait out its deadline on a malformed error.
 
+A `tools/call` result is read the same way by all five SDKs (corpus surface
+`tool_envelope`). The result must be an object. Its text is the first element
+of `content` that is an object with a string `text` member: image, audio,
+resource and other blocks before it are skipped, later blocks are ignored, and
+there is no text when no element qualifies. `structuredContent` is not read;
+the server always writes the text block. `isError: true` is a failure;
+`false`, absent or `null` is a success; any other `isError` is malformed (an
+error, never data). A success is the text parsed as JSON (malformed when it is
+not JSON). A failure is a typed error when its text is the envelope
+`{"ok": false, "error": {...}}`, each field read on its own: `code` only as a
+non-empty string (else `INTERNAL`), `message` and `suggestion` only as strings,
+`retryable` only as `true`, `leader` only as a non-empty string; any other text
+is `INTERNAL`. Either way the error's raw text (Go `McpError.Raw`, Python and
+TypeScript `raw`, Java `getRaw()`, Rust `raw`) is that text exactly as the
+server sent it, whitespace and escapes included, and empty when there was no
+text. An error that is not a tool failure has no raw text (Go and Java `""`,
+Python `None`, TypeScript `undefined`, Rust `None`).
+
 | Code | Wire code | Meaning | Produced by |
 |------|-----------|---------|-------------|
 | UNKNOWN_TOOL | -32602 | `tools/call` named a tool that does not exist or is not exposed to this session | `dispatcher.rs` tools/call (AIKOQL-011) |

@@ -88,8 +88,7 @@ def test_an_endless_listing_stops_at_the_page_cap():
     assert len(pages) == MAX_TOOL_PAGES
 
 
-def _random_json(r, depth):
-    keys = ["tools", "nextCursor", "name", "description", "inputSchema", "x"]
+def _random_json(r, depth, keys=("tools", "nextCursor", "name", "description", "inputSchema", "x")):
     k = r.randrange(8)
     if k == 0:
         return None
@@ -100,9 +99,9 @@ def _random_json(r, depth):
     if k == 3:
         return r.choice(["", "c", "health", "\u0000", "é"])
     if k <= 5 and depth > 0:
-        return [_random_json(r, depth - 1) for _ in range(r.randrange(4))]
+        return [_random_json(r, depth - 1, keys) for _ in range(r.randrange(4))]
     if depth > 0:
-        return {r.choice(keys): _random_json(r, depth - 1) for _ in range(r.randrange(4))}
+        return {r.choice(keys): _random_json(r, depth - 1, keys) for _ in range(r.randrange(4))}
     return "s"
 
 

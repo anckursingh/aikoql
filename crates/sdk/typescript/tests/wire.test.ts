@@ -7,7 +7,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { McpError, MIN_SERVER_VERSION, withDeadline } from "../src/index.ts";
-import { dial, respond, scripted, toolResult } from "./helpers.ts";
+import { decodeToolEnvelope } from "../src/client.ts";
+import { dial, randomJson, respond, rng, scripted, toolResult } from "./helpers.ts";
 
 function isCode(e: unknown, code: string): boolean {
   return e instanceof McpError && e.code === code;
@@ -230,4 +231,36 @@ test("a malformed or null error member is still the answer to its request", asyn
   });
   const c = await dial(t, addr);
   assert.deepEqual(await c.callTool("health"), { up: true });
+});
+
+// Robustness: any tools/call result decodes to data, McpError or McpError JSON — never a TypeError.
+// A failure is exactly isError true, its raw the first text block's text; an isError that is
+// neither boolean nor null is malformed.
+test("decodeToolEnvelope seeded fuzz", () => {
+  const keys = ["content", "isError", "type", "text", "structuredContent", "ok", "error", "code"];
+  const r = rng(20261212);
+  for (let i = 0; i < 5000; i++) {
+    let result = randomJson(r, 3, keys);
+    if (typeof result === "object" && result !== null && !Array.isArray(result) && r() < 0.5) {
+      (result as Record<string, unknown>).content = Array.from({ length: 1 + Math.floor(r() * 3) }, () =>
+        r() < 0.5
+          ? randomJson(r, 1, keys)
+          : { type: "text", text: JSON.stringify(randomJson(r, 2, ["ok", "error", "code", "message"])) },
+      );
+    }
+    result = JSON.parse(JSON.stringify(result) ?? "null"); // the wire form
+    const obj = (typeof result === "object" && result !== null && !Array.isArray(result) ? result : {}) as Record<string, unknown>;
+    const blocks = Array.isArray(obj.content) ? (obj.content as unknown[]) : [];
+    const block = blocks.find((b) => typeof b === "object" && b !== null && typeof (b as { text?: unknown }).text === "string");
+    const want = (block as { text?: string } | undefined)?.text ?? "";
+    const flag = obj.isError;
+    try {
+      decodeToolEnvelope("t", result);
+      assert.ok(flag === undefined || flag === null || flag === false, JSON.stringify(result));
+    } catch (e) {
+      assert.ok(e instanceof McpError, `${JSON.stringify(result)}: ${String(e)}`);
+      if (flag === true) assert.ok(e.code !== "JSON" && e.code !== "" && e.raw === want, JSON.stringify(result));
+      else assert.equal(e.code, "JSON", JSON.stringify(result));
+    }
+  }
 });

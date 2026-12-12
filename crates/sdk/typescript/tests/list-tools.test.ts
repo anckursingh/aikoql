@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { McpError } from "../src/error.ts";
 import { decodeToolsPage, MAX_TOOL_PAGES } from "../src/client.ts";
-import { dial, scripted } from "./helpers.ts";
+import { dial, randomJson, rng, scripted } from "./helpers.ts";
 
 function page(id: unknown, names: string[], next?: string): string {
   const result: Record<string, unknown> = {
@@ -57,33 +57,6 @@ test("an endless listing stops at the page cap", async (t) => {
   await assert.rejects(c.listTools(), (e: unknown) => e instanceof McpError && e.code === "INTERNAL");
   assert.equal(pages, MAX_TOOL_PAGES);
 });
-
-/** A seeded PRNG (mulberry32), so a failing page reproduces. */
-function rng(seed: number): () => number {
-  return () => {
-    seed = (seed + 0x6d2b79f5) | 0;
-    let x = Math.imul(seed ^ (seed >>> 15), 1 | seed);
-    x = (x + Math.imul(x ^ (x >>> 7), 61 | x)) ^ x;
-    return ((x ^ (x >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-function randomJson(r: () => number, depth: number): unknown {
-  const keys = ["tools", "nextCursor", "name", "description", "inputSchema", "x"];
-  const pick = <T>(xs: T[]): T => xs[Math.floor(r() * xs.length)] as T;
-  const k = Math.floor(r() * 8);
-  if (k === 0) return null;
-  if (k === 1) return r() < 0.5;
-  if (k === 2) return r() * 200 - 100;
-  if (k === 3) return pick(["", "c", "health", "\u0000", "é"]);
-  if (k <= 5 && depth > 0) return Array.from({ length: Math.floor(r() * 4) }, () => randomJson(r, depth - 1));
-  if (depth > 0) {
-    const o: Record<string, unknown> = {};
-    for (let i = Math.floor(r() * 4); i > 0; i--) o[pick(keys)] = randomJson(r, depth - 1);
-    return o;
-  }
-  return "s";
-}
 
 test("decodeToolsPage seeded fuzz: tools with names, or INTERNAL", () => {
   const r = rng(20261211);

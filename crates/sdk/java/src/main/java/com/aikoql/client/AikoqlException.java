@@ -68,7 +68,8 @@ public class AikoqlException extends RuntimeException {
         return this;
     }
 
-    /** The failed tool's answer text exactly as the server sent it (SDK-03); "" otherwise. */
+    /** The failed tool's answer text exactly as the server sent it (SDK-03): the result's first
+     * text block, "" when there is none; "" for an error that is not a tool failure. */
     public String getRaw() {
         return raw;
     }

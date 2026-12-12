@@ -23,7 +23,8 @@ pub struct McpError {
     /// SDK-11: the JSON-RPC error number of a protocol-level refusal; 0 for a tool failure.
     #[serde(default, skip)]
     pub rpc_code: i32,
-    /// The failed tool's answer text exactly as the server sent it (SDK-03).
+    /// The failed tool's answer text exactly as the server sent it (SDK-03): the result's first
+    /// text block, "" when there is none; None for an error that is not a tool failure.
     #[serde(default, skip)]
     pub raw: Option<Box<str>>,
 }

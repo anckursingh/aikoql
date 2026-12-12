@@ -393,43 +393,62 @@ public final class Connection implements AutoCloseable {
     }
 
     /** The pure tools/call envelope decode. The frame's isError decides failure, never the
-     * payload's own field names (SDK-03): a success is the first text block whole; a failure is
-     * the server's {ok:false, error:{...}} envelope as the mapped error, or INTERNAL when the text
-     * is not that envelope, the raw text kept either way. */
+     * payload's own field names (SDK-03): true fails; false, absent or null succeeds; any other
+     * value is malformed (JSON). The text is the first content element that is an object with a
+     * string text (other blocks are skipped; "" when there is none); structuredContent is not read.
+     * A success is that text whole; a failure is the server's {ok:false, error:{...}} envelope as
+     * the mapped error, each field read on its own, or INTERNAL when the text is not that
+     * envelope, the raw text kept exactly either way. */
     static Json.Value decodeToolEnvelope(String toolName, Json.Value raw)
             throws AikoqlException {
-        Json.Value block = Json.dotGet(raw, "content.0.text");
-        String text = block == null ? "" : Json.jsonStr(block);
-        if (Json.dotGet(raw, "isError") instanceof Json.Bool flag && flag.v()) {
-            Json.Value err = null;
-            try {
-                Json.Value body = Json.parse(text);
-                if (Json.dotGet(body, "ok") instanceof Json.Bool ok && !ok.v()) {
-                    err = Json.dotGet(body, "error");
+        if (!(raw instanceof Json.Obj result)) {
+            throw AikoqlException.json("tool " + toolName + " answered a result that is not an object");
+        }
+        String text = "";
+        if (result.fields.get("content") instanceof Json.Arr content) {
+            for (Json.Value b : content.items) {
+                if (b instanceof Json.Obj o && o.fields.get("text") instanceof Json.Str t) {
+                    text = t.v();
+                    break;
                 }
-            } catch (AikoqlException notJson) {
-                // not the error envelope: an INTERNAL failure below
             }
-            if (err instanceof Json.Obj o) {
-                String code = Json.jsonStr(o.fields.get("code"));
-                if (code.isEmpty()) code = "INTERNAL";
-                String message = Json.jsonStr(o.fields.get("message"));
-                boolean retryable =
-                        o.fields.get("retryable") instanceof Json.Bool rb && rb.v();
-                String suggestion = Json.jsonStr(o.fields.get("suggestion"));
-                String leader = Json.jsonStr(o.fields.get("leader"));
-                throw new AikoqlException(code, message, retryable, suggestion, null,
-                        leader.isEmpty() ? null : leader).withRaw(text);
-            }
-            throw new AikoqlException(
-                    "INTERNAL", "tool " + toolName + " failed without an error envelope")
-                    .withRaw(text);
+        }
+        Json.Value flag = result.fields.get("isError");
+        if (flag instanceof Json.Bool f && f.v()) throw toolFailure(toolName, text);
+        if (flag != null && !(flag instanceof Json.Null) && !(flag instanceof Json.Bool)) {
+            throw AikoqlException.json("tool " + toolName + " answered isError "
+                    + Json.stringify(flag) + ", not a boolean");
         }
         try {
             return Json.parse(text);
         } catch (AikoqlException e) {
             throw AikoqlException.json(e.getMessage());
         }
+    }
+
+    /** A failed tool's text as the mapped error: the {ok:false, error:{...}} envelope's fields, each
+     * read on its own (code only as a non-empty string, else INTERNAL), or INTERNAL when the text
+     * is not that envelope. The raw text is kept exactly. */
+    private static AikoqlException toolFailure(String toolName, String text) {
+        Json.Value err = null;
+        try {
+            Json.Value body = Json.parse(text);
+            if (Json.dotGet(body, "ok") instanceof Json.Bool ok && !ok.v()) {
+                err = Json.dotGet(body, "error");
+            }
+        } catch (AikoqlException notJson) {
+            // not the error envelope: an INTERNAL failure below
+        }
+        if (!(err instanceof Json.Obj o)) {
+            return new AikoqlException(
+                    "INTERNAL", "tool " + toolName + " failed without an error envelope")
+                    .withRaw(text);
+        }
+        String code = text(o, "code", "");
+        String leader = text(o, "leader", "");
+        return new AikoqlException(code.isEmpty() ? "INTERNAL" : code, text(o, "message", ""),
+                o.fields.get("retryable") instanceof Json.Bool rb && rb.v(),
+                text(o, "suggestion", ""), null, leader.isEmpty() ? null : leader).withRaw(text);
     }
 
     /** Runs a streaming query. Yields the response frame (the first data

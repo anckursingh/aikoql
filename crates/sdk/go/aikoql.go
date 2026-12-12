@@ -73,8 +73,10 @@ type McpError struct {
 	// Leader is the leader's client address on a NOT_LEADER refusal
 	// (MRFC-0080 R4d), when the server knows it.
 	Leader string `json:"leader,omitempty"`
-	// Raw is the failed tool's answer text exactly as the server sent it (SDK-03).
-	Raw json.RawMessage `json:"-"`
+	// Raw is the failed tool's answer text exactly as the server sent it (SDK-03): the text of the
+	// result's first text block, "" when there is none, and "" for an error that is not a tool
+	// failure.
+	Raw string `json:"-"`
 }
 
 // The AIKOQL application codes. A server may send a code not listed here; it is kept as sent.
@@ -765,43 +767,68 @@ func (c *Client) callTool(ctx context.Context, name string, arguments any) (json
 }
 
 // decodeToolEnvelope decodes the MCP tools/call result (the name is only used in error text).
-// The frame's isError decides failure, never the payload's own field names (SDK-03): a success is
-// the first text block whole; a failure is the server's {ok:false, error:{...}} envelope as an
-// *McpError, or INTERNAL when the text is not that envelope, the raw text kept either way.
-// (FuzzDecodeToolEnvelope, corpus surface tool_envelope.)
+// The frame's isError decides failure, never the payload's own field names (SDK-03): true fails;
+// false, absent or null succeeds; any other value is malformed. The text is the first content
+// element that is an object with a string text member (other blocks are skipped; "" when there is
+// none); structuredContent is not read. A success is that text whole; a failure is the server's
+// {ok:false, error:{...}} envelope as an *McpError (each field read on its own), or INTERNAL when
+// the text is not that envelope, Raw keeping the text exactly either way.
+// (FuzzDecodeToolEnvelope, corpus surface tool_envelope; docs/error-codes.md.)
 func decodeToolEnvelope(name string, raw json.RawMessage) (json.RawMessage, error) {
-	var env struct {
-		Content []struct {
-			Text string `json:"text"`
-		} `json:"content"`
-		IsError bool `json:"isError"`
+	var result map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &result); err != nil || result == nil {
+		return nil, fmt.Errorf("aikoql: %s answered a result that is not an object", name)
 	}
-	if err := json.Unmarshal(raw, &env); err != nil {
-		return nil, fmt.Errorf("aikoql: %s envelope: %w", name, err)
-	}
+	var content []json.RawMessage
+	_ = json.Unmarshal(result["content"], &content) // justified: content that is not an array holds no text
 	text := ""
-	if len(env.Content) > 0 {
-		text = env.Content[0].Text
+	for _, block := range content {
+		var b struct {
+			Text *string `json:"text"`
+		}
+		if json.Unmarshal(block, &b) == nil && b.Text != nil {
+			text = *b.Text
+			break
+		}
 	}
-	if env.IsError {
-		var failed struct {
-			OK    *bool     `json:"ok"`
-			Error *McpError `json:"error"`
-		}
-		e := &McpError{Code: CodeInternal, Message: fmt.Sprintf("tool %s failed without an error envelope", name)}
-		if json.Unmarshal([]byte(text), &failed) == nil && failed.OK != nil && !*failed.OK && failed.Error != nil {
-			e = failed.Error
-			if e.Code == "" {
-				e.Code = CodeInternal
-			}
-		}
-		e.Raw = json.RawMessage(text)
-		return nil, fmt.Errorf("aikoql: %s: %w", name, e)
+	switch isError := result["isError"]; string(isError) {
+	case "", "null", "false":
+	case "true":
+		return nil, fmt.Errorf("aikoql: %s: %w", name, toolFailure(name, text))
+	default:
+		return nil, fmt.Errorf("aikoql: %s answered isError %s, not a boolean", name, isError)
 	}
 	if !json.Valid([]byte(text)) {
 		return nil, fmt.Errorf("aikoql: %s payload is not JSON", name)
 	}
 	return json.RawMessage(text), nil
+}
+
+// toolFailure is a failed tool's text as an *McpError: the {ok:false, error:{...}} envelope's
+// fields, each read on its own (code only as a non-empty string, else INTERNAL), or INTERNAL when
+// the text is not that envelope. Raw is the text exactly.
+func toolFailure(name, text string) *McpError {
+	e := &McpError{Code: CodeInternal, Message: fmt.Sprintf("tool %s failed without an error envelope", name), Raw: text}
+	var env struct {
+		OK    json.RawMessage `json:"ok"`
+		Error json.RawMessage `json:"error"`
+	}
+	var o map[string]json.RawMessage
+	if json.Unmarshal([]byte(text), &env) != nil || string(env.OK) != "false" ||
+		json.Unmarshal(env.Error, &o) != nil || o == nil {
+		return e
+	}
+	str := func(k string) string {
+		var v string
+		_ = json.Unmarshal(o[k], &v) // justified: a field that is not a string reads as ""
+		return v
+	}
+	e.Code, e.Message, e.Suggestion, e.Leader = str("code"), str("message"), str("suggestion"), str("leader")
+	e.Retryable = string(o["retryable"]) == "true"
+	if e.Code == "" {
+		e.Code = CodeInternal
+	}
+	return e
 }
 
 // parseVersion mirrors the Python SDK's dotted-int tuple: non-numeric

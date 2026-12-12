@@ -556,33 +556,45 @@ export async function withDeadline<T>(
 }
 
 /** The tools/call result frame's payload. The frame's isError decides failure, never the
- * payload's own field names (SDK-03): a success is the first text block whole; a failure is the
- * server's {ok: false, error: {...}} envelope as McpError, or INTERNAL when the text is not that
- * envelope. The failed answer's text is kept as `McpError.raw`. */
+ * payload's own field names (SDK-03): true fails; false, absent or null succeeds; any other value
+ * is malformed (McpError JSON). The text is the first content element that is an object with a
+ * string `text` (other blocks are skipped; "" when there is none); structuredContent is not read. A
+ * success is that text whole; a failure is the server's {ok: false, error: {...}} envelope as
+ * McpError, each field read on its own, or INTERNAL when the text is not that envelope. The failed
+ * text is kept exactly as `McpError.raw`. */
 export function decodeToolEnvelope(name: string, result: unknown): unknown {
-  const raw = result as { content?: Array<{ text?: string }>; isError?: unknown };
-  const text = raw?.content?.[0]?.text ?? "";
-  if (raw?.isError === true) {
-    let e: { code?: string; message?: string; retryable?: boolean; suggestion?: string; leader?: string } | undefined;
-    try {
-      const parsed = JSON.parse(text) as { ok?: unknown; error?: unknown };
-      if (parsed !== null && parsed.ok === false && typeof parsed.error === "object" && parsed.error !== null) {
-        e = parsed.error as typeof e;
-      }
-    } catch {
-      // not the error envelope: an INTERNAL failure below
-    }
-    const err = e
-      ? new McpError(e.code || "INTERNAL", e.message ?? "", e.retryable ?? false, e.suggestion ?? "", e.leader)
-      : new McpError("INTERNAL", `tool ${name} failed without an error envelope`, false, "");
-    err.raw = text;
-    throw err;
+  if (!isObject(result)) throw McpError.json(`tool ${name} answered a result that is not an object`);
+  const content = Array.isArray(result.content) ? result.content : [];
+  const block = content.find((b): b is { text: string } => isObject(b) && typeof b.text === "string");
+  const text = block?.text ?? "";
+  if (result.isError === true) throw toolFailure(name, text);
+  if (result.isError !== undefined && result.isError !== null && result.isError !== false) {
+    throw McpError.json(`tool ${name} answered isError ${JSON.stringify(result.isError)}, not a boolean`);
   }
   try {
     return JSON.parse(text) as unknown;
   } catch (e) {
     throw McpError.json(String(e));
   }
+}
+
+/** A failed tool's text as McpError: the {ok: false, error: {...}} envelope's fields, each read on
+ * its own (code only as a non-empty string, else INTERNAL), or INTERNAL when the text is not that
+ * envelope. `raw` is the text exactly. */
+function toolFailure(name: string, text: string): McpError {
+  let e: Record<string, unknown> | undefined;
+  try {
+    const parsed = JSON.parse(text) as unknown;
+    if (isObject(parsed) && parsed.ok === false && isObject(parsed.error)) e = parsed.error;
+  } catch {
+    // not the error envelope: an INTERNAL failure below
+  }
+  const str = (v: unknown): string => (typeof v === "string" ? v : "");
+  const err = e
+    ? new McpError(str(e.code) || "INTERNAL", str(e.message), e.retryable === true, str(e.suggestion), str(e.leader) || undefined)
+    : new McpError("INTERNAL", `tool ${name} failed without an error envelope`, false, "");
+  err.raw = text;
+  return err;
 }
 
 /** The identity the server says a session runs as (SDK-07). `identity_source` is "token" when the
