@@ -91,6 +91,9 @@ pub fn route_v1(
             let code = if msg == crate::chat::NOT_CONFIGURED {
                 503
             } else if msg.starts_with("question must be")
+                || msg.starts_with("invalid intelligence request:")
+                || msg.starts_with("generated query is")
+                || msg.starts_with("generated query must")
                 || msg.starts_with(crate::tool_registry::INVALID_ARGUMENT)
             {
                 400
@@ -104,6 +107,12 @@ pub fn route_v1(
             } else if msg.starts_with("ACCESS_DENIED") {
                 // signed in, but the object's rules do not let this caller do it
                 403
+            } else if msg.starts_with("intelligence execute mode is unavailable") {
+                403
+            } else if msg.starts_with("CONTEXT_CHANGED:")
+                || msg.starts_with("intelligence ontology changed during generation")
+            {
+                409
             } else if msg.starts_with("NOT_FOUND") {
                 // an id nothing the caller reads is stored under (the id itself may spell "bad")
                 404
@@ -333,6 +342,36 @@ fn route_inner(
         ("POST", "/api/v1/chat") => {
             need_auth()?;
             crate::chat::tool_chat(k, &args(), db_path)
+        }
+        ("POST", "/api/v1/intelligence/query") => {
+            need_auth()?;
+            let caller = scoped()?;
+            let result = crate::intelligence::preview(k, &caller, body);
+            let outcome = if result.is_ok() { "preview" } else { "error" };
+            let context_id = result
+                .as_ref()
+                .ok()
+                .and_then(|payload| payload["context_snapshot_id"].as_str())
+                .unwrap_or("unavailable");
+            let tenant_ref = caller
+                .tenant
+                .as_deref()
+                .map(|tenant| {
+                    use sha2::Digest;
+                    sha2::Sha256::digest(tenant.as_bytes())[..8]
+                        .iter()
+                        .map(|byte| format!("{byte:02x}"))
+                        .collect::<String>()
+                })
+                .unwrap_or_else(|| "global".into());
+            crate::audit::audit_log(
+                db_path,
+                &caller.name,
+                "intelligence_query",
+                outcome,
+                &format!("tenant_ref={tenant_ref} context_snapshot_id={context_id}"),
+            );
+            result
         }
         ("GET", "/api/v1/chat/status") => {
             need_auth()?;
@@ -1381,6 +1420,7 @@ fn openapi_spec() -> Result<J, String> {
             "/get/{koid}": {"get": {"summary": "Fetch KO by KOID"}},
             "/find-similar": {"post": {"summary": "Hybrid search"}},
             "/aikoql": {"post": {"summary": "Execute aikoql"}},
+            "/intelligence/query": {"post": {"summary": "Generate and preflight a read-only KOQL query (preview only)"}},
             "/relate": {"post": {"summary": "Create relationship"}},
             "/traverse": {"post": {"summary": "Walk graph"}},
             "/reason": {"post": {"summary": "Class B: reason"}},
@@ -3736,6 +3776,63 @@ mod tests {
         );
         let (anon, _) = m10_call(&k, &db, "POST", "/api/v1/chat", body, None);
         assert!(anon.starts_with("401"), "{anon}");
+        m3_cleanup(k, db);
+    }
+
+    #[test]
+    fn intelligence_rest_requires_auth_and_rejects_forged_identity() {
+        let (k, db) = m3_kernel("intelligence-auth");
+        let request = serde_json::json!({
+            "schema_version": "2.0.0",
+            "question": "List customers",
+            "mode": "preview",
+            "principal": "mallory"
+        });
+        let (anonymous, _) = m10_call(
+            &k,
+            &db,
+            "POST",
+            "/api/v1/intelligence/query",
+            request.clone(),
+            None,
+        );
+        assert!(anonymous.starts_with("401"), "{anonymous}");
+        let (forged, body) = m10_call(
+            &k,
+            &db,
+            "POST",
+            "/api/v1/intelligence/query",
+            request,
+            Some(&["viewer"]),
+        );
+        assert!(forged.starts_with("400"), "{forged} {body}");
+        assert!(body["error"]
+            .as_str()
+            .unwrap()
+            .contains("invalid intelligence request"));
+        m3_cleanup(k, db);
+    }
+
+    #[test]
+    fn intelligence_rest_refuses_execute_until_governance_gates_are_complete() {
+        let (k, db) = m3_kernel("intelligence-execute-closed");
+        let (status, body) = m10_call(
+            &k,
+            &db,
+            "POST",
+            "/api/v1/intelligence/query",
+            serde_json::json!({
+                "schema_version": "2.0.0",
+                "question": "List customers",
+                "mode": "execute"
+            }),
+            Some(&["viewer"]),
+        );
+        assert!(status.starts_with("403"), "{status} {body}");
+        assert!(body["error"]
+            .as_str()
+            .unwrap()
+            .contains("execution evidence gates"));
         m3_cleanup(k, db);
     }
 }

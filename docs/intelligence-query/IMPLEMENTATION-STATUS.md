@@ -1,0 +1,88 @@
+# Intelligence Query implementation status
+
+Base: `origin/main` at `87412f4d` (2026-12-12), working branch
+`feat/intelligence-query`. The complete coder pack is in
+`docs/intelligence-query/spec-v2/AIKOQL_Intelligence_Query_Coder_Pack_v2/`.
+
+## Delivered in this slice
+
+- Version 2 request parsing is strict, size-bounded, rejects unknown fields,
+  and refuses identity, policy, approval, and credential fields.
+- The production server path builds caller-visible context from the active
+  tenant ontology, applies property masks, pins the ontology identity, hashes
+  the deterministic snapshot, and includes metadata only (never result rows).
+- Context discovery advertises a conservative read feature set tied to the
+  pinned parser version. If visible class metadata exceeds the byte budget,
+  classes are omitted in stable order and the exact omitted count is included
+  in the hashed model context; required grammar and ontology metadata are
+  retained or the request fails closed.
+- The model adapter receives constrained JSON context and user text marked as
+  untrusted. Its output is parsed against the pack's strict generated-query
+  contract (intent, nullable query and clarification, bounded confidence and
+  optional filter/temporal/aggregation metadata). Read, ambiguous and
+  unsupported states are mutually exclusive. Ambiguous and unsupported output
+  returns a structured refusal until clarification state or broader intent
+  handling is implemented. The existing OpenAI-compatible `[chat]` adapter
+  can target an Ollama-compatible local endpoint by configuration.
+- Query generation uses a process-wide four-call concurrency gate. Each
+  provider call releases its slot on success, provider error, or panic unwind;
+  excess concurrent generations fail closed before contacting the model.
+- The host parser consumes one complete KOQL statement and allows only the
+  `MATCH` AST variant. Semantic compilation and visible-type checks use the
+  authenticated caller. Explain/preflight uses the established planner and
+  does not execute data queries.
+- After generation, the service reloads the tenant ontology and rebuilds the
+  caller-visible policy/schema snapshot. If a property mask or ontology
+  version changed while the model was responding, preview fails closed before
+  semantic preflight. The refreshed registry is used for validation.
+- `POST /api/v1/intelligence/query` and MCP `intelligence_query` expose the
+  preview flow. The response uses the pack's response envelope. REST previews
+  write a minimal audit event without logging the prompt, query, or rows.
+- Execute mode, clarification/conversation state, and natural-language answer
+  synthesis fail closed until execution evidence, state binding, and citation
+  validation are implemented. Row limits are required in generated KOQL when
+  requested.
+
+## Traceability and evidence
+
+| AC | Implementation | Evidence |
+|---|---|---|
+| AC-010/011/012/016 | `intelligence/contracts.rs` | `intelligence::contracts::tests::*` |
+| AC-020/021/022/026 | `intelligence/context.rs` | `ac020_context_is_tenant_scoped_masks_hidden_fields_and_contains_no_rows`; `ac022_snapshot_id_is_stable_for_identical_visible_context` |
+| AC-023/024 | `intelligence/context.rs`, `generation_prompt` | `ac023_context_advertises_only_the_conservative_read_surface`; `ac024_context_budget_truncation_is_deterministic_and_explicit` |
+| AC-025 (preview generation drift) | `ensure_context_current` | `ac025_preview_refuses_when_visible_policy_changes_during_generation`; `ac025_context_snapshot_refuses_a_newer_ontology_version` |
+| AC-030 (generated output schema/state exclusivity) | `intelligence.rs` | `ac030_generated_output_contract_requires_one_validated_state`; `ac030_ambiguous_generation_returns_a_contract_refusal_without_state_binding` |
+| AC-083 (generation concurrency bound) | `GenerationGate` | `ac083_generation_gate_caps_parallel_calls_and_releases_on_drop`; existing REST and MCP per-principal rate limiters remain active |
+| AC-032/034/037 | `intelligence.rs`, existing `chat/client.rs` | `ac048_preview_uses_model_and_preflight_without_exposing_rows`; existing `chat::client` timeout/body-bound tests |
+| AC-040/041/042 | `validate_read_query` | `ac040_accepts_one_complete_match_statement`; `ac041_rejects_every_non_read_statement_before_dispatch`; `ac042_rejects_trailing_tokens_and_second_statements` |
+| AC-044 (partial: visible class/property and safe unknown-concept refusal) | `preflight_query`, `context::validate_visible_references` | `ac044_unknown_concept_refusal_does_not_echo_identifier`; `ac044_hidden_field_refusal_does_not_echo_identifier`; relationship and source matrix remains open |
+| AC-046 (partial: reject query features outside the advertised surface) | `validate_advertised_features` | `ac046_unadvertised_ordering_is_rejected_during_preflight`; remaining grammar feature matrix remains open |
+| AC-043/048/049/052 | `preview_request`, `preflight_query`, `build_explain` | `ac048_preview_uses_model_and_preflight_without_exposing_rows`; existing `http::explain_endpoint` is compile/plan only |
+| AC-013 (REST), AC-012 (MCP) | REST `scoped()` and MCP session injection / tool validation | `intelligence_rest_requires_auth_and_rejects_forged_identity`; `intelligence_query_contract_rejects_client_supplied_identity` |
+| Preview-only safety | REST and MCP entry points | `intelligence_rest_refuses_execute_until_governance_gates_are_complete`; `intelligence_query` schema advertises preview only |
+
+Commands run for this slice: `cargo fmt --check`; `cargo clippy -p aikoql
+--all-targets -- -D warnings`; targeted `cargo test -p aikoql --bin aikoql
+intelligence::` (20 passed); `cargo test -p aikoql --bin aikoql` (868 passed,
+1 ignored); full-package clippy passed; and `git diff --check`. Architecture
+hygiene, skip-drift, test-environment hygiene, shuffle wiring, and
+disposition-head gates passed through Git Bash. The red-archive gate did not
+complete: its 1,000+ per-manifest Python launches exceeded this Windows
+environment's usable runtime. RustSec was skipped because `cargo-audit` is
+not installed. Initial Windows Bash shim attempts returned
+`Bash/E_ACCESSDENIED`.
+The package-wide baseline and its existing local embedding-model failure are recorded in
+`INTELLIGENCE-QUERY-BASELINE.md`.
+
+## Open work before the coder pack is complete
+
+This is an internal preview slice, not beta-ready execution. Remaining pack
+requirements include: execution-boundary drift checks; clarification tokens
+bound to caller/tenant/ontology/expiry; feature-by-feature grammar
+capability verification; provider plugin manifest and request cancellation;
+governed execution with repeated
+authorization; evidence envelopes and claim/citation validation; complete
+execution/denial audit schema and telemetry; prompt-injection corpus; SDK
+clients; benchmark holdout and scorecard; deployment profile, rollback, and
+operator runbook. AC-044..047, AC-050..100 remain incomplete except where
+explicitly mapped above. Do not enable execute mode until P0 gates pass.

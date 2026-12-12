@@ -1,0 +1,91 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "IntelligenceQueryResponse",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "request_id",
+    "status",
+    "warnings"
+  ],
+  "properties": {
+    "request_id": {
+      "type": "string"
+    },
+    "status": {
+      "enum": [
+        "completed",
+        "preview_ready",
+        "clarification_required",
+        "refused",
+        "failed"
+      ]
+    },
+    "intent": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "generated_query": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "validation": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "execution": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "answer": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "evidence": {
+      "type": "array",
+      "items": {
+        "$ref": "evidence-envelope.schema.json"
+      }
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "model": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "timing": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "clarification": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "error": {
+      "type": [
+        "object",
+        "null"
+      ]
+    }
+  }
+}

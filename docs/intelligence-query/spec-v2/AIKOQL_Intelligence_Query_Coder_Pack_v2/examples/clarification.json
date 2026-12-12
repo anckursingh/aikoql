@@ -1,0 +1,14 @@
+{
+  "request_id": "iq_example",
+  "status": "clarification_required",
+  "clarification": {
+    "question": "What should count as an important account?",
+    "options": [
+      "Highest annual revenue",
+      "Largest outstanding balance",
+      "Highest risk score"
+    ],
+    "required": true
+  },
+  "warnings": []
+}

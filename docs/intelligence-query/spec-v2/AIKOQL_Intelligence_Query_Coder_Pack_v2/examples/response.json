@@ -1,0 +1,65 @@
+{
+  "request_id": "iq_example",
+  "status": "completed",
+  "intent": {
+    "summary": "Find customers located in Amsterdam",
+    "operation": "read"
+  },
+  "generated_query": {
+    "query": "MATCH Customer WHERE city == \"Amsterdam\" LIMIT 100 RETURN name, city"
+  },
+  "validation": {
+    "valid": true,
+    "read_only": true
+  },
+  "execution": {
+    "row_count": 2,
+    "duration_ms": 83,
+    "trace_ref": "trace_example"
+  },
+  "answer": {
+    "text": "The query returned two matching customers in Amsterdam.",
+    "claims": [
+      {
+        "text": "Two customers matched the requested location.",
+        "evidence_ids": [
+          "ev_001",
+          "ev_002"
+        ],
+        "support": "direct"
+      }
+    ],
+    "insufficient_evidence": false
+  },
+  "evidence": [
+    {
+      "evidence_id": "ev_001",
+      "koid": "ko_example_001",
+      "version": 3,
+      "class": "Customer",
+      "properties": {
+        "name": "Example Customer A",
+        "city": "Amsterdam"
+      },
+      "source_ref": "crm-source",
+      "provenance_ref": "prov_001",
+      "valid_time": null,
+      "epistemic_status": "verified",
+      "ontology_version": "crm-ontology@12",
+      "execution_trace_ref": "trace_example"
+    }
+  ],
+  "warnings": [],
+  "model": {
+    "plugin_id": "aikoql.query.generate",
+    "provider": "example-provider",
+    "model": "example-model",
+    "version": "1.0"
+  },
+  "timing": {
+    "generation_ms": 620,
+    "validation_ms": 12,
+    "execution_ms": 83,
+    "synthesis_ms": 410
+  }
+}
