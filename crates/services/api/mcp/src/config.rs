@@ -339,7 +339,7 @@ fn find_toml(args: &[String]) -> Result<Option<String>, String> {
 
 /// Apply a TOML [encryption] section onto merged settings (shared by `load`
 /// and subcommand discovery).
-fn apply_toml_encryption(enc: &mut RuntimeEncryption, e: TomlEncryption) {
+fn apply_toml_encryption(enc: &mut RuntimeEncryption, e: TomlEncryption) -> Result<(), String> {
     enc.enabled = e.enabled.unwrap_or(enc.enabled);
     if let Some(kp) = e.key_path {
         enc.key_path = kp;
@@ -348,8 +348,22 @@ fn apply_toml_encryption(enc: &mut RuntimeEncryption, e: TomlEncryption) {
         enc.passphrase = Some(p);
     }
     if let Some(p) = e.policies {
+        // a DEK roll commits one version per encrypted object, and only publication may version
+        // a governed record
+        let mut governed: Vec<&String> = p
+            .keys()
+            .filter(|t| aikoql_kernel::knowledge::governance::is_governed_type(t))
+            .collect();
+        if let Some(ty) = governed.pop() {
+            return Err(format!(
+                "[encryption.policies] names the governed type {ty:?}: governed records are \
+                 written only by publication and cannot carry field encryption \
+                 (see \"Background jobs never version a governed record\" in docs/SOURCES.md)"
+            ));
+        }
         enc.policies = p;
     }
+    Ok(())
 }
 
 /// The one canonical default database path (P1-21): a fresh default is the
@@ -505,7 +519,7 @@ pub(crate) fn load(
             }
         }
         if let Some(e) = t.encryption {
-            apply_toml_encryption(&mut cfg.encryption, e);
+            apply_toml_encryption(&mut cfg.encryption, e)?;
         }
         if let Some(r) = t.rate_limit {
             cfg.rate_enabled = r.enabled.unwrap_or(cfg.rate_enabled);
@@ -1460,6 +1474,36 @@ employee = ["salary", "ssn"]
             cfg.encryption.policies.get("employee"),
             Some(&vec!["salary".to_string(), "ssn".to_string()])
         );
+    }
+
+    /// A field-encryption policy on a governed type is refused when the config loads: a DEK roll
+    /// re-encrypts with one committed version per object, and only publication may version a
+    /// governed record. The error names the type and points to the docs; an ordinary type loads.
+    #[test]
+    fn an_encryption_policy_on_a_governed_type_is_refused() {
+        use aikoql_kernel::knowledge::governance::*;
+        for ty in [
+            aikoql_kernel::knowledge::ontology::ONTOLOGY_TYPE,
+            IMPACT_TYPE,
+            DECISION_TYPE,
+            CERTIFICATION_TYPE,
+            GOVERNANCE_POLICY_TYPE,
+            ACTIVE_ONTOLOGY_TYPE,
+        ] {
+            let p = tmp_toml(&format!(
+                "[encryption]\nenabled = true\npassphrase = \"pw\"\n\n[encryption.policies]\n\
+                 employee = [\"ssn\"]\n\"{ty}\" = [\"rationale\"]\n"
+            ));
+            let err = load_t(&argv(&["aikoql", "--config", &p]), None, None)
+                .expect_err(&format!("a policy on {ty} loaded"));
+            assert!(err.contains(ty), "{ty}: {err}");
+            assert!(err.contains("docs/SOURCES.md"), "{ty}: {err}");
+        }
+        let p = tmp_toml(
+            "[encryption]\nenabled = true\npassphrase = \"pw\"\n\n[encryption.policies]\n\
+             employee = [\"ssn\"]\n",
+        );
+        load_t(&argv(&["aikoql", "--config", &p]), None, None).expect("an ordinary type loads");
     }
 
     #[test]

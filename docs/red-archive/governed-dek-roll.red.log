@@ -1,0 +1,24 @@
+    Finished `test` profile [unoptimized] target(s) in 0.16s
+     Running unittests src/main.rs (target/debug/deps/aikoql-03769e10d266a09b)
+
+running 1 test
+test engine::tests::kr008_dek_roll_never_versions_a_governed_record ... FAILED
+
+failures:
+
+---- engine::tests::kr008_dek_roll_never_versions_a_governed_record stdout ----
+
+thread 'engine::tests::kr008_dek_roll_never_versions_a_governed_record' (44204893) panicked at crates/services/api/mcp/src/engine.rs:728:9:
+assertion `left == right` failed: only the ordinary objects roll
+  left: 3
+ right: 2
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    engine::tests::kr008_dek_roll_never_versions_a_governed_record
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 850 filtered out; finished in 2.33s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

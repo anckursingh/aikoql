@@ -1,0 +1,9 @@
+{
+  "id": "governed-embed-kernel-refusal",
+  "pre_fix_commit": "2078e0b9182a321eb4d25ea3ac9df6376e57bd6d",
+  "command": "cargo test -p aikoql-kernel --test governed_enrichment",
+  "captured_at": "2026-12-12T09:51:59Z",
+  "captured_head": "2078e0b9182a321eb4d25ea3ac9df6376e57bd6d",
+  "exit_code": 101,
+  "note": "attach_semantic and refresh_salience committed a new version of every governed record (ontology, impact report, decision, active-version record, certification, governance policy) because they call commit_version directly and never reached check_governed_write. Fixed: both call check_governed_head after authorize (ONT-GOV-009; a foreign tenant still gets NotFound first). The no-leak half of a_foreign_tenant_learns_nothing_from_the_refusal was already green; it failed at the owner-tenant refusal."
+}

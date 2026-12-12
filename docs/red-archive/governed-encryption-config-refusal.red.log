@@ -1,0 +1,22 @@
+    Finished `test` profile [unoptimized] target(s) in 0.46s
+     Running unittests src/main.rs (target/debug/deps/aikoql-03769e10d266a09b)
+
+running 1 test
+test config::tests::an_encryption_policy_on_a_governed_type_is_refused ... FAILED
+
+failures:
+
+---- config::tests::an_encryption_policy_on_a_governed_type_is_refused stdout ----
+
+thread 'config::tests::an_encryption_policy_on_a_governed_type_is_refused' (44204859) panicked at crates/services/api/mcp/src/config.rs:1484:18:
+a policy on Ontology loaded: RuntimeConfig { db_path: "./aikoql-v2", license_path: "./aikoql-v2/.aikoql-license", audit_retention_days: 90, listen_addr: None, native_port: None, replicate_listen: None, advertise: None, ha_lease: None, archive: None, follow: None, archive_log_ms: 5000, archive_snapshot_secs: 3600, archive_keep: None, archive_retention_days: None, replicate_tls_cert: None, replicate_tls_key: None, replicate_tls_ca: None, tls_cert: None, tls_key: None, replicate_advertise: None, ha_node: None, ha_ttl_ms: 10000, tool_profile: "full", ingestion_policy: ProcessingPolicy { enable_ocr: true, enable_visual_analysis: true, enable_chart_analysis: true, enable_diagram_analysis: true, enable_transformer_boundaries: false, max_visual_assets: 2000, max_model_calls: 100, max_pages: 2000, max_image_count: 1000, max_image_dimension: 20000, max_ocr_seconds: 600 }, chat: None, sources: [], metrics_addr: None, tcp_tokens: [], tcp_token_file: None, tcp_token_text: "", auth_users: [], admin_password: None, auth_session_ttl_secs: 86400, allow_remote_http: false, trusted_proxy: None, memory_dir: "./memory", embedding_provider: None, embedding_base_url: "http://localhost:11434", embedding_model: "", rerank_model: "", entity_model: "", device: "auto", text_weight: 1.0, embedding_api_key: None, model_dir: None, model_auto_install: false, log_level: "info", log_format: "text", log_file: None, rate_enabled: true, rate_max_calls_per_minute: 300, encryption: RuntimeEncryption { enabled: true, key_path: "./aikoql.key", passphrase: Some("pw"), policies: {"employee": ["ssn"], "Ontology": ["rationale"]} }, request_timeout_secs: 30, max_connections: 64, index_checkpoint_secs: 30, replicate_sync_ms: None, config_path: Some("/var/folders/hq/50v7jlgn0hj__fj_2pr9xlhr0000gn/T/aikoql-config-test-60538-0.toml") }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    config::tests::an_encryption_policy_on_a_governed_type_is_refused
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 850 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

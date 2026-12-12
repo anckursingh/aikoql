@@ -652,6 +652,107 @@ mod tests {
         }
     }
 
+    /// A database whose kernel carries a field-encryption policy on a governed type (a config
+    /// written before the config-load refusal): the DEK roll re-encrypts the ordinary objects, one
+    /// version each, and leaves every governed record at the version publication gave it.
+    #[test]
+    fn kr008_dek_roll_never_versions_a_governed_record() {
+        use aikoql_kernel::knowledge::governance::{Publication, DECISION_TYPE};
+        use aikoql_kernel::{Metadata, Subject};
+        let dir = scratch("kr008");
+        let mut enc = secret_enc(&dir);
+        enc.policies
+            .insert(DECISION_TYPE.to_string(), vec!["rationale".to_string()]);
+        enc.policies.insert(
+            aikoql_kernel::knowledge::ontology::ONTOLOGY_TYPE.to_string(),
+            vec!["version".to_string()],
+        );
+        TEMP_PATHS.with(|t| t.borrow_mut().paths.push(enc.key_path.clone().into()));
+        let admin = Subject::with_roles("alice", &["admin"]);
+        let (secrets, governed) = {
+            let (k, _) = super::open_kernel(&dir, &enc, false, None).unwrap();
+            let mut def = aikoql_kernel::OntologyDef {
+                namespace: "kr008".into(),
+                version: "1".into(),
+                ..Default::default()
+            };
+            def.classes.insert(
+                "Thing".into(),
+                aikoql_kernel::ClassDef {
+                    name: "Thing".into(),
+                    ..Default::default()
+                },
+            );
+            let mut p = Publication::direct(
+                admin.clone(),
+                None,
+                0,
+                Metadata {
+                    type_name: aikoql_kernel::knowledge::ontology::ONTOLOGY_TYPE.into(),
+                    tenant: None,
+                    schema_version: 1,
+                    tags: vec![],
+                },
+                def.to_property_map(),
+            );
+            p.decision.rationale = Some("the first cut".into());
+            let out = k.publish_ontology(p).unwrap();
+            // an ontology stored before writes were governed went through remember, which
+            // encrypts its policy fields: the roll has ciphertext to re-encrypt on it
+            let legacy = k.clone_handle().with_ungoverned_ontology_writes(true);
+            let mut req = aikoql_kernel::RememberRequest::create(
+                admin.clone(),
+                Metadata {
+                    type_name: aikoql_kernel::knowledge::ontology::ONTOLOGY_TYPE.into(),
+                    tenant: None,
+                    schema_version: 1,
+                    tags: vec![],
+                },
+            );
+            def.namespace = "kr008-legacy".into();
+            req.properties = def.to_property_map();
+            let old = legacy.remember(req).unwrap().koid;
+            drop(legacy);
+            let governed: Vec<_> = [out.koid, out.impact, out.decision, out.active, old]
+                .iter()
+                .map(|id| k.get(admin.clone(), id).unwrap())
+                .collect();
+            (
+                vec![
+                    put_secret(&k, Some("t1"), "alpha"),
+                    put_secret(&k, None, "beta"),
+                ],
+                governed,
+            )
+        };
+        assert_eq!(
+            super::roll_deks(&dir, &enc).unwrap(),
+            2,
+            "only the ordinary objects roll"
+        );
+        let (k, _) = super::open_kernel(&dir, &enc, false, None).unwrap();
+        for (koid, tenant, _) in &secrets {
+            let subj = match tenant {
+                Some(t) => admin.clone().in_tenant(t),
+                None => admin.clone(),
+            };
+            assert_eq!(
+                k.get(subj, koid).unwrap().version,
+                2,
+                "an ordinary object rolled"
+            );
+        }
+        for before in governed {
+            let now = k.get(admin.clone(), &before.koid).unwrap();
+            assert_eq!(now.version, before.version, "{}", before.metadata.type_name);
+            assert_eq!(
+                now.properties, before.properties,
+                "{}",
+                before.metadata.type_name
+            );
+        }
+    }
+
     /// AG-31 — kr007: the install guards fail closed BEFORE any AWS call:
     /// no encryption config, a missing key file, and a key file that is
     /// already a KMS pointer.

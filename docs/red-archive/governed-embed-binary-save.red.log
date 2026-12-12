@@ -1,0 +1,24 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.48s
+     Running tests/governed_embeddings.rs (target/debug/deps/governed_embeddings-de678bb2032d9641)
+
+running 1 test
+test an_ontology_saves_after_the_embedder_has_run ... FAILED
+
+failures:
+
+---- an_ontology_saves_after_the_embedder_has_run stdout ----
+
+thread 'an_ontology_saves_after_the_embedder_has_run' (43616929) panicked at crates/services/api/mcp/tests/governed_embeddings.rs:161:5:
+assertion `left == right` failed: a save naming GET's version 1: {"error":"VERSION_CONFLICT: dee9f83a28ab5674d947165e37d2c593 expected version 1 found 2"}
+  left: 409
+ right: 200
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    an_ontology_saves_after_the_embedder_has_run
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.56s
+
+error: test failed, to rerun pass `-p aikoql --test governed_embeddings`
+EXIT=101
