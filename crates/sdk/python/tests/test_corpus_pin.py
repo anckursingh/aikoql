@@ -33,6 +33,7 @@ _decode_tool_envelope = _mcp.decode_tool_envelope
 _decode_session_identity = _mcp.decode_session_identity
 _decode_tools_page = _mcp.decode_tools_page
 _missing_tools = _mcp.missing_tools
+_source_args = _mcp.source_args
 
 CORPUS = ROOT / "sdk-fuzz-corpus" / "corpus.json"
 
@@ -49,10 +50,12 @@ CASE_IDS = [
     "corp-p01", "corp-p02", "corp-p03", "corp-p04", "corp-p05",
     "corp-f01", "corp-f02", "corp-f03",
     "corp-t13", "corp-p06", "corp-p07", "corp-p08", "corp-p09", "corp-p10", "corp-p11",
+    "corp-t14",
+    "corp-g01", "corp-g02", "corp-g03", "corp-g04", "corp-g05", "corp-g06", "corp-g07", "corp-g08", "corp-g09", "corp-g10", "corp-g11", "corp-g12", "corp-g13", "corp-g14", "corp-g15",
 ]
 SURFACES = ["version", "rpc_error", "response_id", "nonfinite", "notify", "correlation",
             "tool_envelope", "rpc_codes", "identity",
-            "tools_page", "preflight"]
+            "tools_page", "preflight", "source_args"]
 
 
 def _load():
@@ -80,6 +83,13 @@ def _classify(surface, inp):
             return "malformed"
         return {"names": [t["name"] for t in tools], "next": nxt,
                 "schemas": [t["inputSchema"] for t in tools]}
+    if surface == "source_args":
+        # source_args (mcp_client.py) — what the typed source_* methods send
+        try:
+            tool, args = _source_args(inp["op"], inp["fields"])
+        except McpError as e:
+            return {"error": e.code}
+        return {"tool": tool, "arguments": args}
     if surface == "preflight":
         return _missing_tools([{"name": n} for n in inp["listed"]], inp["required"])
     if surface == "identity":

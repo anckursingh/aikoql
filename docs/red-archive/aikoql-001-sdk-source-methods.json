@@ -1,0 +1,8 @@
+{
+  "id": "aikoql-001-sdk-source-methods",
+  "pre_fix_commit": "757f79bd",
+  "command": "bash -c (cd crates/sdk/go && go test -count=1 -run TestCorpusPin .); (python3 -m pytest -q crates/sdk/python/tests/test_corpus_pin.py || /private/tmp/claude-501/-Users-pukku-coding-aikoql--claude-worktrees-feature-enterprise-tiers/ea015b83-c5f1-4c50-a55a-4cc452ed6780/scratchpad/aikoql001-only/venv/bin/python -m pytest -q crates/sdk/python/tests/test_corpus_pin.py); (cd crates/sdk/typescript && node --test tests/corpus-pin.test.ts); (cd crates/sdk/java && mvn -B -q -Dtest=CorpusPinTest -Dsurefire.failIfNoSpecifiedTests=false test); cargo test -p aikoql-sdk --test fuzz_corpus_pin",
+  "captured_at": "2026-12-12T08:45:36Z",
+  "captured_head": "757f79bd0e3b59a3c42b2409975877da7f3cb1cd",
+  "exit_code": 101
+}

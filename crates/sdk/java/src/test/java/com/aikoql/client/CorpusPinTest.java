@@ -40,12 +40,14 @@ class CorpusPinTest {
             "corp-i01", "corp-i02", "corp-i03", "corp-i04",
             "corp-p01", "corp-p02", "corp-p03", "corp-p04", "corp-p05",
             "corp-f01", "corp-f02", "corp-f03",
-            "corp-t13", "corp-p06", "corp-p07", "corp-p08", "corp-p09", "corp-p10", "corp-p11");
+            "corp-t13", "corp-p06", "corp-p07", "corp-p08", "corp-p09", "corp-p10", "corp-p11",
+            "corp-t14",
+            "corp-g01", "corp-g02", "corp-g03", "corp-g04", "corp-g05", "corp-g06", "corp-g07", "corp-g08", "corp-g09", "corp-g10", "corp-g11", "corp-g12", "corp-g13", "corp-g14", "corp-g15");
 
     private static final Set<String> SURFACES = Set.of(
             "version", "rpc_error", "response_id", "nonfinite", "notify", "correlation",
             "tool_envelope", "rpc_codes", "identity",
-            "tools_page", "preflight");
+            "tools_page", "preflight", "source_args");
 
     private static Path repoRoot() {
         Path dir = Path.of(System.getProperty("user.dir")).toAbsolutePath();
@@ -140,6 +142,20 @@ class CorpusPinTest {
                     return m;
                 } catch (AikoqlException e) {
                     return "malformed";
+                }
+            }
+            case "source_args" -> {
+                // Connection.sourceArgs — what the typed source* methods send
+                try {
+                    Connection.SourceCall call = Connection.sourceArgs(
+                            Json.jsonStr(Json.dotGet(input, "op")),
+                            SourceParams.fromJson(Json.dotGet(input, "fields")));
+                    Map<String, Object> m = new java.util.LinkedHashMap<>();
+                    m.put("tool", call.tool());
+                    m.put("arguments", call.arguments());
+                    return m;
+                } catch (AikoqlException e) {
+                    return Map.of("error", e.getCode());
                 }
             }
             case "preflight" -> {

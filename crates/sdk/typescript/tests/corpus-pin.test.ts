@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { classifyID, decodeSessionIdentity, decodeToolEnvelope, decodeToolsPage, missingTools, parseVersion, rpcError, streamNotify } from "../src/client.ts";
+import { classifyID, decodeSessionIdentity, decodeToolEnvelope, decodeToolsPage, missingTools, parseVersion, rpcError, sourceArgs, streamNotify } from "../src/client.ts";
 import { McpError } from "../src/error.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -29,8 +29,10 @@ const CASE_IDS = [
   "corp-p01", "corp-p02", "corp-p03", "corp-p04", "corp-p05",
   "corp-f01", "corp-f02", "corp-f03",
   "corp-t13", "corp-p06", "corp-p07", "corp-p08", "corp-p09", "corp-p10", "corp-p11",
+  "corp-t14",
+  "corp-g01", "corp-g02", "corp-g03", "corp-g04", "corp-g05", "corp-g06", "corp-g07", "corp-g08", "corp-g09", "corp-g10", "corp-g11", "corp-g12", "corp-g13", "corp-g14", "corp-g15",
 ];
-const SURFACES = ["version", "rpc_error", "response_id", "nonfinite", "notify", "correlation", "tool_envelope", "rpc_codes", "identity", "tools_page", "preflight"];
+const SURFACES = ["version", "rpc_error", "response_id", "nonfinite", "notify", "correlation", "tool_envelope", "rpc_codes", "identity", "tools_page", "preflight", "source_args"];
 
 function load(): { cases: Array<{ id: string; surface: string; input: unknown; expected: Record<string, unknown> }> } {
   let raw: string;
@@ -87,6 +89,17 @@ function classify(surface: string, input: unknown): unknown {
         return { names: tools.map((t) => t.name), next, schemas: tools.map((t) => t.inputSchema) };
       } catch (e) {
         if (e instanceof McpError) return "malformed";
+        throw e;
+      }
+    }
+    case "source_args": {
+      // sourceArgs (client.ts) — what the typed source* methods send
+      const p = input as { op: string; fields: Record<string, unknown> };
+      try {
+        const [tool, args] = sourceArgs(p.op, p.fields);
+        return { tool, arguments: args };
+      } catch (e) {
+        if (e instanceof McpError) return { error: e.code };
         throw e;
       }
     }

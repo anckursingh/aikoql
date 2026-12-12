@@ -8,11 +8,12 @@
 
 use aikoql_sdk::fuzz::{
     classify_id, decode_notify, decode_response, decode_session_identity, decode_tool_envelope,
-    decode_tools_page, missing_tools, parse_version, Corr, RpcResponse, ToolInfo,
+    decode_tools_page, missing_tools, parse_version, source_args, Corr, RpcResponse, SourceParams,
+    ToolInfo,
 };
 use serde_json::{json, Value};
 
-const CASE_IDS: [&str; 57] = [
+const CASE_IDS: [&str; 73] = [
     "corp-v01", "corp-v02", "corp-v03", "corp-v04", "corp-v05", "corp-e01", "corp-e02", "corp-e03",
     "corp-e04", "corp-e05", "corp-r01", "corp-r02", "corp-n01", "corp-s01", "corp-s02", "corp-s03",
     "corp-c01", "corp-c02", "corp-c03", "corp-c04", "corp-t01", "corp-t02", "corp-t03", "corp-t04",
@@ -20,9 +21,11 @@ const CASE_IDS: [&str; 57] = [
     "corp-e06", "corp-k01", "corp-k02", "corp-k03", "corp-k04", "corp-k05", "corp-i01", "corp-i02",
     "corp-i03", "corp-i04", "corp-p01", "corp-p02", "corp-p03", "corp-p04", "corp-p05", "corp-f01",
     "corp-f02", "corp-f03", "corp-t13", "corp-p06", "corp-p07", "corp-p08", "corp-p09", "corp-p10",
-    "corp-p11",
+    "corp-p11", "corp-t14", "corp-g01", "corp-g02", "corp-g03", "corp-g04", "corp-g05", "corp-g06",
+    "corp-g07", "corp-g08", "corp-g09", "corp-g10", "corp-g11", "corp-g12", "corp-g13", "corp-g14",
+    "corp-g15",
 ];
-const SURFACES: [&str; 11] = [
+const SURFACES: [&str; 12] = [
     "version",
     "rpc_error",
     "response_id",
@@ -34,6 +37,7 @@ const SURFACES: [&str; 11] = [
     "identity",
     "tools_page",
     "preflight",
+    "source_args",
 ];
 
 /// The §16 stream the notify verdicts run against (the client loop's
@@ -147,6 +151,16 @@ fn evaluate(surface: &str, input: &Value) -> Value {
             let required = names("required");
             let required: Vec<&str> = required.iter().map(String::as_str).collect();
             json!(missing_tools(&listed, &required))
+        }
+        "source_args" => {
+            // source_args — what the typed source_* methods send
+            let op = input["op"].as_str().expect("an op");
+            let fields: SourceParams =
+                serde_json::from_value(input["fields"].clone()).expect("source fields");
+            match source_args(op, &fields) {
+                Ok((tool, arguments)) => json!({"tool": tool, "arguments": arguments}),
+                Err(e) => json!({"error": e.code}),
+            }
         }
         other => panic!("unknown surface {other}"),
     }
