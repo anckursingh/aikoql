@@ -206,6 +206,19 @@ pub struct MappingEntry {
     pub extra: Extra,
 }
 
+impl MappingEntry {
+    /// Canonical property → the stored column it is read from, for the properties this mapping
+    /// renames. Several columns may map to one name: the first in column order is read.
+    pub fn physical_columns(&self) -> BTreeMap<String, String> {
+        let mut out = BTreeMap::new();
+        for (physical, canonical) in &self.property_map {
+            out.entry(canonical.clone())
+                .or_insert_with(|| physical.clone());
+        }
+        out
+    }
+}
+
 /// "Each row of this container is a claim about the `class` entity named by
 /// `key_column`; these columns assert these canonical properties."
 #[derive(Clone, Debug, PartialEq)]

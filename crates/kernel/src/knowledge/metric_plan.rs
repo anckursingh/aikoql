@@ -160,6 +160,16 @@ pub struct PlannedFilter {
     pub value: Literal,
 }
 
+/// What a rate table gives `convert_currency`, when its class lists the property.
+const RATE_PROPERTIES: [&str; 6] = [
+    "from_currency",
+    "to_currency",
+    "rate",
+    "effective_from",
+    "effective_to",
+    "rate_type",
+];
+
 /// The most routes counted from the grain to one class; past it the question is ambiguous.
 pub const MAX_ROUTES: usize = 64;
 /// The most steps one route search takes, dead ends included.
@@ -530,13 +540,68 @@ fn base(
             }
         }
     }
+    // rate tables: read through the same scope and mask, never joined
+    let mut rates: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for e in exprs {
+        if let MetricExpr::Call { function, args } = e {
+            if let (
+                true,
+                Some(MetricExpr::Literal {
+                    value: Literal::Text(t),
+                    ..
+                }),
+            ) = (function == "convert_currency", args.get(2))
+            {
+                let listed = |p: &str| {
+                    def.classes
+                        .get(t)
+                        .is_some_and(|c| c.properties.iter().any(|x| x == p))
+                };
+                let props = RATE_PROPERTIES
+                    .iter()
+                    .filter(|p| listed(p))
+                    .map(|p| p.to_string());
+                rates.entry(t.clone()).or_default().extend(props);
+            }
+        }
+    }
+    for c in rates.keys() {
+        match mapped.get(c.as_str()) {
+            Some(v) => {
+                containers.insert(
+                    c.clone(),
+                    v.iter()
+                        .map(|e| e.physical_type.clone())
+                        .collect::<Vec<_>>(),
+                );
+            }
+            None => {
+                out.insert(finding(
+                    Category::Unmapped,
+                    format!("rate table '{c}' has no mapping"),
+                ));
+                return None;
+            }
+        }
+    }
+    let mut columns = BTreeMap::new();
+    for (class, props) in reads.iter().chain(&rates) {
+        for e in mapped.get(class.as_str()).into_iter().flatten() {
+            let renamed = e.physical_columns();
+            let cols: &mut BTreeMap<String, String> =
+                columns.entry(e.physical_type.clone()).or_default();
+            for p in props {
+                cols.insert(p.clone(), renamed.get(p).unwrap_or(p).clone());
+            }
+        }
+    }
     Some(BasePlan {
         grain,
         joins,
         containers,
         reads,
-        rates: BTreeMap::new(),
-        columns: BTreeMap::new(),
+        rates,
+        columns,
     })
 }
 
@@ -686,8 +751,29 @@ fn route<'d>(
 /// `source_inaccessible` for each class of `plan` holding a column `is_hidden(container, column)`
 /// hides from the caller: decided on the plan alone, before any row is read.
 pub fn hidden(plan: &MetricPlan, is_hidden: impl Fn(&str, &str) -> bool) -> Vec<Finding> {
-    let _ = (plan, is_hidden("", ""));
-    Vec::new()
+    let mut out = BTreeSet::new();
+    let mut todo = vec![plan];
+    while let Some(p) = todo.pop() {
+        match &p.body {
+            PlanBody::Derived(parts) => todo.extend(parts),
+            PlanBody::Base(b) => {
+                for (class, containers) in &b.containers {
+                    let blocked = containers.iter().any(|c| {
+                        b.columns
+                            .get(c)
+                            .is_some_and(|cols| cols.values().any(|col| is_hidden(c, col)))
+                    });
+                    if blocked {
+                        out.insert(finding(
+                            Category::SourceInaccessible,
+                            format!("the question needs a property of '{class}' you may not read"),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    out.into_iter().collect()
 }
 
 /// Whether class `from` reaches class `to` along declared links (the reverse of a fan-out).

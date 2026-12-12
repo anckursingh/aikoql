@@ -251,19 +251,11 @@ fn sources<'a>(ontology: &'a OntologyRegistry, class: &str) -> Vec<&'a MappingEn
 
 /// A mapping as a plan reports it.
 fn used(me: &MappingEntry) -> MappingUsed {
-    let mut physical_of: BTreeMap<String, String> = BTreeMap::new();
-    for (physical, canonical) in &me.property_map {
-        // property_map iterates in key order, so the first column per name is the
-        // lexicographically first
-        physical_of
-            .entry(canonical.clone())
-            .or_insert_with(|| physical.clone());
-    }
     MappingUsed {
         source: me.source.clone(),
         physical_type: me.physical_type.clone(),
         class: me.class.clone(),
-        physical_of,
+        physical_of: me.physical_columns(),
     }
 }
 

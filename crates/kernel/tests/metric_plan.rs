@@ -829,6 +829,14 @@ proptest! {
                     prop_assert!(have.contains(c), "{} read but not joined", c);
                     prop_assert!(b.containers.contains_key(c));
                 }
+                // every column the plan reads refuses when hidden; a column it never reads does not
+                prop_assert!(hidden(&p, |_, col| col == "never_read").is_empty());
+                for (container, cols) in &b.columns {
+                    for col in cols.values() {
+                        let f = hidden(&p, |c, x| c == container && x == col);
+                        prop_assert_eq!(f.len(), 1, "{}.{} hidden, yet {:?}", container, col, f);
+                    }
+                }
             }
             Err(PlanError::Unanswerable(f)) => {
                 let cats: BTreeSet<Category> = f.iter().map(|f| f.category).collect();

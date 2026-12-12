@@ -4,5 +4,6 @@
   "command": "bash -c CARGO_INCREMENTAL=0 cargo test -q -p aikoql-kernel --test metric_plan",
   "captured_at": "2026-12-12T02:54:45Z",
   "captured_head": "57a6ed5c2f1caf66700fcf1b592a4c59a637538e",
-  "exit_code": 101
+  "exit_code": 101,
+  "note": "GREEN (PR 11 C3): MappingEntry::physical_columns() is the one canonical\u2192stored-column rule (first column in column order; the compiler's used() now calls it instead of its own copy). A base plan lists, per container read, the stored column of every property it reads, and the rate tables convert_currency names (from_currency, to_currency, rate and, when the class lists them, effective_from, effective_to, rate_type) with their containers and columns; an unmapped rate table is unmapped. metric_plan::hidden(plan, is_hidden(container, column)) gives source_inaccessible per class holding a hidden column, through every part of a derived metric, naming the class and never the column; it takes no kernel, so the refusal precedes any read. The planner fuzz now checks that every column a plan reads refuses when hidden and an unread one does not."
 }
