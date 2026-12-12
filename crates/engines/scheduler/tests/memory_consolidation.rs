@@ -443,3 +443,76 @@ fn consolidation_leaves_governed_records_alone() {
         assert_eq!(k.get(admin.clone(), &b.koid).unwrap(), b, "left as it was");
     }
 }
+
+/// An access count is taken at recall and flushed at the next decay, so the record may be gone
+/// by then (erased) or no longer the job's to touch (a deny policy deployed since). Neither may
+/// end the pass: the count is skipped, and an ordinary session memory later in the same batch
+/// still decays. Authorization is not loosened: the denied record is left as it was.
+#[test]
+fn decay_skips_counts_for_erased_and_denied_records() {
+    let (k, clock) = open_clocked("decay-gone");
+    let erased = memory(&k, "session", Origin::Agent("ag13".into()));
+    let denied = {
+        let mut req = RememberRequest::create(
+            KnowledgeContext::new(Subject::new("ag13")),
+            Metadata {
+                type_name: "restricted".into(),
+                tenant: None,
+                schema_version: 1,
+                tags: vec![],
+            },
+        );
+        req.properties
+            .insert("body".into(), Value::Text("kept from the job".into()));
+        k.remember(req).unwrap().koid
+    };
+    let ordinary = memory(&k, "session", Origin::Agent("ag13".into()));
+    clock.tick(SESSION_TTL_MS + SESSION_TTL_MS / 2);
+    k.record_access(&[erased, denied, ordinary]);
+    k.forget(
+        KnowledgeContext::new(subject()),
+        &erased,
+        ForgetMode::Erase,
+        None,
+        None,
+    )
+    .unwrap();
+    let before = k
+        .get(KnowledgeContext::new(Subject::new("ag13")), &denied)
+        .unwrap();
+    let mut policy = RememberRequest::create(
+        KnowledgeContext::new(subject()),
+        Metadata {
+            type_name: "aikoql:policy".into(),
+            tenant: None,
+            schema_version: 1,
+            tags: vec![],
+        },
+    );
+    for (key, v) in [
+        ("name", "keep-the-job-out"),
+        ("effect", "deny"),
+        ("principal", "consolidation"),
+        ("action", "*"),
+        ("resource_type", "restricted"),
+    ] {
+        policy.properties.insert(key.into(), Value::Text(v.into()));
+    }
+    k.remember(policy).unwrap();
+
+    decay(&k, &subject(), SESSION_TTL_MS, DEMOTE_BELOW)
+        .expect("a count for a record that is gone or denied does not end the pass");
+    assert_eq!(
+        k.get(KnowledgeContext::new(subject()), &ordinary)
+            .unwrap()
+            .epistemic_status(),
+        EpistemicStatus::Superseded,
+        "the ordinary memory in the same batch decayed"
+    );
+    assert_eq!(
+        k.get(KnowledgeContext::new(Subject::new("ag13")), &denied)
+            .unwrap(),
+        before,
+        "the denied record was left as it was"
+    );
+}
