@@ -782,6 +782,9 @@ pub struct Kernel {
     access_counts: Arc<Mutex<HashMap<KOID, u64>>>,
     /// Per-type encryption policies: type_name → which fields to encrypt.
     encryption_policies: Arc<RwLock<HashMap<String, EncryptionPolicy>>>,
+    /// Decrypt-only policies for governed types, whose records written before governed writes
+    /// may hold ciphertext: applied on reads, never on a write.
+    legacy_decrypt: Arc<RwLock<HashMap<String, EncryptionPolicy>>>,
     /// Optional embedding provider for query-time ANN search (USING EMBEDDING).
     embedding_provider: Option<Arc<dyn EmbeddingProvider>>,
     /// P3-M7 — the Class-B job scheduler (MRFC-0011 §6.10–6.13): persisted
@@ -1001,6 +1004,7 @@ impl Kernel {
             tenants,
             field_crypto: None,
             encryption_policies: Arc::new(RwLock::new(HashMap::new())),
+            legacy_decrypt: Arc::new(RwLock::new(HashMap::new())),
             embedding_provider: None,
             jobs,
             txn_metrics: Arc::new(txn::TxnMetrics::default()),
@@ -1289,6 +1293,19 @@ impl Kernel {
             .clone()
             .ok_or_else(|| KError::Store("DEK roll needs field encryption enabled".into()))?;
         let e = fc.envelope();
+        // A roll re-encrypts by committing a version, and only publication versions a governed
+        // record: legacy governed ciphertext goes through the migration first, or a later roll
+        // would retire the only key that opens it.
+        let legacy = self.governed_ciphertext()?;
+        if !legacy.is_empty() {
+            return Err(KError::Store(format!(
+                "DEK roll refused: {} governed record(s) still hold field ciphertext from before \
+                 governed writes (first: {}); run `aikoql key migrate-governed` with \
+                 [encryption.legacy_decrypt] configured, then roll",
+                legacy.len(),
+                legacy[0].to_hex()
+            )));
+        }
         // The guard covers the snapshot + swap + persist only: a tenant
         // minted after the batch already encrypts under the new generation
         // (nothing of theirs to walk), and the walk takes `pipe` — holding
@@ -1337,11 +1354,6 @@ impl Kernel {
             let Some(policy) = policies.get(&ko.metadata.type_name) else {
                 continue;
             };
-            // only publication versions a governed record; the config refuses such a policy, and
-            // this keeps a database from before that rule untouched
-            if crate::knowledge::governance::is_governed_type(&ko.metadata.type_name) {
-                continue;
-            }
             let tenant = ko
                 .metadata
                 .tenant
@@ -1380,6 +1392,76 @@ impl Kernel {
             .write()
             .unwrap()
             .insert(type_name.to_string(), policy);
+    }
+
+    /// Register a decrypt-only policy for a governed type: its fields decrypt on `get` (records
+    /// stored before governed writes went through `remember`, which encrypted them) and are never
+    /// encrypted, since governed records are written only by publication.
+    pub fn set_legacy_decrypt_policy(
+        &self,
+        type_name: &str,
+        policy: EncryptionPolicy,
+    ) -> KResult<()> {
+        if !crate::knowledge::governance::is_governed_type(type_name) {
+            return Err(KError::Store(format!(
+                "a decrypt-only policy is for governed types; {type_name:?} is not one"
+            )));
+        }
+        self.legacy_decrypt
+            .write()
+            .unwrap()
+            .insert(type_name.to_string(), policy);
+        Ok(())
+    }
+
+    /// Governed heads that still hold field ciphertext (a top-level `Bytes` value with the
+    /// field-ciphertext version byte), oldest key first.
+    pub fn governed_ciphertext(&self) -> KResult<Vec<KOID>> {
+        let mut out = Vec::new();
+        for (koid, _version, ts, _state) in self.scan_heads()? {
+            let Some(ko) = self.repo.get_object_version(&koid, ts)? else {
+                continue;
+            };
+            if crate::knowledge::governance::is_governed_type(&ko.metadata.type_name)
+                && ko
+                    .properties
+                    .values()
+                    .any(|v| matches!(v, Value::Bytes(b) if b.first() == Some(&0x01)))
+            {
+                out.push(koid);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Field-level decryption on a read: the type's policy under the reader's tenant, then a
+    /// governed type's decrypt-only policy under the tenant the record was written in.
+    fn decrypt_read(
+        &self,
+        fc: &FieldCrypto,
+        ctx_tenant: Option<&str>,
+        ko: &mut KnowledgeObject,
+    ) -> KResult<()> {
+        let ty = ko.metadata.type_name.clone();
+        if let Some(policy) = self.encryption_policies.read().unwrap().get(&ty) {
+            fc.decrypt_fields(
+                ctx_tenant.unwrap_or("default"),
+                &ty,
+                &mut ko.properties,
+                policy,
+            )
+            .map_err(|e| KError::Store(format!("field decrypt: {}", e)))?;
+        }
+        if let Some(policy) = self.legacy_decrypt.read().unwrap().get(&ty) {
+            let tenant = ko
+                .metadata
+                .tenant
+                .clone()
+                .unwrap_or_else(|| "default".into());
+            fc.decrypt_fields(&tenant, &ty, &mut ko.properties, policy)
+                .map_err(|e| KError::Store(format!("field decrypt: {}", e)))?;
+        }
+        Ok(())
     }
 
     /// Remove an encryption policy.
@@ -1476,6 +1558,7 @@ impl Kernel {
             tenants: self.tenants.clone(),
             field_crypto: self.field_crypto.clone(),
             encryption_policies: self.encryption_policies.clone(),
+            legacy_decrypt: self.legacy_decrypt.clone(),
             embedding_provider: self.embedding_provider.clone(),
             jobs: self.jobs.clone(),
             txn_metrics: self.txn_metrics.clone(),
@@ -5182,16 +5265,7 @@ impl Kernel {
         };
         // Field-level decryption (MRFC-0020 Phase 3).
         if let Some(ref fc) = self.field_crypto {
-            if let Some(policy) = self
-                .encryption_policies
-                .read()
-                .unwrap()
-                .get(&ko.metadata.type_name)
-            {
-                let tenant = ctx.tenant.as_deref().unwrap_or("default");
-                fc.decrypt_fields(tenant, &ko.metadata.type_name, &mut ko.properties, policy)
-                    .map_err(|e| KError::Store(format!("field decrypt: {}", e)))?;
-            }
+            self.decrypt_read(fc, ctx.tenant.as_deref(), &mut ko)?;
         }
         masker.apply(&mut ko);
         Ok(ko)
@@ -5214,16 +5288,10 @@ impl Kernel {
             }
             auth.masker(&ctx.subject)
         };
-        // Field-level decryption (MRFC-0020 Phase 3), one policy lock for
-        // the batch.
+        // Field-level decryption (MRFC-0020 Phase 3).
         if let Some(ref fc) = self.field_crypto {
-            let policies = self.encryption_policies.read().unwrap();
-            let tenant = ctx.tenant.as_deref().unwrap_or("default");
             for ko in &mut kos {
-                if let Some(policy) = policies.get(&ko.metadata.type_name) {
-                    fc.decrypt_fields(tenant, &ko.metadata.type_name, &mut ko.properties, policy)
-                        .map_err(|e| KError::Store(format!("field decrypt: {}", e)))?;
-                }
+                self.decrypt_read(fc, ctx.tenant.as_deref(), ko)?;
             }
         }
         for ko in &mut kos {

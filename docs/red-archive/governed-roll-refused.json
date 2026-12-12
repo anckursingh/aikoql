@@ -1,0 +1,9 @@
+{
+  "id": "governed-roll-refused",
+  "pre_fix_commit": "b6f629a7a8be8d762781c62449bcc273f93a0662",
+  "command": "cargo test -p aikoql --bin aikoql -- kr010_without",
+  "captured_at": "2026-12-12T12:54:16Z",
+  "captured_head": "b6f629a7a8be8d762781c62449bcc273f93a0662",
+  "exit_code": 101,
+  "note": "The roll returned 2 (the ordinary secrets) and swapped the DEKs while a governed head still held ciphertext under the retiring key. It now refuses up front whenever a governed head holds field ciphertext, whatever the config, and no DEKS_PREV_KEY row is written."
+}

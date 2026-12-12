@@ -115,6 +115,9 @@ pub(crate) fn open_kernel_with_ring(
     for (type_name, fields) in &enc.policies {
         kernel.set_encryption_policy(type_name, EncryptionPolicy::new(fields.clone()));
     }
+    for (type_name, fields) in &enc.legacy_decrypt {
+        kernel.set_legacy_decrypt_policy(type_name, EncryptionPolicy::new(fields.clone()))?;
+    }
     Ok((kernel, admin, Some(ring)))
 }
 

@@ -250,6 +250,7 @@ struct TomlEncryption {
     key_path: Option<String>,
     passphrase: Option<String>,
     policies: Option<std::collections::HashMap<String, Vec<String>>>,
+    legacy_decrypt: Option<std::collections::HashMap<String, Vec<String>>>,
 }
 
 #[derive(Deserialize, Default)]
@@ -365,6 +366,21 @@ fn apply_toml_encryption(enc: &mut RuntimeEncryption, e: TomlEncryption) -> Resu
             ));
         }
         enc.policies = p;
+    }
+    if let Some(p) = e.legacy_decrypt {
+        // decrypt-only exists for records stored before governed writes; an ordinary type keeps
+        // its fields in [encryption.policies]
+        if let Some(ty) = p
+            .keys()
+            .find(|t| !aikoql_kernel::knowledge::governance::is_governed_type(t))
+        {
+            return Err(format!(
+                "[encryption.legacy_decrypt] names {ty:?}, which is not a governed type: \
+                 decrypt-only is for governed records stored before governed writes; an \
+                 ordinary type's fields belong in [encryption.policies]"
+            ));
+        }
+        enc.legacy_decrypt = p;
     }
     Ok(())
 }

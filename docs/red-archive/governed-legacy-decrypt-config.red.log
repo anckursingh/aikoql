@@ -1,0 +1,23 @@
+   Compiling aikoql v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/agent-ade36716cbeb4e78f/crates/services/api/mcp)
+    Finished `test` profile [unoptimized] target(s) in 11.56s
+     Running unittests src/main.rs (target/debug/deps/aikoql-03769e10d266a09b)
+
+running 1 test
+test config::tests::legacy_decrypt_names_governed_types_only ... FAILED
+
+failures:
+
+---- config::tests::legacy_decrypt_names_governed_types_only stdout ----
+
+thread 'config::tests::legacy_decrypt_names_governed_types_only' (45581618) panicked at crates/services/api/mcp/src/config.rs:1523:14:
+decrypt-only on a governed type loads: "config /var/folders/hq/50v7jlgn0hj__fj_2pr9xlhr0000gn/T/aikoql-config-test-32873-0.toml: TOML parse error at line 8, column 13\n  |\n8 | [encryption.legacy_decrypt]\n  |             ^^^^^^^^^^^^^^\nunknown field `legacy_decrypt`, expected one of `enabled`, `key_path`, `passphrase`, `policies`\n"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    config::tests::legacy_decrypt_names_governed_types_only
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 852 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

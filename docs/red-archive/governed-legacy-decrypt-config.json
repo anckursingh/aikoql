@@ -1,0 +1,9 @@
+{
+  "id": "governed-legacy-decrypt-config",
+  "pre_fix_commit": "b6f629a7a8be8d762781c62449bcc273f93a0662",
+  "command": "cargo test -p aikoql --bin aikoql -- legacy_decrypt_names_governed_types_only",
+  "captured_at": "2026-12-12T12:54:00Z",
+  "captured_head": "b6f629a7a8be8d762781c62449bcc273f93a0662",
+  "exit_code": 101,
+  "note": "The loader rejected [encryption.legacy_decrypt] as an unknown field. It now accepts decrypt-only fields for governed types, refuses them for any other type (naming the type), and still refuses an ordinary [encryption.policies] entry on a governed type beside it."
+}
