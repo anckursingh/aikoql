@@ -11,6 +11,7 @@ import (
 	"math/rand"
 	"os"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -236,5 +237,71 @@ func TestDecodeToolsPageSeededFuzz(t *testing.T) {
 				t.Fatalf("%s: a tool without a name was returned", raw)
 			}
 		}
+	}
+}
+
+// SDK-02 paging edges, each with the requests it sends counted: exactly maxToolPages pages end
+// well; a repeated cursor is caught before another request; an empty nextCursor ends the listing;
+// any other cursor (whitespace, long) is sent back verbatim.
+func TestListToolsPagingEdgesAndRequestCounts(t *testing.T) {
+	long := strings.Repeat("x", 10000)
+	cases := []struct {
+		name  string
+		next  func(page int) any // nil: no nextCursor member
+		tools int                // -1: INTERNAL
+		sent  []string
+	}{
+		{"exactly the cap", func(p int) any {
+			if p < maxToolPages {
+				return fmt.Sprintf("c%d", p)
+			}
+			return nil
+		}, maxToolPages, nil},
+		{"a repeated cursor", func(int) any { return "same" }, -1, []string{"", "same"}},
+		{"an empty cursor ends", func(int) any { return "" }, 1, []string{""}},
+		{"cursors go back verbatim", func(p int) any { return map[int]any{1: " ", 2: long, 3: nil}[p] }, 3, []string{"", " ", long}},
+	}
+	for _, tc := range cases {
+		var mu sync.Mutex
+		var sent []string
+		addr := fakeServer(t, func(t *testing.T, req rpcFrame) []rpcFrame {
+			var p struct {
+				Cursor string `json:"cursor"`
+			}
+			_ = json.Unmarshal(req.Params, &p)
+			mu.Lock()
+			sent = append(sent, p.Cursor)
+			n := len(sent)
+			mu.Unlock()
+			page := map[string]any{"tools": []any{map[string]any{"name": fmt.Sprintf("t%d", n)}}}
+			if next := tc.next(n); next != nil {
+				page["nextCursor"] = next
+			}
+			raw, _ := json.Marshal(page)
+			return []rpcFrame{{JSONRPC: "2.0", ID: req.ID, Result: raw}}
+		})
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		c, err := Dial(ctx, addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tools, err := c.ListTools(ctx)
+		var me *McpError
+		switch {
+		case tc.tools < 0 && (!errors.As(err, &me) || me.Code != CodeInternal):
+			t.Errorf("%s: want INTERNAL, got %v", tc.name, err)
+		case tc.tools >= 0 && (err != nil || len(tools) != tc.tools):
+			t.Errorf("%s: want %d tools, got %d %v", tc.name, tc.tools, len(tools), err)
+		}
+		mu.Lock()
+		if tc.sent != nil && !reflect.DeepEqual(sent, tc.sent) {
+			t.Errorf("%s: sent cursors %q, want %q", tc.name, sent, tc.sent)
+		}
+		if tc.tools == maxToolPages && len(sent) != maxToolPages {
+			t.Errorf("%s: %d requests, want %d", tc.name, len(sent), maxToolPages)
+		}
+		mu.Unlock()
+		c.Close()
+		cancel()
 	}
 }

@@ -125,3 +125,41 @@ def test_decode_tools_page_seeded_fuzz():
             continue
         assert all(isinstance(t["name"], str) and t["name"] for t in tools), page
         assert nxt is None or (isinstance(nxt, str) and nxt), page
+
+
+LONG = "x" * 10000
+
+
+@pytest.mark.parametrize("name,nxt,tools,sent", [
+    ("exactly the cap", lambda p: f"c{p}" if p < 256 else None, 256, None),
+    ("a repeated cursor", lambda p: "same", None, ["", "same"]),
+    ("an empty cursor ends", lambda p: "", 1, [""]),
+    ("cursors go back verbatim", lambda p: {1: " ", 2: LONG}.get(p), 3, ["", " ", LONG]),
+])
+def test_list_tools_paging_edges_and_request_counts(name, nxt, tools, sent):
+    """Exactly MAX_TOOL_PAGES pages end well; a repeated cursor is caught before another request;
+    an empty nextCursor ends the listing; any other cursor is sent back verbatim."""
+    from aikoql.mcp_client import MAX_TOOL_PAGES
+    assert MAX_TOOL_PAGES == 256
+    got = []
+
+    def respond(req):
+        got.append((req.get("params") or {}).get("cursor", ""))
+        page = {"tools": [{"name": f"t{len(got)}"}]}
+        c = nxt(len(got))
+        if c is not None:
+            page["nextCursor"] = c
+        return [{"id": req["id"], "result": page}]
+
+    with ScriptedServer(respond=respond) as srv:
+        c = McpClient("127.0.0.1", srv.port).connect(timeout=10)
+        try:
+            if tools is None:
+                with pytest.raises(McpError) as e:
+                    c.list_tools()
+                assert e.value.code == "INTERNAL"
+            else:
+                assert len(c.list_tools()) == tools
+        finally:
+            c.close()
+    assert got == (sent if sent is not None else [""] + [f"c{p}" for p in range(1, 256)]), name

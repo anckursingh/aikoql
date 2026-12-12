@@ -64,6 +64,18 @@ refused one leaves it as it was. After a NOT_LEADER redirect the SDK re-runs
 returned identity is a copy (Java: an immutable record), safe to read from any
 thread.
 
+### Tool listing in the SDKs
+
+All five SDKs list tools by following `tools/list` pages (corpus surface
+`tools_page`). The first page is asked for with no cursor. A `nextCursor` that
+is absent, `null` or `""` ends the listing (`""` cannot name a position, since
+the first page is asked for with none); any other string, whitespace included,
+is opaque and sent back exactly as received. A cursor already sent, more than
+256 pages, or a malformed page is an `INTERNAL` error raised before another
+request. Tools are returned in server order, duplicates kept; a preflight check
+treats the names as a set and calls no tool. The server sends one page today
+and never a `nextCursor`.
+
 ## Lifecycle
 
 - **Graceful shutdown**: after the `shutdown` ack the accept loop stops, all

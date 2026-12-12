@@ -1410,6 +1410,68 @@ mod tests {
         }
         assert_eq!(pages.load(Ordering::SeqCst), crate::fuzz::MAX_TOOL_PAGES);
     }
+
+    /// SDK-02 paging edges, with the requests counted: exactly MAX_TOOL_PAGES pages end well; a
+    /// repeated cursor is caught before another request; an empty nextCursor ends the listing; any
+    /// other cursor (whitespace, long) is sent back verbatim.
+    #[tokio::test]
+    async fn list_tools_paging_edges_and_request_counts() {
+        let cap = crate::fuzz::MAX_TOOL_PAGES;
+        let long = "x".repeat(10000);
+        let mut cap_sent = vec![String::new()];
+        cap_sent.extend((1..cap).map(|p| format!("c{p}")));
+        type Next = Box<dyn Fn(usize) -> Option<String> + Send + Sync>;
+        let l2 = long.clone();
+        let cases: Vec<(&str, Next, i64, Vec<String>)> = vec![
+            (
+                "exactly the cap",
+                Box::new(move |p| (p < cap).then(|| format!("c{p}"))),
+                cap as i64,
+                cap_sent,
+            ),
+            (
+                "a repeated cursor",
+                Box::new(|_| Some("same".into())),
+                -1,
+                vec!["".into(), "same".into()],
+            ),
+            (
+                "an empty cursor ends",
+                Box::new(|_| Some(String::new())),
+                1,
+                vec!["".into()],
+            ),
+            (
+                "cursors go back verbatim",
+                Box::new(move |p| match p {
+                    1 => Some(" ".into()),
+                    2 => Some(l2.clone()),
+                    _ => None,
+                }),
+                3,
+                vec!["".into(), " ".into(), long.clone()],
+            ),
+        ];
+        for (name, next, tools, sent) in cases {
+            let got = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+            let g = got.clone();
+            let addr = scripted(move |req| {
+                let mut g = g.lock().unwrap();
+                g.push(req["params"]["cursor"].as_str().unwrap_or("").to_string());
+                let n = g.len();
+                let f = tools_page(&req["id"], &[&format!("t{n}")], next(n).as_deref());
+                vec![(f, Duration::ZERO)]
+            })
+            .await;
+            let c = dial(&addr).await;
+            match (tools, c.list_tools().await) {
+                (-1, Err(Error::Mcp(e))) => assert_eq!(e.code, "INTERNAL", "{name}"),
+                (n, Ok(t)) if n >= 0 => assert_eq!(t.len() as i64, n, "{name}"),
+                (_, other) => panic!("{name}: got {other:?}"),
+            }
+            assert_eq!(*got.lock().unwrap(), sent, "{name}");
+        }
+    }
     /// A JSON-RPC error whose code, data or message is not the expected shape is still the answer to
     /// its request: never skipped as noise (the call would wait out its deadline). data.code counts
     /// only as a non-empty string; otherwise the protocol number stands.

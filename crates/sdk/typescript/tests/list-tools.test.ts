@@ -77,3 +77,31 @@ test("decodeToolsPage seeded fuzz: tools with names, or INTERNAL", () => {
     assert.ok(out.next === null || (typeof out.next === "string" && out.next !== ""), JSON.stringify(p));
   }
 });
+
+test("listTools paging edges, with the requests counted", async (t) => {
+  const long = "x".repeat(10000);
+  const cases: Array<[string, (p: number) => string | undefined, number | null, string[]]> = [
+    ["exactly the cap", (p) => (p < MAX_TOOL_PAGES ? `c${p}` : undefined), MAX_TOOL_PAGES,
+      ["", ...Array.from({ length: MAX_TOOL_PAGES - 1 }, (_, i) => `c${i + 1}`)]],
+    ["a repeated cursor", () => "same", null, ["", "same"]],
+    ["an empty cursor ends", () => "", 1, [""]],
+    ["cursors go back verbatim", (p) => ({ 1: " ", 2: long } as Record<number, string>)[p], 3, ["", " ", long]],
+  ];
+  for (const [name, next, tools, sent] of cases) {
+    const got: string[] = [];
+    const addr = await scripted(t, (req) => {
+      got.push(((req.params ?? {}) as { cursor?: string }).cursor ?? "");
+      const p: Record<string, unknown> = { tools: [{ name: `t${got.length}` }] };
+      const c = next(got.length);
+      if (c !== undefined) p.nextCursor = c;
+      return [[JSON.stringify({ id: req.id, result: p }), 0]];
+    });
+    const c = await dial(t, addr);
+    if (tools === null) {
+      await assert.rejects(c.listTools(), (e: unknown) => e instanceof McpError && e.code === "INTERNAL", name);
+    } else {
+      assert.equal((await c.listTools()).length, tools, name);
+    }
+    assert.deepEqual(got, sent, name);
+  }
+});
