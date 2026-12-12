@@ -37,7 +37,7 @@ allowed() { # $1 = pattern name, $2 = file (repo-relative); prints any|test or n
     sink:crates/services/api/mcp/src/sources/reserved.rs) echo test ;;
   esac
 }
-check_calls() { # $1 = pattern name, $2 = regex for a mention, $3 = regex for the definition line
+check_calls() { # $1 = pattern name, $2 = regex for a mention, $3 = regex for the exempt hit (file:line:text)
   local hits
   hits="$(cd "$root" && grep -rnE --include='*.rs' "$2" crates benchmarks 2>/dev/null | grep -vE "$3" || true)"
   [ -n "$hits" ] || return 0
@@ -49,11 +49,15 @@ check_calls() { # $1 = pattern name, $2 = regex for a mention, $3 = regex for th
       echo "FAIL: $1 call outside the importer allow-list: $file:$line"
       fail=1
     elif [ "$scope" = test ]; then
-      local tests_from
-      # the test module: a top-level `#[cfg(test)]` directly above a `mod` line (a
-      # `#[cfg(test)]` on a helper higher up does not make the code below it test code)
-      tests_from="$(awk 'prev ~ /^#\[cfg\(test\)\]$/ && /^(pub(\(crate\))? )?mod [A-Za-z_]+ *\{/ {print NR; exit} {prev=$0}' "$root/$file")"
-      if [ -z "$tests_from" ] || [ "$line" -lt "$tests_from" ]; then
+      # inside a test module: from a top-level `#[cfg(test)]` directly above a `mod` line to that
+      # module's closing top-level `}` (a `#[cfg(test)]` on a helper, or code after the module,
+      # is not test code)
+      local inside
+      inside="$(awk -v at="$line" '
+        start && /^\}/ { if (at >= start && at <= NR) { print "yes"; exit } start = 0 }
+        prev ~ /^#\[cfg\(test\)\]$/ && /^(pub(\(crate\))? )?mod [A-Za-z_]+ *\{/ { start = NR }
+        { prev = $0 }' "$root/$file")"
+      if [ "$inside" != yes ]; then
         echo "FAIL: $1 call outside $file's test module: $file:$line"
         fail=1
       fi
@@ -62,8 +66,10 @@ check_calls() { # $1 = pattern name, $2 = regex for a mention, $3 = regex for th
 }
 # any mention, not only a call: a path taken as a value (`let mint = ImportGrant::for_importer;`)
 # or renamed by a `use ... as` mints just the same
-check_calls mint 'for_importer([^A-Za-z0-9_]|$)' 'fn for_importer'
-check_calls sink '::importer([^A-Za-z0-9_]|$)' 'fn importer'
+# (the one exempt line: the method's own definition, exactly as written, in its own file)
+check_calls mint 'for_importer([^A-Za-z0-9_]|$)' \
+  '^crates/kernel/src/transaction/kernel\.rs:[0-9]+:    pub fn for_importer\(\) -> Self \{$'
+check_calls sink '::importer([^A-Za-z0-9_]|$)' '^$'
 
 [ "$fail" = 0 ] && echo "governance bypass is test-only — OK"
 exit "$fail"
