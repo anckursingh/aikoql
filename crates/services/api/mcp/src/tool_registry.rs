@@ -452,9 +452,13 @@ pub(crate) fn validate_args(name: &str, args: &J) -> Result<(), String> {
                 .flat_map(|p| p.keys())
                 .map(String::as_str)
                 .collect();
-            return bad(format!(
-                "an argument it does not declare (it takes: {})",
+            let takes = if takes.is_empty() {
+                "none".to_string()
+            } else {
                 takes.join(", ")
+            };
+            return bad(format!(
+                "an argument it does not declare (it takes: {takes})"
             ));
         };
         if value.is_null() {
@@ -779,6 +783,8 @@ mod aikoql_tool_help_tests {
                 "the declared arguments are listed: {e}"
             );
         }
+        let e = super::validate_args("health", &json!({"zz": 1})).unwrap_err();
+        assert!(e.ends_with("(it takes: none)"), "{e}");
     }
 
     /// AIKOQL-003: a batch operation is checked as the tool it calls, before any operation runs —
