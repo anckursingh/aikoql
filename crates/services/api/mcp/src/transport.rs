@@ -833,6 +833,170 @@ mod tcp_auth_tests {
         );
     }
 
+    /// Every refusal of a foreign tenant over TCP is audited exactly once (`denied:tenant`), on
+    /// every method that takes params: tools/call (top level, a txn_stage op, a batch operation),
+    /// resources/read, prompts/get, koql/query, koql/execute, aikoql/stream and koql/subscribe.
+    #[test]
+    fn every_tenant_refusal_is_audited_exactly_once() {
+        let (addr, db) = spawn_server_at(&["userA:tenantA:editor"], 1000);
+        let mut c = TcpClient::connect(addr);
+        c.init("userA");
+        let b = "tenantB";
+        let attempts: Vec<(&str, J)> = vec![
+            (
+                "tools/call",
+                json!({"name": "get", "arguments": {"koid": "01a2", "tenant": b}}),
+            ),
+            (
+                "tools/call",
+                json!({"name": "txn_stage", "arguments": {"txn_id": "t",
+                "op": {"action": "create", "type_name": "n", "tenant": b}}}),
+            ),
+            (
+                "tools/call",
+                json!({"name": "batch", "arguments": {"operations": [
+                {"op": "remember", "type_name": "n", "tenant": b}]}}),
+            ),
+            (
+                "resources/read",
+                json!({"uri": "aikoql://ko/01a2", "tenant": b}),
+            ),
+            ("prompts/get", json!({"name": "x", "tenant": b})),
+            (
+                "koql/query",
+                json!({"query": "MATCH n RETURN *", "tenant": b}),
+            ),
+            (
+                "koql/execute",
+                json!({"query": "MATCH n RETURN *", "tenant": b}),
+            ),
+            (
+                "aikoql/stream",
+                json!({"query": "MATCH n RETURN *", "tenant": b}),
+            ),
+            (
+                "koql/subscribe",
+                json!({"query": "MATCH n RETURN *", "tenant": b}),
+            ),
+        ];
+        let count = || {
+            std::fs::read_to_string(crate::audit::audit_log_path(&db))
+                .unwrap_or_default()
+                .lines()
+                .filter(|l| l.contains("\"denied:tenant\""))
+                .count()
+        };
+        for (method, params) in attempts {
+            let before = count();
+            let r = c.req(method, params.clone());
+            assert_eq!(
+                r["error"]["data"]["code"], "ACCESS_DENIED",
+                "{method} {params}: {r}"
+            );
+            assert_eq!(
+                count() - before,
+                1,
+                "{method} {params}: audited {} times",
+                count() - before
+            );
+        }
+    }
+
+    /// The tenant member's value over TCP: null or the token's own goes through; "", a number, an
+    /// object or another tenant is refused; a token with no tenant naming any tenant is refused.
+    #[test]
+    fn tenant_values_and_a_tenantless_token() {
+        let (addr, _db) = spawn_server_at(&["userA:tenantA:editor", "ops::editor"], 1000);
+        let mut c = TcpClient::connect(addr);
+        c.init("userA");
+        for (tenant, refused) in [
+            (J::Null, false),
+            (json!("tenantA"), false),
+            (json!(""), true),
+            (json!(5), true),
+            (json!({"t": "tenantA"}), true),
+            (json!("tenanta"), true),
+        ] {
+            let r = c.call("health", json!({"tenant": tenant}));
+            let denied = r["error"]["data"]["code"] == "ACCESS_DENIED";
+            assert_eq!(denied, refused, "tenant {tenant}: {r}");
+        }
+        let mut ops = TcpClient::connect(addr);
+        ops.init("ops");
+        for tenant in [json!("tenantA"), json!(""), json!("x")] {
+            let r = ops.call("health", json!({"tenant": tenant}));
+            assert_eq!(
+                r["error"]["data"]["code"], "ACCESS_DENIED",
+                "tenant-less token, {tenant}: {r}"
+            );
+        }
+        assert!(ops
+            .call("health", json!({"tenant": null}))
+            .get("result")
+            .is_some());
+    }
+
+    /// A batch with one foreign-tenant operation writes nothing (refused before any runs); a batch
+    /// operation in the key shape ({"remember": {...}}) cannot carry another tenant into the store.
+    #[test]
+    fn a_batch_naming_a_foreign_tenant_writes_nothing() {
+        let (addr, _db) = spawn_server_at(&["userA:tenantA:editor", "userB:tenantB:editor"], 1000);
+        let mut a = TcpClient::connect(addr);
+        a.init("userA");
+        let r = a.call("batch", json!({"operations": [
+            {"op": "remember", "type_name": "BatchProbe", "properties": {"body": "first"}},
+            {"op": "remember", "type_name": "BatchProbe", "properties": {"body": "second"}, "tenant": "tenantB"},
+        ]}));
+        assert_eq!(r["error"]["data"]["code"], "ACCESS_DENIED", "{r}");
+        let r = a.call(
+            "batch",
+            json!({"operations": [
+                {"remember": {"type_name": "KeyProbe", "properties": {}, "tenant": "tenantB"},
+                 "type_name": "KeyProbe", "properties": {"body": "key"}},
+            ]}),
+        );
+        let text = r["result"]["content"][0]["text"].as_str().unwrap_or("");
+        let koid = serde_json::from_str::<J>(text).unwrap_or(J::Null)["results"][0]["result"]
+            ["koid"]
+            .as_str()
+            .unwrap_or_else(|| panic!("the key-shape op wrote nothing: {r}"))
+            .to_string();
+        // control: the probe query shows a property written in this tenant
+        a.call(
+            "remember",
+            json!({"type_name": "BatchProbe", "properties": {"body": "control"}}),
+        );
+        let seen = a.req("koql/query", json!({"query": "MATCH BatchProbe RETURN *"}));
+        assert!(
+            seen.to_string().contains("control"),
+            "the probe query cannot see properties: {seen}"
+        );
+        let mut b = TcpClient::connect(addr);
+        b.init("userB");
+        for (who, cl) in [("A", &mut a), ("B", &mut b)] {
+            let q = cl.req("koql/query", json!({"query": "MATCH BatchProbe RETURN *"}));
+            assert!(
+                q.get("result").is_some()
+                    || q["error"]["data"]["code"] == "UNKNOWN_ONTOLOGY_CONCEPT",
+                "{who}: the probe query must run: {q}"
+            );
+            assert!(
+                !q.to_string().contains("first"),
+                "{who}: a refused batch ran its first op: {q}"
+            );
+        }
+        let mine = a.call("get", json!({"koid": koid}));
+        assert!(
+            mine.to_string().contains("\\\"key\\\""),
+            "the key-shape op lands in the token's tenant: {mine}"
+        );
+        let theirs = b.call("get", json!({"koid": koid}));
+        assert!(
+            !theirs.to_string().contains("\\\"key\\\""),
+            "the key-shape op is readable from tenantB: {theirs}"
+        );
+    }
+
     #[test]
     fn tcp_admin_token_allows_privileged_tools() {
         let addr = spawn_server(&["boss::admin", "user1:acme:viewer"]);
