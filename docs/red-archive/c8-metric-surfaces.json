@@ -4,5 +4,6 @@
   "command": "bash -c CARGO_INCREMENTAL=0 cargo test -q -p aikoql --bin aikoql -- metric_query metric_routes_answer metric_query_limits_from_toml metric_is_refused",
   "captured_at": "2026-12-12T09:05:57Z",
   "captured_head": "7bc39b6e841d8d0109a2d0f62c2a445bd978d289",
-  "exit_code": 101
+  "exit_code": 101,
+  "note": "GREEN: metric_query and metric_answerable (MCP + REST /api/v1/metrics/{query,answerable}), [metric_query] server limits, metric_question audit event, aikoql_metric_queries_total{outcome}. Expectations changed after RED, recorded truthfully: an unknown metric is concept_absent (Dataset B U02 agrees; metric_undefined is an existing dimension the metric does not declare, U08), REST wraps the result in data, the alias case now uses the fixture's alias 'income'. The audit test now expects the metric_question event (MCP's dispatcher writes its own tool-call line; pinned through call_tool). Tests added at GREEN after the advisor review: server limits bind a question that asks none, dispatch-level audit, REST tenant gate, echo probe, failure() and value() characterization. Mutations: 12 of 12 killed (evidence/pr11/mutation-checks-c8.log)."
 }

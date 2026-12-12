@@ -1580,8 +1580,8 @@ mod tests {
         });
     }
 
-    /// A metric is defined and checked, not computed: a query that names one where a class goes
-    /// is refused with a code that says so, never answered with no rows.
+    /// A metric is not a class: a MATCH that names one where a class goes is refused with a code
+    /// that points at metric_query, never answered with no rows.
     #[test]
     fn a_query_naming_a_metric_is_refused_not_answered_empty() {
         let _serial = crate::http::ontology_serial();
@@ -1624,7 +1624,7 @@ mod tests {
             let e = ask(&format!("MATCH {name} RETURN *")).expect_err(name);
             assert!(e.contains("AIKOQL1053") && e.contains(name), "{e}");
         }
-        // a type nothing names, holding nothing, is unknown (AIKOQL-004), never "not computed"
+        // a type nothing names, holding nothing, is unknown (AIKOQL-004), never AIKOQL1053
         let e = ask("MATCH some_table RETURN *").unwrap_err();
         assert!(e.starts_with(crate::error_codes::UNKNOWN_CONCEPT), "{e}");
     }

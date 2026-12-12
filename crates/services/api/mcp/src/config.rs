@@ -194,6 +194,7 @@ struct TomlConfig {
     ingestion: Option<aikoql_ingestion::ProcessingPolicy>,
     chat: Option<crate::chat::client::ChatConfig>,
     sources: Option<Vec<crate::sources::SourceConfig>>,
+    metric_query: Option<TomlMetricQuery>,
 }
 
 #[derive(Deserialize, Default)]
@@ -250,6 +251,17 @@ struct TomlEncryption {
     key_path: Option<String>,
     passphrase: Option<String>,
     policies: Option<std::collections::HashMap<String, Vec<String>>>,
+}
+
+/// `[metric_query]`: each limit a positive number; a missing one keeps its default.
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct TomlMetricQuery {
+    max_rows_read: Option<u64>,
+    max_rows_per_group: Option<u64>,
+    max_groups: Option<u64>,
+    max_bytes: Option<u64>,
+    deadline_ms: Option<u64>,
 }
 
 #[derive(Deserialize, Default)]
@@ -510,6 +522,31 @@ pub(crate) fn load(
         }
         if let Some(e) = t.encryption {
             apply_toml_encryption(&mut cfg.encryption, e);
+        }
+        if let Some(m) = t.metric_query {
+            let positive = |v: Option<u64>, key: &str| match v {
+                Some(0) => Err(format!(
+                    "config {path}: metric_query.{key} must be positive"
+                )),
+                v => Ok(v),
+            };
+            let size = |v: u64| usize::try_from(v).unwrap_or(usize::MAX);
+            let l = &mut cfg.metric_limits;
+            if let Some(n) = positive(m.max_rows_read, "max_rows_read")? {
+                l.max_rows_read = size(n);
+            }
+            if let Some(n) = positive(m.max_rows_per_group, "max_rows_per_group")? {
+                l.max_rows_per_group = size(n);
+            }
+            if let Some(n) = positive(m.max_groups, "max_groups")? {
+                l.max_groups = size(n);
+            }
+            if let Some(n) = positive(m.max_bytes, "max_bytes")? {
+                l.max_bytes = size(n);
+            }
+            if let Some(n) = positive(m.deadline_ms, "deadline_ms")? {
+                l.deadline_ms = Some(n);
+            }
         }
         if let Some(r) = t.rate_limit {
             cfg.rate_enabled = r.enabled.unwrap_or(cfg.rate_enabled);

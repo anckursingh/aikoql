@@ -215,6 +215,76 @@ A save returns the same findings as `warnings`.
 Studio's Ontology panel lists each section read-only. **Check** runs the validator on the active
 ontology and lists every finding with what to do about it.
 
+## Asking a metric question
+
+`POST /api/v1/metrics/query` (MCP: `metric_query`) answers one question over the scope's published
+ontology. `POST /api/v1/metrics/answerable` (MCP: `metric_answerable`) takes the same arguments and
+says whether it could be answered, without reading a row. Neither writes; a read-scoped token or a
+viewer may call them.
+
+```json
+{"metric": "revenue", "group_by": ["region"],
+ "filters": [{"dimension": "region", "op": "!=", "value": "TEST"}],
+ "time": {"from": "2026-01-01", "to": "2026-04-01", "grain": "month"},
+ "limits": {"max_rows_read": 100000}}
+```
+
+- **Names, not text.** `metric` is a metric id or alias; `group_by` and filters name dimension ids.
+  No query text reaches the engine.
+- **Filter values.** A string is text and a whole number an integer. A number with a fraction is a
+  decimal as JSON reads it: `2.50` arrives as `2.5`, and exponent forms are refused. Write
+  `{"decimal": "10.50"}` for an exact decimal, and `{"date": "2026-01-31"}` or
+  `{"timestamp": "2026-01-31T10:00:00Z"}` for those kinds. `op` is one of `=`, `!=`, `<`, `<=`,
+  `>`, `>=`.
+- **Time.** The window is half-open, `[from, to)`. A `YYYY-MM-DD` bound is a local date in the
+  metric's zone; RFC 3339 is an instant. Grains: `hour`, `day`, `week`, `month`, `quarter`, `year`.
+- **Limits.** The server's limits come from `[metric_query]`. A question may lower them, never
+  raise them.
+- **Rows.** Rows are read as the caller, under its tenant and property rules. A column the caller
+  may not read refuses the question before any row is read.
+
+Every outcome is an answer, never an error. Only malformed arguments are `INVALID_ARGUMENT`
+(status 400).
+
+| `outcome` | What it carries |
+|---|---|
+| `answered` | `groups` (each `key`, `value`, `rows`), `usage`, `provenance` |
+| `answerable` | `metric_answerable` only: the metric id and its definition's `digest` |
+| `refused` | `code`, every answerability `categories` entry, `findings` |
+| `unsupported` | `code: unsupported` and a `message` |
+| `failed` | a stable `code` (see [error codes](error-codes.md#metric-query-codes)) and a `message` |
+
+```json
+{"outcome": "answered", "answerable": true,
+ "groups": [{"key": {"region": "EU"}, "value": "100.25", "rows": 1}],
+ "usage": {"rows_read": 6, "bytes": 386, "groups": 3, "max_group_rows": 2, "rate_lookups": 0},
+ "provenance": {"ontology": {"koid": "...", "version": 2},
+                "metrics": [{"id": "revenue", "digest": "5ddc..."}],
+                "snapshot": 655360013, "tz_database": "2026f", "rate_rows": []}}
+```
+
+- A decimal value is exact text. An integer or a float is a JSON number.
+- A group key names each dimension and, with a grain, `time` (the bucket's first day).
+- The provenance names the ontology version, each metric's definition digest, the snapshot every
+  row was read at, the zone database and each rate row a conversion used. The same question at the
+  same snapshot gives the same answer.
+
+Server limits, each a positive number. A missing one keeps its default.
+
+```toml
+[metric_query]
+max_rows_read = 1000000        # rows read, joins and rate rows included
+max_rows_per_group = 1000000
+max_groups = 100000
+max_bytes = 268435456          # bytes held while the query runs
+deadline_ms = 30000
+```
+
+Each question writes one `metric_question` audit line: who asked, the tool, the metric, the outcome
+and its code, never a value or a filter. Over MCP the call also gets the tool-call line every tool
+gets. Malformed arguments are refused before the question and write no `metric_question` line.
+`aikoql_metric_queries_total{outcome}` counts questions by outcome.
+
 ## Rediscovery
 
 Rediscovery replaces only the auto-discovered ontology, never one a person saved.
@@ -299,5 +369,6 @@ saves (`aikoql_ontology_saves_refused_total`).
   - Calls with no arguments are accepted; `and` and `or` need at least one operand.
 - **Auditing:** saves and checks through MCP are audited like every tool call. REST writes,
   including ontology saves, are not.
-- **No metric results yet.** Metrics are defined and checked here but not yet computed. Checking
-  results against a reviewed financial dataset comes with metric planning.
+- **Metric questions read the published ontology only.** A draft cannot be asked; publish it
+  first. A semi-additive part of a derived metric, a semi-additive metric over a dimension, and a
+  currency conversion inside a semi-additive metric are refused as `unsupported`.

@@ -466,6 +466,7 @@ fn main() {
     crate::tool_registry::CODE_PROFILE.get_or_init(|| cfg.tool_profile == "code");
     crate::tools::ingestion::INGEST_POLICY.get_or_init(|| cfg.ingestion_policy.clone());
     crate::sources::install(&cfg.sources);
+    crate::metric_query::install(cfg.metric_limits.clone());
     if let Some(chat) = &cfg.chat {
         let _ = crate::chat::client::CHAT_CONFIG.set(chat.clone());
     }

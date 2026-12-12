@@ -86,13 +86,14 @@ fn answerable_says_yes_without_reading_a_row() {
     with_revenue(|k| {
         let out = tool_metric_answerable(
             k,
-            &admin(json!({"metric": "Revenue", "group_by": ["region"]})),
+            &admin(json!({"metric": "revenue", "group_by": ["region"]})),
             &db(),
         )
         .unwrap();
         assert_eq!(out["outcome"], "answerable", "{out}");
         assert_eq!(out["answerable"], true);
-        assert_eq!(out["metric"], "revenue", "an alias resolves to the id");
+        assert_eq!(out["metric"], "revenue");
+        assert_eq!(out["digest"].as_str().unwrap().len(), 64);
         assert!(
             out.get("groups").is_none() && out.get("usage").is_none(),
             "{out}"
@@ -108,7 +109,8 @@ fn an_unanswerable_question_is_a_result_with_every_category() {
             assert_eq!(out["outcome"], "refused", "{out}");
             assert_eq!(out["answerable"], false);
             assert_eq!(out["code"], "unanswerable");
-            assert_eq!(out["categories"], json!(["metric_undefined"]), "{out}");
+            // the ontology names no such thing at all
+            assert_eq!(out["categories"], json!(["concept_absent"]), "{out}");
             assert!(out["findings"][0]["message"].is_string());
 
             let out = tool(
@@ -192,6 +194,9 @@ fn malformed_arguments_are_invalid_argument() {
         json!({"metric": "m", "filters": [{"dimension": "d", "op": "=",
                                            "value": {"date": "2026-01-01", "decimal": "1"}}]}),
         json!({"metric": "m", "filters": [{"dimension": "d", "op": "=", "value": {"month": "1"}}]}),
+        json!({"metric": "m", "filters": [{"dimension": "d", "op": "eq", "value": 1}]}),
+        json!({"metric": "m", "filters": [{"dimension": "d", "op": "=", "value": 1e-7}]}),
+        json!({"metric": "m", "filters": [{"dimension": "d", "op": "=", "value": 1e300}]}),
         json!({"metric": "m", "time": "2026"}),
         json!({"metric": "m", "time": {"from": "2026-01-01", "zone": "UTC"}}),
         json!({"metric": "m", "time": {"from": 2026}}),
@@ -219,7 +224,7 @@ fn malformed_arguments_are_invalid_argument() {
 #[test]
 fn typed_filter_values_reach_the_question() {
     let (q, _) = parse(&json!({"metric": "m", "filters": [
-        {"dimension": "a", "op": "ge", "value": {"date": "2026-01-01"}},
+        {"dimension": "a", "op": ">=", "value": {"date": "2026-01-01"}},
         {"dimension": "b", "op": "<", "value": {"timestamp": "2026-01-01T00:00:00Z"}},
         {"dimension": "c", "op": "!=", "value": {"decimal": "10.50"}},
         {"dimension": "d", "op": "=", "value": 2.5},
@@ -263,12 +268,88 @@ fn each_query_writes_one_audit_line_naming_no_value() {
             .map(|l| serde_json::from_str(l).unwrap())
             .collect();
         assert_eq!(lines.len(), 1, "{log}");
-        assert_eq!(lines[0]["tool"], "metric_query");
+        assert_eq!(lines[0]["tool"], "metric_question");
         assert_eq!(lines[0]["agent"], "admin");
         assert_eq!(lines[0]["outcome"], "answered");
         let detail = lines[0]["detail"].as_str().unwrap();
+        assert!(detail.starts_with("metric_query "), "{detail}");
         assert!(detail.contains("metric=revenue"), "{detail}");
         assert!(!log.contains("EU-SECRET"), "{log}");
+    });
+}
+
+/// Over MCP the dispatcher writes its tool-call line as for every tool; the question adds one
+/// event line. Neither names a filter value.
+#[test]
+fn over_mcp_a_question_adds_one_event_line_and_no_value() {
+    with_revenue(|k| {
+        let db = db();
+        let txns: crate::tools::txn::TxnRegistry = Default::default();
+        let mut session = crate::session::McpSession::default();
+        let args = admin(json!({"metric": "revenue",
+            "filters": [{"dimension": "region", "op": "=", "value": "EU-SECRET"}]}));
+        crate::tool_registry::call_tool(k, "metric_query", &args, &db, &mut session, None, &txns)
+            .unwrap();
+        let log = std::fs::read_to_string(crate::audit::audit_log_path(&db)).unwrap();
+        let tools: Vec<String> = log
+            .lines()
+            .map(|l| serde_json::from_str::<J>(l).unwrap()["tool"].to_string())
+            .collect();
+        assert_eq!(tools, ["\"metric_question\"", "\"metric_query\""], "{log}");
+        assert!(!log.contains("EU-SECRET"), "{log}");
+    });
+}
+
+#[test]
+fn the_server_limits_bound_a_question_that_asks_for_none() {
+    with_revenue(|k| {
+        let server = Limits {
+            max_rows_read: 1,
+            ..Limits::default()
+        };
+        let out = ask(
+            k,
+            &admin(json!({"metric": "revenue"})),
+            &db(),
+            true,
+            &server,
+        )
+        .unwrap();
+        assert_eq!(out["code"], "evidence_insufficient", "{out}");
+        // and asking for more does not lift them
+        let out = ask(
+            k,
+            &admin(json!({"metric": "revenue", "limits": {"max_rows_read": 1000000}})),
+            &db(),
+            true,
+            &server,
+        )
+        .unwrap();
+        assert_eq!(out["code"], "evidence_insufficient", "{out}");
+    });
+}
+
+#[test]
+fn a_name_the_caller_sent_is_never_echoed_when_it_is_not_plain() {
+    with_revenue(|k| {
+        for args in [
+            json!({"metric": "<img src=x>"}),
+            json!({"metric": "revenue", "group_by": ["<b>x</b>"]}),
+            json!({"metric": "revenue",
+                   "filters": [{"dimension": "<i>d</i>", "op": "=", "value": 1}]}),
+        ] {
+            let out = tool_metric_query(k, &admin(args.clone()), &db()).unwrap();
+            let text = out.to_string();
+            assert!(!text.contains('<'), "{args}: {text}");
+        }
+    });
+}
+
+#[test]
+fn an_alias_names_the_metric() {
+    with_revenue(|k| {
+        let out = tool_metric_answerable(k, &admin(json!({"metric": "income"})), &db()).unwrap();
+        assert_eq!(out["metric"], "revenue", "{out}");
     });
 }
 
@@ -312,4 +393,43 @@ fn both_tools_are_registered_read_only_tools() {
             "{tool}"
         );
     }
+}
+
+#[test]
+fn each_failure_has_its_outcome_and_a_message_that_names_no_stored_value() {
+    use aikoql_kernel::knowledge::metric_eval::EvalError;
+    let out = failure(&ExecError::Unsupported("a derived semi-additive metric"));
+    assert_eq!(out["outcome"], "unsupported");
+    assert_eq!(out["code"], "unsupported");
+    assert_eq!(out["message"], "a derived semi-additive metric");
+    let out = failure(&ExecError::SemiAdditiveTie {
+        at: "Balance.as_of".into(),
+    });
+    assert_eq!(
+        (out["outcome"].as_str(), out["code"].as_str()),
+        (Some("failed"), Some("semi_additive_tie"))
+    );
+    assert!(out["message"].as_str().unwrap().contains("Balance.as_of"));
+    let out = failure(&ExecError::Eval(EvalError::Overflow));
+    assert_eq!(out["code"], "overflow");
+    // the kernel's own text may name what the caller does not see: it never leaves
+    let out = failure(&ExecError::Kernel(aikoql_kernel::KError::InvalidQuery(
+        "SECRET-ROW-VALUE".into(),
+    )));
+    assert_eq!(out["code"], "internal");
+    assert!(!out.to_string().contains("SECRET"), "{out}");
+    // a budget is a refusal with its category
+    let out = failure(&ExecError::Groups { limit: 1 });
+    assert_eq!(out["outcome"], "refused");
+    assert_eq!(out["categories"], json!(["evidence_insufficient"]));
+}
+
+#[test]
+fn a_value_keeps_its_kind_and_a_decimal_stays_exact() {
+    assert_eq!(value(&MetricValue::Int(7)), json!(7));
+    assert_eq!(value(&MetricValue::Float(2.5)), json!(2.5));
+    assert_eq!(value(&MetricValue::Bool(true)), json!(true));
+    assert_eq!(value(&MetricValue::Null), J::Null);
+    let d = aikoql_kernel::knowledge::decimal::Decimal::parse("10.50").unwrap();
+    assert_eq!(value(&MetricValue::Decimal(d)), json!("10.50"));
 }

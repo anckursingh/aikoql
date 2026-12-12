@@ -2558,7 +2558,12 @@ pub(crate) mod metric_over_imported_rows {
         def.metrics.push(MetricDef {
             id: "revenue".into(),
             name: "Revenue".into(),
-            aliases: vec![],
+            aliases: vec![aikoql_kernel::TermAlias {
+                text: "income".into(),
+                locale: None,
+                preferred: false,
+                source: None,
+            }],
             description: None,
             expression: MetricExpr::Agg {
                 func: AggFunc::Sum,
