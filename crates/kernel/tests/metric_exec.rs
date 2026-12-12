@@ -2084,3 +2084,97 @@ fn a_distinct_budget_is_evidence_insufficient_like_every_budget() {
     assert_eq!(f[0].category, Category::EvidenceInsufficient);
     assert!(f[0].message.contains("memory"), "{f:?}");
 }
+
+// ---- C10 (Dataset B): groups in value order; a group's rows are the rows that gave a value ----
+
+/// shop_b with an Int `tier` on the customer, a dimension of revenue.
+fn tiered() -> OntologyDef {
+    let mut d = shop_b();
+    class(
+        &mut d,
+        "Customer",
+        &[("region", "Text"), ("segment", "Text"), ("tier", "Int")],
+    );
+    d.dimensions.push(dimension("tier", "Customer", "tier"));
+    d.metrics[0].dimensions.push("tier".into());
+    d
+}
+
+#[test]
+fn groups_come_in_value_order_with_nulls_last() {
+    let k = mk();
+    for (region, tier) in [("EU", 256), ("APAC", -1), ("IN", 2)] {
+        let c = put(
+            &k,
+            "shop:customer",
+            None,
+            &[("region", text(region)), ("tier", Value::Int(tier))],
+            &[],
+        );
+        put(
+            &k,
+            "shop:order",
+            None,
+            &[
+                ("amount", text("10.00")),
+                ("status", text("paid")),
+                ("placed_at", text("2026-01-10T12:00:00Z")),
+            ],
+            &[("placed_by", c)],
+        );
+    }
+    put(
+        &k,
+        "shop:order",
+        None,
+        &[("amount", text("1.00")), ("status", text("paid"))],
+        &[],
+    );
+    let d = tiered();
+    let keys = |dim: &str| -> Vec<String> {
+        let a = run_on(&k, &d, &ask("revenue", &[dim]), &Context::default()).unwrap();
+        table(&a).into_iter().map(|(key, _)| key).collect()
+    };
+    // text by its characters, never by its length first
+    assert_eq!(keys("region"), ["APAC", "EU", "IN", "null"]);
+    // a number by its value: -1 before 2 before 256
+    assert_eq!(keys("tier"), ["Int(-1)", "Int(2)", "Int(256)", "null"]);
+}
+
+#[test]
+fn a_groups_rows_are_the_rows_that_gave_a_value_and_a_group_of_nulls_is_still_listed() {
+    let k = mk();
+    let eu = put(&k, "shop:customer", None, &[("region", text("EU"))], &[]);
+    let india = put(&k, "shop:customer", None, &[("region", text("IN"))], &[]);
+    for (amount, by) in [
+        (text("100.00"), eu),
+        (Value::Null, eu),
+        (Value::Null, india),
+    ] {
+        put(
+            &k,
+            "shop:order",
+            None,
+            &[
+                ("amount", amount),
+                ("status", text("paid")),
+                ("placed_at", text("2026-01-10T12:00:00Z")),
+            ],
+            &[("placed_by", by)],
+        );
+    }
+    let rows = |metric: &str| -> Vec<(String, usize)> {
+        let a = exec(&k, &ask(metric, &["region"])).unwrap();
+        a.groups
+            .iter()
+            .map(|g| (format!("{:?}", g.key[0].1), g.rows))
+            .collect()
+    };
+    let (eu_key, in_key) = (format!("{:?}", text("EU")), format!("{:?}", text("IN")));
+    // SUM skips a null amount: it is not a row of the sum ...
+    assert_eq!(rows("revenue"), [(eu_key.clone(), 1), (in_key.clone(), 0)]);
+    // ... while COUNT counts every order that passed
+    assert_eq!(rows("order_count"), [(eu_key, 2), (in_key, 1)]);
+    let all = exec(&k, &ask("revenue", &[])).unwrap();
+    assert_eq!(all.groups[0].rows, 1);
+}
