@@ -1,0 +1,9 @@
+{
+  "id": "review78-one-snapshot",
+  "pre_fix_commit": "cf5635e5f5da97e90d27ed0d003c82b93621f91d",
+  "command": "bash -c cargo test -p aikoql-kernel --test metric_exec -- a_query_reads_its_rows_at_the_snapshot; cargo test -p aikoql --bin aikoql the_active_ontology_at_a_snapshot",
+  "captured_at": "2026-12-12T12:52:27Z",
+  "captured_head": "cf5635e5f5da97e90d27ed0d003c82b93621f91d",
+  "exit_code": 101,
+  "note": "GREEN: Context.snapshot pins every row read (a snapshot ahead of the database is invalid); http::active_ontology_for_at reads activation records, heads and versions at a snapshot; metric_query pins the snapshot first, reads the ontology active at it and passes both, so provenance names one ontology version and one snapshot. Mutants 'run ignores ctx.snapshot' and 'ontology read at now' caught."
+}

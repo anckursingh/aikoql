@@ -93,6 +93,9 @@ pub struct Context<'a> {
     pub clock: Option<&'a dyn Clock>,
     /// The stored ontology object (koid, version) `def` was read from, for the provenance.
     pub ontology: Option<(KOID, u64)>,
+    /// The snapshot to read every row at: the caller reads `def` at the same one, so the answer
+    /// is of one ontology version and one moment. Now when none.
+    pub snapshot: Option<u64>,
 }
 
 /// One group of an answer: its key (each group dimension, then `time`), the value and the
@@ -501,7 +504,16 @@ pub fn run(
         }
     }
 
-    let snapshot = k.snapshot_now();
+    let now = k.snapshot_now();
+    let snapshot = match ctx.snapshot {
+        Some(s) if s > now => {
+            return Err(ExecError::Invalid(
+                "the snapshot is later than the database".into(),
+            ))
+        }
+        Some(s) => s,
+        None => now,
+    };
     let mut r = Reader {
         k,
         subject,

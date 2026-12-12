@@ -153,10 +153,26 @@ pub(crate) fn active_ontology_for(
     k: &Kernel,
     tenant: Option<&str>,
 ) -> Option<(KnowledgeObject, &'static str)> {
+    active_ontology_for_at(k, tenant, None)
+}
+
+/// The scope's active ontology as of snapshot `snap` (now when none): the activation records,
+/// the ontology heads and the versions are all read at it, so a metric answer can name the
+/// ontology that was active at the snapshot its rows were read at.
+pub(crate) fn active_ontology_for_at(
+    k: &Kernel,
+    tenant: Option<&str>,
+    snap: Option<u64>,
+) -> Option<(KnowledgeObject, &'static str)> {
     use aikoql_kernel::knowledge::governance::{ActiveOntology, ACTIVE_ONTOLOGY_TYPE};
     let subj = Subject::with_roles("system", &["admin"]).internal();
-    let records: Vec<ActiveOntology> = k
-        .scan_by_type(&subj, ACTIVE_ONTOLOGY_TYPE)
+    let scan = |ty: &str| match snap {
+        None => k.scan_by_type(&subj, ty),
+        Some(s) => k
+            .type_koids(ty)
+            .and_then(|ids| k.scan_by_type_range_at(&subj, ty, &ids, s)),
+    };
+    let records: Vec<ActiveOntology> = scan(ACTIVE_ONTOLOGY_TYPE)
         .ok()?
         .into_iter()
         .filter(|r| r.metadata.tenant.as_deref() == tenant)
@@ -165,8 +181,7 @@ pub(crate) fn active_ontology_for(
     // from the records, not from what loads: an activated ontology whose version cannot be read is
     // left out, never brought back at its head
     let activated: std::collections::BTreeSet<KOID> = records.iter().map(|a| a.ontology).collect();
-    let mut heads: std::collections::BTreeMap<KOID, KnowledgeObject> = k
-        .scan_by_type(&subj, ONTOLOGY_TYPE)
+    let mut heads: std::collections::BTreeMap<KOID, KnowledgeObject> = scan(ONTOLOGY_TYPE)
         .ok()?
         .into_iter()
         .filter(|ko| ko.metadata.tenant.as_deref() == tenant)
@@ -180,6 +195,7 @@ pub(crate) fn active_ontology_for(
             Some(head) if head.version == a.version => Some(head),
             _ => k.history(subj.clone(), &a.ontology).ok().and_then(|h| {
                 h.into_iter()
+                    .filter(|(ts, _)| snap.is_none_or(|s| *ts <= s))
                     .map(|(_, ko)| ko)
                     .find(|ko| ko.version == a.version && ko.metadata.tenant.as_deref() == tenant)
             }),

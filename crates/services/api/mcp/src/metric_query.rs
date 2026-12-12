@@ -50,7 +50,9 @@ fn ask(k: &Kernel, args: &J, db_path: &str, run: bool, server: &Limits) -> Resul
     // the session forces the tenant of a scoped caller; the subject carries it
     let subject = crate::session::subject_of(args);
     let tenant = subject.tenant.clone();
-    let out = match crate::http::active_ontology_for(k, tenant.as_deref()) {
+    // one moment for the whole answer: the ontology active at it and every row read at it
+    let snap = k.snapshot_now();
+    let out = match crate::http::active_ontology_for_at(k, tenant.as_deref(), Some(snap)) {
         None => refused(
             &["concept_absent"],
             vec![json!({"category": "concept_absent",
@@ -64,6 +66,7 @@ fn ask(k: &Kernel, args: &J, db_path: &str, run: bool, server: &Limits) -> Resul
                 limits: server.lower(&asked),
                 clock: None,
                 ontology: Some((ko.koid, ko.version)),
+                snapshot: Some(snap),
             };
             let t = tenant.as_deref();
             if run {

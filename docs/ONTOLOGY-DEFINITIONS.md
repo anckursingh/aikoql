@@ -277,6 +277,11 @@ group with no rows at all).
 - The provenance names the ontology version, each metric's definition digest, the snapshot every
   row was read at, the zone database and each rate row a conversion used. The same question at the
   same snapshot gives the same answer.
+- One moment per answer: the server pins the snapshot first, reads the ontology that was active at
+  that snapshot, and reads every row and rate row at it. So the answer is computed from the
+  ontology version in `provenance.ontology` over the rows at `provenance.snapshot`, and that
+  version was the active one at that snapshot. A publication or a write after the snapshot is not
+  seen.
 
 Server limits, each a positive number. A missing one keeps its default.
 
