@@ -15,7 +15,7 @@ use crate::knowledge::metric_eval::{
 };
 use crate::knowledge::metric_plan::{hidden, BasePlan, FilterOp, Finding, MetricPlan, PlanBody};
 use crate::knowledge::ontology::OntologyDef;
-use crate::transaction::kernel::Kernel;
+use crate::transaction::kernel::{Clock, Kernel};
 use crate::KError;
 use crate::Subject;
 use crate::Value;
@@ -27,14 +27,55 @@ pub struct Limits {
     /// Rows read: grain and rate rows the caller is shown, and each join target its rows
     /// name, together. Rows the caller may not read are not counted.
     pub max_rows_read: usize,
+    /// Rows one group holds once the question's filters and time window are applied.
+    pub max_rows_per_group: usize,
+    /// Groups the answer holds.
+    pub max_groups: usize,
+    /// Bytes held while the query runs: the encoded values of rows, group keys, join targets
+    /// and rate rows.
+    pub max_bytes: usize,
+    /// Milliseconds the query may run; none for no deadline.
+    pub deadline_ms: Option<u64>,
 }
 
 impl Default for Limits {
     fn default() -> Self {
         Limits {
             max_rows_read: 1_000_000,
+            max_rows_per_group: 1_000_000,
+            max_groups: 100_000,
+            max_bytes: 256 << 20,
+            deadline_ms: Some(30_000),
         }
     }
+}
+
+impl Limits {
+    /// These limits as lowered by `asked`: a question may lower a limit, never raise it.
+    pub fn lower(&self, asked: &Limits) -> Limits {
+        let _ = asked;
+        self.clone()
+    }
+}
+
+/// What one query used, for the record and for setting limits.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Usage {
+    pub rows_read: usize,
+    /// The most bytes held at once.
+    pub bytes: usize,
+    pub groups: usize,
+    /// The most rows any one group held.
+    pub max_group_rows: usize,
+}
+
+/// How a query runs: time zones for its buckets, its limits, and the clock its deadline is
+/// timed on (a monotonic clock of this process when none).
+#[derive(Default)]
+pub struct Context<'a> {
+    pub zones: Option<&'a dyn TimeZones>,
+    pub limits: Limits,
+    pub clock: Option<&'a dyn Clock>,
 }
 
 /// One group of an answer: its key (each group dimension, then `time`), the value and the
@@ -51,6 +92,7 @@ pub struct Answer {
     /// The snapshot every row was read at.
     pub snapshot: u64,
     pub groups: Vec<GroupResult>,
+    pub usage: Usage,
 }
 
 #[derive(Debug)]
@@ -62,6 +104,22 @@ pub enum ExecError {
     /// More objects than the limit would be read.
     RowsRead {
         limit: usize,
+    },
+    /// A group would hold more rows than the limit.
+    GroupRows {
+        limit: usize,
+    },
+    /// The answer would hold more groups than the limit.
+    Groups {
+        limit: usize,
+    },
+    /// The query would hold more bytes than the limit.
+    Bytes {
+        limit: usize,
+    },
+    /// The query ran past its deadline.
+    Deadline {
+        limit_ms: u64,
     },
     /// A row holds several edges of a join the plan follows: following it would double-count.
     ManyEdges {
@@ -81,9 +139,9 @@ pub fn run(
     tenant: Option<&str>,
     def: &OntologyDef,
     plan: &MetricPlan,
-    zones: Option<&dyn TimeZones>,
-    limits: &Limits,
+    ctx: &Context,
 ) -> Result<Answer, ExecError> {
+    let (zones, limits) = (ctx.zones, &ctx.limits);
     let PlanBody::Base(base) = &plan.body else {
         return Err(ExecError::Unsupported("a derived metric"));
     };
@@ -276,6 +334,10 @@ pub fn run(
     Ok(Answer {
         snapshot,
         groups: out,
+        usage: Usage {
+            rows_read: r.read,
+            ..Default::default()
+        },
     })
 }
 

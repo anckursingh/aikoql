@@ -1,0 +1,8 @@
+{
+  "id": "metric-exec-budgets",
+  "pre_fix_commit": "c3846ca8",
+  "command": "bash -c CARGO_INCREMENTAL=0 cargo test -q -p aikoql-kernel --test metric_exec",
+  "captured_at": "2026-12-12T03:31:47Z",
+  "captured_head": "c3846ca8ce04e33d686437e87e9ff2371dcb6224",
+  "exit_code": 101
+}

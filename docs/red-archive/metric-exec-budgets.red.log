@@ -1,0 +1,57 @@
+
+running 21 tests
+a_question_may_lower_a_limit_never_raise_it --- FAILED
+........ 9/21
+the_bytes_limit_passes_at_what_was_held_and_refuses_one_below --- FAILED
+.. 12/21
+the_groups_limit_passes_at_the_count_and_refuses_one_below --- FAILED
+the_rows_per_group_limit_passes_at_the_largest_group_and_refuses_one_below --- FAILED
+...... 20/21
+the_deadline_is_timed_on_the_given_clock_and_checked_while_reading --- FAILED
+
+failures:
+
+---- a_question_may_lower_a_limit_never_raise_it stdout ----
+
+thread 'a_question_may_lower_a_limit_never_raise_it' (41697552) panicked at crates/kernel/tests/metric_exec.rs:659:5:
+assertion `left == right` failed
+  left: Limits { max_rows_read: 100, max_rows_per_group: 50, max_groups: 10, max_bytes: 1000, deadline_ms: None }
+ right: Limits { max_rows_read: 100, max_rows_per_group: 5, max_groups: 10, max_bytes: 10, deadline_ms: Some(7) }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- the_bytes_limit_passes_at_what_was_held_and_refuses_one_below stdout ----
+
+thread 'the_bytes_limit_passes_at_what_was_held_and_refuses_one_below' (41697562) panicked at crates/kernel/tests/metric_exec.rs:589:5:
+assertion failed: used > 0
+
+---- the_groups_limit_passes_at_the_count_and_refuses_one_below stdout ----
+
+thread 'the_groups_limit_passes_at_the_count_and_refuses_one_below' (41697564) panicked at crates/kernel/tests/metric_exec.rs:532:5:
+assertion `left == right` failed
+  left: 0
+ right: 3
+
+---- the_rows_per_group_limit_passes_at_the_largest_group_and_refuses_one_below stdout ----
+
+thread 'the_rows_per_group_limit_passes_at_the_largest_group_and_refuses_one_below' (41697565) panicked at crates/kernel/tests/metric_exec.rs:569:5:
+assertion `left == right` failed
+  left: 0
+ right: 2
+
+---- the_deadline_is_timed_on_the_given_clock_and_checked_while_reading stdout ----
+
+thread 'the_deadline_is_timed_on_the_given_clock_and_checked_while_reading' (41697563) panicked at crates/kernel/tests/metric_exec.rs:637:5:
+assertion failed: matches!(at(999, 1_000), Err(ExecError::Deadline { limit_ms: 999 }))
+
+
+failures:
+    a_question_may_lower_a_limit_never_raise_it
+    the_bytes_limit_passes_at_what_was_held_and_refuses_one_below
+    the_deadline_is_timed_on_the_given_clock_and_checked_while_reading
+    the_groups_limit_passes_at_the_count_and_refuses_one_below
+    the_rows_per_group_limit_passes_at_the_largest_group_and_refuses_one_below
+
+test result: FAILED. 16 passed; 5 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test metric_exec`
+EXIT=101

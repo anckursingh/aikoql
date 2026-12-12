@@ -8,7 +8,7 @@ mod ontology_shop;
 use aikoql_kernel::knowledge::metric::Literal;
 use aikoql_kernel::knowledge::metric_plan::{plan, Category, FilterOp, QuestionFilter, TimeWindow};
 use aikoql_kernel::knowledge::metric_plan::{MetricPlan, Question};
-use aikoql_kernel::metric_exec::{run, Answer, ExecError, Limits};
+use aikoql_kernel::metric_exec::{run, Answer, Context, ExecError, Limits};
 use aikoql_kernel::*;
 use ontology_shop::shop_b;
 use std::sync::Arc;
@@ -125,8 +125,7 @@ fn exec(k: &Kernel, q: &Question) -> Result<Answer, ExecError> {
         None,
         &shop_b(),
         &planned(q),
-        None,
-        &Limits::default(),
+        &Context::default(),
     )
 }
 
@@ -293,8 +292,7 @@ fn each_tenant_sees_only_its_rows_and_nothing_of_the_other() {
             Some(t),
             &shop_b(),
             &planned(&ask("revenue", &[])),
-            None,
-            &Limits::default(),
+            &Context::default(),
         )
         .unwrap()
     };
@@ -348,8 +346,13 @@ fn the_rows_read_budget_refuses_past_its_limit_and_passes_at_it() {
             None,
             &shop_b(),
             &planned(&ask("revenue", &[])),
-            None,
-            &Limits { max_rows_read: n },
+            &Context {
+                limits: Limits {
+                    max_rows_read: n,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
         )
     };
     // four orders are read
@@ -366,8 +369,13 @@ fn the_rows_read_budget_refuses_past_its_limit_and_passes_at_it() {
             None,
             &shop_b(),
             &planned(&ask("revenue", &["region"])),
-            None,
-            &Limits { max_rows_read: n },
+            &Context {
+                limits: Limits {
+                    max_rows_read: n,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
         )
     };
     assert!(by_region(6).is_ok());
@@ -385,7 +393,7 @@ fn a_derived_metric_is_not_run_by_this_executor_yet() {
         .on_empty = Some(OnEmpty::Zero);
     let p = plan(&d, &ask("aov", &[])).unwrap();
     assert!(matches!(
-        run(&k, &alice(), None, &d, &p, None, &Limits::default()),
+        run(&k, &alice(), None, &d, &p, &Context::default()),
         Err(ExecError::Unsupported(_))
     ));
 }
@@ -398,19 +406,11 @@ fn a_caller_scoped_to_one_tenant_may_not_name_another() {
     bob.tenant = Some("globex".into());
     let p = planned(&ask("revenue", &[]));
     assert!(matches!(
-        run(
-            &k,
-            &bob,
-            Some("acme"),
-            &shop_b(),
-            &p,
-            None,
-            &Limits::default()
-        ),
+        run(&k, &bob, Some("acme"), &shop_b(), &p, &Context::default()),
         Err(ExecError::Invalid(_))
     ));
     // with no tenant named, the caller's own scope applies: globex has no orders
-    let a = run(&k, &bob, None, &shop_b(), &p, None, &Limits::default()).unwrap();
+    let a = run(&k, &bob, None, &shop_b(), &p, &Context::default()).unwrap();
     assert_eq!(table(&a), pairs(&[("", "0.00")]));
 }
 
@@ -427,8 +427,7 @@ fn naming_a_tenant_never_widens_an_unscoped_caller() {
         Some("acme"),
         &shop_b(),
         &p,
-        None,
-        &Limits::default(),
+        &Context::default(),
     )
     .unwrap();
     assert_eq!(table(&a), pairs(&[("", "0.00")]));
@@ -445,16 +444,7 @@ fn naming_a_tenant_never_widens_an_unscoped_caller() {
         &[],
     );
     let root = Subject::with_roles("root", &["admin"]);
-    let a = run(
-        &k,
-        &root,
-        Some("acme"),
-        &shop_b(),
-        &p,
-        None,
-        &Limits::default(),
-    )
-    .unwrap();
+    let a = run(&k, &root, Some("acme"), &shop_b(), &p, &Context::default()).unwrap();
     assert_eq!(table(&a), pairs(&[("", "200.00")]));
 }
 
@@ -483,8 +473,13 @@ fn the_rows_read_limit_counts_only_the_caller_s_rows() {
             Some("acme"),
             &shop_b(),
             &p,
-            None,
-            &Limits { max_rows_read: n },
+            &Context {
+                limits: Limits {
+                    max_rows_read: n,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
         )
     };
     assert!(at(4).is_ok());
@@ -509,4 +504,190 @@ fn a_window_of_instants_cuts_inside_a_day() {
         grain: None,
     });
     assert_eq!(table(&exec(&k, &q).unwrap()), pairs(&[("", "30.00")]));
+}
+
+/// Run `revenue` grouped by `group_by` (and `time`) under `limits` on `clock`.
+fn under(
+    k: &Kernel,
+    group_by: &[&str],
+    time: Option<TimeWindow>,
+    limits: Limits,
+    clock: Option<&dyn Clock>,
+) -> Result<Answer, ExecError> {
+    let mut q = ask("revenue", group_by);
+    q.time = time;
+    let ctx = Context {
+        limits,
+        clock,
+        ..Default::default()
+    };
+    run(k, &alice(), None, &shop_b(), &planned(&q), &ctx)
+}
+
+#[test]
+fn the_groups_limit_passes_at_the_count_and_refuses_one_below() {
+    let k = mk();
+    shop_data(&k, None);
+    let a = under(&k, &["region"], None, Limits::default(), None).unwrap();
+    assert_eq!(a.usage.groups, 3);
+    let at = |n| {
+        let limits = Limits {
+            max_groups: n,
+            ..Default::default()
+        };
+        under(&k, &["region"], None, limits, None)
+    };
+    assert!(at(3).is_ok());
+    assert!(matches!(at(2), Err(ExecError::Groups { limit: 2 })));
+}
+
+#[test]
+fn rows_the_window_drops_are_never_grouped_or_held() {
+    let k = mk();
+    shop_data(&k, None);
+    // February by month is one group: January's rows must not open a group of their own
+    let feb = TimeWindow {
+        from: Some("2026-02-01".into()),
+        to: Some("2026-03-01".into()),
+        grain: Some("month".into()),
+    };
+    let limits = Limits {
+        max_groups: 1,
+        max_rows_per_group: 2,
+        ..Default::default()
+    };
+    let a = under(&k, &[], Some(feb), limits, None).unwrap();
+    assert_eq!(table(&a), pairs(&[("2026-02-01", "50.00")]));
+}
+
+#[test]
+fn the_rows_per_group_limit_passes_at_the_largest_group_and_refuses_one_below() {
+    let k = mk();
+    shop_data(&k, None);
+    // EU holds o1 and o2
+    let a = under(&k, &["region"], None, Limits::default(), None).unwrap();
+    assert_eq!(a.usage.max_group_rows, 2);
+    let at = |n| {
+        let limits = Limits {
+            max_rows_per_group: n,
+            ..Default::default()
+        };
+        under(&k, &["region"], None, limits, None)
+    };
+    assert!(at(2).is_ok());
+    assert!(matches!(at(1), Err(ExecError::GroupRows { limit: 1 })));
+}
+
+#[test]
+fn the_bytes_limit_passes_at_what_was_held_and_refuses_one_below() {
+    let k = mk();
+    shop_data(&k, None);
+    let used = under(&k, &["region"], None, Limits::default(), None)
+        .unwrap()
+        .usage
+        .bytes;
+    assert!(used > 0);
+    let at = |n| {
+        let limits = Limits {
+            max_bytes: n,
+            ..Default::default()
+        };
+        under(&k, &["region"], None, limits, None)
+    };
+    assert!(at(used).is_ok());
+    assert!(matches!(at(used - 1), Err(ExecError::Bytes { limit }) if limit == used - 1));
+}
+
+/// A clock that reads `start` once, then `start + jump` ever after.
+struct Jump {
+    calls: std::sync::atomic::AtomicU64,
+    jump: u64,
+}
+
+impl Clock for Jump {
+    fn millis(&self) -> u64 {
+        let n = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if n == 0 {
+            1_000
+        } else {
+            1_000 + self.jump
+        }
+    }
+}
+
+#[test]
+fn the_deadline_is_timed_on_the_given_clock_and_checked_while_reading() {
+    let k = mk();
+    shop_data(&k, None);
+    let at = |deadline: u64, jump: u64| {
+        let clock = Jump {
+            calls: Default::default(),
+            jump,
+        };
+        let limits = Limits {
+            deadline_ms: Some(deadline),
+            ..Default::default()
+        };
+        under(&k, &["region"], None, limits, Some(&clock))
+    };
+    // a clock that never moves meets even a zero deadline
+    assert!(at(0, 0).is_ok());
+    // time that reaches the deadline is within it; one past is not
+    assert!(at(1_000, 1_000).is_ok());
+    assert!(matches!(
+        at(999, 1_000),
+        Err(ExecError::Deadline { limit_ms: 999 })
+    ));
+}
+
+#[test]
+fn a_question_may_lower_a_limit_never_raise_it() {
+    let server = Limits {
+        max_rows_read: 100,
+        max_rows_per_group: 50,
+        max_groups: 10,
+        max_bytes: 1_000,
+        deadline_ms: None,
+    };
+    let asked = Limits {
+        max_rows_read: 1_000,
+        max_rows_per_group: 5,
+        max_groups: 20,
+        max_bytes: 10,
+        deadline_ms: Some(7),
+    };
+    assert_eq!(
+        server.lower(&asked),
+        Limits {
+            max_rows_read: 100,
+            max_rows_per_group: 5,
+            max_groups: 10,
+            max_bytes: 10,
+            deadline_ms: Some(7),
+        }
+    );
+    // a server deadline stays when the question asks for none or a longer one
+    let server = Limits {
+        deadline_ms: Some(30),
+        ..server
+    };
+    let none = Limits {
+        deadline_ms: None,
+        ..asked.clone()
+    };
+    assert_eq!(server.lower(&none).deadline_ms, Some(30));
+    let longer = Limits {
+        deadline_ms: Some(60),
+        ..asked
+    };
+    assert_eq!(server.lower(&longer).deadline_ms, Some(30));
+}
+
+#[test]
+fn usage_counts_the_rows_read() {
+    let k = mk();
+    shop_data(&k, None);
+    let a = under(&k, &["region"], None, Limits::default(), None).unwrap();
+    // four orders and the two customers their edges reach
+    assert_eq!(a.usage.rows_read, 6);
 }

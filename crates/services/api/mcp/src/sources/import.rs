@@ -2512,7 +2512,7 @@ mod metric_over_imported_rows {
     use crate::sources::with_test_sources;
     use aikoql_kernel::knowledge::metric::AggFunc;
     use aikoql_kernel::knowledge::metric_plan::{plan, Question};
-    use aikoql_kernel::metric_exec::{run, Limits};
+    use aikoql_kernel::metric_exec::{run, Context};
     use aikoql_kernel::{
         Aggregation, Cardinality, DefinitionStatus, DimensionDef, MetricDef, MetricExpr, OnEmpty,
         OntologyDef, SemanticRef, TimeSemantics,
@@ -2646,8 +2646,7 @@ mod metric_over_imported_rows {
                     None,
                     &def,
                     &p,
-                    None,
-                    &Limits::default(),
+                    &Context::default(),
                 )
                 .unwrap_or_else(|e| panic!("{e:?}"));
                 a.groups
