@@ -245,6 +245,7 @@ fn read_secret_file(source: &str, path: &str) -> Result<String, String> {
             "source {source}: secret file {path} must be a regular file of at most {MAX_SECRET_FILE} bytes"
         ));
     }
+    park("secret_file:read");
     let text = std::fs::read_to_string(&canonical).map_err(|_| unreadable())?;
     match text.trim() {
         "" => Err(format!("source {source}: secret file {path} is empty")),

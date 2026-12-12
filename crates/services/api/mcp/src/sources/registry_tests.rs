@@ -956,6 +956,72 @@ fn a_secret_file_is_read_at_each_use_and_a_swapped_symlink_is_refused() {
     });
 }
 
+/// The checks on a secret file apply to the file actually read: a directory above it swapped for
+/// a symlink after the path is checked and before the content is read is refused, never read
+/// through.
+#[cfg(unix)]
+#[test]
+fn a_secret_files_directory_swapped_for_a_symlink_before_the_read_is_never_read_through() {
+    let rig = Rig::new("reg-toctou");
+    let db = crm_db("reg-toctou-db");
+    let decoy_db = crm_db("reg-toctou-decoy");
+    let file = rig.secret("global", "crm.url", db.to_str().unwrap());
+    rig.secret("decoy", "crm.url", decoy_db.to_str().unwrap());
+    let global = rig.dir.join("global");
+    with_policy(vec![], &[], &[&dir_str(&global)], || {
+        rig.admin(
+            "source_register",
+            None,
+            sqlite("crm", &format!("file:{file}")),
+        )
+        .unwrap();
+        let (g, decoy) = (global.clone(), rig.dir.join("decoy"));
+        super::park_at("secret_file:read", move || {
+            std::fs::rename(&g, g.with_file_name("global.real")).unwrap();
+            std::os::unix::fs::symlink(&decoy, &g).unwrap();
+        });
+        let read = super::find_source(&rig.k, "crm", None)
+            .unwrap()
+            .connection();
+        assert_ne!(
+            read.as_deref().ok(),
+            Some(decoy_db.to_str().unwrap()),
+            "read through the swapped directory"
+        );
+        let e = read.expect_err("a swapped directory is refused");
+        assert!(e.contains("canonical path"), "{e}");
+        assert!(!e.contains(decoy_db.to_str().unwrap()), "{e}");
+    });
+}
+
+/// A registered source's secret file must still be inside a directory the server's allow-list
+/// gives its scope when it is read: narrowing the allow-list stops it being read.
+#[test]
+fn a_registered_secret_file_outside_the_current_allow_list_is_not_read() {
+    let rig = Rig::new("reg-narrowed");
+    let db = crm_db("reg-narrowed-db");
+    let file = rig.secret("global", "crm.url", db.to_str().unwrap());
+    rig.secret("other", "x.url", "unused");
+    let (global, other) = (
+        dir_str(&rig.dir.join("global")),
+        dir_str(&rig.dir.join("other")),
+    );
+    with_policy(vec![], &[], &[&global], || {
+        rig.admin(
+            "source_register",
+            None,
+            sqlite("crm", &format!("file:{file}")),
+        )
+        .unwrap();
+        super::set_test_registration_policy(&[], &[&other]);
+        let e = super::find_source(&rig.k, "crm", None)
+            .unwrap()
+            .connection()
+            .expect_err("read outside the allow-list");
+        assert!(e.contains("allow-list"), "{e}");
+    });
+}
+
 /// An allow-list entry without `{tenant}` serves only the untenanted (operator) scope, and one
 /// with it only tenants: no tenant names the operator's secrets, and the operator's registration
 /// does not reach into a tenant's directory by accident.
