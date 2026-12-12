@@ -4,5 +4,6 @@
   "command": "bash -c cargo test -p aikoql --bin aikoql -- imports::tests::connector_run sources::reserved::tests::bb16_discover_ontology_over",
   "captured_at": "2026-12-12T08:37:29Z",
   "captured_head": "8e0d0990c11f2af6a4418666a8151527fd99ffb5",
-  "exit_code": 101
+  "exit_code": 101,
+  "note": "GREEN: ImportSink::mark_incomplete writes the failed-run marker as `aikoql:connector_run`, inside the reserved built-in namespace that discover_ontology (and the compiler and kernel type_known_to) already skip \u2014 the existing list reused, no new one. connector_certification's three marker scans follow the name (the KOID seed string is unchanged). RED: discover_ontology listed types_discovered [\"connector_run\"]. The excluded[].source assertion in bb16_discover_ontology_over_imported_objects passed in the RED run: the kernel half landed in 8e0d0990; it pins the server path. Mutation (marker back to plain connector_run) fails the test."
 }

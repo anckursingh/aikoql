@@ -140,7 +140,7 @@ impl<'k> ImportSink<'k> {
     }
 
     /// CON-005: a failed run is "explicitly marked", not silently rolled
-    /// back — a `connector_run` marker KO with status "incomplete".
+    /// back — an `aikoql:connector_run` marker KO with status "incomplete".
     /// Deterministic KOID per (source, run_id): retried failures land on
     /// the same KO and put()'s skip-if-identical means no version churn.
     /// ponytail: markers are audit records and are NOT removed by a later
@@ -160,7 +160,8 @@ impl<'k> ImportSink<'k> {
             version: 0,
             commit_ts: 0,
             metadata: Metadata {
-                type_name: "connector_run".to_string(),
+                // a system type: the reserved namespace keeps it out of discovery (AIKOQL-005)
+                type_name: "aikoql:connector_run".to_string(),
                 tenant: None,
                 schema_version: 1,
                 tags: vec!["connector".to_string(), "incomplete".to_string()],

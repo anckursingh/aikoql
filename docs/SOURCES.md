@@ -199,9 +199,14 @@ adds them to the metrics scrape (`aikoql_source_discoveries_total{mode}`, `aikoq
   `source`, `hash` or `created_at` are business columns, and so are look-alikes (fullwidth `＿`, a zero-width
   character first). MongoDB's `_id` is the collection's own identity and stays. On objects the graph importer
   wrote (tags `imported` + `source:neo4j`), the `labels` and `rel:<TYPE>` keys it adds are left out of
-  `discover_ontology` the same way. Every response lists what it left out under `excluded`
+  `discover_ontology` the same way. Over stored objects the `_` rule applies to imported objects only (tag
+  `imported`): a property written with `remember` is its owner's data, whatever its name. System types
+  (the reserved `aikoql:` namespace, including a failed run's `aikoql:connector_run` marker) are never
+  discovered as classes. Every response lists what it left out under `excluded`
   (`source`, `container`, `field`, `reason`: `reserved_prefix` or `importer_added`; names only, at most 1000,
-  the rest counted in `excluded_cut`). The schema snapshot still records the columns, so its fingerprint does
+  the rest counted in `excluded_cut`). `source` is the configured source's name wherever one is known (the
+  sources endpoints; for `discover_ontology`, the source the server imported the object through) and the
+  source kind (`postgres`, `sqlite`, ...) only for objects a CLI import wrote. The schema snapshot still records the columns, so its fingerprint does
   not move. A reserved column that is genuinely business data is re-admitted by the operator, by container and
   exact name, in `[sources.admit_reserved]`; it then shows under `readmitted`, and the audit line of the
   preview / publish / recording carries `excluded=N readmitted=M`.
