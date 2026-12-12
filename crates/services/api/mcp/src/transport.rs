@@ -1067,7 +1067,8 @@ mod tcp_auth_tests {
 
     /// An audit line never carries the caller's raw text unbounded: a tool name that is not plain
     /// or longer than 64 chars is <invalid>, a tenant that is not plain or longer than 64 chars is
-    /// <not plain> in the audit and in the refusal message; a plain one is recorded.
+    /// <not plain> in the audit; a plain one is recorded there. The refusal itself is a generic
+    /// ACCESS_DENIED that repeats no tenant at all.
     #[test]
     fn audit_lines_and_refusals_never_echo_unbounded_caller_text() {
         let (addr, db) = spawn_server_at(&["userA:tenantA:editor"], 1000);
@@ -1082,7 +1083,7 @@ mod tcp_auth_tests {
         let r = c.call("health", json!({"tenant": "evil\ntenant\u{202e}"}));
         let msg = r["error"]["message"].as_str().unwrap_or("").to_string();
         assert!(
-            msg.contains("<not plain>") && !msg.contains("evil"),
+            !msg.contains("evil") && !msg.contains("<not plain>"),
             "{msg}"
         );
         let long = "t".repeat(65);
@@ -1092,12 +1093,10 @@ mod tcp_auth_tests {
             "a 65-char tenant was echoed: {r}"
         );
         let r = c.call("health", json!({"tenant": "tenantB"}));
+        assert_eq!(r["error"]["data"]["code"], "ACCESS_DENIED", "{r}");
         assert!(
-            r["error"]["message"]
-                .as_str()
-                .unwrap_or("")
-                .contains("tenantB"),
-            "{r}"
+            !r.to_string().contains("tenantB"),
+            "the refusal echoed the tenant: {r}"
         );
         let lines = audit_lines(&db, "denied:tenant");
         assert_eq!(lines.len(), 4, "{lines:?}");

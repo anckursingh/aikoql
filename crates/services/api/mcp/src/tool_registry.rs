@@ -753,6 +753,25 @@ pub(crate) fn call_tool(
 
 #[cfg(test)]
 mod aikoql_tool_help_tests {
+    /// An argument the tool does not declare is refused without repeating its name: the name is
+    /// the caller's text. The reply lists the arguments the tool does take (the server's own).
+    #[test]
+    fn an_undeclared_argument_is_refused_without_echoing_its_name() {
+        use serde_json::json;
+        for key in ["zz_unknown", "evil\n<script>\u{202e}", &"k".repeat(10_000)] {
+            let e = super::validate_args("remember", &json!({ key: 1 })).unwrap_err();
+            assert!(e.starts_with("INVALID_ARGUMENT: remember: "), "{e}");
+            assert!(
+                !e.contains(key) && !e.contains("evil") && e.len() < 2048,
+                "{e}"
+            );
+            assert!(
+                e.contains("type_name"),
+                "the declared arguments are listed: {e}"
+            );
+        }
+    }
+
     /// AIKOQL-003: a batch operation is checked as the tool it calls, before any operation runs —
     /// one bad operation refuses the whole batch, named by its index, never by its value.
     #[test]
@@ -772,12 +791,10 @@ mod aikoql_tool_help_tests {
             v(json!([ok, {"op": "remember", "type_name": "device", "zz_unknown": "SECRET-77"}]))
                 .unwrap_err();
         assert!(
-            e.starts_with(
-                "INVALID_ARGUMENT: batch: operation 1: remember: unknown argument 'zz_unknown'"
-            ),
+            e.starts_with("INVALID_ARGUMENT: batch: operation 1: remember: "),
             "{e}"
         );
-        assert!(!e.contains("SECRET-77"), "{e}");
+        assert!(!e.contains("SECRET-77") && !e.contains("zz_unknown"), "{e}");
         let e = v(json!([{"op": "supersede", "old": "x", "evidence": "e"}])).unwrap_err();
         assert!(e.contains("operation 0") && e.contains("'evidence'"), "{e}");
         assert!(v(json!(["remember"])).unwrap_err().contains("operation 0"));

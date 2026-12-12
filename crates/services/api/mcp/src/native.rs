@@ -918,6 +918,11 @@ mod native_tenant_tests {
                 (nat::ERROR, Some("ACCESS_DENIED")),
                 "{payload}: {r}"
             );
+            // the reply never repeats the tenant the caller named; the audit line keeps it
+            assert!(
+                !r.to_string().contains(b),
+                "the refusal echoed the tenant: {r}"
+            );
             assert_eq!(
                 count() - before,
                 1,

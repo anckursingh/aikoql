@@ -3201,7 +3201,8 @@ mod tests {
             let (status, out) = m3_call(&k, &db, method, path, body.clone());
             let msg = out["error"].as_str().unwrap_or("");
             if !(status.starts_with("400")
-                && msg.contains("unknown argument 'zz_not_an_argument'")
+                && msg.contains("does not declare")
+                && !out.to_string().contains("zz_not_an_argument")
                 && !out.to_string().contains("SECRET-VALUE-77"))
             {
                 wrong.push(format!("{method} {path} ({tool}) -> {status} {out}"));

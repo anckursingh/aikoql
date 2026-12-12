@@ -1,0 +1,8 @@
+{
+  "id": "mcp-no-echo-in-replies",
+  "pre_fix_commit": "525ae5c3",
+  "command": "bash -c export PATH=$HOME/.cargo/bin:/opt/homebrew/opt/rustup/bin:$PATH CARGO_INCREMENTAL=0; cargo test -q -p aikoql --bin aikoql -- an_undeclared_argument_is_refused a_batch_operation_is_checked aikoql003_a_rest_body audit_lines_and_refusals_never_echo every_native_tenant_refusal",
+  "captured_at": "2026-12-12T10:43:55Z",
+  "captured_head": "525ae5c3a0aaed464bcd7aa6e9632b2bf71130c9",
+  "exit_code": 101
+}
