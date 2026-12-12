@@ -49,7 +49,7 @@ use crate::statistics::Statistics;
 pub use crate::storage::repository::DerivedIndexRebuild;
 use crate::storage::repository::KnowledgeRepository;
 use crate::storage::store::{ConstraintCapabilities, StorageEngine, WriteBatch};
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, RwLock};
 
@@ -5029,11 +5029,15 @@ impl Kernel {
                 let head_payload = codec::encode_ko(&head);
                 let head_hash = sha256(&head_payload);
                 let signature = self.signing_key.map(|key| hmac_sha256(&key, &head_payload));
+                let mut types: BTreeSet<String> = BTreeSet::new();
                 let versions: Vec<u64> = self
                     .repo
                     .scan_object_versions(koid)?
                     .into_iter()
-                    .map(|(ts, _)| ts)
+                    .map(|(ts, v)| {
+                        types.insert(v.metadata.type_name);
+                        ts
+                    })
                     .collect();
                 let commit_ts = self.hlc.now(self.clock.as_ref());
                 let seq = pipe.seq + 1;
@@ -5098,9 +5102,12 @@ impl Kernel {
                     self.repo.delete_note(&mut batch, r.seq);
                 }
                 self.repo.delete_head(&mut batch, koid);
-                // R9: the head is gone — drop the type-index entry with it.
-                self.repo
-                    .delete_type_index(&mut batch, &head.metadata.type_name, koid);
+                // R9: the head is gone — drop the type-index entry of every type it ever had
+                // (a re-type leaves the old entry behind, and AK-7 leaves no row naming it)
+                types.insert(head.metadata.type_name.clone());
+                for ty in &types {
+                    self.repo.delete_type_index(&mut batch, ty, koid);
+                }
                 for ts in versions {
                     self.repo.delete_object_version(&mut batch, koid, ts);
                 }

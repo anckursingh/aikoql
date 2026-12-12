@@ -1,0 +1,9 @@
+{
+  "id": "erase-retyped-type-index",
+  "pre_fix_commit": "dfc7dd033e05d8989ec860683cdcb4ce476a9d5f",
+  "command": "bash -c CARGO_INCREMENTAL=0 cargo test -j 2 -q -p aikoql-kernel --test conformance -- t10l",
+  "captured_at": "2026-12-12T15:39:45Z",
+  "captured_head": "dfc7dd033e05d8989ec860683cdcb4ce476a9d5f",
+  "exit_code": 101,
+  "note": "GREEN: found by the advisor while checking the tenant-index design (AK-7). A legal erase deleted only the head type's type-index entry, so a record re-typed before the erase stayed listed under its old type (writers keep old-type entries; the rebuild now keeps one for every kept version's type). The erase now deletes the entry of every type any version had, from the versions it already reads. The RED itself is the mutation check (head type only: the test fails). conformance 127 green."
+}
