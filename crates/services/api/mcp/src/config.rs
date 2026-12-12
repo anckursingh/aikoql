@@ -1462,6 +1462,36 @@ employee = ["salary", "ssn"]
         );
     }
 
+    /// A field-encryption policy on a governed type is refused when the config loads: a DEK roll
+    /// re-encrypts with one committed version per object, and only publication may version a
+    /// governed record. The error names the type and points to the docs; an ordinary type loads.
+    #[test]
+    fn an_encryption_policy_on_a_governed_type_is_refused() {
+        use aikoql_kernel::knowledge::governance::*;
+        for ty in [
+            aikoql_kernel::knowledge::ontology::ONTOLOGY_TYPE,
+            IMPACT_TYPE,
+            DECISION_TYPE,
+            CERTIFICATION_TYPE,
+            GOVERNANCE_POLICY_TYPE,
+            ACTIVE_ONTOLOGY_TYPE,
+        ] {
+            let p = tmp_toml(&format!(
+                "[encryption]\nenabled = true\npassphrase = \"pw\"\n\n[encryption.policies]\n\
+                 employee = [\"ssn\"]\n\"{ty}\" = [\"rationale\"]\n"
+            ));
+            let err = load_t(&argv(&["aikoql", "--config", &p]), None, None)
+                .expect_err(&format!("a policy on {ty} loaded"));
+            assert!(err.contains(ty), "{ty}: {err}");
+            assert!(err.contains("docs/SOURCES.md"), "{ty}: {err}");
+        }
+        let p = tmp_toml(
+            "[encryption]\nenabled = true\npassphrase = \"pw\"\n\n[encryption.policies]\n\
+             employee = [\"ssn\"]\n",
+        );
+        load_t(&argv(&["aikoql", "--config", &p]), None, None).expect("an ordinary type loads");
+    }
+
     #[test]
     fn encryption_passphrase_env_overrides_toml() {
         let p = tmp_toml("[encryption]\nenabled = true\npassphrase = \"from-toml\"\n");
