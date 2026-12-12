@@ -668,3 +668,114 @@ fn a005_fuzz_every_generator_behaves_as_if_reserved_columns_were_absent() {
         assert_eq!(got.into_iter().collect::<BTreeSet<_>>(), want, "{ctx}");
     }
 }
+
+/// PR #76 review: every public generator that reads sources (a `pub fn` of this crate taking
+/// `SourceInput`s) is listed with the test that proves it reads the business view, or why it
+/// proposes nothing. A new generator fails here until it is added, with its test.
+#[test]
+fn a005_every_generator_that_reads_sources_is_covered() {
+    const FUZZ: &str = "a005_fuzz_every_generator_behaves_as_if_reserved_columns_were_absent";
+    let covered: BTreeMap<&str, &str> = BTreeMap::from([
+        ("definition_from_sources", FUZZ),
+        // the three wrap definition_from_sources_all, which builds the business view
+        ("definition_from_sources_keyed", FUZZ),
+        ("definition_from_sources_with", FUZZ),
+        (
+            "definition_from_sources_all",
+            "a005_declared_identity_on_a_reserved_column_is_refused_with_a_warning",
+        ),
+        ("suggest_identities", FUZZ),
+        ("suggest_links", FUZZ),
+        ("suggest_merges", FUZZ),
+        ("suggest_merges_counted", FUZZ),
+        ("model_columns", FUZZ),
+        (
+            "excluded_columns",
+            "a005_draft_leaves_out_reserved_columns_and_reports_them",
+        ),
+        // reads only the container names of what is already published; proposes nothing
+        ("published_view", "-"),
+    ]);
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut found = BTreeSet::new();
+    let mut dirs = vec![src];
+    while let Some(d) = dirs.pop() {
+        for e in std::fs::read_dir(&d).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                dirs.push(p);
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                let text = std::fs::read_to_string(&p).unwrap();
+                for (at, _) in text.match_indices("pub fn ") {
+                    let rest = &text[at + 7..];
+                    let name: String = rest
+                        .chars()
+                        .take_while(|c| c.is_alphanumeric() || *c == '_')
+                        .collect();
+                    let params = rest.split_once('(').map(|(_, r)| r).unwrap_or("");
+                    let params = params.split_once(')').map(|(p, _)| p).unwrap_or("");
+                    if params.contains("SourceInput") {
+                        found.insert(name);
+                    }
+                }
+            }
+        }
+    }
+    let listed: BTreeSet<String> = covered.keys().map(|k| k.to_string()).collect();
+    assert_eq!(
+        found, listed,
+        "a generator that reads sources is missing from the table"
+    );
+    let this = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/system_columns.rs"),
+    )
+    .unwrap();
+    for test in covered.values().filter(|t| **t != "-") {
+        assert!(
+            this.contains(&format!("fn {test}()")),
+            "no test named {test}"
+        );
+    }
+}
+
+/// PR #76 review: nothing in the business view names a left-out column — fields, unique groups,
+/// indexes, both ends of a reference, the container profile's unprofiled and PII entries — so
+/// no metadata a generator reads can bring one back. Checked on the serialized whole, so a new
+/// metadata field that names columns fails here until `business_schema` filters it.
+#[test]
+fn a005_business_schema_names_no_left_out_column_anywhere() {
+    let mut m = fabric();
+    m.references.push(ReferenceInfo {
+        name: Some("fk_back".into()),
+        from_container: "states".into(),
+        from_fields: vec!["state_code".into()],
+        to_container: "orders".into(),
+        to_fields: vec!["_state_code".into()],
+    });
+    m.containers[0].profile = Some(
+        serde_json::from_value(serde_json::json!({
+            "method": "sample",
+            "rows_read": 3,
+            "budget": {"rows": 3, "bytes": 0, "ms": 0},
+            "capabilities": [],
+            "unprofiled": {"_source_record_hash": "budget", "district_code": "budget"},
+            "pii": {"_source_row_number": [
+                {"class": "email", "basis": "name", "detector": "d", "version": "1"}
+            ]},
+        }))
+        .unwrap(),
+    );
+    let (view, gone) = aikoql_ingestion::business_schema("fabric", "postgres", &m, &NO_ADMIT);
+    assert!(!gone.is_empty());
+    let mut names = BTreeSet::new();
+    strings(&serde_json::to_value(view.as_ref()).unwrap(), &mut names);
+    for e in &gone {
+        assert!(
+            !names.contains(&e.field),
+            "{} still named: {names:?}",
+            e.field
+        );
+    }
+    // what is not left out stays
+    assert!(names.contains("district_code") && names.contains("fk_raw_state"));
+}
