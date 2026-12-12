@@ -597,6 +597,15 @@ fn base(
             }
         }
     }
+    // a class a route only passes through is read too: its link columns
+    for j in &joins {
+        if let Some(v) = mapped.get(j.to.as_str()) {
+            containers
+                .entry(j.to.clone())
+                .or_insert_with(|| v.iter().map(|e| e.physical_type.clone()).collect());
+        }
+    }
+    let link_columns = link_columns(&def.mappings, &joins);
     Some(BasePlan {
         grain,
         joins,
@@ -604,7 +613,7 @@ fn base(
         reads,
         rates,
         columns,
-        link_columns: BTreeMap::new(),
+        link_columns,
     })
 }
 
@@ -762,9 +771,9 @@ pub fn hidden(plan: &MetricPlan, is_hidden: impl Fn(&str, &str) -> bool) -> Vec<
             PlanBody::Base(b) => {
                 for (class, containers) in &b.containers {
                     let blocked = containers.iter().any(|c| {
-                        b.columns
-                            .get(c)
-                            .is_some_and(|cols| cols.values().any(|col| is_hidden(c, col)))
+                        let read = b.columns.get(c).into_iter().flat_map(|m| m.values());
+                        let keys = b.link_columns.get(c).into_iter().flatten();
+                        read.chain(keys).any(|col| is_hidden(c, col))
                     });
                     if blocked {
                         out.insert(finding(
@@ -777,6 +786,30 @@ pub fn hidden(plan: &MetricPlan, is_hidden: impl Fn(&str, &str) -> bool) -> Vec<
         }
     }
     out.into_iter().collect()
+}
+
+/// The stored columns each join matches on: the link's column on every source container and
+/// its target column on the container it points at.
+fn link_columns(mappings: &[MappingEntry], joins: &[Join]) -> BTreeMap<String, BTreeSet<String>> {
+    let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for j in joins {
+        for from in mappings.iter().filter(|m| m.class == j.from) {
+            for l in from.links.iter().filter(|l| l.name == j.relationship) {
+                let to = mappings
+                    .iter()
+                    .filter(|t| t.class == j.to && t.physical_type == l.target_type);
+                for t in to {
+                    out.entry(from.physical_type.clone())
+                        .or_default()
+                        .insert(l.column.clone());
+                    out.entry(t.physical_type.clone())
+                        .or_default()
+                        .insert(l.target_column.clone());
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Whether class `from` reaches class `to` along declared links (the reverse of a fan-out).

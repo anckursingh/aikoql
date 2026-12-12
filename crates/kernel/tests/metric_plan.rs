@@ -858,6 +858,9 @@ proptest! {
                     }
                 }
                 prop_assert_eq!(b.joins.is_empty(), b.link_columns.is_empty());
+                for j in &b.joins {
+                    prop_assert!(b.containers.contains_key(&j.to), "{} joined, no containers", j.to);
+                }
                 for (container, cols) in &b.columns {
                     for col in cols.values() {
                         let f = hidden(&p, |c, x| c == container && x == col);
