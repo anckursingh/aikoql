@@ -546,6 +546,221 @@ mod tests {
         }
     }
 
+    /// The fab rows imported through the server: (kernel, koid hex of one row, its tags).
+    fn imported_row(
+        tag: &str,
+        tenant: Option<&str>,
+    ) -> (std::sync::Arc<aikoql_kernel::Kernel>, String, Vec<String>) {
+        let (k, db) = (kernel(), fabric_db(tag));
+        with(sqlite_source("fab", tenant), &db, || {
+            let mut a = json!({"source": "fab"});
+            if let Some(t) = tenant {
+                a["tenant"] = json!(t);
+            }
+            tool_sources_discover(&k, &a, "x").unwrap();
+            a["containers"] = json!(["raw_lgd_district"]);
+            tool_sources_import(&k, &a, "x").unwrap();
+        });
+        let admin = aikoql_kernel::Subject::scoped(
+            "admin".into(),
+            vec!["admin".into()],
+            tenant.map(String::from),
+        );
+        let ko = k
+            .scan_by_type(&admin, "fab:raw_lgd_district")
+            .unwrap()
+            .remove(0);
+        let tags = ko.metadata.tags.clone();
+        (k, ko.koid.to_hex(), tags)
+    }
+
+    fn stored_tags(k: &aikoql_kernel::Kernel, hex: &str, tenant: Option<&str>) -> Vec<String> {
+        let admin = aikoql_kernel::Subject::scoped(
+            "admin".into(),
+            vec!["admin".into()],
+            tenant.map(String::from),
+        );
+        let id = aikoql_kernel::KOID::from_hex(hex).unwrap();
+        k.get(aikoql_kernel::KnowledgeContext::from(admin), &id)
+            .unwrap()
+            .metadata
+            .tags
+    }
+
+    fn provenance(tags: &[String]) -> Vec<String> {
+        let mut p: Vec<String> = tags
+            .iter()
+            .filter(|t| aikoql_kernel::knowledge::system_columns::is_provenance_tag(t))
+            .cloned()
+            .collect();
+        p.sort();
+        p
+    }
+
+    /// Provenance is immutable through native writes. remember's update replaces the tag list
+    /// (the kernel stores the request's metadata), so the handler keeps the stored provenance
+    /// tags: an update may send them back, may leave `tags` out, or may send only its own tags,
+    /// and the object stays `imported` with its `source:` / `src:` tags.
+    #[test]
+    fn a_remember_update_keeps_an_imported_objects_provenance() {
+        let (k, hex, tags) = imported_row("a005-upd-keep", None);
+        let prov = provenance(&tags);
+        assert_eq!(prov, ["imported", "source:sqlite", "src:fab"]);
+        let update = |extra: J| {
+            let mut a = json!({"subject": "admin", "roles": ["admin"], "koid": hex,
+                               "type_name": "fab:raw_lgd_district",
+                               "properties": {"district_code": "D1", "district_name": "North"}});
+            for (key, v) in extra.as_object().unwrap() {
+                a[key] = v.clone();
+            }
+            crate::tools::tool_remember(&k, &a).unwrap_or_else(|e| panic!("{extra}: {e}"))
+        };
+        // the stored tags sent back, plus one of the caller's own
+        let mut back = tags.clone();
+        back.push("reviewed".into());
+        update(json!({"tags": back}));
+        let now = stored_tags(&k, &hex, None);
+        assert_eq!(provenance(&now), prov);
+        assert!(now.contains(&"reviewed".to_string()), "{now:?}");
+        // no tags argument: provenance intact
+        update(json!({}));
+        assert_eq!(provenance(&stored_tags(&k, &hex, None)), prov);
+        // only the caller's own tags: provenance kept, not stripped
+        update(json!({"tags": ["mine"]}));
+        let now = stored_tags(&k, &hex, None);
+        assert_eq!(provenance(&now), prov);
+        assert!(now.contains(&"mine".to_string()), "{now:?}");
+        // a provenance tag the stored version lacks is never added
+        let e = crate::tools::tool_remember(
+            &k,
+            &json!({"subject": "admin", "roles": ["admin"], "koid": hex,
+                    "type_name": "fab:raw_lgd_district", "tags": ["src:secret-other"]}),
+        )
+        .unwrap_err();
+        assert!(e.starts_with("INVALID_ARGUMENT"), "{e}");
+        assert!(!e.contains("secret-other"), "{e}");
+        assert_eq!(provenance(&stored_tags(&k, &hex, None)), prov);
+    }
+
+    /// A native object never gains provenance through an update, by remember or a batch.
+    #[test]
+    fn an_update_never_adds_provenance_to_a_native_object() {
+        let k = kernel();
+        let made = crate::tools::tool_remember(
+            &k,
+            &json!({"subject": "admin", "roles": ["admin"], "type_name": "A005Own",
+                    "properties": {"_draft": 1}, "tags": ["mine"]}),
+        )
+        .unwrap();
+        let hex = made["koid"].as_str().unwrap().to_string();
+        for tag in ["imported", "source:neo4j", "src:secret-crm"] {
+            let e = crate::tools::tool_remember(
+                &k,
+                &json!({"subject": "admin", "roles": ["admin"], "koid": hex,
+                        "type_name": "A005Own", "tags": ["mine", tag]}),
+            )
+            .unwrap_err();
+            assert!(e.starts_with("INVALID_ARGUMENT"), "{e}");
+            assert!(!e.contains("secret-crm") && !e.contains("neo4j"), "{e}");
+            let b = crate::tool_registry::tool_batch(
+                &k,
+                &json!({"subject": "admin", "roles": ["admin"], "operations": [
+                    {"op": "remember", "koid": hex, "type_name": "A005Own", "tags": [tag],
+                     "subject": "admin", "roles": ["admin"]}]}),
+                "",
+            );
+            assert!(
+                b.as_ref()
+                    .err()
+                    .is_some_and(|e| e.contains("INVALID_ARGUMENT"))
+                    || b.as_ref()
+                        .ok()
+                        .is_some_and(|r| r.to_string().contains("INVALID_ARGUMENT")),
+                "batch: {b:?}"
+            );
+        }
+        assert_eq!(stored_tags(&k, &hex, None), ["mine"]);
+    }
+
+    /// A batch update and a transaction update reach the same rule: an imported object keeps its
+    /// provenance (a staged update carries no tags of its own).
+    #[test]
+    fn batch_and_transaction_updates_keep_provenance() {
+        let (k, hex, tags) = imported_row("a005-upd-batch", None);
+        let prov = provenance(&tags);
+        let b = crate::tool_registry::tool_batch(
+            &k,
+            &json!({"subject": "admin", "roles": ["admin"], "operations": [
+                {"op": "remember", "koid": hex, "type_name": "fab:raw_lgd_district",
+                 "properties": {"district_code": "D1"}, "tags": ["batch-own"],
+                 "subject": "admin", "roles": ["admin"]}]}),
+            "",
+        )
+        .unwrap();
+        assert!(!b.to_string().contains("\"error\""), "{b}");
+        let now = stored_tags(&k, &hex, None);
+        assert_eq!(provenance(&now), prov, "batch");
+        assert!(now.contains(&"batch-own".to_string()), "{now:?}");
+        let mut session = crate::session::McpSession::default();
+        let txns: crate::tools::txn::TxnRegistry = Default::default();
+        let mut call = |name: &str, args: J| {
+            let mut a = args;
+            a["subject"] = json!("admin");
+            a["roles"] = json!(["admin"]);
+            crate::tool_registry::call_tool(&k, name, &a, "", &mut session, None, &txns)
+                .expect("dispatched")
+        };
+        call("txn_begin", json!({"txn_id": "a005"}));
+        let staged = call(
+            "txn_stage",
+            json!({"txn_id": "a005", "op": {"action": "update", "koid": hex,
+                   "type_name": "fab:raw_lgd_district", "properties": {"district_code": "D9"}}}),
+        );
+        assert_eq!(staged["isError"], false, "{staged}");
+        let commit = call("txn_commit", json!({"txn_id": "a005"}));
+        assert_eq!(commit["isError"], false, "{commit}");
+        assert_eq!(
+            provenance(&stored_tags(&k, &hex, None)),
+            prov,
+            "transaction"
+        );
+    }
+
+    /// A caller of another tenant learns nothing about an object it cannot read: an update naming
+    /// it with provenance tags fails exactly as one naming an id nothing is stored under, whether
+    /// the object carries provenance or not.
+    #[test]
+    fn another_tenant_cannot_probe_an_objects_provenance() {
+        let (k, imported, tags) = imported_row("a005-upd-oracle", Some("tenant-a"));
+        let native = crate::tools::tool_remember(
+            &k,
+            &json!({"subject": "admin", "roles": ["admin"], "tenant": "tenant-a",
+                    "type_name": "fab:raw_lgd_district", "properties": {"x": 1}}),
+        )
+        .unwrap()["koid"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let missing = "0123456789abcdef0123456789abcdef".to_string();
+        let as_b = |hex: &str, tags: &[String]| {
+            let e = crate::tools::tool_remember(
+                &k,
+                &json!({"subject": "bob", "roles": ["admin"], "tenant": "tenant-b",
+                        "koid": hex, "type_name": "fab:raw_lgd_district", "tags": tags}),
+            )
+            .unwrap_err();
+            e.replace(hex, "<koid>")
+        };
+        let imported_back = as_b(&imported, &tags);
+        let imported_added = as_b(&imported, &["src:other".to_string()]);
+        let native_added = as_b(&native, &["imported".to_string()]);
+        let nothing = as_b(&missing, &["imported".to_string()]);
+        assert_eq!(imported_back, nothing);
+        assert_eq!(imported_added, nothing);
+        assert_eq!(native_added, nothing);
+        assert!(!nothing.contains("INVALID_ARGUMENT"), "{nothing}");
+    }
+
     /// AIKOQL-005: the remember handler itself refuses a provenance tag, so no path that reaches
     /// it (a client that skipped the protocol check included) can make a native object look
     /// imported and hide its own `_draft`, `labels` or `rel:*` from discovery.

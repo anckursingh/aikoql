@@ -796,6 +796,15 @@ mod aikoql_tool_help_tests {
             .unwrap_err();
             assert!(e.starts_with("INVALID_ARGUMENT: batch: operation 1"), "{e}");
         }
+        // an update names a stored object the protocol check cannot see: the handler decides
+        let upd = json!({"type_name": "Note", "koid": "00".repeat(16), "tags": ["imported"]});
+        super::validate_args("remember", &upd).unwrap_or_else(|e| panic!("update: {e}"));
+        super::validate_args(
+            "batch",
+            &json!({"operations": [{"op": "remember", "type_name": "Note",
+                                    "koid": "00".repeat(16), "tags": ["src:x"]}]}),
+        )
+        .unwrap_or_else(|e| panic!("batch update: {e}"));
         // look-alikes are the owner's own words
         for tag in [
             "source",
