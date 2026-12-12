@@ -218,8 +218,9 @@ adds them to the metrics scrape (`aikoql_source_discoveries_total{mode}`, `aikoq
      its fields stay readable under the key generation the roll keeps.
   3. Then `aikoql key roll-deks` as usual. Until the migration has run, the roll refuses, names the command,
      and swaps no key. Earlier versions of a migrated ontology keep their ciphertext under the old keys. The
-     roll keeps the previous key generation, so they stay recoverable. A second, distinct roll (one that
-     retires that generation) is not supported yet.
+     roll keeps every retired key generation, so they stay recoverable. Every later roll is a new rotation:
+     it mints another generation and moves every encrypted field again; a roll that stopped part-way is
+     resumed by the next run under the same generation.
   Scans and history (`GET /api/v1/ontology` among them) serve records as stored and never decrypt them. Until
   the migration has run, read a legacy ontology by id.
 

@@ -169,12 +169,14 @@ impl FieldCrypto {
         }
         let dek = self.envelope.tenant_key(tenant)?;
         let key = hkdf::domain_sep(&dek, DOMAIN_FIELD);
-        // AG-31 DEK roll: not-yet-migrated ciphertext decrypts under the
-        // previous generation — an AEAD miss on the current one falls back.
-        let prev_key = self
+        // AG-31 DEK roll: not-yet-migrated ciphertext and older history decrypt under a retired
+        // generation — an AEAD miss on the current one falls back, newest first.
+        let prev_keys: Vec<_> = self
             .envelope
-            .prev_key(tenant)
-            .map(|d| hkdf::domain_sep(&d, DOMAIN_FIELD));
+            .prev_keys(tenant)
+            .iter()
+            .map(|d| hkdf::domain_sep(d, DOMAIN_FIELD))
+            .collect();
         let mut count = 0usize;
 
         for field_name in &policy.fields {
@@ -185,13 +187,15 @@ impl FieldCrypto {
                 let aad = field_name.as_bytes();
                 let plain_bytes = match self.crypto.decrypt(&key, b, aad) {
                     Ok(p) => p,
-                    Err(current) => match prev_key.as_ref() {
-                        Some(pk) => self
-                            .crypto
-                            .decrypt(pk, b, aad)
-                            .map_err(|prev| format!("{current}; previous generation: {prev}"))?,
-                        None => return Err(current),
-                    },
+                    Err(current) => prev_keys
+                        .iter()
+                        .find_map(|pk| self.crypto.decrypt(pk, b, aad).ok())
+                        .ok_or_else(|| {
+                            format!(
+                                "{current}; no retired generation ({}) opens it either",
+                                prev_keys.len()
+                            )
+                        })?,
                 };
                 // Restore the original Value type from the encrypted payload.
                 // ponytail: simple tag-prefix type encoding (0x00=Text, 0x01=Int BE, ...).
@@ -215,7 +219,7 @@ impl FieldCrypto {
         Ok(count)
     }
 
-    /// AG-31 DEK roll — move fields from the previous generation to the
+    /// AG-31 DEK roll — move fields from any retired generation to the
     /// current one. Idempotent: fields already under the current generation
     /// are left alone (verified by decrypting them), so a re-run after a
     /// crash migrates nothing that was already done.
@@ -229,10 +233,14 @@ impl FieldCrypto {
         if policy.is_empty() {
             return Ok(0);
         }
-        let Some(prev_dek) = self.envelope.prev_key(tenant) else {
+        let prev = self.envelope.prev_keys(tenant);
+        if prev.is_empty() {
             return Ok(0); // nothing was ever rolled
-        };
-        let key_prev = hkdf::domain_sep(&prev_dek, DOMAIN_FIELD);
+        }
+        let keys_prev: Vec<_> = prev
+            .iter()
+            .map(|d| hkdf::domain_sep(d, DOMAIN_FIELD))
+            .collect();
         let dek = self.envelope.tenant_key(tenant)?;
         let key_cur = hkdf::domain_sep(&dek, DOMAIN_FIELD);
         let mut count = 0usize;
@@ -243,18 +251,18 @@ impl FieldCrypto {
                     continue; // not encrypted
                 }
                 let aad = field_name.as_bytes();
-                match self.crypto.decrypt(&key_prev, b, aad) {
-                    Ok(plain) => {
-                        let cipher = self.crypto.encrypt(&key_cur, &plain, aad)?;
-                        props.insert(field_name.clone(), Value::Bytes(cipher));
-                        count += 1;
-                    }
-                    Err(_) => {
-                        // Already migrated? Only if the current generation
-                        // decrypts it — anything else is corruption.
-                        self.crypto.decrypt(&key_cur, b, aad)?;
-                    }
-                }
+                // Already migrated: the current generation opens it.
+                let Err(current) = self.crypto.decrypt(&key_cur, b, aad) else {
+                    continue;
+                };
+                // Otherwise a retired generation must open it — anything else is corruption.
+                let plain = keys_prev
+                    .iter()
+                    .find_map(|k| self.crypto.decrypt(k, b, aad).ok())
+                    .ok_or(current)?;
+                let cipher = self.crypto.encrypt(&key_cur, &plain, aad)?;
+                props.insert(field_name.clone(), Value::Bytes(cipher));
+                count += 1;
             }
         }
         Ok(count)

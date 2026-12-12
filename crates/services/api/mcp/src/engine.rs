@@ -167,8 +167,9 @@ pub(crate) fn change_passphrase(db_path: &str, enc: &RuntimeEncryption, new: &st
 
 /// AG-31 — roll every tenant data key (DEK) and re-encrypt the encrypted
 /// fields under the fresh keys, one committed journal version per object
-/// (offline: the database must not be open elsewhere). The previous
-/// generation stays as decrypt fallback for historical versions.
+/// (offline: the database must not be open elsewhere). Every run after a completed roll is a new
+/// rotation; one after an unfinished roll resumes it. Every retired generation stays as decrypt
+/// fallback for historical versions.
 pub(crate) fn roll_deks(db_path: &str, enc: &RuntimeEncryption) -> KResult<usize> {
     if !enc.enabled {
         return Err(KError::Store("DEK roll needs [encryption] enabled".into()));
@@ -1089,9 +1090,8 @@ mod tests {
         let enc = secret_enc(&dir);
         TEMP_PATHS.with(|t| t.borrow_mut().paths.push(enc.key_path.clone().into()));
         let key_of = |dir: &str| {
-            let (k, _) = super::open_kernel(dir, &enc, false, None).unwrap();
-            let key = k.field_envelope().unwrap().tenant_key("t1").unwrap();
-            key
+            let k = super::open_kernel(dir, &enc, false, None).unwrap().0;
+            k.field_envelope().unwrap().tenant_key("t1").unwrap()
         };
         let want = {
             let (k, _) = super::open_kernel(&dir, &enc, false, None).unwrap();
@@ -1113,6 +1113,8 @@ mod tests {
         assert_ne!(gen1, gen0, "the first roll minted a generation");
         assert_ne!(gen2, gen1, "the second roll minted another");
         assert_ne!(gen2, gen0);
+        // a KEK rotation after both rolls rewraps every retired generation, not only the newest
+        super::rotate_keys(&dir, &enc).unwrap();
         read_all(&dir, &enc, &want);
 
         let (k, _) = super::open_kernel(&dir, &enc, false, None).unwrap();
@@ -1141,6 +1143,67 @@ mod tests {
                 );
             }
         }
+        assert_eq!(
+            k.field_envelope().unwrap().prev_keys("t1"),
+            vec![gen1, gen0],
+            "both retired generations kept, newest first"
+        );
+    }
+
+    /// A roll stopped part-way (a crash) is resumed by the next run under the same generation,
+    /// migrating only what is left; the run after a completed roll is a new rotation.
+    #[test]
+    fn kr016_an_unfinished_roll_resumes_and_a_finished_one_rotates_again() {
+        let dir = scratch("kr016");
+        let enc = secret_enc(&dir);
+        TEMP_PATHS.with(|t| t.borrow_mut().paths.push(enc.key_path.clone().into()));
+        let key_of = |dir: &str| {
+            let k = super::open_kernel(dir, &enc, false, None).unwrap().0;
+            k.field_envelope().unwrap().tenant_key("t1").unwrap()
+        };
+        let want = {
+            let (k, _) = super::open_kernel(&dir, &enc, false, None).unwrap();
+            vec![
+                put_secret(&k, Some("t1"), "alpha"),
+                put_secret(&k, Some("t1"), "gamma"),
+                put_secret(&k, None, "beta"),
+            ]
+        };
+        let gen0 = key_of(&dir);
+        {
+            let (k, _) = super::open_kernel(&dir, &enc, false, None).unwrap();
+            let crash = k
+                .roll_field_deks_with(|n| match n {
+                    1 => Err(aikoql_kernel::KError::Store(
+                        "crash after one object".into(),
+                    )),
+                    _ => Ok(()),
+                })
+                .expect_err("the roll stops after one object");
+            assert!(crash.to_string().contains("crash after one object"));
+        }
+        let gen1 = key_of(&dir);
+        assert_ne!(gen1, gen0, "the stopped roll had swapped generations");
+        read_all(&dir, &enc, &want);
+        assert_eq!(
+            super::roll_deks(&dir, &enc).unwrap(),
+            2,
+            "the re-run resumes: only the two objects left"
+        );
+        assert_eq!(key_of(&dir), gen1, "a resume mints nothing");
+        assert_eq!(
+            super::roll_deks(&dir, &enc).unwrap(),
+            3,
+            "after a completed roll the next one is a new rotation"
+        );
+        let gen2 = key_of(&dir);
+        assert_ne!(gen2, gen1);
+        read_all(&dir, &enc, &want);
+        let (k, _) = super::open_kernel(&dir, &enc, false, None).unwrap();
+        assert_eq!(
+            k.field_envelope().unwrap().prev_keys("t1"),
+            vec![gen1, gen0]
+        );
     }
 
     /// AG-31 — kr007: the install guards fail closed BEFORE any AWS call:

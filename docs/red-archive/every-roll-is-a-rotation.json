@@ -1,0 +1,9 @@
+{
+  "id": "every-roll-is-a-rotation",
+  "pre_fix_commit": "3947f0cb81c814442938e20547a77aa4940a83ec",
+  "command": "bash -o pipefail -c cargo test -j 2 -p aikoql --bin aikoql -- kr015 kr011 kr006 2>&1 | tail -40",
+  "captured_at": "2026-12-12T16:08:17Z",
+  "captured_head": "3947f0cb81c814442938e20547a77aa4940a83ec",
+  "exit_code": 101,
+  "note": "A second key roll-deks reported rolled:true objects:0 and minted nothing (kr015: left 0, right 2; kr011's re-roll the same). GREEN: a pending mark written with the generation swap and cleared when the walk completes tells a crash re-run (resume, same generation; kr016) from a new roll (next generation); every retired generation is kept newest first and rewrapped by key rotate. kr015 gained a KEK rotation after both rolls in the fix commit, so the rewrap of every retired generation is pinned too."
+}

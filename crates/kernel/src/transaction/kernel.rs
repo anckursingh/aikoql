@@ -38,7 +38,7 @@ use crate::security::auth::{AuthManager, Masker, PropertyMask, POLICY_TYPE, ROLE
 use crate::security::crypto::Crypto;
 use crate::security::envelope::{
     Envelope, WrappedDek, CRYPTO_META_KEY, CRYPTO_META_V1, DEKS_NEXT_KEY, DEKS_PREV_KEY,
-    DEKS_PREV_NEXT_KEY, DEKS_STORAGE_KEY,
+    DEKS_PREV_NEXT_KEY, DEKS_ROLL_PENDING_KEY, DEKS_STORAGE_KEY,
 };
 use crate::security::field_crypto::{ComplianceSummary, EncryptionPolicy, FieldCrypto};
 use crate::security::tenant::{
@@ -1282,12 +1282,24 @@ impl Kernel {
             .map_err(|e| KError::Store(format!("DEK persist: {e}")))
     }
 
-    /// AG-31 — re-encrypt every encrypted field under fresh data keys, one
-    /// committed version per object (the journal hashes the ciphertext, so
-    /// re-encryption is a commit, not a rewrite). Offline: stop the server
-    /// first. Idempotent: a re-run after a crash migrates nothing that was
-    /// already done. Returns the number of objects re-encrypted.
+    /// AG-31 — mint a new generation of data keys and re-encrypt every encrypted field under it,
+    /// one committed version per object (the journal hashes the ciphertext, so re-encryption is a
+    /// commit, not a rewrite). Offline: stop the server first. Every completed roll is a real
+    /// rotation: the next one mints another generation. A roll whose walk did not finish (a
+    /// crash) is resumed by the next run under the same generation, migrating only what is left.
+    /// Every retired generation stays for the history it encrypted. Returns the number of objects
+    /// re-encrypted.
     pub fn roll_field_deks(&self) -> KResult<usize> {
+        self.roll_field_deks_with(|_| Ok(()))
+    }
+
+    /// [`Self::roll_field_deks`] with `after(n)` called after the walk's n-th re-encrypted
+    /// object is committed: an error stops the roll there, as a crash would (tests drive the
+    /// resume through it).
+    pub fn roll_field_deks_with(
+        &self,
+        mut after: impl FnMut(usize) -> KResult<()>,
+    ) -> KResult<usize> {
         let fc = self
             .field_crypto
             .clone()
@@ -1317,28 +1329,34 @@ impl Kernel {
             if old_wraps.is_empty() {
                 return Ok(0); // no tenant has an encrypted field yet
             }
-            // A DEKS_PREV_KEY row means a roll already committed: this is a
-            // crash re-run (or a later invocation) — walk with the loaded
-            // generations instead of swapping again, or fields still under
-            // the retired generation lose their fallback. shortcut: a roll
-            // can be re-run but not repeated; forcing a fresh roll needs a
-            // manual reset of the DEK rows, which nothing offers yet.
-            if self.store.get(DEKS_PREV_KEY)?.is_none() {
+            // The pending row marks a roll whose walk did not finish: resume it with the loaded
+            // generations. Without it the last roll completed (or none ran), and this run is a
+            // new rotation.
+            if self.store.get(DEKS_ROLL_PENDING_KEY)?.is_none() {
+                // the retired list, newest first: the generation retiring now, then the older ones
+                let mut retired = old_wraps;
+                if let Some(raw) = self.store.get(DEKS_PREV_KEY)? {
+                    retired.extend(
+                        Envelope::decode_wrapped_deks(&raw)
+                            .map_err(|x| KError::Store(format!("DEK load: {x}")))?,
+                    );
+                }
                 let new_wraps = e
                     .roll_deks()
                     .map_err(|x| KError::Store(format!("DEK roll: {x}")))?;
-                // Both generations durable BEFORE the walk: a crash anywhere
-                // leaves readers with current=new, previous=old (fallback
-                // decrypt), and the walk resumes by re-running this command.
+                // Every generation durable BEFORE the walk, with the pending mark: a crash
+                // anywhere leaves readers with current=new and the retired ones as fallbacks, and
+                // the next run resumes this walk instead of minting again.
                 let mut b = WriteBatch::new();
                 b.put(
                     DEKS_PREV_KEY.to_vec(),
-                    Envelope::encode_wrapped_deks(&old_wraps),
+                    Envelope::encode_wrapped_deks(&retired),
                 );
                 b.put(
                     DEKS_STORAGE_KEY.to_vec(),
                     Envelope::encode_wrapped_deks(&new_wraps),
                 );
+                b.put(DEKS_ROLL_PENDING_KEY.to_vec(), Vec::new());
                 self.store
                     .write_batch(&b)
                     .map_err(|x| KError::Store(format!("DEK persist: {x}")))?;
@@ -1380,8 +1398,16 @@ impl Kernel {
                 Some(&rels),
                 None,
             )?;
+            drop(pipe);
             migrated += 1;
+            after(migrated)?;
         }
+        // the walk is complete: the next run is a new rotation
+        let mut b = WriteBatch::new();
+        b.del(DEKS_ROLL_PENDING_KEY.to_vec());
+        self.store
+            .write_batch(&b)
+            .map_err(|x| KError::Store(format!("DEK persist: {x}")))?;
         Ok(migrated)
     }
 

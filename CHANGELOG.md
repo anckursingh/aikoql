@@ -5,6 +5,12 @@ Format: <https://keepachangelog.com/>-inspired, but terser. This file starts
 at v0.1.19 (the last pre-launch tag); older history lives in the git tags
 (`git log v0.1.0..v0.1.19`).
 
+## [Unreleased]
+
+### `key roll-deks` rotates every time
+
+A second `aikoql key roll-deks` used to report `rolled: true, objects: 0` and mint nothing. Every completed roll is now a real rotation: it mints a new generation of data keys and moves every encrypted field to it, so an operator who rolls after a suspected leak gets new keys each time. A roll that stopped part-way (a crash) is still resumed by the next run under the same generation. Every retired generation is kept, newest first, so the history it encrypted stays readable, and `key rotate` rewraps them all.
+
 ## [0.5.2] - 2026-11-18
 
 ### Java SDK: results are readable by consumers
