@@ -134,8 +134,10 @@ def _classify(surface, inp):
         try:
             data = _decode_tool_envelope(json.loads(inp))
         except McpError as e:
-            return {"verdict": "error", "code": e.code}
-        except Exception:
+            return {"verdict": "error", "code": e.code, "raw": e.raw}
+        except ValueError:
+            # malformed is a ValueError (json.JSONDecodeError for a non-JSON success); any other
+            # exception is a crash and fails the pin
             return {"verdict": "malformed"}
         return {"verdict": "ok", "data": data}
     raise AssertionError(f"unknown surface {surface}")

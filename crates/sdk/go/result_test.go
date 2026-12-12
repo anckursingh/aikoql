@@ -103,3 +103,21 @@ func TestRealServerEmptySuccessAndApplicationFailureDecodeDistinctly(t *testing.
 		t.Fatalf("application failure: %v (%+v)", err, e)
 	}
 }
+
+// Raw is the failed answer's text itself (a string, as in the other four SDKs), so it prints and
+// serializes as text even when the text is not JSON.
+func TestRawIsTheFailedTextItself(t *testing.T) {
+	for _, text := range []string{` {"ok":false,"error":{"code":"NOT_FOUND","message":"café"}} `, `{"ok":false,`, ``} {
+		frame, _ := json.Marshal(map[string]any{"content": []any{map[string]any{"type": "text", "text": text}}, "isError": true})
+		_, err := decodeToolEnvelope("t", frame)
+		var e *McpError
+		if !errors.As(err, &e) {
+			t.Fatalf("%q: %v", text, err)
+		}
+		got, gerr := json.Marshal(map[string]any{"raw": e.Raw})
+		want, _ := json.Marshal(map[string]any{"raw": text})
+		if gerr != nil || string(got) != string(want) {
+			t.Fatalf("%q: Raw serialized as %s (%v), want the text %s", text, got, gerr, want)
+		}
+	}
+}

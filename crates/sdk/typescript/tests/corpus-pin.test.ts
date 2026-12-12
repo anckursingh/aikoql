@@ -109,7 +109,8 @@ function classify(surface: string, input: unknown): unknown {
       try {
         return { verdict: "ok", data: decodeToolEnvelope("t", JSON.parse(input as string)) };
       } catch (e) {
-        if (e instanceof McpError && e.code !== "JSON") return { verdict: "error", code: e.code };
+        if (!(e instanceof McpError)) throw e; // a crash, never a verdict
+        if (e.code !== "JSON") return { verdict: "error", code: e.code, raw: e.raw };
         return { verdict: "malformed" };
       }
     }

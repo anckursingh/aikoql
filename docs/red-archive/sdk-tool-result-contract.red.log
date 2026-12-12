@@ -1,0 +1,130 @@
+--- FAIL: TestCorpusPin (0.00s)
+    corpus_test.go:290: case corp-t17 (tool_envelope): go column drift — got {"code":"INTERNAL","raw":"","verdict":"error"}, want {"verdict": "error", "code": "NOT_FOUND", "raw": "{\"ok\":false,\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"m\"}}"}
+    corpus_test.go:290: case corp-t23 (tool_envelope): go column drift — got {"verdict":"malformed"}, want {"verdict": "error", "code": "INTERNAL", "raw": ""}
+    corpus_test.go:290: case corp-t24 (tool_envelope): go column drift — got {"verdict":"malformed"}, want {"verdict": "ok", "data": {"a": 1}}
+    corpus_test.go:290: case corp-t31 (tool_envelope): go column drift — got {"code":"INTERNAL","raw":"{\"ok\":false,\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"m\",\"retryable\":\"yes\",\"suggestion\":3,\"leader\":4}}","verdict":"error"}, want {"verdict": "error", "code": "NOT_FOUND", "raw": "{\"ok\":false,\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"m\",\"retryable\":\"yes\",\"suggestion\":3,\"leader\":4}}"}
+--- FAIL: TestRawIsTheFailedTextItself (0.00s)
+    result_test.go:120: " {\"ok\":false,\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"café\"}} ": Raw serialized as {"raw":{"ok":false,"error":{"code":"NOT_FOUND","message":"café"}}} (<nil>), want the text {"raw":" {\"ok\":false,\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"café\"}} "}
+FAIL
+FAIL	github.com/anckursingh/aikoql/crates/sdk/go	0.087s
+FAIL
+
+running 3 tests
+corpus_pin --- FAILED
+..
+failures:
+
+---- corpus_pin stdout ----
+
+thread 'corpus_pin' (42285929) panicked at crates/sdk/rust/tests/fuzz_corpus_pin.rs:203:9:
+assertion `left == right` failed: case corp-t16 (tool_envelope): rust column drift — got {"verdict":"malformed"}, want {"data":{"x":1},"verdict":"ok"}
+  left: Object {"verdict": String("malformed")}
+ right: Object {"data": Object {"x": Number(1)}, "verdict": String("ok")}
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    corpus_pin
+
+test result: FAILED. 2 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+error: test failed, to rerun pass `-p aikoql-sdk --test fuzz_corpus_pin`
+F                                                                        [100%]
+=================================== FAILURES ===================================
+_______________________________ test_corpus_pin ________________________________
+
+    def test_corpus_pin():
+        spec = _load()
+        cases = spec["cases"]
+        by_id = {c["id"]: c for c in cases}
+        for cid in CASE_IDS:
+            assert cid in by_id, f"case {cid} is gone from the §16 corpus — a removed case is a coverage loss"
+        have_surfaces = {c["surface"] for c in cases}
+        for s in SURFACES:
+            assert s in have_surfaces, f"surface {s} has no cases in the §16 corpus"
+        for c in cases:
+            assert "python" in c["expected"], f"case {c['id']} has no python column in the §16 corpus"
+            got = _classify(c["surface"], c["input"])
+            want = c["expected"]["python"]
+>           assert got == want, (
+                f"case {c['id']} ({c['surface']}): python column drift — "
+                f"got {got!r}, want {want!r}"
+            )
+E           AssertionError: case corp-t14 (tool_envelope): python column drift — got {'verdict': 'ok', 'data': {'x': 1}}, want {'verdict': 'malformed'}
+E           assert {'verdict': '...ta': {'x': 1}} == {'verdict': 'malformed'}
+E             
+E             Differing items:
+E             {'verdict': 'ok'} != {'verdict': 'malformed'}
+E             Left contains 1 more item:
+E             {'data': {'x': 1}}
+E             Use -v to get more diff
+
+tests/test_corpus_pin.py:159: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_corpus_pin.py::test_corpus_pin - AssertionError: case corp-...
+1 failed in 0.01s
+✖ the §16 corpus pin (1.828916ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 0
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 137.358084
+
+✖ failing tests:
+
+test at tests/corpus-pin.test.ts:121:1
+✖ the §16 corpus pin (1.828916ms)
+  AssertionError [ERR_ASSERTION]: case corp-t14 (tool_envelope): typescript column drift — got {"verdict":"ok","data":{"x":1}}, want {"verdict":"malformed"}
+  + actual - expected
+  
+    {
+  +   data: {
+  +     x: 1
+  +   },
+  +   verdict: 'ok'
+  -   verdict: 'malformed'
+    }
+  
+      at TestContext.<anonymous> (file:///Users/pukku/coding/aikoql/.claude/worktrees/pr75-followup/crates/sdk/typescript/tests/corpus-pin.test.ts:135:12)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.start (node:internal/test_runner/test:1262:17)
+      at startSubtestAfterBootstrap (node:internal/test_runner/harness:387:17) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: { verdict: 'ok', data: { x: 1 } },
+    expected: { verdict: 'malformed' },
+    operator: 'deepStrictEqual',
+    diff: 'simple'
+  }
+[ERROR] Tests run: 1, Failures: 1, Errors: 0, Skipped: 0, Time elapsed: 0.034 s <<< FAILURE! -- in com.aikoql.client.CorpusPinTest
+[ERROR] com.aikoql.client.CorpusPinTest.corpusPin -- Time elapsed: 0.026 s <<< FAILURE!
+org.opentest4j.AssertionFailedError: case corp-t14 (tool_envelope): java column drift ==> expected: <{"verdict":"malformed"}> but was: <{"verdict":"ok","data":{"x":1}}>
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
+	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
+	at org.junit.jupiter.api.AssertEquals.failNotEqual(AssertEquals.java:197)
+	at org.junit.jupiter.api.AssertEquals.assertEquals(AssertEquals.java:182)
+	at org.junit.jupiter.api.Assertions.assertEquals(Assertions.java:1156)
+	at com.aikoql.client.CorpusPinTest.corpusPin(CorpusPinTest.java:257)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:583)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1612)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1612)
+
+[ERROR] Failures: 
+[ERROR]   CorpusPinTest.corpusPin:257 case corp-t14 (tool_envelope): java column drift ==> expected: <{"verdict":"malformed"}> but was: <{"verdict":"ok","data":{"x":1}}>
+[ERROR] Tests run: 1, Failures: 1, Errors: 0, Skipped: 0
+[ERROR] Failed to execute goal org.apache.maven.plugins:maven-surefire-plugin:3.5.2:test (default-test) on project aikoql-client: There are test failures.
+[ERROR] 
+[ERROR] See /Users/pukku/coding/aikoql/.claude/worktrees/pr75-followup/crates/sdk/java/target/surefire-reports for the individual test results.
+[ERROR] See dump files (if any exist) [date].dump, [date]-jvmRun[N].dump and [date].dumpstream.
+[ERROR] -> [Help 1]
+[ERROR] 
+[ERROR] To see the full stack trace of the errors, re-run Maven with the -e switch.
+[ERROR] Re-run Maven using the -X switch to enable full debug logging.
+[ERROR] 
+[ERROR] For more information about the errors and possible solutions, please read the following articles:
+[ERROR] [Help 1] http://cwiki.apache.org/confluence/display/MAVEN/MojoFailureException
+EXIT=1

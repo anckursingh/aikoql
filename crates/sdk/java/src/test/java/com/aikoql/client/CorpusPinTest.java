@@ -196,6 +196,7 @@ class CorpusPinTest {
                     } else {
                         m.put("verdict", "error");
                         m.put("code", e.getCode());
+                        m.put("raw", e.getRaw());
                     }
                 }
                 return m;

@@ -223,7 +223,7 @@ func corpusEvaluate(surface string, input json.RawMessage) (string, error) {
 		var me *McpError
 		switch {
 		case errors.As(err, &me):
-			out, err := json.Marshal(map[string]string{"verdict": "error", "code": me.Code})
+			out, err := json.Marshal(map[string]string{"verdict": "error", "code": me.Code, "raw": string(me.Raw)})
 			return string(out), err
 		case err != nil:
 			return `{"verdict":"malformed"}`, nil

@@ -108,7 +108,9 @@ fn evaluate(surface: &str, input: &Value) -> Value {
                     .expect("the frame is JSON");
             match decode_tool_envelope("t", frame) {
                 Ok(data) => json!({"verdict": "ok", "data": data}),
-                Err(aikoql_sdk::Error::Mcp(e)) => json!({"verdict": "error", "code": e.code}),
+                Err(aikoql_sdk::Error::Mcp(e)) => {
+                    json!({"verdict": "error", "code": e.code, "raw": e.raw.as_deref()})
+                }
                 Err(_) => json!({"verdict": "malformed"}),
             }
         }
