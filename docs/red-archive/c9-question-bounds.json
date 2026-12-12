@@ -1,0 +1,9 @@
+{
+  "id": "c9-question-bounds",
+  "pre_fix_commit": "c4304f5c1d4a4ab3081539fe1a6ff6b48a008295",
+  "command": "bash -c cargo test -p aikoql --bin aikoql a_huge_question; a=$?; cargo test -p aikoql-kernel --test metric_plan -- a_question_with_more; b=$?; cargo test -p aikoql-kernel --test metric_exec_fuzz; exit $((a|b))",
+  "captured_at": "2026-12-12T10:08:39Z",
+  "captured_head": "c4304f5c1d4a4ab3081539fe1a6ff6b48a008295",
+  "exit_code": 101,
+  "note": "GREEN: the planner bounds a question's lists before any lookup: group_by at most 32 dimensions (MAX_GROUP_BY), filters at most 64 (MAX_FILTERS); more is invalid_question with one message naming the cap. A 1.1 MB question with 100,000 distinct unknown dimensions got a 9.8 MB reply (one finding per name); now a reply under 4 KiB. The MCP schema states maxItems 32/64; ONTOLOGY-DEFINITIONS and error-codes document the caps. The fuzz half (metric_exec_fuzz: brute-force oracle equality over 256 seeded stores x 4 questions; hostile questions never panic or echo) passed at RED and is kept as the C9 pin; its strength is shown by mutation."
+}

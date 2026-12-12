@@ -1,0 +1,106 @@
+   Compiling aikoql-kernel v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/metric-planning/crates/kernel)
+error[E0560]: struct `aikoql_kernel::metric_exec::Context<'_>` has no field named `snapshot`
+   --> crates/kernel/tests/metric_exec.rs:294:9
+    |
+294 |         snapshot: Some(s),
+    |         ^^^^^^^^ `aikoql_kernel::metric_exec::Context<'_>` does not have this field
+    |
+    = note: available fields are: `zones`, `limits`, `clock`
+
+error[E0560]: struct `aikoql_kernel::metric_exec::Context<'_>` has no field named `snapshot`
+   --> crates/kernel/tests/metric_exec.rs:310:9
+    |
+310 |         snapshot: Some(k.snapshot_now() + (1 << 40)),
+    |         ^^^^^^^^ `aikoql_kernel::metric_exec::Context<'_>` does not have this field
+    |
+    = note: available fields are: `zones`, `limits`, `clock`, `ontology`
+
+For more information about this error, try `rustc --explain E0560`.
+error: could not compile `aikoql-kernel` (test "metric_exec") due to 2 previous errors
+   Compiling aikoql-kernel v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/metric-planning/crates/kernel)
+   Compiling aikoql-storage-v2 v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/metric-planning/crates/storage/aikoql-v2)
+   Compiling aikoql-vector v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/metric-planning/crates/engines/vector)
+   Compiling aikoql-compiler v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/metric-planning/crates/compiler)
+   Compiling aikoql-neo4j v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/metric-planning/crates/providers/neo4j)
+   Compiling aikoql-sqlite v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/metric-planning/crates/providers/sqlite)
+   Compiling aikoql-ingestion v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/metric-planning/crates/ingestion)
+   Compiling aikoql-mongodb v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/metric-planning/crates/providers/mongodb)
+   Compiling aikoql-graph v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/metric-planning/crates/engines/graph)
+   Compiling aikoql-clickhouse v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/metric-planning/crates/providers/clickhouse)
+   Compiling aikoql-postgres v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/metric-planning/crates/providers/postgres)
+   Compiling aikoql-scheduler v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/metric-planning/crates/engines/scheduler)
+   Compiling aikoql-runtime v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/metric-planning/crates/runtime)
+   Compiling aikoql-semantic v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/metric-planning/crates/engines/semantic)
+   Compiling aikoql v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/metric-planning/crates/services/api/mcp)
+error[E0425]: cannot find function `active_ontology_for_at` in module `crate::http`
+    --> crates/services/api/mcp/src/tests.rs:1929:32
+     |
+1929 |       let (at, _) = crate::http::active_ontology_for_at(&k, None, Some(s)).expect("at s");
+     |                                  ^^^^^^^^^^^^^^^^^^^^^^
+     |
+    ::: crates/services/api/mcp/src/http.rs:152:1
+     |
+ 152 | / pub(crate) fn active_ontology_for(
+ 153 | |     k: &Kernel,
+ 154 | |     tenant: Option<&str>,
+ 155 | | ) -> Option<(KnowledgeObject, &'static str)> {
+...    |
+ 201 | |     select_active(&kos, &activated).map(|(ko, source)| (ko.clone(), source))
+ 202 | | }
+     | |_- similarly named function `active_ontology_for` defined here
+     |
+help: a function with a similar name exists
+     |
+1929 -     let (at, _) = crate::http::active_ontology_for_at(&k, None, Some(s)).expect("at s");
+1929 +     let (at, _) = crate::http::active_ontology_for(&k, None, Some(s)).expect("at s");
+     |
+
+error[E0425]: cannot find function `active_ontology_for_at` in module `crate::http`
+    --> crates/services/api/mcp/src/tests.rs:1932:33
+     |
+1932 |       let (now, _) = crate::http::active_ontology_for_at(&k, None, None).expect("now");
+     |                                   ^^^^^^^^^^^^^^^^^^^^^^
+     |
+    ::: crates/services/api/mcp/src/http.rs:152:1
+     |
+ 152 | / pub(crate) fn active_ontology_for(
+ 153 | |     k: &Kernel,
+ 154 | |     tenant: Option<&str>,
+ 155 | | ) -> Option<(KnowledgeObject, &'static str)> {
+...    |
+ 201 | |     select_active(&kos, &activated).map(|(ko, source)| (ko.clone(), source))
+ 202 | | }
+     | |_- similarly named function `active_ontology_for` defined here
+     |
+help: a function with a similar name exists
+     |
+1932 -     let (now, _) = crate::http::active_ontology_for_at(&k, None, None).expect("now");
+1932 +     let (now, _) = crate::http::active_ontology_for(&k, None, None).expect("now");
+     |
+
+error[E0425]: cannot find function `active_ontology_for_at` in module `crate::http`
+    --> crates/services/api/mcp/src/tests.rs:1937:26
+     |
+1937 |       assert!(crate::http::active_ontology_for_at(&k0, None, Some(before)).is_none());
+     |                            ^^^^^^^^^^^^^^^^^^^^^^
+     |
+    ::: crates/services/api/mcp/src/http.rs:152:1
+     |
+ 152 | / pub(crate) fn active_ontology_for(
+ 153 | |     k: &Kernel,
+ 154 | |     tenant: Option<&str>,
+ 155 | | ) -> Option<(KnowledgeObject, &'static str)> {
+...    |
+ 201 | |     select_active(&kos, &activated).map(|(ko, source)| (ko.clone(), source))
+ 202 | | }
+     | |_- similarly named function `active_ontology_for` defined here
+     |
+help: a function with a similar name exists
+     |
+1937 -     assert!(crate::http::active_ontology_for_at(&k0, None, Some(before)).is_none());
+1937 +     assert!(crate::http::active_ontology_for(&k0, None, Some(before)).is_none());
+     |
+
+For more information about this error, try `rustc --explain E0425`.
+error: could not compile `aikoql` (bin "aikoql" test) due to 3 previous errors
+EXIT=101

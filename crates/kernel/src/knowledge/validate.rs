@@ -11,7 +11,8 @@ use crate::knowledge::ontology::OntologyDef;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The sections in their reporting order.
-const ORDER: [&str; 6] = [
+const ORDER: [&str; 7] = [
+    "property_defs",
     "mappings",
     "terms",
     "metrics",
@@ -37,6 +38,7 @@ impl Findings {
 pub(crate) fn diagnostics(def: &OntologyDef) -> Vec<Diagnostic> {
     let mut f = Findings(BTreeSet::new());
     let idx = Index::of(def);
+    currency_properties(def, &mut f);
     mappings(def, &mut f);
     structure(def, &idx, &mut f);
     let checked = crate::knowledge::metric_check::check(def);
@@ -218,6 +220,29 @@ fn ids<'a>(f: &mut Findings, section: &str, ids: impl Iterator<Item = &'a str>) 
 /// A physical type holds one set of rows (an import never writes another source's type), so a
 /// class reads it one way: a later mapping of the same class and physical type must equal the
 /// first apart from its source.
+/// A per-row currency names a Text property listed by every class that lists the amount, on a
+/// numeric amount with no fixed currency.
+fn currency_properties(def: &OntologyDef, f: &mut Findings) {
+    for (i, pd) in def.property_defs.values().enumerate() {
+        let Some(code) = &pd.currency_property else {
+            continue;
+        };
+        let text = def
+            .property_defs
+            .get(code)
+            .is_some_and(|c| c.value_type == "Text");
+        let numeric = matches!(pd.value_type.as_str(), "Int" | "Float");
+        let listed = def
+            .classes
+            .values()
+            .filter(|c| c.properties.contains(&pd.name))
+            .all(|c| c.properties.contains(code));
+        if !text || !numeric || !listed || pd.currency.is_some() {
+            f.add("ONT-STRUCT-011", "property_defs", i);
+        }
+    }
+}
+
 fn mappings(def: &OntologyDef, f: &mut Findings) {
     let mut first: std::collections::BTreeMap<(&str, &str), &crate::MappingEntry> =
         std::collections::BTreeMap::new();
@@ -314,12 +339,14 @@ fn structure(def: &OntologyDef, idx: &Index, f: &mut Findings) {
             f.add("ONT-STRUCT-008", "metrics", i);
         }
         let semi_over = match &m.aggregation {
-            Some(Aggregation::SemiAdditive { non_additive_over }) => non_additive_over.as_slice(),
+            Some(Aggregation::SemiAdditive {
+                non_additive_over, ..
+            }) => non_additive_over.as_slice(),
             _ => &[],
         };
         if m.grain.iter().any(missing)
             || !m.dimensions.iter().all(dim)
-            || !semi_over.iter().all(dim)
+            || !semi_over.iter().all(|d| d == TIME || dim(d))
             || m.time.as_ref().is_some_and(|t| missing(&t.time))
             || !expr_resolves(def, idx, &m.expression)
             || !m.filters.iter().all(|e| expr_resolves(def, idx, e))
@@ -471,6 +498,9 @@ fn additive(idx: &Index, e: &MetricExpr) -> bool {
     true
 }
 
+/// In `non_additive_over`, the metric's own time rather than a dimension.
+const TIME: &str = "time";
+
 fn semantics(def: &OntologyDef, idx: &Index, f: &mut Findings) {
     for (i, m) in def.metrics.iter().enumerate() {
         let sliced = |d: &str| m.dimensions.iter().any(|x| x == d);
@@ -505,9 +535,39 @@ fn semantics(def: &OntologyDef, idx: &Index, f: &mut Findings) {
             f.add("ONT-METRIC-006", "metrics", i);
         }
 
-        if let Some(Aggregation::SemiAdditive { non_additive_over }) = &m.aggregation {
-            if !non_additive_over.iter().all(|d| sliced(d)) {
+        if let Some(Aggregation::SemiAdditive {
+            non_additive_over, ..
+        }) = &m.aggregation
+        {
+            if !non_additive_over.iter().all(|d| d == TIME || sliced(d)) {
                 f.add("ONT-METRIC-005", "metrics", i);
+            }
+            // over time: the metric has a time, and its entity is a property of its one grain
+            // class, so each entity's rows can be ordered and picked
+            if let Some(Aggregation::SemiAdditive { entity, .. }) = &m.aggregation {
+                // the grain's one class (dimensions in the grain aside)
+                let classes: Vec<&String> = m
+                    .grain
+                    .iter()
+                    .filter_map(|g| match g {
+                        SemanticRef::Class(c) => Some(c),
+                        _ => None,
+                    })
+                    .collect();
+                let entity_ok = match (entity, classes.as_slice()) {
+                    (SemanticRef::Property { class, property }, [grain]) => {
+                        class == *grain
+                            && def
+                                .classes
+                                .get(class)
+                                .is_some_and(|c| c.properties.iter().any(|p| p == property))
+                    }
+                    _ => false,
+                };
+                let timed = !non_additive_over.iter().any(|d| d == TIME) || m.time.is_some();
+                if !entity_ok || !timed {
+                    f.add("ONT-METRIC-008", "metrics", i);
+                }
             }
         }
         // summing or averaging a metric again: never a non-additive or derived one, and a
@@ -534,9 +594,9 @@ fn semantics(def: &OntologyDef, idx: &Index, f: &mut Findings) {
                     Some(Aggregation::NonAdditive) | Some(Aggregation::Derived) => {
                         f.add("ONT-METRIC-004", "metrics", i)
                     }
-                    Some(Aggregation::SemiAdditive { non_additive_over })
-                        if !non_additive_over.iter().all(|d| in_grain(d)) =>
-                    {
+                    Some(Aggregation::SemiAdditive {
+                        non_additive_over, ..
+                    }) if !non_additive_over.iter().all(|d| in_grain(d)) => {
                         f.add("ONT-METRIC-005", "metrics", i)
                     }
                     _ => {}

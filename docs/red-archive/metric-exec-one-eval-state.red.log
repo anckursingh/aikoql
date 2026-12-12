@@ -1,0 +1,23 @@
+
+running 31 tests
+.......................... 26/31
+rates_used_by_a_filter_and_a_sum_are_looked_up_once_per_currency_and_day --- FAILED
+....
+failures:
+
+---- rates_used_by_a_filter_and_a_sum_are_looked_up_once_per_currency_and_day stdout ----
+
+thread 'rates_used_by_a_filter_and_a_sum_are_looked_up_once_per_currency_and_day' (41861657) panicked at crates/kernel/tests/metric_exec.rs:1084:5:
+assertion `left == right` failed
+  left: 0
+ right: 5
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    rates_used_by_a_filter_and_a_sum_are_looked_up_once_per_currency_and_day
+
+test result: FAILED. 30 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test metric_exec`
+EXIT=101

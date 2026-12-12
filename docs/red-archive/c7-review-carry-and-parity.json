@@ -1,0 +1,9 @@
+{
+  "id": "c7-review-carry-and-parity",
+  "pre_fix_commit": "8fbfd583062c6772ca7c2c1e7b364b596e863d52",
+  "command": "bash -c CARGO_INCREMENTAL=0 cargo test -q --no-fail-fast -p aikoql-kernel --test metric_exec",
+  "captured_at": "2026-12-12T08:49:52Z",
+  "captured_head": "8fbfd583062c6772ca7c2c1e7b364b596e863d52",
+  "exit_code": 101,
+  "note": "GREEN: carry_forward generates buckets through the window's exclusive `to` (Codex C6/C7 review: a window after the last row returned nothing); the bucket list is charged to the bytes budget; the planner refuses an hour grain on any semi-additive metric and an instant window bound on a Date-timed metric (advisor: both planned Ok then failed at run). The RED tests are the kill checks for these three rules."
+}

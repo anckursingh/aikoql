@@ -130,6 +130,9 @@ pub(crate) struct RuntimeConfig {
     /// [rate_limit] — enforced as a 60s window: per connection on MCP
     /// tools/call (TCP + stdio) and per token on the REST surface.
     pub rate_enabled: bool,
+    /// [metric_query]: the limits every metric question runs under; a question may lower
+    /// them, never raise them.
+    pub metric_limits: aikoql_kernel::metric_exec::Limits,
     pub rate_max_calls_per_minute: u64,
     /// [encryption] — encryption-at-rest (MRFC-0020), wired in serve + all
     /// store-opening subcommands via engine::open_kernel.
@@ -191,6 +194,7 @@ struct TomlConfig {
     ingestion: Option<aikoql_ingestion::ProcessingPolicy>,
     chat: Option<crate::chat::client::ChatConfig>,
     sources: Option<Vec<crate::sources::SourceConfig>>,
+    metric_query: Option<TomlMetricQuery>,
 }
 
 #[derive(Deserialize, Default)]
@@ -247,6 +251,18 @@ struct TomlEncryption {
     key_path: Option<String>,
     passphrase: Option<String>,
     policies: Option<std::collections::HashMap<String, Vec<String>>>,
+}
+
+/// `[metric_query]`: each limit a positive number; a missing one keeps its default.
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct TomlMetricQuery {
+    max_rows_read: Option<u64>,
+    max_rows_per_group: Option<u64>,
+    max_groups: Option<u64>,
+    max_bytes: Option<u64>,
+    deadline_ms: Option<u64>,
+    max_index_entries: Option<u64>,
 }
 
 #[derive(Deserialize, Default)]
@@ -392,6 +408,7 @@ pub(crate) fn load(
         ingestion_policy: aikoql_ingestion::ProcessingPolicy::default(),
         chat: None,
         sources: Vec::new(),
+        metric_limits: Default::default(),
         metrics_addr: None,
         tcp_tokens: Vec::new(),
         tcp_token_file: None,
@@ -506,6 +523,34 @@ pub(crate) fn load(
         }
         if let Some(e) = t.encryption {
             apply_toml_encryption(&mut cfg.encryption, e);
+        }
+        if let Some(m) = t.metric_query {
+            let positive = |v: Option<u64>, key: &str| match v {
+                Some(0) => Err(format!(
+                    "config {path}: metric_query.{key} must be positive"
+                )),
+                v => Ok(v),
+            };
+            let size = |v: u64| usize::try_from(v).unwrap_or(usize::MAX);
+            let l = &mut cfg.metric_limits;
+            if let Some(n) = positive(m.max_rows_read, "max_rows_read")? {
+                l.max_rows_read = size(n);
+            }
+            if let Some(n) = positive(m.max_rows_per_group, "max_rows_per_group")? {
+                l.max_rows_per_group = size(n);
+            }
+            if let Some(n) = positive(m.max_groups, "max_groups")? {
+                l.max_groups = size(n);
+            }
+            if let Some(n) = positive(m.max_bytes, "max_bytes")? {
+                l.max_bytes = size(n);
+            }
+            if let Some(n) = positive(m.deadline_ms, "deadline_ms")? {
+                l.deadline_ms = Some(n);
+            }
+            if let Some(n) = positive(m.max_index_entries, "max_index_entries")? {
+                l.max_index_entries = size(n);
+            }
         }
         if let Some(r) = t.rate_limit {
             cfg.rate_enabled = r.enabled.unwrap_or(cfg.rate_enabled);
@@ -1683,6 +1728,36 @@ employee = ["salary", "ssn"]
         };
         assert!(!env("0", &on), "env > TOML");
         assert!(env("true", &argv(&["aikoql"])));
+    }
+
+    #[test]
+    fn metric_query_limits_from_toml() {
+        use aikoql_kernel::metric_exec::Limits;
+        assert_eq!(
+            load_bare(&argv(&["aikoql"])).unwrap().metric_limits,
+            Limits::default()
+        );
+        let p = tmp_toml("[metric_query]\nmax_rows_read = 10\ndeadline_ms = 500\n");
+        let cfg = load_t(&argv(&["aikoql", "--config", &p]), None, None).unwrap();
+        assert_eq!(cfg.metric_limits.max_rows_read, 10);
+        assert_eq!(cfg.metric_limits.deadline_ms, Some(500));
+        assert_eq!(cfg.metric_limits.max_groups, Limits::default().max_groups);
+        let p = tmp_toml("[metric_query]\nmax_index_entries = 5000\n");
+        let cfg = load_t(&argv(&["aikoql", "--config", &p]), None, None).unwrap();
+        assert_eq!(cfg.metric_limits.max_index_entries, 5000);
+        for bad in [
+            "[metric_query]\nmax_index_entries = 0\n",
+            "[metric_query]\nmax_rows_read = 0\n",
+            "[metric_query]\ndeadline_ms = 0\n",
+            "[metric_query]\nmax_row_read = 5\n",
+            "[metric_query]\nmax_bytes = -1\n",
+        ] {
+            let p = tmp_toml(bad);
+            assert!(
+                load_t(&argv(&["aikoql", "--config", &p]), None, None).is_err(),
+                "{bad}"
+            );
+        }
     }
 
     #[test]

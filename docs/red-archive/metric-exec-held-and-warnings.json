@@ -1,0 +1,9 @@
+{
+  "id": "metric-exec-held-and-warnings",
+  "pre_fix_commit": "56e8229a",
+  "command": "bash -c CARGO_INCREMENTAL=0 cargo test -q -p aikoql-kernel --test metric_exec",
+  "captured_at": "2026-12-12T07:29:55Z",
+  "captured_head": "56e8229ad814239bb777b1066f4812a61ec86191",
+  "exit_code": 101,
+  "note": "GREEN: a base part releases only its row bytes after evaluation; its group keys, its answer's values and the join targets it cached stay charged, so a derived metric's later parts run with the earlier answers counted (aov by region now reports more than either part alone). GroupResult.warnings carries each warning once per group: a base group's evaluate warnings, a derived group's combine warnings plus its parts'. A shortcut comment records that keeps() warnings on dropped rows are cleared."
+}

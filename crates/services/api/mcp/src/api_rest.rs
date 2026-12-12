@@ -161,6 +161,8 @@ const REST_TOOLS: &[(&str, &str, &str)] = &[
     ("POST", "/api/v1/discover-ontology", "discover_ontology"),
     ("POST", "/api/v1/ontology/validate", "validate_ontology"),
     ("POST", "/api/v1/ontology/history", "ontology_history"),
+    ("POST", "/api/v1/metrics/query", "metric_query"),
+    ("POST", "/api/v1/metrics/answerable", "metric_answerable"),
     (
         "POST",
         "/api/v1/ontology/certification",
@@ -371,6 +373,14 @@ fn route_inner(
         ("POST", "/api/v1/ontology/history") => {
             need_auth()?;
             crate::tools::governance::tool_ontology_history(k, &args())
+        }
+        ("POST", "/api/v1/metrics/query") => {
+            need_auth()?;
+            crate::metric_query::tool_metric_query(k, &args(), db_path)
+        }
+        ("POST", "/api/v1/metrics/answerable") => {
+            need_auth()?;
+            crate::metric_query::tool_metric_answerable(k, &args(), db_path)
         }
         ("POST", "/api/v1/ontology/certification") => {
             need_auth()?;
@@ -1394,6 +1404,8 @@ fn openapi_spec() -> Result<J, String> {
             "/ontology": {"get": {"summary": "The scope's active ontology"},
                           "post": {"summary": "Save the ontology as its next version"}},
             "/ontology/validate": {"post": {"summary": "Check an ontology without saving it"}},
+            "/metrics/query": {"post": {"summary": "Answer a metric question over the published ontology"}},
+            "/metrics/answerable": {"post": {"summary": "Whether a metric question could be answered, reading no row"}},
             "/ontology/history": {"post": {"summary": "Ontology versions with their impact reports and decisions"}},
             "/ontology/certification": {"post": {"summary": "Certification status of the ontology's elements"}},
             "/ontology/certify": {"post": {"summary": "Certify, renew or revoke an element (reviewer)"}},
@@ -1573,6 +1585,69 @@ mod tests {
             status,
             serde_json::from_str(&out).unwrap_or(serde_json::json!({"raw": out})),
         )
+    }
+
+    #[test]
+    fn metric_routes_answer_through_the_metric_tools() {
+        use serde_json::json;
+        crate::sources::import::metric_over_imported_rows::with_revenue(|k| {
+            let db = crate::sources::testkit::tmp_db("metric-rest");
+            let q = |roles: &[&str], path: &str, body: serde_json::Value| {
+                m3_call_as(k, &db, roles, "POST", path, body)
+            };
+            let (status, out) = q(
+                &["admin"],
+                "/api/v1/metrics/query",
+                json!({"metric": "revenue", "group_by": ["region"]}),
+            );
+            assert!(status.starts_with("200"), "{status} {out}");
+            assert_eq!(out["data"]["outcome"], "answered", "{out}");
+            assert_eq!(out["data"]["groups"][0]["value"], "100.25", "{out}");
+            // a refusal is an answer, not an error status
+            let (status, out) = q(
+                &["admin"],
+                "/api/v1/metrics/answerable",
+                json!({"metric": "profit"}),
+            );
+            assert!(status.starts_with("200"), "{status} {out}");
+            assert_eq!(
+                out["data"]["categories"],
+                json!(["concept_absent"]),
+                "{out}"
+            );
+            // neither route writes: a viewer may ask
+            for path in ["/api/v1/metrics/query", "/api/v1/metrics/answerable"] {
+                let (status, out) = q(&["viewer"], path, json!({"metric": "revenue"}));
+                assert!(status.starts_with("200"), "{path}: {status} {out}");
+            }
+            // the body is checked against the tool's arguments
+            let (status, out) = q(
+                &["admin"],
+                "/api/v1/metrics/query",
+                json!({"metric": "revenue", "bogus": 1}),
+            );
+            assert!(status.starts_with("400"), "{status} {out}");
+            // the tenant is gated before the route: a caller given no tenant may not name one
+            let (status, out) = q(
+                &["viewer"],
+                "/api/v1/metrics/query",
+                json!({"metric": "revenue", "tenant": "acme"}),
+            );
+            assert!(status.starts_with("403"), "{status} {out}");
+            // and a scope with no ontology of its own is never answered from another's
+            let (status, out) = q(
+                &["admin"],
+                "/api/v1/metrics/query",
+                json!({"metric": "revenue", "tenant": "acme"}),
+            );
+            assert!(status.starts_with("200"), "{status} {out}");
+            assert_eq!(
+                out["data"]["categories"],
+                json!(["concept_absent"]),
+                "{out}"
+            );
+            assert!(out["data"].get("groups").is_none(), "{out}");
+        });
     }
 
     fn m3_def(ns: &str, class: &str) -> serde_json::Value {

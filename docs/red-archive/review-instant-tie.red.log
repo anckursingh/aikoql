@@ -1,0 +1,22 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.28s
+     Running tests/metric_exec.rs (target/debug/deps/metric_exec-b082736983ad1f60)
+
+running 1 test
+test two_instants_on_one_day_are_ordered_by_the_instant_and_only_the_same_instant_ties ... FAILED
+
+failures:
+
+---- two_instants_on_one_day_are_ordered_by_the_instant_and_only_the_same_instant_ties stdout ----
+
+thread 'two_instants_on_one_day_are_ordered_by_the_instant_and_only_the_same_instant_ties' (44233962) panicked at crates/kernel/tests/metric_exec.rs:1773:66:
+called `Result::unwrap()` on an `Err` value: SemiAdditiveTie { at: "Balance.as_of" }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    two_instants_on_one_day_are_ordered_by_the_instant_and_only_the_same_instant_ties
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 63 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test metric_exec`
+EXIT=101

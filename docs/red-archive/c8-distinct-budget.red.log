@@ -1,0 +1,24 @@
+
+running 1 test
+a_distinct_budget_is_evidence_insufficient_like_every_budget --- FAILED
+
+failures:
+
+---- a_distinct_budget_is_evidence_insufficient_like_every_budget stdout ----
+
+thread 'a_distinct_budget_is_evidence_insufficient_like_every_budget' (43286391) panicked at crates/kernel/tests/metric_exec.rs:2083:5:
+assertion `left == right` failed: []
+  left: 0
+ right: 1
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    a_distinct_budget_is_evidence_insufficient_like_every_budget
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 59 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test metric_exec`
+error: 1 target failed:
+    `-p aikoql-kernel --test metric_exec`
+EXIT=101

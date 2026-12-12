@@ -11,7 +11,7 @@
 //!   class, property and kind, never by its value.
 
 use crate::knowledge::decimal::{Decimal, DecimalError, DecimalSum};
-use crate::knowledge::definitions::{MetricDef, OnEmpty};
+use crate::knowledge::definitions::{MetricDef, OnEmpty, SemanticRef};
 use crate::knowledge::diagnostics::Severity;
 use crate::knowledge::kom::{PropertyMap, Value};
 use crate::knowledge::metric::{AggFunc, ArithOp, CmpOp, Kind, Literal, MetricExpr, SemType};
@@ -65,6 +65,23 @@ pub enum EvalError {
     DistinctBudget,
     /// A time zone the zone database does not know.
     UnknownZone(String),
+    /// A row's currency code is missing or is not three upper-case letters. Names the property,
+    /// never the stored value.
+    CurrencyCode {
+        class: String,
+        property: String,
+        problem: &'static str,
+    },
+    /// A dated rate table has no single rate for `from` to `to` (of `rate_type`) in effect on
+    /// `date`, the converted row's local date.
+    RateOn {
+        table: String,
+        from: Box<str>,
+        to: Box<str>,
+        rate_type: Option<Box<str>>,
+        date: String,
+        problem: &'static str,
+    },
     /// A rate table cannot convert `from` into `to`.
     Rates {
         table: String,
@@ -72,6 +89,39 @@ pub enum EvalError {
         to: String,
         problem: &'static str,
     },
+}
+
+// problems the stable codes are read from
+const NO_CODE: &str = "an amount has no currency code";
+const NO_RATE_TABLE: &str = "no rate table";
+const NO_RATE: &str = "no rate for this pair";
+const NO_RATE_ON: &str = "no rate in effect on that date";
+const MANY_RATES: &str = "more than one rate for this pair";
+const MANY_RATES_ON: &str = "more than one rate in effect on that date";
+
+impl EvalError {
+    /// A stable, lower-case code for the failure, as surfaces return it.
+    pub fn code(&self) -> &'static str {
+        match self {
+            EvalError::NotChecked(_) => "invalid_question",
+            EvalError::MetricReference(_) => "internal",
+            EvalError::Decode { .. } => "stored_value_invalid",
+            EvalError::Overflow => "overflow",
+            EvalError::DistinctBudget => "evidence_insufficient",
+            EvalError::UnknownZone(_) => "unknown_time_zone",
+            EvalError::CurrencyCode { problem, .. } if *problem == NO_CODE => {
+                "currency_code_missing"
+            }
+            EvalError::CurrencyCode { .. } => "currency_code_invalid",
+            EvalError::RateOn { problem, .. } | EvalError::Rates { problem, .. } => {
+                match *problem {
+                    NO_RATE_TABLE | NO_RATE | NO_RATE_ON => "rate_missing",
+                    MANY_RATES | MANY_RATES_ON => "rate_ambiguous",
+                    _ => "rate_unusable",
+                }
+            }
+        }
+    }
 }
 
 impl std::fmt::Display for EvalError {
@@ -89,6 +139,28 @@ impl std::fmt::Display for EvalError {
             EvalError::Overflow => f.write_str("a result does not fit its type"),
             EvalError::DistinctBudget => f.write_str("count distinct is past its memory budget"),
             EvalError::UnknownZone(z) => write!(f, "unknown time zone {z}"),
+            EvalError::RateOn {
+                table,
+                from,
+                to,
+                rate_type,
+                date,
+                problem,
+            } => {
+                let kind = rate_type
+                    .as_deref()
+                    .map(|k| format!(" {k}"))
+                    .unwrap_or_default();
+                write!(
+                    f,
+                    "rate table {table} cannot convert {from} to {to}{kind} {date}: {problem}"
+                )
+            }
+            EvalError::CurrencyCode {
+                class,
+                property,
+                problem,
+            } => write!(f, "{class}.{property}: {problem}"),
             EvalError::Rates {
                 table,
                 from,
@@ -146,6 +218,12 @@ pub struct Evaluated {
     /// The type the checker gave the metric; `value` is of its kind (or null).
     pub ty: SemType,
     pub warnings: Vec<EvalWarning>,
+    /// The most rows any one aggregate counted (after its own filter, nulls included): a group
+    /// no aggregate counts a row in has no facts.
+    pub counted: usize,
+    /// The most rows any one aggregate took a value from: a row whose argument is null is
+    /// counted above but gave nothing, so SUM's rows leave it out while COUNT's keep its peers.
+    pub contributed: usize,
 }
 
 /// Compute metric `id` of `def` over one group's `rows`.
@@ -190,22 +268,137 @@ pub fn prepare<'d>(def: &'d OntologyDef, id: &str) -> Result<Prepared<'d>, EvalE
     Ok(Prepared { metric, ty, types })
 }
 
+/// Check derived metric `id` once, like [`prepare`], for [`Prepared::combine`]: its parts are
+/// computed by the caller.
+pub fn prepare_derived<'d>(def: &'d OntologyDef, id: &str) -> Result<Prepared<'d>, EvalError> {
+    let refused = || EvalError::NotChecked(id.to_string());
+    let i = def
+        .metrics
+        .iter()
+        .position(|m| m.id == id)
+        .ok_or_else(refused)?;
+    let rejected = def.diagnostics().iter().any(|d| {
+        d.section() == "metrics" && d.element() == Some(i) && d.severity() == Severity::Error
+    });
+    if rejected {
+        return Err(refused());
+    }
+    let (metric, ty, types) = typed(def, id).ok_or_else(refused)?;
+    Ok(Prepared { metric, ty, types })
+}
+
 impl Prepared<'_> {
-    /// The metric's value for one group's `rows`.
-    pub fn evaluate(&self, rows: &[MetricRow], env: &EvalEnv) -> Result<Evaluated, EvalError> {
+    fn ev<'e>(&'e self, env: &'e EvalEnv<'e>) -> Ev<'e> {
         let m = self.metric;
-        let mut ev = Ev {
+        Ev {
             types: &self.types,
             env,
             zone: m.time.as_ref().map(|t| t.timezone.as_str()),
+            time: m.time.as_ref().and_then(|t| match &t.time {
+                SemanticRef::Property { class, property } => {
+                    Some((class.as_str(), property.as_str()))
+                }
+                _ => None,
+            }),
             rates: HashMap::new(),
+            shapes: HashMap::new(),
             warnings: Vec::new(),
-        };
+            counted: 0,
+            contributed: 0,
+            lookups: 0,
+            used: Default::default(),
+        }
+    }
+
+    /// `(class, property, zone)` of the metric's time, when it has one.
+    pub fn time(&self) -> Option<(&str, &str, &str)> {
+        let t = self.metric.time.as_ref()?;
+        match &t.time {
+            SemanticRef::Property { class, property } => {
+                Some((class.as_str(), property.as_str(), t.timezone.as_str()))
+            }
+            _ => None,
+        }
+    }
+
+    /// The value of a group with no facts: the metric's declared `on_empty`.
+    pub fn on_empty(&self) -> MetricValue {
+        match self.metric.on_empty {
+            Some(OnEmpty::Zero) => zero(&self.ty.kind),
+            _ => MetricValue::Null,
+        }
+    }
+
+    /// A derived metric's value from its parts' values for one group, by metric id.
+    pub fn combine(
+        &self,
+        parts: &HashMap<String, MetricValue>,
+    ) -> Result<(MetricValue, Vec<EvalWarning>), EvalError> {
+        let env = EvalEnv::default();
+        let mut ev = self.ev(&env);
+        let v = ev.eval(&self.metric.expression, Scope::Parts(parts))?;
+        Ok((conform(v, &self.ty.kind)?, ev.warnings))
+    }
+
+    /// One query's evaluation of this metric: its rate cache lasts across every row and group
+    /// the session sees.
+    pub fn session<'e>(&'e self, env: &'e EvalEnv<'e>) -> Session<'e> {
+        Session {
+            metric: self.metric,
+            ty: &self.ty,
+            ev: self.ev(env),
+        }
+    }
+
+    /// Whether `row` passes every filter of the metric: a row that does not is never counted,
+    /// so a caller may drop it before grouping.
+    pub fn keeps(&self, row: &MetricRow, env: &EvalEnv) -> Result<bool, EvalError> {
+        self.session(env).keeps(row)
+    }
+
+    /// The metric's value for one group's `rows`.
+    pub fn evaluate(&self, rows: &[MetricRow], env: &EvalEnv) -> Result<Evaluated, EvalError> {
+        self.session(env).evaluate(rows)
+    }
+}
+
+/// A metric evaluated over one query: rates looked up once serve every later row and group.
+pub struct Session<'e> {
+    metric: &'e MetricDef,
+    ty: &'e SemType,
+    ev: Ev<'e>,
+}
+
+impl Session<'_> {
+    /// Whether `row` passes every filter of the metric.
+    pub fn keeps(&mut self, row: &MetricRow) -> Result<bool, EvalError> {
+        for f in &self.metric.filters {
+            if self.ev.eval(f, Scope::Row(row))? != MetricValue::Bool(true) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// The metric's value for one group's `rows`; counts and warnings are this group's own.
+    pub fn evaluate(&mut self, rows: &[MetricRow]) -> Result<Evaluated, EvalError> {
+        let m = self.metric;
+        let ev = &mut self.ev;
+        ev.counted = 0;
+        ev.contributed = 0;
+        // shortcut: warnings raised by keeps() on rows it dropped are cleared here; a row that
+        // passes is evaluated again below, so only dropped rows lose theirs. Keep them if a
+        // filter-only warning ever matters
+        ev.warnings.clear();
         let mut kept: Vec<&MetricRow> = Vec::with_capacity(rows.len());
         for r in rows {
+            // the first filter that fails decides: a later one is never evaluated on the row
             let mut keep = true;
             for f in &m.filters {
-                keep &= ev.eval(f, Scope::Row(r))? == MetricValue::Bool(true);
+                if ev.eval(f, Scope::Row(r))? != MetricValue::Bool(true) {
+                    keep = false;
+                    break;
+                }
             }
             if keep {
                 kept.push(r);
@@ -224,8 +417,106 @@ impl Prepared<'_> {
         Ok(Evaluated {
             value,
             ty: self.ty.clone(),
-            warnings: ev.warnings,
+            warnings: std::mem::take(&mut ev.warnings),
+            counted: ev.counted,
+            contributed: ev.contributed,
         })
+    }
+
+    /// Times a rate table was searched (a cached rate is not searched again).
+    pub fn rate_lookups(&self) -> usize {
+        self.ev.lookups
+    }
+
+    /// Every rate row this session used, by (table, index in the table), filters included.
+    pub fn rates_used(&self) -> &std::collections::BTreeSet<(String, usize)> {
+        &self.ev.used
+    }
+}
+
+/// The ISO 4217 code a row holds in `class.property`, for an amount in a per-row currency.
+fn row_code(at: Scope, class: String, property: String) -> Result<String, EvalError> {
+    let fail = |problem| EvalError::CurrencyCode {
+        class: class.clone(),
+        property: property.clone(),
+        problem,
+    };
+    let Scope::Row(r) = at else {
+        return Err(EvalError::NotChecked(
+            "a property outside an aggregate".into(),
+        ));
+    };
+    match r.get(&class).and_then(|p| p.get(&property)) {
+        None | Some(Value::Null) => Err(fail(NO_CODE)),
+        Some(Value::Text(c)) if c.len() == 3 && c.bytes().all(|b| b.is_ascii_uppercase()) => {
+            Ok(c.clone())
+        }
+        Some(_) => Err(fail("a currency code that is not three upper-case letters")),
+    }
+}
+
+/// table, from, to, rate type, and the row's local day for a dated table.
+type RateKey = (String, String, String, Option<String>, Option<i64>);
+
+/// What a rate table holds, found once per evaluation.
+#[derive(Clone, Copy)]
+struct Shape {
+    dated: bool,
+    /// Some bound is an instant, so a rate can change inside a day.
+    instant: bool,
+}
+
+fn shape(rows: &[PropertyMap]) -> Result<Shape, &'static str> {
+    let dated = |p: &PropertyMap| !matches!(p.get("effective_from"), None | Some(Value::Null));
+    let is_dated = rows.iter().any(dated);
+    if is_dated && !rows.iter().all(dated) {
+        return Err("a table that mixes dated and undated rows");
+    }
+    let instant = rows.iter().any(|p| {
+        ["effective_from", "effective_to"]
+            .iter()
+            .any(|k| matches!(bound(p.get(*k)), Some(Bound::Instant(_))))
+    });
+    Ok(Shape {
+        dated: is_dated,
+        instant,
+    })
+}
+
+/// An end of a rate's interval: a date (read in the metric's zone) or an instant.
+enum Bound {
+    Day(i64),
+    Instant(i64),
+}
+
+/// When a converted row happened: its local day, and its instant when it has one.
+#[derive(Clone, Copy)]
+struct When {
+    day: i64,
+    secs: Option<i64>,
+}
+
+impl When {
+    /// At or after `b`; `None` when a date-only row meets an instant bound, which has no answer.
+    fn at_or_after(&self, b: &Bound) -> Option<bool> {
+        match b {
+            Bound::Day(d) => Some(self.day >= *d),
+            Bound::Instant(s) => self.secs.map(|t| t >= *s),
+        }
+    }
+}
+
+/// A rate bound as stored: `YYYY-MM-DD` text is a date, RFC 3339 text an instant.
+fn bound(v: Option<&Value>) -> Option<Bound> {
+    let Some(Value::Text(t)) = v else {
+        return None;
+    };
+    if let Some(d) = parse_date(t) {
+        return Some(Bound::Day(d));
+    }
+    match decode(&Value::Text(t.clone()), &Kind::Timestamp)? {
+        MetricValue::Timestamp(i) => Some(Bound::Instant(i.secs)),
+        _ => None,
     }
 }
 
@@ -233,16 +524,30 @@ impl Prepared<'_> {
 enum Scope<'r> {
     Row(&'r MetricRow),
     Group(&'r [&'r MetricRow]),
+    /// A derived metric's parts, by id, already computed for one group.
+    Parts(&'r HashMap<String, MetricValue>),
 }
 
 struct Ev<'e> {
     types: &'e HashMap<usize, SemType>,
     env: &'e EvalEnv<'e>,
-    /// The metric's time zone, for `time_bucket`.
+    /// The metric's time zone, for `time_bucket` and dated rates.
     zone: Option<&'e str>,
-    /// Rates already looked up, by (table, from, to).
-    rates: HashMap<(String, String, String), Decimal>,
+    /// `(class, property)` of the metric's time, for a dated rate.
+    time: Option<(&'e str, &'e str)>,
+    /// Rates already looked up, by (table, from, to, rate type, local day of a dated rate).
+    /// The rate and the index of the row it came from, so a cached rate still names its row.
+    rates: HashMap<RateKey, (Decimal, usize)>,
+    /// Rate rows used so far, by (table, index in the table).
+    used: std::collections::BTreeSet<(String, usize)>,
+    shapes: HashMap<String, Shape>,
     warnings: Vec<EvalWarning>,
+    /// The most rows one aggregate has counted so far.
+    counted: usize,
+    /// The most rows one aggregate has taken a value from so far.
+    contributed: usize,
+    /// Rate-table searches (cache misses).
+    lookups: usize,
 }
 
 impl Ev<'_> {
@@ -255,7 +560,14 @@ impl Ev<'_> {
 
     fn eval(&mut self, e: &MetricExpr, at: Scope) -> Result<MetricValue, EvalError> {
         if let MetricExpr::Metric(id) = e {
-            return Err(EvalError::MetricReference(id.clone()));
+            let Scope::Parts(parts) = at else {
+                return Err(EvalError::MetricReference(id.clone()));
+            };
+            let v = parts
+                .get(id)
+                .cloned()
+                .ok_or_else(|| EvalError::MetricReference(id.clone()))?;
+            return conform(v, &self.ty(e)?.kind);
         }
         let ty = self.ty(e)?;
         let v = match e {
@@ -420,6 +732,7 @@ impl Ev<'_> {
         // budget stops the scan), MIN/MAX keep the best so far, exact sums keep a running total;
         // only a float sum keeps its terms, as bare f64s, for an order-free result
         let mut n = 0usize;
+        let mut passed = 0usize;
         let mut distinct = Distinct::default();
         let mut best: Option<MetricValue> = None;
         let mut int = 0i128;
@@ -433,11 +746,14 @@ impl Ev<'_> {
                     continue;
                 }
             }
+            passed += 1;
+            self.counted = self.counted.max(passed);
             let v = match self.eval(arg, Scope::Row(r))? {
                 MetricValue::Null => continue,
                 v => v,
             };
             n += 1;
+            self.contributed = self.contributed.max(n);
             match func {
                 AggFunc::Count => {}
                 AggFunc::CountDistinct => distinct.add(v, self.env.distinct_budget_bytes)?,
@@ -524,22 +840,16 @@ impl Ev<'_> {
                     ..
                 }, x],
             ) => {
-                let MetricValue::Timestamp(t) = self.eval(x, at)? else {
-                    return Ok(MetricValue::Null);
+                let t = match self.eval(x, at)? {
+                    MetricValue::Timestamp(t) => t,
+                    // a date is already local: bucketed as it is, never shifted by a zone
+                    MetricValue::Date(d) => return date_bucket(d, grain),
+                    _ => return Ok(MetricValue::Null),
                 };
                 let zone = self
                     .zone
                     .ok_or_else(|| EvalError::NotChecked("time_bucket without a zone".into()))?;
-                let offset = |secs: i64| offset_at(self.env.zones, zone, secs);
-                Ok(if grain == "hour" {
-                    MetricValue::Timestamp(Instant {
-                        secs: hour_start(t.secs, offset)?,
-                        nanos: 0,
-                    })
-                } else {
-                    let day = (t.secs + i64::from(offset(t.secs)?)).div_euclid(86_400);
-                    MetricValue::Date(date_start(day, grain)?)
-                })
+                bucket_at(t, grain, zone, self.env.zones)
             }
             (
                 "convert_currency",
@@ -549,16 +859,34 @@ impl Ev<'_> {
                 }, MetricExpr::Literal {
                     value: Literal::Text(table),
                     ..
-                }],
+                }, rest @ ..],
             ) => {
-                let from = self.ty(amount)?.currency.ok_or_else(|| {
-                    EvalError::NotChecked("convert_currency of an untagged amount".into())
-                })?;
+                let rate_type = match rest {
+                    [] => None,
+                    [MetricExpr::Literal {
+                        value: Literal::Text(k),
+                        ..
+                    }] => Some(k.as_str()),
+                    _ => return Err(EvalError::NotChecked("convert_currency".into())),
+                };
+                let t = self.ty(amount)?;
                 let v = self.eval(amount, at)?;
-                if v == MetricValue::Null || from == *to {
+                if v == MetricValue::Null {
                     return Ok(v);
                 }
-                let r = self.rate(table, &from, to)?;
+                let from = match (t.currency, t.currency_property) {
+                    (Some(code), _) => code,
+                    (None, Some((class, property))) => row_code(at, class, property)?,
+                    (None, None) => {
+                        return Err(EvalError::NotChecked(
+                            "convert_currency of an untagged amount".into(),
+                        ))
+                    }
+                };
+                if from == *to {
+                    return Ok(v);
+                }
+                let r = self.rate(table, &from, to, rate_type, at)?;
                 match v {
                     MetricValue::Float(f) => float(f * r.to_f64()),
                     v => {
@@ -577,13 +905,38 @@ impl Ev<'_> {
         }
     }
 
-    /// The one rate from `from` to `to` in `table` (R6): never an inverse, never through a
-    /// third currency.
-    fn rate(&mut self, table: &str, from: &str, to: &str) -> Result<Decimal, EvalError> {
-        let key = (table.to_string(), from.to_string(), to.to_string());
-        if let Some(r) = self.rates.get(&key) {
-            return Ok(*r);
+    /// The converted row's time: the metric's time property, as a local day in its zone.
+    fn row_time(&self, at: Scope) -> Option<When> {
+        let (Scope::Row(r), Some((class, property))) = (at, self.time) else {
+            return None;
+        };
+        let stored = r.get(class).and_then(|p| p.get(property))?;
+        if let Value::Text(t) = stored {
+            if let Some(day) = parse_date(t) {
+                return Some(When { day, secs: None });
+            }
         }
+        let MetricValue::Timestamp(t) = decode(stored, &Kind::Timestamp)? else {
+            return None;
+        };
+        let offset = offset_at(self.env.zones, self.zone?, t.secs).ok()?;
+        Some(When {
+            day: (t.secs + i64::from(offset)).div_euclid(86_400),
+            secs: Some(t.secs),
+        })
+    }
+
+    /// The one rate from `from` to `to` in `table` (R6): never an inverse, never through a
+    /// third currency. A dated table gives the rate in effect on the converted row's local date
+    /// (half-open `[effective_from, effective_to)`), of `rate_type` when one is named.
+    fn rate(
+        &mut self,
+        table: &str,
+        from: &str,
+        to: &str,
+        rate_type: Option<&str>,
+        at: Scope,
+    ) -> Result<Decimal, EvalError> {
         let fail = |problem| EvalError::Rates {
             table: table.to_string(),
             from: from.to_string(),
@@ -594,15 +947,94 @@ impl Ev<'_> {
             .env
             .rate_tables
             .and_then(|t| t.get(table))
-            .ok_or_else(|| fail("no rate table"))?;
-        let text = |p: &PropertyMap, k: &str, want: &str| matches!(p.get(k), Some(Value::Text(t)) if t == want);
-        let mut found = rows
-            .iter()
-            .filter(|p| text(p, "from_currency", from) && text(p, "to_currency", to));
-        let row = found.next().ok_or_else(|| fail("no rate for this pair"))?;
-        if found.next().is_some() {
-            return Err(fail("more than one rate for this pair"));
+            .ok_or_else(|| fail(NO_RATE_TABLE))?;
+        let shape = match self.shapes.get(table) {
+            Some(s) => *s,
+            None => {
+                let s = shape(rows).map_err(fail)?;
+                self.shapes.insert(table.to_string(), s);
+                s
+            }
+        };
+        let when = if shape.dated {
+            Some(
+                self.row_time(at)
+                    .ok_or_else(|| fail("a row with no time to choose a dated rate by"))?,
+            )
+        } else {
+            None
+        };
+        let key = (
+            table.to_string(),
+            from.to_string(),
+            to.to_string(),
+            rate_type.map(str::to_string),
+            when.map(|w| w.day),
+        );
+        // shortcut: a table with instant bounds is searched per row, never cached (a key per
+        // instant would grow with the rows); cache by the covering interval if that is ever slow
+        let cached = !shape.instant;
+        if let Some((r, i)) = self.rates.get(&key).filter(|_| cached) {
+            self.used.insert((table.to_string(), *i));
+            return Ok(*r);
         }
+        self.lookups += 1;
+        let text = |p: &PropertyMap, k: &str, want: &str| matches!(p.get(k), Some(Value::Text(t)) if t == want);
+        let pair = |p: &&PropertyMap| {
+            text(p, "from_currency", from)
+                && text(p, "to_currency", to)
+                && rate_type.is_none_or(|k| text(p, "rate_type", k))
+        };
+        let row = match when {
+            None => {
+                let mut found = rows.iter().filter(pair);
+                let row = found.next().ok_or_else(|| fail(NO_RATE))?;
+                if found.next().is_some() {
+                    return Err(fail(MANY_RATES));
+                }
+                row
+            }
+            Some(w) => {
+                let on = |problem| {
+                    let (y, m, d) = civil_from_days(w.day);
+                    EvalError::RateOn {
+                        table: table.to_string(),
+                        from: from.into(),
+                        to: to.into(),
+                        rate_type: rate_type.map(Box::from),
+                        date: format!("{y:04}-{m:02}-{d:02}"),
+                        problem,
+                    }
+                };
+                let mut found = Vec::new();
+                for p in rows.iter().filter(pair) {
+                    let start = bound(p.get("effective_from")).ok_or_else(|| {
+                        fail("a rate whose effective_from is not a date or a timestamp")
+                    })?;
+                    let end = match p.get("effective_to") {
+                        None | Some(Value::Null) => None,
+                        v => Some(bound(v).ok_or_else(|| {
+                            fail("a rate whose effective_to is not a date or a timestamp")
+                        })?),
+                    };
+                    let unplaceable =
+                        || on("a date with no time against a rate bounded by an instant");
+                    let started = w.at_or_after(&start).ok_or_else(unplaceable)?;
+                    let ended = match &end {
+                        Some(e) => w.at_or_after(e).ok_or_else(unplaceable)?,
+                        None => false,
+                    };
+                    if started && !ended {
+                        found.push(p);
+                    }
+                }
+                match found.as_slice() {
+                    [one] => *one,
+                    [] => return Err(on(NO_RATE_ON)),
+                    _ => return Err(on(MANY_RATES_ON)),
+                }
+            }
+        };
         let r = match row.get("rate") {
             Some(Value::Int(i)) => Some(Decimal::from_i64(*i)),
             Some(Value::Float(f)) => Decimal::from_f64(*f).ok(),
@@ -611,7 +1043,14 @@ impl Ev<'_> {
         }
         .filter(|r| !r.is_zero() && !r.is_negative())
         .ok_or_else(|| fail("a rate that is not a positive number"))?;
-        self.rates.insert(key, r);
+        let index = rows
+            .iter()
+            .position(|p| std::ptr::eq(p, row))
+            .expect("the row came from this table");
+        self.used.insert((table.to_string(), index));
+        if cached {
+            self.rates.insert(key, (r, index));
+        }
         Ok(r)
     }
 }
@@ -872,6 +1311,101 @@ fn cast(v: MetricValue, to: &Kind) -> Result<MetricValue, EvalError> {
 
 /// Seconds east of UTC in `zone` at `secs`: `UTC` and `±HH:MM` are read here, any other name
 /// goes to the zone database, and one it does not know is an error (never UTC).
+/// The start of the `grain` bucket holding a stored time, in `zone`; null for a null or
+/// unreadable time. The one rule `time_bucket` and a question's time grain share.
+pub fn bucket(
+    stored: &Value,
+    grain: &str,
+    zone: &str,
+    zones: Option<&dyn TimeZones>,
+) -> Result<MetricValue, EvalError> {
+    match local(stored) {
+        Some(Local::Date(d)) => date_bucket(d, grain),
+        Some(Local::Instant(t)) => bucket_at(t, grain, zone, zones),
+        None => Ok(MetricValue::Null),
+    }
+}
+
+/// A stored time: a date (already local) or an instant.
+enum Local {
+    Date(i64),
+    Instant(Instant),
+}
+
+fn local(stored: &Value) -> Option<Local> {
+    match decode(stored, &Kind::Date) {
+        Some(MetricValue::Date(d)) => Some(Local::Date(d)),
+        _ => match decode(stored, &Kind::Timestamp) {
+            Some(MetricValue::Timestamp(t)) => Some(Local::Instant(t)),
+            _ => None,
+        },
+    }
+}
+
+/// The local day (days since 1970-01-01) of a stored time in `zone`, and the instant itself
+/// (none for a date, which is its own day): the day buckets a row, the instant orders it.
+pub fn local_day(
+    stored: &Value,
+    zone: &str,
+    zones: Option<&dyn TimeZones>,
+) -> Result<Option<(i64, Option<Instant>)>, EvalError> {
+    Ok(match local(stored) {
+        Some(Local::Date(d)) => Some((d, None)),
+        Some(Local::Instant(t)) => Some((
+            (t.secs + i64::from(offset_at(zones, zone, t.secs)?)).div_euclid(86_400),
+            Some(t),
+        )),
+        None => None,
+    })
+}
+
+/// The first day of the `grain` (not `hour`) holding `day`.
+pub fn bucket_start(day: i64, grain: &str) -> Result<i64, EvalError> {
+    date_start(day, grain)
+}
+
+/// The first day of the bucket after the one starting on `start`.
+pub fn next_bucket(start: i64, grain: &str) -> Result<i64, EvalError> {
+    let (y, m, _) = civil_from_days(start);
+    let months = |n: u32| {
+        let k = i64::from(m - 1 + n);
+        days_from_civil(y + k.div_euclid(12), (k.rem_euclid(12) + 1) as u32, 1)
+    };
+    Ok(match grain {
+        "day" => start + 1,
+        "week" => start + 7,
+        "month" => months(1),
+        "quarter" => months(3),
+        "year" => days_from_civil(y + 1, 1, 1),
+        g => return Err(EvalError::NotChecked(format!("time grain {g}"))),
+    })
+}
+
+fn date_bucket(day: i64, grain: &str) -> Result<MetricValue, EvalError> {
+    if grain == "hour" {
+        return Err(EvalError::NotChecked("a date has no hours".into()));
+    }
+    Ok(MetricValue::Date(date_start(day, grain)?))
+}
+
+fn bucket_at(
+    t: Instant,
+    grain: &str,
+    zone: &str,
+    zones: Option<&dyn TimeZones>,
+) -> Result<MetricValue, EvalError> {
+    let offset = |secs: i64| offset_at(zones, zone, secs);
+    Ok(if grain == "hour" {
+        MetricValue::Timestamp(Instant {
+            secs: hour_start(t.secs, offset)?,
+            nanos: 0,
+        })
+    } else {
+        let day = (t.secs + i64::from(offset(t.secs)?)).div_euclid(86_400);
+        MetricValue::Date(date_start(day, grain)?)
+    })
+}
+
 fn offset_at(zones: Option<&dyn TimeZones>, zone: &str, secs: i64) -> Result<i32, EvalError> {
     if zone == "UTC" {
         return Ok(0);
@@ -1088,5 +1622,64 @@ mod distinct_budget_tests {
             }
         }
         panic!("897 integers stayed within 60 000 bytes");
+    }
+}
+
+#[cfg(test)]
+mod rate_cache_tests {
+    use super::*;
+
+    /// Advisor review (C1b): with date bounds a rate depends only on the row's local day, so
+    /// 1000 timestamped rows over four local days hold at most four cached rates, not one a row.
+    #[test]
+    fn date_bounded_rates_are_cached_by_day_not_by_row() {
+        let mut fx = PropertyMap::new();
+        for (k, v) in [
+            ("from_currency", "EUR"),
+            ("to_currency", "USD"),
+            ("rate", "1.084500"),
+            ("effective_from", "2026-01-01"),
+        ] {
+            fx.insert(k.into(), Value::Text(v.into()));
+        }
+        let tables = BTreeMap::from([("FxRate".to_string(), vec![fx])]);
+        let env = EvalEnv {
+            rate_tables: Some(&tables),
+            ..EvalEnv::default()
+        };
+        let types = HashMap::new();
+        let mut ev = Ev {
+            types: &types,
+            env: &env,
+            zone: Some("-05:00"),
+            time: Some(("Sale", "at")),
+            rates: HashMap::new(),
+            shapes: HashMap::new(),
+            warnings: Vec::new(),
+            counted: 0,
+            contributed: 0,
+            lookups: 0,
+            used: Default::default(),
+        };
+        for i in 0..1000i64 {
+            let secs = 1_768_478_400 + i * 259; // 2026-01-15T12:00Z on, about three days
+            let mut p = PropertyMap::new();
+            let (y, m, d) = civil_from_days(secs.div_euclid(86_400));
+            let hms = secs.rem_euclid(86_400);
+            p.insert(
+                "at".into(),
+                Value::Text(format!(
+                    "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+                    hms / 3600,
+                    hms / 60 % 60,
+                    hms % 60
+                )),
+            );
+            let row = MetricRow::from([("Sale".to_string(), p)]);
+            let r = ev.rate("FxRate", "EUR", "USD", None, Scope::Row(&row));
+            assert!(r.is_ok(), "{r:?}");
+        }
+        // 259 s × 1000 spans 2026-01-15 07:00 to 2026-01-18 07:00 in -05:00: four local days
+        assert!(ev.rates.len() <= 4, "{} cached rates", ev.rates.len());
     }
 }

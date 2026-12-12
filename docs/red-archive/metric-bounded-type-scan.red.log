@@ -1,0 +1,101 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.25s
+     Running tests/metric_exec.rs (target/debug/deps/metric_exec-b082736983ad1f60)
+
+running 6 tests
+test a_question_cannot_lower_the_index_cap ... FAILED
+test rate_tables_and_semi_additive_scans_page_the_index_too ... FAILED
+test the_deadline_is_checked_before_each_index_page ... ok
+test a_shared_type_index_is_read_in_pages_never_whole ... FAILED
+test a_low_deadline_stops_the_index_walk_part_way ... ok
+test a_low_index_cap_refuses_before_the_whole_index_is_read ... FAILED
+
+failures:
+
+---- a_question_cannot_lower_the_index_cap stdout ----
+
+thread 'a_question_cannot_lower_the_index_cap' (45596071) panicked at crates/kernel/tests/metric_exec.rs:2468:9:
+assertion `left == right` failed
+  left: 1
+ right: 1000
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- rate_tables_and_semi_additive_scans_page_the_index_too stdout ----
+
+thread 'rate_tables_and_semi_additive_scans_page_the_index_too' (45596073) panicked at crates/kernel/tests/metric_exec.rs:2544:5:
+assertion `left == right` failed: a whole type index was read
+  left: 2
+ right: 0
+
+---- a_shared_type_index_is_read_in_pages_never_whole stdout ----
+
+thread 'a_shared_type_index_is_read_in_pages_never_whole' (45596072) panicked at crates/kernel/tests/metric_exec.rs:2407:9:
+assertion `left == right` failed: the whole type index was read
+  left: 1
+ right: 0
+
+---- a_low_index_cap_refuses_before_the_whole_index_is_read stdout ----
+
+thread 'a_low_index_cap_refuses_before_the_whole_index_is_read' (45596070) panicked at crates/kernel/tests/metric_exec.rs:2433:49:
+called `Result::unwrap_err()` on an `Ok` value: Answer { groups: [GroupResult { key: [], value: Decimal(Decimal { m: 20000, s: 2 }), rows: 4, facts: 4, warnings: [] }], usage: Usage { rows_read: 4, bytes: 253, groups: 1, max_group_rows: 4, rate_lookups: 0 }, provenance: Provenance { ontology: None, metrics: [("revenue", "cef8c9675ef5dcea67d85bb7e64271c59b46ac7c4722e51e52011ffc35b2c7ce")], snapshot: 655363011, tz_database: None, rate_rows: [] } }
+
+
+failures:
+    a_low_index_cap_refuses_before_the_whole_index_is_read
+    a_question_cannot_lower_the_index_cap
+    a_shared_type_index_is_read_in_pages_never_whole
+    rate_tables_and_semi_additive_scans_page_the_index_too
+
+test result: FAILED. 2 passed; 4 failed; 0 ignored; 0 measured; 64 filtered out; finished in 0.20s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test metric_exec`
+   Compiling aikoql-kernel v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/metric-bounded-scan/crates/kernel)
+   Compiling aikoql-storage-v2 v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/metric-bounded-scan/crates/storage/aikoql-v2)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.98s
+     Running tests/scan_page.rs (target/debug/deps/scan_page-2f9a3aee784465ca)
+
+running 3 tests
+test sp003_page_edges ... ok
+test sp001_a_page_decodes_no_row_past_its_limit ... FAILED
+test sp002_paging_walks_the_scan_across_layers_and_tombstones ... ok
+
+failures:
+
+---- sp001_a_page_decodes_no_row_past_its_limit stdout ----
+
+thread 'sp001_a_page_decodes_no_row_past_its_limit' (45597826) panicked at crates/storage/aikoql-v2/tests/scan_page.rs:74:9:
+a page of 10 after None decoded 20001 entries of 20000
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    sp001_a_page_decodes_no_row_past_its_limit
+
+test result: FAILED. 2 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.80s
+
+error: test failed, to rerun pass `-p aikoql-storage-v2 --test scan_page`
+   Compiling aikoql-kernel v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/metric-bounded-scan/crates/kernel)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 7.14s
+     Running unittests src/lib.rs (target/debug/deps/aikoql_kernel-9cb05ad79ae6d376)
+
+running 2 tests
+test storage::store::tests::memory_scan_page_walks_the_same_sequence_as_the_scan ... ok
+test storage::encrypted::tests::encrypted_scan_page_forwards_the_page_and_decrypts_only_it ... FAILED
+
+failures:
+
+---- storage::encrypted::tests::encrypted_scan_page_forwards_the_page_and_decrypts_only_it stdout ----
+
+thread 'storage::encrypted::tests::encrypted_scan_page_forwards_the_page_and_decrypts_only_it' (45598849) panicked at crates/kernel/src/storage/encrypted.rs:254:9:
+assertion `left == right` failed: a page read the whole prefix underneath
+  left: 6
+ right: 0
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    storage::encrypted::tests::encrypted_scan_page_forwards_the_page_and_decrypts_only_it
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 284 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql-kernel --lib`
+EXIT=1

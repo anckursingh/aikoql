@@ -162,6 +162,17 @@ fn type_key(type_name: &str, koid: &KOID) -> Vec<u8> {
     v.extend_from_slice(koid.as_bytes());
     v
 }
+/// One page of a type index (`Repository::scan_type_page`).
+#[derive(Debug, Default)]
+pub struct TypePage {
+    /// The page's objects of the type, in index order.
+    pub koids: Vec<KOID>,
+    /// Index entries the page read, entries of other types under the prefix included.
+    pub examined: usize,
+    /// The cursor for the next page; none when the page is empty and the index ends.
+    pub last: Option<Vec<u8>>,
+}
+
 fn type_prefix(type_name: &str) -> Vec<u8> {
     let mut v = Vec::with_capacity(5 + type_name.len() + 1);
     v.extend_from_slice(P_TYPE);
@@ -461,6 +472,33 @@ impl KnowledgeRepository {
             out.push(KOID(kb));
         }
         Ok(out)
+    }
+
+    /// One page of the type index of `type_name`: at most `limit` index
+    /// entries after the cursor `after` (a page's `last`), never more.
+    pub fn scan_type_page(
+        &self,
+        type_name: &str,
+        after: Option<&[u8]>,
+        limit: usize,
+    ) -> KResult<TypePage> {
+        let prefix = type_prefix(type_name);
+        let rows = self.engine().scan_page(&prefix, after, limit)?;
+        let mut page = TypePage {
+            koids: Vec::with_capacity(rows.len()),
+            examined: rows.len(),
+            last: rows.last().map(|(k, _)| k.clone()),
+        };
+        for (k, _v) in rows {
+            // an entry of a type whose name extends this one ("T/x") is examined, not returned
+            if k.len() != prefix.len() + KOID_LEN {
+                continue;
+            }
+            let mut kb = [0u8; KOID_LEN];
+            kb.copy_from_slice(&k[prefix.len()..]);
+            page.koids.push(KOID(kb));
+        }
+        Ok(page)
     }
 
     /// Whether the one-time type-index backfill has run on this database.

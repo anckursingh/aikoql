@@ -1,0 +1,687 @@
+   Compiling aikoql-kernel v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/metric-planning/crates/kernel)
+   Compiling aikoql-storage-v2 v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/metric-planning/crates/storage/aikoql-v2)
+   Compiling aikoql-compiler v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/metric-planning/crates/compiler)
+   Compiling aikoql-vector v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/metric-planning/crates/engines/vector)
+   Compiling aikoql-graph v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/metric-planning/crates/engines/graph)
+   Compiling aikoql-scheduler v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/metric-planning/crates/engines/scheduler)
+   Compiling aikoql-runtime v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/metric-planning/crates/runtime)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.50s
+     Running tests/metric_currency_asof.rs (target/debug/deps/metric_currency_asof-68e6722c0284962f)
+
+running 12 tests
+test a_date_property_is_a_date ... FAILED
+test a_date_no_rate_covers_is_an_error_naming_the_date ... FAILED
+test the_named_rate_type_is_the_only_one_used ... FAILED
+test a_table_with_rate_types_needs_the_conversion_to_name_one ... FAILED
+test a_dated_table_needs_the_metric_s_time ... FAILED
+test a_row_without_a_time_cannot_choose_a_rate ... FAILED
+test overlapping_or_duplicate_rows_are_an_error_never_a_pick ... FAILED
+test a_table_mixing_dated_and_undated_rows_is_an_error ... FAILED
+test rows_of_many_dates_each_take_their_own_rate ... FAILED
+test the_rate_cache_is_keyed_by_date_too ... FAILED
+test the_rate_in_effect_on_the_row_s_local_date_is_used ... FAILED
+test interval_choice_matches_the_reference ... FAILED
+
+failures:
+
+---- a_date_property_is_a_date stdout ----
+
+thread 'a_date_property_is_a_date' (41420081) panicked at crates/kernel/tests/metric_currency_asof.rs:152:42:
+typed
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- a_date_no_rate_covers_is_an_error_naming_the_date stdout ----
+
+thread 'a_date_no_rate_covers_is_an_error_naming_the_date' (41420080) panicked at crates/kernel/tests/metric_currency_asof.rs:134:5:
+["ONT-TYPE-006"]
+
+---- the_named_rate_type_is_the_only_one_used stdout ----
+
+thread 'the_named_rate_type_is_the_only_one_used' (41420089) panicked at crates/kernel/tests/metric_currency_asof.rs:134:5:
+["ONT-TYPE-006"]
+
+---- a_table_with_rate_types_needs_the_conversion_to_name_one stdout ----
+
+thread 'a_table_with_rate_types_needs_the_conversion_to_name_one' (41420085) panicked at crates/kernel/tests/metric_currency_asof.rs:170:5:
+[]
+
+---- a_dated_table_needs_the_metric_s_time stdout ----
+
+thread 'a_dated_table_needs_the_metric_s_time' (41420082) panicked at crates/kernel/tests/metric_currency_asof.rs:160:5:
+["ONT-TYPE-006"]
+
+---- a_row_without_a_time_cannot_choose_a_rate stdout ----
+
+thread 'a_row_without_a_time_cannot_choose_a_rate' (41420083) panicked at crates/kernel/tests/metric_currency_asof.rs:134:5:
+["ONT-TYPE-006"]
+
+---- overlapping_or_duplicate_rows_are_an_error_never_a_pick stdout ----
+
+thread 'overlapping_or_duplicate_rows_are_an_error_never_a_pick' (41420087) panicked at crates/kernel/tests/metric_currency_asof.rs:134:5:
+["ONT-TYPE-006"]
+
+---- a_table_mixing_dated_and_undated_rows_is_an_error stdout ----
+
+thread 'a_table_mixing_dated_and_undated_rows_is_an_error' (41420084) panicked at crates/kernel/tests/metric_currency_asof.rs:134:5:
+["ONT-TYPE-006"]
+
+---- rows_of_many_dates_each_take_their_own_rate stdout ----
+
+thread 'rows_of_many_dates_each_take_their_own_rate' (41420088) panicked at crates/kernel/tests/metric_currency_asof.rs:134:5:
+["ONT-TYPE-006"]
+
+---- the_rate_cache_is_keyed_by_date_too stdout ----
+
+thread 'the_rate_cache_is_keyed_by_date_too' (41420090) panicked at crates/kernel/tests/metric_currency_asof.rs:134:5:
+["ONT-TYPE-006"]
+
+---- the_rate_in_effect_on_the_row_s_local_date_is_used stdout ----
+
+thread 'the_rate_in_effect_on_the_row_s_local_date_is_used' (41420091) panicked at crates/kernel/tests/metric_currency_asof.rs:134:5:
+["ONT-TYPE-006"]
+
+---- interval_choice_matches_the_reference stdout ----
+proptest: FileFailurePersistence::SourceParallel set, but failed to find lib.rs or main.rs
+
+thread 'interval_choice_matches_the_reference' (41420086) panicked at crates/kernel/tests/metric_currency_asof.rs:134:5:
+["ONT-TYPE-006"]
+
+thread 'interval_choice_matches_the_reference' (41420086) panicked at crates/kernel/tests/metric_currency_asof.rs:134:5:
+["ONT-TYPE-006"]
+
+thread 'interval_choice_matches_the_reference' (41420086) panicked at crates/kernel/tests/metric_currency_asof.rs:134:5:
+["ONT-TYPE-006"]
+
+thread 'interval_choice_matches_the_reference' (41420086) panicked at crates/kernel/tests/metric_currency_asof.rs:134:5:
+["ONT-TYPE-006"]
+
+thread 'interval_choice_matches_the_reference' (41420086) panicked at crates/kernel/tests/metric_currency_asof.rs:134:5:
+["ONT-TYPE-006"]
+
+thread 'interval_choice_matches_the_reference' (41420086) panicked at crates/kernel/tests/metric_currency_asof.rs:134:5:
+["ONT-TYPE-006"]
+
+thread 'interval_choice_matches_the_reference' (41420086) panicked at crates/kernel/tests/metric_currency_asof.rs:134:5:
+["ONT-TYPE-006"]
+
+thread 'interval_choice_matches_the_reference' (41420086) panicked at crates/kernel/tests/metric_currency_asof.rs:134:5:
+["ONT-TYPE-006"]
+
+thread 'interval_choice_matches_the_reference' (41420086) panicked at crates/kernel/tests/metric_currency_asof.rs:134:5:
+["ONT-TYPE-006"]
+
+thread 'interval_choice_matches_the_reference' (41420086) panicked at crates/kernel/tests/metric_currency_asof.rs:134:5:
+["ONT-TYPE-006"]
+
+thread 'interval_choice_matches_the_reference' (41420086) panicked at crates/kernel/tests/metric_currency_asof.rs:134:5:
+["ONT-TYPE-006"]
+
+thread 'interval_choice_matches_the_reference' (41420086) panicked at crates/kernel/tests/metric_currency_asof.rs:134:5:
+["ONT-TYPE-006"]
+
+thread 'interval_choice_matches_the_reference' (41420086) panicked at crates/kernel/tests/metric_currency_asof.rs:134:5:
+["ONT-TYPE-006"]
+
+thread 'interval_choice_matches_the_reference' (41420086) panicked at crates/kernel/tests/metric_currency_asof.rs:134:5:
+["ONT-TYPE-006"]
+
+thread 'interval_choice_matches_the_reference' (41420086) panicked at crates/kernel/tests/metric_currency_asof.rs:134:5:
+["ONT-TYPE-006"]
+
+thread 'interval_choice_matches_the_reference' (41420086) panicked at crates/kernel/tests/metric_currency_asof.rs:134:5:
+["ONT-TYPE-006"]
+
+thread 'interval_choice_matches_the_reference' (41420086) panicked at crates/kernel/tests/metric_currency_asof.rs:134:5:
+["ONT-TYPE-006"]
+
+thread 'interval_choice_matches_the_reference' (41420086) panicked at crates/kernel/tests/metric_currency_asof.rs:134:5:
+["ONT-TYPE-006"]
+
+thread 'interval_choice_matches_the_reference' (41420086) panicked at crates/kernel/tests/metric_currency_asof.rs:134:5:
+["ONT-TYPE-006"]
+
+thread 'interval_choice_matches_the_reference' (41420086) panicked at crates/kernel/tests/metric_currency_asof.rs:134:5:
+["ONT-TYPE-006"]
+
+thread 'interval_choice_matches_the_reference' (41420086) panicked at crates/kernel/tests/metric_currency_asof.rs:134:5:
+["ONT-TYPE-006"]
+
+thread 'interval_choice_matches_the_reference' (41420086) panicked at crates/kernel/tests/metric_currency_asof.rs:134:5:
+["ONT-TYPE-006"]
+
+thread 'interval_choice_matches_the_reference' (41420086) panicked at crates/kernel/tests/metric_currency_asof.rs:134:5:
+["ONT-TYPE-006"]
+
+thread 'interval_choice_matches_the_reference' (41420086) panicked at crates/kernel/tests/metric_currency_asof.rs:134:5:
+["ONT-TYPE-006"]
+
+thread 'interval_choice_matches_the_reference' (41420086) panicked at crates/kernel/tests/metric_currency_asof.rs:134:5:
+["ONT-TYPE-006"]
+
+thread 'interval_choice_matches_the_reference' (41420086) panicked at crates/kernel/tests/metric_currency_asof.rs:134:5:
+["ONT-TYPE-006"]
+
+thread 'interval_choice_matches_the_reference' (41420086) panicked at crates/kernel/tests/metric_currency_asof.rs:134:5:
+["ONT-TYPE-006"]
+proptest: FileFailurePersistence::SourceParallel set, but failed to find lib.rs or main.rs
+proptest: Saving this and future failures in /Users/pukku/coding/aikoql/.claude/worktrees/metric-planning/crates/kernel/tests/metric_currency_asof.proptest-regressions
+proptest: If this test was run on a CI system, you may wish to add the following line to your copy of the file. (You may need to create it.)
+cc 815de603ab581810813fe6fc7cc550d9fe98f631e6f8a1e28188bd109e26c6af
+
+thread 'interval_choice_matches_the_reference' (41420086) panicked at crates/kernel/tests/metric_currency_asof.rs:300:1:
+Test failed: ["ONT-TYPE-006"].
+minimal failing input: cuts = {
+    1,
+}, day = 0, overlap = None
+	successes: 0
+	local rejects: 0
+	global rejects: 0
+
+
+
+failures:
+    a_date_no_rate_covers_is_an_error_naming_the_date
+    a_date_property_is_a_date
+    a_dated_table_needs_the_metric_s_time
+    a_row_without_a_time_cannot_choose_a_rate
+    a_table_mixing_dated_and_undated_rows_is_an_error
+    a_table_with_rate_types_needs_the_conversion_to_name_one
+    interval_choice_matches_the_reference
+    overlapping_or_duplicate_rows_are_an_error_never_a_pick
+    rows_of_many_dates_each_take_their_own_rate
+    the_named_rate_type_is_the_only_one_used
+    the_rate_cache_is_keyed_by_date_too
+    the_rate_in_effect_on_the_row_s_local_date_is_used
+
+test result: FAILED. 0 passed; 12 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test metric_currency_asof`
+   Compiling aikoql-kernel v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/metric-planning/crates/kernel)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.09s
+     Running unittests src/lib.rs (target/debug/deps/aikoql_kernel-9cb05ad79ae6d376)
+
+running 2 tests
+test knowledge::kom::tests::type_check_text_accepted_as_datetime_and_json ... ok
+test knowledge::kom::tests::type_check_text_accepted_as_date ... FAILED
+
+failures:
+
+---- knowledge::kom::tests::type_check_text_accepted_as_date stdout ----
+
+thread 'knowledge::kom::tests::type_check_text_accepted_as_date' (41420560) panicked at crates/kernel/src/knowledge/kom.rs:3755:9:
+assertion failed: Value::Text("2026-01-31".into()).type_check(&prop("effective_from",
+                "Date")).is_ok()
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    knowledge::kom::tests::type_check_text_accepted_as_date
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 280 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql-kernel --lib`
+   Compiling unicode-ident v1.0.24
+   Compiling memchr v2.8.3
+   Compiling critical-section v1.2.0
+   Compiling libc v0.2.189
+   Compiling typenum v1.20.1
+   Compiling portable-atomic v1.14.0
+   Compiling bytes v1.12.1
+   Compiling futures-core v0.3.33
+   Compiling futures-sink v0.3.33
+   Compiling equivalent v1.0.2
+   Compiling proc-macro2 v1.0.107
+   Compiling either v1.17.0
+   Compiling libm v0.2.16
+   Compiling zeroize v1.9.0
+   Compiling futures-channel v0.3.33
+   Compiling futures-io v0.3.33
+   Compiling slab v0.4.12
+   Compiling smallvec v1.15.2
+   Compiling indexmap v2.14.0
+   Compiling quote v1.0.47
+   Compiling once_cell v1.21.4
+   Compiling log v0.4.34
+   Compiling percent-encoding v2.3.2
+   Compiling syn v2.0.119
+   Compiling syn v3.0.3
+   Compiling tracing-core v0.1.36
+   Compiling rand_core v0.10.1
+   Compiling http v1.5.0
+   Compiling time-macros v0.2.32
+   Compiling time-core v0.1.9
+   Compiling num-traits v0.2.19
+   Compiling errno v0.3.14
+   Compiling getrandom v0.2.17
+   Compiling mio v1.2.2
+   Compiling signal-hook-registry v1.4.8
+   Compiling socket2 v0.6.5
+   Compiling rand_core v0.6.4
+   Compiling generic-array v0.14.7
+   Compiling getrandom v0.4.3
+   Compiling getrandom v0.3.4
+   Compiling http-body v1.1.0
+   Compiling ring v0.17.14
+   Compiling hybrid-array v0.4.14
+   Compiling core-foundation-sys v0.8.7
+   Compiling rand_core v0.9.5
+   Compiling aho-corasick v1.1.5
+   Compiling ryu v1.0.23
+   Compiling crossbeam-epoch v0.9.20
+   Compiling crypto-common v0.1.7
+   Compiling base64 v0.22.1
+   Compiling http-body-util v0.1.5
+   Compiling serde_json v1.0.157
+   Compiling crypto-common v0.2.2
+   Compiling form_urlencoded v1.2.3
+   Compiling time v0.3.55
+   Compiling strsim v0.11.1
+   Compiling rustls-pki-types v1.15.1
+   Compiling writeable v0.6.3
+   Compiling regex-automata v0.4.18
+   Compiling litemap v0.8.2
+   Compiling cmov v0.5.4
+   Compiling crossbeam-deque v0.8.7
+   Compiling ctutils v0.4.7
+   Compiling block-buffer v0.12.1
+   Compiling utf8_iter v1.0.4
+   Compiling const-oid v0.10.2
+   Compiling rayon-core v1.13.0
+   Compiling aws-lc-sys v0.47.0
+   Compiling digest v0.11.3
+   Compiling block-buffer v0.10.4
+   Compiling cpufeatures v0.2.17
+   Compiling digest v0.10.7
+   Compiling icu_normalizer_data v2.2.0
+   Compiling rayon v1.12.0
+   Compiling system-configuration-sys v0.6.0
+   Compiling icu_properties_data v2.2.0
+   Compiling inout v0.1.4
+   Compiling synstructure v0.13.2
+   Compiling aws-lc-rs v1.19.0
+   Compiling core-foundation v0.9.4
+   Compiling vsimd v0.8.0
+   Compiling outref v0.5.2
+   Compiling cipher v0.4.4
+   Compiling serde_derive v1.0.229
+   Compiling tokio-macros v2.7.2
+   Compiling displaydoc v0.2.7
+   Compiling thiserror-impl v2.0.21
+   Compiling base64-simd v0.8.0
+   Compiling system-configuration v0.7.0
+   Compiling universal-hash v0.5.1
+   Compiling tokio v1.53.1
+   Compiling num-integer v0.1.47
+   Compiling cpufeatures v0.3.0
+   Compiling bytes-utils v0.1.4
+   Compiling rustls-webpki v0.103.16
+   Compiling futures-macro v0.3.33
+   Compiling zerocopy-derive v0.8.56
+   Compiling tracing-attributes v0.1.31
+   Compiling zerofrom-derive v0.1.7
+   Compiling yoke-derive v0.8.2
+   Compiling zerovec-derive v0.11.3
+   Compiling futures-util v0.3.33
+   Compiling thiserror v2.0.21
+   Compiling tracing v0.1.44
+   Compiling zerofrom v0.1.8
+   Compiling regex v1.13.1
+   Compiling zerocopy v0.8.56
+   Compiling rustls v0.23.46
+   Compiling aws-smithy-runtime-api-macros v1.2.0
+   Compiling yoke v0.8.3
+   Compiling bytemuck_derive v1.12.0
+   Compiling serde v1.0.229
+   Compiling webpki-roots v1.0.11
+   Compiling try-lock v0.2.5
+   Compiling tower-service v0.3.3
+   Compiling atomic-waker v1.1.2
+   Compiling want v0.3.1
+   Compiling httparse v1.10.1
+   Compiling zerovec v0.11.6
+   Compiling zerotrie v0.2.4
+   Compiling async-trait v0.1.91
+   Compiling ipnet v2.12.1
+   Compiling bytemuck v1.25.2
+   Compiling polyval v0.6.2
+   Compiling tinystr v0.8.3
+   Compiling potential_utf v0.1.5
+   Compiling icu_locale_core v2.2.0
+   Compiling icu_collections v2.2.0
+   Compiling sha2 v0.11.0
+   Compiling aead v0.5.2
+   Compiling sync_wrapper v1.0.2
+   Compiling tower-layer v0.3.3
+   Compiling password-hash v0.5.0
+   Compiling ghash v0.5.1
+   Compiling poly1305 v0.8.0
+   Compiling ctr v0.9.2
+   Compiling aes v0.8.4
+   Compiling tokio-util v0.7.19
+   Compiling aws-smithy-async v1.3.1
+   Compiling tower v0.5.3
+   Compiling chacha20 v0.9.1
+   Compiling blake2 v0.10.6
+   Compiling uuid v1.24.0
+   Compiling tinyvec_macros v0.1.1
+   Compiling icu_provider v2.2.0
+   Compiling semver v1.0.28
+   Compiling argon2 v0.5.3
+   Compiling icu_properties v2.2.0
+   Compiling icu_normalizer v2.2.0
+   Compiling aws-smithy-types v1.9.1
+   Compiling h2 v0.4.20
+   Compiling rustc_version v0.4.1
+   Compiling tinyvec v1.12.0
+   Compiling chacha20poly1305 v0.10.1
+   Compiling tokio-rustls v0.26.4
+   Compiling aes-gcm v0.10.3
+   Compiling thiserror-impl v1.0.69
+   Compiling ppv-lite86 v0.2.21
+   Compiling aws-smithy-runtime-api v1.19.2
+   Compiling hmac v0.12.1
+   Compiling sha2 v0.10.9
+   Compiling hmac v0.13.0
+   Compiling rand_chacha v0.9.0
+   Compiling rand_chacha v0.3.1
+   Compiling core-foundation v0.10.1
+   Compiling rand v0.9.5
+   Compiling idna_adapter v1.2.2
+   Compiling rand v0.8.7
+   Compiling security-framework-sys v2.17.0
+   Compiling thiserror v1.0.69
+   Compiling chacha20 v0.10.1
+   Compiling simd-adler32 v0.3.10
+   Compiling idna v1.1.0
+   Compiling security-framework v3.7.0
+   Compiling scopeguard v1.2.0
+   Compiling enum-as-inner v0.6.1
+   Compiling lock_api v0.4.14
+   Compiling rand v0.10.2
+   Compiling url v2.5.9
+   Compiling rand_distr v0.5.1
+   Compiling aikoql-kernel v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/metric-planning/crates/kernel)
+   Compiling parking_lot_core v0.9.12
+   Compiling hyper v1.11.0
+   Compiling half v2.7.1
+   Compiling num-complex v0.4.6
+   Compiling darling_core v0.23.0
+   Compiling rustls-native-certs v0.8.5
+   Compiling adler2 v2.0.1
+   Compiling pulp-wasm-simd-flag v0.1.1
+   Compiling unicode-segmentation v1.13.3
+   Compiling reborrow v0.5.5
+   Compiling nom v7.1.3
+   Compiling pulp v0.22.3
+   Compiling dyn-stack v0.13.2
+   Compiling miniz_oxide v0.8.9
+   Compiling parking_lot v0.12.5
+   Compiling sysctl v0.6.0
+   Compiling hyper-util v0.1.20
+   Compiling aws-smithy-schema v1.1.2
+   Compiling darling_core v0.20.11
+   Compiling itertools v0.14.0
+   Compiling raw-cpuid v11.6.0
+   Compiling zlib-rs v0.6.8
+   Compiling rustix v1.1.4
+   Compiling darling_macro v0.23.0
+   Compiling hyper-rustls v0.27.9
+   Compiling darling v0.23.0
+   Compiling unicode-normalization v0.1.25
+   Compiling unicode-properties v0.1.4
+   Compiling hex v0.4.3
+   Compiling unicode-bidi v0.3.18
+   Compiling tiny-keccak v2.0.2
+   Compiling md-5 v0.11.0
+   Compiling ahash v0.8.12
+   Compiling tempfile v3.27.0
+   Compiling zstd-sys v2.1.2+zstd.1.5.7
+   Compiling const-random-macro v0.1.16
+   Compiling aws-credential-types v1.3.1
+   Compiling stringprep v0.1.5
+   Compiling aws-smithy-http v0.64.3
+   Compiling darling_macro v0.20.11
+   Compiling aws-types v1.7.0
+   Compiling memmap2 v0.9.11
+   Compiling bit-vec v0.8.0
+   Compiling tantivy-common v0.27.0
+   Compiling const-random v0.1.18
+   Compiling darling v0.20.11
+   Compiling bit-set v0.8.0
+   Compiling zstd-safe v8.2.0
+   Compiling aws-smithy-http-client v1.5.2
+   Compiling aws-smithy-observability v0.3.0
+   Compiling macro_magic_core_macros v0.5.1
+   Compiling derive-syn-parse v0.2.0
+   Compiling monostate-impl v0.1.18
+   Compiling block-padding v0.4.2
+   Compiling bumpalo v3.20.3
+   Compiling base64 v0.13.1
+   Compiling macro_rules_attribute v0.2.3
+   Compiling derive_builder_core v0.20.2
+   Compiling gemm-common v0.19.0
+   Compiling zopfli v0.8.4
+   Compiling monostate v0.1.18
+   Compiling inout v0.2.5
+   Compiling spm_precompiled v0.1.4
+   Compiling macro_magic_core v0.5.1
+   Compiling gemm-f32 v0.19.0
+   Compiling zstd v0.14.3
+   Compiling nix v0.31.3
+   Compiling esaxx-rs v0.1.10
+   Compiling derive_builder_macro v0.20.2
+   Compiling prettyplease v0.2.37
+   Compiling aws-sigv4 v1.6.4
+   Compiling tower-http v0.6.11
+   Compiling derive_builder v0.20.2
+   Compiling flate2 v1.1.9
+   Compiling futures-executor v0.3.33
+   Compiling castaway v0.2.4
+   Compiling unicode-normalization-alignments v0.1.12
+   Compiling unicode_categories v0.1.1
+   Compiling typed-path v0.13.0
+   Compiling static_assertions v1.1.0
+   Compiling allocator-api2 v0.2.21
+   Compiling tantivy-stacker v0.27.0
+   Compiling compact_str v0.9.1
+   Compiling hashbrown v0.16.1
+   Compiling bon-macros v3.9.3
+   Compiling gemm-f16 v0.19.0
+   Compiling zip v9.1.3
+   Compiling macro_magic_macros v0.5.1
+   Compiling tantivy-sstable v0.27.0
+   Compiling gemm-c64 v0.19.0
+   Compiling gemm-f64 v0.19.0
+   Compiling aws-smithy-runtime v1.16.2
+   Compiling gemm-c32 v0.19.0
+   Compiling cipher v0.5.2
+   Compiling fancy-regex v0.17.0
+   Compiling rayon-cond v0.4.0
+   Compiling aws-smithy-json v0.65.1
+   Compiling tree-sitter-language v0.1.7
+   Compiling prefix-trie v0.8.4
+   Compiling dary_heap v0.3.9
+   Compiling aws-runtime v1.10.2
+   Compiling opentelemetry v0.33.1
+   Compiling typetag-impl v0.2.23
+   Compiling ordered-float v5.3.0
+   Compiling num_cpus v1.17.0
+   Compiling objc2-core-foundation v0.3.2
+   Compiling encoding_rs v0.8.35
+   Compiling data-encoding v2.11.1
+   Compiling daachorse v3.0.3
+   Compiling regex-lite v0.1.9
+   Compiling fallible-iterator v0.2.0
+   Compiling lazy_static v1.5.0
+   Compiling unicode-width v0.2.2
+   Compiling tap v1.0.1
+   Compiling siphasher v1.0.3
+   Compiling tantivy-columnar v0.27.0
+   Compiling wyz v0.5.1
+   Compiling phf_shared v0.13.1
+   Compiling console v0.15.11
+   Compiling typetag v0.2.23
+   Compiling postgres-protocol v0.6.12
+   Compiling tokenizers v0.23.2
+   Compiling objc2-system-configuration v0.3.2
+   Compiling hickory-proto v0.26.3
+   Compiling bon v3.9.3
+   Compiling tantivy-query-grammar v0.27.0
+   Compiling gemm v0.19.0
+   Compiling safetensors v0.8.0
+   Compiling accelerate-src v0.3.2
+   Compiling radium v0.7.0
+   Compiling fs4 v0.13.1
+   Compiling convert_case v0.10.0
+   Compiling float8 v0.7.0
+   Compiling rustc_version_runtime v0.3.0
+   Compiling serde-tuple-vec-map v1.0.1
+   Compiling tantivy-tokenizer-api v0.7.0
+   Compiling sketches-ddsketch v0.4.1
+   Compiling webpki-roots v0.26.11
+   Compiling measure_time v0.9.0
+   Compiling number_prefix v0.4.0
+   Compiling xmlparser v0.13.6
+   Compiling tagptr v0.2.0
+   Compiling option-ext v0.2.0
+   Compiling funty v2.0.0
+   Compiling alloc-no-stdlib v2.0.4
+   Compiling dirs-sys v0.5.0
+   Compiling alloc-stdlib v0.2.4
+   Compiling aws-smithy-xml v0.64.1
+   Compiling tantivy v0.27.0
+   Compiling hickory-net v0.26.3
+   Compiling moka v0.12.15
+   Compiling bitvec v1.1.1
+   Compiling derive_more-impl v2.1.1
+   Compiling indicatif v0.17.11
+   Compiling ureq v2.12.1
+   Compiling prost-derive v0.14.4
+   Compiling tree-sitter v0.25.10
+   Compiling onig_sys v69.9.3
+   Compiling whoami v2.1.2
+   Compiling postgres-types v0.2.14
+   Compiling phf v0.13.1
+   Compiling macro_magic v0.5.1
+   Compiling aikoql-storage-v2 v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/metric-planning/crates/storage/aikoql-v2)
+   Compiling fast-hnsw v1.0.1
+   Compiling serde_with_macros v3.21.0
+   Compiling candle-core v0.11.1
+   Compiling serde_urlencoded v0.7.1
+   Compiling typed-builder-macro v0.22.0
+   Compiling iana-time-zone v0.1.65
+   Compiling itertools v0.11.0
+   Compiling serde_bytes v0.11.19
+   Compiling urlencoding v2.1.3
+   Compiling resolv-conf v0.7.6
+   Compiling cpubits v0.1.1
+   Compiling mime v0.3.17
+   Compiling serde_with v3.21.0
+   Compiling aes v0.9.3
+   Compiling hickory-resolver v0.26.2
+   Compiling reqwest v0.12.28
+   Compiling aws-smithy-query v0.64.0
+   Compiling typed-builder v0.22.0
+   Compiling rayon-cond v0.3.0
+   Compiling bson v2.15.0
+   Compiling chrono v0.4.45
+   Compiling prost v0.14.4
+   Compiling mongodb-internal-macros v3.8.0
+   Compiling tokio-postgres v0.7.18
+   Compiling libsqlite3-sys v0.39.1
+   Compiling onig v6.5.3
+   Compiling derive_more v2.1.1
+   Compiling brotli-decompressor v5.0.3
+   Compiling dirs v6.0.0
+   Compiling sharded-slab v0.1.7
+   Compiling opentelemetry_sdk v0.33.1
+   Compiling cbc v0.2.1
+   Compiling ecb v0.2.1
+   Compiling futures v0.3.33
+   Compiling reqwest v0.13.5
+   Compiling fancy-regex v0.19.2
+   Compiling serde_spanned v0.6.9
+   Compiling tracing-serde v0.2.0
+   Compiling toml_datetime v0.6.11
+   Compiling serde_plain v1.0.2
+   Compiling matchers v0.2.0
+   Compiling derive-where v1.6.1
+   Compiling sha1 v0.11.0
+   Compiling pbkdf2 v0.13.0
+   Compiling tracing-log v0.2.0
+   Compiling nom v8.0.0
+   Compiling hashlink v0.12.2
+   Compiling itertools v0.12.1
+   Compiling candle-nn v0.11.1
+   Compiling thread_local v1.1.10
+   Compiling nu-ansi-term v0.50.3
+   Compiling weezl v0.2.1
+   Compiling winnow v0.7.15
+   Compiling streaming-iterator v0.1.9
+   Compiling take_mut v0.2.2
+   Compiling rangemap v1.7.1
+   Compiling fallible-iterator v0.3.0
+   Compiling fallible-streaming-iterator v0.1.9
+   Compiling toml_write v0.1.2
+   Compiling candle-transformers v0.11.1
+   Compiling rusqlite v0.41.1
+   Compiling mongodb v3.8.0
+   Compiling tokenizers v0.20.4
+   Compiling toml_edit v0.22.27
+   Compiling lopdf v0.46.0
+   Compiling aikoql-vector v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/metric-planning/crates/engines/vector)
+   Compiling tracing-subscriber v0.3.23
+   Compiling opentelemetry-http v0.33.1
+   Compiling aikoql-scheduler v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/metric-planning/crates/engines/scheduler)
+   Compiling opentelemetry-proto v0.33.1
+   Compiling hf-hub v0.4.3
+   Compiling postgres v0.19.14
+   Compiling tree-sitter-python v0.25.0
+   Compiling tree-sitter-typescript v0.23.2
+   Compiling tree-sitter-java v0.23.5
+   Compiling aws-sdk-sts v1.124.0
+   Compiling aws-sdk-sso v1.119.0
+   Compiling aws-sdk-ssooidc v1.121.0
+   Compiling aikoql-compiler v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/metric-planning/crates/compiler)
+   Compiling sha1 v0.10.7
+   Compiling httpdate v1.0.3
+   Compiling aikoql-runtime v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/metric-planning/crates/runtime)
+   Compiling opentelemetry-otlp v0.33.1
+   Compiling aws-config v1.13.0
+   Compiling aikoql-postgres v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/metric-planning/crates/providers/postgres)
+   Compiling tracing-opentelemetry v0.34.0
+   Compiling toml v0.8.23
+   Compiling aikoql-ingestion v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/metric-planning/crates/ingestion)
+   Compiling aikoql-sqlite v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/metric-planning/crates/providers/sqlite)
+   Compiling aikoql-clickhouse v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/metric-planning/crates/providers/clickhouse)
+   Compiling aikoql-neo4j v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/metric-planning/crates/providers/neo4j)
+   Compiling aws-sdk-kms v1.129.0
+   Compiling aikoql-graph v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/metric-planning/crates/engines/graph)
+   Compiling aikoql-native v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/metric-planning/crates/protocol/native)
+   Compiling aikoql-semantic v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/metric-planning/crates/engines/semantic)
+   Compiling aikoql-mongodb v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/metric-planning/crates/providers/mongodb)
+   Compiling aikoql v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/metric-planning/crates/services/api/mcp)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 52.84s
+     Running unittests src/main.rs (target/debug/deps/aikoql-dbcfa0722a2eb9f2)
+
+running 1 test
+test sources::checks::tests::a_date_property_takes_a_date_column ... FAILED
+
+failures:
+
+---- sources::checks::tests::a_date_property_takes_a_date_column stdout ----
+
+thread 'sources::checks::tests::a_date_property_takes_a_date_column' (41434173) panicked at crates/services/api/mcp/src/sources/checks.rs:812:9:
+assertion `left == right` failed
+  left: Fits
+ right: Breaks
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    sources::checks::tests::a_date_property_takes_a_date_column
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 844 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=1

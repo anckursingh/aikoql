@@ -2433,6 +2433,78 @@ fn t06x_transact_cardinality_inbound_across_batch() {
     assert!(matches!(err, KError::InvalidObject(_)));
 }
 
+/// PR 11: `N:1` is a reference. Many sources may share one target (unlike 1:1 and 1:N, which
+/// keep a target to one source), and a source holds at most one edge of it, on both write paths.
+#[test]
+fn t06w_cardinality_n_to_1_is_a_reference() {
+    use std::collections::BTreeMap;
+    let (k, _c) = mk();
+    let class = |n: &str| ClassDef {
+        name: n.into(),
+        ..Default::default()
+    };
+    let mut relationships = BTreeMap::new();
+    relationships.insert(
+        ("placedBy".into(), Some("Order".into())),
+        RelDef {
+            name: "placedBy".into(),
+            domain: Some("Order".into()),
+            range: Some("Customer".into()),
+            cardinality: Some(Cardinality::ManyToOne),
+            ..Default::default()
+        },
+    );
+    k.register_ontology(
+        OntologyRegistry::new(OntologyDef {
+            namespace: "test".into(),
+            version: "1".into(),
+            classes: BTreeMap::from([
+                ("Order".into(), class("Order")),
+                ("Customer".into(), class("Customer")),
+            ]),
+            relationships,
+            ..Default::default()
+        })
+        .expect("valid ontology"),
+    );
+    let ann = k
+        .remember(RememberRequest::create(alice(), meta("Customer")))
+        .unwrap()
+        .koid;
+    let bob = k
+        .remember(RememberRequest::create(alice(), meta("Customer")))
+        .unwrap()
+        .koid;
+    let order = |targets: &[KOID]| {
+        let mut r = RememberRequest::create(alice(), meta("Order"));
+        r.referential_policy = ReferentialPolicy::Enforced;
+        for t in targets {
+            r.relationships.push(RelationshipRef {
+                rel_type: "placedBy".into(),
+                target: *t,
+                direction: Direction::Outbound,
+            });
+        }
+        r
+    };
+    // two orders of one customer: allowed, on both paths
+    assert!(k.remember(order(&[ann])).is_ok());
+    assert!(k.remember(order(&[ann])).is_ok());
+    assert!(k
+        .transact(vec![
+            TransactionOp::new(alice(), order(&[bob])),
+            TransactionOp::new(alice(), order(&[bob])),
+        ])
+        .is_ok());
+    // one order placed by two customers: refused, on both paths
+    let err = k.remember(order(&[ann, bob])).unwrap_err();
+    assert!(matches!(err, KError::InvalidObject(_)), "{err:?}");
+    let err = k
+        .transact(vec![TransactionOp::new(alice(), order(&[ann, bob]))])
+        .unwrap_err();
+    assert!(matches!(err, KError::InvalidObject(_)), "{err:?}");
+}
+
 #[test]
 fn t06y_transact_range_check_within_batch() {
     use std::collections::BTreeMap;

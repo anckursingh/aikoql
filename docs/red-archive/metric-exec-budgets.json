@@ -1,0 +1,9 @@
+{
+  "id": "metric-exec-budgets",
+  "pre_fix_commit": "c3846ca8",
+  "command": "bash -c CARGO_INCREMENTAL=0 cargo test -q -p aikoql-kernel --test metric_exec",
+  "captured_at": "2026-12-12T03:31:47Z",
+  "captured_head": "c3846ca8ce04e33d686437e87e9ff2371dcb6224",
+  "exit_code": 101,
+  "note": "GREEN: Limits gains max_rows_per_group, max_groups, max_bytes and deadline_ms, each a typed refusal (GroupRows/Groups/Bytes/Deadline) at limit+1; Limits::lower merges per field so a question only lowers. run() takes a Context (zones, limits, clock) and returns Usage. Rows keep only projected props and followed edges; Prepared::keeps drops filtered rows before grouping (mutation-checked: without it the Feb-only month question opens a January group and is refused); bytes are encoded lengths charged when rows, group keys, join targets and rate rows are stored; the deadline is timed on the injected clock (monotonic by default) and checked per chunk, per join-target read and per group. rows_the_window_drops_are_never_grouped_or_held and usage_counts_the_rows_read passed at RED (limits unenforced / rows already counted)."
+}

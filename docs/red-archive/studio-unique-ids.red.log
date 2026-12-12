@@ -1,0 +1,22 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.22s
+     Running unittests src/main.rs (target/debug/deps/aikoql-dbcfa0722a2eb9f2)
+
+running 1 test
+test studio::tests::every_element_id_on_the_page_is_unique ... FAILED
+
+failures:
+
+---- studio::tests::every_element_id_on_the_page_is_unique stdout ----
+
+thread 'studio::tests::every_element_id_on_the_page_is_unique' (44720007) panicked at crates/services/api/mcp/src/studio.rs:1404:9:
+ids used more than once: ["ask-result"]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    studio::tests::every_element_id_on_the_page_is_unique
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 874 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

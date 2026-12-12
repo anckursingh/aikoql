@@ -5,7 +5,8 @@
 mod ontology_shop;
 use aikoql_kernel::knowledge::metric::{AggFunc, ArithOp, Literal};
 use aikoql_kernel::{
-    Aggregation, DefinitionStatus, DimensionDef, MetricDef, MetricExpr, OntologyDef, SemanticRef,
+    Aggregation, DefinitionStatus, DimensionDef, MetricDef, MetricExpr, OntologyDef, PeriodValue,
+    SemanticRef, TimeSemantics,
 };
 use ontology_shop::*;
 
@@ -27,7 +28,11 @@ fn with_date() -> OntologyDef {
     class(
         &mut def,
         "Account",
-        &[("balance", "Int"), ("as_of", "DateTime")],
+        &[
+            ("account_id", "Text"),
+            ("balance", "Int"),
+            ("as_of", "DateTime"),
+        ],
     );
     def.dimensions.push(DimensionDef {
         id: "date".into(),
@@ -45,6 +50,8 @@ fn with_date() -> OntologyDef {
         agg(AggFunc::Sum, prop("Account", "balance")),
         Aggregation::SemiAdditive {
             non_additive_over: vec!["date".into()],
+            period_value: PeriodValue::LastInPeriod,
+            entity: pref("Account", "account_id"),
         },
     );
     balance.grain = vec![
@@ -270,4 +277,57 @@ fn derived_metrics_combine_one_grain() {
         "{:?}",
         on(&def, i)
     );
+}
+
+// ---- C7: semi-additive over the metric's own time ----------------------------------------------
+
+fn balance_over_time() -> MetricDef {
+    let mut m = metric(
+        "closing",
+        agg(AggFunc::Sum, prop("Account", "balance")),
+        Aggregation::SemiAdditive {
+            non_additive_over: vec!["time".into()],
+            period_value: PeriodValue::CarryForward,
+            entity: pref("Account", "account_id"),
+        },
+    );
+    m.grain = vec![SemanticRef::Class("Account".into())];
+    m.dimensions = vec![];
+    m.time = Some(TimeSemantics {
+        time: pref("Account", "as_of"),
+        timezone: "UTC".into(),
+    });
+    m
+}
+
+#[test]
+fn semi_additive_over_time_needs_the_metric_s_time_and_an_entity_of_its_grain() {
+    let (def, i) = with(balance_over_time());
+    assert_eq!(on(&def, i), Vec::<String>::new(), "time is not a dimension");
+
+    let mut no_time = balance_over_time();
+    no_time.time = None;
+    let (def, i) = with(no_time);
+    assert!(
+        on(&def, i).contains(&"ONT-METRIC-008".into()),
+        "{:?}",
+        on(&def, i)
+    );
+
+    for entity in [
+        pref("Order", "amount"),
+        pref("Account", "nowhere"),
+        SemanticRef::Class("Account".into()),
+    ] {
+        let mut m = balance_over_time();
+        if let Some(Aggregation::SemiAdditive { entity: e, .. }) = &mut m.aggregation {
+            *e = entity.clone();
+        }
+        let (def, i) = with(m);
+        assert!(
+            on(&def, i).contains(&"ONT-METRIC-008".into()),
+            "{entity:?}: {:?}",
+            on(&def, i)
+        );
+    }
 }

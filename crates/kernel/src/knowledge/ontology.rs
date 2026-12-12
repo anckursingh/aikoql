@@ -97,6 +97,8 @@ pub type RelKey = (String, Option<String>);
 pub enum Cardinality {
     OneToOne,
     OneToMany,
+    /// Each source has at most one target; many sources may share it (a reference).
+    ManyToOne,
     ManyToMany,
 }
 
@@ -105,6 +107,7 @@ impl Cardinality {
         match s {
             "1:1" => Some(Cardinality::OneToOne),
             "1:N" => Some(Cardinality::OneToMany),
+            "N:1" => Some(Cardinality::ManyToOne),
             "N:M" => Some(Cardinality::ManyToMany),
             _ => None,
         }
@@ -114,6 +117,7 @@ impl Cardinality {
         match self {
             Cardinality::OneToOne => "1:1",
             Cardinality::OneToMany => "1:N",
+            Cardinality::ManyToOne => "N:1",
             Cardinality::ManyToMany => "N:M",
         }
     }
@@ -154,7 +158,7 @@ pub struct RelDef {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PropertyDef {
     pub name: String,
-    /// aikoql value type: "Text", "Int", "Float", "Bool", "DateTime", "Json".
+    /// aikoql value type: "Text", "Int", "Float", "Bool", "DateTime", "Date", "Json".
     pub value_type: String,
     pub required: bool,
     /// When `true`, a Null value is accepted for this property.
@@ -164,6 +168,9 @@ pub struct PropertyDef {
     pub unit: Option<String>,
     /// The ISO 4217 code of a money amount; amounts in two currencies never mix.
     pub currency: Option<String>,
+    /// A sibling Text property holding each row's ISO 4217 code, for a table of amounts in
+    /// several currencies. Never set together with `currency`.
+    pub currency_property: Option<String>,
     /// `(precision, scale)` when the value is a decimal of that exact shape.
     pub decimal: Option<(u32, u32)>,
     /// Keys this server does not know, kept as stored so a save never drops them.
@@ -197,6 +204,19 @@ pub struct MappingEntry {
     pub asserts: Vec<AssertDef>,
     /// Keys this server does not know, kept as stored so a save never drops them.
     pub extra: Extra,
+}
+
+impl MappingEntry {
+    /// Canonical property → the stored column it is read from, for the properties this mapping
+    /// renames. Several columns may map to one name: the first in column order is read.
+    pub fn physical_columns(&self) -> BTreeMap<String, String> {
+        let mut out = BTreeMap::new();
+        for (physical, canonical) in &self.property_map {
+            out.entry(canonical.clone())
+                .or_insert_with(|| physical.clone());
+        }
+        out
+    }
 }
 
 /// "Each row of this container is a claim about the `class` entity named by
@@ -353,6 +373,7 @@ const PROP_KEYS: &[&str] = &[
     "nullable",
     "unit",
     "currency",
+    "currency_property",
     "precision",
     "scale",
 ];
@@ -705,6 +726,9 @@ impl OntologyDef {
             if let Some(c) = &pd.currency {
                 pm.insert("currency".into(), Value::Text(c.clone()));
             }
+            if let Some(c) = &pd.currency_property {
+                pm.insert("currency_property".into(), Value::Text(c.clone()));
+            }
             if let Some((p, sc)) = pd.decimal {
                 pm.insert("precision".into(), Value::Int(i64::from(p)));
                 pm.insert("scale".into(), Value::Int(i64::from(sc)));
@@ -849,7 +873,7 @@ impl OntologyDef {
                 None => None,
                 Some(c) => Some(Cardinality::from_str(&c).ok_or_else(|| {
                     KError::InvalidObject(format!(
-                        "{what} cardinality: expected one of 1:1, 1:N, N:M"
+                        "{what} cardinality: expected one of 1:1, 1:N, N:1, N:M"
                     ))
                 })?),
             };
@@ -890,6 +914,12 @@ impl OntologyDef {
             let nullable = opt_bool(pm, "nullable", &what)?.unwrap_or(false);
             let unit = opt_text(pm, "unit", &what)?;
             let currency = opt_text(pm, "currency", &what)?;
+            let currency_property = opt_text(pm, "currency_property", &what)?;
+            if currency.is_some() && currency_property.is_some() {
+                return Err(KError::InvalidObject(format!(
+                    "{what}: an amount has either a fixed currency or a currency_property, not both"
+                )));
+            }
             let decimal = match (
                 opt_u32(pm, "precision", &what)?,
                 opt_u32(pm, "scale", &what)?,
@@ -916,6 +946,7 @@ impl OntologyDef {
                     nullable,
                     unit,
                     currency,
+                    currency_property,
                     decimal,
                     extra: Extra::unknown(pm, PROP_KEYS),
                 },
@@ -2247,6 +2278,28 @@ mod tests {
         assert_eq!(Cardinality::OneToOne.as_str(), "1:1");
         assert_eq!(Cardinality::OneToMany.as_str(), "1:N");
         assert_eq!(Cardinality::ManyToMany.as_str(), "N:M");
+    }
+
+    /// PR 11: a reference (many sources, one target each) is `N:1`, and it round-trips through
+    /// the stored form.
+    #[test]
+    fn edge_cardinality_many_to_one_round_trips() {
+        assert_eq!(Cardinality::from_str("N:1"), Some(Cardinality::ManyToOne));
+        assert_eq!(Cardinality::ManyToOne.as_str(), "N:1");
+        let mut def = OntologyDef {
+            namespace: "t".into(),
+            version: "1".into(),
+            ..Default::default()
+        };
+        def.insert_relationship(RelDef {
+            name: "placed_by".into(),
+            domain: Some("Order".into()),
+            range: Some("Customer".into()),
+            cardinality: Some(Cardinality::ManyToOne),
+            ..Default::default()
+        });
+        let back = OntologyDef::decode(&def.to_property_map()).expect("decodes");
+        assert_eq!(back.relationships, def.relationships);
     }
 
     #[test]

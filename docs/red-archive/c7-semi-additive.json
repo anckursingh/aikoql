@@ -1,0 +1,9 @@
+{
+  "id": "c7-semi-additive",
+  "pre_fix_commit": "62c5153880775c5f459d1c780e3873f102ce7c9d",
+  "command": "bash -c CARGO_INCREMENTAL=0 cargo test -q --no-fail-fast -p aikoql-kernel --test metric_exec --test metric_plan --test ontology_metric_grain --test ontology_definitions_codec",
+  "captured_at": "2026-12-12T08:34:00Z",
+  "captured_head": "62c5153880775c5f459d1c780e3873f102ce7c9d",
+  "exit_code": 101,
+  "note": "GREEN: Aggregation::SemiAdditive gains period_value (last_in_period | carry_forward, required) and entity (a property of the one class in the grain); non_additive_over may name `time`, the metric's own time (ONT-METRIC-008 when the metric has none or the entity is wrong). A Date-typed metric time is accepted and bucketed without a zone shift (bucket, time_bucket, local_day). The planner reads the entity column (so hidden() covers it), refuses hour on a date, and refuses a semi-additive window that is not whole buckets as dates. The executor picks per (entity, bucket) with a sorted two-pointer scan, applies the question's filters after the pick, treats the window as a bucket selector (carry_forward still reads rows before it), errors SemiAdditiveTie/SemiAdditiveEntity naming Class.property only, and supported() (shared by answerable and run) refuses semi-additive over a dimension, under a derived metric, or with convert_currency. The RED's malformed codec cases were refused by the stub for the wrong reason (unknown keys); GREEN refuses them for the stated reason. a_window_on_a_date_timed_metric_keeps_its_first_day was added at GREEN after a surviving mutant (time_bucket on a Date)."
+}

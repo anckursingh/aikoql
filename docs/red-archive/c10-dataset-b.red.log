@@ -1,0 +1,82 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.63s
+     Running tests/dataset_b.rs (target/debug/deps/dataset_b-18ac3b80462dc891)
+
+running 10 tests
+test a_category_name_is_one_of_the_planners ... ok
+test nullable_merges_to_nullable_when_any_class_says_so ... ok
+test the_files_are_the_reviewed_ones ... ok
+test the_ontology_decodes_with_no_error_diagnostic ... ok
+test every_unanswerable_question_names_exactly_its_categories ... ok
+test answerability_has_f1_one_and_no_false_answerable ... ok
+test the_translator_refuses_rather_than_drops ... ok
+test every_error_question_ends_in_its_code_naming_what_failed_and_echoing_no_value ... FAILED
+test every_answerable_question_matches_the_expected_answer_exactly ... FAILED
+test answers_and_plans_do_not_depend_on_the_order_rows_were_loaded ... ok
+
+failures:
+
+---- every_error_question_ends_in_its_code_naming_what_failed_and_echoing_no_value stdout ----
+
+thread 'every_error_question_ends_in_its_code_naming_what_failed_and_echoing_no_value' (43636869) panicked at crates/runtime/tests/dataset_b.rs:770:5:
+E04: does not name "EUR to USD closing 2025-12-31": rate table FxRate cannot convert EUR to USD closing on 2025-12-31: no rate in effect on that date
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- every_answerable_question_matches_the_expected_answer_exactly stdout ----
+
+thread 'every_answerable_question_matches_the_expected_answer_exactly' (43636868) panicked at crates/runtime/tests/dataset_b.rs:691:5:
+6 of 18 wrong:
+Q01: got ([({}, "5334.817731", Some(15))], Some({"F1", "F2", "F3", "F4", "F5"}))
+   want ([({}, "5334.817731", Some(14))], Some({"F1", "F2", "F3", "F4", "F5"}))
+Q02: got ([({"region": "EU"}, "1966.45725", Some(4)), ({"region": "IN"}, "2229.360481", Some(7)), ({"region": "US"}, "1139", Some(4))], Some({"F1", "F2", "F3", "F4", "F5"}))
+   want ([({"region": "EU"}, "1966.45725", Some(4)), ({"region": "IN"}, "2229.360481", Some(6)), ({"region": "US"}, "1139", Some(4))], Some({"F1", "F2", "F3", "F4", "F5"}))
+Q03: got ([({"time": "2026-01-01"}, "829.932731", Some(8)), ({"time": "2026-02-01"}, "1707.885", Some(3)), ({"time": "2026-03-01"}, "2797", Some(4))], Some({"F1", "F2", "F3", "F4", "F5"}))
+   want ([({"time": "2026-01-01"}, "829.932731", Some(8)), ({"time": "2026-02-01"}, "1707.885", Some(3)), ({"time": "2026-03-01"}, "2797", Some(3))], Some({"F1", "F2", "F3", "F4", "F5"}))
+Q04: got ([({"region": "EU", "time": "2026-01-01"}, "347.58225", Some(2)), ({"region": "EU", "time": "2026-02-01"}, "1618.875", Some(1)), ({"region": "EU", "time": "2026-03-01"}, "0", Some(1)), ({"region": "IN", "time": "2026-01-01"}, "432.360481", Some(5)), ({"region": "IN", "time": "2026-03-01"}, "1797", Some(2)), ({"region": "US", "time": "2026-01-01"}, "49.99", Some(1)), ({"region": "US", "time": "2026-02-01"}, "89.01", Some(2)), ({"region": "US", "time": "2026-03-01"}, "1000", Some(1))], Some({"F1", "F2", "F3", "F4", "F5"}))
+   want ([({"region": "EU", "time": "2026-01-01"}, "347.58225", Some(2)), ({"region": "EU", "time": "2026-02-01"}, "1618.875", Some(1)), ({"region": "EU", "time": "2026-03-01"}, "0", Some(1)), ({"region": "IN", "time": "2026-01-01"}, "432.360481", Some(5)), ({"region": "IN", "time": "2026-03-01"}, "1797", Some(1)), ({"region": "US", "time": "2026-01-01"}, "49.99", Some(1)), ({"region": "US", "time": "2026-02-01"}, "89.01", Some(2)), ({"region": "US", "time": "2026-03-01"}, "1000", Some(1))], Some({"F1", "F2", "F3", "F4", "F5"}))
+Q14: got ([({}, "2229.360481", Some(7))], Some({"F4", "F5"}))
+   want ([({}, "2229.360481", Some(6))], Some({"F4", "F5"}))
+Q18: got ([({"segment": "retail"}, "10", None), ({"segment": "enterprise"}, "5", None)], None)
+   want ([({"segment": "enterprise"}, "5", None), ({"segment": "retail"}, "10", None)], None)
+
+
+failures:
+    every_answerable_question_matches_the_expected_answer_exactly
+    every_error_question_ends_in_its_code_naming_what_failed_and_echoing_no_value
+
+test result: FAILED. 8 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+
+error: test failed, to rerun pass `-p aikoql-runtime --test dataset_b`
+   Compiling aikoql-kernel v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/metric-planning/crates/kernel)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.58s
+     Running tests/metric_exec.rs (target/debug/deps/metric_exec-b082736983ad1f60)
+
+running 2 tests
+test a_groups_rows_are_the_rows_that_gave_a_value_and_a_group_of_nulls_is_still_listed ... FAILED
+test groups_come_in_value_order_with_nulls_last ... FAILED
+
+failures:
+
+---- a_groups_rows_are_the_rows_that_gave_a_value_and_a_group_of_nulls_is_still_listed stdout ----
+
+thread 'a_groups_rows_are_the_rows_that_gave_a_value_and_a_group_of_nulls_is_still_listed' (43637138) panicked at crates/kernel/tests/metric_exec.rs:2175:5:
+assertion `left == right` failed
+  left: [("Text(\"EU\")", 2), ("Text(\"IN\")", 1)]
+ right: [("Text(\"EU\")", 1), ("Text(\"IN\")", 0)]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- groups_come_in_value_order_with_nulls_last stdout ----
+
+thread 'groups_come_in_value_order_with_nulls_last' (43637139) panicked at crates/kernel/tests/metric_exec.rs:2139:5:
+assertion `left == right` failed
+  left: ["EU", "IN", "APAC", "null"]
+ right: ["APAC", "EU", "IN", "null"]
+
+
+failures:
+    a_groups_rows_are_the_rows_that_gave_a_value_and_a_group_of_nulls_is_still_listed
+    groups_come_in_value_order_with_nulls_last
+
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 60 filtered out; finished in 0.02s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test metric_exec`
+EXIT=101

@@ -2500,3 +2500,195 @@ mod tests {
         });
     }
 }
+
+/// A metric answered over really imported rows: the importer's type names, its stored column
+/// names and the edges it draws for a declared link are what the planner and executor read.
+#[cfg(test)]
+pub(crate) mod metric_over_imported_rows {
+    use super::*;
+    use crate::json;
+    use crate::sources::service::tool_sources_discover;
+    use crate::sources::testkit::*;
+    use crate::sources::with_test_sources;
+    use aikoql_kernel::knowledge::metric::AggFunc;
+    use aikoql_kernel::knowledge::metric_plan::{plan, Question};
+    use aikoql_kernel::metric_exec::{run, Context};
+    use aikoql_kernel::{
+        Aggregation, Cardinality, DefinitionStatus, DimensionDef, MetricDef, MetricExpr, OnEmpty,
+        OntologyDef, SemanticRef, TimeSemantics,
+    };
+
+    /// The owner's refinement of the generated ontology: the amount is a decimal named `total`
+    /// (its stored column stays `amount`), the order time a timestamp, the link N:1, and a
+    /// revenue metric sliced by the customer's region.
+    fn refine(def: &mut OntologyDef) {
+        let order = def.classes.get_mut("Order").expect("Order");
+        order.properties.retain(|p| p != "amount");
+        order.properties.push("total".into());
+        let mut total = def.property_defs["amount"].clone();
+        total.name = "total".into();
+        // a decimal is a Float with a declared precision and scale
+        total.value_type = "Float".into();
+        total.decimal = Some((12, 2));
+        def.property_defs.insert("total".into(), total);
+        def.property_defs.get_mut("placed_at").unwrap().value_type = "DateTime".into();
+        let orders = def
+            .mappings
+            .iter_mut()
+            .find(|m| m.physical_type == "crm:orders")
+            .unwrap();
+        orders.property_map.insert("amount".into(), "total".into());
+        for r in def.relationships.values_mut() {
+            r.cardinality = Some(Cardinality::ManyToOne);
+        }
+        def.dimensions.push(DimensionDef {
+            id: "region".into(),
+            name: "Region".into(),
+            aliases: vec![],
+            description: None,
+            property: SemanticRef::Property {
+                class: "Customer".into(),
+                property: "region".into(),
+            },
+            levels: vec![],
+            unit: None,
+            evidence_refs: vec![],
+            status: DefinitionStatus::Published,
+        });
+        def.metrics.push(MetricDef {
+            id: "revenue".into(),
+            name: "Revenue".into(),
+            aliases: vec![aikoql_kernel::TermAlias {
+                text: "income".into(),
+                locale: None,
+                preferred: false,
+                source: None,
+            }],
+            description: None,
+            expression: MetricExpr::Agg {
+                func: AggFunc::Sum,
+                arg: Box::new(MetricExpr::Property {
+                    class: "Order".into(),
+                    property: "total".into(),
+                }),
+                filter: None,
+            },
+            grain: vec![SemanticRef::Class("Order".into())],
+            dimensions: vec!["region".into()],
+            filters: vec![],
+            unit: None,
+            aggregation: Some(Aggregation::Additive),
+            time: Some(TimeSemantics {
+                time: SemanticRef::Property {
+                    class: "Order".into(),
+                    property: "placed_at".into(),
+                },
+                timezone: "UTC".into(),
+            }),
+            on_empty: Some(OnEmpty::Zero),
+            evidence_refs: vec![],
+            certification: None,
+            status: DefinitionStatus::Published,
+        });
+    }
+
+    /// Runs `f` on a store holding the imported orders and customers and the owner's refined,
+    /// published ontology: `revenue` (sum of Order.total, by `region`, timed on `placed_at`).
+    pub(crate) fn with_revenue(f: impl FnOnce(&Kernel)) {
+        let _serial = crate::http::ontology_serial();
+        let (k, db) = (kernel(), tmp_db("metric-import"));
+        make(
+            &db,
+            "CREATE TABLE customers (id TEXT PRIMARY KEY, region TEXT);
+             CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_ref TEXT, amount DECIMAL(12,2), placed_at TEXT);
+             INSERT INTO customers VALUES ('c1', 'EU'), ('c2', 'IN');
+             INSERT INTO orders VALUES
+               (1, 'c1', 100.25, '2026-01-10T12:00:00Z'),
+               (2, 'c2', 30.10, '2026-02-03T12:00:00Z'),
+               (3, NULL, 20, '2026-02-05T12:00:00Z'),
+               (4, 'nobody', 5.05, '2026-02-06T12:00:00Z');",
+        );
+        let src = sqlite_source("crm", None);
+        with_test_sources(vec![src], vec![("crm".into(), conn(&db))], || {
+            tool_sources_discover(&k, &json!({"source": "crm"}), "x").unwrap();
+            let args = json!({"sources": ["crm"], "preview": true, "relationships":
+                [{"name": "placed_by", "from": "crm.orders.customer_ref", "to": "crm.customers.id"}]});
+            let p = crate::sources::ontology::tool_sources_ontology(&k, &args, "x").unwrap();
+            let mut apply = args.clone();
+            apply["preview"] = json!(false);
+            apply["fingerprints"] = p["fingerprints"].clone();
+            crate::sources::ontology::tool_sources_ontology(&k, &apply, "x").unwrap();
+            for c in ["customers", "orders"] {
+                tool_sources_import(&k, &json!({"source": "crm", "containers": [c]}), "x").unwrap();
+            }
+            // the owner refines and saves it the way any edit is saved
+            let (ko, _) = crate::http::active_ontology_for(&k, None).unwrap();
+            let mut def = OntologyDef::from_ko(&ko).unwrap();
+            refine(&mut def);
+            let definition: serde_json::Map<String, J> = def
+                .to_property_map()
+                .iter()
+                .map(|(key, v)| (key.clone(), crate::helpers::value_to_json(v)))
+                .collect();
+            crate::tools::tool_save_ontology(
+                &k,
+                &json!({"subject": "admin", "roles": ["admin"], "definition": definition,
+                        "expected_version": ko.version}),
+            )
+            .expect("save the refined ontology");
+            f(&k);
+        });
+    }
+
+    #[test]
+    fn revenue_by_region_over_imported_rows_and_import_drawn_edges() {
+        with_revenue(|k| {
+            let (ko, _) = crate::http::active_ontology_for(k, None).unwrap();
+            let def = OntologyDef::from_ko(&ko).unwrap();
+
+            let answer = |group_by: &[&str]| {
+                let q = Question {
+                    metric: "revenue".into(),
+                    group_by: group_by.iter().map(|g| g.to_string()).collect(),
+                    ..Default::default()
+                };
+                let p = plan(&def, &q).unwrap_or_else(|e| panic!("{e:?}"));
+                let a = run(
+                    k,
+                    &crate::Subject::with_roles("admin", &["admin"]),
+                    None,
+                    &def,
+                    &p,
+                    &Context::default(),
+                )
+                .unwrap_or_else(|e| panic!("{e:?}"));
+                a.groups
+                    .iter()
+                    .map(|g| {
+                        let key: Vec<String> = g
+                            .key
+                            .iter()
+                            .map(|(_, v)| match v {
+                                aikoql_kernel::Value::Text(t) => t.clone(),
+                                aikoql_kernel::Value::Null => "null".into(),
+                                other => format!("{other:?}"),
+                            })
+                            .collect();
+                        (key.join("/"), g.value.to_string())
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let pairs = |xs: &[(&str, &str)]| {
+                xs.iter()
+                    .map(|(a, b)| (a.to_string(), b.to_string()))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(answer(&[]), pairs(&[("", "155.40")]));
+            // a missing reference and a dangling one both keep their fact under a null region
+            assert_eq!(
+                answer(&["region"]),
+                pairs(&[("EU", "100.25"), ("IN", "30.10"), ("null", "25.05")])
+            );
+        });
+    }
+}

@@ -1,0 +1,9 @@
+{
+  "id": "metric-executor",
+  "pre_fix_commit": "71f22064",
+  "command": "bash -c CARGO_INCREMENTAL=0 cargo test -q -p aikoql-kernel --test metric_exec",
+  "captured_at": "2026-12-12T03:05:08Z",
+  "captured_head": "71f2206419df3f5e58dbe779974e4a54aee1c57c",
+  "exit_code": 101,
+  "note": "GREEN: run() pins one snapshot, refuses on the plan's hidden columns before any read, reads as the caller pinned to the question's tenant (a caller scoped to another tenant is refused), follows outbound edges per join (none: absent; one: read once per query; several: ManyEdges), charges grain, join-target and rate rows to the rows-read limit before reading, turns question filters and the time window into metric filters so they type-check, buckets time with the shared metric_eval::bucket, and lists a group only when an aggregate counted a row (always when ungrouped). Added in GREEN: a_caller_scoped_to_one_tenant_may_not_name_another."
+}

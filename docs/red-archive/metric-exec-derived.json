@@ -1,0 +1,9 @@
+{
+  "id": "metric-exec-derived",
+  "pre_fix_commit": "5abae44e",
+  "command": "bash -c CARGO_INCREMENTAL=0 cargo test -q -p aikoql-kernel --test metric_exec",
+  "captured_at": "2026-12-12T07:06:12Z",
+  "captured_head": "5abae44e94a563a767ee0872c9bf5815257ec6a3",
+  "exit_code": 101,
+  "note": "GREEN: run() walks the plan tree. Every metric's digest is checked (a changed part refuses as Invalid); masks cover every base part's containers and a container with no mask refuses; question filters and the window go on each base part once. All parts share one snapshot, reader, timer and limits; a part's rows are released once it is evaluated (Usage.bytes is the peak). Derived groups are the union of the parts' groups with facts; a part with no facts in a group takes its own on_empty; no facts at all gives the derived on_empty; otherwise metric_eval::Prepared::combine evaluates the expression over the parts' values (zero divisor: null + warning). evaluate() on a derived metric stays a MetricReference error. Mutation-checked: a fresh snapshot per part makes aov 300.000000 instead of 50.000000. The RED commit's clippy nit (assert_eq with true) is fixed here."
+}

@@ -52,8 +52,36 @@ answer still succeeds.
 | AIKOQL1050 | a class was named through one of its terms | `compiler/src/resolve.rs` |
 | AIKOQL1051 | source columns were kept apart because a canonical name took theirs | `semantic_query.rs` |
 | AIKOQL1052 | a class was named through a deprecated term, such as the old name of a renamed class | `compiler/src/resolve.rs` |
-| AIKOQL1053 | the query named a metric or dimension: defined and checked, not computed yet | `semantic_query.rs` |
+| AIKOQL1053 | the query named a metric or dimension: MATCH reads classes; `metric_query` computes a metric | `semantic_query.rs` |
 | AIKOQL1054 | `mode: semantic` was asked for, but no ontology class covers the query, so it ran as written | `semantic_query.rs` (AIKOQL-003) |
+
+## Metric query codes
+
+The `code` of a `metric_query` or `metric_answerable` answer that is not `answered`. These are
+results, not errors: the call succeeds and `outcome` says what happened.
+
+| Code | Outcome | Meaning |
+|------|---------|---------|
+| unanswerable | refused | the question cannot be answered; `categories` lists every reason |
+| evidence_insufficient | refused | answering needs more than a limit allows (rows, groups, memory, time) |
+| unsupported | unsupported | the metric's shape is not run yet |
+| invalid_question | failed | a filter value does not fit its dimension, the window is inverted, a dimension repeats, the question lists more than 32 dimensions or 64 filters, or the tenant is not the caller's |
+| semi_additive_tie | failed | two rows of one entity share the latest time of a period |
+| semi_additive_entity_missing | failed | a row of a semi-additive metric has no entity |
+| fan_out | failed | a row holds several edges of a join: it would be counted twice |
+| scan_limit | failed | the question would examine more stored objects than the server's `[metric_query] max_index_entries` allows; the cap counts every tenant's objects, so the answer names no count, and a question cannot lower it |
+| stored_value_invalid | failed | a stored value does not fit its declared type |
+| overflow | failed | a result does not fit its type |
+| unknown_time_zone | failed | the metric's zone is not in the zone database |
+| currency_code_missing | failed | an amount has no currency code |
+| currency_code_invalid | failed | a currency code is not three upper-case letters |
+| rate_missing | failed | no rate converts the pair (on that date) |
+| rate_ambiguous | failed | more than one rate converts the pair (on that date) |
+| rate_unusable | failed | a rate row cannot be used |
+| internal | failed | the query could not be run |
+
+Answerability categories: concept_absent, unmapped, metric_undefined, relationship_missing,
+source_inaccessible, time_range_unsupported, ambiguous, evidence_insufficient.
 
 ## Envelope codes
 

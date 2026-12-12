@@ -1,0 +1,183 @@
+
+running 55 tests
+. 1/55
+a_date_has_no_hours --- FAILED
+a_hidden_entity_column_refuses_before_any_read --- FAILED
+...... 9/55
+a_plan_made_before_the_period_value_changed_is_invalid --- FAILED
+.. 12/55
+a_row_with_no_entity_is_an_error --- FAILED
+.... 17/55
+a_window_that_cuts_a_bucket_or_names_an_instant_is_unsupported --- FAILED
+. 19/55
+a_window_picks_buckets_and_still_carries_balances_set_before_it --- FAILED
+. 21/55
+an_account_counts_where_its_picked_row_puts_it --- FAILED
+.. 24/55
+an_additive_metric_buckets_a_date_without_shifting_it --- FAILED
+..... 30/55
+carry_forward_takes_each_account_s_latest_row_up_to_the_month_s_end --- FAILED
+.... 35/55
+last_in_period_takes_each_account_s_latest_row_in_the_month --- FAILED
+.............. 50/55
+two_rows_on_an_account_s_latest_date_are_an_error_naming_no_value --- FAILED
+.. 53/55
+what_semi_additive_cannot_yet_evaluate_is_unsupported_on_both_paths --- FAILED
+.
+failures:
+
+---- a_date_has_no_hours stdout ----
+
+thread 'a_date_has_no_hours' (42616316) panicked at crates/kernel/tests/metric_exec.rs:1685:17:
+[Finding { category: MetricUndefined, message: "metric 'closing' fails its ontology checks" }]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- a_hidden_entity_column_refuses_before_any_read stdout ----
+
+thread 'a_hidden_entity_column_refuses_before_any_read' (42616319) panicked at crates/kernel/tests/metric_exec.rs:1803:5:
+assertion `left == right` failed: [Finding { category: MetricUndefined, message: "metric 'closing' fails its ontology checks" }]
+  left: MetricUndefined
+ right: SourceInaccessible
+
+---- a_plan_made_before_the_period_value_changed_is_invalid stdout ----
+
+thread 'a_plan_made_before_the_period_value_changed_is_invalid' (42616323) panicked at crates/kernel/tests/metric_exec.rs:1880:54:
+called `Result::unwrap()` on an `Err` value: Unanswerable([Finding { category: MetricUndefined, message: "metric 'closing' fails its ontology checks" }])
+
+---- a_row_with_no_entity_is_an_error stdout ----
+
+thread 'a_row_with_no_entity_is_an_error' (42616328) panicked at crates/kernel/tests/metric_exec.rs:1770:18:
+Refused([Finding { category: MetricUndefined, message: "metric 'closing' fails its ontology checks" }])
+
+---- a_window_that_cuts_a_bucket_or_names_an_instant_is_unsupported stdout ----
+
+thread 'a_window_that_cuts_a_bucket_or_names_an_instant_is_unsupported' (42616333) panicked at crates/kernel/tests/metric_exec.rs:1659:48:
+("2026-02-15", "2026-03-01"): [Finding { category: MetricUndefined, message: "metric 'closing_cf' fails its ontology checks" }]
+
+---- a_window_picks_buckets_and_still_carries_balances_set_before_it stdout ----
+
+thread 'a_window_picks_buckets_and_still_carries_balances_set_before_it' (42616332) panicked at crates/kernel/tests/metric_exec.rs:1639:67:
+called `Result::unwrap()` on an `Err` value: Refused([Finding { category: MetricUndefined, message: "metric 'closing_cf' fails its ontology checks" }])
+
+---- an_account_counts_where_its_picked_row_puts_it stdout ----
+
+thread 'an_account_counts_where_its_picked_row_puts_it' (42616335) panicked at crates/kernel/tests/metric_exec.rs:1720:73:
+called `Result::unwrap()` on an `Err` value: Refused([Finding { category: MetricUndefined, message: "metric 'closing' fails its ontology checks" }])
+
+---- an_additive_metric_buckets_a_date_without_shifting_it stdout ----
+
+thread 'an_additive_metric_buckets_a_date_without_shifting_it' (42616336) panicked at crates/kernel/tests/metric_exec.rs:1700:78:
+called `Result::unwrap()` on an `Err` value: Refused([Finding { category: MetricUndefined, message: "metric 'deposits' fails its ontology checks" }])
+
+---- carry_forward_takes_each_account_s_latest_row_up_to_the_month_s_end stdout ----
+
+thread 'carry_forward_takes_each_account_s_latest_row_up_to_the_month_s_end' (42616342) panicked at crates/kernel/tests/metric_exec.rs:1609:68:
+called `Result::unwrap()` on an `Err` value: Refused([Finding { category: MetricUndefined, message: "metric 'closing_cf' fails its ontology checks" }])
+
+---- last_in_period_takes_each_account_s_latest_row_in_the_month stdout ----
+
+thread 'last_in_period_takes_each_account_s_latest_row_in_the_month' (42616349) panicked at crates/kernel/tests/metric_exec.rs:1577:65:
+called `Result::unwrap()` on an `Err` value: Refused([Finding { category: MetricUndefined, message: "metric 'closing' fails its ontology checks" }])
+
+---- two_rows_on_an_account_s_latest_date_are_an_error_naming_no_value stdout ----
+
+thread 'two_rows_on_an_account_s_latest_date_are_an_error_naming_no_value' (42616364) panicked at crates/kernel/tests/metric_exec.rs:1746:65:
+called `Result::unwrap()` on an `Err` value: Refused([Finding { category: MetricUndefined, message: "metric 'closing' fails its ontology checks" }])
+
+---- what_semi_additive_cannot_yet_evaluate_is_unsupported_on_both_paths stdout ----
+
+thread 'what_semi_additive_cannot_yet_evaluate_is_unsupported_on_both_paths' (42616366) panicked at crates/kernel/tests/metric_exec.rs:1862:9:
+closing: Err(Refused([Finding { category: MetricUndefined, message: "metric 'closing' fails its ontology checks" }]))
+
+
+failures:
+    a_date_has_no_hours
+    a_hidden_entity_column_refuses_before_any_read
+    a_plan_made_before_the_period_value_changed_is_invalid
+    a_row_with_no_entity_is_an_error
+    a_window_picks_buckets_and_still_carries_balances_set_before_it
+    a_window_that_cuts_a_bucket_or_names_an_instant_is_unsupported
+    an_account_counts_where_its_picked_row_puts_it
+    an_additive_metric_buckets_a_date_without_shifting_it
+    carry_forward_takes_each_account_s_latest_row_up_to_the_month_s_end
+    last_in_period_takes_each_account_s_latest_row_in_the_month
+    two_rows_on_an_account_s_latest_date_are_an_error_naming_no_value
+    what_semi_additive_cannot_yet_evaluate_is_unsupported_on_both_paths
+
+test result: FAILED. 43 passed; 12 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test metric_exec`
+
+running 34 tests
+.................... 20/34
+a_semi_additive_metric_needs_a_time_grain --- FAILED
+.............
+failures:
+
+---- a_semi_additive_metric_needs_a_time_grain stdout ----
+
+thread 'a_semi_additive_metric_needs_a_time_grain' (42616383) panicked at crates/kernel/tests/metric_plan.rs:814:5:
+assertion `left == right` failed
+  left: {MetricUndefined, TimeRangeUnsupported}
+ right: {TimeRangeUnsupported}
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    a_semi_additive_metric_needs_a_time_grain
+
+test result: FAILED. 33 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test metric_plan`
+
+running 7 tests
+...... 6/7
+new_sections_round_trip --- FAILED
+
+failures:
+
+---- new_sections_round_trip stdout ----
+proptest: FileFailurePersistence::SourceParallel set, but failed to find lib.rs or main.rs
+proptest: Aborting shrinking after the PROPTEST_MAX_SHRINK_ITERS environment variable or ProptestConfig.max_shrink_iters iterations (set 1024 to a large(r) value to shrink more; current configuration: 1024 iterations)
+
+thread '<unnamed>' (42616411) panicked at crates/kernel/tests/ontology_definitions_codec.rs:482:18:
+called `Result::unwrap()` on an `Err` value: Fail(Reason("assertion failed: `(left == right)` \n  left: `OntologyDef { namespace: \"shop\", version: \"1\", schema_version: None, origin: None, origin_inferred: None, classes: {\"Order\": ClassDef { name: \"Order\", parent: None, description: None, properties: [\"amount\"], extra: Extra({}) }}, relationships: {}, property_defs: {\"amount\": PropertyDef { name: \"amount\", value_type: \"Float\", required: false, nullable: false, unit: None, currency: None, currency_property: None, decimal: None, extra: Extra({}) }}, mappings: [], terms: [], metrics: [MetricDef { id: \"a\", name: \"a\", aliases: [], description: None, expression: Or([Arith { op: Add, left: Compare { op: Eq, left: Literal { value: Int(2731559), unit: Some(\"yvf\"), currency: Some(\"MVR\") }, right: Property { class: \"w__2\", property: \"go9_38\" } }, right: Property { class: \"non\", property: \"e\" } }]), grain: [Metric(\"e4_9i2\")], dimensions: [\"r\"], filters: [], unit: None, aggregation: Some(SemiAdditive { non_additive_over: [\"o8\"], period_value: LastInPeriod, entity: Class(\"\") }), time: Some(TimeSemantics { time: Metric(\"e3_l02t\"), timezone: \"Europe/Berlin\" }), on_empty: Some(Null), evidence_refs: [], certification: None, status: Deprecated }], dimensions: [DimensionDef { id: \"q__41_9\", name: \"XC\", aliases: [TermAlias { text: \" eQ MmIeM w\", locale: Some(\"lw\"), preferred: true, source: None }], description: None, property: Class(\"w__7_xm1w\"), levels: [DimensionLevel { name: \"b_f_5xwt5\", property: Dimension(\"w__9_6_0q\"), parent: Some(\"gx8__1v2\") }, DimensionLevel { name: \"v84u__\", property: Property { class: \"g3_i___k_\", property: \"cir15z1c\" }, parent: None }], unit: Some(\"w\"), evidence_refs: [], status: Certified }, DimensionDef { id: \"l\", name: \"a t\", aliases: [TermAlias { text: \" EX\", locale: None, preferred: true, source: None }], description: None, property: Dimension(\"i32\"), levels: [DimensionLevel { name: \"r8mg_\", property: Dimension(\"y2q_b9\"), parent: Some(\"al_w0_j7_\") }, DimensionLevel { name: \"ki9_0_c6s\", property: Metric(\"m26lz7\"), parent: Some(\"c3x___1w\") }], unit: Some(\"gm\"), evidence_refs: [\"yq4w__e_\"], status: Published }], rules: [RuleDef { id: \"lu_cqt_\", name: \"hr aF H\", statement: \"G n Lj\", applies_to: Metric(\"ao__7p91\"), constraints: [\"c20_\", \"mm091__y6\"], status: Certified }, RuleDef { id: \"r_i_\", name: \"v   X\", statement: \"rM\", applies_to: Property { class: \"s_\", property: \"b7___\" }, constraints: [\"k_3_r0\", \"lf3\"], status: Certified }], constraints: [], extra: Extra({}) }`,\n right: `OntologyDef { namespace: \"shop\", version: \"1\", schema_version: None, origin: None, origin_inferred: None, classes: {\"Order\": ClassDef { name: \"Order\", parent: None, description: None, properties: [\"amount\"], extra: Extra({}) }}, relationships: {}, property_defs: {\"amount\": PropertyDef { name: \"amount\", value_type: \"Float\", required: false, nullable: false, unit: None, currency: None, currency_property: None, decimal: None, extra: Extra({}) }}, mappings: [], terms: [], metrics: [MetricDef { id: \"a\", name: \"a\", aliases: [], description: None, expression: Or([Arith { op: Add, left: Compare { op: Eq, left: Literal { value: Int(2731559), unit: Some(\"yvf\"), currency: Some(\"MVR\") }, right: Property { class: \"w__2\", property: \"go9_38\" } }, right: Property { class: \"non\", property: \"e\" } }]), grain: [Metric(\"e4_9i2\")], dimensions: [\"r\"], filters: [], unit: None, aggregation: Some(SemiAdditive { non_additive_over: [\"o8\"], period_value: CarryForward, entity: Metric(\"f__\") }), time: Some(TimeSemantics { time: Metric(\"e3_l02t\"), timezone: \"Europe/Berlin\" }), on_empty: Some(Null), evidence_refs: [], certification: None, status: Deprecated }], dimensions: [DimensionDef { id: \"q__41_9\", name: \"XC\", aliases: [TermAlias { text: \" eQ MmIeM w\", locale: Some(\"lw\"), preferred: true, source: None }], description: None, property: Class(\"w__7_xm1w\"), levels: [DimensionLevel { name: \"b_f_5xwt5\", property: Dimension(\"w__9_6_0q\"), parent: Some(\"gx8__1v2\") }, DimensionLevel { name: \"v84u__\", property: Property { class: \"g3_i___k_\", property: \"cir15z1c\" }, parent: None }], unit: Some(\"w\"), evidence_refs: [], status: Certified }, DimensionDef { id: \"l\", name: \"a t\", aliases: [TermAlias { text: \" EX\", locale: None, preferred: true, source: None }], description: None, property: Dimension(\"i32\"), levels: [DimensionLevel { name: \"r8mg_\", property: Dimension(\"y2q_b9\"), parent: Some(\"al_w0_j7_\") }, DimensionLevel { name: \"ki9_0_c6s\", property: Metric(\"m26lz7\"), parent: Some(\"c3x___1w\") }], unit: Some(\"gm\"), evidence_refs: [\"yq4w__e_\"], status: Published }], rules: [RuleDef { id: \"lu_cqt_\", name: \"hr aF H\", statement: \"G n Lj\", applies_to: Metric(\"ao__7p91\"), constraints: [\"c20_\", \"mm091__y6\"], status: Certified }, RuleDef { id: \"r_i_\", name: \"v   X\", statement: \"rM\", applies_to: Property { class: \"s_\", property: \"b7___\" }, constraints: [\"k_3_r0\", \"lf3\"], status: Certified }], constraints: [], extra: Extra({}) }` at crates/kernel/tests/ontology_definitions_codec.rs:477"), OntologyDef { namespace: "shop", version: "1", schema_version: None, origin: None, origin_inferred: None, classes: {"Order": ClassDef { name: "Order", parent: None, description: None, properties: ["amount"], extra: Extra({}) }}, relationships: {}, property_defs: {"amount": PropertyDef { name: "amount", value_type: "Float", required: false, nullable: false, unit: None, currency: None, currency_property: None, decimal: None, extra: Extra({}) }}, mappings: [], terms: [], metrics: [MetricDef { id: "a", name: "a", aliases: [], description: None, expression: Or([Arith { op: Add, left: Compare { op: Eq, left: Literal { value: Int(2731559), unit: Some("yvf"), currency: Some("MVR") }, right: Property { class: "w__2", property: "go9_38" } }, right: Property { class: "non", property: "e" } }]), grain: [Metric("e4_9i2")], dimensions: ["r"], filters: [], unit: None, aggregation: Some(SemiAdditive { non_additive_over: ["o8"], period_value: CarryForward, entity: Metric("f__") }), time: Some(TimeSemantics { time: Metric("e3_l02t"), timezone: "Europe/Berlin" }), on_empty: Some(Null), evidence_refs: [], certification: None, status: Deprecated }], dimensions: [DimensionDef { id: "q__41_9", name: "XC", aliases: [TermAlias { text: " eQ MmIeM w", locale: Some("lw"), preferred: true, source: None }], description: None, property: Class("w__7_xm1w"), levels: [DimensionLevel { name: "b_f_5xwt5", property: Dimension("w__9_6_0q"), parent: Some("gx8__1v2") }, DimensionLevel { name: "v84u__", property: Property { class: "g3_i___k_", property: "cir15z1c" }, parent: None }], unit: Some("w"), evidence_refs: [], status: Certified }, DimensionDef { id: "l", name: "a t", aliases: [TermAlias { text: " EX", locale: None, preferred: true, source: None }], description: None, property: Dimension("i32"), levels: [DimensionLevel { name: "r8mg_", property: Dimension("y2q_b9"), parent: Some("al_w0_j7_") }, DimensionLevel { name: "ki9_0_c6s", property: Metric("m26lz7"), parent: Some("c3x___1w") }], unit: Some("gm"), evidence_refs: ["yq4w__e_"], status: Published }], rules: [RuleDef { id: "lu_cqt_", name: "hr aF H", statement: "G n Lj", applies_to: Metric("ao__7p91"), constraints: ["c20_", "mm091__y6"], status: Certified }, RuleDef { id: "r_i_", name: "v   X", statement: "rM", applies_to: Property { class: "s_", property: "b7___" }, constraints: ["k_3_r0", "lf3"], status: Certified }], constraints: [], extra: Extra({}) })
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+thread 'new_sections_round_trip' (42616409) panicked at crates/kernel/tests/ontology_definitions_codec.rs:486:10:
+called `Result::unwrap()` on an `Err` value: Any { .. }
+
+
+failures:
+    new_sections_round_trip
+
+test result: FAILED. 6 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.22s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test ontology_definitions_codec`
+
+running 7 tests
+semi_additive_over_time_needs_the_metric_s_time_and_an_entity_of_its_grain --- FAILED
+......
+failures:
+
+---- semi_additive_over_time_needs_the_metric_s_time_and_an_entity_of_its_grain stdout ----
+
+thread 'semi_additive_over_time_needs_the_metric_s_time_and_an_entity_of_its_grain' (42616424) panicked at crates/kernel/tests/ontology_metric_grain.rs:306:5:
+assertion `left == right` failed: time is not a dimension
+  left: ["ONT-METRIC-005", "ONT-STRUCT-007"]
+ right: []
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    semi_additive_over_time_needs_the_metric_s_time_and_an_entity_of_its_grain
+
+test result: FAILED. 6 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test ontology_metric_grain`
+error: 4 targets failed:
+    `-p aikoql-kernel --test metric_exec`
+    `-p aikoql-kernel --test metric_plan`
+    `-p aikoql-kernel --test ontology_definitions_codec`
+    `-p aikoql-kernel --test ontology_metric_grain`
+EXIT=101
