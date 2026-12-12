@@ -4,5 +4,6 @@
   "command": "bash -c cargo test -p aikoql-kernel --lib system_columns",
   "captured_at": "2026-12-12T08:30:53Z",
   "captured_head": "28152f3b20af77201c6ec5b43e7505f7fc9a6df0",
-  "exit_code": 101
+  "exit_code": 101,
+  "note": "GREEN: discover_ontology_with applies the reserved-prefix rule only to objects tagged `imported` (a native object's own `_foo` written with remember stays a candidate; MongoDB _id and the Neo4j importer-added rule unchanged), and excluded[].source is the importer's `src:<name>` tag (the configured source) when present, else the source kind. RED: 4 of 8 system_columns tests failed (the two new ones, the updated stored-objects test that now keeps Note._draft, and the fuzz whose oracle now applies the prefix rule to imported objects only). kernel lib 289/289."
 }

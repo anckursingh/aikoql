@@ -1499,12 +1499,22 @@ pub fn discover_ontology_with(
             .iter()
             .find_map(|t| t.strip_prefix("source:"))
             .unwrap_or("native");
+        // the prefix rule is about what a loader put into a source: a property the owner wrote
+        // themselves is their data, whatever its name
+        let imported = ko.metadata.tags.iter().any(|t| t == "imported");
+        // the configured source the server imported it through, else (a CLI import) the kind
+        let reported_source = ko
+            .metadata
+            .tags
+            .iter()
+            .find_map(|t| t.strip_prefix("src:"))
+            .unwrap_or(kind);
         for (k, v) in &ko.properties {
             let left_out = importer_added(&ko.metadata.tags, k)
-                .or_else(|| reserved(k, kind).filter(|_| !admit(&ko.metadata, k)));
+                .or_else(|| reserved(k, kind).filter(|_| imported && !admit(&ko.metadata, k)));
             if let Some(reason) = left_out {
                 excluded.insert(ExcludedColumn {
-                    source: kind.to_string(),
+                    source: reported_source.to_string(),
                     container: ko.metadata.type_name.clone(),
                     field: k.clone(),
                     reason,

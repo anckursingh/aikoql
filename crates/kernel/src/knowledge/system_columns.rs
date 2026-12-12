@@ -9,7 +9,8 @@
 //!   for system and ingestion columns. Exactly that character, on the physical name, before any
 //!   canonicalisation (`_source_row_number` is reserved, `source_row_number` is not). A look-alike
 //!   (fullwidth `＿`, a zero-width character first) is a business name. MongoDB's `_id` is the
-//!   source's own identity and stays.
+//!   source's own identity and stays. Over stored objects the rule applies to imported objects
+//!   only (tag `imported`): a property the owner wrote with `remember` is their data.
 //! - **Importer-added.** On an object the aikoql importer wrote from a graph (tags `imported` and
 //!   `source:neo4j`), the keys the importer adds itself: `labels` and `rel:<TYPE>`. The same names
 //!   on any other object are the owner's.
@@ -39,7 +40,9 @@ impl Exclusion {
     }
 }
 
-/// One column left out of discovery: where it is and why. Names only.
+/// One column left out of discovery: where it is and why. Names only. `source` is the configured
+/// source's name wherever one is known (the sources endpoints; over stored objects, the importer's
+/// `src:<name>` tag) and the source kind otherwise (a CLI import, tagged `source:<kind>` only).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ExcludedColumn {
     pub source: String,

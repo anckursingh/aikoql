@@ -327,6 +327,8 @@ mod tests {
                 let mut put = json!({
                     "subject": "admin", "roles": ["admin"], "type_name": "fab:raw_udyam_unit",
                     "properties": {"unit_id": "B1", "_source_record_hash": "hb", "_b_only": 1},
+                    // rows a CLI import left (a remembered object's own `_` names are its owner's)
+                    "tags": ["imported", "source:sqlite"],
                     "visibility": "shared",
                 });
                 if let Some(t) = tenant {
