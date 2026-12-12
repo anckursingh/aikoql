@@ -356,6 +356,27 @@ fn a_delete_after_the_snapshot_is_not_seen_by_an_answer_at_it() {
     assert_ne!(table(&now), table(&before), "the delete is seen now");
 }
 
+/// A legal erasure removes the record and its history: no answer counts it again, even at a
+/// snapshot taken before the erase.
+#[test]
+fn an_erasure_after_the_snapshot_removes_the_row_from_an_answer_at_it() {
+    let k = mk();
+    shop_data(&k, None);
+    let s0 = k.snapshot_now();
+    let x = paid_order(&k);
+    let s = k.snapshot_now();
+    let q = ask("revenue", &[]);
+    let without = query(&k, &alice(), None, &shop_b(), &q, &at(s0)).unwrap();
+    k.forget(alice(), &x, ForgetMode::Erase, None, None)
+        .unwrap();
+    let erased = query(&k, &alice(), None, &shop_b(), &q, &at(s)).unwrap();
+    assert_eq!(
+        table(&erased),
+        table(&without),
+        "the erased row was counted"
+    );
+}
+
 /// An object whose type changed after the snapshot is still counted under its old type at the
 /// snapshot, also after the derived indexes are rebuilt from the heads.
 #[test]
@@ -387,6 +408,12 @@ fn a_type_change_after_the_snapshot_is_not_seen_even_after_an_index_rebuild() {
         table(&before),
         "the rebuild dropped an object the snapshot holds"
     );
+    for ty in ["shop:order", "shop:refund"] {
+        assert!(
+            k.type_koids(ty).unwrap().contains(&x),
+            "the rebuild lost the {ty} entry"
+        );
+    }
     let now = query(&k, &alice(), None, &shop_b(), &q, &Context::default()).unwrap();
     assert_ne!(table(&now), table(&before), "the type change is seen now");
 }

@@ -286,7 +286,9 @@ group with no rows at all).
   that snapshot, and reads every row and rate row at it. So the answer is computed from the
   ontology version in `provenance.ontology` over the rows at `provenance.snapshot`, and that
   version was the active one at that snapshot. A publication or a write after the snapshot is not
-  seen.
+  seen: a row deleted or re-typed since still counts, also after the derived indexes are rebuilt.
+  A legal erasure is the exception: it removes the record and its history, so no answer counts it
+  again, at any snapshot (docs/AK7-PHYSICAL-ERASURE-DESIGN.md).
 
 Server limits, each a positive number. A missing one keeps its default.
 

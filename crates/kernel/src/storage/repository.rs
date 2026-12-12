@@ -512,7 +512,9 @@ impl KnowledgeRepository {
 
     /// KSE-10: rebuild all derived indexes (relo/reli/type) from canonical
     /// state. The ko/ heads are the authority; every derived row is
-    /// recomputed as their exact image and the symmetric difference is
+    /// recomputed as their exact image (a type row for every type any kept
+    /// version of a head had, so an index walk at an earlier snapshot keeps
+    /// its members) and the symmetric difference is
     /// applied in ONE batch (disjoint put/del key sets, so the engine's
     /// puts-before-dels order cannot cross a del with a put).
     /// ponytail: derived-index-sized memory for the two key sets — rebuild is a
@@ -570,8 +572,16 @@ impl KnowledgeRepository {
             if crate::catalog::is_catalog_type(&ko.metadata.type_name) {
                 continue;
             }
-            new.insert(type_key(&ko.metadata.type_name, &koid));
-            type_rows += 1;
+            // every type a kept version had, as the writers leave them: a reader at a snapshot
+            // walks the index live and finds an object re-typed since under its old type (readers
+            // re-check the type of the version they read, so an older type's entry is harmless)
+            for (_ts, v) in self.scan_object_versions(&koid)? {
+                if !crate::catalog::is_catalog_type(&v.metadata.type_name)
+                    && new.insert(type_key(&v.metadata.type_name, &koid))
+                {
+                    type_rows += 1;
+                }
+            }
         }
 
         let removed = old.difference(&new).count();
