@@ -232,8 +232,8 @@ findings are Requirement KOs; the dispositions doc is the compiled
 knowledge document; each re-stamp commit below is reconciled via
 the A8 `reconcile` tool against that document.
 
-- knowledge document KOID: `01a2676d9cba0000000000000000a9c9`
-- reconciled re-stamp commits: 448 (first 02a11d2, last 7577e94)
+- knowledge document KOID: `01a2680632520000000000000000a9c9`
+- reconciled re-stamp commits: 449 (first 4443c6e, last 7577e94)
 - trace answers: `R3-003->finding: R3-003 | R3-005->re-stamping`
 
 The trace pins the requirement leg (the finding is found by query).
@@ -246,12 +246,12 @@ follow-up, not this milestone.
 
 | finding | KOID | disposition | status |
 |---|---|---|---|
-| R3-001 | 01a2676d9c7d0000000000000000a9c9 | NOT A FINDING | closed |
-| R3-002 | 01a2676d9c9f0000000000000000a9c9 | FIXED | closed |
-| R3-003 | 01a2676d9ca40000000000000000a9c9 | FIXED | closed |
-| R3-004 | 01a2676d9ca90000000000000000a9c9 | COVERED | closed |
-| R3-005 | 01a2676d9cae0000000000000000a9c9 | FIXED | closed |
-| R2-008 | 01a2676d9cb30000000000000000a9c9 | CLOSED | closed |
+| R3-001 | 01a26806321e0000000000000000a9c9 | NOT A FINDING | closed |
+| R3-002 | 01a2680632380000000000000000a9c9 | FIXED | closed |
+| R3-003 | 01a26806323d0000000000000000a9c9 | FIXED | closed |
+| R3-004 | 01a2680632410000000000000000a9c9 | COVERED | closed |
+| R3-005 | 01a2680632470000000000000000a9c9 | FIXED | closed |
+| R2-008 | 01a26806324b0000000000000000a9c9 | CLOSED | closed |
 
-compiled-head: 9d3a0588a245a5516a24a91627d32bae2ec7a0f5
+compiled-head: ee6c26aeb1699025ad58eafcc1b048fd3956f5ad
 <!-- DOGFOOD-COMPILED-END -->
