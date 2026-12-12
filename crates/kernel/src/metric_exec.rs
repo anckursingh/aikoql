@@ -326,6 +326,7 @@ pub fn run(
         limits,
         groups: 0,
         max_group_rows: 0,
+        rate_lookups: 0,
     };
     let answer = x.node(plan)?;
     let usage = Usage {
@@ -333,7 +334,7 @@ pub fn run(
         bytes: x.r.peak,
         groups: x.groups,
         max_group_rows: x.max_group_rows,
-        rate_lookups: 0,
+        rate_lookups: x.rate_lookups,
     };
     let ungrouped =
         plan.group_by.is_empty() && plan.time.as_ref().and_then(|w| w.grain.as_ref()).is_none();
@@ -360,6 +361,7 @@ struct Exec<'a> {
     /// The most groups any one part formed.
     groups: usize,
     max_group_rows: usize,
+    rate_lookups: usize,
 }
 
 impl Exec<'_> {
@@ -416,7 +418,10 @@ impl Exec<'_> {
         plan: &MetricPlan,
         base: &BasePlan,
     ) -> Result<BTreeMap<Key, GroupResult>, ExecError> {
-        let prepared = &self.prepared[plan.metric.as_str()];
+        let all: &HashMap<&str, Prepared> = self.prepared;
+        let prepared = &all[plan.metric.as_str()];
+        // one evaluation state for the part's whole run: rates found for a filter serve the sum
+        let mut session = prepared.session(self.env);
         let zones = self.zones;
         let limits = self.limits;
         let grain = plan.time.as_ref().and_then(|w| w.grain.as_deref());
@@ -429,7 +434,7 @@ impl Exec<'_> {
                 for held in self.r.read_chunk(base, c, chunk)? {
                     let row = self.r.join(base, held)?;
                     // a row the question's filters or window drop is never grouped or held
-                    if !prepared.keeps(&row, self.env).map_err(ExecError::Eval)? {
+                    if !session.keeps(&row).map_err(ExecError::Eval)? {
                         continue;
                     }
                     let mut key = Vec::new();
@@ -487,9 +492,7 @@ impl Exec<'_> {
         let mut out = BTreeMap::new();
         for (order, (key, rows)) in groups {
             self.r.timer.check(limits.deadline_ms)?;
-            let e = prepared
-                .evaluate(&rows, self.env)
-                .map_err(ExecError::Eval)?;
+            let e = session.evaluate(&rows).map_err(ExecError::Eval)?;
             out.insert(
                 order,
                 GroupResult {
@@ -499,6 +502,7 @@ impl Exec<'_> {
                 },
             );
         }
+        self.rate_lookups += session.rate_lookups();
         // the part's rows are no longer held once it is evaluated
         self.r.release(self.r.bytes - before);
         Ok(out)

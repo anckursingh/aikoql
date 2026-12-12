@@ -268,6 +268,7 @@ impl Prepared<'_> {
             shapes: HashMap::new(),
             warnings: Vec::new(),
             counted: 0,
+            lookups: 0,
         }
     }
 
@@ -301,22 +302,52 @@ impl Prepared<'_> {
         Ok((conform(v, &self.ty.kind)?, ev.warnings))
     }
 
+    /// One query's evaluation of this metric: its rate cache lasts across every row and group
+    /// the session sees.
+    pub fn session<'e>(&'e self, env: &'e EvalEnv<'e>) -> Session<'e> {
+        Session {
+            metric: self.metric,
+            ty: &self.ty,
+            ev: self.ev(env),
+        }
+    }
+
     /// Whether `row` passes every filter of the metric: a row that does not is never counted,
     /// so a caller may drop it before grouping.
     pub fn keeps(&self, row: &MetricRow, env: &EvalEnv) -> Result<bool, EvalError> {
-        let mut ev = self.ev(env);
+        self.session(env).keeps(row)
+    }
+
+    /// The metric's value for one group's `rows`.
+    pub fn evaluate(&self, rows: &[MetricRow], env: &EvalEnv) -> Result<Evaluated, EvalError> {
+        self.session(env).evaluate(rows)
+    }
+}
+
+/// A metric evaluated over one query: rates looked up once serve every later row and group.
+pub struct Session<'e> {
+    metric: &'e MetricDef,
+    ty: &'e SemType,
+    ev: Ev<'e>,
+}
+
+impl Session<'_> {
+    /// Whether `row` passes every filter of the metric.
+    pub fn keeps(&mut self, row: &MetricRow) -> Result<bool, EvalError> {
         for f in &self.metric.filters {
-            if ev.eval(f, Scope::Row(row))? != MetricValue::Bool(true) {
+            if self.ev.eval(f, Scope::Row(row))? != MetricValue::Bool(true) {
                 return Ok(false);
             }
         }
         Ok(true)
     }
 
-    /// The metric's value for one group's `rows`.
-    pub fn evaluate(&self, rows: &[MetricRow], env: &EvalEnv) -> Result<Evaluated, EvalError> {
+    /// The metric's value for one group's `rows`; counts and warnings are this group's own.
+    pub fn evaluate(&mut self, rows: &[MetricRow]) -> Result<Evaluated, EvalError> {
         let m = self.metric;
-        let mut ev = self.ev(env);
+        let ev = &mut self.ev;
+        ev.counted = 0;
+        ev.warnings.clear();
         let mut kept: Vec<&MetricRow> = Vec::with_capacity(rows.len());
         for r in rows {
             let mut keep = true;
@@ -340,9 +371,14 @@ impl Prepared<'_> {
         Ok(Evaluated {
             value,
             ty: self.ty.clone(),
-            warnings: ev.warnings,
+            warnings: std::mem::take(&mut ev.warnings),
             counted: ev.counted,
         })
+    }
+
+    /// Times a rate table was searched (a cached rate is not searched again).
+    pub fn rate_lookups(&self) -> usize {
+        self.ev.lookups
     }
 }
 
@@ -453,6 +489,8 @@ struct Ev<'e> {
     warnings: Vec<EvalWarning>,
     /// The most rows one aggregate has counted so far.
     counted: usize,
+    /// Rate-table searches (cache misses).
+    lookups: usize,
 }
 
 impl Ev<'_> {
@@ -878,6 +916,7 @@ impl Ev<'_> {
         if let Some(r) = self.rates.get(&key).filter(|_| cached) {
             return Ok(*r);
         }
+        self.lookups += 1;
         let text = |p: &PropertyMap, k: &str, want: &str| matches!(p.get(k), Some(Value::Text(t)) if t == want);
         let pair = |p: &&PropertyMap| {
             text(p, "from_currency", from)
@@ -1488,6 +1527,7 @@ mod rate_cache_tests {
             shapes: HashMap::new(),
             warnings: Vec::new(),
             counted: 0,
+            lookups: 0,
         };
         for i in 0..1000i64 {
             let secs = 1_768_478_400 + i * 259; // 2026-01-15T12:00Z on, about three days
