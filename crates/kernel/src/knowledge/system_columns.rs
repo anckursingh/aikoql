@@ -339,6 +339,54 @@ mod tests {
         );
     }
 
+    /// Provenance tags are kernel-kept on update, like kernel-managed edges: an update (single or
+    /// in a transaction) that restates no tags, or other tags, never strips `imported`,
+    /// `source:*` or `src:*` from the stored version.
+    #[test]
+    fn a005_an_update_never_strips_provenance_tags() {
+        use crate::{Kernel, ManualClock, MemoryEngine, RememberRequest, Subject};
+        use std::sync::Arc;
+        let k = Kernel::open(
+            Arc::new(MemoryEngine::new()),
+            Arc::new(ManualClock::new(10_000)),
+            0xA005,
+        )
+        .unwrap();
+        let who = Subject::with_roles("importer", &["admin"]);
+        let meta = |tags: &[&str]| Metadata {
+            type_name: "crm:customers".into(),
+            tenant: None,
+            schema_version: 1,
+            tags: tags.iter().map(|t| t.to_string()).collect(),
+        };
+        let made = k
+            .remember(RememberRequest::create(
+                who.clone(),
+                meta(&["imported", "source:sqlite", "src:crm", "theirs"]),
+            ))
+            .unwrap();
+        let tags = || {
+            let mut t = k.get(who.clone(), &made.koid).unwrap().metadata.tags;
+            t.sort();
+            t
+        };
+        k.remember(RememberRequest::update(who.clone(), made.koid, meta(&[])))
+            .unwrap();
+        assert_eq!(tags(), ["imported", "source:sqlite", "src:crm"]);
+        k.remember(RememberRequest::update(
+            who.clone(),
+            made.koid,
+            meta(&["mine"]),
+        ))
+        .unwrap();
+        assert_eq!(tags(), ["imported", "mine", "source:sqlite", "src:crm"]);
+        let mut t = k.begin_transaction(who.clone(), "a005").unwrap();
+        t.stage(RememberRequest::update(who.clone(), made.koid, meta(&[])))
+            .unwrap();
+        t.commit().unwrap();
+        assert_eq!(tags(), ["imported", "source:sqlite", "src:crm"]);
+    }
+
     /// Seeded: hostile names (control characters, look-alikes, case variants, colliding
     /// canonical forms, very long names) never panic; a property is a candidate exactly when the
     /// rule keeps it, and every left-out one is reported once.

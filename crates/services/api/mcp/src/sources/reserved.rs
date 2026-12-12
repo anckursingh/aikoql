@@ -761,6 +761,43 @@ mod tests {
         assert!(!nothing.contains("INVALID_ARGUMENT"), "{nothing}");
     }
 
+    /// Codex re-review: a provenance tag never changes the answer for an object the caller cannot
+    /// read, in its own tenant too (another user's private object) — the update answers exactly as
+    /// the same update without the tag, and an absent id likewise.
+    #[test]
+    fn a_provenance_tag_never_changes_the_answer_for_an_unreadable_object() {
+        let k = kernel();
+        let private = crate::tools::tool_remember(
+            &k,
+            &json!({"subject": "alice", "roles": ["editor"], "tenant": "acme",
+                    "type_name": "A005Private", "properties": {"x": 1}, "visibility": "private"}),
+        )
+        .unwrap()["koid"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let missing = "0123456789abcdef0123456789abcdef".to_string();
+        let as_bob = |hex: &str, tags: J| {
+            crate::tools::tool_remember(
+                &k,
+                &json!({"subject": "bob", "roles": ["editor"], "tenant": "acme", "koid": hex,
+                        "type_name": "A005Private", "properties": {"x": 2}, "tags": tags}),
+            )
+            .unwrap_err()
+            .replace(hex, "<koid>")
+        };
+        for hex in [&private, &missing] {
+            let plain = as_bob(hex, json!(["mine"]));
+            for tag in ["imported", "source:sqlite", "src:crm"] {
+                assert_eq!(as_bob(hex, json!(["mine", tag])), plain, "{tag} on {hex}");
+            }
+        }
+        assert_eq!(
+            as_bob(&private, json!(["imported"])),
+            as_bob(&missing, json!(["imported"]))
+        );
+    }
+
     /// AIKOQL-005: the remember handler itself refuses a provenance tag, so no path that reaches
     /// it (a client that skipped the protocol check included) can make a native object look
     /// imported and hide its own `_draft`, `labels` or `rel:*` from discovery.

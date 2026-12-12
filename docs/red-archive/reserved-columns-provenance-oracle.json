@@ -1,0 +1,8 @@
+{
+  "id": "reserved-columns-provenance-oracle",
+  "pre_fix_commit": "5121e4df",
+  "command": "bash -c cargo test -p aikoql-kernel --lib a005_an_update_never_strips; k=$?; cargo test -p aikoql --bin aikoql a_provenance_tag_never_changes; s=$?; [ $k = 0 ] && [ $s = 0 ]",
+  "captured_at": "2026-12-12T09:49:40Z",
+  "captured_head": "5121e4df54ae2ff5cc7106dd070e354b96b78c3c",
+  "exit_code": 1
+}
