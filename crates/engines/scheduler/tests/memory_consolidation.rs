@@ -556,3 +556,74 @@ fn decay_skips_counts_for_erased_and_denied_records() {
         "the record the job may only read was left as it was"
     );
 }
+
+/// Decay needs a record's type, never its fields: a count for a record whose encrypted field does
+/// not decrypt (damaged ciphertext, a key that no longer opens it) still gets its salience
+/// refreshed, and the rest of the pass goes on.
+#[test]
+fn decay_reads_no_encrypted_field() {
+    use aikoql_kernel::security::crypto::{Aes256Gcm, Crypto};
+    use aikoql_kernel::security::envelope::Envelope;
+    use aikoql_kernel::security::field_crypto::EncryptionPolicy;
+    use aikoql_kernel::security::kms::LocalKms;
+    let dir = std::env::temp_dir().join(format!("ag13-decay-crypt-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let kms = LocalKms::new(dir.join("master.key").to_str().unwrap());
+    let crypto = Arc::new(Crypto::new(Box::new(Aes256Gcm::new())));
+    let envelope = Arc::new(Envelope::init(&kms, "pw", crypto.clone()).unwrap());
+    let engine = Arc::new(
+        aikoql_storage_v2::AikoqlStorageEngineV2::open(dir.join("db").to_str().unwrap()).unwrap(),
+    );
+    let clock = Arc::new(ManualClock::new(1_000_000));
+    let k = Kernel::open(engine, clock.clone(), 0xA113)
+        .unwrap()
+        .with_field_encryption(crypto, envelope)
+        .unwrap();
+    // stored before its type had a policy: a value with the ciphertext tag that no key opens
+    let mut req = RememberRequest::create(
+        KnowledgeContext::new(Subject::new("ag13")),
+        Metadata {
+            type_name: "Secret".into(),
+            tenant: None,
+            schema_version: 1,
+            tags: vec![],
+        },
+    );
+    req.properties.insert(
+        "pin".into(),
+        Value::Bytes(vec![0x01, 0xde, 0xad, 0xbe, 0xef]),
+    );
+    let damaged = k.remember(req).unwrap().koid;
+    k.set_encryption_policy("Secret", EncryptionPolicy::new(["pin"]));
+    assert!(
+        k.get(KnowledgeContext::new(subject()), &damaged).is_err(),
+        "control: a read of its fields fails"
+    );
+    let ordinary = memory(&k, "session", Origin::Agent("ag13".into()));
+    let stale = memory(&k, "session", Origin::Agent("ag13".into()));
+    clock.tick(SESSION_TTL_MS + SESSION_TTL_MS / 2);
+    k.record_access(&[damaged, ordinary]);
+    let damaged_v = k.history(subject(), &damaged).unwrap().len();
+    let decayed = decay(&k, &subject(), SESSION_TTL_MS, DEMOTE_BELOW)
+        .expect("a field that does not decrypt does not end the pass");
+    assert_eq!(
+        decayed,
+        Decayed {
+            demoted: 1,
+            skipped: 0
+        }
+    );
+    assert_eq!(
+        k.history(subject(), &damaged).unwrap().len(),
+        damaged_v + 1,
+        "its salience was refreshed"
+    );
+    assert_eq!(
+        k.get(KnowledgeContext::new(subject()), &stale)
+            .unwrap()
+            .epistemic_status(),
+        EpistemicStatus::Superseded,
+        "the expired session memory was demoted"
+    );
+}

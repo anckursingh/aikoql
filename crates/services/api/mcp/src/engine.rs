@@ -1023,6 +1023,64 @@ mod tests {
         );
     }
 
+    /// A legacy ontology the old release forgot keeps its ciphertext in a deleted head. The
+    /// migration leaves it alone: a forgotten ontology gets no publication (no new version, no
+    /// impact report, decision or active-version record), and the roll still runs.
+    #[test]
+    fn kr014_a_forgotten_legacy_ontology_is_not_republished() {
+        use aikoql_kernel::{ForgetMode, LifecycleState, Subject};
+        let _guard = ENV_LOCK.lock().unwrap();
+        let _serial = crate::http::ontology_serial();
+        let dir = scratch("kr014");
+        let legacy = legacy_db(&dir);
+        let (gone, gone_tenant) = legacy[1];
+        {
+            // the old release forgot ontologies like any record: a tombstone keeping its fields
+            let mut old = secret_enc(&dir);
+            old.policies.insert(
+                aikoql_kernel::knowledge::ontology::ONTOLOGY_TYPE.to_string(),
+                vec!["version".to_string()],
+            );
+            let (k, _) = super::open_kernel(&dir, &old, false, None).unwrap();
+            let mut alice = Subject::with_roles("alice", &["admin"]);
+            if let Some(t) = gone_tenant {
+                alice = alice.in_tenant(t);
+            }
+            k.clone_handle()
+                .with_ungoverned_ontology_writes(true)
+                .forget(alice, &gone, ForgetMode::Tombstone, None, None)
+                .unwrap();
+        }
+        let enc = loaded_enc(&dir, true);
+        assert_eq!(
+            super::migrate_governed(&dir, &enc).unwrap(),
+            1,
+            "the live legacy ontology only"
+        );
+        {
+            let (k, _) = super::open_kernel(&dir, &enc, false, None).unwrap();
+            assert!(
+                impacts_of(&k, &gone).is_empty(),
+                "a forgotten ontology got a publication"
+            );
+            let subj = Subject::with_roles("system", &["admin"]).internal();
+            let head = k
+                .history(subj, &gone)
+                .unwrap()
+                .into_iter()
+                .map(|(_, ko)| ko)
+                .max_by_key(|ko| ko.version)
+                .unwrap();
+            assert_eq!(head.version, 2, "saved, then forgotten; nothing after");
+            assert_eq!(head.lifecycle.state, LifecycleState::Deleted);
+        }
+        assert_eq!(
+            super::roll_deks(&dir, &enc).unwrap(),
+            2,
+            "the roll runs: the two secrets"
+        );
+    }
+
     /// AG-31 — kr007: the install guards fail closed BEFORE any AWS call:
     /// no encryption config, a missing key file, and a key file that is
     /// already a KMS pointer.

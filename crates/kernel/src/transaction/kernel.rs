@@ -5154,8 +5154,13 @@ impl Kernel {
             .read()
             .unwrap()
             .authorize(&ctx.subject, &head, Action::Delete)?;
-        // a published version, its impact and its decision are the publication record
-        crate::knowledge::governance::check_governed_head(&head)?;
+        // a published version, its impact and its decision are the publication record (a store
+        // written before governed writes could forget an ontology; only tests stand in for one)
+        if self.govern_ontology_writes
+            || head.metadata.type_name != crate::knowledge::ontology::ONTOLOGY_TYPE
+        {
+            crate::knowledge::governance::check_governed_head(&head)?;
+        }
         let cur_v = head.version;
         let expected = expected_version.unwrap_or(cur_v);
         if expected != cur_v {
