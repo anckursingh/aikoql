@@ -111,6 +111,9 @@ pub struct MetricPlan {
     pub filters: Vec<PlannedFilter>,
     pub time: Option<TimeWindow>,
     pub body: PlanBody,
+    /// The question this plan answers. `run` plans it again and runs only an equal plan, so
+    /// a plan edited after planning never runs under the metric's name.
+    pub question: Question,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -549,6 +552,7 @@ fn plan_metric(
         filters,
         time: q.time.clone(),
         body,
+        question: q.clone(),
     })
 }
 

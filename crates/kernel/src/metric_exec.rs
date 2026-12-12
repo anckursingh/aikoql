@@ -8,7 +8,6 @@
 use crate::knowledge::codec::encode_value;
 use crate::knowledge::definitions::SemanticRef;
 use crate::knowledge::definitions::{Aggregation, MetricDef, PeriodValue};
-use crate::knowledge::governance::policy_digest;
 use crate::knowledge::kom::{Direction, KnowledgeObject, PropertyMap, KOID};
 use crate::knowledge::metric::{CmpOp, Literal, MetricExpr};
 use crate::knowledge::metric_eval::{
@@ -393,20 +392,14 @@ pub fn run(
     let timer = Timer::start(ctx.clock);
     let (zones, limits) = (ctx.zones, &ctx.limits);
 
-    // every metric of the plan, parts included, must be the one planned
-    let nodes = nodes(plan);
-    for n in &nodes {
-        let current = def
-            .metrics
-            .iter()
-            .find(|m| m.id == n.metric)
-            .is_some_and(|m| policy_digest(&m.to_value()) == n.digest);
-        if !current {
-            return Err(ExecError::Invalid(
-                "the plan is not of this ontology's metrics".into(),
-            ));
-        }
+    // the plan must be the one this ontology gives for its question, parts and digests
+    // included, before anything is read: an edited or stale plan never runs
+    if crate::knowledge::metric_plan::plan(def, &plan.question).as_ref() != Ok(plan) {
+        return Err(ExecError::Invalid(
+            "the plan is not of this ontology's metrics".into(),
+        ));
     }
+    let nodes = nodes(plan);
 
     let tenant = admit(k, subject, tenant, plan)?;
     supported(def, plan)?;
