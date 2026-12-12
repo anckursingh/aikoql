@@ -125,7 +125,7 @@ evidence = "predecessor_boundary_cases"
 
 [[claim]]
 file = "crates/kernel/src/storage/store.rs"
-line = 166
+line = 194
 text = "/// next_back step finds the predecessor or proves absence (O(log n))."
 evidence = "predecessor_boundary_cases"
 

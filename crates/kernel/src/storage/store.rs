@@ -99,6 +99,26 @@ pub trait StorageEngine: Send + Sync {
             .into_iter()
             .rfind(|(k, _)| k.as_slice() <= at))
     }
+    /// One page of a prefix: at most `limit` ascending entries with the
+    /// given prefix whose keys sort strictly after `after` (from the start
+    /// of the prefix when none). An empty page ends the prefix.
+    ///
+    /// Default filters `scan_from` and is kept for test doubles only: every
+    /// engine the server runs on overrides it so that rows past the page are
+    /// never read.
+    fn scan_page(
+        &self,
+        prefix: &[u8],
+        after: Option<&[u8]>,
+        limit: usize,
+    ) -> KResult<Vec<(Vec<u8>, Vec<u8>)>> {
+        let start = after.map_or_else(|| prefix.to_vec(), successor);
+        Ok(self
+            .scan_from(prefix, &start)?
+            .into_iter()
+            .take(limit)
+            .collect())
+    }
     /// Atomically apply the batch (all-or-nothing).
     fn write_batch(&self, batch: &WriteBatch) -> KResult<()>;
     /// Native constraint support declared by this backend.
@@ -106,6 +126,14 @@ pub trait StorageEngine: Send + Sync {
     fn constraint_capabilities(&self) -> ConstraintCapabilities {
         ConstraintCapabilities::default()
     }
+}
+
+/// The smallest key sorting after `key`: a seek to it starts strictly after `key`.
+pub fn successor(key: &[u8]) -> Vec<u8> {
+    let mut v = Vec::with_capacity(key.len() + 1);
+    v.extend_from_slice(key);
+    v.push(0);
+    v
 }
 
 /// In-memory engine: deterministic, fast, and the reference implementation
@@ -189,7 +217,7 @@ impl StorageEngine for MemoryEngine {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -260,5 +288,64 @@ mod tests {
             None
         );
         assert_eq!(e.predecessor(prefix, b"obj/BA").unwrap(), None);
+    }
+
+    /// Every page of `prefix` read `limit` at a time, checking each page: no longer than the
+    /// limit, strictly after the cursor, and full unless the next page is empty.
+    pub(crate) fn page_all(e: &dyn StorageEngine, prefix: &[u8], limit: usize) -> Vec<Vec<u8>> {
+        let mut out: Vec<Vec<u8>> = Vec::new();
+        let mut short = false;
+        loop {
+            let page = e
+                .scan_page(prefix, out.last().map(|k| k.as_slice()), limit)
+                .unwrap();
+            if page.is_empty() {
+                return out;
+            }
+            assert!(!short, "a short page that was not the last");
+            assert!(
+                page.len() <= limit,
+                "{} rows on a page of {limit}",
+                page.len()
+            );
+            short = page.len() < limit;
+            if let Some(last) = out.last() {
+                assert!(page[0].0 > *last, "the cursor is exclusive");
+            }
+            out.extend(page.into_iter().map(|(k, _)| k));
+        }
+    }
+
+    #[test]
+    fn memory_scan_page_walks_the_same_sequence_as_the_scan() {
+        let e = MemoryEngine::new();
+        let mut b = WriteBatch::new();
+        for i in 0..50u8 {
+            b.put(vec![b'p', b'/', i], vec![i]);
+        }
+        b.put(b"o/x".to_vec(), vec![0]);
+        b.put(b"q/x".to_vec(), vec![0]);
+        e.write_batch(&b).unwrap();
+        let want: Vec<Vec<u8>> = e.scan(b"p/").unwrap().into_iter().map(|(k, _)| k).collect();
+        for limit in [1, 3, 7, 49, 50, 51, 1000] {
+            assert_eq!(page_all(&e, b"p/", limit), want, "limit {limit}");
+        }
+        // a cursor at the last key, or past the prefix, gives an empty page
+        assert!(e
+            .scan_page(b"p/", Some(&[b'p', b'/', 49]), 5)
+            .unwrap()
+            .is_empty());
+        assert!(e.scan_page(b"p/", Some(b"q/"), 5).unwrap().is_empty());
+        // a cursor before the prefix starts at the prefix
+        assert_eq!(
+            e.scan_page(b"p/", Some(b"a"), 2).unwrap()[0].0,
+            vec![b'p', b'/', 0]
+        );
+        // a cursor between keys starts at the next key
+        assert_eq!(
+            e.scan_page(b"p/", Some(&[b'p', b'/', 4, 9]), 1).unwrap()[0].0,
+            vec![b'p', b'/', 5]
+        );
+        assert!(e.scan_page(b"p/", None, 0).unwrap().is_empty());
     }
 }

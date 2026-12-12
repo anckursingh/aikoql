@@ -41,6 +41,10 @@ pub struct Limits {
     pub max_bytes: usize,
     /// Milliseconds the query may run; none for no deadline.
     pub deadline_ms: Option<u64>,
+    /// Type-index entries the query may examine, every tenant's included. The server sets it
+    /// and a question cannot lower it: a cap the caller moved would measure other tenants'
+    /// data. The deadline is the caller's bound on work.
+    pub max_index_entries: usize,
 }
 
 impl Default for Limits {
@@ -51,6 +55,7 @@ impl Default for Limits {
             max_groups: 100_000,
             max_bytes: 256 << 20,
             deadline_ms: Some(30_000),
+            max_index_entries: 10_000_000,
         }
     }
 }
@@ -67,6 +72,7 @@ impl Limits {
                 (Some(a), Some(b)) => Some(a.min(b)),
                 (a, b) => a.or(b),
             },
+            max_index_entries: self.max_index_entries.min(asked.max_index_entries),
         }
     }
 }
@@ -172,6 +178,9 @@ pub enum ExecError {
     SemiAdditiveEntity {
         at: String,
     },
+    /// The query would examine more type-index entries than the server allows. Names no count
+    /// and no tenant: the index holds every tenant's objects.
+    IndexEntries,
     /// Not run by this executor yet.
     Unsupported(&'static str),
     Eval(EvalError),
@@ -191,6 +200,7 @@ impl ExecError {
             ExecError::SemiAdditiveTie { .. } => "semi_additive_tie",
             ExecError::SemiAdditiveEntity { .. } => "semi_additive_entity_missing",
             ExecError::ManyEdges { .. } => "fan_out",
+            ExecError::IndexEntries => "scan_limit",
             ExecError::Unsupported(_) => "unsupported",
             ExecError::Invalid(_) => "invalid_question",
             ExecError::Eval(e) => e.code(),

@@ -241,6 +241,7 @@ fn parse(args: &J) -> Result<(Question, Limits), String> {
         max_groups: usize::MAX,
         max_bytes: usize::MAX,
         deadline_ms: None,
+        max_index_entries: usize::MAX,
     };
     if let Some(l) = args.get("limits").filter(|l| !l.is_null()) {
         let keys = [
