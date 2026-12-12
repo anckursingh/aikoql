@@ -548,8 +548,9 @@ fn a_network_caller_asks_only_in_its_own_tenant() {
     });
 }
 
-/// The governed type indexes the ontology lookup reads (`repository.rs`'s `type/<name>/`).
-const GOVERNED: [&[u8]; 2] = [b"type/aikoql:active-ontology/", b"type/Ontology/"];
+/// The governed types the ontology lookup reads the indexes of: the global `type/<name>/` or a
+/// tenant's `ttype/<tag><name>` (`repository.rs`).
+const GOVERNED: [&str; 2] = ["aikoql:active-ontology", "Ontology"];
 
 /// A memory engine that can fail reads of one governed index and counts how they are read.
 #[derive(Default)]
@@ -564,7 +565,10 @@ struct Probe {
 impl Probe {
     fn governed(&self, prefix: &[u8]) -> aikoql_kernel::KResult<bool> {
         use std::sync::atomic::Ordering::SeqCst;
-        let hit = GOVERNED.iter().position(|g| prefix.starts_with(g));
+        let hit = GOVERNED.iter().position(|g| {
+            prefix.starts_with(format!("type/{g}/").as_bytes())
+                || (prefix.starts_with(b"ttype/") && prefix.ends_with(g.as_bytes()))
+        });
         if hit.is_some_and(|i| self.fail.load(SeqCst) == i + 1) {
             return Err(aikoql_kernel::KError::Store("injected read failure".into()));
         }
@@ -686,52 +690,47 @@ fn crowd(k: &Kernel, publications: usize) {
     }
 }
 
-/// The ontology lookup reads the governed indexes a page at a time under the server's cap on
-/// index entries, which the rows' walk shares: another tenant's publications can make a question
-/// refuse, saying nothing of how many, and are never read whole.
+/// The ontology lookup reads only the caller's governed index entries, a page at a time, under
+/// the cap the rows' walk shares: another tenant's publications never move the outcome or the
+/// least cap that answers, and are never read.
 #[test]
-fn the_ontology_lookup_pages_the_governed_indexes_under_the_index_cap() {
-    let (probe, k) = probed();
-    crate::sources::import::metric_over_imported_rows::with_revenue_on(k, |k| {
-        crowd(k, 40);
-        use std::sync::atomic::Ordering::SeqCst;
-        probe.whole.store(0, SeqCst);
-        let q = admin(json!({"metric": "revenue"}));
-        let out = ask(k, &q, &db(), true, &Limits::default()).unwrap();
-        assert_eq!(out["outcome"], "answered", "{out}");
-        assert_eq!(
-            probe.whole.load(SeqCst),
-            0,
-            "a governed index was read whole"
-        );
-        assert!(probe.widest.load(SeqCst) <= 256, "a page past 256 entries");
-        // the rows' walk alone fits in 30 entries; the lookup's 80 do not
-        let server = Limits {
-            max_index_entries: 30,
-            ..Limits::default()
-        };
-        let out = ask(k, &q, &db(), true, &server).unwrap();
-        assert_eq!(out["code"], "scan_limit", "{out}");
-        assert!(!out.to_string().contains("globex"), "{out}");
-        // one cap per question: the smallest that answers covers the lookup and the rows
-        let governed: usize = ["aikoql:active-ontology", "Ontology"]
-            .iter()
-            .map(|t| k.type_koids(t).unwrap().len())
-            .sum();
-        let at = |cap: usize| {
-            let server = Limits {
-                max_index_entries: cap,
-                ..Limits::default()
+fn another_tenant_s_publications_never_move_the_ontology_lookup() {
+    let least = |publications: usize| {
+        let (probe, k) = probed();
+        let mut found = 0;
+        crate::sources::import::metric_over_imported_rows::with_revenue_on(k, |k| {
+            crowd(k, publications);
+            use std::sync::atomic::Ordering::SeqCst;
+            probe.whole.store(0, SeqCst);
+            let q = admin(json!({"metric": "revenue"}));
+            let out = ask(k, &q, &db(), true, &Limits::default()).unwrap();
+            assert_eq!(out["outcome"], "answered", "{out}");
+            assert_eq!(
+                probe.whole.load(SeqCst),
+                0,
+                "a governed index was read whole"
+            );
+            assert!(probe.widest.load(SeqCst) <= 256, "a page past 256 entries");
+            let at = |cap: usize| {
+                let server = Limits {
+                    max_index_entries: cap,
+                    ..Limits::default()
+                };
+                let out = ask(k, &q, &db(), true, &server).unwrap();
+                if out["outcome"] != "answered" {
+                    assert_eq!(out["code"], "scan_limit", "{out}");
+                    assert!(!out.to_string().contains("globex"), "{out}");
+                }
+                out["outcome"] == "answered"
             };
-            ask(k, &q, &db(), true, &server).unwrap()["outcome"] == "answered"
-        };
-        let least = (governed..governed + 100)
-            .find(|c| at(*c))
-            .expect("answers");
-        assert!(
-            least > governed,
-            "the rows were not charged after the lookup"
-        );
-        assert!(!at(least - 1));
-    });
+            found = (1..500).find(|c| at(*c)).expect("answers");
+            assert!(!at(found - 1));
+        });
+        found
+    };
+    assert_eq!(
+        least(0),
+        least(40),
+        "another tenant's publications moved the cap"
+    );
 }

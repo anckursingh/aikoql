@@ -280,8 +280,10 @@ group with no rows at all).
 - A decimal value is exact text. An integer or a float is a JSON number.
 - A group key names each dimension and, with a grain, `time` (the bucket's first day).
 - The provenance names the ontology version, each metric's definition digest, the snapshot every
-  row was read at, the zone database and each rate row a conversion used. The same question at the
-  same snapshot gives the same answer.
+  row was read at, the zone database and each rate row a conversion used. The same question
+  replayed at the same snapshot gives the same answer, or a resource refusal: the deadline, or
+  `scan_limit` when the tenant's own writes since the snapshot have grown its type index past the
+  cap. Another tenant's data never changes either.
 - One moment per answer: the server pins the snapshot first, reads the ontology that was active at
   that snapshot, and reads every row and rate row at it. So the answer is computed from the
   ontology version in `provenance.ontology` over the rows at `provenance.snapshot`, and that
@@ -299,17 +301,22 @@ max_rows_per_group = 1000000
 max_groups = 100000
 max_bytes = 268435456          # bytes held while the query runs
 deadline_ms = 30000
-max_index_entries = 10000000   # type-index entries examined, every tenant's, ontology lookup included
+max_index_entries = 10000000   # the tenant's type-index entries examined, ontology lookup included
 ```
 
 A query reads each class's type index a page at a time, checking the deadline before each page.
-Finding the scope's active ontology reads the ontology and activation indexes the same way, under
-the same deadline and the same cap: one question, one deadline and one `max_index_entries`, the
-lookup's entries and the rows' together. The indexes hold every tenant's objects, so
-`max_index_entries` is the server's alone: a cap a question could lower would let it measure how
-many objects other tenants hold. Past it the answer is `failed` with code `scan_limit`, naming no
-count. The deadline is the bound a question sets on its own work. An ontology lookup that cannot
-be read is `failed` with code `internal`, never `concept_absent`.
+It walks only its tenant's part of the index (the untenanted part for an untenanted question), so
+the entries it examines, its pages and its deadline checks depend on that tenant's data alone; a
+join target in another tenant and one that does not exist miss that index alike and are never
+read. Finding the scope's active ontology reads the tenant's ontology and activation indexes the
+same way, under the same deadline and the same cap: one question, one deadline and one
+`max_index_entries`, the lookup's entries and the rows' together. `max_index_entries` is the
+server's guard on index work, and a question cannot name it. Past it the answer is `failed` with
+code `scan_limit`, naming no count. The deadline is the bound a question sets on its own work. An
+ontology lookup that cannot be read is `failed` with code `internal`, never `concept_absent`. A
+store opened before the tenant index existed builds it once on open; until it is built (a standby,
+or a backup from before it restored in place) a question is `failed` with code `internal`, never
+answered from an empty index.
 
 Each question writes one `metric_question` audit line: who asked, the tool, the metric, the outcome
 and its code, never a value or a filter. Over MCP the call also gets the tool-call line every tool

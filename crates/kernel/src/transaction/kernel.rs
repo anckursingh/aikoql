@@ -877,7 +877,12 @@ impl Kernel {
                     continue;
                 }
                 if let Some(ko) = repo.get_object_version(&koid, ts)? {
-                    repo.write_type_index(&mut batch, &ko.metadata.type_name, &koid);
+                    repo.write_type_index(
+                        &mut batch,
+                        ko.metadata.tenant.as_deref(),
+                        &ko.metadata.type_name,
+                        &koid,
+                    );
                     indexed += 1;
                 }
             }
@@ -885,6 +890,14 @@ impl Kernel {
             repo.write_batch(&batch)?;
             if indexed > 0 {
                 eprintln!("type index: backfilled {indexed} objects");
+            }
+        }
+        // the tenant-scoped type index, once, for stores from before it; a standby cannot write,
+        // so its tenant-index reads refuse until the primary's backfill replicates
+        if !standby {
+            let indexed = repo.backfill_tenant_type_index()?;
+            if indexed > 0 {
+                eprintln!("tenant type index: backfilled {indexed} objects");
             }
         }
         // AG-32: per-tenant usage comes from the store. AG-32b: a clean
@@ -2016,7 +2029,7 @@ impl Kernel {
             return Ok(out);
         };
         let mut out = Vec::new();
-        for koid in self.repo.scan_type(tn)? {
+        for koid in self.koids_for(subject, tn)? {
             let Some(mut ko) = self.head_object(&koid)? else {
                 continue;
             };
@@ -2182,8 +2195,12 @@ impl Kernel {
         );
         // R9: maintain the type-scoped secondary index. Stale entries from a
         // later type change are harmless — scan_by_type re-checks the payload.
-        self.repo
-            .write_type_index(&mut batch, &ko.metadata.type_name, &ko.koid);
+        self.repo.write_type_index(
+            &mut batch,
+            ko.metadata.tenant.as_deref(),
+            &ko.metadata.type_name,
+            &ko.koid,
+        );
         self.repo.put_event(&mut batch, seq, &ke);
         self.repo.put_journal(&mut batch, seq, audit, commit_ts);
         // AG-32b: the usage head watermark rides every commit so a clean
@@ -4584,8 +4601,12 @@ impl Kernel {
                 self.relationships
                     .delete_index(&mut batch, &src, &rel.rel_type, &dst);
             }
-            self.repo
-                .write_type_index(&mut batch, &ko.metadata.type_name, &koid);
+            self.repo.write_type_index(
+                &mut batch,
+                ko.metadata.tenant.as_deref(),
+                &ko.metadata.type_name,
+                &koid,
+            );
             self.repo.put_event(&mut batch, seq, &ke);
             events.push(ke);
             prev_audit = audit;
@@ -5029,13 +5050,13 @@ impl Kernel {
                 let head_payload = codec::encode_ko(&head);
                 let head_hash = sha256(&head_payload);
                 let signature = self.signing_key.map(|key| hmac_sha256(&key, &head_payload));
-                let mut types: BTreeSet<String> = BTreeSet::new();
+                let mut types: BTreeSet<(Option<String>, String)> = BTreeSet::new();
                 let versions: Vec<u64> = self
                     .repo
                     .scan_object_versions(koid)?
                     .into_iter()
                     .map(|(ts, v)| {
-                        types.insert(v.metadata.type_name);
+                        types.insert((v.metadata.tenant, v.metadata.type_name));
                         ts
                     })
                     .collect();
@@ -5102,11 +5123,15 @@ impl Kernel {
                     self.repo.delete_note(&mut batch, r.seq);
                 }
                 self.repo.delete_head(&mut batch, koid);
-                // R9: the head is gone — drop the type-index entry of every type it ever had
-                // (a re-type leaves the old entry behind, and AK-7 leaves no row naming it)
-                types.insert(head.metadata.type_name.clone());
-                for ty in &types {
-                    self.repo.delete_type_index(&mut batch, ty, koid);
+                // R9: the head is gone — drop the type-index entries of every (tenant, type) it
+                // ever had (a re-type leaves the old entry behind, and AK-7 leaves no row naming it)
+                types.insert((
+                    head.metadata.tenant.clone(),
+                    head.metadata.type_name.clone(),
+                ));
+                for (tenant, ty) in &types {
+                    self.repo
+                        .delete_type_index(&mut batch, tenant.as_deref(), ty, koid);
                 }
                 for ts in versions {
                     self.repo.delete_object_version(&mut batch, koid, ts);
@@ -5557,7 +5582,7 @@ impl Kernel {
     ) -> KResult<Vec<KnowledgeObject>> {
         let mut out = Vec::new();
         let mut masker = self.masker(subject);
-        for koid in self.repo.scan_type(type_name)? {
+        for koid in self.koids_for(subject, type_name)? {
             let Some(ko) = self.readable_object(subject, &mut masker, type_name, &koid)? else {
                 continue;
             };
@@ -5589,7 +5614,7 @@ impl Kernel {
             return Ok(true);
         }
         let mut masker = self.masker(subject);
-        for koid in self.repo.scan_type(type_name)? {
+        for koid in self.koids_for(subject, type_name)? {
             let Some(ko) = self.head_object(&koid)? else {
                 continue;
             };
@@ -5617,7 +5642,7 @@ impl Kernel {
     ) -> KResult<Vec<KnowledgeObject>> {
         let mut out = Vec::new();
         let mut masker = self.masker(subject);
-        for koid in self.repo.scan_type(type_name)? {
+        for koid in self.koids_for(subject, type_name)? {
             let Some(ko) = self.head_object(&koid)? else {
                 continue;
             };
@@ -5667,6 +5692,43 @@ impl Kernel {
         limit: usize,
     ) -> KResult<crate::storage::repository::TypePage> {
         self.repo.scan_type_page(type_name, after, limit)
+    }
+
+    /// One page of `tenant`'s type index of `type_name` (`None`: untenanted objects only): what
+    /// a reader examines depends on that tenant's entries alone. Refuses while the index is not
+    /// built (a standby or an in-place restore from before it), never answering empty.
+    pub fn tenant_type_koids_page(
+        &self,
+        tenant: Option<&str>,
+        type_name: &str,
+        after: Option<&[u8]>,
+        limit: usize,
+    ) -> KResult<crate::storage::repository::TypePage> {
+        self.repo
+            .scan_tenant_type_page(tenant, type_name, after, limit)
+    }
+
+    /// Whether `tenant`'s type index holds `koid` under `type_name`: one point read, the same for
+    /// another tenant's object and for one that never existed.
+    pub fn tenant_type_contains(
+        &self,
+        tenant: Option<&str>,
+        type_name: &str,
+        koid: &KOID,
+    ) -> KResult<bool> {
+        self.repo.tenant_type_contains(tenant, type_name, koid)
+    }
+
+    /// The type-index koids `subject` could read, walked in its scope (the auth rule's): a
+    /// tenant-scoped subject walks its tenant's entries, an unscoped one the untenanted entries,
+    /// an unscoped admin the global index. Readers still re-check every object.
+    pub fn koids_for(&self, subject: &Subject, type_name: &str) -> KResult<Vec<KOID>> {
+        match subject.tenant.as_deref() {
+            None if self.auth.read().unwrap().holds_admin(subject) => {
+                self.repo.scan_type(type_name)
+            }
+            tenant => self.repo.scan_tenant_type(tenant, type_name),
+        }
     }
 
     /// Resolve a koid slice into readable KOs with the SAME per-object

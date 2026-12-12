@@ -40,9 +40,9 @@ pub struct Limits {
     pub max_bytes: usize,
     /// Milliseconds the query may run; none for no deadline.
     pub deadline_ms: Option<u64>,
-    /// Type-index entries the query may examine, every tenant's included. The server sets it
-    /// and a question cannot lower it: a cap the caller moved would measure other tenants'
-    /// data. The deadline is the caller's bound on work.
+    /// Type-index entries the query may examine. Only the tenant's own index is walked, so the
+    /// count depends on no one else's data. The server sets it and a question cannot lower it;
+    /// the deadline is the caller's bound on work.
     pub max_index_entries: usize,
 }
 
@@ -71,7 +71,7 @@ impl Limits {
                 (Some(a), Some(b)) => Some(a.min(b)),
                 (a, b) => a.or(b),
             },
-            // not the question's: a cap the caller could lower would measure other tenants
+            // the server's guard on index work, not the question's
             max_index_entries: self.max_index_entries,
         }
     }
@@ -186,8 +186,8 @@ pub enum ExecError {
     SemiAdditiveEntity {
         at: String,
     },
-    /// The query would examine more type-index entries than the server allows. Names no count
-    /// and no tenant: the index holds every tenant's objects.
+    /// The query would examine more of its tenant's type-index entries than the server allows.
+    /// Names no count and no tenant.
     IndexEntries,
     /// Not run by this executor yet.
     Unsupported(&'static str),
@@ -219,8 +219,8 @@ impl ExecError {
     /// The answerability findings this error stands for: a refusal's own, and
     /// `evidence_insufficient` for a budget the question needed more than. Budgets charge only
     /// rows the caller may read, so the finding says nothing about anyone else's data. The cap on
-    /// index entries examined counts every tenant's entries: it is no budget of the caller's and
-    /// has no finding.
+    /// index entries examined is the server's guard, not the question's budget, and has no
+    /// finding.
     pub fn findings(&self) -> Vec<Finding> {
         let budget = match self {
             ExecError::Refused(f) => return f.clone(),
@@ -1192,9 +1192,10 @@ impl<'a> Timer<'a> {
     }
 }
 
-/// The limits of a lookup a query makes before its rows (the scope's ontology): it walks type
-/// indexes a page at a time with the deadline checked before each page, counts the entries it
-/// examines, every tenant's, against `max_index_entries`, and hands what is left to the query.
+/// The limits of a lookup a query makes before its rows (the scope's ontology): it walks the
+/// tenant's type indexes a page at a time with the deadline checked before each page, counts the
+/// entries it examines (the tenant's own) against `max_index_entries`, and hands what is left to
+/// the query.
 pub struct IndexBudget<'a> {
     limits: Limits,
     timer: Timer<'a>,
@@ -1211,8 +1212,8 @@ impl<'a> IndexBudget<'a> {
         }
     }
 
-    /// The objects of type `ty` in `tenant` that `subject` may read, at snapshot `snap`. Another
-    /// tenant's objects are examined and dropped, never kept.
+    /// The objects of type `ty` in `tenant` that `subject` may read, at snapshot `snap`. Only the
+    /// tenant's own index entries are walked: another tenant's are never examined.
     pub fn scan_at(
         &mut self,
         k: &Kernel,
@@ -1227,7 +1228,12 @@ impl<'a> IndexBudget<'a> {
             self.timer.check(self.limits.deadline_ms)?;
             let room = self.limits.max_index_entries.saturating_sub(self.examined);
             let page = k
-                .type_koids_page(ty, after.as_deref(), CHUNK.min(room.saturating_add(1)))
+                .tenant_type_koids_page(
+                    tenant,
+                    ty,
+                    after.as_deref(),
+                    CHUNK.min(room.saturating_add(1)),
+                )
                 .map_err(ExecError::Kernel)?;
             self.examined = self.examined.saturating_add(page.examined);
             if self.examined > self.limits.max_index_entries {
@@ -1276,7 +1282,7 @@ struct Reader<'a> {
     peak: usize,
     /// Join targets already read, by class and object: each is read once per query.
     targets: HashMap<(String, KOID), Option<Held>>,
-    /// Type-index entries examined, every tenant's included, against `max_index_entries`.
+    /// The tenant's type-index entries examined, against `max_index_entries`.
     examined: usize,
 }
 
@@ -1322,8 +1328,8 @@ impl Reader<'_> {
         }
         self.timer.check(self.limits.deadline_ms)?;
         if walk.reserved == 0 {
-            // a full page and its cursor, whatever the page holds: bytes that followed the page's
-            // length would count other tenants' entries in the caller's usage and byte budget
+            // a full page and its cursor, whatever the page holds: the usage and byte budget never
+            // follow the page's length
             walk.reserved = CHUNK * KOID_LEN + c.len() + 6 + KOID_LEN;
             self.hold(walk.reserved)?;
         }
@@ -1331,7 +1337,12 @@ impl Reader<'_> {
         let room = self.limits.max_index_entries.saturating_sub(self.examined);
         let page = self
             .k
-            .type_koids_page(c, walk.after.as_deref(), CHUNK.min(room.saturating_add(1)))
+            .tenant_type_koids_page(
+                self.tenant,
+                c,
+                walk.after.as_deref(),
+                CHUNK.min(room.saturating_add(1)),
+            )
             .map_err(ExecError::Kernel)?;
         self.examined = self.examined.saturating_add(page.examined);
         if self.examined > self.limits.max_index_entries {
@@ -1420,6 +1431,15 @@ impl Reader<'_> {
         self.timer.check(self.limits.deadline_ms)?;
         let mut found = None;
         for c in base.containers.get(class).into_iter().flatten() {
+            // the caller's tenant index first: another tenant's object and one that never existed
+            // miss here alike, and neither is read
+            if !self
+                .k
+                .tenant_type_contains(self.tenant, c, &koid)
+                .map_err(ExecError::Kernel)?
+            {
+                continue;
+            }
             let mut objects = self
                 .k
                 .scan_by_type_range_at(self.subject, c, &[koid], self.snapshot)
@@ -1430,10 +1450,7 @@ impl Reader<'_> {
             }
         }
         // only a row the caller is shown is charged: an edge into another tenant's object, or
-        // to nothing, costs no budget (its lookup is paid for by the charged row that names it).
-        // shortcut: a foreign object is fetched and decoded before the tenant check, a dangling
-        // KOID only misses the index, so the two can differ in time (never in budget or refusal);
-        // upgrade with a tenant-scoped lookup in storage
+        // to nothing, costs no budget (its lookup is paid for by the charged row that names it)
         if found.is_some() {
             self.charge()?;
         }

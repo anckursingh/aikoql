@@ -2897,8 +2897,11 @@ impl IndexReads {
     }
 }
 
-/// The type-index key prefix (`repository.rs`'s `P_TYPE`).
-const TYPE_INDEX: &[u8] = b"type/";
+/// Whether `prefix` reads a type index: the global one (`repository.rs`'s `P_TYPE`) or a
+/// tenant's (`P_TTYPE`).
+fn type_index(prefix: &[u8]) -> bool {
+    prefix.starts_with(b"type/") || prefix.starts_with(b"ttype/")
+}
 
 /// A memory engine that counts how the type index is read.
 struct CountingIndex {
@@ -2911,7 +2914,7 @@ impl StorageEngine for CountingIndex {
         self.inner.get(key)
     }
     fn scan(&self, prefix: &[u8]) -> KResult<Vec<(Vec<u8>, Vec<u8>)>> {
-        if prefix.starts_with(TYPE_INDEX) {
+        if type_index(prefix) {
             self.reads
                 .whole
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -2919,7 +2922,7 @@ impl StorageEngine for CountingIndex {
         self.inner.scan(prefix)
     }
     fn scan_from(&self, prefix: &[u8], start: &[u8]) -> KResult<Vec<(Vec<u8>, Vec<u8>)>> {
-        if prefix.starts_with(TYPE_INDEX) {
+        if type_index(prefix) {
             self.reads
                 .whole
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -2936,7 +2939,7 @@ impl StorageEngine for CountingIndex {
         limit: usize,
     ) -> KResult<Vec<(Vec<u8>, Vec<u8>)>> {
         let page = self.inner.scan_page(prefix, after, limit)?;
-        if prefix.starts_with(TYPE_INDEX) {
+        if type_index(prefix) {
             use std::sync::atomic::Ordering::SeqCst;
             self.reads.entries.fetch_add(page.len() as u64, SeqCst);
             self.reads.widest.fetch_max(limit as u64, SeqCst);
@@ -3009,25 +3012,28 @@ fn index_size(k: &Kernel, ty: &str) -> u64 {
 }
 
 #[test]
-fn a_shared_type_index_is_read_in_pages_never_whole() {
+fn another_tenant_s_index_entries_are_never_examined() {
     // a crowd smaller than a page, and one of many pages
     for crowd in [50, CROWD] {
-        a_crowd_is_read_in_pages(crowd);
+        a_crowd_is_never_examined(crowd);
     }
 }
 
-fn a_crowd_is_read_in_pages(crowd: usize) {
+fn a_crowd_is_never_examined(crowd: usize) {
     let (k, reads) = crowded_by(crowd);
     for group_by in [&[][..], &["region"][..]] {
         let (whole, entries, _) = reads.now();
         let a = acme_revenue(&k, group_by, &Context::default()).unwrap();
         let (whole2, entries2, widest) = reads.now();
-        assert_eq!(whole2 - whole, 0, "the whole type index was read");
+        assert_eq!(whole2 - whole, 0, "a type index was read whole");
         assert!(widest <= 256, "a page of {widest} entries");
-        // every page together reads the index once; pages never re-read an entry
-        assert_eq!(entries2 - entries, (crowd + 4) as u64);
-        // the answer is the one a store without the crowd gives, and so is the usage: bytes
-        // held or rows read that moved with another tenant's entries would count them
+        // acme's four orders are examined, and none of globex's
+        assert_eq!(
+            entries2 - entries,
+            4,
+            "another tenant's entries were examined"
+        );
+        // the answer and the usage are the ones a store without the crowd gives
         let plain = mk();
         shop_data(&plain, Some("acme"));
         let p = acme_revenue(&plain, group_by, &Context::default()).unwrap();
@@ -3041,8 +3047,7 @@ fn a_crowd_is_read_in_pages(crowd: usize) {
 }
 
 #[test]
-fn a_low_index_cap_refuses_before_the_whole_index_is_read() {
-    let (k, reads) = crowded();
+fn the_index_cap_counts_only_the_caller_s_entries() {
     let capped = |cap: usize| Context {
         limits: Limits {
             max_index_entries: cap,
@@ -3050,29 +3055,27 @@ fn a_low_index_cap_refuses_before_the_whole_index_is_read() {
         },
         ..Default::default()
     };
-    let (whole, entries, _) = reads.now();
-    let e = acme_revenue(&k, &[], &capped(300)).unwrap_err();
-    let (whole2, entries2, _) = reads.now();
-    assert!(matches!(e, ExecError::IndexEntries), "{e:?}");
-    assert_eq!(whole2 - whole, 0, "the whole type index was read");
-    assert!(
-        entries2 - entries <= 301,
-        "{} entries examined under a cap of 300",
-        entries2 - entries
-    );
-    // the refusal names no count and no tenant, and claims nothing of the caller's evidence
-    assert_eq!(e.code(), "scan_limit");
-    assert!(e.findings().is_empty());
-    let said = format!("{e:?} {}", e.code());
-    assert!(!said.chars().any(|c| c.is_ascii_digit()), "{said}");
-    assert!(!said.contains("globex") && !said.contains("acme"), "{said}");
-    // the cap counts entries examined: the index itself passes, one fewer refuses
-    let size = CROWD + 4;
-    assert!(acme_revenue(&k, &[], &capped(size)).is_ok());
-    assert!(matches!(
-        acme_revenue(&k, &[], &capped(size - 1)),
-        Err(ExecError::IndexEntries)
-    ));
+    for crowd in [0, CROWD] {
+        let (k, reads) = crowded_by(crowd);
+        let (whole, entries, _) = reads.now();
+        let e = acme_revenue(&k, &[], &capped(3)).unwrap_err();
+        let (whole2, entries2, _) = reads.now();
+        assert!(matches!(e, ExecError::IndexEntries), "{e:?}");
+        assert_eq!(whole2 - whole, 0, "a type index was read whole");
+        assert!(
+            entries2 - entries <= 4,
+            "{} entries examined",
+            entries2 - entries
+        );
+        // the refusal names no count and no tenant, and claims nothing of the caller's evidence
+        assert_eq!(e.code(), "scan_limit");
+        assert!(e.findings().is_empty());
+        let said = format!("{e:?} {}", e.code());
+        assert!(!said.chars().any(|c| c.is_ascii_digit()), "{said}");
+        assert!(!said.contains("globex") && !said.contains("acme"), "{said}");
+        // acme's own four entries are the whole cost, whatever globex holds
+        assert!(acme_revenue(&k, &[], &capped(4)).is_ok(), "crowd {crowd}");
+    }
 }
 
 #[test]
@@ -3119,8 +3122,8 @@ fn the_deadline_is_checked_before_each_index_page() {
 }
 
 /// A lookup a query makes before its rows (the scope's ontology) walks a type index under the
-/// same budget: no page past the deadline, every tenant's entries counted against the cap, only
-/// the scope's objects kept, and the deadline and cap left handed on to the rows.
+/// same budget: no page past the deadline, only the scope's own entries walked and counted
+/// against the cap, and the deadline and cap left handed on to the rows.
 #[test]
 fn an_index_budget_pages_under_the_deadline_and_cap_and_hands_on_the_rest() {
     let (k, reads) = crowded_by(300);
@@ -3160,10 +3163,14 @@ fn an_index_budget_pages_under_the_deadline_and_cap_and_hands_on_the_rest() {
         .all(|o| o.metadata.tenant.as_deref() == Some("acme")));
     clock.tick(30);
     let rest = b.rest();
-    assert_eq!(rest.max_index_entries, 5, "the entries examined are spent");
+    assert_eq!(
+        rest.max_index_entries,
+        n + 1,
+        "acme's four entries are spent, none of globex's"
+    );
     assert_eq!(rest.deadline_ms, Some(70), "the time taken is spent");
     let tight = Limits {
-        max_index_entries: n - 1,
+        max_index_entries: 3,
         ..Default::default()
     };
     let mut b = IndexBudget::start(&tight, None);
@@ -3263,4 +3270,290 @@ fn rate_tables_and_semi_additive_scans_page_the_index_too() {
         query(&k, &alice(), None, &d, &q, &capped(8)),
         Err(ExecError::IndexEntries)
     ));
+}
+
+// ---- PR 11 wave 3: a tenant-scoped type index ---------------------------------------------------
+
+/// The tenant type-index key prefix and its backfill marker (`repository.rs`).
+const TENANT_INDEX: &[u8] = b"ttype/";
+const TENANT_INDEX_MARKER: &[u8] = b"meta/tenant_type_index";
+
+/// A shared engine that records the prefixes of its predecessor walks (object reads at a
+/// snapshot) and, once armed, fails every tenant-index write after the first `allow`.
+struct Spy {
+    inner: Arc<dyn StorageEngine>,
+    walks: std::sync::Mutex<Vec<Vec<u8>>>,
+    allow: std::sync::atomic::AtomicI64,
+}
+
+impl Spy {
+    fn over(inner: Arc<dyn StorageEngine>, allow: i64) -> Arc<Spy> {
+        Arc::new(Spy {
+            inner,
+            walks: Default::default(),
+            allow: std::sync::atomic::AtomicI64::new(allow),
+        })
+    }
+    /// Object reads that named `koid`.
+    fn reads_of(&self, koid: &KOID) -> usize {
+        let id = koid.as_bytes();
+        self.walks
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|p| p.windows(id.len()).any(|w| w == id))
+            .count()
+    }
+}
+
+impl StorageEngine for Spy {
+    fn get(&self, key: &[u8]) -> KResult<Option<Vec<u8>>> {
+        self.inner.get(key)
+    }
+    fn scan(&self, prefix: &[u8]) -> KResult<Vec<(Vec<u8>, Vec<u8>)>> {
+        self.inner.scan(prefix)
+    }
+    fn scan_from(&self, prefix: &[u8], start: &[u8]) -> KResult<Vec<(Vec<u8>, Vec<u8>)>> {
+        self.inner.scan_from(prefix, start)
+    }
+    fn predecessor(&self, prefix: &[u8], at: &[u8]) -> KResult<Option<(Vec<u8>, Vec<u8>)>> {
+        self.walks.lock().unwrap().push(prefix.to_vec());
+        self.inner.predecessor(prefix, at)
+    }
+    fn scan_page(
+        &self,
+        prefix: &[u8],
+        after: Option<&[u8]>,
+        limit: usize,
+    ) -> KResult<Vec<(Vec<u8>, Vec<u8>)>> {
+        self.inner.scan_page(prefix, after, limit)
+    }
+    fn write_batch(&self, batch: &WriteBatch) -> KResult<()> {
+        if batch.puts.iter().any(|(k, _)| k.starts_with(TENANT_INDEX))
+            && self.allow.fetch_sub(1, std::sync::atomic::Ordering::SeqCst) <= 0
+        {
+            return Err(KError::Store("killed mid-backfill".into()));
+        }
+        self.inner.write_batch(batch)
+    }
+}
+
+fn open_on(engine: Arc<dyn StorageEngine>) -> KResult<Kernel> {
+    Kernel::open(engine, Arc::new(ManualClock::new(10_000)), 0xC0FFEE)
+}
+
+/// Take the store back to the state current `main` writes: no tenant index, no marker.
+fn strip_tenant_index(engine: &dyn StorageEngine) -> usize {
+    let mut b = WriteBatch::new();
+    let rows = engine.scan(TENANT_INDEX).unwrap();
+    for (key, _) in &rows {
+        b.del(key.clone());
+    }
+    b.del(TENANT_INDEX_MARKER.to_vec());
+    engine.write_batch(&b).unwrap();
+    rows.len()
+}
+
+/// acme, globex and untenanted shop data, and acme's answer by region.
+fn three_scopes(k: &Kernel) -> Vec<(String, String)> {
+    shop_data(k, Some("acme"));
+    shop_data(k, Some("globex"));
+    shop_data(k, None);
+    table(&acme_revenue(k, &["region"], &Context::default()).unwrap())
+}
+
+/// Item 7: a join target in another tenant and one that never existed take the same path: the
+/// caller's tenant index misses both, and neither object is read.
+#[test]
+fn a_join_target_in_another_tenant_or_missing_reads_no_object() {
+    let spy = Spy::over(Arc::new(MemoryEngine::new()), i64::MAX);
+    let k = open_on(spy.clone()).unwrap();
+    let theirs = put(
+        &k,
+        "shop:customer",
+        Some("globex"),
+        &[("region", text("US"))],
+        &[],
+    );
+    let gone = put(
+        &k,
+        "shop:customer",
+        Some("acme"),
+        &[("region", text("XX"))],
+        &[],
+    );
+    shop_data(&k, Some("acme"));
+    for target in [theirs, gone] {
+        put(
+            &k,
+            "shop:order",
+            Some("acme"),
+            &[
+                ("amount", text("5.00")),
+                ("status", text("paid")),
+                ("placed_at", text("2026-01-11T00:00:00Z")),
+            ],
+            &[("placed_by", target)],
+        );
+    }
+    let out = k.erase_many(alice(), &[gone]);
+    assert!(out[0].1.is_ok(), "{out:?}");
+    spy.walks.lock().unwrap().clear();
+    let a = acme_revenue(&k, &["region"], &Context::default()).unwrap();
+    assert_eq!(
+        table(&a),
+        pairs(&[("EU", "150.00"), ("IN", "30.00"), ("null", "30.00")])
+    );
+    assert_eq!(spy.reads_of(&theirs), 0, "another tenant's target was read");
+    assert_eq!(spy.reads_of(&gone), 0, "a missing target was read");
+    // the erase took the tenant entry with it; the foreign object is only in its own tenant's
+    assert!(!k
+        .tenant_type_contains(Some("acme"), "shop:customer", &gone)
+        .unwrap());
+    assert!(k
+        .tenant_type_contains(Some("globex"), "shop:customer", &theirs)
+        .unwrap());
+    assert!(!k
+        .tenant_type_contains(Some("acme"), "shop:customer", &theirs)
+        .unwrap());
+}
+
+/// Item 6: a scan by type walks the subject's scope: a tenant's own rows, the untenanted rows
+/// for an unscoped subject, every row for an unscoped admin.
+#[test]
+fn a_scan_by_type_walks_the_subject_s_scope() {
+    let k = mk();
+    three_scopes(&k);
+    let count = |s: &Subject| k.scan_by_type(s, "shop:order").unwrap().len();
+    assert_eq!(count(&alice().in_tenant("acme")), 4);
+    assert_eq!(count(&alice()), 4);
+    assert_eq!(count(&Subject::with_roles("root", &["admin"])), 12);
+    let tenants = |s: &Subject| {
+        let mut t: Vec<_> = k
+            .scan_by_type(s, "shop:order")
+            .unwrap()
+            .into_iter()
+            .map(|o| o.metadata.tenant)
+            .collect();
+        t.dedup();
+        t
+    };
+    assert_eq!(
+        tenants(&alice().in_tenant("acme")),
+        vec![Some("acme".into())]
+    );
+    assert_eq!(tenants(&alice()), vec![None]);
+}
+
+/// Item 4: a store written before the tenant index existed is backfilled on open, and answers
+/// as it did.
+#[test]
+fn a_store_without_the_tenant_index_is_backfilled_on_open() {
+    let engine: Arc<dyn StorageEngine> = Arc::new(MemoryEngine::new());
+    let k = open_on(engine.clone()).unwrap();
+    let want = three_scopes(&k);
+    drop(k);
+    assert!(
+        strip_tenant_index(&*engine) > 0,
+        "no tenant index was written"
+    );
+    let k = open_on(engine.clone()).unwrap();
+    assert!(engine.get(TENANT_INDEX_MARKER).unwrap().is_some());
+    assert_eq!(
+        table(&acme_revenue(&k, &["region"], &Context::default()).unwrap()),
+        want
+    );
+}
+
+/// Item 4: a standby cannot backfill, so a missing tenant index refuses: it never answers from
+/// an empty index.
+#[test]
+fn a_standby_without_the_tenant_index_refuses_rather_than_answer_empty() {
+    let engine: Arc<dyn StorageEngine> = Arc::new(MemoryEngine::new());
+    three_scopes(&open_on(engine.clone()).unwrap());
+    strip_tenant_index(&*engine);
+    let standby =
+        Kernel::open_standby(engine, Arc::new(ManualClock::new(10_000)), 0xC0FFEE).unwrap();
+    let e = acme_revenue(&standby, &[], &Context::default()).unwrap_err();
+    assert!(matches!(e, ExecError::Kernel(_)), "{e:?}");
+}
+
+/// Item 4: a backup taken before the backfill, restored in place under a running kernel, refuses
+/// until the store is reopened; the reopen backfills and answers as before.
+#[test]
+fn a_backup_from_before_the_backfill_refuses_until_reopened() {
+    use aikoql_storage_v2::engine::StorageAdminApi;
+    let base = std::env::temp_dir().join(format!("tenant-index-restore-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let (db, backup) = (base.join("db"), base.join("backup"));
+    let v2 = Arc::new(aikoql_storage_v2::AikoqlStorageEngineV2::open(&db).unwrap());
+    let engine: Arc<dyn StorageEngine> = v2.clone();
+    let want = three_scopes(&open_on(engine.clone()).unwrap());
+    strip_tenant_index(&*engine);
+    v2.snapshot_to(&backup).unwrap();
+    let k = open_on(engine.clone()).unwrap();
+    assert_eq!(
+        table(&acme_revenue(&k, &["region"], &Context::default()).unwrap()),
+        want
+    );
+    v2.restore_from(&backup).unwrap();
+    assert!(matches!(
+        acme_revenue(&k, &["region"], &Context::default()),
+        Err(ExecError::Kernel(_))
+    ));
+    drop(k);
+    let k = open_on(engine).unwrap();
+    assert_eq!(
+        table(&acme_revenue(&k, &["region"], &Context::default()).unwrap()),
+        want
+    );
+    drop(k);
+    drop(v2);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// Item 5: a backfill killed partway leaves no marker, and the next open finishes it.
+#[test]
+fn a_backfill_killed_partway_finishes_on_the_next_open() {
+    let engine: Arc<dyn StorageEngine> = Arc::new(MemoryEngine::new());
+    let k = open_on(engine.clone()).unwrap();
+    shop_data(&k, Some("acme"));
+    for i in 0..600 {
+        put(
+            &k,
+            "shop:order",
+            Some("acme"),
+            &[
+                ("amount", text("1.00")),
+                ("status", text("paid")),
+                (
+                    "placed_at",
+                    text(&format!("2026-03-{:02}T00:00:00Z", 1 + i % 28)),
+                ),
+            ],
+            &[],
+        );
+    }
+    let want = table(&acme_revenue(&k, &[], &Context::default()).unwrap());
+    assert_eq!(want, pairs(&[("", "800.00")]));
+    drop(k);
+    strip_tenant_index(&*engine);
+    assert!(open_on(Spy::over(engine.clone(), 1)).is_err());
+    assert!(engine.get(TENANT_INDEX_MARKER).unwrap().is_none());
+    let partial = engine.scan(TENANT_INDEX).unwrap().len();
+    assert!(partial > 0, "the first page was not written");
+    let k = open_on(engine.clone()).unwrap();
+    let built = engine.scan(TENANT_INDEX).unwrap();
+    assert!(built.len() > partial);
+    assert_eq!(
+        table(&acme_revenue(&k, &[], &Context::default()).unwrap()),
+        want
+    );
+    // a rebuild derives the same tenant index the backfill built
+    k.rebuild_derived_indexes().unwrap();
+    assert_eq!(engine.scan(TENANT_INDEX).unwrap(), built);
+    assert_eq!(
+        table(&acme_revenue(&k, &[], &Context::default()).unwrap()),
+        want
+    );
 }

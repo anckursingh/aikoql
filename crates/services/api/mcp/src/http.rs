@@ -191,7 +191,7 @@ pub(crate) fn active_ontology_for_at(
 /// The scope's active ontology as of snapshot `snap`: the activation records, the ontology heads
 /// and the versions are all read at it, so a metric answer can name the ontology that was active
 /// at the snapshot its rows were read at. The two governed type indexes are walked a page at a
-/// time under `budget` (the question's deadline and index cap, every tenant's entries counted);
+/// time under `budget` (the question's deadline and index cap, the tenant's own entries only);
 /// a failed read is an error, never "no ontology". Governed records are never re-typed, forgotten
 /// or erased, so walking their index live finds every record the snapshot holds.
 pub(crate) fn active_ontology_bounded(
