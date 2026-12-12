@@ -1065,6 +1065,57 @@ mod tcp_auth_tests {
         }
     }
 
+    /// An unknown method is refused -32601 with a reply that repeats nothing the caller sent, and
+    /// audited exactly once (denied:unknown-method) under the method as a label: a plain one as
+    /// sent, a 200 000-char one as <invalid>. A known method's label keeps its slash
+    /// (session/init, koql/subscribe): a method name is plain text.
+    #[test]
+    fn an_unknown_method_is_refused_without_echo_and_audited_once() {
+        let (addr, db) = spawn_server_at(&["userA:tenantA:editor"], 1000);
+        let mut c = TcpClient::connect(addr);
+        c.init("userA");
+        let huge = "m".repeat(200_000);
+        for (i, method) in ["koql/no_such_method", huge.as_str()].iter().enumerate() {
+            let r = c.req(method, json!({}));
+            assert_eq!(
+                r["error"]["code"],
+                -32601,
+                "{}",
+                &r.to_string()[..200.min(r.to_string().len())]
+            );
+            let text = r.to_string();
+            assert!(
+                !text.contains("no_such_method") && !text.contains("mmmmmmmm") && text.len() < 512,
+                "the reply echoed the method: {}",
+                &text[..200.min(text.len())]
+            );
+            let lines = audit_lines(&db, "denied:unknown-method");
+            assert_eq!(lines.len(), i + 1, "audited once each");
+            assert!(lines.iter().all(|l| l.len() < 1024));
+        }
+        let lines = audit_lines(&db, "denied:unknown-method");
+        assert!(
+            lines[0].contains("\"tool\":\"koql/no_such_method\""),
+            "{}",
+            lines[0]
+        );
+        assert!(
+            lines[1].contains("\"tool\":\"<invalid>\""),
+            "{}",
+            &lines[1][..200.min(lines[1].len())]
+        );
+        // a known method's audit label keeps its slash
+        let r = c.req("koql/subscribe", json!({"tenant": "tenantB"}));
+        assert_eq!(r["error"]["data"]["code"], "ACCESS_DENIED", "{r}");
+        let lines = audit_lines(&db, "denied:tenant");
+        assert!(
+            lines
+                .last()
+                .is_some_and(|l| l.contains("\"tool\":\"koql/subscribe\"")),
+            "{lines:?}"
+        );
+    }
+
     /// An audit line never carries the caller's raw text unbounded: a tool name that is not plain
     /// or longer than 64 chars is <invalid>, a tenant that is not plain or longer than 64 chars is
     /// <not plain> in the audit; a plain one is recorded there. The refusal itself is a generic

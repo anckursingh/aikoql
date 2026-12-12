@@ -1,0 +1,8 @@
+{
+  "id": "unknown-method-and-safe-integer-code",
+  "pre_fix_commit": "cfb4c38f",
+  "command": "bash /private/tmp/claude-501/-Users-pukku-coding-aikoql--claude-worktrees-feature-enterprise-tiers/ea015b83-c5f1-4c50-a55a-4cc452ed6780/scratchpad/pr75r2-red-k23.sh",
+  "captured_at": "2026-12-12T13:31:57Z",
+  "captured_head": "cfb4c38f58b9786163e9ca44f2dbcdca59304f64",
+  "exit_code": 1
+}

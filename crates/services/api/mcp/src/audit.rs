@@ -144,7 +144,7 @@ mod tests {
     }
 
     /// Seeded fuzz: whatever a caller names as the tool, its audit line is one parseable JSON
-    /// line whose `tool` is the name when plain (1 to 64 chars of `[A-Za-z0-9_:.-]`, checked
+    /// line whose `tool` is the name when plain (1 to 64 chars of `[A-Za-z0-9_:./-]`, checked
     /// here by an independent oracle), else `<invalid>`.
     #[test]
     fn the_tool_label_is_the_name_when_plain_else_invalid_seeded() {
@@ -157,13 +157,13 @@ mod tests {
             ':',
             '.',
             '-',
+            '/',
             ' ',
             '\n',
             '\r',
             '\t',
             '"',
             '\\',
-            '/',
             '\u{0}',
             '\u{7f}',
             'é',
@@ -185,10 +185,10 @@ mod tests {
         for _ in 0..400 {
             // plain text near the 64-char edge; half the time one character in it is not plain
             let len = next(80) as usize;
-            let mut name: Vec<char> = (0..len).map(|_| ALPHABET[next(8) as usize]).collect();
+            let mut name: Vec<char> = (0..len).map(|_| ALPHABET[next(9) as usize]).collect();
             if len > 0 && next(2) == 0 {
                 let at = next(len as u64) as usize;
-                name[at] = ALPHABET[8 + next(ALPHABET.len() as u64 - 8) as usize];
+                name[at] = ALPHABET[9 + next(ALPHABET.len() as u64 - 9) as usize];
             }
             let name: String = name.into_iter().collect();
             super::audit_log(&db, "alice", &name, "error", "fuzz");
@@ -201,7 +201,7 @@ mod tests {
         let oracle = |s: &str| {
             (1..=64).contains(&s.chars().count())
                 && s.chars()
-                    .all(|c| c.is_ascii_alphanumeric() || "_:.-".contains(c))
+                    .all(|c| c.is_ascii_alphanumeric() || "_:./-".contains(c))
         };
         let (mut kept, mut cut) = (0, 0);
         for (line, name) in lines.iter().zip(&names) {
