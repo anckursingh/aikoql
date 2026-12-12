@@ -54,6 +54,7 @@ check_calls() { # $1 = pattern name, $2 = regex for a mention, $3 = regex for th
       # is not test code)
       local inside
       inside="$(awk -v at="$line" '
+        { sub(/\r$/, "") }  # a Windows checkout (CRLF) reads the same
         start && /^\}/ { if (at >= start && at <= NR) { print "yes"; exit } start = 0 }
         prev ~ /^#\[cfg\(test\)\]$/ && /^(pub(\(crate\))? )?mod [A-Za-z_]+ *\{/ { start = NR }
         { prev = $0 }' "$root/$file")"
@@ -68,7 +69,7 @@ check_calls() { # $1 = pattern name, $2 = regex for a mention, $3 = regex for th
 # or renamed by a `use ... as` mints just the same
 # (the one exempt line: the method's own definition, exactly as written, in its own file)
 check_calls mint 'for_importer([^A-Za-z0-9_]|$)' \
-  '^crates/kernel/src/transaction/kernel\.rs:[0-9]+:    pub fn for_importer\(\) -> Self \{$'
+  '^crates/kernel/src/transaction/kernel\.rs:[0-9]+:    pub fn for_importer\(\) -> Self \{[[:space:]]*$'
 check_calls sink '::importer([^A-Za-z0-9_]|$)' '^$'
 
 [ "$fail" = 0 ] && echo "governance bypass is test-only — OK"
