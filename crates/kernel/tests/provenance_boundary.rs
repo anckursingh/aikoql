@@ -364,3 +364,83 @@ fn malformed_provenance_is_refused() {
     )
     .unwrap();
 }
+
+/// PR #76 follow-up: the semantic operations that copy an existing object (split, supersede,
+/// merge) go through the same check as any other write, and still work on imported objects. An
+/// updated original restates its own stored tags, so it keeps its provenance. A newly made
+/// object is a native one with no provenance: split's side B, supersede's successor, a merge of
+/// two sources. A merge never carries both sources' `src:` tags.
+#[test]
+fn split_supersede_and_merge_of_imported_objects_keep_or_leave_provenance() {
+    use aikoql_kernel::{MergeRequest, MergeStrategy, SplitRequest, SupersedeRequest, Value};
+    let k = kernel();
+    let grant = ImportGrant::for_importer();
+    let import = |n: u8, tags: &[&str], props: &[(&str, &str)]| {
+        let mut r = create_at(importer(), koid(n), tags);
+        for (key, v) in props {
+            r.properties.insert((*key).into(), Value::Text((*v).into()));
+        }
+        k.remember_imported(r, &grant).unwrap();
+        koid(n)
+    };
+    let crm = import(70, &PROVENANCE, &[("name", "Ada"), ("city", "Pune")]);
+    let other = import(
+        71,
+        &["imported", "source:mongodb", "src:other"],
+        &[("name", "Ada L")],
+    );
+    let provenance = |at: &KOID| -> Vec<String> {
+        get(&k, at)
+            .metadata
+            .tags
+            .into_iter()
+            .filter(|t| t == "imported" || t.starts_with("source:") || t.starts_with("src:"))
+            .collect()
+    };
+    let crm_tags: Vec<String> = PROVENANCE.map(String::from).to_vec();
+
+    let mut split = SplitRequest::new(ops(), crm);
+    split
+        .b_properties
+        .insert("city".into(), Value::Text("Pune".into()));
+    split.reason = "two people".into();
+    let parts = k.split(split).expect("split of an imported object");
+    assert_eq!(provenance(&crm), crm_tags, "side A keeps its provenance");
+    assert!(
+        provenance(&parts.new_entity.0).is_empty(),
+        "side B is native"
+    );
+
+    let mut sup = SupersedeRequest::new(ops(), other, "crm:customers");
+    sup.properties
+        .insert("name".into(), Value::Text("Ada Lovelace".into()));
+    sup.evidence = vec![aikoql_kernel::knowledge::evidence::Evidence::new(
+        "doc/rename.md",
+        aikoql_kernel::knowledge::evidence::EvidenceMethod::HumanProvided,
+    )];
+    let s = k.supersede(sup).expect("supersede of an imported object");
+    assert_eq!(
+        provenance(&other),
+        ["imported", "source:mongodb", "src:other"],
+        "the superseded object keeps its provenance"
+    );
+    assert!(
+        provenance(&s.new.unwrap()).is_empty(),
+        "the successor is native"
+    );
+
+    let a = import(72, &PROVENANCE, &[("name", "Grace")]);
+    let b = import(
+        73,
+        &["imported", "source:mongodb", "src:other"],
+        &[("name", "Grace H")],
+    );
+    let mut merge = MergeRequest::new(ops(), "crm:customers", vec![a, b]);
+    merge.strategy = MergeStrategy::NewestWins;
+    let merged = k.merge(merge).expect("merge of two imported objects");
+    assert!(
+        provenance(&merged.koid).is_empty(),
+        "a merge carries neither source's tags"
+    );
+    assert_eq!(provenance(&a), crm_tags);
+}
