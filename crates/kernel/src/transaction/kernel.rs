@@ -460,6 +460,8 @@ enum Writer {
     Publication,
     /// The governance policy operations: policy versions and retirements.
     Policy,
+    /// The source registry: runtime source registrations (AIKOQL-001).
+    SourceRegistry,
 }
 
 /// One operation inside a multi-object transaction.
@@ -2879,10 +2881,13 @@ impl Kernel {
                 || head
                     .as_ref()
                     .is_some_and(|h| policy_record(&h.metadata.type_name));
+            // nor the source registry's: no test hook unlocks a registration
+            let is_registration =
+                Self::is_source_registration(&ko.metadata.type_name, head.as_ref());
             crate::knowledge::governance::check_governed_write(
                 &ko,
                 head.as_ref(),
-                !is_policy && !self.govern_ontology_writes,
+                !is_policy && !is_registration && !self.govern_ontology_writes,
             )?;
             crate::knowledge::proposal::check_record_write(
                 &ko,
@@ -3686,6 +3691,73 @@ impl Kernel {
         Ok(koid)
     }
 
+    /// Whether a write touches a source registration: it is one, or it replaces one.
+    fn is_source_registration(ty: &str, head: Option<&KnowledgeObject>) -> bool {
+        use crate::knowledge::governance::SOURCE_REGISTRATION_TYPE as T;
+        ty == T || head.is_some_and(|h| h.metadata.type_name == T)
+    }
+
+    /// AIKOQL-001: one version of the registration of source `name` in `subject`'s tenant, written
+    /// by the source registry only, against `expected_version` (0 = a new registration). Admin
+    /// only. The caller checks the configuration and tests its connection first; the kernel
+    /// stores what it is given under the registration's id and refuses everything else.
+    pub fn write_source_registration(
+        &self,
+        subject: &Subject,
+        name: &str,
+        expected_version: u64,
+        props: PropertyMap,
+    ) -> KResult<Remembered> {
+        use crate::knowledge::governance::{source_registration_koid, SOURCE_REGISTRATION_TYPE};
+        let tenant = subject.tenant.as_deref();
+        let koid = source_registration_koid(tenant, name);
+        if !subject.is_admin() {
+            return Err(KError::AccessDenied {
+                subject: subject.name.clone(),
+                action: Action::Write,
+                koid,
+            });
+        }
+        let named = matches!(props.get("name"), Some(Value::Text(n)) if n == name);
+        if name.is_empty()
+            || name.len() > 64
+            || !name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+            || !named
+        {
+            return Err(KError::InvalidObject(
+                "a source registration names its source: 1-64 characters of [A-Za-z0-9_-]".into(),
+            ));
+        }
+        let mut req = RememberRequest::create(
+            subject.clone(),
+            Metadata {
+                type_name: SOURCE_REGISTRATION_TYPE.into(),
+                tenant: tenant.map(String::from),
+                schema_version: 1,
+                tags: vec![],
+            },
+        );
+        req.koid = Some(koid);
+        req.expected_version = Some(expected_version);
+        req.properties = props;
+        // only the system and admins read it: it names where a secret lives
+        req.security = Some(SecurityDescriptor {
+            owner: "system".into(),
+            acl: vec![],
+            classification: None,
+        });
+        req.origin = Origin::Human;
+        let op = TransactionOp::new(subject.clone(), req);
+        Self::refuse_managed_extensions(&op.request)?;
+        let mut out = self
+            .transact_inner(vec![op], None, None, Writer::SourceRegistry)?
+            .0;
+        out.pop()
+            .ok_or_else(|| KError::Store("a source registration write stored nothing".into()))
+    }
+
     /// One policy record version, written by the policy writer only, against the head read.
     fn write_policy(
         &self,
@@ -4272,7 +4344,9 @@ impl Kernel {
                 crate::knowledge::governance::check_governed_write(
                     &ko,
                     r.head.as_ref(),
-                    if is_policy {
+                    if Self::is_source_registration(&ko.metadata.type_name, r.head.as_ref()) {
+                        writer == Writer::SourceRegistry
+                    } else if is_policy {
                         writer == Writer::Policy
                     } else {
                         writer == Writer::Publication || !self.govern_ontology_writes

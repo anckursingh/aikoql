@@ -111,3 +111,114 @@ fn no_other_write_path_makes_a_source_registration() {
     r.expected_version = Some(head.version);
     refused("retype a note into a registration", k.remember(r));
 }
+
+fn subject(tenant: Option<&str>, roles: &[&str]) -> Subject {
+    let s = Subject::with_roles("alice", roles);
+    match tenant {
+        Some(t) => s.in_tenant(t),
+        None => s,
+    }
+}
+
+#[test]
+fn the_source_registry_writes_one_registration_per_name_and_tenant() {
+    use aikoql_kernel::knowledge::governance::{
+        source_registration_koid, SOURCE_REGISTRATION_TYPE,
+    };
+    assert_eq!(SOURCE_REGISTRATION_TYPE, REGISTRATION);
+    let k = kernel();
+    let admin = subject(Some("acme"), &["admin"]);
+    let first = k
+        .write_source_registration(&admin, "crm", 0, forged())
+        .unwrap();
+    assert_eq!(first.koid, source_registration_koid(Some("acme"), "crm"));
+    // a second registration of the name meets the first at the version check
+    let again = k.write_source_registration(&admin, "crm", 0, forged());
+    assert!(
+        matches!(again, Err(KError::VersionConflict { .. })),
+        "{again:?}"
+    );
+    // the same name in another tenant is another registration
+    let other = k
+        .write_source_registration(&subject(Some("globex"), &["admin"]), "crm", 0, forged())
+        .unwrap();
+    assert_ne!(other.koid, first.koid);
+    let stored = k.get(ctx(Some("acme")), &first.koid).unwrap();
+    assert_eq!(stored.metadata.tenant.as_deref(), Some("acme"));
+    assert_eq!(stored.metadata.type_name, REGISTRATION);
+    // an update is a new version against the head
+    let second = k
+        .write_source_registration(&admin, "crm", first.version, forged())
+        .unwrap();
+    assert_eq!(second.version, first.version + 1);
+    // not an admin, a mismatched name, or a hostile name: refused, nothing written
+    for (who, name) in [
+        (subject(Some("acme"), &["developer"]), "crm2"),
+        (subject(Some("acme"), &[]), "crm2"),
+        (admin.clone(), "../crm"),
+        (admin.clone(), ""),
+    ] {
+        let r = k.write_source_registration(&who, name, 0, forged());
+        assert!(r.is_err(), "{name}: {r:?}");
+    }
+    let mut renamed = forged();
+    renamed.insert("name".into(), Value::Text("other".into()));
+    assert!(k
+        .write_source_registration(&admin, "crm2", 0, renamed)
+        .is_err());
+    let all = k
+        .scan_by_type(&Subject::with_roles("alice", &["admin"]), REGISTRATION)
+        .unwrap();
+    assert_eq!(all.len(), 2, "acme and globex only");
+}
+
+#[test]
+fn a_source_registration_is_never_forgotten_retyped_or_moved_through_its_lifecycle() {
+    let k = kernel();
+    let admin = subject(None, &["admin"]);
+    let r = k
+        .write_source_registration(&admin, "crm", 0, forged())
+        .unwrap();
+    let koid = r.koid;
+    refused(
+        "tombstone",
+        k.forget(ctx(None), &koid, ForgetMode::Tombstone, None, None),
+    );
+    refused(
+        "erase",
+        k.forget(ctx(None), &koid, ForgetMode::Erase, None, None),
+    );
+    refused(
+        "erase_many",
+        k.erase_many(ctx(None), &[koid])
+            .into_iter()
+            .next()
+            .unwrap()
+            .1,
+    );
+    refused(
+        "evolve",
+        k.evolve(
+            ctx(None),
+            &koid,
+            LifecycleState::Active,
+            Origin::System,
+            None,
+            None,
+        ),
+    );
+    let head = k.get(ctx(None), &koid).unwrap();
+    let mut w = RememberRequest::update(ctx(None), koid, head.metadata.clone());
+    w.properties = head.properties.clone();
+    w.expected_version = Some(head.version);
+    refused("rewrite through remember", k.remember(w.clone()));
+    w.metadata.type_name = "Note".into();
+    refused("retype into a note", k.remember(w));
+    let mut inv = InvalidationRequest::new(ctx(None), koid);
+    inv.evidence = vec![Evidence::new("doc/x.md", EvidenceMethod::HumanProvided)];
+    refused("invalidate", k.invalidate(inv));
+    let mut s = SupersedeRequest::new(ctx(None), koid, "Note");
+    s.evidence = vec![Evidence::new("doc/x.md", EvidenceMethod::HumanProvided)];
+    refused("supersede", k.supersede(s));
+    assert_eq!(k.get(ctx(None), &koid).unwrap(), head, "left as it was");
+}
