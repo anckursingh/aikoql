@@ -49,13 +49,17 @@ pub struct ExcludedColumn {
 }
 
 /// Is the physical column `name` of a `source_kind` source ("postgres", "mongodb", ...) reserved?
-pub fn reserved(_name: &str, _source_kind: &str) -> Option<Exclusion> {
-    None
+pub fn reserved(name: &str, source_kind: &str) -> Option<Exclusion> {
+    let source_identity = source_kind == "mongodb" && name == "_id";
+    (name.starts_with(RESERVED_PREFIX) && !source_identity).then_some(Exclusion::ReservedPrefix)
 }
 
 /// Did the importer add the key `name` to an object carrying `tags`?
-pub fn importer_added(_tags: &[String], _name: &str) -> Option<Exclusion> {
-    None
+pub fn importer_added(tags: &[String], name: &str) -> Option<Exclusion> {
+    let graph_import =
+        tags.iter().any(|t| t == "imported") && tags.iter().any(|t| t == "source:neo4j");
+    (graph_import && (name == "labels" || name.starts_with("rel:")))
+        .then_some(Exclusion::ImporterAdded)
 }
 
 #[cfg(test)]
@@ -224,17 +228,21 @@ mod tests {
             .collect();
         assert_eq!(
             got,
+            // ordered by source kind, type, property
             vec![
+                ("events", "_ts", "reserved_prefix"),
                 ("Note", "_draft", "reserved_prefix"),
                 ("Person", "labels", "importer_added"),
                 ("Person", "rel:KNOWS", "importer_added"),
-                ("events", "_ts", "reserved_prefix"),
                 ("raw:district", "_source_record_hash", "reserved_prefix"),
                 ("raw:district", "_source_row_number", "reserved_prefix"),
             ]
         );
-        assert_eq!(excluded[0].source, "native");
-        assert_eq!(excluded[5].source, "postgres");
+        let sources: Vec<&str> = excluded.iter().map(|e| e.source.as_str()).collect();
+        assert_eq!(
+            sources,
+            ["mongodb", "native", "neo4j", "neo4j", "postgres", "postgres"]
+        );
         // the plain entry point is the same rule with nothing re-admitted
         assert_eq!(discover_ontology(&kos).property_defs, def.property_defs);
     }

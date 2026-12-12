@@ -4,5 +4,6 @@
   "command": "bash -c cargo test -p aikoql-kernel --lib system_columns",
   "captured_at": "2026-12-12T07:26:31Z",
   "captured_head": "87412f4d4ba193f8ebbc3e6afacb40776720ff2f",
-  "exit_code": 101
+  "exit_code": 101,
+  "note": "GREEN: knowledge::system_columns::reserved (first char ASCII '_' on the physical name; MongoDB _id exempt) and importer_added (labels / rel:* on objects tagged imported + source:neo4j); discover_ontology_with skips both, re-admits what admit(type, property) names, and reports each left-out property once (source kind, type, property, reason), ordered. RED was the stubbed rule returning None (5 of 6 tests failed; the fuzz oracle shares the rule, so it passed vacuously and checks report consistency, not the rule). kernel lib 287/287."
 }

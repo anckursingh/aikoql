@@ -1468,9 +1468,9 @@ pub fn discover_ontology_with(
     OntologyDef,
     Vec<crate::knowledge::system_columns::ExcludedColumn>,
 ) {
+    use crate::knowledge::system_columns::{importer_added, reserved, ExcludedColumn};
     use std::collections::{BTreeMap, BTreeSet};
-    let _ = admit;
-    let excluded = Vec::new();
+    let mut excluded: BTreeSet<ExcludedColumn> = BTreeSet::new();
 
     let mut type_props: BTreeMap<String, (String, BTreeMap<String, String>)> = BTreeMap::new(); // type → (source, prop → value_type)
     let mut rel_pairs: BTreeSet<(String, String)> = BTreeSet::new(); // (source_type, rel_type)
@@ -1492,7 +1492,24 @@ pub fn discover_ontology_with(
             .entry(ko.metadata.type_name.clone())
             .or_insert_with(|| (source, BTreeMap::new()))
             .1;
+        let kind = ko
+            .metadata
+            .tags
+            .iter()
+            .find_map(|t| t.strip_prefix("source:"))
+            .unwrap_or("native");
         for (k, v) in &ko.properties {
+            let left_out = importer_added(&ko.metadata.tags, k)
+                .or_else(|| reserved(k, kind).filter(|_| !admit(&ko.metadata.type_name, k)));
+            if let Some(reason) = left_out {
+                excluded.insert(ExcludedColumn {
+                    source: kind.to_string(),
+                    container: ko.metadata.type_name.clone(),
+                    field: k.clone(),
+                    reason,
+                });
+                continue;
+            }
             let vt = match v {
                 Value::Null => "Text",
                 Value::Bool(_) => "Bool",
@@ -1636,7 +1653,7 @@ pub fn discover_ontology_with(
             mappings,
             ..Default::default()
         },
-        excluded,
+        excluded.into_iter().collect(),
     )
 }
 
