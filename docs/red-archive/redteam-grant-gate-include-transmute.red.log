@@ -1,0 +1,33 @@
+   Compiling aikoql-kernel v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/ingest-columns/crates/kernel)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.20s
+     Running tests/redteam_grant_gate.rs (target/debug/deps/redteam_grant_gate-42c1fa45652f0679)
+
+running 3 tests
+test rt_gate_mint_through_include_is_caught ... FAILED
+test rt_gate_transmuted_grant_is_caught ... FAILED
+test rt_gate_control_plain_mint_is_caught ... ok
+
+failures:
+
+---- rt_gate_mint_through_include_is_caught stdout ----
+
+thread 'rt_gate_mint_through_include_is_caught' (46845741) panicked at crates/kernel/tests/redteam_grant_gate.rs:77:5:
+the gate passed a production mint hidden behind include!("mint.in"): governance bypass is test-only — OK
+
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- rt_gate_transmuted_grant_is_caught stdout ----
+
+thread 'rt_gate_transmuted_grant_is_caught' (46845742) panicked at crates/kernel/tests/redteam_grant_gate.rs:93:5:
+the gate passed a production ImportGrant made by transmute: governance bypass is test-only — OK
+
+
+
+failures:
+    rt_gate_mint_through_include_is_caught
+    rt_gate_transmuted_grant_is_caught
+
+test result: FAILED. 1 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test redteam_grant_gate`
+EXIT=101

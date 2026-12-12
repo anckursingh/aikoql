@@ -26,8 +26,14 @@ fi
 # `ImportGrant::for_importer()`; the importer sink that holds it is `ImportSink::importer(...)`.
 # Each call site must be allow-listed below: `any` = anywhere in the file, `test` = only inside the
 # file's test module (from its top-level `#[cfg(test)] mod ... {`). Rust sources under crates/ and benchmarks/.
+# `include`, `path` and `transmute` close the ways around a text search: code pulled in from a
+# file the search does not read (`include!`, `#[path]`), or a grant made by `transmute`. Allowed
+# only in integration-test crates and the one test module that reads a shared route list.
 allowed() { # $1 = pattern name, $2 = file (repo-relative); prints any|test or nothing
   case "$1:$2" in
+    include:crates/services/api/mcp/src/api_rest.rs) echo test ;;
+    include:*/src/* | path:*/src/* | transmute:*/src/*) ;;
+    include:crates/*/tests/* | path:crates/*/tests/* | transmute:crates/*/tests/*) echo any ;;
     mint:crates/services/api/mcp/src/imports.rs) echo any ;;
     mint:crates/kernel/tests/*) echo any ;;
     mint:crates/kernel/src/*) echo test ;;
@@ -46,7 +52,7 @@ check_calls() { # $1 = pattern name, $2 = regex for a mention, $3 = regex for th
     local line="${rest%%:*}" scope
     scope="$(allowed "$1" "$file")"
     if [ -z "$scope" ]; then
-      echo "FAIL: $1 call outside the importer allow-list: $file:$line"
+      echo "FAIL: $1 outside its allow-list: $file:$line"
       fail=1
     elif [ "$scope" = test ]; then
       # inside a test module: from a top-level `#[cfg(test)]` directly above a `mod` line to that
@@ -71,6 +77,9 @@ check_calls() { # $1 = pattern name, $2 = regex for a mention, $3 = regex for th
 check_calls mint 'for_importer([^A-Za-z0-9_]|$)' \
   '^crates/kernel/src/transaction/kernel\.rs:[0-9]+:    pub fn for_importer\(\) -> Self \{[[:space:]]*$'
 check_calls sink '::importer([^A-Za-z0-9_]|$)' '^$'
+check_calls include '(^|[^A-Za-z0-9_])include[[:space:]]*!' '^$'
+check_calls path '#[[:space:]]*\[[[:space:]]*path[[:space:]]*=' '^$'
+check_calls transmute '(^|[^A-Za-z0-9_])transmute' '^$'
 
 [ "$fail" = 0 ] && echo "governance bypass is test-only — OK"
 exit "$fail"

@@ -1,0 +1,9 @@
+{
+  "id": "redteam-grant-gate-include-transmute",
+  "pre_fix_commit": "2a8edb18",
+  "command": "bash -c cargo test -j 2 -p aikoql-kernel --test redteam_grant_gate 2>&1",
+  "captured_at": "2026-12-12T15:29:42Z",
+  "captured_head": "2a8edb18dec2383b0d7d2f7ccb957e90f0c2a797",
+  "exit_code": 101,
+  "note": "GREEN (red team F7-F9): check-governance-bypass.sh also fails `include!` and `#[path]` outside integration-test crates (and api_rest.rs's test module, which reads tests/common/routes.rs) - the ways to pull code from a file the text search does not read - and any `transmute` outside integration tests (the tree has none). Rules reuse check_calls/allowed (test-module ranges, CRLF). F7 (a grant forged with `unsafe` in the embedder's own code) is a disposition: the in-process embedder is trusted and unsafe code is outside Rust's safety boundary; rt17 stays in the suite #[ignore]d with that reason; the forgery-proof grant / syntax-aware gate rebuild is in LATER-IMPROVEMENTS.md. Mutants E1/E2 caught."
+}
