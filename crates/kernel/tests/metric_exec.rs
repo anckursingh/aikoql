@@ -1262,6 +1262,50 @@ fn rates_used_by_a_filter_and_a_sum_are_looked_up_once_per_currency_and_day() {
     assert_eq!(a.usage.rows_read, 5 + 4);
 }
 
+/// PR #78 review: the rate table is the authority on which codes exist. A well-formed code no
+/// rate row names (ZZZ) is a missing rate that names no amount; a row already in the target
+/// currency is its own value, with no rate looked up or listed.
+#[test]
+fn an_unknown_well_formed_code_is_a_missing_rate_and_the_target_currency_needs_no_rate() {
+    let k = mk();
+    fx_data(&k);
+    let d = fx_def();
+    let sale = |price: &str, code: &str| {
+        put(
+            &k,
+            "shop:sale",
+            None,
+            &[
+                ("price", text(price)),
+                ("code", text(code)),
+                ("at", text("2026-01-09T10:00:00Z")),
+            ],
+            &[],
+        )
+    };
+    // USD to USD: 70.00 passes the over-50 filter as itself
+    sale("70.00", "USD");
+    let a = run_on(&k, &d, &ask("usd_sales", &["code"]), &Context::default()).unwrap();
+    let usd = a
+        .groups
+        .iter()
+        .find(|g| g.key[0].1 == text("USD"))
+        .expect("a USD group");
+    assert_eq!(usd.value.to_string().trim_end_matches('0'), "70.");
+    assert_eq!(a.usage.rate_lookups, 5, "the USD row looked up no rate");
+    assert_eq!(
+        a.provenance.rate_rows.len(),
+        4,
+        "no rate row is listed for USD"
+    );
+
+    sale("123.45", "ZZZ");
+    let err = run_on(&k, &d, &ask("usd_sales", &[]), &Context::default()).unwrap_err();
+    assert_eq!(err.code(), "rate_missing", "{err:?}");
+    let shown = format!("{err:?} {:?}", err.findings());
+    assert!(!shown.contains("123.45"), "{shown}");
+}
+
 // ---- provenance: what an answer was computed from ----
 
 struct Zones;

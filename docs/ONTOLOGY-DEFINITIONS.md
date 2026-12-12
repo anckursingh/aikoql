@@ -95,6 +95,11 @@ until `convert_currency` turns each row into one currency (`ONT-TYPE-012`). When
 row with an amount and no code, or a code that is not three upper-case letters, stops the metric
 with an error that names the property and never the stored value.
 
+Codes are written as ISO 4217 codes, but the server checks only their shape: three upper-case
+letters. It does not hold a list of ISO 4217 codes. The rate table decides which codes convert: a
+well-formed code that no rate row names, such as `ZZZ`, stops the metric as `rate_missing`. An
+amount already in the target currency is its own value, and no rate is looked up for it.
+
 ### Exchange rates by date
 
 `convert_currency(amount, "USD", "FxRate")` reads the rate class `FxRate`: properties
