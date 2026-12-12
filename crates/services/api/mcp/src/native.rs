@@ -169,8 +169,11 @@ fn pump_native_chunks(
 /// The application code a native ERROR frame carries for a dispatch refusal, as the MCP path
 /// names it (AIKOQL-011, SDK-11): UNKNOWN_TOOL for a tool the server does not have, else the code
 /// the JSON-RPC number stands for; a number with no name stays the number.
-fn native_error_code(_tool: &str, code: i64) -> String {
-    code.to_string()
+fn native_error_code(tool: &str, code: i64) -> String {
+    if !crate::tool_registry::is_known_tool(tool) {
+        return "UNKNOWN_TOOL".to_string(); // as the MCP dispatcher names it (dispatcher.rs)
+    }
+    crate::protocol::app_code(code).map_or_else(|| code.to_string(), str::to_string)
 }
 
 pub(crate) fn handle_native_client(
