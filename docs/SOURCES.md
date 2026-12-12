@@ -1,6 +1,7 @@
 # Data sources — discover external schemas, publish a canonical ontology
 
-An operator names external databases in `aikoql.toml`. Studio's **Data Sources**
+An operator names external databases in `aikoql.toml`, or an admin registers one while
+the server runs (see [Registering a source at runtime](#registering-a-source-at-runtime)). Studio's **Data Sources**
 panel (or the REST routes below) then **discovers** each source's schema, records
 it as versioned knowledge, **previews** an ontology with one class per table,
 lets a person **merge** classes and **publish**, and optionally **imports**
@@ -16,6 +17,7 @@ Supported kinds: `postgres`, `mongodb`, `neo4j`, `sqlite`, `clickhouse`.
 name = "crm"                 # [A-Za-z0-9_-]{1,64}, unique
 kind = "postgres"            # postgres | mongodb | neo4j | sqlite | clickhouse
 url_env = "CRM_DSN"          # the NAME of an environment variable that holds the connection string
+# url_file = "/etc/aikoql/sources/crm.url"  # or: a file that holds it (canonical absolute path); set one of the two
 # database = "analytics"     # required for mongodb and clickhouse
 # tenant = "acme"            # the source belongs to one tenant; omit for the global scope
 # sample_limit = 100         # records sampled per container for schemaless kinds (1-10000)
@@ -43,17 +45,87 @@ Connection strings per kind (always read from the environment variable named by 
 Unknown keys are rejected. With no `[[sources]]`, nothing changes and Studio says
 "No sources configured".
 
+A `url_file` is read at each use, so rotating the secret needs no restart. It must be a regular file
+of at most 64 KiB, named by its canonical path: a symlink put in its place later is refused.
+
+## Registering a source at runtime
+
+An admin can add, change and remove sources while the server runs, in the caller's own tenant. A
+registration is the same entry as a `[[sources]]` one, checked by the same rules, and it is durable: it
+is stored in the database, so it survives a restart, rides backups and replication, and discovery,
+import and every other sources call see it at once.
+
+| MCP tool | REST | |
+|---|---|---|
+| `source_register` | `POST /api/v1/sources/register` `{name, kind, connection, database?, sample_limit?, …, exclude?, reveal?, tenant?}` | add a source |
+| `source_update` | `POST /api/v1/sources/update` `{name, …fields to change, expected_version?, tenant?}` | change one |
+| `source_remove` | `POST /api/v1/sources/remove` `{name, tenant?}` | remove one |
+| `source_list` | `GET /api/v1/sources[?tenant=]` | list the scope's sources |
+
+**Secrets by reference only.** `connection` says where the connection string is, never what it is:
+
+- `env:NAME`: an environment variable of the server process;
+- `file:/absolute/path`: a file holding it (read at each use, at most 64 KiB, stored by its canonical
+  path).
+
+Both must be inside the operator's allow-list, which is off (empty) by default, so runtime registration
+is refused until the operator turns it on:
+
+```toml
+[source_registration]
+env_prefixes = ["AIKOQL_SRC_{tenant}_"]        # env:NAME must start with one of these (and be longer)
+file_dirs = ["/etc/aikoql/sources/{tenant}"]   # file:PATH, canonical, must be inside one of these
+```
+
+An entry holding `{tenant}` serves tenant registrations, with the caller's tenant put in its place
+(for `env_prefixes` only a tenant name of `[A-Za-z0-9_]` fits; for `file_dirs` one of `[A-Za-z0-9_.-]`).
+An entry without `{tenant}` serves only untenanted registrations (the operator's own token or stdio). So
+one tenant can never name another tenant's, or the operator's, secret. Choose a prefix of its own:
+an entry like `AIKOQL_` would let a registration read the server's own settings.
+
+A literal connection string or credential is refused in **any** field (a URL with `://`, `password=`,
+`pwd=`, `token=`, `secret=`, `apikey=`, a `user:pass@` authority), and so is an unknown field
+such as `password`. No refusal echoes the value.
+
+**Tested before stored.** Registering or updating reads the source's schema once through the reference
+(`tested.containers` in the reply). If that fails, nothing is stored and the error is scrubbed of the
+connection string (`502 source <name>: connection test failed, nothing was stored: …`).
+
+**Semantics.**
+
+- A name is unique within its scope. Registering one already registered, or given in the server's
+  file, is `FAILED_PRECONDITION` (`409`); concurrent registrations of one name meet at the store's
+  version check, so exactly one wins.
+- `source_update` replaces the fields given and keeps the rest; `kind` can't change (remove and register
+  again). With `expected_version` (the `version` from the reply or the list), a registration changed since
+  is a `409` conflict. Sources of the server's file are changed only in the file (`FAILED_PRECONDITION`).
+- `source_remove` is `FAILED_PRECONDITION` while any ontology of the scope maps the source; the message
+  names the classes. The recorded schema snapshots, profiles and imported objects stay: registering the
+  name again carries on from them (and is the next version of the same registration record).
+- A call resolves its source when it starts: an update or removal applies to calls that start after it.
+- If the server's file later gives a name that is also registered in the same scope, the file's entry is
+  used and the registered one is ignored (a warning is logged). Startup never fails over it.
+
+**Governed and audited.** A registration is an `aikoql:source-registration` record written only by the
+kernel's registry writer. No other write (`remember`, a transaction, `batch`, `observe`, `assert_knowledge`,
+`supersede`, `merge`, `forget`, `evolve`) can create, change or forget one, so a registration can't be forged
+past the admin check, the allow-list or the connection test. Its version history records each change with
+its actor, operation and a fingerprint of the non-secret configuration; each act also writes an audit line
+(`tool: sources`, `op=register|update|remove source=… tenant=… kind=… ref=env|file v=… fp=…`). The list shows
+`origin` (`config` or `registered`), the record `version`, the limits, and `secret` (`env` or `file`), never the
+variable name, path or value.
+
 ## Security model
 
 - **Operator-defined hosts.** Studio users pick a source *by name*; they can never choose a host,
   port or path, so the server cannot be steered at internal addresses (no SSRF).
-- **No secrets stored or shown.** The connection string lives only in the environment. It is never
+- **No secrets stored or shown.** The connection string lives only in the environment or a secret file. It is never
   written to a knowledge object, the audit log or the server log, and never appears in a response or
   an error message (`source <name>: <short reason>`; passwords and URLs are scrubbed).
 - **Read-only.** SQLite is opened `READ_ONLY` (the file is byte-identical afterwards), the Postgres session
   is set read-only, ClickHouse requests carry `readonly=1`. Use a read-only database account anyway:
   MongoDB and Neo4j cannot be forced read-only from the client.
-- **Admin only.** Every sources route, listing included, needs the `admin` role in multi-user mode. A tenant's sources are invisible to other tenants; a missing and a foreign source answer
+- **Admin only.** Every sources route and tool, listing and registration included, needs the `admin` role in multi-user mode. A tenant's sources are invisible to other tenants; a missing and a foreign source answer
   identically (`404 source not found`).
 - **Bounded.** Every call has a deadline. A source that accepts a connection and then goes silent fails
   at its timeout. The driver also stops its own work just inside that limit (a SQLite interrupt, a MongoDB
@@ -388,16 +460,18 @@ the **physical** container name, tagged `src:<source>`.
 | `POST /api/v1/sources/ontology` | admin | preview / publish |
 | `POST /api/v1/sources/proposals` `{sources, type_model?, type_model_budget_ms?, tenant?}` | admin | record what discovery proposes |
 | `POST /api/v1/sources/import` `{source, containers, tenant?}` | admin | copy tables |
+| `POST /api/v1/sources/register` / `update` / `remove` | admin | runtime registration (see above) |
 
-MCP twins, admin only and in the session's own tenant: `discover_source` (discover) and `source_profiles`
-(profiles), beside `record_discovery_run` (proposals).
+MCP twins, admin only and in the session's own tenant: `discover_source` (discover), `source_profiles`
+(profiles), `source_list` (the listing), `source_register` / `source_update` / `source_remove`
+(registration), beside `record_discovery_run` (proposals).
 
 Metrics: `aikoql_source_links_total{status}` counts the links each check found verified, unverified and
 rejected, and `aikoql_source_link_probes_total` the engine probes it asked; the audit line of a profile
 run ends with `links=<verified>/<unverified>/<rejected>`. Only counts: no column name, link name or value.
 
 Statuses: `400` invalid request / nothing to publish / not yet discovered, `404` source not found,
-`409` stale preview or version conflict, `502` the source failed (`source <name>: …`).
+`409` stale preview, version conflict or `FAILED_PRECONDITION`, `502` the source failed (`source <name>: …`).
 
 ## Testing it
 
@@ -431,7 +505,11 @@ mid-import then resume; a silent source; and route fuzz.
   chooses the tenant, exactly as for the ontology and graph routes. That is why every sources route is admin-only:
   an administrator is a global operator. A source's tenant keeps tenants' data apart, but it is not an
   authorization boundary between mutually untrusting tenants; per-user tenancy would be an auth-model change.
-- No Studio form for adding a source: sources are operator configuration by design.
+- No Studio form for adding a source: registration is through the MCP tools and REST routes above.
+- Removal checks the scope's ontologies, then writes. An ontology published between the two can map a source
+  that is then removed; its next save or drift check reports the missing source.
+- A registration names a secret that lives on the server (an environment variable or a file); there is no vault
+  reference yet.
 - Publishing merges relationships by name: a discovered link whose name already connects other classes is
   not added, and the preview says so (`ONT-REL-003`).
 - A Neo4j role that may not list indexes or constraints gets none recorded, not "unknown" as ClickHouse does.
