@@ -579,7 +579,7 @@ public final class Connection implements AutoCloseable {
     record SourceCall(String tool, Map<String, Object> arguments) {}
 
     private static final List<String> SOURCE_TYPED =
-            List.of("name", "kind", "connection", "tenant", "database", "expected_version");
+            List.of("name", "kind", "connection", "tenant", "database", "expected_version", "clear_database");
 
     /** The tool and arguments a typed source call sends. A connection is a reference, env:NAME
      * or file:/path: a literal is refused INVALID_ARGUMENT before anything is sent, and the error
@@ -598,6 +598,10 @@ public final class Connection implements AutoCloseable {
         if (given(p.connection) && !(p.connection.startsWith("env:") || p.connection.startsWith("file:"))) {
             throw bad.apply("connection must be a reference, env:NAME or file:/path; a literal is not sent");
         }
+        if (p.clearDatabase && !op.equals("update")) throw bad.apply("clear_database is for update only");
+        if (p.clearDatabase && given(p.database)) {
+            throw bad.apply("set database or clear_database, not both");
+        }
         if (!p.options.isEmpty() && (op.equals("remove") || op.equals("list"))) {
             throw bad.apply("takes no options");
         }
@@ -611,6 +615,7 @@ public final class Connection implements AutoCloseable {
         if (full && given(p.connection)) args.put("connection", p.connection);
         if (given(p.tenant)) args.put("tenant", p.tenant);
         if (full && given(p.database)) args.put("database", p.database);
+        else if (p.clearDatabase) args.put("database", null);
         if (op.equals("update") && p.expectedVersion != null) args.put("expected_version", p.expectedVersion);
         if (op.equals("list")) args.remove("name");
         args.putAll(p.options);

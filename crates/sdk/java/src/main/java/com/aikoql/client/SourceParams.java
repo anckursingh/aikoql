@@ -16,6 +16,8 @@ public final class SourceParams {
     String tenant;
     String database;
     Long expectedVersion;
+    /** Update only: sends database: null, which clears the stored database. */
+    boolean clearDatabase;
     final Map<String, Object> options = new LinkedHashMap<>();
 
     public SourceParams name(String v) { this.name = v; return this; }
@@ -24,6 +26,8 @@ public final class SourceParams {
     public SourceParams tenant(String v) { this.tenant = v; return this; }
     public SourceParams database(String v) { this.database = v; return this; }
     public SourceParams expectedVersion(long v) { this.expectedVersion = v; return this; }
+    /** Clears the stored database (update only). */
+    public SourceParams clearDatabase() { this.clearDatabase = true; return this; }
     /** Another server setting, e.g. option("sample_limit", 5). */
     public SourceParams option(String key, Object value) { this.options.put(key, value); return this; }
 
@@ -38,6 +42,7 @@ public final class SourceParams {
         if (!(s = str(o, "tenant")).isEmpty()) p.tenant = s;
         if (!(s = str(o, "database")).isEmpty()) p.database = s;
         if (o.fields.get("expected_version") instanceof Json.Num n) p.expectedVersion = (long) n.v();
+        if (o.fields.get("clear_database") instanceof Json.Bool b) p.clearDatabase = b.v();
         if (o.fields.get("options") instanceof Json.Obj opts) p.options.putAll(opts.fields);
         return p;
     }

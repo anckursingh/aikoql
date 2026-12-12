@@ -680,6 +680,8 @@ export interface SourceParams {
   tenant?: string;
   database?: string;
   expected_version?: number;
+  /** Update only: sends `database: null`, which clears the stored database. */
+  clear_database?: boolean;
   options?: Record<string, unknown>;
 }
 
@@ -696,10 +698,12 @@ export function sourceArgs(op: string, p: SourceParams): [string, Record<string,
     // the value may be a secret: it is not repeated
     throw bad("connection must be a reference, env:NAME or file:/path; a literal is not sent");
   }
+  if (p.clear_database && op !== "update") throw bad("clear_database is for update only");
+  if (p.clear_database && given(p.database)) throw bad("set database or clear_database, not both");
   const options = p.options ?? {};
   if (Object.keys(options).length > 0 && (op === "remove" || op === "list")) throw bad("takes no options");
   for (const k of Object.keys(options)) {
-    if ((SOURCE_TYPED as readonly string[]).includes(k)) throw bad(`options may not set ${k}`);
+    if ((SOURCE_TYPED as readonly string[]).includes(k) || k === "clear_database") throw bad(`options may not set ${k}`);
   }
   const args: Record<string, unknown> = {};
   const keep: readonly string[] =
@@ -707,6 +711,7 @@ export function sourceArgs(op: string, p: SourceParams): [string, Record<string,
   for (const k of keep) {
     const v = (p as Record<string, unknown>)[k];
     if (given(v)) args[k] = v;
+    else if (k === "database" && p.clear_database) args[k] = null;
   }
   Object.assign(args, options);
   return [`source_${op}`, args];

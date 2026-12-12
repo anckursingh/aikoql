@@ -15,17 +15,19 @@ import (
 // timeout_secs, import_max_rows, profile_max_bytes, exclude, reveal) and may not name a typed
 // field.
 type SourceParams struct {
-	Name            string         `json:"name,omitempty"`
-	Kind            string         `json:"kind,omitempty"`
-	Connection      string         `json:"connection,omitempty"`
-	Tenant          string         `json:"tenant,omitempty"`
-	Database        string         `json:"database,omitempty"`
-	ExpectedVersion *uint64        `json:"expected_version,omitempty"`
-	Options         map[string]any `json:"options,omitempty"`
+	Name            string  `json:"name,omitempty"`
+	Kind            string  `json:"kind,omitempty"`
+	Connection      string  `json:"connection,omitempty"`
+	Tenant          string  `json:"tenant,omitempty"`
+	Database        string  `json:"database,omitempty"`
+	ExpectedVersion *uint64 `json:"expected_version,omitempty"`
+	// ClearDatabase (update only) sends database: null, which clears the stored database.
+	ClearDatabase bool           `json:"clear_database,omitempty"`
+	Options       map[string]any `json:"options,omitempty"`
 }
 
 var sourceTyped = map[string]bool{
-	"name": true, "kind": true, "connection": true, "tenant": true, "database": true, "expected_version": true,
+	"name": true, "kind": true, "connection": true, "tenant": true, "database": true, "expected_version": true, "clear_database": true,
 }
 
 // sourceArgs is the tool and arguments a typed source call sends. (corpus surface source_args)
@@ -47,6 +49,12 @@ func sourceArgs(op string, p SourceParams) (string, map[string]any, error) {
 	if p.Connection != "" && !strings.HasPrefix(p.Connection, "env:") && !strings.HasPrefix(p.Connection, "file:") {
 		// the value may be a secret: it is not repeated
 		return bad("connection must be a reference, env:NAME or file:/path; a literal is not sent")
+	}
+	if p.ClearDatabase && op != "update" {
+		return bad("clear_database is for update only")
+	}
+	if p.ClearDatabase && p.Database != "" {
+		return bad("set database or clear_database, not both")
 	}
 	if len(p.Options) > 0 && (op == "remove" || op == "list") {
 		return bad("takes no options")
@@ -70,6 +78,9 @@ func sourceArgs(op string, p SourceParams) (string, map[string]any, error) {
 		put("connection", p.Connection)
 		put("tenant", p.Tenant)
 		put("database", p.Database)
+		if p.ClearDatabase {
+			args["database"] = nil
+		}
 		if op == "update" && p.ExpectedVersion != nil {
 			args["expected_version"] = *p.ExpectedVersion
 		}

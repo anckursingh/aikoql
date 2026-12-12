@@ -198,6 +198,11 @@ def source_args(op: str, fields: dict):
     if op not in ("register", "update", "remove", "list"):
         raise bad("unknown operation")
     f = {k: v for k, v in fields.items() if v is not None and v != ""}
+    clear = bool(f.pop("clear_database", False))
+    if clear and op != "update":
+        raise bad("clear_database is for update only")
+    if clear and "database" in f:
+        raise bad("set database or clear_database, not both")
     if op != "list" and not f.get("name"):
         raise bad("name is required")
     if op == "register" and not (f.get("kind") and f.get("connection")):
@@ -209,11 +214,13 @@ def source_args(op: str, fields: dict):
     if options and op in ("remove", "list"):
         raise bad("takes no options")
     for k in options:
-        if k in _SOURCE_TYPED:
+        if k in _SOURCE_TYPED or k == "clear_database":
             raise bad(f"options may not set {k}")
     keep = {"register": _SOURCE_TYPED[:5], "update": _SOURCE_TYPED,
             "remove": ("name", "tenant"), "list": ("tenant",)}[op]
     args = {k: f[k] for k in keep if k in f}
+    if clear:
+        args["database"] = None
     args.update(options)
     return f"source_{op}", args
 
@@ -681,11 +688,14 @@ class McpClient:
 
     def source_update(self, name: str, connection: Optional[str] = None,
                       tenant: Optional[str] = None, database: Optional[str] = None,
-                      expected_version: Optional[int] = None, **options) -> dict:
-        """Change a registered source; ``expected_version`` makes a stale update a conflict."""
+                      expected_version: Optional[int] = None, clear_database: bool = False,
+                      **options) -> dict:
+        """Change a registered source; ``expected_version`` makes a stale update a conflict and
+        ``clear_database`` clears the stored database."""
         return self.call_tool(*source_args("update", {
             "name": name, "connection": connection, "tenant": tenant, "database": database,
-            "expected_version": expected_version, "options": options}))
+            "expected_version": expected_version, "clear_database": clear_database,
+            "options": options}))
 
     def source_remove(self, name: str, tenant: Optional[str] = None) -> dict:
         """Remove a registered source; one an ontology still maps is refused FAILED_PRECONDITION."""

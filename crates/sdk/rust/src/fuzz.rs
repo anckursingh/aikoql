@@ -670,16 +670,19 @@ pub struct SourceParams {
     pub tenant: String,
     pub database: String,
     pub expected_version: Option<u64>,
+    /// Update only: sends `database: null`, which clears the stored database.
+    pub clear_database: bool,
     pub options: serde_json::Map<String, Value>,
 }
 
-const SOURCE_TYPED: [&str; 6] = [
+const SOURCE_TYPED: [&str; 7] = [
     "name",
     "kind",
     "connection",
     "tenant",
     "database",
     "expected_version",
+    "clear_database",
 ];
 
 /// The tool and arguments a typed source call sends. A literal connection is refused
@@ -704,6 +707,12 @@ pub fn source_args(op: &str, p: &SourceParams) -> Result<(String, Value), McpErr
             "connection must be a reference, env:NAME or file:/path; a literal is not sent",
         ));
     }
+    if p.clear_database && op != "update" {
+        return Err(bad("clear_database is for update only"));
+    }
+    if p.clear_database && !p.database.is_empty() {
+        return Err(bad("set database or clear_database, not both"));
+    }
     if !p.options.is_empty() && (op == "remove" || op == "list") {
         return Err(bad("takes no options"));
     }
@@ -726,6 +735,9 @@ pub fn source_args(op: &str, p: &SourceParams) -> Result<(String, Value), McpErr
     put("connection", &p.connection, full);
     put("tenant", &p.tenant, true);
     put("database", &p.database, full);
+    if p.clear_database {
+        args.insert("database".into(), Value::Null);
+    }
     if let (true, Some(v)) = (op == "update", p.expected_version) {
         args.insert("expected_version".into(), Value::from(v));
     }
