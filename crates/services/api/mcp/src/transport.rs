@@ -507,6 +507,14 @@ mod tcp_auth_tests {
     }
 
     fn spawn_server_with_limit(token_specs: &[&str], max_per_minute: u64) -> std::net::SocketAddr {
+        spawn_server_at(token_specs, max_per_minute).0
+    }
+
+    /// The server's address and its database path (the audit log sits beside it).
+    fn spawn_server_at(
+        token_specs: &[&str],
+        max_per_minute: u64,
+    ) -> (std::net::SocketAddr, String) {
         // ponytail: this db stays open in the detached listener thread for
         // the process lifetime, so no sweeper can remove it (Windows locks
         // the dir) — a pid-unique dir per spawn is the accepted leak.
@@ -524,6 +532,7 @@ mod tcp_auth_tests {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         let addr = listener.local_addr().unwrap();
         let db_path = Arc::new(db.to_str().unwrap().to_string());
+        let db_str = db_path.to_string();
         let rate_limit = Arc::new(Mutex::new(crate::rate_limiter::RateLimiter::new(
             true,
             max_per_minute,
@@ -541,7 +550,7 @@ mod tcp_auth_tests {
                 None,
             )
         });
-        addr
+        (addr, db_str)
     }
 
     struct TcpClient {
@@ -773,6 +782,51 @@ mod tcp_auth_tests {
         let r = c.req("session/init", json!({"run_id": "r1"}));
         assert_eq!(r["result"]["session"]["tenant"], "tenantA", "{r}");
         assert_eq!(r["result"]["session"]["identity_source"], "token", "{r}");
+    }
+
+    /// A network call naming another tenant is refused before anything else is checked, on every
+    /// method that takes arguments (tools/call incl. a txn_stage op, resources/read, prompts/get),
+    /// and the refused attempt is audited.
+    #[test]
+    fn a_foreign_tenant_is_refused_first_on_every_method_and_audited() {
+        let (addr, db) = spawn_server_at(&["userA:tenantA:editor"], 1000);
+        let mut c = TcpClient::connect(addr);
+        c.init("userA");
+        let denied = |r: &J, what: &str| {
+            assert_eq!(r["error"]["code"], -32001, "{what}: {r}");
+            assert_eq!(r["error"]["data"]["code"], "ACCESS_DENIED", "{what}: {r}");
+        };
+        // before argument validation: an undeclared argument does not mask the refusal
+        let r = c.call(
+            "get",
+            json!({"koid": "01a2", "tenant": "tenantB", "zz_unknown": 1}),
+        );
+        denied(&r, "get");
+        let t = c.call("txn_begin", json!({}));
+        let text = t["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or("")
+            .to_string();
+        let txn: J = serde_json::from_str(&text).unwrap_or(J::Null);
+        let r = c.call(
+            "txn_stage",
+            json!({"txn_id": txn["txn_id"], "op": {"action": "create", "type_name": "n",
+                   "properties": {}, "tenant": "tenantB"}}),
+        );
+        denied(&r, "txn_stage op");
+        let r = c.req(
+            "resources/read",
+            json!({"uri": "aikoql://ko/01a2", "tenant": "tenantB"}),
+        );
+        denied(&r, "resources/read");
+        let r = c.req("prompts/get", json!({"name": "x", "tenant": "tenantB"}));
+        denied(&r, "prompts/get");
+        let log = std::fs::read_to_string(crate::audit::audit_log_path(&db)).unwrap_or_default();
+        assert!(
+            log.lines()
+                .any(|l| l.contains("\"tool\":\"get\"") && l.contains("ACCESS_DENIED")),
+            "the refused cross-tenant call left no audit line: {log}"
+        );
     }
 
     #[test]

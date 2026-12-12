@@ -843,3 +843,22 @@ fn an_undeclared_tool_argument_is_invalid_argument() {
     c.send(2, PING, json!({}));
     assert_eq!(c.recv_expect(PING, 2).json()["pong"], true);
 }
+
+/// A native PREPARE naming a tenant other than its token's (this token has none) is refused, as
+/// every other native and MCP call is; the session survives.
+#[test]
+fn a_prepare_naming_a_foreign_tenant_is_refused() {
+    let Some(bin) = mcp_bin() else { return };
+    let srv = spawn_native(&bin, "conformance");
+    let mut c = RawConn::connect(&srv.addr);
+    c.hello_auth();
+    c.send(
+        1,
+        PREPARE,
+        json!({"aikoql": "MATCH st_row RETURN *", "tenant": "acme"}),
+    );
+    let e = c.recv_expect(ERROR, 1).json();
+    assert_eq!(e["code"], "ACCESS_DENIED", "{e}");
+    c.send(2, PING, json!({}));
+    assert_eq!(c.recv_expect(PING, 2).json()["pong"], true);
+}

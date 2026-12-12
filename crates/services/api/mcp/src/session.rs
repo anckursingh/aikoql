@@ -746,6 +746,12 @@ mod tests {
             &s
         )
         .is_err());
+        // a txn_stage op carries its own arguments
+        assert!(inject_for_session(
+            &json!({"txn_id": "t", "op": {"action": "create", "tenant": "other"}}),
+            &s
+        )
+        .is_err());
         assert_eq!(
             inject_for_session(&json!({"tenant": "acme"}), &s).unwrap()["tenant"],
             "acme"
