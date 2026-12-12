@@ -2006,6 +2006,8 @@ mod tests {
     /// other tenant's orders, even with the same keys.
     #[test]
     fn customers_arriving_in_one_tenant_never_link_another_tenants_orders() {
+        // publishes tenant ontologies, which refresh the process-wide tenant registries
+        let _serial = crate::http::ontology_serial();
         let (k, db) = (kernel(), tmp_db("linktenant"));
         make(&db, SHOP);
         with_test_sources(

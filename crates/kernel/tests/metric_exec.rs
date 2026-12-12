@@ -2882,6 +2882,8 @@ fn an_edge_into_another_tenant_is_not_charged_to_the_rows_read_budget() {
 #[derive(Default)]
 struct IndexReads {
     whole: std::sync::atomic::AtomicU64,
+    /// Entries handed out by whole-prefix scans.
+    scanned: std::sync::atomic::AtomicU64,
     entries: std::sync::atomic::AtomicU64,
     widest: std::sync::atomic::AtomicU64,
 }
@@ -2914,12 +2916,13 @@ impl StorageEngine for CountingIndex {
         self.inner.get(key)
     }
     fn scan(&self, prefix: &[u8]) -> KResult<Vec<(Vec<u8>, Vec<u8>)>> {
+        let rows = self.inner.scan(prefix)?;
         if type_index(prefix) {
-            self.reads
-                .whole
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            use std::sync::atomic::Ordering::SeqCst;
+            self.reads.whole.fetch_add(1, SeqCst);
+            self.reads.scanned.fetch_add(rows.len() as u64, SeqCst);
         }
-        self.inner.scan(prefix)
+        Ok(rows)
     }
     fn scan_from(&self, prefix: &[u8], start: &[u8]) -> KResult<Vec<(Vec<u8>, Vec<u8>)>> {
         if type_index(prefix) {
@@ -2967,20 +2970,20 @@ fn counted() -> (Kernel, Arc<IndexReads>) {
 /// Orders of another tenant crowding the type index the caller's few orders share.
 const CROWD: usize = 3_000;
 
-/// acme's shop data among `CROWD` globex orders.
-fn crowded() -> (Kernel, Arc<IndexReads>) {
-    crowded_by(CROWD)
-}
-
 /// acme's shop data among `n` globex orders.
 fn crowded_by(n: usize) -> (Kernel, Arc<IndexReads>) {
+    crowded_in("globex", n)
+}
+
+/// acme's shop data and `n` more orders of `tenant` (acme's own, or another tenant's).
+fn crowded_in(tenant: &str, n: usize) -> (Kernel, Arc<IndexReads>) {
     let (k, reads) = counted();
     shop_data(&k, Some("acme"));
     for i in 0..n {
         put(
             &k,
             "shop:order",
-            Some("globex"),
+            Some(tenant),
             &[
                 ("amount", text("1.00")),
                 ("status", text("paid")),
@@ -3095,7 +3098,8 @@ fn a_question_cannot_lower_the_index_cap() {
 
 #[test]
 fn the_deadline_is_checked_before_each_index_page() {
-    let (k, reads) = crowded();
+    // acme's own crowd: its walk has many pages
+    let (k, reads) = crowded_in("acme", CROWD);
     // past the deadline at once: no page may be read
     let clock = Jump {
         calls: Default::default(),
@@ -3191,7 +3195,8 @@ impl Clock for Step {
 
 #[test]
 fn a_low_deadline_stops_the_index_walk_part_way() {
-    let (k, reads) = crowded();
+    // acme's own crowd: another tenant's entries are never walked, so they cannot stand in
+    let (k, reads) = crowded_in("acme", CROWD);
     let clock = Step(Default::default());
     let ctx = Context {
         limits: Limits {
@@ -3416,6 +3421,55 @@ fn a_join_target_in_another_tenant_or_missing_reads_no_object() {
     assert!(!k
         .tenant_type_contains(Some("acme"), "shop:customer", &theirs)
         .unwrap());
+}
+
+/// Item 6: every subject-scoped type walk examines only the subject's scope: a tenant's
+/// entries, the untenanted ones for an unscoped subject, all of them only for an unscoped admin.
+#[test]
+fn a_subject_s_type_walks_examine_only_its_scope() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let (k, reads) = crowded_by(300);
+    shop_data(&k, None);
+    let examined = |f: &dyn Fn()| {
+        let before = reads.scanned.load(SeqCst);
+        f();
+        reads.scanned.load(SeqCst) - before
+    };
+    let acme = alice().in_tenant("acme");
+    let root = Subject::with_roles("root", &["admin"]);
+    assert_eq!(
+        examined(&|| {
+            k.scan_by_type(&acme, "shop:order").unwrap();
+        }),
+        4
+    );
+    assert_eq!(
+        examined(&|| {
+            k.scan_by_type_temporal(&acme, "shop:order").unwrap();
+        }),
+        4
+    );
+    assert_eq!(
+        examined(&|| {
+            assert!(k.type_known_to(&acme, "shop:order").unwrap());
+        }),
+        4
+    );
+    assert_eq!(
+        examined(&|| {
+            k.scan_by_type(&alice(), "shop:order").unwrap();
+        }),
+        4,
+        "an unscoped subject walks the untenanted entries"
+    );
+    assert_eq!(
+        examined(&|| {
+            k.scan_by_type(&root, "shop:order").unwrap();
+        }),
+        308,
+        "an unscoped admin walks every entry"
+    );
+    assert_eq!(k.koids_for(&acme, "shop:order").unwrap().len(), 4);
 }
 
 /// Item 6: a scan by type walks the subject's scope: a tenant's own rows, the untenanted rows

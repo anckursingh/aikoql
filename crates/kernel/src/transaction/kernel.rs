@@ -1819,11 +1819,15 @@ impl Kernel {
         self.objects.scan_heads()
     }
 
-    /// `(koid, head_state)` for every object indexed under `type_name` (R9).
-    /// Type-scoped similarity search iterates this instead of all heads.
-    pub(crate) fn heads_of_type(&self, type_name: &str) -> KResult<Vec<(KOID, LifecycleState)>> {
+    /// `(koid, head_state)` for every object indexed under `type_name` in `subject`'s scope
+    /// (R9, `koids_for`). Type-scoped similarity search iterates this instead of all heads.
+    pub(crate) fn heads_of_type(
+        &self,
+        subject: &Subject,
+        type_name: &str,
+    ) -> KResult<Vec<(KOID, LifecycleState)>> {
         let mut out = Vec::new();
-        for koid in self.repo.scan_type(type_name)? {
+        for koid in self.koids_for(subject, type_name)? {
             let Some((_version, _ts, state)) = self.repo.get_head(&koid)? else {
                 continue; // head erased under a stale index entry
             };
