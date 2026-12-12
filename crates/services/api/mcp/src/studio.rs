@@ -1377,6 +1377,57 @@ mod tests {
     }
 
     #[test]
+    fn ontology_panel_asks_a_metric_through_the_metric_routes() {
+        // one question over the published ontology: the published metrics, the dimensions the
+        // chosen one declares, a window and grain; Ask and Answerable? call the two routes
+        let page = page_for_tests();
+        for id in [
+            "id=\"ask-metric\"",
+            "id=\"ask-group\"",
+            "id=\"ask-grain\"",
+            "id=\"ask-result\"",
+        ] {
+            assert!(page.contains(id), "missing {id}");
+        }
+        for action in [
+            "askMetric: el => askMetric(false)",
+            "askAnswerable: el => askMetric(true)",
+            "askMetricChanged: el => askMetricChanged()",
+        ] {
+            assert!(page.contains(action), "no handler {action}");
+        }
+        let a = page.find("async function askMetric(").expect("askMetric");
+        let body = &page[a..a + 2000];
+        assert!(body.contains("/api/v1/metrics/query"), "{body}");
+        assert!(body.contains("/api/v1/metrics/answerable"), "{body}");
+        let a = page
+            .find("function fillAskMetrics(")
+            .expect("fillAskMetrics");
+        let body = &page[a..a + 600];
+        assert!(
+            body.contains("status === 'published'"),
+            "only published metrics: {body}"
+        );
+        // every outcome is shown: the answer with its provenance, or why not
+        let a = page.find("function renderAnswer(").expect("renderAnswer");
+        let body = &page[a..a + 3000];
+        for word in [
+            "answerable",
+            "refused",
+            "findings",
+            "provenance",
+            "snapshot",
+        ] {
+            assert!(body.contains(word), "{word}: {body}");
+        }
+        // the panel loader fills it
+        let a = page
+            .find("async function loadOntologyPanel(")
+            .expect("loader");
+        assert!(page[a..a + 9000].contains("fillAskMetrics(props)"));
+    }
+
+    #[test]
     fn ontology_panel_lists_definitions_read_only_and_checks_them() {
         // terms, metrics, dimensions, rules and constraints are shown, not edited here; Check
         // runs the validator on the active ontology and lists its findings

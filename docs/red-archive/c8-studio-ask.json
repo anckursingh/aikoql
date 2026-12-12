@@ -1,0 +1,8 @@
+{
+  "id": "c8-studio-ask",
+  "pre_fix_commit": "b4a8a8769a1d47c577e841956f639ce54d86d790",
+  "command": "bash -c CARGO_INCREMENTAL=0 cargo test -q -p aikoql --bin aikoql -- studio::tests::ontology_panel_asks_a_metric",
+  "captured_at": "2026-12-12T09:32:06Z",
+  "captured_head": "b4a8a8769a1d47c577e841956f639ce54d86d790",
+  "exit_code": 101
+}
