@@ -1248,6 +1248,195 @@ mod tests {
         );
     }
 
+    /// A pre-governance store: field encryption with the v0.5.2 policies (Secret, and the given
+    /// governed type), and a handle whose plain writes may store governed records.
+    fn pre_governance(
+        dir: &str,
+        ty: &str,
+        field: &str,
+    ) -> (aikoql_kernel::Kernel, aikoql_kernel::Kernel) {
+        let enc = secret_enc(dir);
+        TEMP_PATHS.with(|t| t.borrow_mut().paths.push(enc.key_path.clone().into()));
+        let (k, _) = super::open_kernel(dir, &enc, false, None).unwrap();
+        k.set_pre_governance_policy(ty, super::EncryptionPolicy::new([field]));
+        let legacy = k.clone_handle().with_ungoverned_ontology_writes(true);
+        (k, legacy)
+    }
+
+    fn ontology_props(ns: &str) -> aikoql_kernel::PropertyMap {
+        let mut def = aikoql_kernel::OntologyDef {
+            namespace: ns.into(),
+            version: "7".into(),
+            ..Default::default()
+        };
+        def.classes.insert(
+            "Thing".into(),
+            aikoql_kernel::ClassDef {
+                name: "Thing".into(),
+                ..Default::default()
+            },
+        );
+        def.to_property_map()
+    }
+
+    fn head_of(k: &aikoql_kernel::Kernel, koid: &aikoql_kernel::KOID) -> (u64, u64) {
+        let (_, version, ts, _) = k
+            .scan_heads()
+            .unwrap()
+            .into_iter()
+            .find(|(id, ..)| id == koid)
+            .unwrap();
+        (version, ts)
+    }
+
+    /// A tenant's ontology that a tenant-less admin saved before governed writes was encrypted
+    /// under the default key: it is counted, migrated and plaintext afterwards.
+    #[test]
+    fn kr018_a_tenant_ontology_under_the_default_key_migrates() {
+        use aikoql_kernel::{KnowledgeContext, Metadata, RememberRequest, Subject, Value};
+        let _guard = ENV_LOCK.lock().unwrap();
+        let _serial = crate::http::ontology_serial();
+        let dir = scratch("kr018");
+        let koid = {
+            let (_k, legacy) = pre_governance(
+                &dir,
+                aikoql_kernel::knowledge::ontology::ONTOLOGY_TYPE,
+                "version",
+            );
+            let mut req = RememberRequest::create(
+                KnowledgeContext::new(Subject::with_roles("root", &["admin"])),
+                Metadata {
+                    type_name: aikoql_kernel::knowledge::ontology::ONTOLOGY_TYPE.into(),
+                    tenant: Some("acme".into()),
+                    schema_version: 1,
+                    tags: vec![],
+                },
+            );
+            req.properties = ontology_props("acme-shop");
+            legacy.remember(req).unwrap().koid
+        };
+        let enc = loaded_enc(&dir, true);
+        assert_eq!(
+            super::migrate_governed(&dir, &enc).unwrap(),
+            1,
+            "counted and migrated"
+        );
+        let (k, _) = super::open_kernel(&dir, &enc, false, None).unwrap();
+        let (version, ts) = head_of(&k, &koid);
+        assert_eq!(version, 2, "one publication");
+        assert_eq!(
+            k.raw_object_at(&koid, ts)
+                .unwrap()
+                .unwrap()
+                .properties
+                .get("version"),
+            Some(&Value::Text("7".into())),
+            "plaintext at rest"
+        );
+    }
+
+    /// Detection looks keys up, never mints one: a tenant that never encrypted anything still has
+    /// no key after a value of theirs that only looks like ciphertext is inspected and reported.
+    #[test]
+    fn kr019_detection_mints_no_key_and_a_lookalike_value_blocks_nothing() {
+        use aikoql_kernel::{Metadata, Subject, Value};
+        let _guard = ENV_LOCK.lock().unwrap();
+        let _serial = crate::http::ontology_serial();
+        let dir = scratch("kr019");
+        let enc = loaded_enc(&dir, true);
+        TEMP_PATHS.with(|t| t.borrow_mut().paths.push(enc.key_path.clone().into()));
+        let (k, _) = super::open_kernel(&dir, &enc, false, None).unwrap();
+        put_secret(&k, Some("t1"), "1234");
+        let mut props = ontology_props("ghost-shop");
+        props.insert("attachment".into(), Value::Bytes(vec![0x01; 40]));
+        let mut ctx = aikoql_kernel::KnowledgeContext::new(
+            Subject::with_roles("ed", &["editor"]).in_tenant("ghost"),
+        );
+        ctx.tenant = Some("ghost".into());
+        let published = k
+            .publish_ontology(aikoql_kernel::knowledge::governance::Publication::direct(
+                ctx,
+                None,
+                0,
+                Metadata {
+                    type_name: aikoql_kernel::knowledge::ontology::ONTOLOGY_TYPE.into(),
+                    tenant: Some("ghost".into()),
+                    schema_version: 1,
+                    tags: vec![],
+                },
+                props,
+            ))
+            .unwrap();
+        let left = k.legacy_ciphertext().unwrap();
+        assert!(left.ontologies.is_empty(), "a lookalike value counts");
+        assert_eq!(left.unopened, vec![published.koid], "reported by id");
+        assert_eq!(
+            k.field_envelope().unwrap().existing_key("ghost"),
+            None,
+            "detection minted a key for a tenant that never encrypted"
+        );
+        drop(k);
+        assert_eq!(super::roll_deks(&dir, &enc).unwrap(), 1, "the roll runs");
+    }
+
+    /// The roll versions no tombstone and no governed record: a forgotten secret and a live legacy
+    /// decision (a governed type the release before governed writes let `remember` store) keep
+    /// their versions.
+    #[test]
+    fn kr020_the_roll_versions_no_tombstone_and_no_governed_record() {
+        use aikoql_kernel::knowledge::governance::DECISION_TYPE;
+        use aikoql_kernel::{
+            ForgetMode, KnowledgeContext, Metadata, RememberRequest, Subject, Value,
+        };
+        let dir = scratch("kr020");
+        let (decision, gone) = {
+            let (k, legacy) = pre_governance(&dir, DECISION_TYPE, "rationale");
+            let mut req = RememberRequest::create(
+                KnowledgeContext::new(Subject::with_roles("alice", &["admin"])),
+                Metadata {
+                    type_name: DECISION_TYPE.into(),
+                    tenant: None,
+                    schema_version: 1,
+                    tags: vec![],
+                },
+            );
+            req.properties
+                .insert("rationale".into(), Value::Text("approved in 2025".into()));
+            let decision = legacy.remember(req).unwrap().koid;
+            let (gone, _, _) = put_secret(&k, None, "old");
+            k.forget(
+                Subject::with_roles("alice", &["admin"]),
+                &gone,
+                ForgetMode::Tombstone,
+                None,
+                None,
+            )
+            .unwrap();
+            put_secret(&k, None, "live");
+            (decision, gone)
+        };
+        let before = {
+            let (k, _) = super::open_kernel(&dir, &secret_enc(&dir), false, None).unwrap();
+            (head_of(&k, &decision).0, head_of(&k, &gone).0)
+        };
+        {
+            // an embedder that re-installs the pre-governance policy: the walk still skips both
+            let (k, _) = super::open_kernel(&dir, &secret_enc(&dir), false, None).unwrap();
+            k.set_pre_governance_policy(DECISION_TYPE, super::EncryptionPolicy::new(["rationale"]));
+            assert_eq!(k.roll_field_deks().unwrap(), 1, "the live secret only");
+            assert_eq!(
+                head_of(&k, &decision).0,
+                before.0,
+                "the governed decision was versioned"
+            );
+            assert_eq!(
+                head_of(&k, &gone).0,
+                before.1,
+                "the tombstone was versioned"
+            );
+        }
+    }
+
     #[test]
     fn kr016_an_unfinished_roll_resumes_and_a_finished_one_rotates_again() {
         let dir = scratch("kr016");
