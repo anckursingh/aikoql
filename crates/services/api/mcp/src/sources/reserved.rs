@@ -1,0 +1,257 @@
+//! AIKOQL-005 on the server: system, ingestion and provenance columns are never ontology
+//! candidates, on any discovery path (sources/ontology preview and publish, record_discovery_run,
+//! a profile run's link checks, discover_ontology over imported objects); what was left out is
+//! reported by name and reason; a column the operator re-admits (`[sources.admit_reserved]`) is
+//! proposed, and the re-admission is visible in the response and the audit line.
+
+#[cfg(test)]
+mod tests {
+    use crate::json;
+    use crate::sources::import::tool_sources_import;
+    use crate::sources::ontology::tool_sources_ontology;
+    use crate::sources::proposals::tool_sources_proposals;
+    use crate::sources::service::tool_sources_discover;
+    use crate::sources::testkit::*;
+    use crate::sources::{store, with_test_sources, SourceConfig};
+    use crate::J;
+    use std::collections::BTreeMap;
+
+    /// Fixture A as the Fabric loader writes it: every table carries `_source_row_number` (with a
+    /// unique index) and `_source_record_hash`; the business columns share a district code.
+    fn fabric_db(tag: &str) -> std::path::PathBuf {
+        let p = tmp_db(tag);
+        make(
+            &p,
+            "CREATE TABLE raw_lgd_district (district_code TEXT, district_name TEXT,
+                 _source_row_number INTEGER NOT NULL, _source_record_hash TEXT NOT NULL);
+             CREATE UNIQUE INDEX raw_lgd_rn ON raw_lgd_district(_source_row_number);
+             CREATE TABLE raw_udyam_unit (unit_id TEXT, district_code TEXT,
+                 _source_row_number INTEGER NOT NULL, _source_record_hash TEXT NOT NULL);
+             CREATE UNIQUE INDEX raw_udyam_rn ON raw_udyam_unit(_source_row_number);
+             INSERT INTO raw_lgd_district VALUES ('D1', 'North', 1, 'h1'), ('D2', 'South', 2, 'h2');
+             INSERT INTO raw_udyam_unit VALUES ('U1', 'D1', 1, 'h9'), ('U2', 'D2', 2, 'h8');",
+        );
+        p
+    }
+
+    fn with<R>(src: SourceConfig, db: &std::path::Path, f: impl FnOnce() -> R) -> R {
+        let name = src.name.clone();
+        with_test_sources(vec![src], vec![(name, conn(db))], f)
+    }
+
+    /// The response with its own report removed: nothing else may name a reserved column.
+    fn without_report(mut r: J) -> String {
+        if let Some(o) = r.as_object_mut() {
+            o.remove("excluded");
+            o.remove("readmitted");
+        }
+        r.to_string()
+    }
+
+    fn report(r: &J, key: &str) -> Vec<(String, String, String, String)> {
+        r[key]
+            .as_array()
+            .unwrap_or_else(|| panic!("no {key}: {r}"))
+            .iter()
+            .map(|e| {
+                let s = |k: &str| {
+                    e[k].as_str()
+                        .unwrap_or_else(|| panic!("{k}: {e}"))
+                        .to_string()
+                };
+                (s("source"), s("container"), s("field"), s("reason"))
+            })
+            .collect()
+    }
+
+    fn row(c: &str, f: &str) -> (String, String, String, String) {
+        ("fab".into(), c.into(), f.into(), "reserved_prefix".into())
+    }
+
+    fn last_audit(db_path: &str) -> String {
+        let log = std::fs::read_to_string(crate::audit::audit_log_path(db_path)).unwrap();
+        let line: J = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+        line["detail"].as_str().unwrap().to_string()
+    }
+
+    #[test]
+    fn bb16_sources_ontology_leaves_out_loader_columns_and_reports_them() {
+        let (k, db) = (kernel(), fabric_db("a005-onto"));
+        let audit_db = tmp_db("a005-onto-audit");
+        let audit_db = audit_db.to_str().unwrap();
+        with(sqlite_source("fab", None), &db, || {
+            tool_sources_discover(&k, &json!({"source": "fab"}), "x").unwrap();
+            // the snapshot records the source as it is
+            let src = crate::sources::find_source("fab", None).unwrap();
+            let snap = store::latest_snapshot(&k, &src).unwrap().unwrap();
+            assert!(snap
+                .containers
+                .iter()
+                .all(|c| c.fields.iter().any(|f| f.name == "_source_row_number")));
+            let r = tool_sources_ontology(&k, &json!({"sources": ["fab"]}), audit_db).unwrap();
+            assert_eq!(
+                report(&r, "excluded"),
+                vec![
+                    row("raw_lgd_district", "_source_record_hash"),
+                    row("raw_lgd_district", "_source_row_number"),
+                    row("raw_udyam_unit", "_source_record_hash"),
+                    row("raw_udyam_unit", "_source_row_number"),
+                ]
+            );
+            assert_eq!(report(&r, "readmitted"), vec![]);
+            let rest = without_report(r.clone());
+            assert!(!rest.contains("_source_"), "{rest}");
+            assert!(!rest.contains("source_row_number"), "{rest}");
+            for kept in ["district_code", "district_name", "unit_id"] {
+                assert!(rest.contains(kept), "{kept}: {rest}");
+            }
+            // the loader's unique index is no identity, and no link joins the tables through it
+            assert!(r["identities"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|i| !i["columns"].to_string().contains("_source")));
+            let detail = last_audit(audit_db);
+            assert!(detail.contains("excluded=4 readmitted=0"), "{detail}");
+        });
+    }
+
+    #[test]
+    fn bb16_record_discovery_run_proposes_no_loader_column() {
+        let (k, db) = (kernel(), fabric_db("a005-run"));
+        let audit_db = tmp_db("a005-run-audit");
+        let audit_db = audit_db.to_str().unwrap();
+        with(sqlite_source("fab", None), &db, || {
+            tool_sources_discover(&k, &json!({"source": "fab"}), "x").unwrap();
+            let r = tool_sources_proposals(&k, &json!({"sources": ["fab"]}), audit_db).unwrap();
+            assert_eq!(report(&r, "excluded").len(), 4, "{r}");
+            let admin = aikoql_kernel::Subject::with_roles("test", &["admin"]);
+            let proposals = k
+                .scan_by_type(&admin, aikoql_kernel::knowledge::proposal::PROPOSAL_TYPE)
+                .unwrap();
+            assert!(!proposals.is_empty());
+            for p in &proposals {
+                let text = format!("{:?}", p.properties);
+                assert!(!text.contains("_source_"), "{text}");
+            }
+            assert!(last_audit(audit_db).contains("excluded=4 readmitted=0"));
+        });
+    }
+
+    #[test]
+    fn bb16_profile_link_checks_never_join_through_a_loader_column() {
+        let (k, db) = (kernel(), fabric_db("a005-prof"));
+        with(sqlite_source("fab", None), &db, || {
+            let r = tool_sources_discover(&k, &json!({"source": "fab", "mode": "profile"}), "x")
+                .unwrap();
+            // every table shares `_source_row_number`, unique in each: before AIKOQL-005 that was
+            // a verified many-to-one link between every pair of loaded tables
+            let l = &r["links"];
+            assert_eq!(
+                (l["verified"].as_u64(), l["unverified"].as_u64()),
+                (Some(0), Some(0)),
+                "{r}"
+            );
+            let o = tool_sources_ontology(&k, &json!({"sources": ["fab"]}), "x").unwrap();
+            let rest = without_report(o);
+            assert!(!rest.contains("_source_"), "{rest}");
+        });
+    }
+
+    #[test]
+    fn bb16_operator_readmits_a_reserved_column_and_the_audit_says_so() {
+        let (k, db) = (kernel(), fabric_db("a005-admit"));
+        let audit_db = tmp_db("a005-admit-audit");
+        let audit_db = audit_db.to_str().unwrap();
+        let mut src = sqlite_source("fab", None);
+        src.admit_reserved = BTreeMap::from([(
+            "raw_lgd_district".to_string(),
+            vec!["_source_record_hash".to_string()],
+        )]);
+        with(src, &db, || {
+            tool_sources_discover(&k, &json!({"source": "fab"}), "x").unwrap();
+            let r = tool_sources_ontology(&k, &json!({"sources": ["fab"]}), audit_db).unwrap();
+            assert_eq!(
+                report(&r, "readmitted"),
+                vec![row("raw_lgd_district", "_source_record_hash")]
+            );
+            assert_eq!(report(&r, "excluded").len(), 3);
+            let maps = r["mappings"].to_string();
+            assert!(maps.contains("_source_record_hash"), "{maps}");
+            assert!(!maps.contains("_source_row_number"), "{maps}");
+            assert!(last_audit(audit_db).contains("excluded=3 readmitted=1"));
+        });
+    }
+
+    #[test]
+    fn bb16_discover_ontology_over_imported_objects_leaves_out_loader_columns() {
+        let (k, db) = (kernel(), fabric_db("a005-kos"));
+        let mut src = sqlite_source("fab", None);
+        src.admit_reserved = BTreeMap::from([(
+            "raw_udyam_unit".to_string(),
+            vec!["_source_record_hash".to_string()],
+        )]);
+        with(src, &db, || {
+            tool_sources_discover(&k, &json!({"source": "fab"}), "x").unwrap();
+            tool_sources_import(
+                &k,
+                &json!({"source": "fab", "containers": ["raw_lgd_district", "raw_udyam_unit"]}),
+                "x",
+            )
+            .unwrap();
+            let r = crate::tools::tool_discover_ontology(&k, &json!({})).unwrap();
+            let got: Vec<(String, String)> = r["excluded"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{r}"))
+                .iter()
+                .map(|e| {
+                    (
+                        e["container"].as_str().unwrap().to_string(),
+                        e["field"].as_str().unwrap().to_string(),
+                    )
+                })
+                .collect();
+            let pair = |c: &str, f: &str| (c.to_string(), f.to_string());
+            assert_eq!(
+                got,
+                vec![
+                    pair("fab:raw_lgd_district", "_source_record_hash"),
+                    pair("fab:raw_lgd_district", "_source_row_number"),
+                    pair("fab:raw_udyam_unit", "_source_row_number"),
+                ]
+            );
+            let saved = crate::http::active_ontology_for(&k, None).unwrap().0;
+            let pdefs = format!("{:?}", saved.properties.get("property_defs"));
+            assert!(pdefs.contains("district_code"), "{pdefs}");
+            assert!(
+                pdefs.contains("_source_record_hash"),
+                "re-admitted: {pdefs}"
+            );
+            assert!(!pdefs.contains("_source_row_number"), "{pdefs}");
+        });
+    }
+
+    #[test]
+    fn admit_reserved_parses_and_its_names_are_checked() {
+        let cfg: SourceConfig = toml::from_str(
+            r#"
+name = "fab"
+kind = "postgres"
+url_env = "FAB"
+[admit_reserved]
+raw_lgd_district = ["_source_record_hash"]
+"#,
+        )
+        .unwrap();
+        assert!(cfg.validate().is_ok());
+        assert_eq!(
+            cfg.admit_reserved["raw_lgd_district"],
+            ["_source_record_hash"]
+        );
+        for bad in [String::new(), "a\nb".to_string(), "x".repeat(129)] {
+            let mut c = cfg.clone();
+            c.admit_reserved = BTreeMap::from([("t".to_string(), vec![bad.clone()])]);
+            assert!(c.validate().is_err(), "{bad:?}");
+        }
+    }
+}

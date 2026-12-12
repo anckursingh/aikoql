@@ -1,0 +1,8 @@
+{
+  "id": "reserved-columns-sources",
+  "pre_fix_commit": "7f902176",
+  "command": "bash -c cargo test -p aikoql --bin aikoql -- sources::reserved",
+  "captured_at": "2026-12-12T07:44:13Z",
+  "captured_head": "7f9021764bc577bca7f711d48045c349e51182f0",
+  "exit_code": 101
+}

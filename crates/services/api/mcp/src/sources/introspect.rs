@@ -1635,6 +1635,7 @@ mod tests {
             profile_max_bytes: 1 << 20,
             exclude: Default::default(),
             reveal: Default::default(),
+            admit_reserved: Default::default(),
         }
     }
 

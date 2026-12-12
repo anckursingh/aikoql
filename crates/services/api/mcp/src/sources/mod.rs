@@ -6,6 +6,7 @@ pub(crate) mod import;
 pub(crate) mod introspect;
 pub(crate) mod ontology;
 pub(crate) mod proposals;
+pub(crate) mod reserved;
 pub(crate) mod resolve;
 pub(crate) mod service;
 pub(crate) mod store;
@@ -91,6 +92,10 @@ pub(crate) struct SourceConfig {
     /// Columns whose raw values (min, max, quantiles, top values) a profile may keep.
     #[serde(default)]
     pub reveal: BTreeMap<String, Vec<String>>,
+    /// System / ingestion columns (a leading `_`, AIKOQL-005) discovery may still propose, by
+    /// container, exact names: `[sources.admit_reserved] customers = ["_score"]`.
+    #[serde(default)]
+    pub admit_reserved: BTreeMap<String, Vec<String>>,
 }
 
 impl SourceConfig {
@@ -405,6 +410,7 @@ mod config_tests {
             profile_max_bytes: d_profile_bytes(),
             exclude: BTreeMap::new(),
             reveal: BTreeMap::new(),
+            admit_reserved: Default::default(),
         }
     }
 
