@@ -145,3 +145,36 @@ fn a_writer_who_may_not_read_never_learns_the_version_but_a_reader_does() {
         other => panic!("a reader gets the current version: {other:?}"),
     }
 }
+
+/// Two writes to one id in a batch: a caller who may not read the object learns nothing about its
+/// version from the refusal (foreign tenant, or a writer who may not read).
+#[test]
+fn a_duplicate_id_in_a_batch_never_tells_a_non_reader_the_version() {
+    let k = kernel();
+    imported(&k, at(20), Some("tenant-a"), 1, &[]);
+    imported(&k, at(21), Some("tenant-a"), 3, &[]);
+    imported(&k, at(22), None, 1, &["bob"]);
+    imported(&k, at(23), None, 3, &["bob"]);
+    let eve = Subject::new("eve").in_tenant("tenant-b");
+    let bob = Subject::new("bob");
+    for (who, one, three, tenant) in [
+        (&eve, at(20), at(21), Some("tenant-b")),
+        (&bob, at(22), at(23), None),
+    ] {
+        let twice = |koid| {
+            let op = || {
+                TransactionOp::new(
+                    who.clone(),
+                    RememberRequest::update(who.clone(), koid, meta(tenant, &[])),
+                )
+            };
+            answer(k.transact(vec![op(), op()]), koid)
+        };
+        let (a, b) = (twice(one), twice(three));
+        assert_eq!(
+            a, b,
+            "{}: the answer depends on the stored version",
+            who.name
+        );
+    }
+}
