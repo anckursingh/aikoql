@@ -1,0 +1,8 @@
+{
+  "id": "c8-distinct-budget",
+  "pre_fix_commit": "13b8adc49f87092177d5f9dddc4e68ef1582995d",
+  "command": "bash -c CARGO_INCREMENTAL=0 cargo test -q --no-fail-fast -p aikoql-kernel --test metric_exec a_distinct_budget",
+  "captured_at": "2026-12-12T09:29:41Z",
+  "captured_head": "13b8adc49f87092177d5f9dddc4e68ef1582995d",
+  "exit_code": 101
+}

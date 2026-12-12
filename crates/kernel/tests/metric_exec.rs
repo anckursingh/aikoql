@@ -2071,3 +2071,16 @@ fn every_failure_has_a_stable_code() {
         "rate_missing"
     );
 }
+
+/// Count distinct past its memory budget is a budget like the others: the question needed more
+/// than it allows, so it is refused as evidence_insufficient, never failed.
+#[test]
+fn a_distinct_budget_is_evidence_insufficient_like_every_budget() {
+    use aikoql_kernel::knowledge::metric_eval::EvalError;
+    let e = ExecError::Eval(EvalError::DistinctBudget);
+    assert_eq!(e.code(), "evidence_insufficient");
+    let f = e.findings();
+    assert_eq!(f.len(), 1, "{f:?}");
+    assert_eq!(f[0].category, Category::EvidenceInsufficient);
+    assert!(f[0].message.contains("memory"), "{f:?}");
+}
