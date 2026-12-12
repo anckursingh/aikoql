@@ -19,7 +19,7 @@ JSON-RPC 2.0 `error.code` on TCP/stdio frames. All server-produced.
 | Code | Meaning | Produced by |
 |------|---------|-------------|
 | -32700 | Parse error: the frame is not valid JSON-RPC | `transport.rs` frame reader |
-| -32601 | Method not found | `dispatcher.rs` unknown-method arm (cl01c): the message is "method not found", never the method sent; the refusal is audited once (`denied:unknown-method`) |
+| -32601 | Method not found | `dispatcher.rs` unknown-method arm (cl01c): the message is "method not found", never the method sent; the refusal is audited once (`denied:unknown-method`); a request with an id to an unhandled `notifications/` method is one too (a notification gets no reply) |
 | -32602 | Invalid params: missing/unknown arguments, malformed koid, parser guard | `dispatcher.rs` tool/txn arms, `tools/txn.rs` |
 | -32603 | Internal error: tool failure or subscription ack of an unknown id — the message carries the kernel tag | `dispatcher.rs` `notifications/ack` of a never-subscribed id (cl01d) |
 | -32000 | Connection cap exceeded or 1 MiB frame cap overflow | `transport.rs` P5-M11 guards |
@@ -40,7 +40,7 @@ The wire rule, the same in all five SDKs (pinned by the shared corpus surfaces
 is a JSON integer — no fraction, no exponent, not a string — within
 ±(2^53-1), the range every SDK reads exactly (JavaScript's `JSON.parse` would
 round a larger one); `-32602.0`, `1e3`, `"-32602"`, `true`, `null` and
-`9007199254740993` are no number. `data.code` is an application code only when `data` is an object and
+`9007199254740993`, `-9223372036854775808` and an integer of any length past that (400 or 5000 digits) are no number, and such a frame is still the answer to its request, never noise. `data.code` is an application code only when `data` is an object and
 its `code` is a non-empty string; any other `data` is ignored. The error's code
 is the application code, else the protocol number in decimal, else `INTERNAL`,
 and is a string in every SDK; the protocol number is kept separately (0 when

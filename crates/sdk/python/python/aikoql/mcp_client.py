@@ -34,6 +34,21 @@ def _default_client_version() -> str:
         return "dev"
 
 
+def _wire_int(literal: str):
+    """An integer literal as the wire parser keeps it: past the interpreter's int-conversion limit
+    (4300 digits by default) it is a float (inf), a number no SDK reads exactly, never a ValueError
+    that would drop the whole frame as noise."""
+    try:
+        return int(literal)
+    except ValueError:
+        return float(literal)
+
+
+def parse_frame(text: str):
+    """One wire line as the request loop parses it (raises ValueError on text that is not JSON)."""
+    return json.loads(text, parse_int=_wire_int)
+
+
 def _parse_version(v: str) -> Tuple[int, ...]:
     """Dotted-int version tuple; non-numeric segments become -1 (never >=)."""
     parts: List[int] = []
@@ -335,7 +350,7 @@ class McpClient:
                 text = line.decode("utf-8").strip()
                 if not text:
                     continue
-                frame = json.loads(text)
+                frame = parse_frame(text)
                 if not isinstance(frame, dict):
                     # valid JSON but not an object (a number, string, array,
                     # null): malformed — never a response, never a notify

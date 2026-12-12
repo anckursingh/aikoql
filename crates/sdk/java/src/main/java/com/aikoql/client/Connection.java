@@ -183,7 +183,9 @@ public final class Connection implements AutoCloseable {
         }
         try {
             long v = Long.parseLong(n.literal());
-            return Math.abs(v) <= (1L << 53) - 1 ? Long.toString(v) : "";
+            // a range test, not Math.abs: Math.abs(Long.MIN_VALUE) is still negative
+            long max = (1L << 53) - 1;
+            return v >= -max && v <= max ? Long.toString(v) : "";
         } catch (NumberFormatException outOfRange) {
             return "";
         }

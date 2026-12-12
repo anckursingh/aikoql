@@ -10,8 +10,8 @@
 
 use crate::error::{Error, McpError};
 use crate::fuzz::{
-    decode_notify, decode_response, decode_tool_envelope, map_native_error, parse_version,
-    version_less, RpcResponse,
+    decode_notify, decode_response, decode_tool_envelope, map_native_error, parse_response,
+    parse_version, version_less,
 };
 use aikoql_native as nat;
 use rustls::pki_types::{pem::PemObject, CertificateDer, ServerName};
@@ -876,9 +876,8 @@ async fn stream_call(
                 "connection closed by the server",
             )));
         }
-        let resp: RpcResponse = match serde_json::from_str(line.trim()) {
-            Ok(r) => r,
-            Err(_) => continue,
+        let Some(resp) = parse_response(line.trim()) else {
+            continue;
         };
         let rid = resp.id.unwrap_or(0);
         if rid == id {

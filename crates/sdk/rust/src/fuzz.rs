@@ -89,7 +89,8 @@ struct NotifyChunk {
 /// TS/Java decorate the message itself, Go/Python/Rust keep it raw).
 pub fn map_rpc_error(code: &Value, message: &str) -> McpError {
     const MAX_SAFE: i64 = (1 << 53) - 1;
-    let number = code.as_i64().filter(|n| n.abs() <= MAX_SAFE);
+    // a range test, not abs(): i64::MIN.abs() overflows
+    let number = code.as_i64().filter(|n| (-MAX_SAFE..=MAX_SAFE).contains(n));
     McpError {
         code: number.map_or_else(|| "INTERNAL".to_string(), |n| n.to_string()),
         message: message.to_string(),
@@ -101,12 +102,53 @@ pub fn map_rpc_error(code: &Value, message: &str) -> McpError {
     }
 }
 
+/// One response line as the client reads it. serde_json refuses a whole frame over one number
+/// past f64 (an error.code of 400 digits); an error frame is still read then, its code skipped as
+/// the no-number it is (INTERNAL, or data.code), so the answer is never dropped as noise.
+pub fn parse_response(data: &str) -> Option<RpcResponse> {
+    if let Ok(r) = serde_json::from_str(data) {
+        return Some(r);
+    }
+    #[derive(Deserialize)]
+    struct LenientError {
+        // IgnoredAny scans a number without converting it
+        #[serde(default)]
+        #[allow(dead_code)]
+        code: serde::de::IgnoredAny,
+        #[serde(default)]
+        message: Value,
+        #[serde(default)]
+        data: Option<Value>,
+    }
+    #[derive(Deserialize)]
+    struct Lenient {
+        #[serde(default)]
+        id: Option<u64>,
+        error: LenientError,
+    }
+    let l: Lenient = serde_json::from_str(data).ok()?;
+    Some(RpcResponse {
+        id: l.id,
+        method: None,
+        result: None,
+        params: None,
+        error: Some(RpcError {
+            code: Value::Null,
+            message: match l.error.message {
+                Value::String(m) => m,
+                _ => String::new(),
+            },
+            data: l.error.data,
+        }),
+    })
+}
+
 /// Parses one response line into the request loop's verdict: (id, mapped
 /// error, result). A frame that fails the struct parse (garbage, or a
 /// non-numeric id — the frozen §3.3 skip: tolerated as noise, like the TS
 /// SDK) is None.
 pub fn decode_response(data: &str) -> Option<(u64, Option<McpError>, Option<Value>)> {
-    let resp: RpcResponse = serde_json::from_str(data.trim()).ok()?;
+    let resp = parse_response(data.trim())?;
     Some((
         resp.id.unwrap_or(0),
         resp.error.map(|e| e.mcp_error()),

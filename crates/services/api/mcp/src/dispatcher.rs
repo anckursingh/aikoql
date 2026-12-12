@@ -614,7 +614,8 @@ pub(crate) fn handle_message(
                 write_frame(&mut *out, frame);
             }
         }
-        m if m.starts_with("notifications/") => {}
+        // a notification gets no reply; a request (it has an id) to one is an unknown method
+        m if m.starts_with("notifications/") && id.is_none() => {}
         _ => {
             // the method is the caller's text: audited bounded (audit_log), never repeated
             crate::audit::audit_log(

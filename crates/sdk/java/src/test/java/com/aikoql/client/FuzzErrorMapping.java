@@ -25,7 +25,7 @@ public final class FuzzErrorMapping {
         if (lit.matches("-?(0|[1-9][0-9]*)")) {
             try {
                 long v = Long.parseLong(lit);
-                if (Math.abs(v) <= (1L << 53) - 1) {
+                if (v >= -((1L << 53) - 1) && v <= (1L << 53) - 1) {
                     want = Long.toString(v);
                 }
             } catch (NumberFormatException outOfRange) {
