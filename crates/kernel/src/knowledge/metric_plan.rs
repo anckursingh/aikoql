@@ -219,9 +219,26 @@ fn invalid(m: impl Into<String>) -> PlanError {
 }
 
 /// The question's own shape: never an answerability category.
+/// The most dimensions one question may group by. Every listed name is looked up and an unknown
+/// one is a finding, so a question's lists are bounded before any lookup: the reply stays small
+/// whatever is sent.
+pub const MAX_GROUP_BY: usize = 32;
+/// The most filters one question may carry (each is a comparison on every row read).
+pub const MAX_FILTERS: usize = 64;
+
 fn check_question(q: &Question) -> Result<(), PlanError> {
     if q.metric.trim().is_empty() {
         return Err(invalid("the question names no metric"));
+    }
+    if q.group_by.len() > MAX_GROUP_BY {
+        return Err(invalid(format!(
+            "group_by lists at most {MAX_GROUP_BY} dimensions"
+        )));
+    }
+    if q.filters.len() > MAX_FILTERS {
+        return Err(invalid(format!(
+            "filters lists at most {MAX_FILTERS} filters"
+        )));
     }
     let mut seen = BTreeSet::new();
     if let Some(i) = q.group_by.iter().position(|g| !seen.insert(g)) {

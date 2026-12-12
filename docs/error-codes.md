@@ -64,7 +64,7 @@ results, not errors: the call succeeds and `outcome` says what happened.
 | unanswerable | refused | the question cannot be answered; `categories` lists every reason |
 | evidence_insufficient | refused | answering needs more than a limit allows (rows, groups, memory, time) |
 | unsupported | unsupported | the metric's shape is not run yet |
-| invalid_question | failed | a filter value does not fit its dimension, or the tenant is not the caller's |
+| invalid_question | failed | a filter value does not fit its dimension, the window is inverted, a dimension repeats, the question lists more than 32 dimensions or 64 filters, or the tenant is not the caller's |
 | semi_additive_tie | failed | two rows of one entity share the latest time of a period |
 | semi_additive_entity_missing | failed | a row of a semi-additive metric has no entity |
 | fan_out | failed | a row holds several edges of a join: it would be counted twice |

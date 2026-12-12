@@ -230,7 +230,8 @@ viewer may call them.
 ```
 
 - **Names, not text.** `metric` is a metric id or alias; `group_by` and filters name dimension ids.
-  No query text reaches the engine.
+  No query text reaches the engine. A question groups by at most 32 dimensions and carries at most 64
+  filters; more is refused as `invalid_question` before any name is looked up.
 - **Filter values.** A string is text and a whole number an integer. A number with a fraction is a
   decimal as JSON reads it: `2.50` arrives as `2.5`, and exponent forms are refused. Write
   `{"decimal": "10.50"}` for an exact decimal, and `{"date": "2026-01-31"}` or

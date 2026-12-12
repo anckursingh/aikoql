@@ -198,8 +198,8 @@ pub(crate) fn tools_list() -> J {
     // metric_query and metric_answerable: ontology ids only, never query text
     let metric_schema = json!({"type": "object", "properties": {
         "metric": {"type": "string", "description": "A metric id or alias"},
-        "group_by": {"type": "array", "items": {"type": "string"}, "description": "Dimension ids to group by"},
-        "filters": {"type": "array", "items": {"type": "object", "properties": {
+        "group_by": {"type": "array", "items": {"type": "string"}, "maxItems": 32, "description": "Dimension ids to group by"},
+        "filters": {"type": "array", "maxItems": 64, "items": {"type": "object", "properties": {
             "dimension": {"type": "string"},
             "op": {"type": "string", "enum": ["=", "!=", "<", "<=", ">", ">="]},
             "value": {"description": "A string, number, boolean or null; {\"date\"|\"timestamp\"|\"decimal\": text} for those kinds"}},
