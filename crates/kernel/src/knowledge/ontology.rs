@@ -97,6 +97,8 @@ pub type RelKey = (String, Option<String>);
 pub enum Cardinality {
     OneToOne,
     OneToMany,
+    /// Each source has at most one target; many sources may share it (a reference).
+    ManyToOne,
     ManyToMany,
 }
 
@@ -114,6 +116,7 @@ impl Cardinality {
         match self {
             Cardinality::OneToOne => "1:1",
             Cardinality::OneToMany => "1:N",
+            Cardinality::ManyToOne => "N:1",
             Cardinality::ManyToMany => "N:M",
         }
     }
@@ -2261,6 +2264,28 @@ mod tests {
         assert_eq!(Cardinality::OneToOne.as_str(), "1:1");
         assert_eq!(Cardinality::OneToMany.as_str(), "1:N");
         assert_eq!(Cardinality::ManyToMany.as_str(), "N:M");
+    }
+
+    /// PR 11: a reference (many sources, one target each) is `N:1`, and it round-trips through
+    /// the stored form.
+    #[test]
+    fn edge_cardinality_many_to_one_round_trips() {
+        assert_eq!(Cardinality::from_str("N:1"), Some(Cardinality::ManyToOne));
+        assert_eq!(Cardinality::ManyToOne.as_str(), "N:1");
+        let mut def = OntologyDef {
+            namespace: "t".into(),
+            version: "1".into(),
+            ..Default::default()
+        };
+        def.insert_relationship(RelDef {
+            name: "placed_by".into(),
+            domain: Some("Order".into()),
+            range: Some("Customer".into()),
+            cardinality: Some(Cardinality::ManyToOne),
+            ..Default::default()
+        });
+        let back = OntologyDef::decode(&def.to_property_map()).expect("decodes");
+        assert_eq!(back.relationships, def.relationships);
     }
 
     #[test]

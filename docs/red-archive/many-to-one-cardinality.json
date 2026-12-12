@@ -1,0 +1,8 @@
+{
+  "id": "many-to-one-cardinality",
+  "pre_fix_commit": "952b6130",
+  "command": "bash -c rc=0; cargo test -q -p aikoql-kernel --lib edge_cardinality_many_to_one || rc=1; cargo test -q -p aikoql-kernel --test conformance t06w || rc=1; cargo test -q -p aikoql --bin aikoql a_many_to_one_link_needs || rc=1; exit $rc",
+  "captured_at": "2026-12-12T02:41:29Z",
+  "captured_head": "952b613029945c202696f24d2af286375c00f188",
+  "exit_code": 1
+}

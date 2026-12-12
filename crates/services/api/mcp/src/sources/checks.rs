@@ -1408,6 +1408,24 @@ mod tests {
         assert_eq!(run(crm_source(), None, &def), vec![at("ONT-MAP-003", 1)]);
     }
 
+    /// PR 11: an `N:1` link is a reference: each row's edge goes to the one target whose key
+    /// matches, so its target column must be unique too.
+    #[test]
+    fn a_many_to_one_link_needs_a_unique_target_column() {
+        let mut def = shop();
+        def.insert_relationship(RelDef {
+            name: "placed_by".into(),
+            domain: Some("Order".into()),
+            range: Some("Customer".into()),
+            cardinality: Some(Cardinality::ManyToOne),
+            ..Default::default()
+        });
+        def.mappings[1].links = vec![link("customers", "email")];
+        assert_eq!(run(crm_source(), None, &def), vec![at("ONT-REL-005", 1)]);
+        def.mappings[1].links = vec![link("customers", "id")];
+        assert_eq!(run(crm_source(), None, &def), vec![]);
+    }
+
     #[test]
     fn a_one_to_one_link_needs_a_unique_target_column() {
         let one_to_one = |def: &mut OntologyDef| {
