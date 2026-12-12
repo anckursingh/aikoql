@@ -2432,15 +2432,23 @@ impl Kernel {
     }
 
     /// The importer's write: the one path that may set provenance tags (`imported`,
-    /// `source:<kind>`, `src:<name>`).
+    /// `source:<kind>`, `src:<name>`); every other write path refuses to add them
+    /// (`system_columns::provenance_checked`, applied where `remember_locked` and
+    /// `transact_inner` build the stored version, after the write check).
+    ///
+    /// Trust: the in-process embedder that opens a `Kernel` owns its storage files and could
+    /// write them directly, so it is trusted to mint an [`ImportGrant`]. Network callers reach
+    /// the kernel only through the server's REST and MCP handlers, which never hold one;
+    /// `scripts/check-governance-bypass.sh` allow-lists the modules that mint it.
     pub fn remember_imported(
         &self,
         req: RememberRequest,
-        _grant: &ImportGrant,
+        grant: &ImportGrant,
     ) -> KResult<Remembered> {
         Self::refuse_managed_extensions(&req)?;
         self.refuse_hidden_request(&req)?;
-        self.remember_trusted(req)
+        let mut pipe = self.pipe.lock().unwrap();
+        self.remember_locked_as(&mut pipe, &req, Some(grant))
     }
 
     /// A caller may not write a property a rule hides from them. Decided on the
@@ -2702,6 +2710,17 @@ impl Kernel {
         pipe: &mut Pipeline,
         req: &RememberRequest,
     ) -> KResult<Remembered> {
+        self.remember_locked_as(pipe, req, None)
+    }
+
+    /// `remember_locked`, with the importer's grant when the write comes through
+    /// `remember_imported`: the one place a single write may set provenance tags.
+    fn remember_locked_as(
+        &self,
+        pipe: &mut Pipeline,
+        req: &RememberRequest,
+        grant: Option<&ImportGrant>,
+    ) -> KResult<Remembered> {
         // T-52 (POC P3-009): the replay key is namespaced by the write's
         // tenant — a foreign tenant must not receive this commit's koid.
         let scoped_idem: Option<String> = req
@@ -2830,6 +2849,12 @@ impl Kernel {
                 .authorize(&req.context.subject, h, Action::Write)?;
             req.security.clone().unwrap_or_else(|| h.security.clone())
         };
+        // after the write check: a refusal tells a caller who may not write nothing
+        let tags = crate::knowledge::system_columns::provenance_checked(
+            &req.metadata.tags,
+            head.as_ref(),
+            grant.is_some(),
+        )?;
         if req.referential_policy == ReferentialPolicy::Strict {
             for rel in &req.relationships {
                 if self.head_object(&rel.target)?.is_none() {
@@ -2850,10 +2875,10 @@ impl Kernel {
             koid,
             version: cur_v + 1,
             commit_ts: 0,
-            metadata: crate::knowledge::system_columns::keep_provenance(
-                &req.metadata,
-                head.as_ref(),
-            ),
+            metadata: Metadata {
+                tags,
+                ..req.metadata.clone()
+            },
             properties,
             semantic,
             relationships: if creating {
@@ -4221,6 +4246,13 @@ impl Kernel {
                     .authorize(&r.op.context.subject, h, Action::Write)?;
                 req.security.clone().unwrap_or_else(|| h.security.clone())
             };
+            // after the write check, and before anything is written: a refused op commits
+            // nothing, and no transaction may set provenance (only `remember_imported` can)
+            let tags = crate::knowledge::system_columns::provenance_checked(
+                &req.metadata.tags,
+                r.head.as_ref(),
+                false,
+            )?;
             if req.referential_policy == ReferentialPolicy::Strict {
                 for rel in &req.relationships {
                     if !new_koids.contains(&rel.target) && self.head_object(&rel.target)?.is_none()
@@ -4240,10 +4272,10 @@ impl Kernel {
                 koid: r.koid,
                 version: r.cur_v + 1,
                 commit_ts: 0,
-                metadata: crate::knowledge::system_columns::keep_provenance(
-                    &req.metadata,
-                    r.head.as_ref(),
-                ),
+                metadata: Metadata {
+                    tags,
+                    ..req.metadata.clone()
+                },
                 properties: req.properties.clone(),
                 semantic: req.semantic.clone(),
                 relationships: req.relationships.clone(),

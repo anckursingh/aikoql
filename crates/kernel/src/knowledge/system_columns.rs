@@ -66,26 +66,85 @@ pub fn importer_added(tags: &[String], name: &str) -> Option<Exclusion> {
 }
 
 /// A tag that says an importer wrote the object: `imported`, `source:<kind>`, `src:<source>`.
-/// Discovery trusts them, so only an importer's own path may set them; a native write that
-/// carries one is refused.
+/// Discovery trusts them, so only the importer's path (`Kernel::remember_imported`) may set
+/// them; [`provenance_checked`] enforces that on every kernel write.
 pub fn is_provenance_tag(tag: &str) -> bool {
     tag == "imported" || tag.starts_with("source:") || tag.starts_with("src:")
 }
 
-/// The metadata an update stores: the request's, with the stored version's provenance tags kept.
-/// Provenance is set by the importer that created the object and never stripped by a later write,
-/// like the kernel-managed edges an update keeps. A create (`head` absent) stores the request's.
-pub fn keep_provenance(
-    meta: &crate::Metadata,
+/// The source-name rule, for configured source names and provenance values alike: 1-64
+/// characters of `[A-Za-z0-9_-]`.
+pub fn valid_source_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+/// One answer for every refusal: it names no tag value and no source.
+const PROVENANCE_REFUSED: &str = "provenance tags are set only by an importer: `imported`, one \
+     source kind and at most one source name, never changed by a later write";
+
+/// The tags a write stores, or a refusal. Called where the kernel builds the stored version,
+/// after the write is authorized, so a refusal never tells a caller who may not write anything
+/// about the object. `importer` says the write came through `remember_imported`.
+///
+/// - Any other write may not add a provenance tag: a create carries none, and an update's are a
+///   subset of the stored version's. The stored ones are always kept, so no write strips them.
+/// - The importer's tags have one shape: `imported`, exactly one `source:<kind>`, at most one
+///   `src:<name>`, each value passing [`valid_source_name`]; and an object that already has a
+///   source kind or name keeps it.
+///
+/// Provenance tags are a set: duplicates collapse and they are stored after the other tags in
+/// one order (`imported`, `source:*`, `src:*`). The other tags keep the caller's order.
+pub fn provenance_checked(
+    tags: &[String],
     head: Option<&crate::KnowledgeObject>,
-) -> crate::Metadata {
-    let mut meta = meta.clone();
-    for t in head.into_iter().flat_map(|h| &h.metadata.tags) {
-        if is_provenance_tag(t) && !meta.tags.contains(t) {
-            meta.tags.push(t.clone());
+    importer: bool,
+) -> crate::KResult<Vec<String>> {
+    use std::collections::BTreeSet;
+    let refuse = || Err(crate::KError::InvalidObject(PROVENANCE_REFUSED.into()));
+    let mut asked: BTreeSet<&str> = BTreeSet::new();
+    let mut stored_tags: Vec<String> = Vec::with_capacity(tags.len());
+    for t in tags {
+        if is_provenance_tag(t) {
+            asked.insert(t);
+        } else {
+            stored_tags.push(t.clone());
         }
     }
-    meta
+    let kept: BTreeSet<&str> = head
+        .into_iter()
+        .flat_map(|h| &h.metadata.tags)
+        .map(String::as_str)
+        .filter(|t| is_provenance_tag(t))
+        .collect();
+    if importer {
+        let of = |set: &BTreeSet<&str>, prefix: &str| -> Vec<String> {
+            set.iter()
+                .filter_map(|t| t.strip_prefix(prefix))
+                .map(String::from)
+                .collect()
+        };
+        let (kinds, names) = (of(&asked, "source:"), of(&asked, "src:"));
+        let shaped = asked.contains("imported")
+            && kinds.len() == 1
+            && names.len() <= 1
+            && kinds.iter().chain(&names).all(|v| valid_source_name(v));
+        let moved = ["source:", "src:"]
+            .iter()
+            .any(|p| !of(&kept, p).is_empty() && of(&kept, p) != of(&asked, p));
+        if !shaped || moved {
+            return refuse();
+        }
+    } else if !asked.is_subset(&kept) {
+        return refuse();
+    }
+    // `BTreeSet` order is the fixed order: "imported" < "source:…" < "src:…"
+    let all: BTreeSet<&str> = asked.union(&kept).copied().collect();
+    stored_tags.extend(all.into_iter().map(String::from));
+    Ok(stored_tags)
 }
 
 #[cfg(test)]
@@ -279,6 +338,33 @@ mod tests {
         assert_eq!(discover_ontology(&kos).property_defs, def.property_defs);
     }
 
+    /// PR #76 review: over stored objects the `_id` exception holds only for imported MongoDB
+    /// objects. An imported object of any other kind loses its `_id` like any loader column; a
+    /// native object is never filtered, so the exception never applies to it (it keeps `_id`, and
+    /// every other `_` property, as its owner's data), whatever `source:` tag it carries.
+    #[test]
+    fn a005_stored_id_is_the_identity_only_of_imported_mongodb_objects() {
+        let left_out = |tags: &[&str]| {
+            let (def, excluded) =
+                discover_ontology_with(&[ko("T", tags, &["_id", "_x"])], &|_, _| false);
+            let gone: Vec<String> = excluded.into_iter().map(|e| e.field).collect();
+            assert_eq!(
+                def.property_defs.contains_key("_id"),
+                !gone.contains(&"_id".to_string()),
+                "{tags:?}"
+            );
+            gone
+        };
+        assert_eq!(left_out(&["imported", "source:mongodb"]), ["_x"]);
+        for kind in ["postgres", "sqlite", "neo4j", "clickhouse", "MongoDB"] {
+            let tag = format!("source:{kind}");
+            assert_eq!(left_out(&["imported", &tag]), ["_id", "_x"], "{kind}");
+        }
+        for tags in [&[][..], &["source:mongodb"][..], &["source:postgres"][..]] {
+            assert!(left_out(tags).is_empty(), "native {tags:?}");
+        }
+    }
+
     #[test]
     fn a005_discovery_readmits_exactly_what_the_operator_names() {
         let kos = vec![ko(
@@ -376,10 +462,13 @@ mod tests {
             tags: tags.iter().map(|t| t.to_string()).collect(),
         };
         let made = k
-            .remember(RememberRequest::create(
-                who.clone(),
-                meta(&["imported", "source:sqlite", "src:crm", "theirs"]),
-            ))
+            .remember_imported(
+                RememberRequest::create(
+                    who.clone(),
+                    meta(&["imported", "source:sqlite", "src:crm", "theirs"]),
+                ),
+                &crate::ImportGrant::for_importer(),
+            )
             .unwrap();
         let tags = || {
             let mut t = k.get(who.clone(), &made.koid).unwrap().metadata.tags;

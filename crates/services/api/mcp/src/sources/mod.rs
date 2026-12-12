@@ -109,13 +109,8 @@ impl SourceConfig {
         let bad = |msg: &str| Err(format!("source '{shown}': {msg}"));
         let plain =
             |t: &str| !t.is_empty() && t.chars().count() <= 128 && !t.chars().any(char::is_control);
-        if self.name.is_empty()
-            || self.name.len() > 64
-            || !self
-                .name
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-        {
+        // the kernel's rule: the name becomes the `src:<name>` provenance tag it checks
+        if !aikoql_kernel::knowledge::system_columns::valid_source_name(&self.name) {
             return bad("name must be 1-64 characters of [A-Za-z0-9_-]");
         }
         let env_ok = self.url_env.len() <= 128

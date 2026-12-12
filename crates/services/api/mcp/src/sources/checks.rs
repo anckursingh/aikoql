@@ -1607,12 +1607,14 @@ mod tests {
                     type_name: "invoices".into(),
                     tenant: None,
                     schema_version: 1,
-                    tags: vec!["source:crm".into()],
+                    tags: vec!["imported".into(), "source:crm".into()],
                 },
             );
             r.properties
                 .insert("total".into(), aikoql_kernel::Value::Int(3));
-            k.remember(r).unwrap();
+            // an imported row: only the importer's path may write its provenance tags
+            k.remember_imported(r, &aikoql_kernel::ImportGrant::for_importer())
+                .unwrap();
             let out = crate::tools::tool_discover_ontology(
                 &k,
                 &json!({"subject": "alice", "roles": ["admin"]}),

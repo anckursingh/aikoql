@@ -326,6 +326,46 @@ mod tests {
         });
     }
 
+    /// PR #76 review: a re-admission is read from the source configuration in force when the
+    /// ontology is built, never from the one discovery ran under. A source recreated without it,
+    /// removed, or moved to another tenant after discovery re-admits nothing.
+    #[test]
+    fn bb16_readmission_follows_the_source_configuration_in_force() {
+        let (k, db) = (kernel(), fabric_db("a005-stale-admit"));
+        let audit_db = tmp_db("a005-stale-admit-audit");
+        let audit_db = audit_db.to_str().unwrap();
+        let admitting = |tenant: Option<&str>| {
+            let mut src = sqlite_source("fab", tenant);
+            src.admit_reserved = BTreeMap::from([(
+                "raw_lgd_district".to_string(),
+                vec!["_source_record_hash".to_string()],
+            )]);
+            src
+        };
+        let readmits = |r: &J| r["mappings"].to_string().contains("_source_record_hash");
+        with(admitting(None), &db, || {
+            tool_sources_discover(&k, &json!({"source": "fab"}), "x").unwrap();
+            let r = tool_sources_ontology(&k, &json!({"sources": ["fab"]}), audit_db).unwrap();
+            assert!(readmits(&r), "the configured re-admission applies: {r}");
+        });
+        // recreated under the same name, without the re-admission
+        with(sqlite_source("fab", None), &db, || {
+            let r = tool_sources_ontology(&k, &json!({"sources": ["fab"]}), audit_db).unwrap();
+            assert!(!readmits(&r), "{r}");
+            assert!(report(&r, "readmitted").is_empty(), "{r}");
+        });
+        // removed
+        with_test_sources(vec![], vec![], || {
+            let r = tool_sources_ontology(&k, &json!({"sources": ["fab"]}), audit_db);
+            assert!(r.is_err(), "{r:?}");
+        });
+        // moved to another tenant, still re-admitting: nothing of it reaches the untenanted scope
+        with(admitting(Some("tenant-b")), &db, || {
+            let r = tool_sources_ontology(&k, &json!({"sources": ["fab"]}), audit_db);
+            assert!(r.as_ref().map_or(true, |r| !readmits(r)), "{r:?}");
+        });
+    }
+
     #[test]
     fn bb16_discover_ontology_over_imported_objects_leaves_out_loader_columns() {
         let (k, db) = (kernel(), fabric_db("a005-kos"));
@@ -406,7 +446,8 @@ mod tests {
             // rows an import left in tenant B and in the untenanted scope, written through the
             // importer's own path (a native write may not carry provenance tags)
             let admin = aikoql_kernel::Subject::with_roles("admin", &["admin"]);
-            let sink = crate::imports::ImportSink::new(&k, "b-run".into(), admin.clone(), vec![]);
+            let sink =
+                crate::imports::ImportSink::importer(&k, "b-run".into(), admin.clone(), vec![]);
             for (n, tenant) in [(1u8, Some("tenant-b")), (2, None)] {
                 let mut ko = aikoql_kernel::KnowledgeObject::new(
                     aikoql_kernel::KOID([n; 16]),

@@ -106,8 +106,9 @@ pub(crate) fn tool_traverse(k: &Kernel, args: &J) -> Result<J, String> {
 
 /// AIKOQL-005: the tags a native write sends. Provenance tags (`imported`, `source:*`, `src:*`)
 /// are immutable through native writes: a create may not carry one, and an update may not add
-/// one the stored version lacks (the kernel keeps the stored ones whatever an update sends:
-/// `system_columns::keep_provenance`). The stored version is read as the caller; for an object it
+/// one the stored version lacks. The kernel enforces the same rule on every write path
+/// (`system_columns::provenance_checked`) and keeps the stored ones whatever an update sends;
+/// this check runs first only to give the caller a plain answer. The stored version is read as the caller; for an object it
 /// cannot read the requested provenance tags are dropped, so the update answers exactly as it
 /// would without them and a tag never tells the caller anything about that object.
 pub(crate) fn native_tags(
