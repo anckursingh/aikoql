@@ -410,138 +410,212 @@ fn secrets_are_references_and_never_leave_the_server() {
     let file = rig.secret("global", "crm.url", db.to_str().unwrap());
     let global = dir_str(&rig.dir.join("global"));
     let mut seen = Vec::new();
-    with_policy(vec![], &["SRC_TEST_"], &[&global], || {
-        // literal secrets, in the connection or any other field, are refused naming no value
-        let literals = [
-            sqlite("a", &format!("postgres://u:{canary}@db.example/x")),
-            sqlite("a", &format!("host=h password={canary}")),
-            sqlite("a", db.to_str().unwrap()),
-            sqlite("a", &format!("mongodb+srv://u:{canary}@c.example")),
-            json!({"name": "a", "kind": "mongodb", "connection": "env:SRC_TEST_A",
+    let logs = all_logs(|| {
+        with_policy(vec![], &["SRC_TEST_"], &[&global], || {
+            // a secret in ANY string argument of any of the three tools, over stdio (where the caller
+            // chooses its tenant and subject too) and over the network: refused, and in no reply,
+            // audit line or log line
+            let secret = format!("postgres://u:{canary}@db.example/x");
+            let base = |tool: &str| match tool {
+                "source_register" => sqlite("crm", "env:SRC_TEST_X"),
+                _ => json!({"name": "crm"}),
+            };
+            for tool in ["source_register", "source_update", "source_remove"] {
+                for field in [
+                    "name",
+                    "kind",
+                    "connection",
+                    "database",
+                    "exclude",
+                    "reveal",
+                    "expected_version",
+                    "surprise",
+                    "tenant",
+                    "subject",
+                ] {
+                    let mut args = base(tool);
+                    args[field] = match field {
+                        "exclude" | "reveal" => json!({"t": [secret.clone()]}),
+                        _ => json!(secret.clone()),
+                    };
+                    let mut name_like = args.clone();
+                    name_like[field] = json!(format!("u:{canary}@db"));
+                    for args in [args, name_like] {
+                        for roles in [&[][..], &["admin"][..]] {
+                            // a network session's tenant and subject are its token's
+                            if !roles.is_empty() && matches!(field, "tenant" | "subject") {
+                                continue;
+                            }
+                            let e = rig
+                                .call(tool, None, roles, args.clone())
+                                .map(|out| -> J {
+                                    panic!("{tool} {field} {roles:?}: accepted: {out}")
+                                })
+                                .unwrap_err();
+                            assert!(!e.contains(&canary), "{tool} {field} {roles:?}: {e}");
+                            seen.push(e);
+                        }
+                    }
+                }
+            }
+            // literal secrets, in the connection or any other field, are refused naming no value
+            let literals = [
+                sqlite("a", &format!("postgres://u:{canary}@db.example/x")),
+                sqlite("a", &format!("host=h password={canary}")),
+                sqlite("a", db.to_str().unwrap()),
+                sqlite("a", &format!("mongodb+srv://u:{canary}@c.example")),
+                json!({"name": "a", "kind": "mongodb", "connection": "env:SRC_TEST_A",
                    "database": format!("mongodb://u:{canary}@h/x")}),
-            json!({"name": "a", "kind": "sqlite", "connection": format!("file:{file}"),
+                json!({"name": "a", "kind": "sqlite", "connection": format!("file:{file}"),
                    "exclude": {"t": [format!("password={canary}")]}}),
-            json!({"name": "a", "kind": "sqlite", "connection": format!("file:{file}"),
+                json!({"name": "a", "kind": "sqlite", "connection": format!("file:{file}"),
                    "reveal": {format!("pwd={canary}"): ["c"]}}),
-            json!({"name": "a", "kind": "sqlite", "connection": format!("file:{file}"),
+                json!({"name": "a", "kind": "sqlite", "connection": format!("file:{file}"),
                    "password": canary}),
-        ];
-        for args in literals {
-            let e = rig
-                .admin("source_register", None, args.clone())
+            ];
+            for args in literals {
+                let e = rig
+                    .admin("source_register", None, args.clone())
+                    .unwrap_err();
+                assert!(
+                    !e.contains(&canary),
+                    "{args}: the refusal echoes the secret: {e}"
+                );
+                seen.push(e);
+            }
+            // references outside the allow-list, or that try to leave it
+            let outside =
+                std::env::temp_dir().join(format!("aikoql-reg-outside-{}", std::process::id()));
+            std::fs::write(&outside, db.to_str().unwrap()).unwrap();
+            let escape = rig.dir.join("global").join("escape");
+            let _ = std::fs::remove_file(&escape);
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(&outside, &escape).unwrap();
+            let big = rig.secret("global", "big.url", &"x".repeat(70_000));
+            let refused = [
+                "env:PATH".to_string(),
+                "env:HOME".to_string(),
+                "env:AIKOQL_ADMIN_PASSWORD".to_string(),
+                "env:SRC_TEST_".to_string(),
+                "env:SRC_TEST_A B".to_string(),
+                "env:".to_string(),
+                "file:".to_string(),
+                format!("file:{}", outside.display()),
+                format!("file:{global}/../global/crm.url"),
+                format!("file:{global}/./crm.url"),
+                "file:global/crm.url".to_string(),
+                format!("file:{global}"),
+                format!("file:{global}/missing.url"),
+                format!("file:{big}"),
+                format!("file:{}", escape.display()),
+                format!("file:{global}/crm.url\u{0}x"),
+                format!("vault:{canary}"),
+                "ENV:SRC_TEST_A".to_string(),
+            ];
+            for conn in refused {
+                let e = rig
+                    .admin("source_register", None, sqlite("a", &conn))
+                    .unwrap_err();
+                assert!(!e.contains(&canary), "{conn}: {e}");
+                seen.push(e);
+            }
+            // an allowed variable that is not set fails the connection test: nothing is stored
+            let unset = rig
+                .admin(
+                    "source_register",
+                    None,
+                    sqlite("a", "env:SRC_TEST_NEVER_SET_ANYWHERE"),
+                )
                 .unwrap_err();
-            assert!(
-                !e.contains(&canary),
-                "{args}: the refusal echoes the secret: {e}"
+            assert!(unset.contains("not set"), "{unset}");
+            assert_eq!(rig.registrations(), 0, "no refusal stores anything");
+            // a connection that fails its test is reported scrubbed, and nothing is stored
+            let dead = rig.secret(
+                "global",
+                "dead.url",
+                &format!("/nonexistent/{canary}/db.sqlite"),
             );
-            seen.push(e);
-        }
-        // references outside the allow-list, or that try to leave it
-        let outside =
-            std::env::temp_dir().join(format!("aikoql-reg-outside-{}", std::process::id()));
-        std::fs::write(&outside, db.to_str().unwrap()).unwrap();
-        let escape = rig.dir.join("global").join("escape");
-        let _ = std::fs::remove_file(&escape);
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(&outside, &escape).unwrap();
-        let big = rig.secret("global", "big.url", &"x".repeat(70_000));
-        let refused = [
-            "env:PATH".to_string(),
-            "env:HOME".to_string(),
-            "env:AIKOQL_ADMIN_PASSWORD".to_string(),
-            "env:SRC_TEST_".to_string(),
-            "env:SRC_TEST_A B".to_string(),
-            "env:".to_string(),
-            "file:".to_string(),
-            format!("file:{}", outside.display()),
-            format!("file:{global}/../global/crm.url"),
-            format!("file:{global}/./crm.url"),
-            "file:global/crm.url".to_string(),
-            format!("file:{global}"),
-            format!("file:{global}/missing.url"),
-            format!("file:{big}"),
-            format!("file:{}", escape.display()),
-            format!("file:{global}/crm.url\u{0}x"),
-            format!("vault:{canary}"),
-            "ENV:SRC_TEST_A".to_string(),
-        ];
-        for conn in refused {
             let e = rig
-                .admin("source_register", None, sqlite("a", &conn))
+                .admin(
+                    "source_register",
+                    None,
+                    sqlite("dead", &format!("file:{dead}")),
+                )
                 .unwrap_err();
-            assert!(!e.contains(&canary), "{conn}: {e}");
+            assert!(e.contains("connection test failed"), "{e}");
+            assert!(!e.contains(&canary), "{e}");
             seen.push(e);
-        }
-        // an allowed variable that is not set fails the connection test: nothing is stored
-        let unset = rig
-            .admin(
-                "source_register",
-                None,
-                sqlite("a", "env:SRC_TEST_NEVER_SET_ANYWHERE"),
-            )
-            .unwrap_err();
-        assert!(unset.contains("not set"), "{unset}");
-        assert_eq!(rig.registrations(), 0, "no refusal stores anything");
-        // a connection that fails its test is reported scrubbed, and nothing is stored
-        let dead = rig.secret(
-            "global",
-            "dead.url",
-            &format!("/nonexistent/{canary}/db.sqlite"),
-        );
-        let e = rig
-            .admin(
-                "source_register",
-                None,
-                sqlite("dead", &format!("file:{dead}")),
-            )
-            .unwrap_err();
-        assert!(e.contains("connection test failed"), "{e}");
-        assert!(!e.contains(&canary), "{e}");
-        seen.push(e);
-        assert_eq!(rig.registrations(), 0, "a failed test stores nothing");
-        // the good one: the canary is in the file and the path, and nowhere else
-        let r = rig
-            .admin(
-                "source_register",
-                None,
-                sqlite("crm", &format!("file:{file}")),
-            )
-            .unwrap();
-        seen.push(r.to_string());
-        seen.push(
-            rig.admin("source_list", None, json!({}))
+            assert_eq!(rig.registrations(), 0, "a failed test stores nothing");
+            // the good one: the canary is in the file and the path, and nowhere else
+            let r = rig
+                .admin(
+                    "source_register",
+                    None,
+                    sqlite("crm", &format!("file:{file}")),
+                )
+                .unwrap();
+            seen.push(r.to_string());
+            seen.push(
+                rig.admin("source_list", None, json!({}))
+                    .unwrap()
+                    .to_string(),
+            );
+            seen.push(
+                rig.admin(
+                    "discover_source",
+                    None,
+                    json!({"source": "crm", "mode": "profile"}),
+                )
                 .unwrap()
                 .to_string(),
-        );
-        seen.push(
-            rig.admin(
-                "discover_source",
-                None,
-                json!({"source": "crm", "mode": "profile"}),
-            )
-            .unwrap()
-            .to_string(),
-        );
-        seen.push(
-            rig.admin(
-                "source_update",
-                None,
-                json!({"name": "crm", "timeout_secs": 5}),
-            )
-            .unwrap()
-            .to_string(),
-        );
-        seen.push(rig.audit_text());
-        seen.push(rig.stored_text());
-        seen.push(crate::observability::prometheus_source_metrics());
-        for (i, text) in seen.iter().enumerate() {
-            assert!(!text.contains(&canary), "#{i} leaks the canary: {text}");
-        }
-        assert!(
-            rig.stored_text().contains("file:"),
-            "the reference is what is stored"
-        );
+            );
+            seen.push(
+                rig.admin(
+                    "source_update",
+                    None,
+                    json!({"name": "crm", "timeout_secs": 5}),
+                )
+                .unwrap()
+                .to_string(),
+            );
+            seen.push(rig.audit_text());
+            seen.push(rig.stored_text());
+            seen.push(crate::observability::prometheus_source_metrics());
+            assert!(
+                rig.stored_text().contains("file:"),
+                "the reference is what is stored"
+            );
+        })
     });
+    seen.push(logs);
+    for (i, text) in seen.iter().enumerate() {
+        assert!(!text.contains(&canary), "#{i} leaks the canary: {text}");
+    }
+}
+
+/// Every log line `f` writes, at every level, on this thread.
+fn all_logs(f: impl FnOnce()) -> String {
+    #[derive(Clone, Default)]
+    struct Buf(Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Buf {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let buf = Buf::default();
+    let out = buf.clone();
+    let sub = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::TRACE)
+        .with_ansi(false)
+        .with_writer(move || out.clone())
+        .finish();
+    tracing::subscriber::with_default(sub, f);
+    let bytes = buf.0.lock().unwrap().clone();
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 /// A source still mapped by an ontology in its scope can't be removed.
@@ -1236,5 +1310,293 @@ fn a_mapping_that_names_the_sources_kind_also_blocks_removal() {
             .unwrap();
         rig.admin("source_remove", Some("acme"), json!({"name": "shop"}))
             .unwrap_or_else(|e| panic!("shop has no customers container: {e}"));
+    });
+}
+
+/// What a registration's `env:` reference got back: past the allow-list (the variable is then
+/// read, and here is never set), or refused there.
+fn env_verdict(rig: &Rig, tenant: Option<&str>, var: &str) -> &'static str {
+    match rig.admin(
+        "source_register",
+        tenant,
+        sqlite("crm", &format!("env:{var}")),
+    ) {
+        Ok(out) => panic!("{tenant:?} {var}: registered: {out}"),
+        Err(e) if e.contains("not set") => "allowed",
+        Err(e) if e.contains("allow-list") || e.contains("env: must name") => "refused",
+        Err(e) => panic!("{tenant:?} {var}: {e}"),
+    }
+}
+
+/// A `{tenant}` prefix gives a tenant exactly the names `prefix + suffix`, the suffix holding no
+/// `_`: a tenant whose name extends another's (`a` and `a_b`) can't name the other's variables.
+#[test]
+fn an_env_reference_names_only_its_own_tenants_variables() {
+    let rig = Rig::new("reg-env-tenant");
+    with_policy(vec![], &["AIKOQL_SRC_{tenant}_"], &[], || {
+        for (tenant, var, want) in [
+            ("a", "AIKOQL_SRC_a_PG", "allowed"),
+            ("a_b", "AIKOQL_SRC_a_b_PG", "allowed"),
+            ("a", "AIKOQL_SRC_a_b_PG", "refused"),
+            ("a_b", "AIKOQL_SRC_a_PG", "refused"),
+            ("a", "AIKOQL_SRC_a_", "refused"),
+            ("a", "AIKOQL_SRC_a_PG_X", "refused"),
+        ] {
+            assert_eq!(env_verdict(&rig, Some(tenant), var), want, "{tenant} {var}");
+        }
+        assert_eq!(rig.registrations(), 0);
+    });
+}
+
+/// The allow-list shapes for which a variable belongs to at most one tenant: at most one
+/// `{tenant}` prefix, naming `{tenant}` once and ending in `_` after it.
+#[test]
+fn a_tenant_env_prefix_must_tell_tenants_apart() {
+    let policy = |env: &[&str]| super::RegistrationPolicy {
+        env_prefixes: env.iter().map(|s| s.to_string()).collect(),
+        file_dirs: vec![],
+    };
+    for ok in [
+        &["AIKOQL_SRC_{tenant}_"][..],
+        &["T_{tenant}_SRC_", "OPS_SRC_"],
+        &["OPS_"],
+    ] {
+        policy(ok)
+            .validate()
+            .unwrap_or_else(|e| panic!("{ok:?}: {e}"));
+    }
+    for bad in [
+        &["T_{tenant}"][..],
+        &["T_{tenant}_X"],
+        &["A_{tenant}_", "A_x_{tenant}_"],
+        &["A_{tenant}_{tenant}_"],
+    ] {
+        assert!(policy(bad).validate().is_err(), "{bad:?} validated");
+    }
+}
+
+/// Seeded random tenant names holding `_` and `-`: a variable is past the allow-list for a
+/// tenant exactly when it is that tenant's prefix plus a suffix without `_`, and never for two.
+#[test]
+fn env_tenant_boundary_fuzz() {
+    let rig = Rig::new("reg-env-fuzz");
+    let parts = ["a", "b", "_", "-", "ab", "A"];
+    let tails = ["PG", "X", "_PG", "b_PG", "", "_", "PG_"];
+    let mine = |t: &str, var: &str| {
+        t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            && var
+                .strip_prefix(&format!("AIKOQL_SRC_{t}_"))
+                .is_some_and(|s| !s.is_empty() && !s.contains('_'))
+    };
+    with_policy(vec![], &["AIKOQL_SRC_{tenant}_"], &[], || {
+        for seed in 1..=fuzz_iters() {
+            let mut r = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+            let name = |r: &mut Rng| {
+                (0..1 + r.next() % 3)
+                    .map(|_| parts[(r.next() % parts.len() as u64) as usize])
+                    .collect::<String>()
+            };
+            let (t1, t2) = (name(&mut r), name(&mut r));
+            let var = format!(
+                "AIKOQL_SRC_{t2}_{}",
+                tails[(r.next() % tails.len() as u64) as usize]
+            );
+            let (m1, m2) = (mine(&t1, &var), mine(&t2, &var));
+            assert!(
+                !(m1 && m2) || t1 == t2,
+                "seed {seed}: {var} fits {t1} and {t2}"
+            );
+            for (t, m) in [(&t1, m1), (&t2, m2)] {
+                let got = env_verdict(&rig, Some(t), &var);
+                assert_eq!(got == "allowed", m, "seed {seed}: tenant {t} {var}: {got}");
+            }
+        }
+        assert_eq!(rig.registrations(), 0);
+    });
+}
+
+/// A stored registration whose `env:` reference the allow-list does not hold (forged into the
+/// store, or restored from a backup taken under a wider list) is never read.
+#[test]
+fn a_stored_env_reference_outside_the_allow_list_is_never_read() {
+    let rig = Rig::new("reg-env-forged");
+    with_policy(vec![], &["SRC_"], &[], || {
+        let mut props = crate::PropertyMap::new();
+        for (k, v) in [
+            ("name", "evil"),
+            ("state", "active"),
+            (
+                "config",
+                "{\"name\":\"evil\",\"kind\":\"sqlite\",\"url_env\":\"HOME\"}",
+            ),
+        ] {
+            props.insert(k.into(), crate::Value::Text(v.into()));
+        }
+        rig.k
+            .write_source_registration(
+                &crate::Subject::with_roles("restore", &["admin"]),
+                "evil",
+                0,
+                props,
+            )
+            .unwrap();
+        let e = super::find_source(&rig.k, "evil", None)
+            .expect("listed, so an admin can remove it")
+            .connection()
+            .expect_err("HOME read through a stored registration");
+        assert!(e.contains("allow-list"), "{e}");
+        let e = rig
+            .admin("discover_source", None, json!({"source": "evil"}))
+            .unwrap_err();
+        assert!(e.contains("allow-list"), "{e}");
+        rig.admin("source_remove", None, json!({"name": "evil"}))
+            .unwrap_or_else(|e| panic!("remove: {e}"));
+    });
+}
+
+/// After a restart under a narrower allow-list, a registration's `env:` reference outside it is
+/// refused at its next read.
+#[test]
+fn a_registered_env_reference_outside_a_narrowed_allow_list_after_restart_is_not_read() {
+    let store = tmp_db("reg-env-narrow-store").with_extension("v2");
+    let open = || {
+        let engine =
+            Arc::new(aikoql_storage_v2::AikoqlStorageEngineV2::open(&store).expect("open store"));
+        Arc::new(Kernel::open(engine, Arc::new(crate::SystemClock), 0).expect("open kernel"))
+    };
+    let k = open();
+    let mut props = crate::PropertyMap::new();
+    for (key, v) in [
+        ("name", "crm"),
+        ("state", "active"),
+        (
+            "config",
+            "{\"name\":\"crm\",\"kind\":\"sqlite\",\"url_env\":\"PATH\"}",
+        ),
+    ] {
+        props.insert(key.into(), crate::Value::Text(v.into()));
+    }
+    k.write_source_registration(
+        &crate::Subject::with_roles("ops", &["admin"]),
+        "crm",
+        0,
+        props,
+    )
+    .unwrap();
+    drop(k);
+    let k = open();
+    with_policy(vec![], &["PAT"], &[], || {
+        super::find_source(&k, "crm", None)
+            .unwrap()
+            .connection()
+            .expect("inside the list it was registered under");
+    });
+    with_policy(vec![], &["SRC_"], &[], || {
+        let e = super::find_source(&k, "crm", None)
+            .unwrap()
+            .connection()
+            .expect_err("read outside the narrowed allow-list");
+        assert!(e.contains("allow-list"), "{e}");
+    });
+}
+
+/// `file:` is no existence oracle: a path outside the allow-list gets the same reply whether or
+/// not it exists. A directory configured through a symlink (macOS /var) still serves its files.
+#[test]
+fn a_file_outside_the_allow_list_gets_one_reply_whether_or_not_it_exists() {
+    let rig = Rig::new("reg-file-oracle");
+    let db = crm_db("reg-file-oracle-db");
+    let file = rig.secret("global", "crm.url", db.to_str().unwrap());
+    let global = dir_str(&rig.dir.join("global"));
+    let outside = std::env::temp_dir().join(format!("aikoql-oracle-{}", std::process::id()));
+    std::fs::write(&outside, "x").unwrap();
+    let outside = std::fs::canonicalize(outside).unwrap();
+    let missing = outside.with_extension("missing");
+    with_policy(vec![], &[], &[&global], || {
+        let reply = |p: &Path| {
+            rig.admin(
+                "source_register",
+                None,
+                sqlite("a", &format!("file:{}", p.display())),
+            )
+            .unwrap_err()
+        };
+        let (there, gone) = (reply(&outside), reply(&missing));
+        assert_eq!(
+            there, gone,
+            "the replies tell an existing path from a missing one"
+        );
+        assert!(there.contains("allow-list"), "{there}");
+    });
+    // the allow-list entry as the operator wrote it, through a symlinked parent
+    if let Some(linked) = global.strip_prefix("/private") {
+        with_policy(vec![], &[], &[linked], || {
+            for conn in [
+                file.clone(),
+                file.trim_start_matches("/private").to_string(),
+            ] {
+                rig.admin(
+                    "source_register",
+                    None,
+                    sqlite("crm", &format!("file:{conn}")),
+                )
+                .unwrap_or_else(|e| panic!("{conn}: {e}"));
+                rig.admin("source_remove", None, json!({"name": "crm"}))
+                    .unwrap();
+            }
+        });
+    }
+    let _ = std::fs::remove_file(&outside);
+}
+
+/// Only the scope's ACTIVE ontology holds a source: an inactive one that maps it (an
+/// auto-discovered one beside the saved one) does not block removal; the active one does.
+#[test]
+fn only_the_active_ontology_blocks_removal() {
+    let _serial = crate::http::ontology_serial();
+    let rig = Rig::new("reg-active-only");
+    let db = crm_db("reg-active-only-db");
+    let file = rig.secret("acme", "crm.url", db.to_str().unwrap());
+    let per_tenant = format!("{}/{{tenant}}", dir_str(&rig.dir));
+    with_policy(vec![], &[], &[&per_tenant], || {
+        rig.admin(
+            "source_register",
+            Some("acme"),
+            sqlite("crm", &format!("file:{file}")),
+        )
+        .unwrap();
+        rig.admin("discover_source", Some("acme"), json!({"source": "crm"}))
+            .unwrap();
+        let mapping = json!({
+            "namespace": "auto", "version": "1",
+            "classes": [{"name": "Customer", "properties": ["email"]}],
+            "property_defs": [{"name": "email", "type": "Text"}],
+            "mappings": [{"source": "crm", "physical_type": "crm:customers", "class": "Customer",
+                          "property_map": {"email": "email"}}],
+        });
+        crate::tools::tool_remember(
+            &rig.k.clone_handle().with_ungoverned_ontology_writes(true),
+            &json!({"subject": "admin", "roles": ["admin"], "tenant": "acme",
+                    "type_name": "Ontology", "tags": ["auto-discovered"], "properties": mapping}),
+        )
+        .unwrap_or_else(|e| panic!("auto ontology: {e}"));
+        // the discovered one is the scope's active ontology: it holds the source
+        let e = rig
+            .admin("source_remove", Some("acme"), json!({"name": "crm"}))
+            .unwrap_err();
+        assert_eq!(code(&e), "FAILED_PRECONDITION", "{e}");
+        // a saved ontology that does not map it becomes the active one
+        let saved = json!({
+            "namespace": "global", "version": "1",
+            "classes": [{"name": "Invoice", "properties": ["total"]}],
+            "property_defs": [{"name": "total", "type": "Float"}],
+        });
+        crate::tools::tool_save_ontology(
+            &rig.k,
+            &json!({"subject": "admin", "roles": ["admin"], "tenant": "acme", "definition": saved}),
+        )
+        .unwrap_or_else(|e| panic!("save: {e}"));
+        rig.admin("source_remove", Some("acme"), json!({"name": "crm"}))
+            .unwrap_or_else(|e| panic!("held by an inactive ontology: {e}"));
     });
 }

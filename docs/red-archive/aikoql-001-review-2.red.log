@@ -1,0 +1,94 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.85s
+     Running unittests src/main.rs (target/debug/deps/aikoql-7e7209f6c8ec42d6)
+
+running 25 tests
+test sources::registry_tests::a_registration_that_does_not_decode_is_left_out ... ok
+test sources::registry_tests::a_registered_source_is_discovered_and_imported_without_a_restart ... ok
+test sources::registry_tests::a_mapping_that_names_the_sources_kind_also_blocks_removal ... ok
+test sources::registry_tests::a_fifo_in_a_secret_files_place_is_refused_without_blocking ... ok
+test sources::registry_tests::a_tenant_env_prefix_must_tell_tenants_apart ... FAILED
+test sources::registry_tests::a_file_outside_the_allow_list_gets_one_reply_whether_or_not_it_exists ... FAILED
+test sources::registry_tests::a_registered_secret_file_outside_the_current_allow_list_is_not_read ... ok
+test sources::registry_tests::a_secret_file_is_read_at_each_use_and_a_swapped_symlink_is_refused ... ok
+test sources::registry_tests::a_secret_file_swapped_and_swapped_back_around_the_open_is_refused ... ok
+test sources::registry_tests::a_registered_env_reference_outside_a_narrowed_allow_list_after_restart_is_not_read ... FAILED
+test sources::registry_tests::a_stored_env_reference_outside_the_allow_list_is_never_read ... FAILED
+test sources::registry_tests::allow_list_entries_serve_only_their_own_scope ... ok
+test sources::registry_tests::an_env_reference_names_only_its_own_tenants_variables ... FAILED
+test sources::registry_tests::an_ontology_published_between_the_mapping_check_and_the_write_blocks_removal ... ok
+test sources::registry_tests::duplicate_update_and_remove_follow_the_documented_semantics ... ok
+test sources::registry_tests::the_ungoverned_ontology_hook_does_not_unlock_a_registration ... ok
+test sources::registry_tests::a_registration_survives_a_restart ... ok
+test sources::registry_tests::env_tenant_boundary_fuzz ... FAILED
+test sources::registry_tests::a_secret_files_directory_swapped_for_a_symlink_before_the_read_is_never_read_through ... ok
+test sources::registry_tests::no_ordinary_tool_forges_a_registration ... ok
+test sources::registry_tests::only_an_admin_registers_and_a_tenant_never_sees_another_tenants_source ... ok
+test sources::registry_tests::registration_config_fuzz_never_panics_and_accepts_only_valid_configs ... ok
+test sources::registry_tests::only_the_active_ontology_blocks_removal ... FAILED
+test sources::registry_tests::secrets_are_references_and_never_leave_the_server ... FAILED
+test sources::registry_tests::removing_a_source_with_live_mappings_is_a_failed_precondition ... ok
+
+failures:
+
+---- sources::registry_tests::a_tenant_env_prefix_must_tell_tenants_apart stdout ----
+
+thread 'sources::registry_tests::a_tenant_env_prefix_must_tell_tenants_apart' (43490781) panicked at crates/services/api/mcp/src/sources/registry_tests.rs:1374:9:
+["T_{tenant}_X"] validated
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- sources::registry_tests::a_file_outside_the_allow_list_gets_one_reply_whether_or_not_it_exists stdout ----
+
+thread 'sources::registry_tests::a_file_outside_the_allow_list_gets_one_reply_whether_or_not_it_exists' (43490666) panicked at crates/services/api/mcp/src/sources/registry_tests.rs:1525:9:
+assertion `left == right` failed: the replies tell an existing path from a missing one
+  left: "{\"ok\":false,\"error\":{\"code\":\"VALIDATION_ERROR\",\"message\":\"invalid request: connection: the file is not in the server's allow-list ([source_registration] for this scope)\",\"retryable\":false,\"suggestion\":\"Check the parameter types and required fields. Use tools/list for schemas\",\"hint\":\"Arguments failed validation\",\"next\":\"Check the parameter types and required fields. Use tools/list for schemas\"}}"
+ right: "{\"ok\":false,\"error\":{\"code\":\"VALIDATION_ERROR\",\"message\":\"invalid request: connection: the file can't be read\",\"retryable\":false,\"suggestion\":\"Check the parameter types and required fields. Use tools/list for schemas\",\"hint\":\"Arguments failed validation\",\"next\":\"Check the parameter types and required fields. Use tools/list for schemas\"}}"
+
+---- sources::registry_tests::a_registered_env_reference_outside_a_narrowed_allow_list_after_restart_is_not_read stdout ----
+
+thread 'sources::registry_tests::a_registered_env_reference_outside_a_narrowed_allow_list_after_restart_is_not_read' (43490668) panicked at crates/services/api/mcp/src/sources/registry_tests.rs:1498:14:
+read outside the narrowed allow-list: "/Users/pukku/.cargo/bin:/Users/pukku/.rustup/toolchains/esp/xtensa-esp-elf/esp-16.1.0_20260609/xtensa-esp-elf/bin:/Users/pukku/.rustup/toolchains/esp/xtensa-esp-elf/esp-16.1.0_20260609/xtensa-esp-elf/bin:/Users/pukku/.cargo/bin:/Users/pukku/.local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/System/Cryptexes/App/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/local/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/appleinternal/bin:/pkg/env/global/bin:/Library/Apple/usr/bin:/opt/homebrew/bin:/Users/pukku/.rustup/toolchains/esp/xtensa-esp-elf/esp-16.1.0_20260609/xtensa-esp-elf/bin:/Users/pukku/.cargo/bin:/Users/pukku/.local/bin:/opt/homebrew/sbin:/Users/pukku/.docker/bin:/Users/pukku/.docker/bin"
+
+---- sources::registry_tests::a_stored_env_reference_outside_the_allow_list_is_never_read stdout ----
+
+thread 'sources::registry_tests::a_stored_env_reference_outside_the_allow_list_is_never_read' (43490762) panicked at crates/services/api/mcp/src/sources/registry_tests.rs:1446:14:
+HOME read through a stored registration: "/Users/pukku"
+
+---- sources::registry_tests::an_env_reference_names_only_its_own_tenants_variables stdout ----
+
+thread 'sources::registry_tests::an_env_reference_names_only_its_own_tenants_variables' (43490794) panicked at crates/services/api/mcp/src/sources/registry_tests.rs:1345:13:
+assertion `left == right` failed: a AIKOQL_SRC_a_b_PG
+  left: "allowed"
+ right: "refused"
+
+---- sources::registry_tests::env_tenant_boundary_fuzz stdout ----
+
+thread 'sources::registry_tests::env_tenant_boundary_fuzz' (43490810) panicked at crates/services/api/mcp/src/sources/registry_tests.rs:1411:17:
+assertion `left == right` failed: seed 1: tenant a AIKOQL_SRC_a__PG: allowed
+  left: true
+ right: false
+
+---- sources::registry_tests::only_the_active_ontology_blocks_removal stdout ----
+
+thread 'sources::registry_tests::only_the_active_ontology_blocks_removal' (43490815) panicked at crates/services/api/mcp/src/sources/registry_tests.rs:1600:33:
+held by an inactive ontology: {"ok":false,"error":{"code":"FAILED_PRECONDITION","message":"FAILED_PRECONDITION: source crm is still mapped by an ontology (classes: Customer); remove those mappings first","retryable":false,"suggestion":"Change the state the message names first (remove the mapping, use the update tool), then retry","hint":"The current state does not allow this request","next":"Change the state the message names first (remove the mapping, use the update tool), then retry"}}
+
+---- sources::registry_tests::secrets_are_references_and_never_leave_the_server stdout ----
+
+thread 'sources::registry_tests::secrets_are_references_and_never_leave_the_server' (43490826) panicked at crates/services/api/mcp/src/sources/registry_tests.rs:455:29:
+source_register name []: {"ok":false,"error":{"code":"VALIDATION_ERROR","message":"invalid request: source 'u:CANARY-89701-hunter2@db': name must be 1-64 characters of [A-Za-z0-9_-]","retryable":false,"suggestion":"Check the parameter types and required fields. Use tools/list for schemas","hint":"Arguments failed validation","next":"Check the parameter types and required fields. Use tools/list for schemas"}}
+
+
+failures:
+    sources::registry_tests::a_file_outside_the_allow_list_gets_one_reply_whether_or_not_it_exists
+    sources::registry_tests::a_registered_env_reference_outside_a_narrowed_allow_list_after_restart_is_not_read
+    sources::registry_tests::a_stored_env_reference_outside_the_allow_list_is_never_read
+    sources::registry_tests::a_tenant_env_prefix_must_tell_tenants_apart
+    sources::registry_tests::an_env_reference_names_only_its_own_tenants_variables
+    sources::registry_tests::env_tenant_boundary_fuzz
+    sources::registry_tests::only_the_active_ontology_blocks_removal
+    sources::registry_tests::secrets_are_references_and_never_leave_the_server
+
+test result: FAILED. 17 passed; 8 failed; 0 ignored; 0 measured; 850 filtered out; finished in 0.52s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101
