@@ -499,7 +499,8 @@ class McpClient:
         run_id, tenant, roles and identity_source — "token" when the server assigned it from
         --tcp-token (TCP; a client cannot change it), "client" when it is the stdio caller's own.
         None before the handshake. Makes no request (SDK-07)."""
-        return None if self._identity is None else dict(self._identity, roles=list(self._identity["roles"]))
+        me = self._identity  # read once: initialize may clear it from another thread meanwhile
+        return None if me is None else dict(me, roles=list(me["roles"]))
 
     def session_init(self, agent_id: Optional[str] = None, run_id: Optional[str] = None,
                      tenant: Optional[str] = None, roles: Optional[List[str]] = None):

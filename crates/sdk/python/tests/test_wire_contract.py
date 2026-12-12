@@ -164,6 +164,50 @@ def test_a_leader_redirect_shows_the_leaders_identity():
                 c.close()
 
 
+def test_identity_reads_are_snapshots_while_handshakes_run():
+    """identity() may be read from any thread while initialize (which clears it first) and
+    session_init run: each read is None or a whole identity, never an exception, and the copy's
+    roles can be changed without touching the cache."""
+    import threading
+
+    def respond(req):
+        if req["method"] == "session/init":
+            return [_session_reply(req)]
+        return [_init_reply(req, None, _session("tok"))]
+
+    old = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)  # switch threads as often as possible
+    errors, stop = [], threading.Event()
+    with ScriptedServer(respond=respond) as srv:
+        c = McpClient("127.0.0.1", srv.port).connect(timeout=5)
+
+        def read():
+            while not stop.is_set():
+                try:
+                    me = c.identity()
+                    if me is not None:
+                        assert me["agent_id"] == "tok" and me["roles"] == ["viewer"], me
+                        me["roles"].append("admin")
+                except Exception as e:  # noqa: BLE001 - any failure of a read is the finding
+                    errors.append(repr(e))
+                    return
+
+        readers = [threading.Thread(target=read) for _ in range(4)]
+        try:
+            for t in readers:
+                t.start()
+            for i in range(200):
+                c.initialize()
+                c.session_init(run_id=f"r{i}")
+        finally:
+            stop.set()
+            for t in readers:
+                t.join()
+            sys.setswitchinterval(old)
+            c.close()
+    assert errors == [], errors[:3]
+
+
 def test_decode_session_identity_seeded_fuzz():
     """Any handshake result decodes to None or an identity whose members have their declared
     types — never an exception."""
