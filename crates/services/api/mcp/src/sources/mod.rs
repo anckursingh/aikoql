@@ -156,7 +156,11 @@ impl SourceConfig {
         if !(1..=64 << 20).contains(&self.profile_max_bytes) {
             return bad("profile_max_bytes must be 1-67108864");
         }
-        for (what, map) in [("exclude", &self.exclude), ("reveal", &self.reveal)] {
+        for (what, map) in [
+            ("exclude", &self.exclude),
+            ("reveal", &self.reveal),
+            ("admit_reserved", &self.admit_reserved),
+        ] {
             if map
                 .iter()
                 .any(|(t, cols)| !plain(t) || cols.iter().any(|c| !plain(c)))

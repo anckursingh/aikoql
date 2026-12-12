@@ -492,8 +492,10 @@ pub(crate) fn tool_sources_proposals(
             args,
             "recorded",
             &format!(
-                "sources={sources} run={} written={}",
-                r["run"], r["written"]
+                "{} sources={sources} run={} written={}",
+                super::reserved::audit_counts(r),
+                r["run"],
+                r["written"]
             ),
         ),
         Err(e) => super::audit(
@@ -559,7 +561,7 @@ fn record_sources(k: &Kernel, args: &crate::J) -> Result<crate::J, String> {
             name: &s.name,
             kind: s.kind.as_str(),
             meta: m,
-            admit: &aikoql_ingestion::NO_ADMIT,
+            admit: &s.admit_reserved,
         })
         .collect();
     let fingerprints: BTreeMap<String, String> = snapshots
@@ -615,7 +617,7 @@ fn record_sources(k: &Kernel, args: &crate::J) -> Result<crate::J, String> {
                     name: &s.name,
                     kind: s.kind.as_str(),
                     meta: m,
-                    admit: &aikoql_ingestion::NO_ADMIT,
+                    admit: &s.admit_reserved,
                 })
                 .collect();
             let gaps = aikoql_ingestion::model_columns(&profiled_inputs);
@@ -760,6 +762,7 @@ fn record_sources(k: &Kernel, args: &crate::J) -> Result<crate::J, String> {
         warnings.extend(run.warnings);
     }
     reply["warnings"] = serde_json::json!(warnings);
+    super::reserved::add_report(&mut reply, &inputs);
     Ok(reply)
 }
 

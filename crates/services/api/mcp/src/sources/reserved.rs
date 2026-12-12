@@ -4,6 +4,74 @@
 //! reported by name and reason; a column the operator re-admits (`[sources.admit_reserved]`) is
 //! proposed, and the re-admission is visible in the response and the audit line.
 
+use crate::{json, J};
+use aikoql_ingestion::{excluded_columns, ExcludedColumn, SourceInput, NO_ADMIT};
+
+/// Most columns one report lists; the rest are counted in `excluded_cut` / `readmitted_cut`.
+const MAX_REPORTED: usize = 1_000;
+
+fn listed(cols: &[ExcludedColumn]) -> J {
+    cols.iter()
+        .take(MAX_REPORTED)
+        .map(|e| {
+            json!({"source": e.source, "container": e.container, "field": e.field,
+                   "reason": e.reason.as_str()})
+        })
+        .collect()
+}
+
+/// Put what discovery left out of `inputs` (and what the operator re-admitted) on `reply`:
+/// names and a reason, never a value. Returns both counts, for the audit line.
+pub(crate) fn add_report(reply: &mut J, inputs: &[SourceInput]) -> (usize, usize) {
+    let excluded = excluded_columns(inputs);
+    let unadmitted: Vec<SourceInput> = inputs
+        .iter()
+        .map(|s| SourceInput {
+            name: s.name,
+            kind: s.kind,
+            meta: s.meta,
+            admit: &NO_ADMIT,
+        })
+        .collect();
+    let readmitted: Vec<ExcludedColumn> = excluded_columns(&unadmitted)
+        .into_iter()
+        .filter(|e| !excluded.contains(e))
+        .collect();
+    reply["excluded"] = listed(&excluded);
+    reply["excluded_cut"] = json!(excluded.len().saturating_sub(MAX_REPORTED));
+    reply["readmitted"] = listed(&readmitted);
+    reply["readmitted_cut"] = json!(readmitted.len().saturating_sub(MAX_REPORTED));
+    (excluded.len(), readmitted.len())
+}
+
+/// The audit words for a report on `reply` (zeros when it has none, e.g. an error).
+pub(crate) fn audit_counts(reply: &J) -> String {
+    let n = |k: &str| {
+        reply[k].as_array().map_or(0, Vec::len) as u64
+            + reply[format!("{k}_cut")].as_u64().unwrap_or(0)
+    };
+    format!("excluded={} readmitted={}", n("excluded"), n("readmitted"))
+}
+
+/// Discovery over stored objects: does the operator re-admit `property` of the imported type
+/// `<source>:<container>`?
+pub(crate) fn admitted_in_kb() -> impl Fn(&str, &str) -> bool {
+    let sources = super::configured();
+    move |ty: &str, property: &str| {
+        sources.iter().any(|s| {
+            ty.strip_prefix(s.name.as_str())
+                .and_then(|rest| rest.strip_prefix(':'))
+                .and_then(|container| s.admit_reserved.get(container))
+                .is_some_and(|cols| cols.iter().any(|c| c == property))
+        })
+    }
+}
+
+/// [`listed`] for discovery over stored objects.
+pub(crate) fn listed_kb(cols: &[ExcludedColumn]) -> (J, usize) {
+    (listed(cols), cols.len().saturating_sub(MAX_REPORTED))
+}
+
 #[cfg(test)]
 mod tests {
     use crate::json;

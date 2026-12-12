@@ -4,5 +4,6 @@
   "command": "bash -c cargo test -p aikoql --bin aikoql -- sources::reserved",
   "captured_at": "2026-12-12T07:44:13Z",
   "captured_head": "7f9021764bc577bca7f711d48045c349e51182f0",
-  "exit_code": 101
+  "exit_code": 101,
+  "note": "GREEN: sources/ontology and record_discovery_run pass each source's [sources.admit_reserved] to the generators and report excluded / readmitted (source, container, field, reason; at most 1000 listed, the rest counted in *_cut); their audit lines carry excluded=N readmitted=M. A profile run's link checks read business_schema (keys and candidates never name a loader column: before, two Fabric-style tables gave 2 unverified links through _source_row_number). discover_ontology uses discover_ontology_with, re-admits from the configured source of a <source>:<container> type, and lists excluded. admit_reserved names are validated like exclude/reveal. The snapshot keeps every column (fingerprints unchanged). services bin 853/853; 7 discovery integration suites green."
 }
