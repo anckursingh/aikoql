@@ -189,9 +189,6 @@ impl SchedulerJob for SemanticEngine {
         // rest. Such an entry is picked up by the next start's catch-up.
         let mut left_for_next_start = 0usize;
         for type_name in kernel.list_types()? {
-            if is_governed_type(&type_name) {
-                continue;
-            }
             for ko in kernel.scan_by_type(&subject, &type_name)? {
                 if !self.enrich_retrying(kernel, &ko) {
                     left_for_next_start += 1;
