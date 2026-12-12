@@ -104,6 +104,55 @@ pub(crate) fn tool_traverse(k: &Kernel, args: &J) -> Result<J, String> {
     }))
 }
 
+/// AIKOQL-005: the tags a native write stores. Provenance tags (`imported`, `source:*`, `src:*`)
+/// are immutable through native writes: a create may not carry one; an update replaces the tag
+/// list (the kernel stores the request's metadata), so the stored version's provenance tags are
+/// kept whatever the caller sends or leaves out, and one the stored version lacks is refused.
+/// The stored version is read as the caller: an object it cannot read fails exactly as an absent
+/// one, so a provenance tag never turns that into a different answer.
+pub(crate) fn native_tags(
+    k: &Kernel,
+    subject: &crate::Subject,
+    koid: Option<KOID>,
+    requested: Option<Vec<String>>,
+) -> Result<Vec<String>, String> {
+    use aikoql_kernel::knowledge::system_columns::is_provenance_tag;
+    let mut tags = requested.unwrap_or_default();
+    let asks = tags.iter().any(|t| is_provenance_tag(t));
+    let refused = || {
+        format!(
+            "{}: remember: {}",
+            crate::tool_registry::INVALID_ARGUMENT,
+            crate::tool_registry::PROVENANCE_REFUSAL
+        )
+    };
+    let Some(id) = koid else {
+        return if asks { Err(refused()) } else { Ok(tags) };
+    };
+    let stored = match k.get(subject.clone(), &id) {
+        Ok(ko) => ko.metadata.tags,
+        Err(e) if asks => return Err(e.to_string()),
+        // the update itself answers for an object the caller cannot read
+        Err(_) => return Ok(tags),
+    };
+    let kept: Vec<String> = stored
+        .into_iter()
+        .filter(|t| is_provenance_tag(t))
+        .collect();
+    if tags
+        .iter()
+        .any(|t| is_provenance_tag(t) && !kept.contains(t))
+    {
+        return Err(refused());
+    }
+    for t in kept {
+        if !tags.contains(&t) {
+            tags.push(t);
+        }
+    }
+    Ok(tags)
+}
+
 pub(crate) fn tool_remember(k: &Kernel, args: &J) -> Result<J, String> {
     let _span = info_span!(
         "remember",
@@ -115,14 +164,6 @@ pub(crate) fn tool_remember(k: &Kernel, args: &J) -> Result<J, String> {
     .entered();
     let subject = subject_of(args);
     reject_empty_tenant(args)?;
-    // AIKOQL-005: also here, for every caller that reaches the handler without the protocol check
-    if crate::tool_registry::remember_provenance(args) {
-        return Err(format!(
-            "{}: remember: {}",
-            crate::tool_registry::INVALID_ARGUMENT,
-            crate::tool_registry::PROVENANCE_REFUSAL
-        ));
-    }
     let type_name = args
         .get("type_name")
         .and_then(|t| t.as_str())
@@ -137,22 +178,23 @@ pub(crate) fn tool_remember(k: &Kernel, args: &J) -> Result<J, String> {
             .get("schema_version")
             .and_then(|v| v.as_u64())
             .unwrap_or(1) as u32,
-        tags: args
-            .get("tags")
-            .and_then(|t| t.as_array())
-            .map(|a| {
-                a.iter()
-                    .filter_map(|x| x.as_str().map(String::from))
-                    .collect()
-            })
-            // justified: absent tags param → empty tag list
-            .unwrap_or_default(),
+        tags: Vec::new(),
     };
-    let mut req = match args.get("koid").and_then(|x| x.as_str()) {
-        Some(hex) => {
-            let id = KOID::from_hex(hex).map_err(|e| e.to_string())?;
-            RememberRequest::update(subject, id, metadata)
-        }
+    let koid = match args.get("koid").and_then(|x| x.as_str()) {
+        Some(hex) => Some(KOID::from_hex(hex).map_err(|e| e.to_string())?),
+        None => None,
+    };
+    let requested = args.get("tags").and_then(|t| t.as_array()).map(|a| {
+        a.iter()
+            .filter_map(|x| x.as_str().map(String::from))
+            .collect()
+    });
+    let metadata = Metadata {
+        tags: native_tags(k, &subject, koid, requested)?,
+        ..metadata
+    };
+    let mut req = match koid {
+        Some(id) => RememberRequest::update(subject, id, metadata),
         None => RememberRequest::create(subject, metadata),
     };
     req.properties = parse_properties(args)?;

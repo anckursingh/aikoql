@@ -208,7 +208,9 @@ adds them to the metrics scrape (`aikoql_source_discoveries_total{mode}`, `aikoq
   sources endpoints; for `discover_ontology`, the source the server imported the object through) and the
   source kind (`postgres`, `sqlite`, ...) only for objects a CLI import wrote. The tags discovery relies on (`imported`,
   `source:<kind>`, `src:<source>`) are provenance only an importer sets: `remember` (directly, in a batch, over
-  REST, stdio, HTTP or the native protocol) refuses them with `INVALID_ARGUMENT`, naming the argument, never the tag. The schema snapshot still records the columns, so its fingerprint does
+  REST, stdio, HTTP or the native protocol) refuses them with `INVALID_ARGUMENT`, naming the argument, never the tag. They are immutable
+  through native writes: an update (remember with a `koid`, a batch operation, a staged transaction update) keeps
+  the stored version's provenance tags whatever it sends or leaves out, may send them back, and may not add one. The schema snapshot still records the columns, so its fingerprint does
   not move. A reserved column that is genuinely business data is re-admitted by the operator, by container and
   exact name, in `[sources.admit_reserved]`; it then shows under `readmitted`, and the audit line of the
   preview / publish / recording carries `excluded=N readmitted=M`.

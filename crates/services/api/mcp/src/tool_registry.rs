@@ -481,8 +481,9 @@ pub(crate) fn validate_args(name: &str, args: &J) -> Result<(), String> {
             }
         }
     }
-    // AIKOQL-005: provenance tags are the importers' own; named by the argument, never the tag
-    if name == "remember" && remember_provenance(args) {
+    // AIKOQL-005: provenance tags are the importers' own; named by the argument, never the tag.
+    // An update names a stored object this check cannot see: the handler decides it.
+    if name == "remember" && obj.get("koid").is_none() && remember_provenance(args) {
         return bad(PROVENANCE_REFUSAL.into());
     }
     // a batch operation is the arguments of the tool it calls, checked before any operation runs
