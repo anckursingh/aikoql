@@ -726,9 +726,10 @@ fn batch_cannot_carry_another_tenants_identity() {
         json!({"op": "backup"}),
         json!({"op": "restore", "backup": "x"}),
     ] {
-        let (_, text) = b.call("batch", json!({"operations": [op.clone()]}));
+        // refused as a whole (a tenant named) or operation by operation
+        let (refused, text) = b.call("batch", json!({"operations": [op.clone()]}));
         assert!(
-            text.contains("\"ok\":false"),
+            refused || text.contains("\"ok\":false"),
             "batch {op} was accepted: {text}"
         );
     }
