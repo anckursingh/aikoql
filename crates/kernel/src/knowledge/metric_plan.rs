@@ -357,7 +357,32 @@ fn plan_metric(
         _ => None,
     };
     let grain = q.time.as_ref().and_then(|t| t.grain.as_deref());
-    if time_type == Some("Date") && grain == Some("hour") {
+    // a date-timed metric is windowed by dates: an instant bound compares a date to an instant
+    let instant_bound = q.time.as_ref().is_some_and(|t| {
+        [&t.from, &t.to]
+            .into_iter()
+            .flatten()
+            .any(|b| parse_date(b).is_none())
+    });
+    if time_type == Some("Date") && instant_bound {
+        no(
+            Category::TimeRangeUnsupported,
+            format!(
+                "metric '{}' is timed by a date: its window bounds are dates",
+                m.id
+            ),
+        );
+    }
+    let semi = matches!(m.aggregation, Some(Aggregation::SemiAdditive { .. }));
+    if semi && grain == Some("hour") {
+        no(
+            Category::TimeRangeUnsupported,
+            format!(
+                "metric '{}' is semi-additive: it picks rows per day or coarser",
+                m.id
+            ),
+        );
+    } else if time_type == Some("Date") && grain == Some("hour") {
         no(
             Category::TimeRangeUnsupported,
             format!("metric '{}' is timed by a date, which has no hours", m.id),

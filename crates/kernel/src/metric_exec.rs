@@ -816,12 +816,16 @@ impl Exec<'_> {
             bound(window.and_then(|w| w.from.as_ref())),
             bound(window.and_then(|w| w.to.as_ref())),
         );
+        // a carried balance also stands in the window's buckets after the last row
         let mut buckets = Vec::new();
         if let (Some(first), Some(last)) = (first, last) {
+            let carried = |b: i64| period == PeriodValue::CarryForward && to.is_some_and(|t| b < t);
             let mut b = bucket_start(first, grain).map_err(ExecError::Eval)?;
-            while b <= last {
+            while b <= last || carried(b) {
                 self.r.timer.check(limits.deadline_ms)?;
                 if from.is_none_or(|f| b >= f) && to.is_none_or(|t| b < t) {
+                    self.r.hold(std::mem::size_of::<i64>())?;
+                    row_bytes += std::mem::size_of::<i64>();
                     buckets.push(b);
                 }
                 b = next_bucket(b, grain).map_err(ExecError::Eval)?;

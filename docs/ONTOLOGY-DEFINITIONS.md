@@ -47,9 +47,36 @@ An expression is a tree of nodes keyed by `op`:
 
 The aggregation class is one of:
 - `additive`;
-- `semi_additive`, with the dimensions in `non_additive_over` it cannot be summed across;
+- `semi_additive`, with what it cannot be summed across in `non_additive_over` (dimension ids,
+  or `time` for the metric's own time), a required `period_value` and a required `entity`;
 - `non_additive`;
 - `derived`, for an expression over other metrics.
+
+## Balances: semi-additive over time
+
+A balance is summed across accounts but never across time. Declare it semi-additive over
+`time`, name the property that identifies what one balance is about (the `entity`, a property of
+the one class in the metric's grain), and say which row stands for each entity in a time bucket:
+
+```json
+{"class": "semi_additive", "non_additive_over": ["time"], "period_value": "last_in_period",
+ "entity": {"kind": "property", "class": "AccountBalance", "property": "account_id"}}
+```
+
+- `last_in_period`: the entity's latest row inside the bucket. An entity with no row in a bucket
+  adds nothing to it.
+- `carry_forward`: the entity's latest row on or before the bucket's end, so a balance stands
+  until a new row replaces it. A closed account needs an explicit zero row.
+
+A question about a semi-additive metric needs a time grain of a day or coarser
+(`time_range_unsupported` otherwise). Its window selects whole buckets and must start and end on
+bucket boundaries, given as dates; rows before the window still carry forward into it. The
+question's filters apply to the row picked for each entity, so an account that moved region
+counts only where its picked row puts it. Two rows of one entity on its latest day in a bucket
+stop the query with an error naming the time property, never a value; so does a row with no
+entity. The metric's time may be a `Date`, which is bucketed as it is, never shifted by a time
+zone. Not evaluated yet (refused as unsupported): semi-additive over a dimension, a derived metric
+over a semi-additive part, and `convert_currency` inside a semi-additive metric.
 
 ## Amounts in several currencies
 
