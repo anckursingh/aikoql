@@ -537,6 +537,28 @@ mod tests {
     }
 
     #[test]
+    fn ac044_unsupported_source_refusal_does_not_echo_identifier() {
+        let kernel = crate::chat::stub::kernel();
+        let caller = Subject::scoped("alice".into(), vec![], Some("ac044-source-refusal".into()));
+        let request = crate::intelligence::contracts::parse_request(
+            r#"{"schema_version":"2.0.0","question":"Find records","mode":"preview"}"#,
+        )
+        .unwrap();
+        let error = super::preflight_query(
+            &kernel,
+            &caller,
+            &OntologyRegistry::empty(),
+            &request,
+            "MATCH Customer SOURCE \"PRIVATE_SOURCE_CANARY\" LIMIT 10 RETURN *",
+        )
+        .unwrap_err();
+        assert!(
+            !error.contains("PRIVATE_SOURCE_CANARY"),
+            "caller-visible error leaked a source identifier: {error}"
+        );
+    }
+
+    #[test]
     fn ac044_hidden_field_refusal_does_not_echo_identifier() {
         let kernel = crate::chat::stub::kernel();
         crate::chat::stub::seed(
