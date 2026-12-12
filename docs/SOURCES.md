@@ -120,8 +120,9 @@ connection string (`502 source <name>: connection test failed, nothing was store
   is a `409` conflict. Sources of the server's file are changed only in the file (`FAILED_PRECONDITION`).
 - `source_remove` is `FAILED_PRECONDITION` while the scope's **active** ontology maps the source; the
   message names the classes. A source is seen only in its own scope, so that is the ontology that can read
-  it; an inactive one (an auto-discovered ontology beside a saved one, say) does not block removal. A
-  scope whose active ontology can't be read refuses the removal. A mapping maps the source when it names the source, or names the source's kind
+  it; a tenant with no ontology of its own compiles against the global one, so until it saves one the
+  global active ontology holds its sources. An inactive ontology (an auto-discovered one beside a saved
+  one, say) does not block removal. An active ontology that can't be read refuses the removal. A mapping maps the source when it names the source, or names the source's kind
   (`sqlite`, `postgres`, ...) and a container the source's recorded schema has; with no recorded schema, a
   kind-named mapping blocks removal too. The recorded schema snapshots, profiles and imported objects stay: registering the
   name again carries on from them (and is the next version of the same registration record).

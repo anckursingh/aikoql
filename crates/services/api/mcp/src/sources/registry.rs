@@ -145,8 +145,8 @@ fn looks_secret(s: &str) -> bool {
     let l = s.to_ascii_lowercase();
     l.contains("://")
         || !secrets_in(s).is_empty()
-        // `user:password@host` without a scheme
-        || s.split_once('@').is_some_and(|(user, _)| user.contains(':'))
+        // `user:password@host` without a scheme (a path before the `@`, as in `file:/a/b@c`, is not)
+        || s.split_once('@').is_some_and(|(user, _)| user.contains(':') && !user.contains('/'))
         || [
             "password=",
             "passwd=",
@@ -723,26 +723,42 @@ fn update(k: &Kernel, args: &J) -> Result<(J, String), String> {
 /// mapping reads every source of the kind that has its container, as `checks` resolves it). A
 /// kind mapping holds the source when its recorded schema has the container, or when it has no
 /// recorded schema to tell. A source is seen only in its own scope, so that scope's active
-/// ontology is the one that can read it; an inactive one (superseded, or a discovered one beside
-/// a saved one) maps nothing until it is activated. An active ontology that can't be read, or a
-/// scope whose ontologies can't be read, refuses the removal: no one can say it does not map it.
+/// ontology is the one that can read it, or, for a tenant with no ontology of its own, the global
+/// active one its queries compile against; an inactive one (a discovered one beside a saved one)
+/// maps nothing until it is activated. An active ontology that can't be read, or a scope whose
+/// ontologies can't be read, refuses the removal: no one can say it does not map it.
 fn mapped_by(k: &Kernel, src: &SourceConfig) -> Result<Vec<String>, String> {
     use aikoql_kernel::knowledge::ontology::ONTOLOGY_TYPE;
     let (tenant, name) = (src.tenant.as_deref(), src.name.as_str());
-    let unreadable = || {
-        precondition(format!(
-            "this scope's active ontology can't be read, so it can't be shown not to map source {name}"
-        ))
+    // the active ontology of `scope`: Ok(None) when the scope has none; refused when it has
+    // ontologies but none that can be read as active
+    let active = |scope: Option<&str>| -> Result<Option<aikoql_kernel::OntologyDef>, String> {
+        let unreadable = || {
+            precondition(format!(
+                "an active ontology that can read source {name} can't be read, so it can't be shown not to map it"
+            ))
+        };
+        let any = k
+            .scan_by_type(&system(None), ONTOLOGY_TYPE)
+            .map_err(|e| e.to_string())?
+            .iter()
+            .any(|ko| ko.metadata.tenant.as_deref() == scope);
+        match crate::http::active_ontology_for(k, scope) {
+            Some((ko, _)) => aikoql_kernel::OntologyDef::from_ko(&ko)
+                .map(Some)
+                .map_err(|_| unreadable()),
+            None if any => Err(unreadable()),
+            None => Ok(None),
+        }
     };
-    let any = k
-        .scan_by_type(&system(None), ONTOLOGY_TYPE)
-        .map_err(|e| e.to_string())?
-        .iter()
-        .any(|ko| ko.metadata.tenant.as_deref() == tenant);
-    let def = match crate::http::active_ontology_for(k, tenant) {
-        Some((ko, _)) => aikoql_kernel::OntologyDef::from_ko(&ko).map_err(|_| unreadable())?,
-        None if any => return Err(unreadable()),
-        None => return Ok(Vec::new()),
+    // a tenant with no ontology of its own compiles against the global one (`http::registry_for`)
+    let def = match (active(tenant)?, tenant) {
+        (Some(def), _) => def,
+        (None, Some(_)) => match active(None)? {
+            Some(def) => def,
+            None => return Ok(Vec::new()),
+        },
+        (None, None) => return Ok(Vec::new()),
     };
     let containers: Option<std::collections::BTreeSet<String>> =
         super::store::latest_snapshot(k, src)?
