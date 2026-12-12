@@ -304,6 +304,9 @@ pub fn definition_from_sources_all(
     links: &[LinkSpec],
     asserts: &[AssertSpec],
 ) -> DefinitionDraft {
+    let view = crate::system_columns::Business::of(sources);
+    let business = view.inputs(sources);
+    let sources = &business[..];
     let mut warnings: Vec<String> = Vec::new();
     let entries: Vec<Entry> = sources
         .iter()
@@ -874,7 +877,7 @@ pub fn definition_from_sources_all(
         }),
         classes,
         warnings,
-        excluded: Vec::new(),
+        excluded: view.excluded.clone(),
     }
 }
 

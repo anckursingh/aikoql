@@ -49,6 +49,9 @@ fn fabric() -> ConnectorMetadata {
                     ("id", "integer", true, false, true),
                     ("_state_code", "text", false, true, false),
                     ("_customer_id", "integer", false, true, false),
+                    // names the raw table's unique key, and expands an abbreviation (a term)
+                    ("_source_row_number", "bigint", false, true, false),
+                    ("_cust_amt", "integer", false, true, false),
                 ][..],
             ),
             (
@@ -126,6 +129,8 @@ fn a005_draft_leaves_out_reserved_columns_and_reports_them() {
         "source_record_hash",
         "_state_code",
         "_customer_id",
+        "_cust_amt",
+        "cust_amt",
     ] {
         assert!(!seen.contains(gone), "{gone} leaked into the draft");
     }
@@ -166,7 +171,9 @@ fn a005_draft_leaves_out_reserved_columns_and_reports_them() {
     assert_eq!(
         got,
         vec![
+            row("orders", "_cust_amt"),
             row("orders", "_customer_id"),
+            row("orders", "_source_row_number"),
             row("orders", "_state_code"),
             row("raw_lgd_district", "_source_record_hash"),
             row("raw_lgd_district", "_source_row_number"),
@@ -187,6 +194,7 @@ fn a005_no_suggestion_names_a_reserved_column() {
         "_source_record_hash",
         "_state_code",
         "_customer_id",
+        "_cust_amt",
     ];
     for s in suggest_identities(&inputs) {
         for c in &s.columns {
@@ -372,7 +380,13 @@ fn a005_operator_readmits_a_reserved_column_by_exact_name() {
     let fields: Vec<&str> = draft.excluded.iter().map(|e| e.field.as_str()).collect();
     assert_eq!(
         fields,
-        ["_customer_id", "_state_code", "_source_row_number"]
+        [
+            "_cust_amt",
+            "_customer_id",
+            "_source_row_number",
+            "_state_code",
+            "_source_row_number"
+        ]
     );
 }
 
@@ -397,7 +411,10 @@ fn a005_terms_and_model_columns_skip_reserved_columns() {
         snapshots: &snaps,
     };
     let text = format!("{:?}", term_proposals(&ctx).unwrap());
-    assert!(!text.contains("_source_"), "{text}");
+    assert!(
+        !text.contains("_source_") && !text.contains("_cust_amt"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -590,7 +607,16 @@ fn a005_fuzz_every_generator_behaves_as_if_reserved_columns_were_absent() {
             },
             input("b", kb, &b),
         ];
-        let bare = [input("a", ka, &a2), input("b", kb, &b2)];
+        // the re-admitted column is still in the oracle's schema, and still admitted there
+        let bare = [
+            SourceInput {
+                name: "a",
+                kind: ka,
+                meta: &a2,
+                admit: &admit_a,
+            },
+            input("b", kb, &b2),
+        ];
         let ctx = format!("case {case}: {a:?} / {b:?}");
         let d_full = definition_from_sources(&full, &[]);
         let d_bare = definition_from_sources(&bare, &[]);

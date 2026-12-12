@@ -302,7 +302,9 @@ pub use ontology_draft::{
     ClassMerge, ClassStatus, DefinitionDraft, DraftClass, LinkSpec, SourceInput, NO_ADMIT,
 };
 mod system_columns;
-pub use system_columns::{excluded_columns, ExcludedColumn, Exclusion, RESERVED_PREFIX};
+pub use system_columns::{
+    business_schema, excluded_columns, ExcludedColumn, Exclusion, RESERVED_PREFIX,
+};
 mod link_candidates;
 pub use link_candidates::{
     junction_tables, link_candidates, LinkCandidate, MAX_CANDIDATES, MIN_DISTINCT,
