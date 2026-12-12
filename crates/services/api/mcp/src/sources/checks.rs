@@ -803,6 +803,17 @@ mod tests {
     /// The compatibility matrix: each provider's spelling of a column type against each property
     /// type. Exact or widening is a fit; narrowing, inexact or another kind breaks; a type the
     /// column does not state (or several) is unknown.
+    /// PR 11: a date-only property takes a date column; a timestamp column would drop its time
+    /// of day, and text dates are judged by their values.
+    #[test]
+    fn a_date_property_takes_a_date_column() {
+        let d = prop("Date", None);
+        assert_eq!(fit("date", &d), Fit::Fits);
+        assert_eq!(fit("timestamp", &d), Fit::Breaks);
+        assert_eq!(fit("text", &d), Fit::Unknown);
+        assert_eq!(fit("integer", &d), Fit::Breaks);
+    }
+
     #[test]
     fn a_column_type_fits_breaks_or_is_unknown_for_each_property_type() {
         use Fit::*;

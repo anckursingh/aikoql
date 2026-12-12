@@ -72,6 +72,16 @@ pub enum EvalError {
         property: String,
         problem: &'static str,
     },
+    /// A dated rate table has no single rate for `from` to `to` (of `rate_type`) in effect on
+    /// `date`, the converted row's local date.
+    RateOn {
+        table: String,
+        from: String,
+        to: String,
+        rate_type: Option<String>,
+        date: String,
+        problem: &'static str,
+    },
     /// A rate table cannot convert `from` into `to`.
     Rates {
         table: String,
@@ -96,6 +106,23 @@ impl std::fmt::Display for EvalError {
             EvalError::Overflow => f.write_str("a result does not fit its type"),
             EvalError::DistinctBudget => f.write_str("count distinct is past its memory budget"),
             EvalError::UnknownZone(z) => write!(f, "unknown time zone {z}"),
+            EvalError::RateOn {
+                table,
+                from,
+                to,
+                rate_type,
+                date,
+                problem,
+            } => {
+                let kind = rate_type
+                    .as_deref()
+                    .map(|k| format!(" {k}"))
+                    .unwrap_or_default();
+                write!(
+                    f,
+                    "rate table {table} cannot convert {from} to {to}{kind} on {date}: {problem}"
+                )
+            }
             EvalError::CurrencyCode {
                 class,
                 property,

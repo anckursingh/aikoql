@@ -3749,6 +3749,17 @@ mod tests {
             .is_ok());
     }
 
+    /// PR 11: a date-only property holds `YYYY-MM-DD` text, as a DateTime one holds RFC 3339.
+    #[test]
+    fn type_check_text_accepted_as_date() {
+        assert!(Value::Text("2026-01-31".into())
+            .type_check(&prop("effective_from", "Date"))
+            .is_ok());
+        assert!(Value::Int(20260131)
+            .type_check(&prop("effective_from", "Date"))
+            .is_err());
+    }
+
     #[test]
     fn type_check_null_passes_when_nullable() {
         let p = SchemaProperty {
