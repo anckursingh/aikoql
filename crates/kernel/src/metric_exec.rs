@@ -204,7 +204,7 @@ impl ExecError {
             ExecError::RowsRead { .. } => "rows read",
             ExecError::GroupRows { .. } => "rows per group",
             ExecError::Groups { .. } => "groups",
-            ExecError::Bytes { .. } => "memory",
+            ExecError::Bytes { .. } | ExecError::Eval(EvalError::DistinctBudget) => "memory",
             ExecError::Deadline { .. } => "time",
             _ => return Vec::new(),
         };

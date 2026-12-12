@@ -4,5 +4,6 @@
   "command": "bash -c CARGO_INCREMENTAL=0 cargo test -q --no-fail-fast -p aikoql-kernel --test metric_exec a_distinct_budget",
   "captured_at": "2026-12-12T09:29:41Z",
   "captured_head": "13b8adc49f87092177d5f9dddc4e68ef1582995d",
-  "exit_code": 101
+  "exit_code": 101,
+  "note": "GREEN: ExecError::findings maps Eval(DistinctBudget) to the memory budget, so surfaces refuse it as evidence_insufficient (outcome refused), matching docs/error-codes.md. Found by the C8 advisor review. metric_exec 60/60."
 }
