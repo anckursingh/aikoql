@@ -2504,7 +2504,7 @@ mod tests {
 /// A metric answered over really imported rows: the importer's type names, its stored column
 /// names and the edges it draws for a declared link are what the planner and executor read.
 #[cfg(test)]
-mod metric_over_imported_rows {
+pub(crate) mod metric_over_imported_rows {
     use super::*;
     use crate::json;
     use crate::sources::service::tool_sources_discover;
@@ -2587,8 +2587,9 @@ mod metric_over_imported_rows {
         });
     }
 
-    #[test]
-    fn revenue_by_region_over_imported_rows_and_import_drawn_edges() {
+    /// Runs `f` on a store holding the imported orders and customers and the owner's refined,
+    /// published ontology: `revenue` (sum of Order.total, by `region`, timed on `placed_at`).
+    pub(crate) fn with_revenue(f: impl FnOnce(&Kernel)) {
         let _serial = crate::http::ontology_serial();
         let (k, db) = (kernel(), tmp_db("metric-import"));
         make(
@@ -2630,7 +2631,14 @@ mod metric_over_imported_rows {
                         "expected_version": ko.version}),
             )
             .expect("save the refined ontology");
-            let (ko, _) = crate::http::active_ontology_for(&k, None).unwrap();
+            f(&k);
+        });
+    }
+
+    #[test]
+    fn revenue_by_region_over_imported_rows_and_import_drawn_edges() {
+        with_revenue(|k| {
+            let (ko, _) = crate::http::active_ontology_for(k, None).unwrap();
             let def = OntologyDef::from_ko(&ko).unwrap();
 
             let answer = |group_by: &[&str]| {
@@ -2641,7 +2649,7 @@ mod metric_over_imported_rows {
                 };
                 let p = plan(&def, &q).unwrap_or_else(|e| panic!("{e:?}"));
                 let a = run(
-                    &k,
+                    k,
                     &crate::Subject::with_roles("admin", &["admin"]),
                     None,
                     &def,

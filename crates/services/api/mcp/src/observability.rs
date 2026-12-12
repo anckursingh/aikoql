@@ -200,6 +200,14 @@ static ONTOLOGY_FINDINGS: [AtomicU64; 3] =
     [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)];
 static ONTOLOGY_REFUSED: AtomicU64 = AtomicU64::new(0);
 
+/// One metric question, by outcome.
+pub(crate) fn record_metric_query(_outcome: &str) {}
+
+/// Metric questions by outcome.
+pub(crate) fn prometheus_metric_query_metrics() -> String {
+    String::new()
+}
+
 /// The findings one ontology check or save reported.
 pub(crate) fn record_ontology_findings(
     found: &[aikoql_kernel::knowledge::diagnostics::Diagnostic],

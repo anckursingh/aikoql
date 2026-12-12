@@ -1,0 +1,8 @@
+{
+  "id": "c8-metric-surfaces",
+  "pre_fix_commit": "7bc39b6e841d8d0109a2d0f62c2a445bd978d289",
+  "command": "bash -c CARGO_INCREMENTAL=0 cargo test -q -p aikoql --bin aikoql -- metric_query metric_routes_answer metric_query_limits_from_toml metric_is_refused",
+  "captured_at": "2026-12-12T09:05:57Z",
+  "captured_head": "7bc39b6e841d8d0109a2d0f62c2a445bd978d289",
+  "exit_code": 101
+}

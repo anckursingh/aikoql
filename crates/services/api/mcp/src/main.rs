@@ -35,6 +35,7 @@ mod ingest;
 mod knowledge_runtime;
 mod license;
 mod mcp_http;
+mod metric_query;
 mod model;
 mod native;
 mod node;

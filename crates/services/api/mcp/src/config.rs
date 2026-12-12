@@ -130,6 +130,9 @@ pub(crate) struct RuntimeConfig {
     /// [rate_limit] — enforced as a 60s window: per connection on MCP
     /// tools/call (TCP + stdio) and per token on the REST surface.
     pub rate_enabled: bool,
+    /// [metric_query]: the limits every metric question runs under; a question may lower
+    /// them, never raise them.
+    pub metric_limits: aikoql_kernel::metric_exec::Limits,
     pub rate_max_calls_per_minute: u64,
     /// [encryption] — encryption-at-rest (MRFC-0020), wired in serve + all
     /// store-opening subcommands via engine::open_kernel.
@@ -392,6 +395,7 @@ pub(crate) fn load(
         ingestion_policy: aikoql_ingestion::ProcessingPolicy::default(),
         chat: None,
         sources: Vec::new(),
+        metric_limits: Default::default(),
         metrics_addr: None,
         tcp_tokens: Vec::new(),
         tcp_token_file: None,
@@ -1683,6 +1687,32 @@ employee = ["salary", "ssn"]
         };
         assert!(!env("0", &on), "env > TOML");
         assert!(env("true", &argv(&["aikoql"])));
+    }
+
+    #[test]
+    fn metric_query_limits_from_toml() {
+        use aikoql_kernel::metric_exec::Limits;
+        assert_eq!(
+            load_bare(&argv(&["aikoql"])).unwrap().metric_limits,
+            Limits::default()
+        );
+        let p = tmp_toml("[metric_query]\nmax_rows_read = 10\ndeadline_ms = 500\n");
+        let cfg = load_t(&argv(&["aikoql", "--config", &p]), None, None).unwrap();
+        assert_eq!(cfg.metric_limits.max_rows_read, 10);
+        assert_eq!(cfg.metric_limits.deadline_ms, Some(500));
+        assert_eq!(cfg.metric_limits.max_groups, Limits::default().max_groups);
+        for bad in [
+            "[metric_query]\nmax_rows_read = 0\n",
+            "[metric_query]\ndeadline_ms = 0\n",
+            "[metric_query]\nmax_row_read = 5\n",
+            "[metric_query]\nmax_bytes = -1\n",
+        ] {
+            let p = tmp_toml(bad);
+            assert!(
+                load_t(&argv(&["aikoql", "--config", &p]), None, None).is_err(),
+                "{bad}"
+            );
+        }
     }
 
     #[test]

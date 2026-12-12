@@ -1618,7 +1618,7 @@ mod tests {
         };
         let e = ask("MATCH revenue RETURN *").expect_err("a metric is not a class");
         assert!(e.contains("AIKOQL1053") && e.contains("revenue"), "{e}");
-        assert!(e.contains("not computed"), "{e}");
+        assert!(e.contains("metric_query"), "{e}");
         // by its name, an alias, or a term that means it
         for name in ["Revenue", "Sales", "Turnover"] {
             let e = ask(&format!("MATCH {name} RETURN *")).expect_err(name);

@@ -1575,6 +1575,45 @@ mod tests {
         )
     }
 
+    #[test]
+    fn metric_routes_answer_through_the_metric_tools() {
+        use serde_json::json;
+        crate::sources::import::metric_over_imported_rows::with_revenue(|k| {
+            let db = crate::sources::testkit::tmp_db("metric-rest");
+            let q = |roles: &[&str], path: &str, body: serde_json::Value| {
+                m3_call_as(k, &db, roles, "POST", path, body)
+            };
+            let (status, out) = q(
+                &["admin"],
+                "/api/v1/metrics/query",
+                json!({"metric": "revenue", "group_by": ["region"]}),
+            );
+            assert!(status.starts_with("200"), "{status} {out}");
+            assert_eq!(out["outcome"], "answered", "{out}");
+            assert_eq!(out["groups"][0]["value"], "100.25", "{out}");
+            // a refusal is an answer, not an error status
+            let (status, out) = q(
+                &["admin"],
+                "/api/v1/metrics/answerable",
+                json!({"metric": "profit"}),
+            );
+            assert!(status.starts_with("200"), "{status} {out}");
+            assert_eq!(out["categories"], json!(["metric_undefined"]), "{out}");
+            // neither route writes: a viewer may ask
+            for path in ["/api/v1/metrics/query", "/api/v1/metrics/answerable"] {
+                let (status, out) = q(&["viewer"], path, json!({"metric": "revenue"}));
+                assert!(status.starts_with("200"), "{path}: {status} {out}");
+            }
+            // the body is checked against the tool's arguments
+            let (status, out) = q(
+                &["admin"],
+                "/api/v1/metrics/query",
+                json!({"metric": "revenue", "bogus": 1}),
+            );
+            assert!(status.starts_with("400"), "{status} {out}");
+        });
+    }
+
     fn m3_def(ns: &str, class: &str) -> serde_json::Value {
         serde_json::json!({
             "namespace": ns, "version": "1.0",

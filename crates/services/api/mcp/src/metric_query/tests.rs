@@ -1,0 +1,315 @@
+use super::*;
+use crate::sources::import::metric_over_imported_rows::with_revenue;
+use crate::sources::testkit::tmp_db;
+
+fn admin(extra: J) -> J {
+    let mut a = json!({"subject": "admin", "roles": ["admin"]});
+    for (k, v) in extra.as_object().unwrap() {
+        a[k] = v.clone();
+    }
+    a
+}
+
+fn db() -> String {
+    tmp_db("metric-query").to_string_lossy().into_owned()
+}
+
+#[test]
+fn answers_revenue_by_region_with_usage_and_provenance() {
+    with_revenue(|k| {
+        let out = tool_metric_query(
+            k,
+            &admin(json!({"metric": "revenue", "group_by": ["region"]})),
+            &db(),
+        )
+        .unwrap();
+        assert_eq!(out["outcome"], "answered", "{out}");
+        assert_eq!(out["answerable"], true);
+        assert_eq!(
+            out["groups"],
+            json!([
+                {"key": {"region": "EU"}, "value": "100.25", "rows": 1},
+                {"key": {"region": "IN"}, "value": "30.10", "rows": 1},
+                {"key": {"region": null}, "value": "25.05", "rows": 2},
+            ])
+        );
+        assert!(out["usage"]["rows_read"].as_u64().unwrap() >= 4, "{out}");
+        let (ko, _) = crate::http::active_ontology_for(k, None).unwrap();
+        assert_eq!(
+            out["provenance"]["ontology"],
+            json!({"koid": ko.koid.to_hex(), "version": ko.version})
+        );
+        assert_eq!(out["provenance"]["metrics"][0]["id"], "revenue");
+        assert_eq!(
+            out["provenance"]["metrics"][0]["digest"]
+                .as_str()
+                .unwrap()
+                .len(),
+            64
+        );
+        assert!(out["provenance"]["tz_database"].is_string(), "{out}");
+    });
+}
+
+#[test]
+fn a_filter_and_a_time_window_narrow_the_answer() {
+    with_revenue(|k| {
+        let out = tool_metric_query(
+            k,
+            &admin(json!({"metric": "revenue", "group_by": ["region"],
+                          "filters": [{"dimension": "region", "op": "=", "value": "EU"}]})),
+            &db(),
+        )
+        .unwrap();
+        assert_eq!(
+            out["groups"],
+            json!([{"key": {"region": "EU"}, "value": "100.25", "rows": 1}]),
+            "{out}"
+        );
+        let out = tool_metric_query(
+            k,
+            &admin(json!({"metric": "revenue",
+                          "time": {"from": "2026-02-01", "to": "2026-03-01", "grain": "month"}})),
+            &db(),
+        )
+        .unwrap();
+        assert_eq!(
+            out["groups"],
+            json!([{"key": {"time": "2026-02-01"}, "value": "55.15", "rows": 3}]),
+            "{out}"
+        );
+    });
+}
+
+#[test]
+fn answerable_says_yes_without_reading_a_row() {
+    with_revenue(|k| {
+        let out = tool_metric_answerable(
+            k,
+            &admin(json!({"metric": "Revenue", "group_by": ["region"]})),
+            &db(),
+        )
+        .unwrap();
+        assert_eq!(out["outcome"], "answerable", "{out}");
+        assert_eq!(out["answerable"], true);
+        assert_eq!(out["metric"], "revenue", "an alias resolves to the id");
+        assert!(
+            out.get("groups").is_none() && out.get("usage").is_none(),
+            "{out}"
+        );
+    });
+}
+
+#[test]
+fn an_unanswerable_question_is_a_result_with_every_category() {
+    with_revenue(|k| {
+        for tool in [tool_metric_query, tool_metric_answerable] {
+            let out = tool(k, &admin(json!({"metric": "profit"})), &db()).unwrap();
+            assert_eq!(out["outcome"], "refused", "{out}");
+            assert_eq!(out["answerable"], false);
+            assert_eq!(out["code"], "unanswerable");
+            assert_eq!(out["categories"], json!(["metric_undefined"]), "{out}");
+            assert!(out["findings"][0]["message"].is_string());
+
+            let out = tool(
+                k,
+                &admin(json!({"metric": "revenue", "group_by": ["planet"]})),
+                &db(),
+            )
+            .unwrap();
+            assert_eq!(out["categories"], json!(["concept_absent"]), "{out}");
+        }
+    });
+}
+
+#[test]
+fn a_lowered_limit_refuses_as_evidence_insufficient() {
+    with_revenue(|k| {
+        let out = tool_metric_query(
+            k,
+            &admin(json!({"metric": "revenue", "limits": {"max_rows_read": 1}})),
+            &db(),
+        )
+        .unwrap();
+        assert_eq!(out["outcome"], "refused", "{out}");
+        assert_eq!(out["code"], "evidence_insufficient");
+        assert_eq!(out["categories"], json!(["evidence_insufficient"]));
+        // answerable reads nothing, so no budget refuses it
+        let out = tool_metric_answerable(
+            k,
+            &admin(json!({"metric": "revenue", "limits": {"max_rows_read": 1}})),
+            &db(),
+        )
+        .unwrap();
+        assert_eq!(out["answerable"], true, "{out}");
+    });
+}
+
+#[test]
+fn a_question_never_raises_the_server_limits() {
+    let server = Limits {
+        max_rows_read: 10,
+        ..Limits::default()
+    };
+    let (_, asked) = parse(&json!({"metric": "m", "limits": {"max_rows_read": 1000}})).unwrap();
+    assert_eq!(server.lower(&asked).max_rows_read, 10);
+    let (_, asked) = parse(&json!({"metric": "m"})).unwrap();
+    assert_eq!(server.lower(&asked), server, "nothing asked lowers nothing");
+    let (_, asked) = parse(&json!({"metric": "m", "limits": {"deadline_ms": 5}})).unwrap();
+    assert_eq!(server.lower(&asked).deadline_ms, Some(5));
+}
+
+#[test]
+fn a_scope_with_no_published_ontology_refuses_as_concept_absent() {
+    with_revenue(|k| {
+        let out = tool_metric_query(
+            k,
+            &json!({"subject": "ana", "roles": ["admin"], "tenant": "acme", "metric": "revenue"}),
+            &db(),
+        )
+        .unwrap();
+        assert_eq!(out["outcome"], "refused", "{out}");
+        assert_eq!(out["categories"], json!(["concept_absent"]));
+        // and a scoped caller is never shown the platform scope's answer
+        assert!(out.get("groups").is_none());
+    });
+}
+
+#[test]
+fn malformed_arguments_are_invalid_argument() {
+    let bad = [
+        json!({}),
+        json!({"metric": ""}),
+        json!({"metric": 5}),
+        json!({"metric": "m", "group_by": "region"}),
+        json!({"metric": "m", "group_by": [1]}),
+        json!({"metric": "m", "filters": {}}),
+        json!({"metric": "m", "filters": [{"dimension": "d", "op": "like", "value": 1}]}),
+        json!({"metric": "m", "filters": [{"dimension": "d", "op": "=", "value": 1, "x": 1}]}),
+        json!({"metric": "m", "filters": [{"dimension": "", "op": "=", "value": 1}]}),
+        json!({"metric": "m", "filters": [{"dimension": "d", "op": "="}]}),
+        json!({"metric": "m", "filters": [{"dimension": "d", "op": "=", "value": [1]}]}),
+        json!({"metric": "m", "filters": [{"dimension": "d", "op": "=",
+                                           "value": {"date": "2026-01-01", "decimal": "1"}}]}),
+        json!({"metric": "m", "filters": [{"dimension": "d", "op": "=", "value": {"month": "1"}}]}),
+        json!({"metric": "m", "time": "2026"}),
+        json!({"metric": "m", "time": {"from": "2026-01-01", "zone": "UTC"}}),
+        json!({"metric": "m", "time": {"from": 2026}}),
+        json!({"metric": "m", "limits": {"max_rows_read": 0}}),
+        json!({"metric": "m", "limits": {"max_bytes": -1}}),
+        json!({"metric": "m", "limits": {"max_groups": 1.5}}),
+        json!({"metric": "m", "limits": {"rows": 5}}),
+        json!({"metric": "m", "tenant": ""}),
+    ];
+    let k = crate::sources::testkit::kernel();
+    for args in bad {
+        let e = tool_metric_query(&k, &args, &db()).expect_err(&args.to_string());
+        assert!(e.starts_with(INVALID_ARGUMENT), "{args}: {e}");
+    }
+    // a key that is not plain text is not echoed back
+    let e = tool_metric_query(
+        &k,
+        &json!({"metric": "m", "time": {"<img src=x>": 1}}),
+        &db(),
+    )
+    .unwrap_err();
+    assert!(!e.contains("<img"), "{e}");
+}
+
+#[test]
+fn typed_filter_values_reach_the_question() {
+    let (q, _) = parse(&json!({"metric": "m", "filters": [
+        {"dimension": "a", "op": "ge", "value": {"date": "2026-01-01"}},
+        {"dimension": "b", "op": "<", "value": {"timestamp": "2026-01-01T00:00:00Z"}},
+        {"dimension": "c", "op": "!=", "value": {"decimal": "10.50"}},
+        {"dimension": "d", "op": "=", "value": 2.5},
+        {"dimension": "e", "op": "=", "value": 7},
+        {"dimension": "f", "op": "=", "value": true},
+        {"dimension": "g", "op": "=", "value": null},
+    ]}))
+    .unwrap();
+    let got: Vec<(FilterOp, Literal)> = q.filters.into_iter().map(|f| (f.op, f.value)).collect();
+    assert_eq!(
+        got,
+        vec![
+            (FilterOp::Ge, Literal::Date("2026-01-01".into())),
+            (
+                FilterOp::Lt,
+                Literal::Timestamp("2026-01-01T00:00:00Z".into())
+            ),
+            (FilterOp::Ne, Literal::Decimal("10.50".into())),
+            (FilterOp::Eq, Literal::Decimal("2.5".into())),
+            (FilterOp::Eq, Literal::Int(7)),
+            (FilterOp::Eq, Literal::Bool(true)),
+            (FilterOp::Eq, Literal::Null),
+        ]
+    );
+}
+
+#[test]
+fn each_query_writes_one_audit_line_naming_no_value() {
+    with_revenue(|k| {
+        let db = db();
+        tool_metric_query(
+            k,
+            &admin(json!({"metric": "revenue",
+                          "filters": [{"dimension": "region", "op": "=", "value": "EU-SECRET"}]})),
+            &db,
+        )
+        .unwrap();
+        let log = std::fs::read_to_string(crate::audit::audit_log_path(&db)).unwrap();
+        let lines: Vec<J> = log
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 1, "{log}");
+        assert_eq!(lines[0]["tool"], "metric_query");
+        assert_eq!(lines[0]["agent"], "admin");
+        assert_eq!(lines[0]["outcome"], "answered");
+        let detail = lines[0]["detail"].as_str().unwrap();
+        assert!(detail.contains("metric=revenue"), "{detail}");
+        assert!(!log.contains("EU-SECRET"), "{log}");
+    });
+}
+
+#[test]
+fn outcomes_are_counted() {
+    let count = |o: &str| {
+        let text = crate::observability::prometheus_metric_query_metrics();
+        let line = format!("aikoql_metric_queries_total{{outcome=\"{o}\"}} ");
+        text.lines()
+            .find_map(|l| l.strip_prefix(line.as_str()))
+            .unwrap_or_else(|| panic!("{o} not rendered: {text}"))
+            .parse::<u64>()
+            .unwrap()
+    };
+    for o in ["answered", "answerable", "refused", "unsupported", "failed"] {
+        count(o);
+    }
+    with_revenue(|k| {
+        let before = count("refused");
+        tool_metric_query(k, &admin(json!({"metric": "profit"})), &db()).unwrap();
+        assert!(count("refused") > before);
+    });
+}
+
+#[test]
+fn both_tools_are_registered_read_only_tools() {
+    for tool in ["metric_query", "metric_answerable"] {
+        // a declared schema refuses an argument it does not list
+        let e = crate::tool_registry::validate_args(tool, &json!({"metric": "m", "bogus": 1}))
+            .expect_err(tool);
+        assert!(e.contains("unknown argument 'bogus'"), "{e}");
+        crate::tool_registry::validate_args(
+            tool,
+            &json!({"metric": "m", "group_by": [], "filters": [], "time": {}, "limits": {}}),
+        )
+        .unwrap();
+        // a read-scoped token reaches it
+        let read = vec![crate::authz::READ_SCOPE_ROLE.to_string()];
+        assert!(
+            crate::authz::check_scope(&read, tool, &json!({})).is_ok(),
+            "{tool}"
+        );
+    }
+}
