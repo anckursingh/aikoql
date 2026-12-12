@@ -338,6 +338,39 @@ pub(crate) fn set_test_registration_policy(env_prefixes: &[&str], file_dirs: &[&
         (p != RegistrationPolicy::default()).then_some(p);
 }
 
+/// One-shot hooks a race test parks in a named gap of the registration code (test builds only).
+#[cfg(test)]
+type Parked = Vec<(&'static str, Box<dyn FnOnce() + Send>)>;
+#[cfg(test)]
+static PARKED: std::sync::Mutex<Parked> = std::sync::Mutex::new(Vec::new());
+
+/// Run `f` the next time the code reaches the gap `at`.
+#[cfg(test)]
+pub(crate) fn park_at(at: &'static str, f: impl FnOnce() + Send + 'static) {
+    PARKED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push((at, Box::new(f)));
+}
+
+/// The gap `at`: runs a hook a test parked there, if any. Nothing in a release build.
+pub(crate) fn park(at: &'static str) {
+    #[cfg(test)]
+    {
+        let hook = {
+            let mut parked = PARKED.lock().unwrap_or_else(|e| e.into_inner());
+            parked
+                .iter()
+                .position(|(a, _)| *a == at)
+                .map(|i| parked.remove(i).1)
+        };
+        if let Some(f) = hook {
+            f();
+        }
+    }
+    let _ = at;
+}
+
 /// The allow-list runtime registrations are checked against.
 pub(crate) fn registration_policy() -> RegistrationPolicy {
     #[cfg(test)]

@@ -1,0 +1,8 @@
+{
+  "id": "aikoql-001-remove-race",
+  "pre_fix_commit": "290bce82",
+  "command": "bash -c cargo test -p aikoql --bin aikoql sources::registry_tests::an_ontology_published_between_the_mapping_check_and_the_write_blocks_removal",
+  "captured_at": "2026-12-12T08:27:06Z",
+  "captured_head": "290bce824d3270f728694dfb658a2601103af0e0",
+  "exit_code": 101
+}

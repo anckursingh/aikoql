@@ -691,6 +691,7 @@ fn remove(k: &Kernel, args: &J) -> Result<(J, String), String> {
     // shortcut: an ontology published between this check and the write below can map a source
     // that is then removed (single admin action, rare); its next save or drift check reports it
     let classes = mapped_by(k, &cfg)?;
+    super::park("source_remove:checked");
     if !classes.is_empty() {
         return Err(precondition(format!(
             "source {name} is still mapped by {} (classes: {}); remove those mappings first",

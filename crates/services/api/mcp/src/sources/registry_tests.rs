@@ -582,6 +582,67 @@ fn removing_a_source_with_live_mappings_is_a_failed_precondition() {
     });
 }
 
+/// An ontology published after removal's mapping check but before its write still blocks the
+/// removal: the check that decides is made where the write commits, not before it.
+#[test]
+fn an_ontology_published_between_the_mapping_check_and_the_write_blocks_removal() {
+    let _serial = crate::http::ontology_serial();
+    let rig = Rig::new("reg-race");
+    let db = crm_db("reg-race-db");
+    let file = rig.secret("acme", "crm.url", db.to_str().unwrap());
+    let per_tenant = format!("{}/{{tenant}}", dir_str(&rig.dir));
+    // a deadlock under the commit lock fails the run instead of hanging it
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let watch = done.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(120));
+        if !watch.load(std::sync::atomic::Ordering::SeqCst) {
+            eprintln!("source_remove did not finish in 120s: a deadlock under the commit lock");
+            std::process::exit(101);
+        }
+    });
+    with_policy(vec![], &[], &[&per_tenant], || {
+        rig.admin(
+            "source_register",
+            Some("acme"),
+            sqlite("crm", &format!("file:{file}")),
+        )
+        .unwrap();
+        rig.admin("discover_source", Some("acme"), json!({"source": "crm"}))
+            .unwrap();
+        let (k, fired) = (
+            rig.k.clone(),
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        );
+        let hook_fired = fired.clone();
+        super::park_at("source_remove:checked", move || {
+            let def = json!({
+                "namespace": "global", "version": "1",
+                "classes": [{"name": "Customer", "properties": ["email"]}],
+                "property_defs": [{"name": "email", "type": "Text"}],
+                "mappings": [{"source": "crm", "physical_type": "crm:customers", "class": "Customer",
+                              "property_map": {"email": "email"}}],
+            });
+            crate::tools::tool_save_ontology(
+                &k,
+                &json!({"subject": "admin", "roles": ["admin"], "tenant": "acme", "definition": def}),
+            )
+            .unwrap_or_else(|e| panic!("save: {e}"));
+            hook_fired.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        let out = rig.admin("source_remove", Some("acme"), json!({"name": "crm"}));
+        done.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(
+            fired.load(std::sync::atomic::Ordering::SeqCst),
+            "the publish ran in the gap"
+        );
+        let e = out.expect_err("removed under a mapping published in the gap");
+        assert_eq!(code(&e), "FAILED_PRECONDITION", "{e}");
+        assert!(e.contains("Customer"), "names the mapping's class: {e}");
+        assert_eq!(rig.names(Some("acme")), ["crm"], "still registered");
+    });
+}
+
 /// A registration is in the store, not in memory: a new server on the same files reads it back.
 #[test]
 fn a_registration_survives_a_restart() {
