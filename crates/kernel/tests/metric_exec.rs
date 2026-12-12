@@ -813,6 +813,17 @@ fn a_zero_divisor_gives_null_never_an_error() {
         table(&a),
         pairs(&[("EU", "3.000000"), ("IN", "null"), ("null", "null")])
     );
+    // a null from a zero divisor says why, once per group
+    use aikoql_kernel::knowledge::metric_eval::EvalWarning;
+    let warnings: Vec<&Vec<EvalWarning>> = a.groups.iter().map(|g| &g.warnings).collect();
+    assert_eq!(
+        warnings,
+        vec![
+            &vec![],
+            &vec![EvalWarning::DivisionByZero],
+            &vec![EvalWarning::DivisionByZero]
+        ]
+    );
 }
 
 #[test]
@@ -1242,4 +1253,13 @@ fn a_row_outside_the_window_is_never_converted_or_counted_in_the_provenance() {
         .collect();
     want.sort();
     assert_eq!(a.provenance.rate_rows, want);
+}
+
+#[test]
+fn a_derived_metric_holds_its_parts_answers_and_join_targets_until_they_are_combined() {
+    let k = mk();
+    shop_data(&k, None);
+    let bytes = |metric: &str| exec(&k, &ask(metric, &["region"])).unwrap().usage.bytes;
+    // while order_count runs, revenue's answer and the customers both read are still held
+    assert!(bytes("aov") > bytes("revenue").max(bytes("order_count")));
 }

@@ -11,8 +11,8 @@ use crate::knowledge::governance::policy_digest;
 use crate::knowledge::kom::{Direction, KnowledgeObject, PropertyMap, KOID};
 use crate::knowledge::metric::{CmpOp, Literal, MetricExpr};
 use crate::knowledge::metric_eval::{
-    bucket, parse_date, prepare, prepare_derived, EvalEnv, EvalError, MetricRow, MetricValue,
-    Prepared, TimeZones,
+    bucket, parse_date, prepare, prepare_derived, EvalEnv, EvalError, EvalWarning, MetricRow,
+    MetricValue, Prepared, TimeZones,
 };
 use crate::knowledge::metric_plan::{hidden, BasePlan, FilterOp, Finding, MetricPlan, PlanBody};
 use crate::knowledge::ontology::OntologyDef;
@@ -100,6 +100,8 @@ pub struct GroupResult {
     pub key: Vec<(String, Value)>,
     pub value: MetricValue,
     pub rows: usize,
+    /// What is worth saying about the value (a zero divisor made it null), each once.
+    pub warnings: Vec<EvalWarning>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -458,7 +460,15 @@ impl Exec<'_> {
             } else {
                 prepared.combine(&values).map_err(ExecError::Eval)?.0
             };
-            out.insert(order, GroupResult { key, value, rows });
+            out.insert(
+                order,
+                GroupResult {
+                    key,
+                    value,
+                    rows,
+                    warnings: Vec::new(),
+                },
+            );
         }
         Ok(out)
     }
@@ -549,6 +559,7 @@ impl Exec<'_> {
                     key,
                     value: e.value,
                     rows: e.counted,
+                    warnings: Vec::new(),
                 },
             );
         }
