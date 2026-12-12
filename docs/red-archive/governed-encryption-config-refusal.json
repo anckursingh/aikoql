@@ -1,0 +1,9 @@
+{
+  "id": "governed-encryption-config-refusal",
+  "pre_fix_commit": "30bafca14d25b6eb41b5837626bc29656d93235d",
+  "command": "cargo test -p aikoql --bin aikoql an_encryption_policy_on_a_governed_type_is_refused",
+  "captured_at": "2026-12-12T10:35:39Z",
+  "captured_head": "30bafca14d25b6eb41b5837626bc29656d93235d",
+  "exit_code": 101,
+  "note": "The config loaded a field-encryption policy naming any governed type. Fixed: apply_toml_encryption refuses it, naming the type and pointing to docs/SOURCES.md; an ordinary type still loads. Note: publication writes through transact_inner, which applies no field encryption, so such a policy was also silently not applied to new governed records."
+}

@@ -1337,6 +1337,11 @@ impl Kernel {
             let Some(policy) = policies.get(&ko.metadata.type_name) else {
                 continue;
             };
+            // only publication versions a governed record; the config refuses such a policy, and
+            // this keeps a database from before that rule untouched
+            if crate::knowledge::governance::is_governed_type(&ko.metadata.type_name) {
+                continue;
+            }
             let tenant = ko
                 .metadata
                 .tenant
