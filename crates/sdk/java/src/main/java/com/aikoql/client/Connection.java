@@ -126,7 +126,7 @@ public final class Connection implements AutoCloseable {
                     case MATCH -> { }
                 }
                 Json.Value err = Json.dotGet(resp, "error");
-                if (err != null) throw rpcError(err);
+                if (isError(err)) throw rpcError(err);
                 Json.Value result = Json.dotGet(resp, "result");
                 return result == null ? Json.Null.NULL : result;
             }
@@ -156,12 +156,18 @@ public final class Connection implements AutoCloseable {
         if (e instanceof Json.Obj o) {
             rpc = Json.jsonStr(o.fields.get("code"));
             code = rpc;
-            message = Json.jsonStr(o.fields.get("message"));
+            message = o.fields.get("message") instanceof Json.Str m ? m.v() : "";
             if (Json.dotGet(o, "data.code") instanceof Json.Str app && !app.v().isEmpty()) {
                 code = app.v();
             }
         }
         return new AikoqlException(code.isEmpty() ? "INTERNAL" : code, message).withRpcCode(rpc);
+    }
+
+    /** A response's error member makes it a failure unless it is absent or null (any other shape
+     * is a failure: a non-object error is INTERNAL, never skipped). */
+    static boolean isError(Json.Value err) {
+        return err != null && !(err instanceof Json.Null);
     }
 
     /** Mirrors the Go SDK's dotted-int tuple: non-numeric segments become

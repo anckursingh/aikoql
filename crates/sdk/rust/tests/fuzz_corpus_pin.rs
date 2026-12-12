@@ -220,27 +220,35 @@ impl Rng {
         self.next() % n
     }
     fn json(&mut self, depth: u32) -> Value {
-        const KEYS: [&str; 6] = [
-            "tools",
-            "nextCursor",
-            "name",
-            "description",
-            "inputSchema",
-            "x",
-        ];
+        self.json_with(
+            depth,
+            &[
+                "tools",
+                "nextCursor",
+                "name",
+                "description",
+                "inputSchema",
+                "x",
+            ],
+        )
+    }
+    /// `json`, biased toward objects with the given keys.
+    fn json_with(&mut self, depth: u32, keys: &[&'static str]) -> Value {
         match self.below(8) {
             0 => Value::Null,
             1 => json!(self.below(2) == 0),
             2 => json!(self.below(20_000) as f64 / 100.0 - 100.0),
             3 => json!(["", "c", "health", "\u{0}", "é"][self.below(5) as usize]),
-            4 | 5 if depth > 0 => {
-                Value::Array((0..self.below(4)).map(|_| self.json(depth - 1)).collect())
-            }
+            4 | 5 if depth > 0 => Value::Array(
+                (0..self.below(4))
+                    .map(|_| self.json_with(depth - 1, keys))
+                    .collect(),
+            ),
             _ if depth > 0 => {
                 let mut o = serde_json::Map::new();
                 for _ in 0..self.below(4) {
-                    let k = KEYS[self.below(6) as usize];
-                    o.insert(k.into(), self.json(depth - 1));
+                    let k = keys[self.below(keys.len() as u64) as usize];
+                    o.insert(k.into(), self.json_with(depth - 1, keys));
                 }
                 Value::Object(o)
             }
@@ -266,6 +274,29 @@ fn decode_tools_page_seeded_fuzz() {
             }
             Err(aikoql_sdk::Error::Mcp(e)) => assert_eq!(e.code, "INTERNAL", "{page}"),
             Err(e) => panic!("{page}: want INTERNAL, got {e:?}"),
+        }
+    }
+}
+
+/// Robustness: any error member decodes — the frame is never noise — to a non-empty code; data.code
+/// is the code only when it is a non-empty string; a null error is no error.
+#[test]
+fn rpc_error_seeded_fuzz() {
+    let mut r = Rng(20261212);
+    for _ in 0..5000 {
+        let member = r.json_with(3, &["code", "message", "data", "x"]);
+        let frame = json!({"id": 1, "error": member}).to_string();
+        let Some((_, err, _)) = decode_response(&frame) else {
+            panic!("{frame}: the frame failed to decode (it would be skipped as noise)");
+        };
+        if member.is_null() {
+            assert!(err.is_none(), "{frame}: a null error is no error");
+            continue;
+        }
+        let e = err.unwrap_or_else(|| panic!("{frame}: no error"));
+        assert!(!e.code.is_empty(), "{frame}: empty code");
+        if let Some(app) = member["data"]["code"].as_str().filter(|c| !c.is_empty()) {
+            assert_eq!(e.code, app, "{frame}");
         }
     }
 }

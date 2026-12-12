@@ -28,13 +28,30 @@ pub struct RpcResponse {
 }
 
 /// An RPC-level error frame: the code is any JSON value; string-encoded
-/// codes and numbers both normalize to their string form.
-#[derive(Deserialize, Clone)]
+/// codes and numbers both normalize to their string form. It decodes from
+/// any JSON value and never fails, so a matched response is never skipped as
+/// noise: a non-object error or a missing code is INTERNAL (code ""), a
+/// non-string message is "" (the wire rule: docs/error-codes.md).
+#[derive(Clone)]
 pub struct RpcError {
     pub code: Value,
     pub message: String,
-    #[serde(default)]
     pub data: Option<Value>,
+}
+
+impl<'de> Deserialize<'de> for RpcError {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let mut v = Value::deserialize(d)?;
+        let field = |v: &mut Value, k: &str| v.as_object_mut().and_then(|o| o.remove(k));
+        Ok(RpcError {
+            code: field(&mut v, "code").unwrap_or_else(|| Value::String(String::new())),
+            message: match field(&mut v, "message") {
+                Some(Value::String(m)) => m,
+                _ => String::new(),
+            },
+            data: field(&mut v, "data"),
+        })
+    }
 }
 
 impl RpcError {

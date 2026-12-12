@@ -72,12 +72,14 @@ export function versionLess(a: number[], b: number[]): boolean {
 
 /** An RPC-level error keeps only code/message; codes normalize to their
  * string form (string-encoded and numeric codes both occur). */
-export function rpcError(e: { code?: unknown; message?: string; data?: unknown }): McpError {
+export function rpcError(error: unknown): McpError {
+  // an error member that is not an object is INTERNAL; data.code counts only as a non-empty string
+  const e = (isObject(error) ? error : {}) as { code?: unknown; message?: unknown; data?: unknown };
   const raw = e.code === undefined || e.code === null ? "" : String(e.code);
   // SDK-11: a server that names the application code (data.code) is believed over the number
-  const app = (e.data as { code?: unknown } | null | undefined)?.code;
+  const app = isObject(e.data) ? e.data.code : undefined;
   const code = typeof app === "string" && app !== "" ? app : raw;
-  const err = new McpError(code === "" ? "INTERNAL" : code, e.message ?? "", false, "");
+  const err = new McpError(code === "" ? "INTERNAL" : code, typeof e.message === "string" ? e.message : "", false, "");
   if (typeof e.code === "number" && Number.isInteger(e.code)) err.rpcCode = e.code;
   return err;
 }
@@ -234,8 +236,8 @@ export class Client {
           case "match":
             break;
         }
-        if (resp["error"] !== undefined) {
-          throw rpcError(resp["error"] as { code?: unknown; message?: string });
+        if (resp["error"] !== undefined && resp["error"] !== null) {
+          throw rpcError(resp["error"]); // a null error is no error
         }
         return resp["result"] ?? null;
       }
@@ -398,8 +400,8 @@ export class Client {
         if (resp === undefined) continue; // non-JSON or non-object noise
         const rid = resp["id"] ?? 0;
         if (typeof rid === "number" && rid === id) {
-          if (resp["error"] !== undefined) {
-            throw rpcError(resp["error"] as { code?: unknown; message?: string });
+          if (resp["error"] !== undefined && resp["error"] !== null) {
+            throw rpcError(resp["error"]); // a null error is no error
           }
           const head = (resp["result"] ?? {}) as {
             stream_id?: string;

@@ -75,7 +75,7 @@ public final class ResultSet implements Iterator<Json.Value>, AutoCloseable {
             Json.Value ridV = Json.dotGet(resp, "id");
             if (ridV instanceof Json.Num n && (long) n.v() == id) {
                 Json.Value err = Json.dotGet(resp, "error");
-                if (err != null) throw Connection.rpcError(err);
+                if (Connection.isError(err)) throw Connection.rpcError(err);
                 Json.Value head = Json.dotGet(resp, "result");
                 streamId = Json.jsonStr(Json.dotGet(head, "stream_id"));
                 total = numVal(Json.dotGet(head, "total_chunks"));

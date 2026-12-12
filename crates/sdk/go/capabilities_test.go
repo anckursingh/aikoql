@@ -179,7 +179,11 @@ func TestListToolsStopsAnEndlessListing(t *testing.T) {
 
 // randomJSON is a seeded generator of arbitrary JSON values, biased toward tools/list shapes.
 func randomJSON(r *rand.Rand, depth int) any {
-	keys := []string{"tools", "nextCursor", "name", "description", "inputSchema", "x"}
+	return randomJSONWith(r, depth, []string{"tools", "nextCursor", "name", "description", "inputSchema", "x"})
+}
+
+// randomJSONWith is randomJSON biased toward objects with the given keys.
+func randomJSONWith(r *rand.Rand, depth int, keys []string) any {
 	switch k := r.Intn(8); {
 	case k == 0:
 		return nil
@@ -192,13 +196,13 @@ func randomJSON(r *rand.Rand, depth int) any {
 	case k <= 5 && depth > 0:
 		arr := []any{}
 		for i := r.Intn(4); i > 0; i-- {
-			arr = append(arr, randomJSON(r, depth-1))
+			arr = append(arr, randomJSONWith(r, depth-1, keys))
 		}
 		return arr
 	case depth > 0:
 		obj := map[string]any{}
 		for i := r.Intn(4); i > 0; i-- {
-			obj[keys[r.Intn(len(keys))]] = randomJSON(r, depth-1)
+			obj[keys[r.Intn(len(keys))]] = randomJSONWith(r, depth-1, keys)
 		}
 		return obj
 	}

@@ -303,12 +303,29 @@ type rpcResponse struct {
 	Error   *rpcError       `json:"error,omitempty"`
 }
 
+// rpcError is a JSON-RPC error member. It decodes from any JSON value and never fails, so a
+// matched response is never skipped as noise: a non-object error is INTERNAL, a non-string message
+// is "", and data.code counts only as a non-empty string (the wire rule: docs/error-codes.md).
 type rpcError struct {
-	Code    json.RawMessage `json:"code"`
-	Message string          `json:"message"`
-	Data    *struct {
-		Code string `json:"code"`
-	} `json:"data,omitempty"`
+	Code    json.RawMessage
+	Message string
+	AppCode string
+}
+
+func (e *rpcError) UnmarshalJSON(b []byte) error {
+	var o map[string]json.RawMessage
+	if json.Unmarshal(b, &o) != nil {
+		return nil // not an object: no code, INTERNAL
+	}
+	e.Code = o["code"]
+	_ = json.Unmarshal(o["message"], &e.Message) // justified: a non-string message reads as ""
+	var data struct {
+		Code json.RawMessage `json:"code"`
+	}
+	if json.Unmarshal(o["data"], &data) == nil {
+		_ = json.Unmarshal(data.Code, &e.AppCode) // justified: a non-string data.code is no application code
+	}
+	return nil
 }
 
 func (e *rpcError) mcpError() *McpError {
@@ -317,8 +334,8 @@ func (e *rpcError) mcpError() *McpError {
 		out.RPCCode = n
 	}
 	// a server that names the application code (data.code) is believed over the number
-	if e.Data != nil && e.Data.Code != "" {
-		out.Code = e.Data.Code
+	if e.AppCode != "" {
+		out.Code = e.AppCode
 	}
 	return out
 }

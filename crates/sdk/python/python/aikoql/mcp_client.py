@@ -70,18 +70,23 @@ class McpError(Exception):
         self.leader = leader
         # SDK-11: the JSON-RPC error number of a protocol-level refusal; 0 for a tool failure
         self.rpc_code = 0
+        # SDK-03: a failed tool's answer text exactly as sent; None for any other error
+        self.raw: Optional[str] = None
         super().__init__(f"[{code}] {message}")
 
     @classmethod
     def from_rpc_error(cls, err: dict) -> "McpError":
         """A JSON-RPC error frame's ``error`` object as McpError (SDK-11): the application code is
         ``data.code`` when the server names one, else the code as sent; ``rpc_code`` keeps the
-        protocol number (0 when the code is not a number)."""
+        protocol number (0 when the code is not a number). data.code counts only as a non-empty
+        string; an error member that is not an object is INTERNAL."""
+        if not isinstance(err, dict):
+            return cls(code="INTERNAL", message="")
         code = err.get("code", "INTERNAL")
         data = err.get("data")
         app = data.get("code") if isinstance(data, dict) else None
         e = cls(code=app if isinstance(app, str) and app else code,
-                message=err.get("message", str(err)))
+                message=err.get("message") if isinstance(err.get("message"), str) else "")
         if isinstance(code, int) and not isinstance(code, bool):
             e.rpc_code = code
         return e
@@ -346,7 +351,7 @@ class McpClient:
             req["params"] = params
         self._send(req)
         resp = self._recv_response(self._next_id, timeout)
-        if "error" in resp:
+        if resp.get("error") is not None:  # a null error is no error
             raise McpError.from_rpc_error(resp["error"])
         return resp.get("result", resp)
 

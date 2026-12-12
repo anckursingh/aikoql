@@ -35,6 +35,17 @@ A JSON-RPC error that has a stable meaning carries it as a string in
 `McpError.RPCCode`). The native protocol sends the same application code as
 its error frame's `code` (a dispatch refusal with no name keeps the number).
 
+The wire rule, the same in all five SDKs (pinned by the shared corpus surface
+`rpc_codes`): `data.code` is an application code only when `data` is an object
+and its `code` is a non-empty string. Any other `data` — a number, `null`, an
+empty string, no `code`, or `data` that is not an object — is ignored: the
+error's code is then the protocol number in its string form (Python keeps the
+int), and the number is kept either way. The server only ever writes a string.
+An error member that is not an object is `INTERNAL` with no protocol number; an
+error member that is `null` is no error. A response that matches its request is
+never discarded because its error member is malformed: the SDK raises it, so a
+call cannot wait out its deadline on a malformed error.
+
 | Code | Wire code | Meaning | Produced by |
 |------|-----------|---------|-------------|
 | UNKNOWN_TOOL | -32602 | `tools/call` named a tool that does not exist or is not exposed to this session | `dispatcher.rs` tools/call (AIKOQL-011) |

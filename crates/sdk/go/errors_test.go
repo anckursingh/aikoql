@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math/rand"
 	"os"
 	"testing"
 	"time"
@@ -142,5 +143,35 @@ func TestAMalformedErrorFrameIsStillTheAnswerNeverNoise(t *testing.T) {
 		}
 		c.Close()
 		cancel()
+	}
+}
+
+// Robustness: any error member decodes — the frame is never noise — to a non-empty code; data.code
+// is the code only when it is a non-empty string.
+func TestRPCErrorSeededFuzz(t *testing.T) {
+	r := rand.New(rand.NewSource(20261212))
+	keys := []string{"code", "message", "data", "x"}
+	for i := 0; i < 5000; i++ {
+		member := randomJSONWith(r, 3, keys)
+		frame, _ := json.Marshal(map[string]any{"id": 1, "error": member})
+		var resp rpcResponse
+		if err := json.Unmarshal(frame, &resp); err != nil {
+			t.Fatalf("%s: the frame failed to decode (it would be skipped as noise): %v", frame, err)
+		}
+		if member == nil {
+			if resp.Error != nil {
+				t.Fatalf("%s: a null error is no error", frame)
+			}
+			continue
+		}
+		me := resp.Error.mcpError()
+		if me.Code == "" {
+			t.Fatalf("%s: empty code", frame)
+		}
+		m, _ := member.(map[string]any)
+		d, _ := m["data"].(map[string]any)
+		if app, ok := d["code"].(string); ok && app != "" && me.Code != app {
+			t.Fatalf("%s: data.code %q not the code %q", frame, app, me.Code)
+		}
 	}
 }
