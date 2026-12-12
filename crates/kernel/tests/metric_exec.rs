@@ -269,6 +269,90 @@ fn a_plan_edited_after_planning_is_refused_before_any_read() {
     assert!(exec(&k, &q).is_ok());
 }
 
+/// `shop_b` published in `tenant`: the definition as stored, and the (koid, version) naming it.
+fn published(k: &Kernel, tenant: Option<&str>) -> (OntologyDef, (KOID, u64)) {
+    use aikoql_kernel::knowledge::governance::{DecisionInput, Publication};
+    let admin = KnowledgeContext::new(Subject::with_roles("alice", &["admin"]));
+    let p = k
+        .publish_ontology(Publication {
+            context: admin.clone(),
+            koid: None,
+            expected_version: 0,
+            metadata: Metadata {
+                type_name: aikoql_kernel::knowledge::ontology::ONTOLOGY_TYPE.into(),
+                tenant: tenant.map(String::from),
+                schema_version: 1,
+                tags: vec![],
+            },
+            properties: shop_b().to_property_map(),
+            security: None,
+            note: None,
+            decision: DecisionInput {
+                kind: "publish".into(),
+                policy: "direct".into(),
+                policy_version: 1,
+                rationale: Some("metric tests".into()),
+                evidence: vec![],
+                evidence_versions: Default::default(),
+                expected_policy_generation: None,
+                proposal: None,
+            },
+            dependents: vec![],
+            dependents_truncated: false,
+            rolled_back_from: None,
+            idempotency_key: None,
+        })
+        .expect("published");
+    let ko = k.get(admin, &p.koid).unwrap();
+    (OntologyDef::from_ko(&ko).unwrap(), (p.koid, p.version))
+}
+
+/// The ontology an answer names is the stored version its definition was read from, in the
+/// caller's scope and at the snapshot: a caller cannot label an answer with another ontology.
+#[test]
+fn an_answer_names_only_the_stored_ontology_version_its_definition_came_from() {
+    let k = mk();
+    shop_data(&k, None);
+    let before = k.snapshot_now();
+    let (def, (koid, version)) = published(&k, None);
+    let (_, foreign) = published(&k, Some("acme"));
+    let s = k.snapshot_now();
+    let q = ask("revenue", &[]);
+    let named = |ontology, snapshot| Context {
+        ontology: Some(ontology),
+        snapshot: Some(snapshot),
+        ..Default::default()
+    };
+    let mut other = def.clone();
+    other.version = "not what was published".into();
+    for (why, d, ctx) in [
+        (
+            "a made-up koid",
+            &def,
+            named((KOID::from_bytes([7; 16]), 1), s),
+        ),
+        ("another version", &def, named((koid, version + 1), s)),
+        ("another tenant's ontology", &def, named(foreign, s)),
+        (
+            "a snapshot before it was published",
+            &def,
+            named((koid, version), before),
+        ),
+        (
+            "a definition it does not hold",
+            &other,
+            named((koid, version), s),
+        ),
+    ] {
+        match query(&k, &alice(), None, d, &q, &ctx) {
+            Err(ExecError::Invalid(_)) => {}
+            r => panic!("{why}: {r:?}"),
+        }
+    }
+    let a = query(&k, &alice(), None, &def, &q, &named((koid, version), s)).unwrap();
+    assert_eq!(a.provenance.ontology, Some((koid, version)));
+}
+
 /// One ontology version and one row snapshot: given a snapshot, every row is read at it and the
 /// provenance names it with the ontology the caller read; a later write is not seen, and a
 /// snapshot the kernel has not reached yet is refused.
@@ -288,12 +372,16 @@ fn a_query_reads_its_rows_at_the_snapshot_it_is_given() {
         ],
         &[],
     );
-    let def = shop_b();
+    let (def, named) = published(&k, None);
     let q = ask("revenue", &[]);
     let at = Context {
-        snapshot: Some(s),
-        ontology: Some((KOID::from_bytes([7; 16]), 1)),
+        snapshot: Some(k.snapshot_now()),
+        ontology: Some(named),
         ..Default::default()
+    };
+    let at = Context {
+        snapshot: Some(s),
+        ..at
     };
     let a = query(&k, &alice(), None, &def, &q, &at).unwrap();
     assert_eq!(
@@ -302,7 +390,7 @@ fn a_query_reads_its_rows_at_the_snapshot_it_is_given() {
         "the later order is not seen"
     );
     assert_eq!(a.provenance.snapshot, s);
-    assert_eq!(a.provenance.ontology, Some((KOID::from_bytes([7; 16]), 1)));
+    assert_eq!(a.provenance.ontology, Some(named));
     let now = query(&k, &alice(), None, &def, &q, &Context::default()).unwrap();
     assert_eq!(table(&now), pairs(&[("", "1200.00")]));
     assert!(now.provenance.snapshot > s);
@@ -340,6 +428,33 @@ fn at(s: u64) -> Context<'static> {
 
 /// A soft delete after the snapshot keeps the order in the answer at the snapshot: the type
 /// index keeps its entry and the read at the snapshot finds the version before the delete.
+/// A snapshot taken before a restart reads the same rows after it: a write after the reopen
+/// commits after the snapshot. The clock moves on across the restart, as a wall clock does; a
+/// clock that stands still or steps back across a restart is a known residual (a snapshot is a
+/// timestamp, not a persisted pin).
+#[test]
+fn a_snapshot_taken_before_a_restart_answers_the_same_after_it() {
+    let store: Arc<dyn StorageEngine> = Arc::new(MemoryEngine::new());
+    let clock = Arc::new(ManualClock::new(10_000));
+    let k = Kernel::open(store.clone(), clock.clone(), 0xC0FFEE).unwrap();
+    shop_data(&k, None);
+    let s = k.snapshot_now();
+    let q = ask("revenue", &[]);
+    let before = query(&k, &alice(), None, &shop_b(), &q, &at(s)).unwrap();
+    drop(k);
+    clock.tick(1);
+    let k = Kernel::open(store, clock, 0xC0FFEE).unwrap();
+    paid_order(&k);
+    let after = query(&k, &alice(), None, &shop_b(), &q, &at(s)).unwrap();
+    assert_eq!(
+        table(&after),
+        table(&before),
+        "a write after the restart was seen"
+    );
+    let now = query(&k, &alice(), None, &shop_b(), &q, &Context::default()).unwrap();
+    assert_ne!(table(&now), table(&before), "the write is seen now");
+}
+
 #[test]
 fn a_delete_after_the_snapshot_is_not_seen_by_an_answer_at_it() {
     let k = mk();
