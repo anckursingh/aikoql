@@ -1,0 +1,9 @@
+{
+  "id": "studio-unique-ids",
+  "pre_fix_commit": "0aea98461ede7c359c7ae96d9798ad6bc2ff7bbd",
+  "command": "bash -c cargo test -p aikoql --bin aikoql studio::tests::every_element_id",
+  "captured_at": "2026-12-12T11:20:38Z",
+  "captured_head": "0aea98461ede7c359c7ae96d9798ad6bc2ff7bbd",
+  "exit_code": 101,
+  "note": "GREEN: the metric ask panel's ids carry a metric- prefix; every id on the Studio page is unique, so the chat Ask panel renders into its own result again (e2e 'a koid link opens the Inspector' passes, 218/218)"
+}

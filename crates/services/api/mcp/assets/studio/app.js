@@ -1404,23 +1404,23 @@ let askProps = {};
 function fillAskMetrics(props) {
   askProps = props || {};
   const metrics = (Array.isArray(askProps.metrics) ? askProps.metrics : []).filter(m => m && m.id && m.status === 'published');
-  const sel = document.getElementById('ask-metric');
+  const sel = document.getElementById('metric-ask-metric');
   sel.innerHTML = metrics.length ? metrics.map(m => '<option value="'+esc(m.id)+'">'+esc(m.name || m.id)+'</option>').join('') : '<option value="">(no published metric)</option>';
   askMetricChanged();
 }
 function askMetricChanged() {
-  const id = document.getElementById('ask-metric').value;
+  const id = document.getElementById('metric-ask-metric').value;
   const m = (Array.isArray(askProps.metrics) ? askProps.metrics : []).find(x => x && x.id === id) || {};
   const dims = Array.isArray(m.dimensions) ? m.dimensions : [];
-  document.getElementById('ask-group').innerHTML = dims.map(d => '<option value="'+esc(d)+'">'+esc(d)+'</option>').join('');
+  document.getElementById('metric-ask-group').innerHTML = dims.map(d => '<option value="'+esc(d)+'">'+esc(d)+'</option>').join('');
 }
 // One question: the answer as a table with its provenance, or why it cannot be answered.
 async function askMetric(answerableOnly) {
-  const out = document.getElementById('ask-result');
-  const metric = document.getElementById('ask-metric').value;
+  const out = document.getElementById('metric-ask-result');
+  const metric = document.getElementById('metric-ask-metric').value;
   if (!metric) { out.innerHTML = '<div class="empty-state">Publish a metric first.</div>'; return; }
-  const body = {metric: metric, group_by: [...document.getElementById('ask-group').selectedOptions].map(o => o.value)};
-  const from = document.getElementById('ask-from').value, to = document.getElementById('ask-to').value, grain = document.getElementById('ask-grain').value;
+  const body = {metric: metric, group_by: [...document.getElementById('metric-ask-group').selectedOptions].map(o => o.value)};
+  const from = document.getElementById('metric-ask-from').value, to = document.getElementById('metric-ask-to').value, grain = document.getElementById('metric-ask-grain').value;
   if (from || to || grain) {
     body.time = {};
     if (from) body.time.from = from;
