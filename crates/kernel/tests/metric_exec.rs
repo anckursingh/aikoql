@@ -2360,9 +2360,14 @@ const CROWD: usize = 3_000;
 
 /// acme's shop data among `CROWD` globex orders.
 fn crowded() -> (Kernel, Arc<IndexReads>) {
+    crowded_by(CROWD)
+}
+
+/// acme's shop data among `n` globex orders.
+fn crowded_by(n: usize) -> (Kernel, Arc<IndexReads>) {
     let (k, reads) = counted();
     shop_data(&k, Some("acme"));
-    for i in 0..CROWD {
+    for i in 0..n {
         put(
             &k,
             "shop:order",
@@ -2399,7 +2404,14 @@ fn index_size(k: &Kernel, ty: &str) -> u64 {
 
 #[test]
 fn a_shared_type_index_is_read_in_pages_never_whole() {
-    let (k, reads) = crowded();
+    // a crowd smaller than a page, and one of many pages
+    for crowd in [50, CROWD] {
+        a_crowd_is_read_in_pages(crowd);
+    }
+}
+
+fn a_crowd_is_read_in_pages(crowd: usize) {
+    let (k, reads) = crowded_by(crowd);
     for group_by in [&[][..], &["region"][..]] {
         let (whole, entries, _) = reads.now();
         let a = acme_revenue(&k, group_by, &Context::default()).unwrap();
@@ -2407,16 +2419,19 @@ fn a_shared_type_index_is_read_in_pages_never_whole() {
         assert_eq!(whole2 - whole, 0, "the whole type index was read");
         assert!(widest <= 256, "a page of {widest} entries");
         // every page together reads the index once; pages never re-read an entry
-        assert_eq!(entries2 - entries, (CROWD + 4) as u64);
-        // the answer is the one a store without the crowd gives
+        assert_eq!(entries2 - entries, (crowd + 4) as u64);
+        // the answer is the one a store without the crowd gives, and so is the usage: bytes
+        // held or rows read that moved with another tenant's entries would count them
         let plain = mk();
         shop_data(&plain, Some("acme"));
+        let p = acme_revenue(&plain, group_by, &Context::default()).unwrap();
+        assert_eq!(table(&a), table(&p));
         assert_eq!(
-            table(&a),
-            table(&acme_revenue(&plain, group_by, &Context::default()).unwrap())
+            a.usage, p.usage,
+            "the usage moved with another tenant's entries"
         );
     }
-    assert_eq!(index_size(&k, "shop:order"), (CROWD + 4) as u64);
+    assert_eq!(index_size(&k, "shop:order"), (crowd + 4) as u64);
 }
 
 #[test]
