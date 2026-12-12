@@ -4,5 +4,6 @@
   "command": "bash -c cargo test -p aikoql --bin aikoql sources::registry_tests::a_mapping_that_names_the_sources_kind_also_blocks_removal",
   "captured_at": "2026-12-12T08:02:34Z",
   "captured_head": "ac892995667de7d7f82e17bccbcd0335b9c385b3",
-  "exit_code": 101
+  "exit_code": 101,
+  "note": "RED: removal checked only mappings naming the source itself; a mapping named by the source's kind (sqlite) reading a container the source has was ignored, so the source could be removed under a live mapping. GREEN: mapped_by also counts kind-named mappings whose physical_type is a container in the source's latest snapshot, and fails closed (blocks) when the source has no snapshot."
 }

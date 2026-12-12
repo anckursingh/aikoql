@@ -633,10 +633,24 @@ fn update(k: &Kernel, args: &J) -> Result<(J, String), String> {
     Ok((out, detail))
 }
 
-/// The classes of the scope's ontologies that map `name`. An ontology that can't be read refuses
-/// the removal: no one can say it does not map the source.
-fn mapped_by(k: &Kernel, tenant: Option<&str>, name: &str) -> Result<Vec<String>, String> {
+/// The classes of the scope's ontologies that map `src`: by its name, or by its kind (such a
+/// mapping reads every source of the kind that has its container, as `checks` resolves it). A
+/// kind mapping holds the source when its recorded schema has the container, or when it has no
+/// recorded schema to tell. An ontology that can't be read refuses the removal: no one can say it
+/// does not map the source.
+fn mapped_by(k: &Kernel, src: &SourceConfig) -> Result<Vec<String>, String> {
     use aikoql_kernel::knowledge::ontology::ONTOLOGY_TYPE;
+    let (tenant, name) = (src.tenant.as_deref(), src.name.as_str());
+    let containers: Option<std::collections::BTreeSet<String>> =
+        super::store::latest_snapshot(k, src)?
+            .map(|m| m.containers.into_iter().map(|c| c.name).collect());
+    let reads = |m: &aikoql_kernel::MappingEntry| {
+        m.source == name
+            || (m.source == src.kind.as_str()
+                && containers
+                    .as_ref()
+                    .is_none_or(|c| c.contains(&m.physical_type)))
+    };
     let mut classes = std::collections::BTreeSet::new();
     for ko in k
         .scan_by_type(&system(None), ONTOLOGY_TYPE)
@@ -653,7 +667,7 @@ fn mapped_by(k: &Kernel, tenant: Option<&str>, name: &str) -> Result<Vec<String>
         classes.extend(
             def.mappings
                 .iter()
-                .filter(|m| m.source == name)
+                .filter(|m| reads(m))
                 .map(|m| m.class.clone()),
         );
     }
@@ -676,7 +690,7 @@ fn remove(k: &Kernel, args: &J) -> Result<(J, String), String> {
     let (cfg, version) = current(k, tenant.as_deref(), &name)?;
     // shortcut: an ontology published between this check and the write below can map a source
     // that is then removed (single admin action, rare); its next save or drift check reports it
-    let classes = mapped_by(k, tenant.as_deref(), &name)?;
+    let classes = mapped_by(k, &cfg)?;
     if !classes.is_empty() {
         return Err(precondition(format!(
             "source {name} is still mapped by {} (classes: {}); remove those mappings first",

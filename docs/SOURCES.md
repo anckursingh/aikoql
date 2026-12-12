@@ -100,7 +100,9 @@ connection string (`502 source <name>: connection test failed, nothing was store
   again). With `expected_version` (the `version` from the reply or the list), a registration changed since
   is a `409` conflict. Sources of the server's file are changed only in the file (`FAILED_PRECONDITION`).
 - `source_remove` is `FAILED_PRECONDITION` while any ontology of the scope maps the source; the message
-  names the classes. The recorded schema snapshots, profiles and imported objects stay: registering the
+  names the classes. A mapping maps the source when it names the source, or names the source's kind
+  (`sqlite`, `postgres`, ...) and a container the source's recorded schema has; with no recorded schema, a
+  kind-named mapping blocks removal too. The recorded schema snapshots, profiles and imported objects stay: registering the
   name again carries on from them (and is the next version of the same registration record).
 - A call resolves its source when it starts: an update or removal applies to calls that start after it.
 - If the server's file later gives a name that is also registered in the same scope, the file's entry is
