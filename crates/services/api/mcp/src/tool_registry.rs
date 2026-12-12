@@ -481,6 +481,10 @@ pub(crate) fn validate_args(name: &str, args: &J) -> Result<(), String> {
             }
         }
     }
+    // AIKOQL-005: provenance tags are the importers' own; named by the argument, never the tag
+    if name == "remember" && remember_provenance(args) {
+        return bad(PROVENANCE_REFUSAL.into());
+    }
     // a batch operation is the arguments of the tool it calls, checked before any operation runs
     if name == "batch" {
         let ops = obj.get("operations").and_then(J::as_array);
@@ -501,6 +505,20 @@ pub(crate) fn validate_args(name: &str, args: &J) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Why a native write's tags are refused (AIKOQL-005).
+pub(crate) const PROVENANCE_REFUSAL: &str =
+    "argument 'tags' holds a provenance tag (imported, source:*, src:*) only an importer sets";
+
+/// Does a remember call carry a provenance tag?
+pub(crate) fn remember_provenance(args: &J) -> bool {
+    args.get("tags")
+        .and_then(J::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(J::as_str)
+        .any(aikoql_kernel::knowledge::system_columns::is_provenance_tag)
 }
 
 /// The message prefix of a refused argument (JSON-RPC -32602, `data.code` INVALID_ARGUMENT).
@@ -771,8 +789,8 @@ mod aikoql_tool_help_tests {
             let e = super::validate_args(
                 "batch",
                 &json!({"operations": [
-                    {"tool": "remember", "args": {"type_name": "Note"}},
-                    {"tool": "remember", "args": {"type_name": "Note", "tags": [tag]}},
+                    {"op": "remember", "type_name": "Note"},
+                    {"op": "remember", "type_name": "Note", "tags": [tag]},
                 ]}),
             )
             .unwrap_err();

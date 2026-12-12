@@ -65,6 +65,13 @@ pub fn importer_added(tags: &[String], name: &str) -> Option<Exclusion> {
         .then_some(Exclusion::ImporterAdded)
 }
 
+/// A tag that says an importer wrote the object: `imported`, `source:<kind>`, `src:<source>`.
+/// Discovery trusts them, so only an importer's own path may set them; a native write that
+/// carries one is refused.
+pub fn is_provenance_tag(tag: &str) -> bool {
+    tag == "imported" || tag.starts_with("source:") || tag.starts_with("src:")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

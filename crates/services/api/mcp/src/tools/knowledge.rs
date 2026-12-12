@@ -115,6 +115,14 @@ pub(crate) fn tool_remember(k: &Kernel, args: &J) -> Result<J, String> {
     .entered();
     let subject = subject_of(args);
     reject_empty_tenant(args)?;
+    // AIKOQL-005: also here, for every caller that reaches the handler without the protocol check
+    if crate::tool_registry::remember_provenance(args) {
+        return Err(format!(
+            "{}: remember: {}",
+            crate::tool_registry::INVALID_ARGUMENT,
+            crate::tool_registry::PROVENANCE_REFUSAL
+        ));
+    }
     let type_name = args
         .get("type_name")
         .and_then(|t| t.as_str())
