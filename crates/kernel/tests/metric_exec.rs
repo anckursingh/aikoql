@@ -5,12 +5,12 @@
 
 mod ontology_shop;
 
-use aikoql_kernel::knowledge::metric::Literal;
+use aikoql_kernel::knowledge::metric::{AggFunc, Literal};
 use aikoql_kernel::knowledge::metric_plan::{plan, Category, FilterOp, QuestionFilter, TimeWindow};
 use aikoql_kernel::knowledge::metric_plan::{MetricPlan, Question};
 use aikoql_kernel::metric_exec::{run, Answer, Context, ExecError, Limits};
 use aikoql_kernel::*;
-use ontology_shop::{metric, shop_b};
+use ontology_shop::{agg, class, dimension, mapping, metric, prop, shop_b};
 use std::sync::Arc;
 
 fn mk() -> Kernel {
@@ -960,4 +960,128 @@ fn evaluating_a_derived_metric_over_rows_is_an_error_never_a_panic() {
         evaluate(&shop_b(), "aov", &[], &EvalEnv::default()),
         Err(EvalError::MetricReference(_))
     ));
+}
+
+// ---- one evaluation state per query: rates are looked up once per (currency, local day) ----
+
+fn convert() -> MetricExpr {
+    let t = |s: &str| MetricExpr::Literal {
+        value: Literal::Text(s.into()),
+        unit: None,
+        currency: None,
+    };
+    MetricExpr::Call {
+        function: "convert_currency".into(),
+        args: vec![prop("Sale", "price"), t("USD"), t("FxRate")],
+    }
+}
+
+/// Sales in a per-row currency converted to USD through a dated rate table; the conversion is
+/// in the metric's filter (over 50 USD) and in its sum.
+fn fx_def() -> OntologyDef {
+    let mut d = shop_b();
+    class(
+        &mut d,
+        "Sale",
+        &[("price", "Float"), ("code", "Text"), ("at", "DateTime")],
+    );
+    let price = d.property_defs.get_mut("price").unwrap();
+    price.decimal = Some((18, 2));
+    price.currency_property = Some("code".into());
+    class(
+        &mut d,
+        "FxRate",
+        &[
+            ("from_currency", "Text"),
+            ("to_currency", "Text"),
+            ("rate", "Float"),
+            ("effective_from", "Date"),
+            ("effective_to", "Date"),
+        ],
+    );
+    d.mappings.push(mapping("Sale", "shop:sale", vec![]));
+    d.mappings.push(mapping("FxRate", "shop:fx", vec![]));
+    d.dimensions.push(dimension("code", "Sale", "code"));
+    let mut m = metric(
+        "usd_sales",
+        agg(AggFunc::Sum, convert()),
+        Aggregation::Additive,
+    );
+    m.grain = vec![SemanticRef::Class("Sale".into())];
+    m.dimensions = vec!["code".into()];
+    m.time = Some(TimeSemantics {
+        time: SemanticRef::Property {
+            class: "Sale".into(),
+            property: "at".into(),
+        },
+        timezone: "UTC".into(),
+    });
+    m.filters = vec![MetricExpr::Compare {
+        op: aikoql_kernel::knowledge::metric::CmpOp::Gt,
+        left: Box::new(convert()),
+        right: Box::new(MetricExpr::Literal {
+            value: Literal::Decimal("50".into()),
+            unit: None,
+            currency: Some("USD".into()),
+        }),
+    }];
+    m.status = DefinitionStatus::Published;
+    d.metrics.push(m);
+    d
+}
+
+fn fx_data(k: &Kernel) {
+    for (from, r, since, until) in [
+        ("EUR", "1.084500", "2026-01-01", Some("2026-02-01")),
+        ("EUR", "1.079250", "2026-02-01", None),
+        ("INR", "0.012010", "2026-01-01", Some("2026-02-01")),
+        ("INR", "0.011980", "2026-02-01", None),
+    ] {
+        let mut props = vec![
+            ("from_currency", text(from)),
+            ("to_currency", text("USD")),
+            ("rate", text(r)),
+            ("effective_from", text(since)),
+        ];
+        props.push(("effective_to", until.map_or(Value::Null, text)));
+        put(k, "shop:fx", None, &props, &[]);
+    }
+    for (price, code, at) in [
+        ("100.00", "EUR", "2026-01-05T10:00:00Z"),
+        ("40.00", "EUR", "2026-01-06T10:00:00Z"),
+        ("200.00", "EUR", "2026-02-10T10:00:00Z"),
+        ("10000.00", "INR", "2026-01-07T10:00:00Z"),
+        ("2000.00", "INR", "2026-02-08T10:00:00Z"),
+    ] {
+        put(
+            k,
+            "shop:sale",
+            None,
+            &[
+                ("price", text(price)),
+                ("code", text(code)),
+                ("at", text(at)),
+            ],
+            &[],
+        );
+    }
+}
+
+#[test]
+fn rates_used_by_a_filter_and_a_sum_are_looked_up_once_per_currency_and_day() {
+    let k = mk();
+    fx_data(&k);
+    let d = fx_def();
+    let a = run_on(&k, &d, &ask("usd_sales", &["code"]), &Context::default()).unwrap();
+    // over 50 USD: EUR 108.45 (Jan) + 215.85 (Feb); INR 120.10 (Jan); 43.38 and 23.96 dropped
+    let got: Vec<(String, String)> = table(&a)
+        .into_iter()
+        .map(|(k, v)| (k, v.trim_end_matches('0').trim_end_matches('.').to_string()))
+        .collect();
+    assert_eq!(got, pairs(&[("EUR", "324.3"), ("INR", "120.1")]));
+    // five rows on five (currency, day) pairs: each rate is found once for the whole query,
+    // whether a filter or the sum asked first
+    assert_eq!(a.usage.rate_lookups, 5);
+    // the four rate rows were read and counted
+    assert_eq!(a.usage.rows_read, 5 + 4);
 }

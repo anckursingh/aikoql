@@ -1,0 +1,8 @@
+{
+  "id": "metric-exec-one-eval-state",
+  "pre_fix_commit": "b1855661",
+  "command": "bash -c CARGO_INCREMENTAL=0 cargo test -q -p aikoql-kernel --test metric_exec",
+  "captured_at": "2026-12-12T07:17:30Z",
+  "captured_head": "b18556611ea54591378d6efed72443d1061de3e4",
+  "exit_code": 101
+}

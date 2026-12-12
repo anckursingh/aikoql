@@ -78,6 +78,8 @@ pub struct Usage {
     pub groups: usize,
     /// The most rows any one group held.
     pub max_group_rows: usize,
+    /// Times a rate table was searched for a rate (a cached rate is not searched again).
+    pub rate_lookups: usize,
 }
 
 /// How a query runs: time zones for its buckets, its limits, and the clock its deadline is
@@ -331,6 +333,7 @@ pub fn run(
         bytes: x.r.peak,
         groups: x.groups,
         max_group_rows: x.max_group_rows,
+        rate_lookups: 0,
     };
     let ungrouped =
         plan.group_by.is_empty() && plan.time.as_ref().and_then(|w| w.grain.as_ref()).is_none();
