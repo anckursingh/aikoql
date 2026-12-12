@@ -387,7 +387,10 @@ fn only_an_admin_registers_and_a_tenant_never_sees_another_tenants_source() {
                 json!({"name": "x", "kind": "sqlite", "connection": "env:X", "tenant": "globex"}),
             )
             .unwrap_err();
-        assert!(named.contains("tenant globex"), "{named}");
+        assert!(
+            named.contains("globex") && named.contains("token's tenant"),
+            "{named}"
+        );
     });
 }
 
@@ -790,4 +793,151 @@ fn registration_config_fuzz_never_panics_and_accepts_only_valid_configs() {
         }
     });
     assert!(accepted > 0, "the fuzz never produced a valid registration");
+}
+
+/// The test hook that lets plain writes store ontologies never unlocks a registration: only the
+/// registry writes one.
+#[test]
+fn the_ungoverned_ontology_hook_does_not_unlock_a_registration() {
+    use aikoql_kernel::{Metadata, RememberRequest, TransactionOp};
+    let k = kernel()
+        .clone_handle()
+        .with_ungoverned_ontology_writes(true);
+    let who = crate::Subject::with_roles("alice", &["admin"]);
+    let mut r = RememberRequest::create(
+        who.clone(),
+        Metadata {
+            type_name: REGISTRATION.into(),
+            tenant: None,
+            schema_version: 1,
+            tags: vec![],
+        },
+    );
+    r.properties
+        .insert("name".into(), crate::Value::Text("crm".into()));
+    for out in [
+        k.remember(r.clone()).map(|_| ()),
+        k.transact(vec![TransactionOp::new(who, r)]).map(|_| ()),
+    ] {
+        let e = out
+            .expect_err("a plain write of a registration")
+            .to_string();
+        assert!(e.contains("ONT-GOV-009"), "{e}");
+    }
+}
+
+/// A store record that no longer decodes is not served, and does not hide the others.
+#[test]
+fn a_registration_that_does_not_decode_is_left_out() {
+    let rig = Rig::new("reg-decode");
+    let db = crm_db("reg-decode-db");
+    let file = rig.secret("global", "crm.url", db.to_str().unwrap());
+    let global = dir_str(&rig.dir.join("global"));
+    with_policy(vec![], &[], &[&global], || {
+        rig.admin(
+            "source_register",
+            None,
+            sqlite("crm", &format!("file:{file}")),
+        )
+        .unwrap();
+        // a record the registry wrote, whose configuration a later build no longer accepts
+        let mut props = crate::PropertyMap::new();
+        for (k, v) in [
+            ("name", "old"),
+            ("state", "active"),
+            ("config", "{\"name\":\"old\",\"kind\":\"oracle\"}"),
+        ] {
+            props.insert(k.into(), crate::Value::Text(v.into()));
+        }
+        rig.k
+            .write_source_registration(
+                &crate::Subject::with_roles("alice", &["admin"]),
+                "old",
+                0,
+                props,
+            )
+            .unwrap();
+        assert_eq!(rig.names(None), ["crm"]);
+        let e = rig
+            .admin("discover_source", None, json!({"source": "old"}))
+            .unwrap_err();
+        assert!(e.contains("source not found"), "{e}");
+    });
+}
+
+/// A secret file swapped for a symlink after registration is refused at the next use, and the
+/// file's content (the connection string) is re-read on each use, so rotating it needs no update.
+#[cfg(unix)]
+#[test]
+fn a_secret_file_is_read_at_each_use_and_a_swapped_symlink_is_refused() {
+    let rig = Rig::new("reg-rotate");
+    let db = crm_db("reg-rotate-db");
+    let other = crm_db("reg-rotate-other");
+    let file = rig.secret("global", "crm.url", db.to_str().unwrap());
+    let global = dir_str(&rig.dir.join("global"));
+    with_policy(vec![], &[], &[&global], || {
+        rig.admin(
+            "source_register",
+            None,
+            sqlite("crm", &format!("file:{file}")),
+        )
+        .unwrap();
+        std::fs::write(&file, other.to_str().unwrap()).unwrap();
+        rig.admin("discover_source", None, json!({"source": "crm"}))
+            .unwrap_or_else(|e| panic!("after rotation: {e}"));
+        let elsewhere = rig.secret("elsewhere", "x.url", db.to_str().unwrap());
+        std::fs::remove_file(&file).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &file).unwrap();
+        let e = rig
+            .admin("discover_source", None, json!({"source": "crm"}))
+            .unwrap_err();
+        assert!(e.contains("canonical path"), "{e}");
+    });
+}
+
+/// An allow-list entry without `{tenant}` serves only the untenanted (operator) scope, and one
+/// with it only tenants: no tenant names the operator's secrets, and the operator's registration
+/// does not reach into a tenant's directory by accident.
+#[test]
+fn allow_list_entries_serve_only_their_own_scope() {
+    let rig = Rig::new("reg-scope");
+    let db = crm_db("reg-scope-db");
+    let ops = rig.secret("global", "crm.url", db.to_str().unwrap());
+    let acme = rig.secret("acme", "crm.url", db.to_str().unwrap());
+    let global = dir_str(&rig.dir.join("global"));
+    let per_tenant = format!("{}/{{tenant}}", dir_str(&rig.dir));
+    with_policy(
+        vec![],
+        &["OPS_SRC_", "T_{tenant}_SRC_"],
+        &[&global, &per_tenant],
+        || {
+            for (tenant, conn) in [
+                (Some("acme"), format!("file:{ops}")),
+                (Some("acme"), "env:OPS_SRC_CRM".to_string()),
+                (None, format!("file:{acme}")),
+                (None, "env:T_acme_SRC_CRM".to_string()),
+                // a tenant whose name can't be part of a variable name gets no env entry
+                (Some("ac me"), "env:T_ac_SRC_CRM".to_string()),
+            ] {
+                let e = rig
+                    .admin("source_register", tenant, sqlite("crm", &conn))
+                    .unwrap_err();
+                assert!(e.contains("allow-list"), "{tenant:?} {conn}: {e}");
+            }
+            assert_eq!(rig.registrations(), 0);
+            rig.admin(
+                "source_register",
+                None,
+                sqlite("crm", &format!("file:{ops}")),
+            )
+            .unwrap();
+            rig.admin(
+                "source_register",
+                Some("acme"),
+                sqlite("crm", &format!("file:{acme}")),
+            )
+            .unwrap();
+            assert_eq!(rig.registrations(), 2);
+        },
+    );
 }

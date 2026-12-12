@@ -1,4 +1,4 @@
-//! `GET /api/v1/sources` and `POST /api/v1/sources/discover`.
+//! `GET /api/v1/sources` (MCP `source_list`) and `POST /api/v1/sources/discover`.
 
 use super::introspect::{introspect_source, profile_ceiling, profile_source, Mode};
 use super::{args_obj, audit, find_source, name_arg, store, tenant_arg, INVALID};
@@ -13,16 +13,39 @@ pub(crate) fn tool_sources_list(k: &Kernel, args: &J) -> Result<J, String> {
         args_obj(args)?
     };
     let tenant = tenant_arg(o)?;
+    let registered: std::collections::BTreeMap<String, u64> = super::registry::registrations(k)
+        .into_iter()
+        .filter(|(s, _)| s.tenant == tenant)
+        .map(|(s, v)| (s.name, v))
+        .collect();
+    let in_file: std::collections::BTreeSet<String> = super::from_file()
+        .into_iter()
+        .filter(|s| s.tenant == tenant)
+        .map(|s| s.name)
+        .collect();
     let mut out = Vec::new();
-    for s in super::configured()
+    for s in super::configured(k)
         .into_iter()
         .filter(|s| s.tenant == tenant)
     {
+        // the file's entry wins a name both give
+        let version = (!in_file.contains(&s.name))
+            .then(|| registered.get(&s.name).copied())
+            .flatten();
         out.push(json!({
             "name": s.name,
             "kind": s.kind.as_str(),
             "tenant": s.tenant,
             "database": s.database,
+            "origin": if version.is_some() { "registered" } else { "config" },
+            "version": version,
+            // how the secret is referenced, never where or what it is
+            "secret": if s.url_file.is_some() { "file" } else { "env" },
+            "sample_limit": s.sample_limit,
+            "max_containers": s.max_containers,
+            "timeout_secs": s.timeout_secs,
+            "import_max_rows": s.import_max_rows,
+            "profile_max_bytes": s.profile_max_bytes,
             "last": store::last_summary(k, &s)?,
         }));
     }
@@ -94,7 +117,7 @@ fn discover(k: &Kernel, args: &J) -> Result<J, String> {
     if mode.is_some() && o.get("budget").is_some_and(|b| !b.is_null()) {
         return Err(format!("{INVALID}budget applies to mode \"profile\" only"));
     }
-    let src = find_source(&name, tenant.as_deref())?;
+    let src = find_source(k, &name, tenant.as_deref())?;
     let started = std::time::Instant::now();
     let (meta, profiles) = match mode {
         Some(mode) => (introspect_source(&src, mode)?, None),
@@ -212,7 +235,7 @@ pub(crate) fn tool_sources_profiles(k: &Kernel, args: &J, db_path: &str) -> Resu
     let result = (|| -> Result<J, String> {
         let o = args_obj(args)?;
         let name = name_arg(o.get("source"), "source")?;
-        let src = find_source(&name, tenant_arg(o)?.as_deref())?;
+        let src = find_source(k, &name, tenant_arg(o)?.as_deref())?;
         let profiles = store::latest_profiles(k, &src)?;
         Ok(json!({"source": src.name, "profiles": profiles}))
     })();
@@ -348,7 +371,7 @@ mod tests {
         let k = kernel();
         let db = crm_db("prof");
         run("crm", None, &db, || {
-            let src = find_source("crm", None).unwrap();
+            let src = find_source(&k, "crm", None).unwrap();
             let first =
                 tool_sources_discover(&k, &json!({"source": "crm", "mode": "profile"}), "x")
                     .unwrap();

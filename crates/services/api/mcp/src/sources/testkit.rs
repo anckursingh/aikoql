@@ -40,6 +40,7 @@ pub(crate) fn sqlite_source(name: &str, tenant: Option<&str>) -> SourceConfig {
         name: name.into(),
         kind: SourceKind::Sqlite,
         url_env: "PATH".into(),
+        url_file: None,
         database: None,
         tenant: tenant.map(String::from),
         sample_limit: 100,

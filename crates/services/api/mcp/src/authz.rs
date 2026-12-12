@@ -150,6 +150,11 @@ pub(crate) fn check_capability(
         // and of the admin-only routes that discover a source and read its stored profiles
         ("discover_source", &["admin"]),
         ("source_profiles", &["admin"]),
+        // AIKOQL-001: runtime source registration, and the list it is checked against
+        ("source_list", &["admin"]),
+        ("source_register", &["admin"]),
+        ("source_update", &["admin"]),
+        ("source_remove", &["admin"]),
     ];
 
     for (restricted_tool, allowed_roles) in restricted {

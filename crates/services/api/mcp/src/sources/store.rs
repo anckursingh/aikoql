@@ -636,6 +636,7 @@ mod tests {
             name: name.into(),
             kind: SourceKind::Sqlite,
             url_env: "PATH".into(),
+            url_file: None,
             database: None,
             tenant: tenant.map(String::from),
             sample_limit: 100,

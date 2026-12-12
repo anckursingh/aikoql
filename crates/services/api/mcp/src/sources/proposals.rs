@@ -258,7 +258,7 @@ pub(crate) fn record_drift(
     }
     // the run reads every recorded schema of the scope and the published version it checks
     let mut snapshots: Vec<(super::SourceConfig, String)> = Vec::new();
-    for src in super::configured()
+    for src in super::configured(k)
         .into_iter()
         .filter(|s| s.tenant.as_deref() == tenant)
     {
@@ -548,7 +548,7 @@ fn record_sources(k: &Kernel, args: &crate::J) -> Result<crate::J, String> {
     names.dedup();
     let mut snapshots = Vec::new();
     for n in &names {
-        let src = find_source(n, tenant.as_deref())?;
+        let src = find_source(k, n, tenant.as_deref())?;
         let meta = store::latest_snapshot(k, &src)?
             .ok_or_else(|| format!("source {n} has {NO_SCHEMA} - discover it first"))?;
         snapshots.push((src, meta));

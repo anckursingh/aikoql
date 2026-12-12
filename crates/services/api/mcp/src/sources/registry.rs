@@ -1,0 +1,694 @@
+//! AIKOQL-001: runtime source registration. `source_register`, `source_update`, `source_remove`
+//! (MCP) and `POST /api/v1/sources/{register,update,remove}` (REST) add, change and remove a
+//! source in the caller's tenant while the server runs. Admin only.
+//!
+//! - A registration is the same [`SourceConfig`] a `[[sources]]` entry is, checked by the same
+//!   rules. Its secret is named by reference only: `env:NAME` or `file:/path`, each inside the
+//!   operator's `[source_registration]` allow-list for the caller's scope. A literal connection
+//!   string or credential in any field is refused, and no reply, error, audit line or stored
+//!   record ever holds a secret's value.
+//! - The connection is tested (a schema read) before anything is stored; a failed test stores
+//!   nothing.
+//! - It is stored as an `aikoql:source-registration` record through the kernel's own registry
+//!   writer, which no ordinary write can reach, so it survives a restart, rides backups and
+//!   replication, and its history is the registration's audit trail. Removal is a new version.
+//! - Every reader of sources ([`super::configured`]) reads the store on each call, so discovery,
+//!   import and the rest see a registration at once, with no restart. A call resolves its source
+//!   when it starts: an update applies to calls that start after it.
+
+use super::introspect::{introspect_with, scrub, secrets_in, Mode};
+use super::{
+    args_obj, audit, file_path_ok, from_file, registration_policy, tenant_arg, RegistrationPolicy,
+    SourceConfig, SourceKind, INVALID, NOT_FOUND,
+};
+use crate::error_codes::FAILED_PRECONDITION;
+use crate::{json, Kernel, KnowledgeContext, Subject, Value, J};
+use aikoql_kernel::knowledge::governance::{source_registration_koid, SOURCE_REGISTRATION_TYPE};
+use aikoql_kernel::{KError, KnowledgeObject, PropertyMap};
+use sha2::{Digest, Sha256};
+
+const ACTIVE: &str = "active";
+const REMOVED: &str = "removed";
+
+/// The keys a registration takes beside its identity.
+const CONFIG_KEYS: &[&str] = &[
+    "name",
+    "kind",
+    "connection",
+    "database",
+    "sample_limit",
+    "max_containers",
+    "timeout_secs",
+    "import_max_rows",
+    "profile_max_bytes",
+    "exclude",
+    "reveal",
+];
+/// What the session puts into every call.
+const IDENTITY_KEYS: &[&str] = &["subject", "roles", "tenant", "run_id", "confine_paths"];
+
+fn system(tenant: Option<&str>) -> Subject {
+    let s = Subject::with_roles("source-registry", &["admin"]).internal();
+    match tenant {
+        Some(t) => s.in_tenant(t),
+        None => s,
+    }
+}
+
+fn text<'a>(ko: &'a KnowledgeObject, key: &str) -> Option<&'a str> {
+    match ko.properties.get(key) {
+        Some(Value::Text(s)) => Some(s.as_str()),
+        _ => None,
+    }
+}
+
+/// An active registration as the source it registers, in its record's tenant. A record that no
+/// longer decodes or validates is left out and logged, never served.
+fn decode(ko: &KnowledgeObject) -> Option<SourceConfig> {
+    if text(ko, "state") != Some(ACTIVE) {
+        return None;
+    }
+    let tenant = ko.metadata.tenant.clone();
+    let cfg = text(ko, "config")
+        .and_then(|c| serde_json::from_str::<SourceConfig>(c).ok())
+        .map(|c| SourceConfig { tenant, ..c })
+        .filter(|c| {
+            c.validate().is_ok()
+                && text(ko, "name") == Some(c.name.as_str())
+                && source_registration_koid(c.tenant.as_deref(), &c.name) == ko.koid
+        });
+    if cfg.is_none() {
+        tracing::warn!(koid = %ko.koid.to_hex(), "a source registration does not decode; it is not served");
+    }
+    cfg
+}
+
+/// Every active registration with its record version, ordered by tenant and name.
+pub(crate) fn registrations(k: &Kernel) -> Vec<(SourceConfig, u64)> {
+    let kos = match k.scan_by_type(&system(None), SOURCE_REGISTRATION_TYPE) {
+        Ok(kos) => kos,
+        Err(e) => {
+            // shortcut: a store that can't be read serves the file's sources only; a caller sees
+            // "source not found" for a registered one until the store reads again
+            tracing::warn!(error = %e, "source registrations could not be read");
+            return Vec::new();
+        }
+    };
+    let mut out: Vec<(SourceConfig, u64)> = kos
+        .iter()
+        .filter_map(|ko| decode(ko).map(|c| (c, ko.version)))
+        .collect();
+    out.sort_by(|(a, _), (b, _)| (&a.tenant, &a.name).cmp(&(&b.tenant, &b.name)));
+    out
+}
+
+/// Every active registration, as sources.
+pub(crate) fn registered(k: &Kernel) -> Vec<SourceConfig> {
+    registrations(k).into_iter().map(|(c, _)| c).collect()
+}
+
+/// The registration record of `name` in `tenant`, active or removed.
+fn head(k: &Kernel, tenant: Option<&str>, name: &str) -> Result<Option<KnowledgeObject>, String> {
+    let koid = source_registration_koid(tenant, name);
+    match k.get(KnowledgeContext::from(system(tenant)), &koid) {
+        Ok(ko) => Ok(Some(ko)),
+        Err(KError::NotFound(_)) => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// How a source names its secret, as a reply or a list shows it: the reference, never the value.
+pub(crate) fn reference(s: &SourceConfig) -> String {
+    match &s.url_file {
+        Some(f) => format!("file:{f}"),
+        None => format!("env:{}", s.url_env),
+    }
+}
+
+fn in_file(tenant: Option<&str>, name: &str) -> bool {
+    from_file()
+        .iter()
+        .any(|s| s.name == name && s.tenant.as_deref() == tenant)
+}
+
+fn precondition(what: String) -> String {
+    format!("{FAILED_PRECONDITION}: {what}")
+}
+
+/// A value that looks like a connection string or a credential rather than a name.
+fn looks_secret(s: &str) -> bool {
+    let l = s.to_ascii_lowercase();
+    l.contains("://")
+        || !secrets_in(s).is_empty()
+        || [
+            "password=",
+            "passwd=",
+            "pwd=",
+            "secret=",
+            "token=",
+            "apikey=",
+            "api_key=",
+        ]
+        .iter()
+        .any(|k| l.contains(k))
+}
+
+/// Refuses a literal secret anywhere in the arguments, naming the field, never the value.
+fn refuse_literals(o: &serde_json::Map<String, J>) -> Result<(), String> {
+    fn any_secret(v: &J) -> bool {
+        match v {
+            J::String(s) => looks_secret(s),
+            J::Array(a) => a.iter().any(any_secret),
+            J::Object(m) => m.iter().any(|(k, v)| looks_secret(k) || any_secret(v)),
+            _ => false,
+        }
+    }
+    for (key, v) in o {
+        if IDENTITY_KEYS.contains(&key.as_str()) || key == "expected_version" {
+            continue;
+        }
+        if any_secret(v) {
+            let field = CONFIG_KEYS
+                .iter()
+                .find(|k| **k == key)
+                .copied()
+                .unwrap_or("an argument");
+            return Err(format!(
+                "{INVALID}{field} holds what looks like a connection string or credential; \
+                 name a secret by reference only (connection: env:NAME or file:/path)"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Refuses an argument the tool does not take, without echoing it.
+fn refuse_unknown(o: &serde_json::Map<String, J>, extra: &[&str]) -> Result<(), String> {
+    let known =
+        |k: &str| CONFIG_KEYS.contains(&k) || IDENTITY_KEYS.contains(&k) || extra.contains(&k);
+    if o.keys().any(|k| !known(k)) {
+        return Err(format!(
+            "{INVALID}unknown argument; a registration takes {}",
+            CONFIG_KEYS.join(", ")
+        ));
+    }
+    Ok(())
+}
+
+/// The allow-list entries that serve `tenant`: with `{tenant}` replaced for a tenant, the entries
+/// without it for the untenanted scope. A tenant name `fits` refuses yields no entry.
+fn entries_for(list: &[String], tenant: Option<&str>, fits: impl Fn(&str) -> bool) -> Vec<String> {
+    list.iter()
+        .filter_map(|e| match (tenant, e.contains("{tenant}")) {
+            (Some(t), true) if fits(t) => Some(e.replace("{tenant}", t)),
+            (None, false) => Some(e.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The secret reference `conn` as `(url_env, url_file)`, once it is inside the allow-list for
+/// `tenant`. The file is named by its canonical path. No error echoes the reference.
+fn parse_reference(
+    conn: &str,
+    tenant: Option<&str>,
+    policy: &RegistrationPolicy,
+) -> Result<(String, Option<String>), String> {
+    let not_allowed = |what: &str| {
+        Err(format!(
+            "{INVALID}connection: the {what} is not in the server's allow-list \
+             ([source_registration] for this scope)"
+        ))
+    };
+    if let Some(name) = conn.strip_prefix("env:") {
+        if !super::env_name_ok(name) {
+            return Err(format!(
+                "{INVALID}connection: env: must name an environment variable ([A-Za-z_][A-Za-z0-9_]*)"
+            ));
+        }
+        let word = |t: &str| t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        let ok = entries_for(&policy.env_prefixes, tenant, word)
+            .iter()
+            .any(|p| name.len() > p.len() && name.starts_with(p.as_str()));
+        return match ok {
+            true => Ok((name.to_string(), None)),
+            false => not_allowed("environment variable"),
+        };
+    }
+    if let Some(path) = conn.strip_prefix("file:") {
+        if !file_path_ok(path) {
+            return Err(format!(
+                "{INVALID}connection: file: must name an absolute path with no '.' or '..' part"
+            ));
+        }
+        let unreadable = || Err(format!("{INVALID}connection: the file can't be read"));
+        let Ok(canonical) = std::fs::canonicalize(path) else {
+            return unreadable();
+        };
+        let part = |t: &str| {
+            t != "."
+                && t != ".."
+                && t.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+        };
+        let inside = entries_for(&policy.file_dirs, tenant, part)
+            .iter()
+            .filter_map(|d| std::fs::canonicalize(d).ok())
+            .any(|d| canonical.starts_with(&d) && canonical != d);
+        if !inside {
+            return not_allowed("file");
+        }
+        match std::fs::metadata(&canonical) {
+            Ok(m) if m.is_file() && m.len() <= super::MAX_SECRET_FILE => {}
+            Ok(_) => {
+                return Err(format!(
+                    "{INVALID}connection: the file must be a regular file of at most {} bytes",
+                    super::MAX_SECRET_FILE
+                ))
+            }
+            Err(_) => return unreadable(),
+        }
+        return match canonical.to_str() {
+            Some(c) => Ok((String::new(), Some(c.to_string()))),
+            None => unreadable(),
+        };
+    }
+    Err(format!(
+        "{INVALID}connection must be a reference, env:NAME or file:/absolute/path; \
+         a literal connection string or secret is refused"
+    ))
+}
+
+fn kind_of(v: &J) -> Result<SourceKind, String> {
+    match v.as_str() {
+        Some("postgres") => Ok(SourceKind::Postgres),
+        Some("mongodb") => Ok(SourceKind::Mongodb),
+        Some("neo4j") => Ok(SourceKind::Neo4j),
+        Some("sqlite") => Ok(SourceKind::Sqlite),
+        Some("clickhouse") => Ok(SourceKind::Clickhouse),
+        _ => Err(format!(
+            "{INVALID}kind must be one of postgres, mongodb, neo4j, sqlite, clickhouse"
+        )),
+    }
+}
+
+fn names_map(
+    v: &J,
+    field: &str,
+) -> Result<std::collections::BTreeMap<String, Vec<String>>, String> {
+    let bad = || format!("{INVALID}{field} must map container names to lists of column names");
+    let mut out = std::collections::BTreeMap::new();
+    for (t, cols) in v.as_object().ok_or_else(bad)? {
+        let cols = cols
+            .as_array()
+            .ok_or_else(bad)?
+            .iter()
+            .map(|c| c.as_str().map(String::from).ok_or_else(bad))
+            .collect::<Result<Vec<_>, _>>()?;
+        out.insert(t.clone(), cols);
+    }
+    Ok(out)
+}
+
+/// The configuration the arguments describe, over `base` (a new registration's defaults, or the
+/// registration an update changes). Every type is checked here, so no parser error ever echoes a
+/// value; `validate` then checks the ranges and names, as for the server's file.
+fn config_from(
+    o: &serde_json::Map<String, J>,
+    mut cfg: SourceConfig,
+    policy: &RegistrationPolicy,
+) -> Result<SourceConfig, String> {
+    let int = |key: &str| -> Result<Option<u64>, String> {
+        match o.get(key) {
+            None | Some(J::Null) => Ok(None),
+            Some(v) => v
+                .as_u64()
+                .map(Some)
+                .ok_or_else(|| format!("{INVALID}{key} must be a positive integer")),
+        }
+    };
+    let small = |key: &str, v: u64| -> Result<u32, String> {
+        u32::try_from(v).map_err(|_| format!("{INVALID}{key} is out of range"))
+    };
+    if let Some(c) = o.get("connection").filter(|c| !c.is_null()) {
+        let c = c
+            .as_str()
+            .ok_or_else(|| format!("{INVALID}connection must be a string"))?;
+        (cfg.url_env, cfg.url_file) = parse_reference(c, cfg.tenant.as_deref(), policy)?;
+    }
+    match o.get("database") {
+        None => {}
+        Some(J::Null) => cfg.database = None,
+        Some(J::String(d)) => cfg.database = Some(d.clone()),
+        Some(_) => return Err(format!("{INVALID}database must be a string")),
+    }
+    if let Some(v) = int("sample_limit")? {
+        cfg.sample_limit = small("sample_limit", v)?;
+    }
+    if let Some(v) = int("max_containers")? {
+        cfg.max_containers = small("max_containers", v)?;
+    }
+    if let Some(v) = int("timeout_secs")? {
+        cfg.timeout_secs = v;
+    }
+    if let Some(v) = int("import_max_rows")? {
+        cfg.import_max_rows = v;
+    }
+    if let Some(v) = int("profile_max_bytes")? {
+        cfg.profile_max_bytes = v;
+    }
+    for (key, slot) in [("exclude", &mut cfg.exclude), ("reveal", &mut cfg.reveal)] {
+        if let Some(v) = o.get(key).filter(|v| !v.is_null()) {
+            *slot = names_map(v, key)?;
+        }
+    }
+    cfg.validate().map_err(|e| format!("{INVALID}{e}"))?;
+    Ok(cfg)
+}
+
+/// A new registration's starting point: the `[[sources]]` defaults.
+fn defaults(name: String, kind: SourceKind, tenant: Option<String>) -> SourceConfig {
+    SourceConfig {
+        name,
+        kind,
+        url_env: String::new(),
+        url_file: None,
+        database: None,
+        tenant,
+        sample_limit: super::d_sample(),
+        max_containers: super::d_containers(),
+        timeout_secs: super::d_timeout(),
+        import_max_rows: super::d_rows(),
+        profile_max_bytes: super::d_profile_bytes(),
+        exclude: Default::default(),
+        reveal: Default::default(),
+    }
+}
+
+/// The source's configuration as stored: everything but its tenant, which is the record's.
+fn stored_config(cfg: &SourceConfig) -> Result<String, String> {
+    serde_json::to_string(&SourceConfig {
+        tenant: None,
+        ..cfg.clone()
+    })
+    .map_err(|e| e.to_string())
+}
+
+fn fingerprint(config: &str) -> String {
+    Sha256::digest(config.as_bytes())
+        .iter()
+        .take(8)
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// Reads the source's schema once through its reference: the registration's connection test.
+/// The error is scrubbed of the connection string; nothing is stored either way.
+fn test_connection(cfg: &SourceConfig) -> Result<usize, String> {
+    let failed = |e: String| {
+        format!(
+            "source {}: connection test failed, nothing was stored: {e}",
+            cfg.name
+        )
+    };
+    let conn = cfg.connection().map_err(failed)?;
+    introspect_with(cfg, &conn, Mode::Schema)
+        .map(|m| m.containers.len())
+        .map_err(|e| scrub(&failed(e), &conn))
+}
+
+/// The caller as the registry's writer: its own name, in its tenant, acting as the admin the
+/// role gate already checked it is.
+fn actor(args: &J, tenant: Option<&str>) -> Result<Subject, String> {
+    let caller = crate::session::subject_of(args);
+    if !crate::session::platform_caller(args) {
+        return Err("capability denied: source registration requires the admin role".into());
+    }
+    Ok(Subject::scoped(
+        caller.name,
+        vec!["admin".to_string()],
+        tenant.map(String::from),
+    ))
+}
+
+fn write(
+    k: &Kernel,
+    who: &Subject,
+    cfg: &SourceConfig,
+    expected: u64,
+    state: &str,
+    op: &str,
+) -> Result<(u64, String), String> {
+    let config = stored_config(cfg)?;
+    let fp = fingerprint(&config);
+    let mut props = PropertyMap::new();
+    for (key, v) in [
+        ("name", cfg.name.as_str()),
+        ("kind", cfg.kind.as_str()),
+        ("connection", reference(cfg).as_str()),
+        ("config", config.as_str()),
+        ("state", state),
+        ("operation", op),
+        ("actor", who.name.as_str()),
+        ("fingerprint", fp.as_str()),
+    ] {
+        props.insert(key.into(), Value::Text(v.into()));
+    }
+    props.insert("schema_version".into(), Value::Int(1));
+    match k.write_source_registration(who, &cfg.name, expected, props) {
+        Ok(r) => Ok((r.version, fp)),
+        Err(KError::VersionConflict { .. }) if op == "register" => Err(precondition(format!(
+            "source {} is already registered in this scope; use source_update",
+            cfg.name
+        ))),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+fn audited(
+    db_path: &str,
+    args: &J,
+    op: &str,
+    result: Result<(J, String), String>,
+) -> Result<J, String> {
+    let name = args.get("name").and_then(J::as_str).unwrap_or("?");
+    let tenant = args.get("tenant").and_then(J::as_str).unwrap_or("-");
+    match result {
+        Ok((reply, detail)) => {
+            audit(
+                db_path,
+                args,
+                match op {
+                    "register" => "registered",
+                    "update" => "updated",
+                    _ => "removed",
+                },
+                &format!("op={op} source={name} tenant={tenant} {detail}"),
+            );
+            Ok(reply)
+        }
+        Err(e) => {
+            audit(
+                db_path,
+                args,
+                "error",
+                &format!(
+                    "op={op} source={name} tenant={tenant} reason={}",
+                    e.chars().take(60).collect::<String>()
+                ),
+            );
+            Err(e)
+        }
+    }
+}
+
+fn reply(cfg: &SourceConfig, version: u64, fp: &str) -> J {
+    json!({
+        "name": cfg.name,
+        "kind": cfg.kind.as_str(),
+        "tenant": cfg.tenant,
+        "connection": reference(cfg),
+        "version": version,
+        "fingerprint": fp,
+    })
+}
+
+/// `source_register` / `POST /api/v1/sources/register`.
+pub(crate) fn tool_source_register(k: &Kernel, args: &J, db_path: &str) -> Result<J, String> {
+    audited(db_path, args, "register", register(k, args))
+}
+
+fn register(k: &Kernel, args: &J) -> Result<(J, String), String> {
+    let o = args_obj(args)?;
+    refuse_unknown(o, &[])?;
+    refuse_literals(o)?;
+    let tenant = tenant_arg(o)?;
+    let who = actor(args, tenant.as_deref())?;
+    let name = super::name_arg(o.get("name"), "name")?;
+    let kind = kind_of(o.get("kind").unwrap_or(&J::Null))?;
+    if !o.get("connection").is_some_and(J::is_string) {
+        return Err(format!(
+            "{INVALID}connection is required (env:NAME or file:/path)"
+        ));
+    }
+    let cfg = config_from(
+        o,
+        defaults(name, kind, tenant.clone()),
+        &registration_policy(),
+    )?;
+    if in_file(tenant.as_deref(), &cfg.name) {
+        return Err(precondition(format!(
+            "source {} is configured in the server's file; change it there",
+            cfg.name
+        )));
+    }
+    let expected = match head(k, tenant.as_deref(), &cfg.name)? {
+        Some(h) if text(&h, "state") == Some(REMOVED) => h.version,
+        Some(_) => {
+            return Err(precondition(format!(
+                "source {} is already registered in this scope; use source_update",
+                cfg.name
+            )))
+        }
+        None => 0,
+    };
+    let containers = test_connection(&cfg)?;
+    let (version, fp) = write(k, &who, &cfg, expected, ACTIVE, "register")?;
+    let mut out = reply(&cfg, version, &fp);
+    out["tested"] = json!({"containers": containers});
+    let detail = format!(
+        "kind={} ref={} v={version} fp={fp}",
+        cfg.kind.as_str(),
+        if cfg.url_file.is_some() {
+            "file"
+        } else {
+            "env"
+        }
+    );
+    Ok((out, detail))
+}
+
+/// The active registration `name` in `tenant` and its record version; the server file's sources
+/// are not the tools' to change.
+fn current(k: &Kernel, tenant: Option<&str>, name: &str) -> Result<(SourceConfig, u64), String> {
+    if in_file(tenant, name) {
+        return Err(precondition(format!(
+            "source {name} is configured in the server's file; change it there"
+        )));
+    }
+    let h = head(k, tenant, name)?.ok_or_else(|| NOT_FOUND.to_string())?;
+    let cfg = decode(&h).ok_or_else(|| NOT_FOUND.to_string())?;
+    Ok((cfg, h.version))
+}
+
+/// `source_update` / `POST /api/v1/sources/update`: the fields given replace the stored ones; the
+/// changed configuration is checked and its connection tested again before it is stored.
+pub(crate) fn tool_source_update(k: &Kernel, args: &J, db_path: &str) -> Result<J, String> {
+    audited(db_path, args, "update", update(k, args))
+}
+
+fn update(k: &Kernel, args: &J) -> Result<(J, String), String> {
+    let o = args_obj(args)?;
+    refuse_unknown(o, &["expected_version"])?;
+    refuse_literals(o)?;
+    let tenant = tenant_arg(o)?;
+    let who = actor(args, tenant.as_deref())?;
+    let name = super::name_arg(o.get("name"), "name")?;
+    let (old, version) = current(k, tenant.as_deref(), &name)?;
+    match o.get("expected_version") {
+        None | Some(J::Null) => {}
+        Some(v) if v.as_u64() == Some(version) => {}
+        Some(v) if v.as_u64().is_some() => {
+            return Err(format!(
+                "expected_version conflict: source {name} is at version {version}"
+            ))
+        }
+        Some(_) => {
+            return Err(format!(
+                "{INVALID}expected_version must be a positive integer"
+            ))
+        }
+    }
+    if let Some(kind) = o.get("kind").filter(|k| !k.is_null()) {
+        if kind_of(kind)? != old.kind {
+            return Err(format!(
+                "{INVALID}kind can't change; remove the source and register it again"
+            ));
+        }
+    }
+    let cfg = config_from(o, old, &registration_policy())?;
+    let containers = test_connection(&cfg)?;
+    let (version, fp) = write(k, &who, &cfg, version, ACTIVE, "update")?;
+    let mut out = reply(&cfg, version, &fp);
+    out["tested"] = json!({"containers": containers});
+    let detail = format!(
+        "kind={} ref={} v={version} fp={fp}",
+        cfg.kind.as_str(),
+        if cfg.url_file.is_some() {
+            "file"
+        } else {
+            "env"
+        }
+    );
+    Ok((out, detail))
+}
+
+/// The classes of the scope's ontologies that map `name`. An ontology that can't be read refuses
+/// the removal: no one can say it does not map the source.
+fn mapped_by(k: &Kernel, tenant: Option<&str>, name: &str) -> Result<Vec<String>, String> {
+    use aikoql_kernel::knowledge::ontology::ONTOLOGY_TYPE;
+    let mut classes = std::collections::BTreeSet::new();
+    for ko in k
+        .scan_by_type(&system(None), ONTOLOGY_TYPE)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .filter(|ko| ko.metadata.tenant.as_deref() == tenant)
+    {
+        let def = aikoql_kernel::OntologyDef::from_ko(&ko).map_err(|_| {
+            precondition(format!(
+                "an ontology in this scope ({}) can't be read, so it can't be shown not to map source {name}",
+                ko.koid.to_hex()
+            ))
+        })?;
+        classes.extend(
+            def.mappings
+                .iter()
+                .filter(|m| m.source == name)
+                .map(|m| m.class.clone()),
+        );
+    }
+    Ok(classes.into_iter().collect())
+}
+
+/// `source_remove` / `POST /api/v1/sources/remove`: refused while an ontology of the scope maps
+/// the source. The recorded schema, profiles and imported objects stay; registering the name
+/// again carries on from them.
+pub(crate) fn tool_source_remove(k: &Kernel, args: &J, db_path: &str) -> Result<J, String> {
+    audited(db_path, args, "remove", remove(k, args))
+}
+
+fn remove(k: &Kernel, args: &J) -> Result<(J, String), String> {
+    let o = args_obj(args)?;
+    refuse_unknown(o, &[])?;
+    let tenant = tenant_arg(o)?;
+    let who = actor(args, tenant.as_deref())?;
+    let name = super::name_arg(o.get("name"), "name")?;
+    let (cfg, version) = current(k, tenant.as_deref(), &name)?;
+    // shortcut: an ontology published between this check and the write below can map a source
+    // that is then removed (single admin action, rare); its next save or drift check reports it
+    let classes = mapped_by(k, tenant.as_deref(), &name)?;
+    if !classes.is_empty() {
+        return Err(precondition(format!(
+            "source {name} is still mapped by {} (classes: {}); remove those mappings first",
+            if classes.len() == 1 {
+                "an ontology"
+            } else {
+                "ontologies"
+            },
+            classes.join(", ")
+        )));
+    }
+    let (version, fp) = write(k, &who, &cfg, version, REMOVED, "remove")?;
+    let out = json!({"removed": cfg.name, "tenant": cfg.tenant, "version": version});
+    Ok((out, format!("v={version} fp={fp}")))
+}

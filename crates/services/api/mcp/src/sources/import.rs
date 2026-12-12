@@ -542,7 +542,7 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
             ))
         }
     };
-    let src = find_source(&name, tenant.as_deref())?;
+    let src = find_source(k, &name, tenant.as_deref())?;
     let importer = match src.kind {
         SourceKind::Sqlite => "sqlite-importer",
         SourceKind::Postgres => "pg-importer",

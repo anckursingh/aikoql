@@ -19,7 +19,7 @@ pub(crate) enum Mode {
 
 /// Passwords hiding in a connection string: `password=…` pairs and the
 /// `user:password@` part of a URL, raw and percent-decoded.
-fn secrets_in(conn: &str) -> Vec<String> {
+pub(crate) fn secrets_in(conn: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let lower = conn.to_ascii_lowercase();
     let mut from = 0;
@@ -1626,6 +1626,7 @@ mod tests {
             name: name.into(),
             kind,
             url_env: "PATH".into(),
+            url_file: None,
             database: None,
             tenant: None,
             sample_limit: 100,

@@ -79,6 +79,9 @@ pub(crate) struct RuntimeConfig {
     /// `[[sources]]`: external databases Studio may introspect (names only —
     /// connection strings stay in the environment).
     pub sources: Vec<crate::sources::SourceConfig>,
+    /// `[source_registration]`: where a runtime-registered source may keep its secret (AIKOQL-001).
+    /// Empty (the default) refuses every runtime registration.
+    pub source_registration: crate::sources::RegistrationPolicy,
     pub metrics_addr: Option<String>,
     pub tcp_tokens: Vec<String>,
     /// `AIKOQL_TCP_TOKEN_FILE`, when it supplied the tokens: the server re-reads it while running (one token spec per line)
@@ -191,6 +194,7 @@ struct TomlConfig {
     ingestion: Option<aikoql_ingestion::ProcessingPolicy>,
     chat: Option<crate::chat::client::ChatConfig>,
     sources: Option<Vec<crate::sources::SourceConfig>>,
+    source_registration: Option<crate::sources::RegistrationPolicy>,
 }
 
 #[derive(Deserialize, Default)]
@@ -392,6 +396,7 @@ pub(crate) fn load(
         ingestion_policy: aikoql_ingestion::ProcessingPolicy::default(),
         chat: None,
         sources: Vec::new(),
+        source_registration: Default::default(),
         metrics_addr: None,
         tcp_tokens: Vec::new(),
         tcp_token_file: None,
@@ -488,6 +493,12 @@ pub(crate) fn load(
             crate::sources::validate_sources(&sources)
                 .map_err(|e| format!("config {path}: sources.{e}"))?;
             cfg.sources = sources;
+        }
+        if let Some(policy) = t.source_registration {
+            policy
+                .validate()
+                .map_err(|e| format!("config {path}: source_registration.{e}"))?;
+            cfg.source_registration = policy;
         }
         if let Some(a) = t.auth {
             if let Some(users) = a.users {
@@ -1608,6 +1619,39 @@ employee = ["salary", "ssn"]
             assert!(
                 load_t(&argv(&["aikoql", "--config", &p]), None, None).is_err(),
                 "should reject: {body}"
+            );
+        }
+    }
+
+    #[test]
+    fn source_registration_allow_list_parses_and_is_checked() {
+        assert_eq!(
+            load_bare(&argv(&["aikoql"])).unwrap().source_registration,
+            Default::default(),
+            "absent: every runtime registration is refused"
+        );
+        let ok = tmp_toml(
+            "[source_registration]\nenv_prefixes = [\"SRC_{tenant}_\", \"OPS_SRC_\"]\nfile_dirs = [\"/etc/aikoql/sources/{tenant}\"]\n",
+        );
+        let cfg = load_bare(&argv(&["aikoql", "--config", &ok])).unwrap();
+        assert_eq!(cfg.source_registration.env_prefixes.len(), 2);
+        assert_eq!(
+            cfg.source_registration.file_dirs,
+            ["/etc/aikoql/sources/{tenant}"]
+        );
+        for bad in [
+            "[source_registration]\nenv_prefixes = [\"\"]\n",
+            "[source_registration]\nenv_prefixes = [\"A\"]\n",
+            "[source_registration]\nenv_prefixes = [\"A B_\"]\n",
+            "[source_registration]\nfile_dirs = [\"relative/dir\"]\n",
+            "[source_registration]\nfile_dirs = [\"/\"]\n",
+            "[source_registration]\nfile_dirs = [\"/etc/../tmp\"]\n",
+            "[source_registration]\nfile_dir = [\"/etc\"]\n",
+        ] {
+            let p = tmp_toml(bad);
+            assert!(
+                load_bare(&argv(&["aikoql", "--config", &p])).is_err(),
+                "{bad}"
             );
         }
     }

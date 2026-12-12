@@ -6,6 +6,7 @@ pub(crate) mod import;
 pub(crate) mod introspect;
 pub(crate) mod ontology;
 pub(crate) mod proposals;
+pub(crate) mod registry;
 #[cfg(test)]
 mod registry_tests;
 pub(crate) mod resolve;
@@ -14,11 +15,11 @@ pub(crate) mod store;
 #[cfg(test)]
 pub(crate) mod testkit;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum SourceKind {
     Postgres,
@@ -65,14 +66,19 @@ pub(crate) fn container_of<'a>(source: &str, physical: &'a str) -> &'a str {
         .unwrap_or(physical)
 }
 
-/// One `[[sources]]` entry. The connection string is never in the file: `url_env`
-/// NAMES the environment variable that holds it (a path for SQLite).
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+/// One `[[sources]]` entry, or one runtime registration (AIKOQL-001). The connection string is
+/// never in the file or the store: `url_env` NAMES the environment variable that holds it (a path
+/// for SQLite), or `url_file` names the file that holds it. Exactly one of the two is set.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SourceConfig {
     pub name: String,
     pub kind: SourceKind,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub url_env: String,
+    /// The canonical path of a file holding the connection string.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url_file: Option<String>,
     pub database: Option<String>,
     pub tenant: Option<String>,
     #[serde(default = "d_sample")]
@@ -115,18 +121,18 @@ impl SourceConfig {
         {
             return bad("name must be 1-64 characters of [A-Za-z0-9_-]");
         }
-        let env_ok = self.url_env.len() <= 128
-            && self
-                .url_env
-                .chars()
-                .next()
-                .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-            && self
-                .url_env
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '_');
-        if !env_ok {
-            return bad("url_env must be an environment variable name ([A-Za-z_][A-Za-z0-9_]*)");
+        match (&self.url_file, self.url_env.is_empty()) {
+            (None, false) if !env_name_ok(&self.url_env) => {
+                return bad(
+                    "url_env must be an environment variable name ([A-Za-z_][A-Za-z0-9_]*)",
+                )
+            }
+            (None, false) => {}
+            (Some(f), true) if file_path_ok(f) => {}
+            (Some(_), true) => {
+                return bad("url_file must be an absolute path of at most 4096 characters, with no '.' or '..' part")
+            }
+            _ => return bad("set exactly one of url_env and url_file"),
         }
         match &self.database {
             Some(d) if !plain(d) => return bad("database must be 1-128 printable characters"),
@@ -160,6 +166,11 @@ impl SourceConfig {
             {
                 return bad(&format!("{what} names must be 1-128 printable characters"));
             }
+            if map.len() + map.values().map(Vec::len).sum::<usize>() > MAX_NAMES {
+                return bad(&format!(
+                    "{what} may name at most {MAX_NAMES} containers and columns"
+                ));
+            }
         }
         Ok(())
     }
@@ -175,6 +186,9 @@ impl SourceConfig {
         {
             return Ok(c.clone());
         }
+        if let Some(path) = &self.url_file {
+            return read_secret_file(&self.name, path);
+        }
         match std::env::var(&self.url_env) {
             Ok(v) if !v.trim().is_empty() => Ok(v),
             Ok(_) => Err(format!(
@@ -186,6 +200,55 @@ impl SourceConfig {
                 self.name, self.url_env
             )),
         }
+    }
+}
+
+/// At most this many container and column names in one `exclude` or `reveal` map.
+const MAX_NAMES: usize = 10_000;
+/// A secret file holds one connection string: at most this many bytes.
+const MAX_SECRET_FILE: u64 = 64 << 10;
+
+/// An environment variable name: `[A-Za-z_][A-Za-z0-9_]*`, at most 128 characters.
+pub(crate) fn env_name_ok(name: &str) -> bool {
+    name.len() <= 128
+        && name
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// An absolute path with no `.` or `..` part and no control character, at most 4096 characters.
+pub(crate) fn file_path_ok(path: &str) -> bool {
+    path.len() <= 4096
+        && !path.chars().any(char::is_control)
+        && std::path::Path::new(path).is_absolute()
+        && !path
+            .split(['/', '\\'])
+            .any(|part| part == "." || part == "..")
+}
+
+/// The connection string a secret file holds. The file must still be at the canonical path it
+/// was named by (a symlink put in its place since is refused), a regular file, and small. Errors
+/// name the path, never the content.
+fn read_secret_file(source: &str, path: &str) -> Result<String, String> {
+    let unreadable = || format!("source {source}: secret file {path} can't be read");
+    let canonical = std::fs::canonicalize(path).map_err(|_| unreadable())?;
+    if canonical.to_str() != Some(path) {
+        return Err(format!(
+            "source {source}: secret file {path} is not at its canonical path"
+        ));
+    }
+    let meta = std::fs::metadata(&canonical).map_err(|_| unreadable())?;
+    if !meta.is_file() || meta.len() > MAX_SECRET_FILE {
+        return Err(format!(
+            "source {source}: secret file {path} must be a regular file of at most {MAX_SECRET_FILE} bytes"
+        ));
+    }
+    let text = std::fs::read_to_string(&canonical).map_err(|_| unreadable())?;
+    match text.trim() {
+        "" => Err(format!("source {source}: secret file {path} is empty")),
+        t => Ok(t.to_string()),
     }
 }
 
@@ -216,18 +279,76 @@ static TEST_CONNS: std::sync::Mutex<std::collections::BTreeMap<String, String>> 
 #[cfg(test)]
 static TEST_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// The runtime-registration allow-list the tests run under (env-variable prefixes, secret-file
-/// directories). Set only inside `with_test_sources`, which serialises the tests that use it.
-#[cfg(test)]
-static TEST_POLICY: std::sync::Mutex<(Vec<String>, Vec<String>)> =
-    std::sync::Mutex::new((Vec::new(), Vec::new()));
+/// `[source_registration]`: where a runtime registration may keep its secret (AIKOQL-001).
+/// An entry holding `{tenant}` serves tenant registrations, the caller's tenant put in its place;
+/// an entry without it serves untenanted (operator) registrations only, so no tenant can name a
+/// secret another tenant or the operator keeps. Empty refuses every runtime registration.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RegistrationPolicy {
+    /// `env:NAME` is allowed when NAME starts with one of these (and is longer).
+    #[serde(default)]
+    pub env_prefixes: Vec<String>,
+    /// `file:PATH` is allowed when PATH, canonical, is inside one of these directories.
+    #[serde(default)]
+    pub file_dirs: Vec<String>,
+}
+
+impl RegistrationPolicy {
+    pub(crate) fn validate(&self) -> Result<(), String> {
+        for p in &self.env_prefixes {
+            if !env_name_ok(&p.replace("{tenant}", "T")) || p.replace("{tenant}", "").len() < 3 {
+                return Err(format!(
+                    "env_prefixes: {:?} must be an environment variable name prefix of at least 3 characters",
+                    p.chars().take(40).collect::<String>()
+                ));
+            }
+        }
+        for d in &self.file_dirs {
+            if !file_path_ok(&d.replace("{tenant}", "T")) || d.trim_end_matches('/').is_empty() {
+                return Err(format!(
+                    "file_dirs: {:?} must be an absolute directory path other than /",
+                    d.chars().take(80).collect::<String>()
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+static POLICY: OnceLock<RegistrationPolicy> = OnceLock::new();
+
+/// Set once at startup from the loaded configuration.
+pub(crate) fn install_registration_policy(p: &RegistrationPolicy) {
+    let _ = POLICY.set(p.clone());
+}
 
 #[cfg(test)]
+static TEST_POLICY: std::sync::Mutex<Option<RegistrationPolicy>> = std::sync::Mutex::new(None);
+
+/// The allow-list a test runs under; set only inside `with_test_sources`, which serialises the
+/// tests that use it. Both empty puts the server's own back.
+#[cfg(test)]
 pub(crate) fn set_test_registration_policy(env_prefixes: &[&str], file_dirs: &[&str]) {
-    *TEST_POLICY.lock().unwrap_or_else(|e| e.into_inner()) = (
-        env_prefixes.iter().map(|s| s.to_string()).collect(),
-        file_dirs.iter().map(|s| s.to_string()).collect(),
-    );
+    let p = RegistrationPolicy {
+        env_prefixes: env_prefixes.iter().map(|s| s.to_string()).collect(),
+        file_dirs: file_dirs.iter().map(|s| s.to_string()).collect(),
+    };
+    *TEST_POLICY.lock().unwrap_or_else(|e| e.into_inner()) =
+        (p != RegistrationPolicy::default()).then_some(p);
+}
+
+/// The allow-list runtime registrations are checked against.
+pub(crate) fn registration_policy() -> RegistrationPolicy {
+    #[cfg(test)]
+    if let Some(p) = TEST_POLICY
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+    {
+        return p;
+    }
+    POLICY.get().cloned().unwrap_or_default()
 }
 
 /// Run `f` with `sources` as the configured list; serialised across tests.
@@ -249,7 +370,8 @@ pub(crate) fn with_test_sources<R>(
     }
 }
 
-pub(crate) fn configured() -> Vec<SourceConfig> {
+/// The sources of the server's file.
+pub(crate) fn from_file() -> Vec<SourceConfig> {
     #[cfg(test)]
     if let Some(v) = TEST_SOURCES
         .lock()
@@ -259,6 +381,25 @@ pub(crate) fn configured() -> Vec<SourceConfig> {
         return v;
     }
     SOURCES.get().cloned().unwrap_or_default()
+}
+
+/// Every source: the server file's, then the runtime registrations read from the store now, so a
+/// registration is seen by the next call, on this node and on a replica, with no restart. A
+/// registration whose name the file also gives in its scope is left out: the file wins.
+pub(crate) fn configured(k: &crate::Kernel) -> Vec<SourceConfig> {
+    let mut all = from_file();
+    let taken: std::collections::BTreeSet<(Option<String>, String)> = all
+        .iter()
+        .map(|s| (s.tenant.clone(), s.name.clone()))
+        .collect();
+    for r in registry::registered(k) {
+        if taken.contains(&(r.tenant.clone(), r.name.clone())) {
+            tracing::warn!(source = %r.name, "a registered source has the name of one in the server file; the file's is used");
+            continue;
+        }
+        all.push(r);
+    }
+    all
 }
 
 /// Errors every `/api/v1/sources*` handler returns, and the HTTP status each maps to.
@@ -324,7 +465,10 @@ pub(crate) fn audit(db_path: &str, args: &crate::J, outcome: &str, detail: &str)
 pub(crate) fn status_for(msg: &str) -> Option<u16> {
     if msg == NOT_FOUND {
         Some(404)
-    } else if msg == STALE || msg.starts_with("expected_version conflict") {
+    } else if msg == STALE
+        || msg.starts_with("expected_version conflict")
+        || msg.starts_with(crate::error_codes::FAILED_PRECONDITION)
+    {
         Some(409)
     } else if msg.starts_with(INVALID) || msg.starts_with(NOTHING) || msg.contains(NO_SCHEMA) {
         Some(400)
@@ -338,8 +482,12 @@ pub(crate) fn status_for(msg: &str) -> Option<u16> {
 /// A source by name, visible only to the tenant it belongs to (a global source
 /// to a request with no tenant). "Not found" is the same for a missing source
 /// and another tenant's: existence is not leaked.
-pub(crate) fn find_source(name: &str, tenant: Option<&str>) -> Result<SourceConfig, String> {
-    configured()
+pub(crate) fn find_source(
+    k: &crate::Kernel,
+    name: &str,
+    tenant: Option<&str>,
+) -> Result<SourceConfig, String> {
+    configured(k)
         .into_iter()
         .find(|s| s.name == name && s.tenant.as_deref() == tenant)
         .ok_or_else(|| "source not found".to_string())
@@ -411,6 +559,7 @@ mod config_tests {
             name: name.into(),
             kind,
             url_env: "PATH".into(),
+            url_file: None,
             database: None,
             tenant: None,
             sample_limit: d_sample(),
@@ -624,6 +773,58 @@ orders = ["total", "status"]
         }
     }
 
+    /// Exactly one of url_env and url_file; a file is named by an absolute path with no `.` or
+    /// `..` part, and its content (the connection string) is never in an error.
+    #[test]
+    fn a_secret_file_reference_is_checked_and_read_without_echoing_it() {
+        let base = src("a", SourceKind::Sqlite);
+        let file = |f: &str| SourceConfig {
+            url_env: String::new(),
+            url_file: Some(f.into()),
+            ..base.clone()
+        };
+        let dir = testkit::tmp_db("url-file");
+        let secret = dir.with_file_name("conn.url");
+        std::fs::write(&secret, "  /data/CANARY-file/db.sqlite\n").unwrap();
+        let canonical = std::fs::canonicalize(&secret).unwrap();
+        let canonical = canonical.to_str().unwrap();
+        let ok = file(canonical);
+        assert!(ok.validate().is_ok());
+        assert_eq!(ok.connection().unwrap(), "/data/CANARY-file/db.sqlite");
+        for (what, bad) in [
+            (
+                "both",
+                SourceConfig {
+                    url_file: Some(canonical.into()),
+                    ..base.clone()
+                },
+            ),
+            (
+                "neither",
+                SourceConfig {
+                    url_env: String::new(),
+                    ..base.clone()
+                },
+            ),
+            ("relative", file("conn.url")),
+            ("dot-dot", file("/etc/../etc/passwd")),
+            ("dot", file("/etc/./passwd")),
+            ("control", file("/etc/pass\nwd")),
+            ("long", file(&format!("/{}", "x".repeat(4100)))),
+        ] {
+            assert!(bad.validate().is_err(), "{what}");
+        }
+        std::fs::write(&secret, "").unwrap();
+        let e = ok.connection().unwrap_err();
+        assert!(e.contains("empty"), "{e}");
+        std::fs::write(&secret, "x".repeat(70_000)).unwrap();
+        let e = ok.connection().unwrap_err();
+        assert!(e.contains("at most"), "{e}");
+        std::fs::remove_file(&secret).unwrap();
+        let e = ok.connection().unwrap_err();
+        assert!(e.contains("can't be read") && !e.contains("CANARY"), "{e}");
+    }
+
     #[test]
     fn duplicate_names_are_rejected() {
         let list = vec![src("a", SourceKind::Sqlite), src("a", SourceKind::Postgres)];
@@ -638,6 +839,7 @@ orders = ["total", "status"]
         assert_eq!(s.connection().unwrap(), std::env::var("PATH").unwrap());
         let missing = SourceConfig {
             url_env: "AIKOQL_SOURCES_TEST_NEVER_SET".into(),
+            url_file: None,
             ..s
         };
         let e = missing.connection().unwrap_err();
@@ -656,12 +858,13 @@ orders = ["total", "status"]
             },
             src("shared", SourceKind::Sqlite),
         ];
+        let k = testkit::kernel();
         with_test_sources(list, vec![], || {
-            assert_eq!(find_source("crm", Some("acme")).unwrap().name, "crm");
-            assert_eq!(find_source("shared", None).unwrap().name, "shared");
-            let other = find_source("crm", Some("globex")).unwrap_err();
-            let none = find_source("crm", None).unwrap_err();
-            let missing = find_source("nope", Some("acme")).unwrap_err();
+            assert_eq!(find_source(&k, "crm", Some("acme")).unwrap().name, "crm");
+            assert_eq!(find_source(&k, "shared", None).unwrap().name, "shared");
+            let other = find_source(&k, "crm", Some("globex")).unwrap_err();
+            let none = find_source(&k, "crm", None).unwrap_err();
+            let missing = find_source(&k, "nope", Some("acme")).unwrap_err();
             assert_eq!(other, none);
             assert_eq!(
                 other.replace("crm", "X"),
@@ -669,7 +872,7 @@ orders = ["total", "status"]
                 "same wording for absent and foreign"
             );
             assert!(
-                find_source("shared", Some("acme")).is_err(),
+                find_source(&k, "shared", Some("acme")).is_err(),
                 "a tenant request cannot use a global source"
             );
         });
