@@ -338,3 +338,108 @@ fn consolidation_leaves_discovery_records_alone() {
     }
     let _ = (a, b);
 }
+
+/// A recall that surfaced a governed record (an ontology and the records its publication
+/// stores) counts an access to it like any other. The decay job's salience refresh must leave
+/// those records alone: the kernel refuses to version them outside publication, and one refusal
+/// must not end the job for every other memory.
+#[test]
+fn decay_leaves_governed_records_alone() {
+    let k = open("governed");
+    let admin = KnowledgeContext::new(subject());
+    let p = k
+        .publish_ontology(knowledge::governance::Publication::direct(
+            subject(),
+            None,
+            0,
+            Metadata {
+                type_name: knowledge::ontology::ONTOLOGY_TYPE.into(),
+                tenant: None,
+                schema_version: 1,
+                tags: vec![],
+            },
+            OntologyDef {
+                namespace: "ag13".into(),
+                version: "1".into(),
+                classes: [(
+                    "Thing".to_string(),
+                    ClassDef {
+                        name: "Thing".into(),
+                        ..Default::default()
+                    },
+                )]
+                .into(),
+                ..Default::default()
+            }
+            .to_property_map(),
+        ))
+        .unwrap();
+    let governed = [p.koid, p.impact, p.decision, p.active];
+    let before: Vec<KnowledgeObject> = governed
+        .iter()
+        .map(|id| k.get(admin.clone(), id).unwrap())
+        .collect();
+    let memory = memory(&k, "shared", Origin::Agent("ag13".into()));
+    k.record_access(&governed);
+    k.record_access(std::slice::from_ref(&memory));
+    decay(&k, &subject(), SESSION_TTL_MS, DEMOTE_BELOW).expect("decay runs to the end");
+    for b in before {
+        assert_eq!(k.get(admin.clone(), &b.koid).unwrap(), b, "left as it was");
+    }
+    let m = k.get(admin.clone(), &memory).unwrap();
+    assert!(
+        m.extensions.contains_key(KnowledgeObject::EXT_SALIENCE),
+        "the ordinary memory's salience was refreshed"
+    );
+}
+
+/// Two publications store near-identical decisions and impact reports (they differ in the
+/// ontology they name). Consolidation must not try to merge governed records: the kernel
+/// refuses it, and that refusal would end the run for every other type.
+#[test]
+fn consolidation_leaves_governed_records_alone() {
+    let k = open("governed-merge");
+    let admin = KnowledgeContext::new(subject());
+    let mut governed = Vec::new();
+    for ns in ["alpha", "beta"] {
+        let p = k
+            .publish_ontology(knowledge::governance::Publication::direct(
+                subject(),
+                None,
+                0,
+                Metadata {
+                    type_name: knowledge::ontology::ONTOLOGY_TYPE.into(),
+                    tenant: None,
+                    schema_version: 1,
+                    tags: vec![],
+                },
+                OntologyDef {
+                    namespace: ns.into(),
+                    version: "1".into(),
+                    classes: [(
+                        "Thing".to_string(),
+                        ClassDef {
+                            name: "Thing".into(),
+                            ..Default::default()
+                        },
+                    )]
+                    .into(),
+                    ..Default::default()
+                }
+                .to_property_map(),
+            ))
+            .unwrap();
+        governed.extend([p.koid, p.impact, p.decision, p.active]);
+    }
+    let before: Vec<KnowledgeObject> = governed
+        .iter()
+        .map(|id| k.get(admin.clone(), id).unwrap())
+        .collect();
+    note(&k, "the build uses cargo nextest", "x");
+    note(&k, "the build uses cargo nextest", "x");
+    let merged = consolidate(&k, &subject(), THRESHOLD).expect("consolidation runs to the end");
+    assert_eq!(merged.len(), 1, "the ordinary duplicates still merge");
+    for b in before {
+        assert_eq!(k.get(admin.clone(), &b.koid).unwrap(), b, "left as it was");
+    }
+}

@@ -466,6 +466,86 @@ mod tests {
         assert_eq!(o.version, 1, "an Ontology definition was re-versioned");
     }
 
+    /// Every governed record (the ontology, and the impact report, decision and active-version
+    /// record its publication stores with it) is skipped up front, at catch-up and live: the
+    /// provider is never asked for one, none is re-versioned, and the live loop's watermark moves
+    /// past their events (a refused write-back would stall it and print at every start).
+    #[test]
+    fn semantic_engine_skips_every_governed_record() {
+        use aikoql_kernel::knowledge::governance::is_governed_type;
+        let k = mk();
+        let subj = Subject::with_roles("admin", &["admin"]);
+        // published before the engine starts: the catch-up meets it
+        remember_body(&k, &subj, "Ontology", "before the start");
+        let provider = Arc::new(RecordingProvider::new());
+        let engine = Arc::new(SemanticEngine::new(provider.clone()));
+        let sched = Scheduler::new();
+        sched.register(engine.clone());
+        sched.start_all(&k).unwrap();
+        assert!(
+            provider.requested().is_empty(),
+            "the catch-up asked the provider for a governed record"
+        );
+        // published while it runs: the live loop meets it, then an ordinary entry after it
+        let p = aikoql_kernel::knowledge::governance::Publication::direct(
+            subj.clone(),
+            None,
+            0,
+            Metadata {
+                type_name: aikoql_kernel::knowledge::ontology::ONTOLOGY_TYPE.into(),
+                tenant: None,
+                schema_version: 1,
+                tags: vec![],
+            },
+            aikoql_kernel::OntologyDef {
+                namespace: "live".into(),
+                version: "1".into(),
+                classes: [(
+                    "Thing".to_string(),
+                    aikoql_kernel::ClassDef {
+                        name: "Thing".into(),
+                        ..Default::default()
+                    },
+                )]
+                .into(),
+                ..Default::default()
+            }
+            .to_property_map(),
+        );
+        k.publish_ontology(p).unwrap();
+        let fact = remember_body(&k, &subj, "fact", "after the publication");
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while engine.water() < k.journal_head().unwrap().0 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the live loop stalled at {} of {}",
+                engine.water(),
+                k.journal_head().unwrap().0
+            );
+            std::thread::yield_now();
+        }
+        sched.shutdown_all();
+        assert_eq!(k.get(&subj, &fact).unwrap().version, 2, "control: it ran");
+        assert_eq!(
+            provider.requested().len(),
+            1,
+            "only the ordinary entry cost an embedding"
+        );
+        let mut seen = 0;
+        for ty in k.list_types().unwrap() {
+            if !is_governed_type(&ty) {
+                continue;
+            }
+            for ko in k.scan_by_type(&subj, &ty).unwrap() {
+                seen += 1;
+                assert_eq!(ko.version, 1, "{ty} was re-versioned");
+                assert!(ko.semantic.is_none(), "{ty} was embedded");
+            }
+        }
+        // two publications × (ontology, impact, decision, active-version record)
+        assert_eq!(seen, 8, "every governed record was checked");
+    }
+
     // ---- AG-23b2: per-collection model bindings drive enrichment ----
 
     /// Records the model hints the engine passes to the provider, and echoes

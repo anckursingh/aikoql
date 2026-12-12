@@ -1490,6 +1490,131 @@ mod tests {
         let _ = std::fs::remove_dir_all(&db);
     }
 
+    /// The embedder runs on a live server: after it has caught up with a publication, the version
+    /// GET reports is the version a save must name. Enrichment never versions a governed record
+    /// (the ontology, its impact report, its decision, its active-version record, a
+    /// certification), while an ordinary object still gets its vector.
+    #[test]
+    fn an_ontology_saves_after_the_embedder_has_caught_up() {
+        use aikoql_scheduler::SchedulerJob;
+        let _serial = crate::http::ontology_serial();
+        let (k, db) = m3_kernel("governed-embed");
+        let engine = std::sync::Arc::new(aikoql_semantic::SemanticEngine::new(
+            std::sync::Arc::new(aikoql_semantic::EmbeddingEnricher::new(
+                std::sync::Arc::new(aikoql_semantic::MockEmbeddingProvider::with_dim(8)),
+                "mock-8",
+            )),
+        ));
+        let sched = crate::Scheduler::new();
+        sched.register(engine.clone());
+        sched.start_all(&k).expect("the embedder starts");
+        // the live loop handles events in journal order and its own write-backs are events too:
+        // once its watermark reaches the journal head, everything committed so far is handled
+        let caught_up = || {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            loop {
+                let head = k.journal_head().expect("journal head").0;
+                if engine.water() >= head {
+                    return;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the embedder never caught up: water {} < head {head}",
+                    engine.water()
+                );
+                std::thread::yield_now();
+            }
+        };
+        let (status, body) = m3_call(
+            &k,
+            &db,
+            "POST",
+            "/api/v1/ontology",
+            serde_json::json!({"definition": m3_def("shop", "A")}),
+        );
+        assert_eq!(status, "200 OK", "{body}");
+        let (status, body) = m3_call(
+            &k,
+            &db,
+            "POST",
+            "/api/v1/ontology/certify",
+            serde_json::json!({"section": "classes", "element": "A", "kind": "certify",
+                               "level": "gold", "valid_for_days": 30}),
+        );
+        assert_eq!(status, "200 OK", "{body}");
+        let (status, body) = m3_call(
+            &k,
+            &db,
+            "POST",
+            "/api/v1/remember",
+            serde_json::json!({"type_name": "Note", "properties": {"body": "an ordinary note"}}),
+        );
+        assert_eq!(status, "200 OK", "{body}");
+        let note =
+            crate::KOID::from_hex(body["data"]["koid"].as_str().expect("koid")).expect("a koid");
+        caught_up();
+
+        let (status, body) = m3_call(&k, &db, "GET", "/api/v1/ontology", serde_json::json!({}));
+        assert_eq!(status, "200 OK", "{body}");
+        let version = body["data"]["version"].as_u64().expect("a version");
+        let mut def = m3_def("shop", "A");
+        def["classes"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({"name": "B"}));
+        let (status, body) = m3_call(
+            &k,
+            &db,
+            "POST",
+            "/api/v1/ontology",
+            serde_json::json!({"definition": def, "expected_version": version}),
+        );
+        assert_eq!(
+            status, "200 OK",
+            "a save naming GET's version {version}: {body}"
+        );
+        caught_up();
+        let (status, body) = m3_call(&k, &db, "GET", "/api/v1/ontology", serde_json::json!({}));
+        assert_eq!(status, "200 OK", "{body}");
+        assert_eq!(
+            body["data"]["version"].as_u64(),
+            Some(version + 1),
+            "{body}"
+        );
+        let admin = crate::Subject::with_roles("admin", &["admin"]);
+        let ordinary = k.get(&admin, &note).expect("the note");
+        assert!(
+            ordinary.semantic.is_some(),
+            "an ordinary object gets its vector"
+        );
+        // only publication versions them: the ontology and its active-version record moved once
+        // per save; each save stored a new impact report and decision; one certification
+        for (ty, count, version) in [
+            (crate::ONTOLOGY_TYPE, 1, 2),
+            (
+                aikoql_kernel::knowledge::governance::ACTIVE_ONTOLOGY_TYPE,
+                1,
+                2,
+            ),
+            (aikoql_kernel::knowledge::governance::IMPACT_TYPE, 2, 1),
+            (aikoql_kernel::knowledge::governance::DECISION_TYPE, 2, 1),
+            (
+                aikoql_kernel::knowledge::governance::CERTIFICATION_TYPE,
+                1,
+                1,
+            ),
+        ] {
+            let kos = k.scan_by_type(&admin, ty).expect("scan");
+            assert_eq!(kos.len(), count, "{ty}");
+            for ko in kos {
+                assert_eq!(ko.version, version, "{ty} was re-versioned");
+                assert!(ko.semantic.is_none(), "{ty} was enriched");
+            }
+        }
+        sched.shutdown_all();
+        m3_cleanup(k, db);
+    }
+
     /// Every route that changes the ontology or records a governance decision is a write the
     /// viewer gate closes; reading history and certifications is not.
     #[test]
