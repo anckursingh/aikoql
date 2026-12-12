@@ -34,6 +34,18 @@ impl EncryptedStore {
     pub fn key_bytes(&self) -> [u8; 32] {
         self.key
     }
+
+    fn decrypt_rows(&self, rows: Vec<(Vec<u8>, Vec<u8>)>) -> KResult<Vec<(Vec<u8>, Vec<u8>)>> {
+        let mut out = Vec::with_capacity(rows.len());
+        for (k, v) in rows {
+            let plaintext = self
+                .crypto
+                .decrypt(&self.key, &v, &k)
+                .map_err(|e| crate::knowledge::kom::KError::Store(format!("decrypt: {}", e)))?;
+            out.push((k, plaintext));
+        }
+        Ok(out)
+    }
 }
 
 impl StorageEngine for EncryptedStore {
@@ -51,30 +63,22 @@ impl StorageEngine for EncryptedStore {
     }
 
     fn scan(&self, prefix: &[u8]) -> KResult<Vec<(Vec<u8>, Vec<u8>)>> {
-        let rows = self.inner.scan(prefix)?;
-        let mut out = Vec::with_capacity(rows.len());
-        for (k, v) in rows {
-            let plaintext = self
-                .crypto
-                .decrypt(&self.key, &v, &k)
-                .map_err(|e| crate::knowledge::kom::KError::Store(format!("decrypt: {}", e)))?;
-            out.push((k, plaintext));
-        }
-        Ok(out)
+        self.decrypt_rows(self.inner.scan(prefix)?)
     }
 
     /// AG-21 — forward the seek (keys are plaintext; values decrypt as in scan).
     fn scan_from(&self, prefix: &[u8], start: &[u8]) -> KResult<Vec<(Vec<u8>, Vec<u8>)>> {
-        let rows = self.inner.scan_from(prefix, start)?;
-        let mut out = Vec::with_capacity(rows.len());
-        for (k, v) in rows {
-            let plaintext = self
-                .crypto
-                .decrypt(&self.key, &v, &k)
-                .map_err(|e| crate::knowledge::kom::KError::Store(format!("decrypt: {}", e)))?;
-            out.push((k, plaintext));
-        }
-        Ok(out)
+        self.decrypt_rows(self.inner.scan_from(prefix, start)?)
+    }
+
+    /// Forward the page: only its rows are read and decrypted.
+    fn scan_page(
+        &self,
+        prefix: &[u8],
+        after: Option<&[u8]>,
+        limit: usize,
+    ) -> KResult<Vec<(Vec<u8>, Vec<u8>)>> {
+        self.decrypt_rows(self.inner.scan_page(prefix, after, limit)?)
     }
 
     fn write_batch(&self, batch: &WriteBatch) -> KResult<()> {

@@ -203,6 +203,22 @@ impl StorageEngine for MemoryEngine {
             .map(|(k, v)| (k.clone(), v.clone())))
     }
 
+    /// A seek past `after`, then at most `limit` rows: the map is never walked further.
+    fn scan_page(
+        &self,
+        prefix: &[u8],
+        after: Option<&[u8]>,
+        limit: usize,
+    ) -> KResult<Vec<(Vec<u8>, Vec<u8>)>> {
+        let start = after.map_or_else(|| prefix.to_vec(), successor);
+        let m = self.map.read().map_err(|_| poisoned())?;
+        Ok(m.range(start.as_slice().max(prefix).to_vec()..)
+            .take_while(|(k, _)| k.starts_with(prefix))
+            .take(limit)
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect())
+    }
+
     fn write_batch(&self, batch: &WriteBatch) -> KResult<()> {
         // Single write lock => atomic application; no failure modes mid-apply.
         let mut m = self.map.write().map_err(|_| poisoned())?;

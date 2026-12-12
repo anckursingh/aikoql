@@ -95,13 +95,13 @@ evidence = "comp001_physical_type_index_answers_in_one_probe"
 
 [[claim]]
 file = "crates/kernel/src/storage/repository.rs"
-line = 753
+line = 791
 text = "/// P4-M4 — bounded predecessor lookup (TDD-KERNEL-002): the newest"
 evidence = "ker002_version_count_sweep_latency_cell"
 
 [[claim]]
 file = "crates/kernel/src/storage/repository.rs"
-line = 933
+line = 971
 text = "/// the first seq past `after_seq` — no whole-journal scan, bounded by"
 evidence = "ker003_event_replay_cell"
 
@@ -341,31 +341,31 @@ evidence = "m42_batch_sweep_cells"
 
 [[claim]]
 file = "crates/storage/aikoql-v2/src/db.rs"
-line = 2419
+line = 2467
 text = "// authoritative backlog (O(flushed), never O(all segments))."
 evidence = "lba002_authoritative_counters_match_scan_l0_after_every_change"
 
 [[claim]]
 file = "crates/storage/aikoql-v2/src/db.rs"
-line = 3068
+line = 3116
 text = "// P5-M40 — recompute the authoritative backlog (O(segments) once per"
 evidence = "lba002_authoritative_counters_match_scan_l0_after_every_change"
 
 [[claim]]
 file = "crates/storage/aikoql-v2/src/db.rs"
-line = 3133
+line = 3181
 text = "/// write trigger reads the authoritative State counters in O(1) — this"
 evidence = "lba001_write_trigger_never_rescans_l0"
 
 [[claim]]
 file = "crates/storage/aikoql-v2/src/db.rs"
-line = 3491
+line = 3539
 text = "/// The committer: drain the queue into groups bounded by the caps and"
 evidence = "group_commit_coalesces_batches_into_one_fsync"
 
 [[claim]]
 file = "crates/storage/aikoql-v2/src/db.rs"
-line = 3512
+line = 3560
 text = "// O(g²) fold (P1-02), the seqs buffer is cleared and reused (P1-03)."
 evidence = "per_group_allocations_drop_with_the_hoisted_seqs_buffer"
 
@@ -873,3 +873,9 @@ file = "crates/kernel/tests/metric_plan.rs"
 line = 893
 text = "// ---- C9 adversarial: a question's lists are bounded before any lookup ----"
 evidence = "a_question_with_more_dimensions_or_filters_than_the_cap_is_invalid_before_any_lookup"
+
+[[claim]]
+file = "crates/storage/aikoql-v2/src/db.rs"
+line = 2152
+text = "/// so a page's work is bounded by its rows plus the tombstones it skips,"
+evidence = "sp001_a_page_decodes_no_row_past_its_limit"

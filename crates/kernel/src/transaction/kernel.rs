@@ -5649,6 +5649,19 @@ impl Kernel {
         self.repo.scan_type(type_name)
     }
 
+    /// One page of the type index of `type_name`, unfiltered: at most
+    /// `limit` entries after `after` (the previous page's `last`). A reader
+    /// that must not pay for the whole index (every tenant's objects) walks
+    /// it page by page and stops on an empty page.
+    pub fn type_koids_page(
+        &self,
+        type_name: &str,
+        after: Option<&[u8]>,
+        limit: usize,
+    ) -> KResult<crate::storage::repository::TypePage> {
+        self.repo.scan_type_page(type_name, after, limit)
+    }
+
     /// Resolve a koid slice into readable KOs with the SAME per-object
     /// filtering as `scan_by_type_filtered` (payload type re-check, Deleted
     /// skip, ACL) — the one place the read filters live (P5-M4, ND-04).

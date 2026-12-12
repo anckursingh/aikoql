@@ -9,7 +9,7 @@ use crate::knowledge::codec::encode_value;
 use crate::knowledge::definitions::SemanticRef;
 use crate::knowledge::definitions::{Aggregation, MetricDef, PeriodValue};
 use crate::knowledge::governance::policy_digest;
-use crate::knowledge::kom::{Direction, KnowledgeObject, PropertyMap, KOID};
+use crate::knowledge::kom::{Direction, KnowledgeObject, PropertyMap, KOID, KOID_LEN};
 use crate::knowledge::metric::{CmpOp, Literal, MetricExpr};
 use crate::knowledge::metric_eval::{
     bucket, bucket_start, local_day, next_bucket, parse_date, prepare, prepare_derived, EvalEnv,
@@ -72,7 +72,8 @@ impl Limits {
                 (Some(a), Some(b)) => Some(a.min(b)),
                 (a, b) => a.or(b),
             },
-            max_index_entries: self.max_index_entries.min(asked.max_index_entries),
+            // not the question's: a cap the caller could lower would measure other tenants
+            max_index_entries: self.max_index_entries,
         }
     }
 }
@@ -210,7 +211,9 @@ impl ExecError {
 
     /// The answerability findings this error stands for: a refusal's own, and
     /// `evidence_insufficient` for a budget the question needed more than. Budgets charge only
-    /// rows the caller may read, so the finding says nothing about anyone else's data.
+    /// rows the caller may read, so the finding says nothing about anyone else's data. The cap on
+    /// index entries examined counts every tenant's entries: it is no budget of the caller's and
+    /// has no finding.
     pub fn findings(&self) -> Vec<Finding> {
         let budget = match self {
             ExecError::Refused(f) => return f.clone(),
@@ -530,6 +533,7 @@ pub fn run(
         bytes: 0,
         peak: 0,
         targets: HashMap::new(),
+        examined: 0,
     };
 
     // rate tables every part reads, read once
@@ -547,12 +551,9 @@ pub fn run(
             let mut rows = Vec::new();
             let mut ids = Vec::new();
             for c in base.containers.get(class).into_iter().flatten() {
-                // shortcut: the type index is read whole (KOID_LEN bytes per object of the type, every
-                // tenant's included) before any limit applies; it cannot be charged to the caller without
-                // leaking other tenants' counts. Upgrade when the storage engines get a scan_from with a limit
-                let koids = k.type_koids(c).map_err(ExecError::Kernel)?;
-                for chunk in koids.chunks(CHUNK) {
-                    for held in r.read_chunk(base, c, chunk)? {
+                let mut walk = Walk::default();
+                while let Some(page) = r.page(base, c, &mut walk)? {
+                    for held in page {
                         r.hold(props_size(&held.props))?;
                         ids.push(held.id);
                         rows.push(held.props);
@@ -729,12 +730,9 @@ impl Exec<'_> {
         // join targets it cached stay held for the rest of the query
         let mut row_bytes = 0usize;
         for c in base.containers.get(&base.grain).into_iter().flatten() {
-            // shortcut: the type index is read whole (KOID_LEN bytes per object of the type, every
-            // tenant's included) before any limit applies; it cannot be charged to the caller without
-            // leaking other tenants' counts. Upgrade when the storage engines get a scan_from with a limit
-            let koids = self.r.k.type_koids(c).map_err(ExecError::Kernel)?;
-            for chunk in koids.chunks(CHUNK) {
-                for held in self.r.read_chunk(base, c, chunk)? {
+            let mut walk = Walk::default();
+            while let Some(page) = self.r.page(base, c, &mut walk)? {
+                for held in page {
                     let row = self.r.join(base, held)?;
                     // a row the question's filters or window drop is never grouped or held
                     if !session.keeps(&row).map_err(ExecError::Eval)? {
@@ -857,12 +855,9 @@ impl Exec<'_> {
         let mut by_entity: BTreeMap<Vec<u8>, Vec<(i64, Option<Instant>, usize)>> = BTreeMap::new();
         let mut row_bytes = 0usize;
         for c in base.containers.get(&base.grain).into_iter().flatten() {
-            // shortcut: the type index is read whole (KOID_LEN bytes per object of the type, every
-            // tenant's included) before any limit applies; it cannot be charged to the caller without
-            // leaking other tenants' counts. Upgrade when the storage engines get a scan_from with a limit
-            let koids = self.r.k.type_koids(c).map_err(ExecError::Kernel)?;
-            for chunk in koids.chunks(CHUNK) {
-                for held in self.r.read_chunk(base, c, chunk)? {
+            let mut walk = Walk::default();
+            while let Some(page) = self.r.page(base, c, &mut walk)? {
+                for held in page {
                     let row = self.r.join(base, held)?;
                     if !session.keeps(&row).map_err(ExecError::Eval)? {
                         continue;
@@ -1018,8 +1013,16 @@ fn once_each(warnings: Vec<EvalWarning>) -> Vec<EvalWarning> {
     out
 }
 
-/// Objects read from the store at a time: what is held past a limit is one chunk at most.
+/// Type-index entries read from the store at a time: what is held past a limit is one page at
+/// most.
 const CHUNK: usize = 256;
+
+/// Where a walk of one type index stands: the cursor after the last page, and whether it ended.
+#[derive(Default)]
+struct Walk {
+    after: Option<Vec<u8>>,
+    done: bool,
+}
 
 /// The bytes a row's values take, as stored.
 fn props_size(p: &PropertyMap) -> usize {
@@ -1112,6 +1115,8 @@ struct Reader<'a> {
     peak: usize,
     /// Join targets already read, by class and object: each is read once per query.
     targets: HashMap<(String, KOID), Option<Held>>,
+    /// Type-index entries examined, every tenant's included, against `max_index_entries`.
+    examined: usize,
 }
 
 impl Reader<'_> {
@@ -1140,6 +1145,41 @@ impl Reader<'_> {
     /// `n` bytes are no longer held.
     fn release(&mut self, n: usize) {
         self.bytes = self.bytes.saturating_sub(n);
+    }
+
+    /// The readable rows of the next page of container `c`'s type index; none once it ends. The
+    /// deadline is checked before each page, the page is held while it is read, and a page that
+    /// takes the entries examined past the server's cap refuses, saying nothing of how many.
+    fn page(
+        &mut self,
+        base: &BasePlan,
+        c: &str,
+        walk: &mut Walk,
+    ) -> Result<Option<Vec<Held>>, ExecError> {
+        if walk.done {
+            return Ok(None);
+        }
+        self.timer.check(self.limits.deadline_ms)?;
+        // one entry past the cap is enough to know it is passed
+        let room = self.limits.max_index_entries.saturating_sub(self.examined);
+        let page = self
+            .k
+            .type_koids_page(c, walk.after.as_deref(), CHUNK.min(room.saturating_add(1)))
+            .map_err(ExecError::Kernel)?;
+        self.examined = self.examined.saturating_add(page.examined);
+        if self.examined > self.limits.max_index_entries {
+            return Err(ExecError::IndexEntries);
+        }
+        let Some(last) = page.last else {
+            walk.done = true;
+            return Ok(None);
+        };
+        let size = page.koids.len() * KOID_LEN + last.len();
+        walk.after = Some(last);
+        self.hold(size)?;
+        let rows = self.read_chunk(base, c, &page.koids);
+        self.release(size);
+        rows.map(Some)
     }
 
     /// The readable rows of container `c` among `chunk`, in the caller's tenant. Only rows the

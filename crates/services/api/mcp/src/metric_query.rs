@@ -139,6 +139,10 @@ fn message(e: &ExecError) -> String {
         }
         ExecError::SemiAdditiveEntity { at } => format!("a row has no {at}"),
         ExecError::Unsupported(m) => m.to_string(),
+        // the cap counts every tenant's objects: the message names no count and no tenant
+        ExecError::IndexEntries => {
+            "the question would examine more stored objects than this server allows".into()
+        }
         ExecError::Eval(e) => e.to_string(),
         // the kernel's own error may name what the caller does not see
         _ => "the query could not be run".into(),

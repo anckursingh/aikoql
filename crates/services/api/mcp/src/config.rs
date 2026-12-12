@@ -262,6 +262,7 @@ struct TomlMetricQuery {
     max_groups: Option<u64>,
     max_bytes: Option<u64>,
     deadline_ms: Option<u64>,
+    max_index_entries: Option<u64>,
 }
 
 #[derive(Deserialize, Default)]
@@ -546,6 +547,9 @@ pub(crate) fn load(
             }
             if let Some(n) = positive(m.deadline_ms, "deadline_ms")? {
                 l.deadline_ms = Some(n);
+            }
+            if let Some(n) = positive(m.max_index_entries, "max_index_entries")? {
+                l.max_index_entries = size(n);
             }
         }
         if let Some(r) = t.rate_limit {

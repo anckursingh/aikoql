@@ -69,6 +69,7 @@ results, not errors: the call succeeds and `outcome` says what happened.
 | semi_additive_tie | failed | two rows of one entity share the latest time of a period |
 | semi_additive_entity_missing | failed | a row of a semi-additive metric has no entity |
 | fan_out | failed | a row holds several edges of a join: it would be counted twice |
+| scan_limit | failed | the question would examine more stored objects than the server's `[metric_query] max_index_entries` allows; the cap counts every tenant's objects, so the answer names no count, and a question cannot lower it |
 | stored_value_invalid | failed | a stored value does not fit its declared type |
 | overflow | failed | a result does not fit its type |
 | unknown_time_zone | failed | the metric's zone is not in the zone database |
