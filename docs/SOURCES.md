@@ -214,7 +214,8 @@ adds them to the metrics scrape (`aikoql_source_discoveries_total{mode}`, `aikoq
      ciphertext, as plaintext, through publication. Each gets one new version, an impact report that marks its
      dependents unknown, a decision, and a moved active-version record. It decodes every record before it
      writes anything, and refuses the whole run if one does not decode. A re-run republishes only what is
-     left.
+     left. An ontology that was forgotten before the upgrade is left as it is: it gets no publication, and
+     its fields stay readable under the key generation the roll keeps.
   3. Then `aikoql key roll-deks` as usual. Until the migration has run, the roll refuses, names the command,
      and swaps no key. Earlier versions of a migrated ontology keep their ciphertext under the old keys. The
      roll keeps the previous key generation, so they stay recoverable. A second, distinct roll (one that
