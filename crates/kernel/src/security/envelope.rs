@@ -205,6 +205,26 @@ impl Envelope {
         Ok(out)
     }
 
+    /// The tenant's current DEK if it has one: never mints (a lookup over tenant-supplied names
+    /// must not create keys the next roll would persist).
+    pub fn existing_key(&self, tenant: &str) -> Option<[u8; 32]> {
+        // justified: RwLock poison is unrecoverable
+        self.deks.read().unwrap().get(tenant).copied()
+    }
+
+    /// AG-31 — how many retired generations are kept (the most any tenant holds). A generation is
+    /// never retired: the journal keeps every version, so history may reference any of them.
+    pub fn retired_generations(&self) -> usize {
+        // justified: RwLock poison is unrecoverable
+        self.prev_deks
+            .read()
+            .unwrap()
+            .values()
+            .map(Vec::len)
+            .max()
+            .unwrap_or(0)
+    }
+
     /// AG-31 — the most recently retired generation's DEK for `tenant`, if any.
     pub fn prev_key(&self, tenant: &str) -> Option<[u8; 32]> {
         self.prev_keys(tenant).first().copied()

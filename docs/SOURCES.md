@@ -220,7 +220,14 @@ adds them to the metrics scrape (`aikoql_source_discoveries_total{mode}`, `aikoq
      and swaps no key. Earlier versions of a migrated ontology keep their ciphertext under the old keys. The
      roll keeps every retired key generation, so they stay recoverable. Every later roll is a new rotation:
      it mints another generation and moves every encrypted field again; a roll that stopped part-way is
-     resumed by the next run under the same generation.
+     resumed by the next run under the same generation. No generation is ever retired: history keeps every
+     version, so it may need any of them; the roll's output counts them as `generations_kept`.
+  What counts as legacy ciphertext: a value of a governed record that an existing key really opens (the
+  record's tenant, then the default key a tenant-less caller used). A value that only looks like ciphertext
+  is plaintext and blocks nothing; both commands list such values by id as `unopened`. Only legacy
+  ontologies hold up the roll. Another governed type with legacy ciphertext (a release before governed
+  writes accepted any type name) is never republished: it stays readable by id under
+  `[encryption.legacy_decrypt]`, is listed as `legacy_kept`, and blocks nothing.
   Scans and history (`GET /api/v1/ontology` among them) serve records as stored and never decrypt them. Until
   the migration has run, read a legacy ontology by id.
 

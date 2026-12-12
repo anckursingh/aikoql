@@ -344,10 +344,15 @@ pub(crate) fn dispatch(args: &[String], subcmd: Option<&str>, subcmd_idx: Option
                     eprintln!("{e}");
                     std::process::exit(1);
                 });
-                match crate::engine::roll_deks(db, &cfg.encryption) {
-                    Ok(n) => println!(
+                match crate::engine::roll_deks(db, &cfg.encryption)
+                    .and_then(|n| Ok((n, crate::engine::key_report(db, &cfg.encryption)?)))
+                {
+                    Ok((n, report)) => println!(
                         "{}",
-                        serde_json::json!({"rolled": true, "objects": n, "db": db})
+                        serde_json::json!({"rolled": true, "objects": n, "db": db,
+                            "generations_kept": report["generations_kept"],
+                            "legacy_kept": report["legacy_kept"],
+                            "unopened": report["unopened"]})
                     ),
                     Err(e) => {
                         eprintln!("key roll-deks: {e}");
@@ -362,10 +367,14 @@ pub(crate) fn dispatch(args: &[String], subcmd: Option<&str>, subcmd_idx: Option
                     eprintln!("{e}");
                     std::process::exit(1);
                 });
-                match crate::engine::migrate_governed(db, &cfg.encryption) {
-                    Ok(n) => println!(
+                match crate::engine::migrate_governed(db, &cfg.encryption)
+                    .and_then(|n| Ok((n, crate::engine::key_report(db, &cfg.encryption)?)))
+                {
+                    Ok((n, report)) => println!(
                         "{}",
-                        serde_json::json!({"migrated": true, "ontologies": n, "db": db})
+                        serde_json::json!({"migrated": true, "ontologies": n, "db": db,
+                            "legacy_kept": report["legacy_kept"],
+                            "unopened": report["unopened"]})
                     ),
                     Err(e) => {
                         eprintln!("key migrate-governed: {e}");
@@ -414,6 +423,13 @@ pub(crate) fn dispatch(args: &[String], subcmd: Option<&str>, subcmd_idx: Option
                 eprintln!(
                     "field under them (one committed version per object). Stop the server first."
                 );
+                eprintln!(
+                    "Every run is a new rotation; a run after one that stopped part-way resumes"
+                );
+                eprintln!(
+                    "it. No key generation is ever retired: history keeps every version, so it"
+                );
+                eprintln!("may need any of them (the report counts them as generations_kept).");
                 eprintln!(
                     "migrate-governed republishes, through publication, the ontologies saved"
                 );

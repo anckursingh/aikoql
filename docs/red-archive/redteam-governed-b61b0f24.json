@@ -1,0 +1,9 @@
+{
+  "id": "redteam-governed-b61b0f24",
+  "pre_fix_commit": "f7f837451d41e9d4170016f1f0b020f09886027a",
+  "command": "bash -o pipefail -c cargo test -j 2 -p aikoql --test redteam_governed_kernel 2>&1 | tail -60",
+  "captured_at": "2026-12-12T16:30:02Z",
+  "captured_head": "f7f837451d41e9d4170016f1f0b020f09886027a",
+  "exit_code": 101,
+  "note": "The red team's attacks at b61b0f24 (report evidence/governed-embeddings/redteam-b61b0f24.md): rt01/rt02/rt15 a published or deployed plaintext Bytes value starting 0x01 blocked every tenant's migration and roll; rt03 a legacy aikoql:decision had no upgrade path; rt04 a legacy ontology under the default key for a tenant could not migrate; rt08 the kernel took a policy on a governed type and the roll versioned a governed tombstone. GREEN: detection opens each value with an existing key (record tenant, then default; current and every retired generation; never minting), only legacy ontologies count toward the roll, other governed legacy records and unopened values are reported per record, the migration decrypts exactly what detection opened, the legacy read leg uses the same opener, set_encryption_policy refuses governed types, and the roll walk skips tombstones and governed records. Setup-only edits to the red-team files: Db::legacy and the CLI's legacy writer install the v0.5.2 policy through the new test hook set_pre_governance_policy; rt08 also asserts the refusal, then installs through the hook; rt09 installs through the hook; the Secret policy calls unwrap the new Result. decay_refreshes_a_tenant_record passed at RED (no regression: the job's subject holds admin, which R9/T-66/T-55 let through)."
+}

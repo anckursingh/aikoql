@@ -92,8 +92,8 @@ fn open(db: &Path, key_path: &Path) -> Kernel {
 fn legacy_db(root: &Path) -> (PathBuf, KOID) {
     let db = root.join("db");
     let k = open(&db, &root.join("db.key"));
-    k.set_encryption_policy(ONTOLOGY_TYPE, EncryptionPolicy::new(["version"]));
-    k.set_encryption_policy("Secret", EncryptionPolicy::new(["pin"]));
+    k.set_pre_governance_policy(ONTOLOGY_TYPE, EncryptionPolicy::new(["version"]));
+    k.set_pre_governance_policy("Secret", EncryptionPolicy::new(["pin"]));
     let legacy = k.clone_handle().with_ungoverned_ontology_writes(true);
     let mut d = OntologyDef {
         namespace: "shop".into(),

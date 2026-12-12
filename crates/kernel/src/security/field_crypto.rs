@@ -219,6 +219,26 @@ impl FieldCrypto {
         Ok(count)
     }
 
+    /// `bytes` as field `field`'s plaintext under an existing key of the candidate tenants (the
+    /// current generation, then every retired one), never minting a key. None unless a real field
+    /// envelope authenticates: a value that merely starts like ciphertext opens nothing.
+    pub fn open_field(&self, tenants: &[&str], field: &str, bytes: &[u8]) -> Option<Value> {
+        if bytes.first() != Some(&0x01) {
+            return None;
+        }
+        tenants.iter().find_map(|t| {
+            self.envelope
+                .existing_key(t)
+                .into_iter()
+                .chain(self.envelope.prev_keys(t))
+                .find_map(|dek| {
+                    let key = hkdf::domain_sep(&dek, DOMAIN_FIELD);
+                    let plain = self.crypto.decrypt(&key, bytes, field.as_bytes()).ok()?;
+                    bytes_to_value(&plain)
+                })
+        })
+    }
+
     /// AG-31 DEK roll — move fields from any retired generation to the
     /// current one. Idempotent: fields already under the current generation
     /// are left alone (verified by decrypting them), so a re-run after a

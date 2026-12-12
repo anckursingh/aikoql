@@ -595,7 +595,8 @@ fn decay_reads_no_encrypted_field() {
         Value::Bytes(vec![0x01, 0xde, 0xad, 0xbe, 0xef]),
     );
     let damaged = k.remember(req).unwrap().koid;
-    k.set_encryption_policy("Secret", EncryptionPolicy::new(["pin"]));
+    k.set_encryption_policy("Secret", EncryptionPolicy::new(["pin"]))
+        .unwrap();
     assert!(
         k.get(KnowledgeContext::new(subject()), &damaged).is_err(),
         "control: a read of its fields fails"
@@ -648,7 +649,13 @@ fn decay_refreshes_a_tenant_record() {
     req.properties
         .insert("scope".into(), Value::Text("shared".into()));
     let koid = k.remember(req).unwrap().koid;
-    let before = k.scan_heads().unwrap().into_iter().find(|h| h.0 == koid).unwrap().1;
+    let before = k
+        .scan_heads()
+        .unwrap()
+        .into_iter()
+        .find(|h| h.0 == koid)
+        .unwrap()
+        .1;
     k.record_access(std::slice::from_ref(&koid));
     assert_eq!(
         decay(&k, &subject(), SESSION_TTL_MS, DEMOTE_BELOW).unwrap(),
@@ -658,6 +665,12 @@ fn decay_refreshes_a_tenant_record() {
         },
         "the tenant's count is applied, not skipped"
     );
-    let after = k.scan_heads().unwrap().into_iter().find(|h| h.0 == koid).unwrap().1;
+    let after = k
+        .scan_heads()
+        .unwrap()
+        .into_iter()
+        .find(|h| h.0 == koid)
+        .unwrap()
+        .1;
     assert_eq!(after, before + 1, "its salience was refreshed");
 }

@@ -68,15 +68,16 @@ impl Db {
     /// The v0.5.2 shape: an ordinary policy on the governed type, plain writes allowed.
     fn legacy(&self, ty: &str, fields: &[&str]) -> Kernel {
         let k = self.open();
-        k.set_encryption_policy(ty, EncryptionPolicy::new(fields.iter().copied()));
-        k.set_encryption_policy("Secret", EncryptionPolicy::new(["pin"]));
+        k.set_pre_governance_policy(ty, EncryptionPolicy::new(fields.iter().copied()));
+        k.set_pre_governance_policy("Secret", EncryptionPolicy::new(["pin"]));
         k.with_ungoverned_ontology_writes(true)
     }
 
     /// The upgraded server: ordinary policies only, decrypt-only for the governed type.
     fn upgraded(&self, legacy: &[(&str, &[&str])]) -> Kernel {
         let k = self.open();
-        k.set_encryption_policy("Secret", EncryptionPolicy::new(["pin"]));
+        k.set_encryption_policy("Secret", EncryptionPolicy::new(["pin"]))
+            .unwrap();
         for (ty, fields) in legacy {
             k.set_legacy_decrypt_policy(ty, EncryptionPolicy::new(fields.iter().copied()))
                 .unwrap();
@@ -563,7 +564,13 @@ fn rt08_the_kernel_refuses_or_ignores_a_policy_on_a_governed_type() {
     drop(legacy);
     // a kernel embedder installs the policy the loader refuses
     let k = db.upgraded(&[]);
-    k.set_encryption_policy(ONTOLOGY_TYPE, EncryptionPolicy::new(["version"]));
+    assert!(
+        k.set_encryption_policy(ONTOLOGY_TYPE, EncryptionPolicy::new(["version"]))
+            .is_err(),
+        "the kernel refuses a policy on a governed type"
+    );
+    // and were one installed anyway, the walk still leaves the governed tombstone alone
+    k.set_pre_governance_policy(ONTOLOGY_TYPE, EncryptionPolicy::new(["version"]));
     let v = head_version(&k, &ont.koid);
     let rolled = k.roll_field_deks();
     assert_eq!(
@@ -579,7 +586,7 @@ fn rt08_the_kernel_refuses_or_ignores_a_policy_on_a_governed_type() {
 fn rt09_publication_never_encrypts_even_with_a_kernel_policy() {
     let db = Db::new("rt09");
     let k = db.upgraded(&[(ONTOLOGY_TYPE, &["version"])]);
-    k.set_encryption_policy(ONTOLOGY_TYPE, EncryptionPolicy::new(["version"]));
+    k.set_pre_governance_policy(ONTOLOGY_TYPE, EncryptionPolicy::new(["version"]));
     let p = publish(&k, Some("acme"), "shop");
     let raw = k.raw_object_at(&p.koid, k.snapshot_now()).unwrap().unwrap();
     assert_eq!(

@@ -113,7 +113,7 @@ pub(crate) fn open_kernel_with_ring(
     ));
     let kernel = open(store)?.with_field_encryption(crypto, envelope)?;
     for (type_name, fields) in &enc.policies {
-        kernel.set_encryption_policy(type_name, EncryptionPolicy::new(fields.clone()));
+        kernel.set_encryption_policy(type_name, EncryptionPolicy::new(fields.clone()))?;
     }
     for (type_name, fields) in &enc.legacy_decrypt {
         kernel.set_legacy_decrypt_policy(type_name, EncryptionPolicy::new(fields.clone()))?;
@@ -176,6 +176,21 @@ pub(crate) fn roll_deks(db_path: &str, enc: &RuntimeEncryption) -> KResult<usize
     }
     let (kernel, _admin, _ring) = open_kernel_with_ring(db_path, enc, false, None)?;
     kernel.roll_field_deks()
+}
+
+/// What a key command leaves behind, for its report (offline, read-only): how many retired key
+/// generations are kept (none is ever retired: history may reference any of them), the governed
+/// records other than ontologies that keep legacy ciphertext, and the values that start like
+/// ciphertext but that no retained key opens (hex ids only).
+pub(crate) fn key_report(db_path: &str, enc: &RuntimeEncryption) -> KResult<serde_json::Value> {
+    let (kernel, _admin, _ring) = open_kernel_with_ring(db_path, enc, false, None)?;
+    let left = kernel.legacy_ciphertext()?;
+    let hex = |ids: &[aikoql_kernel::KOID]| ids.iter().map(|k| k.to_hex()).collect::<Vec<_>>();
+    Ok(serde_json::json!({
+        "generations_kept": kernel.field_envelope().map_or(0, |e| e.retired_generations()),
+        "legacy_kept": hex(&left.other),
+        "unopened": hex(&left.unopened),
+    }))
 }
 
 /// Republish every governed record that still holds field ciphertext from before governed
@@ -675,13 +690,13 @@ mod tests {
     /// encrypted their `version` field, and two ordinary secrets. Returns the ontologies' ids.
     fn legacy_db(dir: &str) -> Vec<(aikoql_kernel::KOID, Option<&'static str>)> {
         use aikoql_kernel::{Metadata, RememberRequest, Subject, Value};
-        let mut old = secret_enc(dir);
-        old.policies.insert(
-            aikoql_kernel::knowledge::ontology::ONTOLOGY_TYPE.to_string(),
-            vec!["version".to_string()],
-        );
+        let old = secret_enc(dir);
         TEMP_PATHS.with(|t| t.borrow_mut().paths.push(old.key_path.clone().into()));
         let (k, _) = super::open_kernel(dir, &old, false, None).unwrap();
+        k.set_pre_governance_policy(
+            aikoql_kernel::knowledge::ontology::ONTOLOGY_TYPE,
+            super::EncryptionPolicy::new(["version"]),
+        );
         let legacy = k.clone_handle().with_ungoverned_ontology_writes(true);
         let mut out = Vec::new();
         for (tenant, ns) in LEGACY_NS {
@@ -1033,12 +1048,11 @@ mod tests {
         let (gone, gone_tenant) = legacy[1];
         {
             // the old release forgot ontologies like any record: a tombstone keeping its fields
-            let mut old = secret_enc(&dir);
-            old.policies.insert(
-                aikoql_kernel::knowledge::ontology::ONTOLOGY_TYPE.to_string(),
-                vec!["version".to_string()],
+            let (k, _) = super::open_kernel(&dir, &secret_enc(&dir), false, None).unwrap();
+            k.set_pre_governance_policy(
+                aikoql_kernel::knowledge::ontology::ONTOLOGY_TYPE,
+                super::EncryptionPolicy::new(["version"]),
             );
-            let (k, _) = super::open_kernel(&dir, &old, false, None).unwrap();
             let mut alice = Subject::with_roles("alice", &["admin"]);
             if let Some(t) = gone_tenant {
                 alice = alice.in_tenant(t);
@@ -1152,6 +1166,88 @@ mod tests {
 
     /// A roll stopped part-way (a crash) is resumed by the next run under the same generation,
     /// migrating only what is left; the run after a completed roll is a new rotation.
+    /// No roll loses data: a legacy ontology forgotten before the upgrade, then the migration,
+    /// two rolls, a KEK rotation and a restart — every stored version of every legacy ontology,
+    /// the tombstone included, still opens under a kept generation.
+    #[test]
+    fn kr017_two_rolls_after_the_upgrade_keep_every_version_and_tombstone_readable() {
+        use aikoql_kernel::security::crypto::{Aes256Gcm, Crypto};
+        use aikoql_kernel::{ForgetMode, Subject, Value};
+        use std::sync::Arc;
+        let _guard = ENV_LOCK.lock().unwrap();
+        let _serial = crate::http::ontology_serial();
+        let dir = scratch("kr017");
+        let legacy = legacy_db(&dir);
+        let (gone, gone_tenant) = legacy[1];
+        {
+            let (k, _) = super::open_kernel(&dir, &secret_enc(&dir), false, None).unwrap();
+            k.set_pre_governance_policy(
+                aikoql_kernel::knowledge::ontology::ONTOLOGY_TYPE,
+                super::EncryptionPolicy::new(["version"]),
+            );
+            let mut alice = Subject::with_roles("alice", &["admin"]);
+            if let Some(t) = gone_tenant {
+                alice = alice.in_tenant(t);
+            }
+            k.clone_handle()
+                .with_ungoverned_ontology_writes(true)
+                .forget(alice, &gone, ForgetMode::Tombstone, None, None)
+                .unwrap();
+        }
+        let enc = loaded_enc(&dir, true);
+        assert_eq!(super::migrate_governed(&dir, &enc).unwrap(), 1);
+        assert_eq!(super::roll_deks(&dir, &enc).unwrap(), 2, "the two secrets");
+        assert_eq!(super::roll_deks(&dir, &enc).unwrap(), 2, "and again");
+        super::rotate_keys(&dir, &enc).unwrap();
+
+        let (k, _) = super::open_kernel(&dir, &enc, false, None).unwrap();
+        let fc = aikoql_kernel::security::FieldCrypto::new(
+            Arc::new(Crypto::new(Box::new(Aes256Gcm::new()))),
+            k.field_envelope().unwrap(),
+        );
+        let admin = Subject::with_roles("system", &["admin"]).internal();
+        let mut opened = 0;
+        for (koid, tenant) in &legacy {
+            let mut versions: Vec<_> = k
+                .history(admin.clone(), koid)
+                .unwrap()
+                .into_iter()
+                .map(|(_, ko)| ko)
+                .collect();
+            // the tombstone is the head: history does not list it
+            let (_, _, ts, _) = k
+                .scan_heads()
+                .unwrap()
+                .into_iter()
+                .find(|(id, ..)| id == koid)
+                .unwrap();
+            versions.push(k.raw_object_at(koid, ts).unwrap().unwrap());
+            for ko in versions {
+                let tenants: Vec<&str> = match tenant {
+                    Some(t) => vec![t, "default"],
+                    None => vec!["default"],
+                };
+                match ko.properties.get("version") {
+                    Some(Value::Bytes(b)) => {
+                        assert_eq!(
+                            fc.open_field(&tenants, "version", b),
+                            Some(Value::Text("7".into())),
+                            "version {} of {koid:?} no longer opens",
+                            ko.version
+                        );
+                        opened += 1;
+                    }
+                    Some(Value::Text(t)) => assert_eq!(t, "7"),
+                    other => panic!("version {} of {koid:?}: {other:?}", ko.version),
+                }
+            }
+        }
+        assert!(
+            opened >= 3,
+            "v1 of each ontology and the tombstone hold ciphertext: {opened}"
+        );
+    }
+
     #[test]
     fn kr016_an_unfinished_roll_resumes_and_a_finished_one_rotates_again() {
         let dir = scratch("kr016");
