@@ -11,7 +11,7 @@
 //!   class, property and kind, never by its value.
 
 use crate::knowledge::decimal::{Decimal, DecimalError, DecimalSum};
-use crate::knowledge::definitions::{MetricDef, OnEmpty};
+use crate::knowledge::definitions::{MetricDef, OnEmpty, SemanticRef};
 use crate::knowledge::diagnostics::Severity;
 use crate::knowledge::kom::{PropertyMap, Value};
 use crate::knowledge::metric::{AggFunc, ArithOp, CmpOp, Kind, Literal, MetricExpr, SemType};
@@ -76,9 +76,9 @@ pub enum EvalError {
     /// `date`, the converted row's local date.
     RateOn {
         table: String,
-        from: String,
-        to: String,
-        rate_type: Option<String>,
+        from: Box<str>,
+        to: Box<str>,
+        rate_type: Option<Box<str>>,
         date: String,
         problem: &'static str,
     },
@@ -237,6 +237,12 @@ impl Prepared<'_> {
             types: &self.types,
             env,
             zone: m.time.as_ref().map(|t| t.timezone.as_str()),
+            time: m.time.as_ref().and_then(|t| match &t.time {
+                SemanticRef::Property { class, property } => {
+                    Some((class.as_str(), property.as_str()))
+                }
+                _ => None,
+            }),
             rates: HashMap::new(),
             warnings: Vec::new(),
         };
@@ -289,6 +295,53 @@ fn row_code(at: Scope, class: String, property: String) -> Result<String, EvalEr
     }
 }
 
+/// table, from, to, rate type, and the row's (local day, instant): an instant bound can fall
+/// inside a day, so two rows of one day may take different rates.
+type RateKey = (
+    String,
+    String,
+    String,
+    Option<String>,
+    Option<(i64, Option<i64>)>,
+);
+
+/// An end of a rate's interval: a date (read in the metric's zone) or an instant.
+enum Bound {
+    Day(i64),
+    Instant(i64),
+}
+
+/// When a converted row happened: its local day, and its instant when it has one.
+#[derive(Clone, Copy)]
+struct When {
+    day: i64,
+    secs: Option<i64>,
+}
+
+impl When {
+    /// At or after `b`; `None` when a date-only row meets an instant bound, which has no answer.
+    fn at_or_after(&self, b: &Bound) -> Option<bool> {
+        match b {
+            Bound::Day(d) => Some(self.day >= *d),
+            Bound::Instant(s) => self.secs.map(|t| t >= *s),
+        }
+    }
+}
+
+/// A rate bound as stored: `YYYY-MM-DD` text is a date, RFC 3339 text an instant.
+fn bound(v: Option<&Value>) -> Option<Bound> {
+    let Some(Value::Text(t)) = v else {
+        return None;
+    };
+    if let Some(d) = parse_date(t) {
+        return Some(Bound::Day(d));
+    }
+    match decode(&Value::Text(t.clone()), &Kind::Timestamp)? {
+        MetricValue::Timestamp(i) => Some(Bound::Instant(i.secs)),
+        _ => None,
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Scope<'r> {
     Row(&'r MetricRow),
@@ -298,10 +351,12 @@ enum Scope<'r> {
 struct Ev<'e> {
     types: &'e HashMap<usize, SemType>,
     env: &'e EvalEnv<'e>,
-    /// The metric's time zone, for `time_bucket`.
+    /// The metric's time zone, for `time_bucket` and dated rates.
     zone: Option<&'e str>,
-    /// Rates already looked up, by (table, from, to).
-    rates: HashMap<(String, String, String), Decimal>,
+    /// `(class, property)` of the metric's time, for a dated rate.
+    time: Option<(&'e str, &'e str)>,
+    /// Rates already looked up, by (table, from, to, rate type, local day of a dated rate).
+    rates: HashMap<RateKey, Decimal>,
     warnings: Vec<EvalWarning>,
 }
 
@@ -609,8 +664,16 @@ impl Ev<'_> {
                 }, MetricExpr::Literal {
                     value: Literal::Text(table),
                     ..
-                }],
+                }, rest @ ..],
             ) => {
+                let rate_type = match rest {
+                    [] => None,
+                    [MetricExpr::Literal {
+                        value: Literal::Text(k),
+                        ..
+                    }] => Some(k.as_str()),
+                    _ => return Err(EvalError::NotChecked("convert_currency".into())),
+                };
                 let t = self.ty(amount)?;
                 let v = self.eval(amount, at)?;
                 if v == MetricValue::Null {
@@ -628,7 +691,7 @@ impl Ev<'_> {
                 if from == *to {
                     return Ok(v);
                 }
-                let r = self.rate(table, &from, to)?;
+                let r = self.rate(table, &from, to, rate_type, at)?;
                 match v {
                     MetricValue::Float(f) => float(f * r.to_f64()),
                     v => {
@@ -647,13 +710,38 @@ impl Ev<'_> {
         }
     }
 
-    /// The one rate from `from` to `to` in `table` (R6): never an inverse, never through a
-    /// third currency.
-    fn rate(&mut self, table: &str, from: &str, to: &str) -> Result<Decimal, EvalError> {
-        let key = (table.to_string(), from.to_string(), to.to_string());
-        if let Some(r) = self.rates.get(&key) {
-            return Ok(*r);
+    /// The converted row's time: the metric's time property, as a local day in its zone.
+    fn row_time(&self, at: Scope) -> Option<When> {
+        let (Scope::Row(r), Some((class, property))) = (at, self.time) else {
+            return None;
+        };
+        let stored = r.get(class).and_then(|p| p.get(property))?;
+        if let Value::Text(t) = stored {
+            if let Some(day) = parse_date(t) {
+                return Some(When { day, secs: None });
+            }
         }
+        let MetricValue::Timestamp(t) = decode(stored, &Kind::Timestamp)? else {
+            return None;
+        };
+        let offset = offset_at(self.env.zones, self.zone?, t.secs).ok()?;
+        Some(When {
+            day: (t.secs + i64::from(offset)).div_euclid(86_400),
+            secs: Some(t.secs),
+        })
+    }
+
+    /// The one rate from `from` to `to` in `table` (R6): never an inverse, never through a
+    /// third currency. A dated table gives the rate in effect on the converted row's local date
+    /// (half-open `[effective_from, effective_to)`), of `rate_type` when one is named.
+    fn rate(
+        &mut self,
+        table: &str,
+        from: &str,
+        to: &str,
+        rate_type: Option<&str>,
+        at: Scope,
+    ) -> Result<Decimal, EvalError> {
         let fail = |problem| EvalError::Rates {
             table: table.to_string(),
             from: from.to_string(),
@@ -665,14 +753,85 @@ impl Ev<'_> {
             .rate_tables
             .and_then(|t| t.get(table))
             .ok_or_else(|| fail("no rate table"))?;
-        let text = |p: &PropertyMap, k: &str, want: &str| matches!(p.get(k), Some(Value::Text(t)) if t == want);
-        let mut found = rows
-            .iter()
-            .filter(|p| text(p, "from_currency", from) && text(p, "to_currency", to));
-        let row = found.next().ok_or_else(|| fail("no rate for this pair"))?;
-        if found.next().is_some() {
-            return Err(fail("more than one rate for this pair"));
+        let dated = |p: &PropertyMap| !matches!(p.get("effective_from"), None | Some(Value::Null));
+        let is_dated = rows.iter().any(dated);
+        if is_dated && !rows.iter().all(dated) {
+            return Err(fail("a table that mixes dated and undated rows"));
         }
+        let when = if is_dated {
+            Some(
+                self.row_time(at)
+                    .ok_or_else(|| fail("a row with no time to choose a dated rate by"))?,
+            )
+        } else {
+            None
+        };
+        let key = (
+            table.to_string(),
+            from.to_string(),
+            to.to_string(),
+            rate_type.map(str::to_string),
+            when.map(|w| (w.day, w.secs)),
+        );
+        if let Some(r) = self.rates.get(&key) {
+            return Ok(*r);
+        }
+        let text = |p: &PropertyMap, k: &str, want: &str| matches!(p.get(k), Some(Value::Text(t)) if t == want);
+        let pair = |p: &&PropertyMap| {
+            text(p, "from_currency", from)
+                && text(p, "to_currency", to)
+                && rate_type.is_none_or(|k| text(p, "rate_type", k))
+        };
+        let row = match when {
+            None => {
+                let mut found = rows.iter().filter(pair);
+                let row = found.next().ok_or_else(|| fail("no rate for this pair"))?;
+                if found.next().is_some() {
+                    return Err(fail("more than one rate for this pair"));
+                }
+                row
+            }
+            Some(w) => {
+                let on = |problem| {
+                    let (y, m, d) = civil_from_days(w.day);
+                    EvalError::RateOn {
+                        table: table.to_string(),
+                        from: from.into(),
+                        to: to.into(),
+                        rate_type: rate_type.map(Box::from),
+                        date: format!("{y:04}-{m:02}-{d:02}"),
+                        problem,
+                    }
+                };
+                let mut found = Vec::new();
+                for p in rows.iter().filter(pair) {
+                    let start = bound(p.get("effective_from")).ok_or_else(|| {
+                        fail("a rate whose effective_from is not a date or a timestamp")
+                    })?;
+                    let end = match p.get("effective_to") {
+                        None | Some(Value::Null) => None,
+                        v => Some(bound(v).ok_or_else(|| {
+                            fail("a rate whose effective_to is not a date or a timestamp")
+                        })?),
+                    };
+                    let unplaceable =
+                        || on("a date with no time against a rate bounded by an instant");
+                    let started = w.at_or_after(&start).ok_or_else(unplaceable)?;
+                    let ended = match &end {
+                        Some(e) => w.at_or_after(e).ok_or_else(unplaceable)?,
+                        None => false,
+                    };
+                    if started && !ended {
+                        found.push(p);
+                    }
+                }
+                match found.as_slice() {
+                    [one] => *one,
+                    [] => return Err(on("no rate in effect on that date")),
+                    _ => return Err(on("more than one rate in effect on that date")),
+                }
+            }
+        };
         let r = match row.get("rate") {
             Some(Value::Int(i)) => Some(Decimal::from_i64(*i)),
             Some(Value::Float(f)) => Decimal::from_f64(*f).ok(),

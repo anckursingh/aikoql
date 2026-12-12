@@ -278,6 +278,16 @@ impl Value {
                     ))
                 }
             }
+            Value::Text(t) if prop.value_type == "Date" => {
+                if crate::knowledge::metric_eval::parse_date(t).is_some() {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "property '{}' expects a YYYY-MM-DD date",
+                        prop.name
+                    ))
+                }
+            }
             Value::Text(_) => {
                 if prop.value_type == "Text"
                     || prop.value_type == "DateTime"

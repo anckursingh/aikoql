@@ -356,6 +356,7 @@ impl Cx<'_> {
             ("Text", _) => Kind::Text,
             ("Bool", _) => Kind::Bool,
             ("DateTime", _) => Kind::Timestamp,
+            ("Date", _) => Kind::Date,
             _ => return None,
         })
     }
@@ -784,10 +785,42 @@ impl Cx<'_> {
                 };
                 Some(plain(kind, t.nullable))
             }
-            ("convert_currency", [amount, code, table]) => {
+            ("convert_currency", [amount, code, table, rest @ ..]) if rest.len() <= 1 => {
                 let (Some(code), Some(table)) = (literal_text(code), literal_text(table)) else {
                     return self.no("ONT-TYPE-006");
                 };
+                // a rate type is a literal text, named exactly when the table has the column
+                let rate_type = match rest {
+                    [] => None,
+                    [k] => match literal_text(k) {
+                        Some(k) if !k.trim().is_empty() => Some(k),
+                        _ => return self.no("ONT-TYPE-007"),
+                    },
+                    _ => unreachable!("guarded"),
+                };
+                let column = |p: &str| has_property(self.def, self.unlisted, table, p);
+                let typed =
+                    column("rate_type") && self.property_kind("rate_type") == Some(Kind::Text);
+                if typed != rate_type.is_some() {
+                    return self.no("ONT-TYPE-007");
+                }
+                // a dated table picks by the row's local date: it needs the metric's time
+                if column("effective_from") {
+                    let date_or_ts = |p: &str| {
+                        matches!(self.property_kind(p), Some(Kind::Date | Kind::Timestamp))
+                    };
+                    let timed = self
+                        .metric
+                        .time
+                        .as_ref()
+                        .is_some_and(|t| is_timezone(&t.timezone));
+                    if !date_or_ts("effective_from")
+                        || (column("effective_to") && !date_or_ts("effective_to"))
+                        || !timed
+                    {
+                        return self.no("ONT-TYPE-007");
+                    }
+                }
                 let t = self.ty(amount, mode)?;
                 let rate_table = ["from_currency", "to_currency"].iter().all(|p| {
                     has_property(self.def, self.unlisted, table, p)

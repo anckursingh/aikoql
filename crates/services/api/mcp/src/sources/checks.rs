@@ -413,7 +413,7 @@ pub(crate) fn fit(data_type: &str, pd: &aikoql_kernel::knowledge::ontology::Prop
         (Bytes, Want::Text) => Fit::Unknown,
         (_, Want::Text) => Fit::Fits,
         // dates kept as text (SQLite has no date type): the values decide, not the column
-        (Text, Want::Timestamp) => Fit::Unknown,
+        (Text, Want::Timestamp | Want::Date) => Fit::Unknown,
         (Text, _) => Fit::Breaks,
         (Int, w) => fits(match w {
             Want::Int | Want::Float => true,
@@ -435,6 +435,9 @@ pub(crate) fn fit(data_type: &str, pd: &aikoql_kernel::knowledge::ontology::Prop
         (Decimal(_), Want::Float) => Fit::Fits,
         (Decimal(_), _) => Fit::Breaks,
         (Bool, w) => fits(w == Want::Bool),
+        (Date, Want::Date) => Fit::Fits,
+        // a timestamp column keeps a time of day a date property would drop
+        (Timestamp, Want::Date) => Fit::Breaks,
         (Date | Timestamp, w) => fits(w == Want::Timestamp),
         (Json, w) => fits(w == Want::Json),
         (Bytes, _) => Fit::Breaks,
@@ -451,6 +454,8 @@ enum Want {
     Text,
     Bool,
     Timestamp,
+    /// A calendar date with no time of day.
+    Date,
     Json,
 }
 
@@ -463,6 +468,7 @@ impl Want {
             ("Text", _) => Want::Text,
             ("Bool", _) => Want::Bool,
             ("DateTime", _) => Want::Timestamp,
+            ("Date", _) => Want::Date,
             ("Json", _) => Want::Json,
             _ => return None,
         })

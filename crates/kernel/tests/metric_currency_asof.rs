@@ -295,6 +295,40 @@ fn the_rate_cache_is_keyed_by_date_too() {
     assert_eq!(run(&closing(), &rows, table()).unwrap(), "216.375000");
 }
 
+/// A rate that changes at noon: an RFC 3339 bound is an instant, not a day.
+fn noon_change() -> Vec<PropertyMap> {
+    let noon = "2026-01-15T12:00:00-05:00";
+    vec![
+        rate(
+            "EUR",
+            "1.000000",
+            Some("closing"),
+            Some("2026-01-01"),
+            Some(noon),
+        ),
+        rate("EUR", "2.000000", Some("closing"), Some(noon), None),
+    ]
+}
+
+#[test]
+fn an_instant_bound_splits_a_day_and_the_cache_keeps_the_split() {
+    // two rows of one local day, either side of noon: 100 × 1 + 100 × 2
+    let rows = [
+        sale("100.00", "EUR", "2026-01-15T10:00:00-05:00"),
+        sale("100.00", "EUR", "2026-01-15T14:00:00-05:00"),
+    ];
+    assert_eq!(run(&closing(), &rows, noon_change()).unwrap(), "300.000000");
+}
+
+#[test]
+fn a_date_with_no_time_against_an_instant_bound_is_an_error_never_a_guess() {
+    // Jan 20 is after the noon end, yet a date alone cannot be placed against an instant
+    let rows = [sale("100.00", "EUR", "2026-01-20")];
+    let (date, problem) = rate_problem(run(&closing(), &rows, noon_change()));
+    assert_eq!(date, "2026-01-20");
+    assert!(problem.contains("instant"), "{problem}");
+}
+
 // ---- seeded fuzz: random interval tables against a brute-force reference ---------------------
 
 proptest! {

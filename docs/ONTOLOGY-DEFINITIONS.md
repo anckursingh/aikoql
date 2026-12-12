@@ -67,6 +67,32 @@ until `convert_currency` turns each row into one currency (`ONT-TYPE-012`). When
 row with an amount and no code, or a code that is not three upper-case letters, stops the metric
 with an error that names the property and never the stored value.
 
+### Exchange rates by date
+
+`convert_currency(amount, "USD", "FxRate")` reads the rate class `FxRate`: properties
+`from_currency`, `to_currency` and `rate`. A rate is never inverted and never taken through a third
+currency. Converting a currency to itself needs no rate. Each converted row is rounded half away
+from zero to the larger of the amount's scale and 6, then summed.
+
+- **Undated table:** exactly one row per pair; none or two is an error.
+- **Dated table:** the rate class has `effective_from` and may have `effective_to`, each a `Date`
+  or `DateTime` property. A row's rate is the one whose interval `[effective_from, effective_to)`
+  holds the row's time; an empty `effective_to` runs on. The metric must have time semantics with
+  a zone (`ONT-TYPE-007`).
+  - A `YYYY-MM-DD` bound is compared with the row's local date in the metric's zone. An RFC 3339
+    bound is an instant, compared with the row's instant, so a rate can change during a day.
+  - No covering rate, more than one, a table mixing dated and undated rows, a row with no time,
+    or a date-only row against an instant bound is an error that names the date. A rate is never
+    picked silently.
+- **Rate types:** when the rate class has a Text `rate_type` property, the conversion names one as
+  a fourth argument, a non-empty text literal: `convert_currency(amount, "USD", "FxRate",
+  "closing")`. Rows of other types are ignored. Naming a type when the class has no such property,
+  or leaving it out when it does, is `ONT-TYPE-007`.
+
+A `Date` property holds a calendar date with no time of day, written `YYYY-MM-DD`; any other
+text is refused when written. A mapped `date` column fits it; a `timestamp` column does not,
+because it would drop the time of day.
+
 ## Validation
 
 Every write of an ontology is decoded and validated, whichever tool makes it: `save_ontology`,
@@ -214,7 +240,7 @@ work.
 | `ONT-TYPE-004` | error | a float meets another numeric kind without an explicit cast |
 | `ONT-TYPE-005` | error | a decimal's precision or scale is out of range, a product needs more than 38 decimal places, or an integer literal is beyond 2^53 |
 | `ONT-TYPE-006` | error | a function is not one of cast, time_bucket and convert_currency, or its arguments do not fit it |
-| `ONT-TYPE-007` | error | a currency conversion has no amount with a currency, no ISO 4217 target code or no declared rate table |
+| `ONT-TYPE-007` | error | a currency conversion has no amount with a currency, no ISO 4217 target code or no declared rate table; a rate type is named without a `rate_type` property or missing with one; a dated rate table has bounds that are not dates or timestamps, or the metric has no time with a zone |
 | `ONT-TYPE-008` | error | a time bucket or a metric's time property is not a timestamp, the grain is unknown, or the time zone is missing or malformed |
 | `ONT-TYPE-009` | error | a condition or filter is not a boolean |
 | `ONT-TYPE-010` | error | an aggregate is nested in another or in a filter, or a row value escapes every aggregate |
