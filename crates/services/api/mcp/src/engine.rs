@@ -807,10 +807,12 @@ mod tests {
         let legacy = legacy_db(&dir);
         let enc = loaded_enc(&dir, true);
         {
-            let (k, _) = super::open_kernel(&dir, &enc, false, None).unwrap();
-            for (koid, tenant) in &legacy {
+            let (opened, _) = super::open_kernel(&dir, &enc, false, None).unwrap();
+            // the server hands its workers handles cloned from the opened kernel
+            let cloned = opened.clone_handle();
+            for ((koid, tenant), k) in legacy.iter().flat_map(|l| [(l, &opened), (l, &cloned)]) {
                 let (status, body) = rest(
-                    &k,
+                    k,
                     &dir,
                     "GET",
                     &format!("/api/v1/get/{}{}", koid.to_hex(), tenant_query(*tenant)),

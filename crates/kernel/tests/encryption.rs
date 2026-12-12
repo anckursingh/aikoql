@@ -590,3 +590,23 @@ fn e13_tampered_field_ciphertext_fails_closed() {
         "tampered ciphertext must fail AEAD authentication"
     );
 }
+
+/// A decrypt-only policy exists for governed records stored encrypted before governed writes; the
+/// kernel refuses one for any other type, whose fields belong in an ordinary policy.
+#[test]
+fn e14_decrypt_only_policies_are_for_governed_types() {
+    let k = Kernel::open(
+        Arc::new(MemoryEngine::new()),
+        Arc::new(ManualClock::new(1)),
+        0xE14,
+    )
+    .unwrap();
+    assert!(k
+        .set_legacy_decrypt_policy("Secret", EncryptionPolicy::new(["pin"]))
+        .is_err());
+    k.set_legacy_decrypt_policy(
+        aikoql_kernel::knowledge::ontology::ONTOLOGY_TYPE,
+        EncryptionPolicy::new(["version"]),
+    )
+    .unwrap();
+}
