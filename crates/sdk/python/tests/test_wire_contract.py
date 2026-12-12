@@ -13,8 +13,8 @@ from scripted import ScriptedServer, tool_result  # noqa: E402
 
 
 @pytest.mark.parametrize("err,code,rpc", [
-    ({"code": -32602, "message": "bad args", "data": {"code": 17}}, -32602, -32602),
-    ({"code": -32602, "message": "bad args", "data": "unexpected"}, -32602, -32602),
+    ({"code": -32602, "message": "bad args", "data": {"code": 17}}, "-32602", -32602),
+    ({"code": -32602, "message": "bad args", "data": "unexpected"}, "-32602", -32602),
     ("boom", "INTERNAL", 0),
 ])
 def test_a_malformed_error_member_is_still_the_answer(err, code, rpc):

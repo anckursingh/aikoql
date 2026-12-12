@@ -1,0 +1,9 @@
+{
+  "id": "sdk-error-code-rule",
+  "pre_fix_commit": "01ef4170",
+  "command": "bash -c rc=0; (cd crates/sdk/go && go test -count=1 -run TestCorpusPin .) || rc=1; cargo test -q -p aikoql-sdk --test fuzz_corpus_pin || rc=1; (cd crates/sdk/python && /private/tmp/claude-501/-Users-pukku-coding-aikoql--claude-worktrees-feature-enterprise-tiers/ea015b83-c5f1-4c50-a55a-4cc452ed6780/scratchpad/venv/bin/python -m pytest -q tests/test_corpus_pin.py) || rc=1; (cd crates/sdk/typescript && node --test tests/corpus-pin.test.ts) || rc=1; (cd crates/sdk/java && mvn -q -o test -Dtest=CorpusPinTest) || rc=1; exit $rc",
+  "captured_at": "2026-12-12T09:32:12Z",
+  "captured_head": "3d1ec79efb91dcf38a240644e75a9a372c14fcd8",
+  "exit_code": 1,
+  "note": "GREEN: every SDK takes error.code as the protocol number only when it is a JSON integer literal in 64 bits (Go strconv.ParseInt on the raw token, Rust serde_json as_i64, Python type int and range, TS the reviver source text, Java the literal kept on Json.Num), the code being data.code, else the decimal number, else INTERNAL, a string everywhere (Python's int retired); isError 0, 0.0, \"false\" and 1 are malformed (Python used ==). Rust rpc_code is i64 and leader Option<Box<str>> (keeps Error under clippy's large-error bound). Mutation: Python equality isError, Python float code, Go/Rust any-number, TS/Java value-not-literal each turn the corpus pin RED."
+}

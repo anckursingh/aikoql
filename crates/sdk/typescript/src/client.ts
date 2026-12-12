@@ -75,13 +75,43 @@ export function versionLess(a: number[], b: number[]): boolean {
 export function rpcError(error: unknown): McpError {
   // an error member that is not an object is INTERNAL; data.code counts only as a non-empty string
   const e = (isObject(error) ? error : {}) as { code?: unknown; message?: unknown; data?: unknown };
-  const raw = e.code === undefined || e.code === null ? "" : String(e.code);
+  const n = protocolNumber(e, e.code);
   // SDK-11: a server that names the application code (data.code) is believed over the number
   const app = isObject(e.data) ? e.data.code : undefined;
-  const code = typeof app === "string" && app !== "" ? app : raw;
-  const err = new McpError(code === "" ? "INTERNAL" : code, typeof e.message === "string" ? e.message : "", false, "");
-  if (typeof e.code === "number" && Number.isInteger(e.code)) err.rpcCode = e.code;
+  const code = typeof app === "string" && app !== "" ? app : n === undefined ? "INTERNAL" : String(n);
+  const err = new McpError(code, typeof e.message === "string" ? e.message : "", false, "");
+  if (n !== undefined) err.rpcCode = n;
   return err;
+}
+
+// The literal each error.code was written as: JSON.parse keeps only the double, and -32602.0 or
+// 1e3 parse to integers without being integer literals (parseFrame records the source text).
+const CODE_SOURCE = new WeakMap<object, string>();
+const I64_MIN = BigInt("-9223372036854775808");
+const I64_MAX = BigInt("9223372036854775807");
+
+/** error.code as the protocol number: only a JSON integer literal (no fraction, no exponent, not a
+ * string) that fits in 64 bits; otherwise undefined. */
+function protocolNumber(holder: object, code: unknown): number | undefined {
+  if (typeof code !== "number") return undefined;
+  const src = CODE_SOURCE.get(holder);
+  // built in code, not parsed from a wire line: only the value is known
+  if (src === undefined) return Number.isSafeInteger(code) ? code : undefined;
+  if (!/^-?(0|[1-9][0-9]*)$/.test(src)) return undefined;
+  const b = BigInt(src);
+  // shortcut: past 2^53 a JS number rounds the code; servers use small integers
+  return b >= I64_MIN && b <= I64_MAX ? Number(src) : undefined;
+}
+
+/** One wire line parsed as the request loop parses it: an error frame's code keeps the literal it
+ * was written as (see protocolNumber). Throws on text that is not JSON. */
+export function parseWire(line: string): unknown {
+  const v: unknown = JSON.parse(line);
+  if (!isObject(v) || !isObject(v["error"]) || typeof v["error"]["code"] !== "number") return v;
+  return JSON.parse(line, function (this: object, key: string, value: unknown, ctx?: { source?: string }) {
+    if (key === "code" && typeof value === "number" && ctx?.source !== undefined) CODE_SOURCE.set(this, ctx.source);
+    return value;
+  });
 }
 
 /** The frozen §3.3 correlation rules, restated: a smaller id is skipped
@@ -112,7 +142,7 @@ export function streamNotify(frame: Record<string, unknown>, streamId: string): 
 function parseFrame(line: string): Record<string, unknown> | undefined {
   let v: unknown;
   try {
-    v = JSON.parse(line);
+    v = parseWire(line);
   } catch {
     return undefined;
   }

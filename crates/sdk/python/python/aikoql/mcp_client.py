@@ -76,19 +76,21 @@ class McpError(Exception):
 
     @classmethod
     def from_rpc_error(cls, err: dict) -> "McpError":
-        """A JSON-RPC error frame's ``error`` object as McpError (SDK-11): the application code is
-        ``data.code`` when the server names one, else the code as sent; ``rpc_code`` keeps the
-        protocol number (0 when the code is not a number). data.code counts only as a non-empty
-        string; an error member that is not an object is INTERNAL."""
+        """A JSON-RPC error frame's ``error`` object as McpError (SDK-11). ``error.code`` is the
+        protocol number only when it is a JSON integer (no fraction, no exponent, not a string or
+        a boolean) that fits in 64 bits; ``rpc_code`` keeps it (0 otherwise). The code is
+        ``data.code`` when it is a non-empty string, else the number as a string, else INTERNAL —
+        always a string, as in the other SDKs. An error member that is not an object is
+        INTERNAL."""
         if not isinstance(err, dict):
             return cls(code="INTERNAL", message="")
-        code = err.get("code", "INTERNAL")
+        code = err.get("code")
+        number = code if type(code) is int and -2**63 <= code < 2**63 else None
         data = err.get("data")
         app = data.get("code") if isinstance(data, dict) else None
-        e = cls(code=app if isinstance(app, str) and app else code,
+        e = cls(code=app if isinstance(app, str) and app else ("INTERNAL" if number is None else str(number)),
                 message=err.get("message") if isinstance(err.get("message"), str) else "")
-        if isinstance(code, int) and not isinstance(code, bool):
-            e.rpc_code = code
+        e.rpc_code = 0 if number is None else number
         return e
 
     @classmethod
@@ -233,7 +235,7 @@ def decode_tool_envelope(result: dict, name: str = "t"):
     failed = result.get("isError")
     if failed is True:
         raise _tool_failure(name, text)
-    if failed not in (None, False):
+    if failed is not None and failed is not False:  # identity: 0 == False, but 0 is not a boolean
         raise ValueError(f"tool {name} answered isError {failed!r}, not a boolean")
     return json.loads(text)
 

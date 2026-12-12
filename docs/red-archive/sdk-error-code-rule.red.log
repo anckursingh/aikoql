@@ -1,0 +1,131 @@
+--- FAIL: TestCorpusPin (0.00s)
+    corpus_test.go:290: case corp-e02 (rpc_error): go column drift — got {"code":"-32601","message":"nf"}, want {"code": "INTERNAL", "message": "nf"}
+    corpus_test.go:290: case corp-e04 (rpc_error): go column drift — got {"code":"null","message":"m"}, want {"code": "INTERNAL", "message": "m"}
+    corpus_test.go:290: case corp-k03 (rpc_codes): go column drift — got {"code":"VERSION_MISMATCH","rpc_code":0}, want {"code": "INTERNAL", "rpc_code": 0}
+    corpus_test.go:290: case corp-k14 (rpc_codes): go column drift — got {"code":"null","rpc_code":0}, want {"code": "INTERNAL", "rpc_code": 0}
+    corpus_test.go:290: case corp-k16 (rpc_codes): go column drift — got {"code":"true","rpc_code":0}, want {"code": "INTERNAL", "rpc_code": 0}
+    corpus_test.go:290: case corp-k17 (rpc_codes): go column drift — got {"code":"-32602.0","rpc_code":0}, want {"code": "INTERNAL", "rpc_code": 0}
+    corpus_test.go:290: case corp-k18 (rpc_codes): go column drift — got {"code":"1e3","rpc_code":0}, want {"code": "INTERNAL", "rpc_code": 0}
+    corpus_test.go:290: case corp-k19 (rpc_codes): go column drift — got {"code":"-32602","rpc_code":0}, want {"code": "INTERNAL", "rpc_code": 0}
+    corpus_test.go:290: case corp-k20 (rpc_codes): go column drift — got {"code":"100000000000000000000","rpc_code":0}, want {"code": "INTERNAL", "rpc_code": 0}
+FAIL
+FAIL	github.com/anckursingh/aikoql/crates/sdk/go	0.078s
+FAIL
+
+running 5 tests
+corpus_pin --- FAILED
+....
+failures:
+
+---- corpus_pin stdout ----
+
+thread 'corpus_pin' (43300252) panicked at crates/sdk/rust/tests/fuzz_corpus_pin.rs:203:9:
+assertion `left == right` failed: case corp-e02 (rpc_error): rust column drift — got {"code":"-32601","message":"nf"}, want {"code":"INTERNAL","message":"nf"}
+  left: Object {"code": String("-32601"), "message": String("nf")}
+ right: Object {"code": String("INTERNAL"), "message": String("nf")}
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    corpus_pin
+
+test result: FAILED. 4 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+error: test failed, to rerun pass `-p aikoql-sdk --test fuzz_corpus_pin`
+F                                                                        [100%]
+=================================== FAILURES ===================================
+_______________________________ test_corpus_pin ________________________________
+
+    def test_corpus_pin():
+        spec = _load()
+        cases = spec["cases"]
+        by_id = {c["id"]: c for c in cases}
+        for cid in CASE_IDS:
+            assert cid in by_id, f"case {cid} is gone from the §16 corpus — a removed case is a coverage loss"
+        have_surfaces = {c["surface"] for c in cases}
+        for s in SURFACES:
+            assert s in have_surfaces, f"surface {s} has no cases in the §16 corpus"
+        for c in cases:
+            assert "python" in c["expected"], f"case {c['id']} has no python column in the §16 corpus"
+            got = _classify(c["surface"], c["input"])
+            want = c["expected"]["python"]
+>           assert got == want, (
+                f"case {c['id']} ({c['surface']}): python column drift — "
+                f"got {got!r}, want {want!r}"
+            )
+E           AssertionError: case corp-e01 (rpc_error): python column drift — got {'code': -32601, 'message': 'nf'}, want {'code': '-32601', 'message': 'nf'}
+E           assert {'code': -326...essage': 'nf'} == {'code': '-32...essage': 'nf'}
+E             
+E             Omitting 1 identical items, use -vv to show
+E             Differing items:
+E             {'code': -32601} != {'code': '-32601'}
+E             Use -v to get more diff
+
+tests/test_corpus_pin.py:159: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_corpus_pin.py::test_corpus_pin - AssertionError: case corp-...
+1 failed in 0.06s
+✖ the §16 corpus pin (1.50225ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 0
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 137.594875
+
+✖ failing tests:
+
+test at tests/corpus-pin.test.ts:121:1
+✖ the §16 corpus pin (1.50225ms)
+  AssertionError [ERR_ASSERTION]: case corp-e02 (rpc_error): typescript column drift — got {"code":"-32601","message":"[-32601] nf"}, want {"code":"INTERNAL","message":"[INTERNAL] nf"}
+  + actual - expected
+  
+    {
+  +   code: '-32601',
+  +   message: '[-32601] nf'
+  -   code: 'INTERNAL',
+  -   message: '[INTERNAL] nf'
+    }
+  
+      at TestContext.<anonymous> (file:///Users/pukku/coding/aikoql/.claude/worktrees/pr75-followup/crates/sdk/typescript/tests/corpus-pin.test.ts:135:12)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.start (node:internal/test_runner/test:1262:17)
+      at startSubtestAfterBootstrap (node:internal/test_runner/harness:387:17) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: { code: '-32601', message: '[-32601] nf' },
+    expected: { code: 'INTERNAL', message: '[INTERNAL] nf' },
+    operator: 'deepStrictEqual',
+    diff: 'simple'
+  }
+[ERROR] Tests run: 1, Failures: 1, Errors: 0, Skipped: 0, Time elapsed: 0.061 s <<< FAILURE! -- in com.aikoql.client.CorpusPinTest
+[ERROR] com.aikoql.client.CorpusPinTest.corpusPin -- Time elapsed: 0.044 s <<< FAILURE!
+org.opentest4j.AssertionFailedError: case corp-e02 (rpc_error): java column drift ==> expected: <{"code":"INTERNAL","message":"[INTERNAL] nf"}> but was: <{"code":"-32601","message":"[-32601] nf"}>
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
+	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
+	at org.junit.jupiter.api.AssertEquals.failNotEqual(AssertEquals.java:197)
+	at org.junit.jupiter.api.AssertEquals.assertEquals(AssertEquals.java:182)
+	at org.junit.jupiter.api.Assertions.assertEquals(Assertions.java:1156)
+	at com.aikoql.client.CorpusPinTest.corpusPin(CorpusPinTest.java:257)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:583)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1612)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1612)
+
+[ERROR] Failures: 
+[ERROR]   CorpusPinTest.corpusPin:257 case corp-e02 (rpc_error): java column drift ==> expected: <{"code":"INTERNAL","message":"[INTERNAL] nf"}> but was: <{"code":"-32601","message":"[-32601] nf"}>
+[ERROR] Tests run: 1, Failures: 1, Errors: 0, Skipped: 0
+[ERROR] Failed to execute goal org.apache.maven.plugins:maven-surefire-plugin:3.5.2:test (default-test) on project aikoql-client: There are test failures.
+[ERROR] 
+[ERROR] See /Users/pukku/coding/aikoql/.claude/worktrees/pr75-followup/crates/sdk/java/target/surefire-reports for the individual test results.
+[ERROR] See dump files (if any exist) [date].dump, [date]-jvmRun[N].dump and [date].dumpstream.
+[ERROR] -> [Help 1]
+[ERROR] 
+[ERROR] To see the full stack trace of the errors, re-run Maven with the -e switch.
+[ERROR] Re-run Maven using the -X switch to enable full debug logging.
+[ERROR] 
+[ERROR] For more information about the errors and possible solutions, please read the following articles:
+[ERROR] [Help 1] http://cwiki.apache.org/confluence/display/MAVEN/MojoFailureException
+EXIT=1

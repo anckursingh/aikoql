@@ -331,9 +331,10 @@ func (e *rpcError) UnmarshalJSON(b []byte) error {
 }
 
 func (e *rpcError) mcpError() *McpError {
-	out := &McpError{Code: normalizeCode(string(e.Code)), Message: e.Message}
-	if n, err := strconv.Atoi(string(e.Code)); err == nil {
+	out := &McpError{Code: CodeInternal, Message: e.Message}
+	if n, ok := protocolNumber(e.Code); ok {
 		out.RPCCode = n
+		out.Code = strconv.Itoa(n)
 	}
 	// a server that names the application code (data.code) is believed over the number
 	if e.AppCode != "" {
@@ -342,21 +343,12 @@ func (e *rpcError) mcpError() *McpError {
 	return out
 }
 
-// normalizeCode maps a raw JSON-RPC code to the string code the SDK
-// surfaces. A string-encoded code is decoded exactly as Python's
-// json.loads does (escapes included); an absent code is INTERNAL.
-// (FuzzErrorMapping.)
-func normalizeCode(code string) string {
-	if len(code) > 0 && code[0] == '"' {
-		var s string
-		if err := json.Unmarshal([]byte(code), &s); err == nil {
-			code = s
-		}
-	}
-	if code == "" {
-		code = "INTERNAL"
-	}
-	return code
+// protocolNumber is a JSON-RPC error.code as the protocol number: only a JSON integer literal
+// (no fraction, no exponent, not a string) that fits in 64 bits. Anything else is no number,
+// and with no data.code the error is INTERNAL (FuzzErrorMapping).
+func protocolNumber(raw json.RawMessage) (int, bool) {
+	n, err := strconv.ParseInt(string(raw), 10, 64)
+	return int(n), err == nil
 }
 
 // maxFrame is the §19 cap: an unterminated line past it is refused before

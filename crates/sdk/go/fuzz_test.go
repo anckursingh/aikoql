@@ -8,6 +8,8 @@ import (
 	"os"
 	"reflect"
 	"regexp"
+	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -233,43 +235,28 @@ func FuzzRequestIDCorrelation(f *testing.F) {
 	})
 }
 
-// FuzzErrorMapping — the frozen normalizeCode rules: non-empty output for
-// every raw code, quotes stripped exactly when the code is string-encoded
-// (the raw JSON arrives quote-wrapped), INTERNAL for the empty one.
+// FuzzErrorMapping — the error.code rule: a raw JSON token that is an integer literal in 64 bits
+// is the protocol number and the code is its decimal form; every other token (a string, a
+// fraction, an exponent, true, null, a huge number) is no number and the code is INTERNAL.
 func FuzzErrorMapping(f *testing.F) {
-	f.Add("-32601")
-	f.Add(`"-32601"`)
-	f.Add("FRAME_TOO_LARGE")
-	f.Add(`""`)
-	f.Add("")
+	for _, s := range []string{"-32601", `"-32601"`, "-32602.0", "1e3", "true", "null", `""`, "100000000000000000000"} {
+		f.Add(s)
+	}
 	f.Fuzz(func(t *testing.T, raw string) {
-		code := normalizeCode(raw)
-		if code == "" {
-			t.Fatal("normalized code is empty")
-		}
-		if raw == "" {
-			if code != "INTERNAL" {
-				t.Fatalf("empty code must map to INTERNAL, got %q", code)
-			}
-			return
-		}
 		if !json.Valid([]byte(raw)) {
 			return // garbage cannot arrive on the wire
 		}
-		if raw[0] == '"' {
-			// the frozen Python mirror: a string code surfaces json-decoded
-			var want string
-			if err := json.Unmarshal([]byte(raw), &want); err != nil {
-				t.Fatalf("oracle decode of %q: %v", raw, err)
-			}
-			if want == "" {
-				want = "INTERNAL"
-			}
-			if code != want {
-				t.Fatalf("string code drifted: %q -> %q, want %q", raw, code, want)
-			}
-		} else if code != raw {
-			t.Fatalf("unquoted code altered: %q -> %q", raw, code)
+		var e rpcError
+		if err := json.Unmarshal([]byte(`{"code":`+raw+`,"message":"m"}`), &e); err != nil {
+			t.Fatalf("decode %q: %v", raw, err)
+		}
+		me := e.mcpError()
+		n, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+		switch {
+		case err == nil && (me.RPCCode != int(n) || me.Code != strconv.FormatInt(n, 10)):
+			t.Fatalf("integer %q -> %q/%d", raw, me.Code, me.RPCCode)
+		case err != nil && (me.RPCCode != 0 || me.Code != CodeInternal):
+			t.Fatalf("not an integer %q -> %q/%d, want INTERNAL/0", raw, me.Code, me.RPCCode)
 		}
 	})
 }

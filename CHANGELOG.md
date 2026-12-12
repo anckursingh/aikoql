@@ -5,6 +5,12 @@ Format: <https://keepachangelog.com/>-inspired, but terser. This file starts
 at v0.1.19 (the last pre-launch tag); older history lives in the git tags
 (`git log v0.1.0..v0.1.19`).
 
+## [Unreleased]
+
+### SDKs: one rule for a JSON-RPC error code (breaking for Python callers comparing `code` to an int)
+
+In all five SDKs a JSON-RPC `error.code` is the protocol number only when it is a JSON integer that fits in 64 bits: `-32602.0`, `1e3`, a string, `true`, `null` or a larger number is none. The error's code is `data.code` when the server names one, else the number in decimal, else `INTERNAL`; the number is kept separately (Go `RPCCode`, Python `rpc_code`, TypeScript `rpcCode`, Java `getRpcCode()`, Rust `rpc_code`). Python's `McpError.code` is now always a string (it was the int for a protocol error): compare `rpc_code` instead. A tool result whose `isError` is `0`, `0.0`, `"false"` or `1` is malformed in every SDK (Python read `0` as success). Rust: `McpError.rpc_code` is `i64` and `McpError.leader` is `Option<Box<str>>`. Pinned by the shared corpus (`rpc_codes` k14–k22, `tool_envelope` t33–t36).
+
 ## [0.5.2] - 2026-11-18
 
 ### Java SDK: results are readable by consumers

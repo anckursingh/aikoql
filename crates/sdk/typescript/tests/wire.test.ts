@@ -46,7 +46,7 @@ test("protocol error on a foreign id", async (t) => {
 
 test("rpc error envelope", async (t) => {
   const addr = await scripted(t, (req) => [
-    [JSON.stringify({ id: req["id"], error: { code: "NOT_FOUND", message: "nope" } }), 0],
+    [JSON.stringify({ id: req["id"], error: { code: -32602, message: "nope", data: { code: "NOT_FOUND" } } }), 0],
   ]);
   const c = await dial(t, addr);
   await assert.rejects(c.initialize(), (e: unknown) => isCode(e, "NOT_FOUND"));

@@ -19,6 +19,8 @@ print(agent.query("MATCH person RETURN *"))
 pip install aikoql
 ```
 
+**Errors.** A failed call raises `McpError`. `code` is always a string: the server's application code (`INVALID_ARGUMENT`, `ACCESS_DENIED`, ...), else the JSON-RPC protocol number in decimal (`"-32601"`), else `INTERNAL`. `rpc_code` is the protocol number as an `int` (0 when there is none). A protocol number counts only when the frame's `error.code` is a JSON integer; the full rule is in `docs/error-codes.md`. Before this release `code` was an `int` for a protocol error with no application code; compare `rpc_code` instead.
+
 - Install from source: `pip install .` (maturin builds the Rust core; one abi3 wheel covers Python 3.9+)
 - Tests (the fuzz estate included): `python -m pytest tests/`
 - License: AGPL-3.0-only

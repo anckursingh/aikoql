@@ -57,11 +57,7 @@ impl<'de> Deserialize<'de> for RpcError {
 impl RpcError {
     pub(crate) fn mcp_error(self) -> McpError {
         let mut e = map_rpc_error(&self.code, &self.message);
-        // SDK-11: the protocol number is kept; a server that names the application code
-        // (data.code) is believed over the number
-        if let Some(n) = self.code.as_i64().and_then(|n| i32::try_from(n).ok()) {
-            e.rpc_code = n;
-        }
+        // SDK-11: a server that names the application code (data.code) is believed over the number
         if let Some(app) = self
             .data
             .as_ref()
@@ -85,29 +81,21 @@ struct NotifyChunk {
     done: bool,
 }
 
-/// The frozen RPC-error mapping: the code's string form (empty → INTERNAL),
-/// the message verbatim. The Rust SDK keeps `.message` raw — only `Display`
-/// decorates it with `[code]` (a §16 divergence: TS/Java decorate the
-/// message itself, Go/Python/Rust keep it raw).
+/// The RPC-error mapping: a JSON-RPC `error.code` is the protocol number only when it is a JSON
+/// integer literal that fits in 64 bits (serde_json reads a fraction or an exponent as a float);
+/// the code is then its decimal form, else INTERNAL with no number. The message is verbatim. The
+/// Rust SDK keeps `.message` raw — only `Display` decorates it with `[code]` (a §16 divergence:
+/// TS/Java decorate the message itself, Go/Python/Rust keep it raw).
 pub fn map_rpc_error(code: &Value, message: &str) -> McpError {
-    let code = match code {
-        Value::String(s) => s.clone(),
-        Value::Number(n) => n.to_string(),
-        other => other.to_string(),
-    };
-    let code = if code.is_empty() {
-        "INTERNAL".into()
-    } else {
-        code
-    };
+    let number = code.as_i64();
     McpError {
-        code,
+        code: number.map_or_else(|| "INTERNAL".to_string(), |n| n.to_string()),
         message: message.to_string(),
         retryable: false,
         suggestion: String::new(),
         leader: None,
         raw: None,
-        rpc_code: 0,
+        rpc_code: number.unwrap_or(0),
     }
 }
 
@@ -320,15 +308,18 @@ pub fn check_error_frame(data: &[u8]) {
         (again.code, again.message),
         "mapping is not deterministic"
     );
-    // Embedded frozen truths: string codes decode as-is, the empty code is
-    // INTERNAL, and a non-string code maps to its JSON string form.
+    // Embedded truths: only an integer literal is a protocol number; a string, an empty string,
+    // null, a fraction or an exponent is INTERNAL.
     let cases: &[(&[u8], &str)] = &[
+        (br#"{"code":-32601,"message":"method not found"}"#, "-32601"),
         (
             br#"{"code":"-32601","message":"method not found"}"#,
-            "-32601",
+            "INTERNAL",
         ),
         (br#"{"code":"","message":"m"}"#, "INTERNAL"),
-        (br#"{"code":null,"message":""}"#, "null"),
+        (br#"{"code":null,"message":""}"#, "INTERNAL"),
+        (br#"{"code":-32601.0,"message":""}"#, "INTERNAL"),
+        (br#"{"code":1e3,"message":""}"#, "INTERNAL"),
     ];
     for (frame, want) in cases {
         let e: RpcError = serde_json::from_slice(frame).expect("embedded frame parses");
@@ -581,9 +572,7 @@ fn tool_failure(name: &str, text: &str) -> McpError {
                 message: s("message").to_string(),
                 retryable: o.get("retryable") == Some(&Value::Bool(true)),
                 suggestion: s("suggestion").to_string(),
-                leader: Some(s("leader"))
-                    .filter(|l| !l.is_empty())
-                    .map(str::to_string),
+                leader: Some(s("leader")).filter(|l| !l.is_empty()).map(Into::into),
                 rpc_code: 0,
                 raw: None,
             }

@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { classifyID, decodeSessionIdentity, decodeToolEnvelope, decodeToolsPage, missingTools, parseVersion, rpcError, streamNotify } from "../src/client.ts";
+import { classifyID, decodeSessionIdentity, decodeToolEnvelope, decodeToolsPage, missingTools, parseVersion, parseWire, rpcError, streamNotify } from "../src/client.ts";
 import { McpError } from "../src/error.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -49,7 +49,7 @@ function classify(surface: string, input: unknown): unknown {
     case "version":
       return parseVersion(input as string);
     case "rpc_error": {
-      const frame = JSON.parse(input as string) as { error?: { code?: unknown; message?: string } };
+      const frame = parseWire(input as string) as { error?: { code?: unknown; message?: string } };
       // The real error renderer: rpcError + the McpError ctor decoration.
       const e = rpcError(frame.error as { code: unknown; message: string });
       return { code: e.code, message: e.message };
@@ -99,7 +99,7 @@ function classify(surface: string, input: unknown): unknown {
       return decodeSessionIdentity(JSON.parse(input as string));
     case "rpc_codes": {
       // rpcError (client.ts) — what the request loop throws; a null error is no error
-      const frame = JSON.parse(input as string) as { error?: unknown };
+      const frame = parseWire(input as string) as { error?: unknown };
       if (frame.error === undefined || frame.error === null) return "reject";
       const e = rpcError(frame.error);
       return { code: e.code, rpc_code: e.rpcCode };

@@ -174,9 +174,9 @@ class CorpusPinTest {
                 AikoqlException e = Connection.rpcError(err);
                 Map<String, Object> m = new LinkedHashMap<>();
                 m.put("code", e.getCode());
-                int rpc = 0;
+                long rpc = 0;
                 try {
-                    rpc = Integer.parseInt(e.getRpcCode());
+                    rpc = Long.parseLong(e.getRpcCode());
                 } catch (NumberFormatException notANumber) {
                     // a string code: no protocol number
                 }

@@ -35,9 +35,9 @@ func TestAProtocolErrorKeepsItsNumberAndNamesItsApplicationCode(t *testing.T) {
 	if e.Code != "-32001" || e.RPCCode != -32001 {
 		t.Fatalf("legacy: Code=%q RPCCode=%d", e.Code, e.RPCCode)
 	}
-	// a string code is an application code with no protocol number
+	// a string error.code is no protocol number and no application code (only data.code names one)
 	e = decodeRPCError(t, `{"jsonrpc":"2.0","id":1,"error":{"code":"VERSION_MISMATCH","message":"old"}}`)
-	if e.Code != CodeVersionMismatch || e.RPCCode != 0 {
+	if e.Code != CodeInternal || e.RPCCode != 0 {
 		t.Fatalf("string code: Code=%q RPCCode=%d", e.Code, e.RPCCode)
 	}
 	// a code from a newer server is kept exactly

@@ -35,12 +35,16 @@ A JSON-RPC error that has a stable meaning carries it as a string in
 `McpError.RPCCode`). The native protocol sends the same application code as
 its error frame's `code` (a dispatch refusal with no name keeps the number).
 
-The wire rule, the same in all five SDKs (pinned by the shared corpus surface
-`rpc_codes`): `data.code` is an application code only when `data` is an object
-and its `code` is a non-empty string. Any other `data` — a number, `null`, an
-empty string, no `code`, or `data` that is not an object — is ignored: the
-error's code is then the protocol number in its string form (Python keeps the
-int), and the number is kept either way. The server only ever writes a string.
+The wire rule, the same in all five SDKs (pinned by the shared corpus surfaces
+`rpc_codes` and `rpc_error`): `error.code` is the protocol number only when it
+is a JSON integer — no fraction, no exponent, not a string — that fits in 64
+bits; `-32602.0`, `1e3`, `"-32602"`, `true`, `null` and larger numbers are no
+number. `data.code` is an application code only when `data` is an object and
+its `code` is a non-empty string; any other `data` is ignored. The error's code
+is the application code, else the protocol number in decimal, else `INTERNAL`,
+and is a string in every SDK; the protocol number is kept separately (0 when
+there is none). The server only ever writes an integer `code` and a string
+`data.code`. (TypeScript holds the number as a JS number, exact up to 2^53.)
 An error member that is not an object is `INTERNAL` with no protocol number; an
 error member that is `null` is no error. A response that matches its request is
 never discarded because its error member is malformed: the SDK raises it, so a
@@ -52,8 +56,8 @@ of `content` that is an object with a string `text` member: image, audio,
 resource and other blocks before it are skipped, later blocks are ignored, and
 there is no text when no element qualifies. `structuredContent` is not read;
 the server always writes the text block. `isError: true` is a failure;
-`false`, absent or `null` is a success; any other `isError` is malformed (an
-error, never data). A success is the text parsed as JSON (malformed when it is
+`false`, absent or `null` is a success; any other `isError` — `0`, `1`,
+`"false"` included — is malformed (an error, never data). A success is the text parsed as JSON (malformed when it is
 not JSON). A failure is a typed error when its text is the envelope
 `{"ok": false, "error": {...}}`, each field read on its own: `code` only as a
 non-empty string (else `INTERNAL`), `message` and `suggestion` only as strings,

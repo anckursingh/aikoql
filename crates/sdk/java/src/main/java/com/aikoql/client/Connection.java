@@ -154,7 +154,7 @@ public final class Connection implements AutoCloseable {
         String rpc = "";
         String message = "";
         if (e instanceof Json.Obj o) {
-            rpc = Json.jsonStr(o.fields.get("code"));
+            rpc = protocolNumber(o.fields.get("code"));
             code = rpc;
             message = o.fields.get("message") instanceof Json.Str m ? m.v() : "";
             if (Json.dotGet(o, "data.code") instanceof Json.Str app && !app.v().isEmpty()) {
@@ -162,6 +162,20 @@ public final class Connection implements AutoCloseable {
             }
         }
         return new AikoqlException(code.isEmpty() ? "INTERNAL" : code, message).withRpcCode(rpc);
+    }
+
+    /** error.code as the protocol number, in decimal: only a JSON integer literal (no fraction,
+     * no exponent, not a string) that fits in 64 bits; otherwise "" (no number). */
+    static String protocolNumber(Json.Value code) {
+        if (!(code instanceof Json.Num n) || n.literal() == null
+                || !n.literal().matches("-?(0|[1-9][0-9]*)")) {
+            return "";
+        }
+        try {
+            return Long.toString(Long.parseLong(n.literal()));
+        } catch (NumberFormatException outOfRange) {
+            return "";
+        }
     }
 
     /** A response's error member makes it a failure unless it is absent or null (any other shape

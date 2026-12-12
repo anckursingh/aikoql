@@ -1102,7 +1102,7 @@ mod tests {
     async fn rpc_error_envelope() {
         let addr = scripted(|req| {
             vec![(
-                serde_json::json!({"id": req["id"], "error": {"code": "NOT_FOUND", "message": "nope"}})
+                serde_json::json!({"id": req["id"], "error": {"code": -32602, "message": "nope", "data": {"code": "NOT_FOUND"}}})
                     .to_string(),
                 Duration::ZERO,
             )]
@@ -1477,7 +1477,7 @@ mod tests {
     /// only as a non-empty string; otherwise the protocol number stands.
     #[tokio::test]
     async fn a_malformed_error_frame_is_still_the_answer_never_noise() {
-        let cases: [(&str, &str, i32); 6] = [
+        let cases: [(&str, &str, i64); 6] = [
             (
                 r#"{"code":-32602,"message":"bad args","data":{"code":17}}"#,
                 "-32602",
