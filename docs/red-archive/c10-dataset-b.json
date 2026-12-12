@@ -1,0 +1,9 @@
+{
+  "id": "c10-dataset-b",
+  "pre_fix_commit": "338195511acd094e1a281444a014954ab0f52339",
+  "command": "bash -c cargo test -p aikoql-runtime --test dataset_b; a=$?; cargo test -p aikoql-kernel --test metric_exec -- groups_come a_groups_rows; b=$?; exit $((a|b))",
+  "captured_at": "2026-12-12T09:54:09Z",
+  "captured_head": "338195511acd094e1a281444a014954ab0f52339",
+  "exit_code": 101,
+  "note": "GREEN: three engine gaps Dataset B found, fixed. (1) A group's rows are the rows a metric took a value from (Evaluated.contributed): SUM leaves a null amount out (O13), COUNT keeps it; listing and a derived part's facts use the filter-passed count (GroupResult.facts), so a group whose values are all null is still listed. (2) Groups come in typed value order (text by characters, numbers by value, nulls last), not by encoded bytes (text was ordered by length, negative ints after positive). (3) The missing-rate message reads 'EUR to USD closing 2025-12-31'. Scorer-side fixes made before the RED commit: row/rate masking by group key, and the names check against visible text only (Display / the surface's field), Debug kept for never_echoes. A deterministic evaluator test was added after a mutant (contributed = max(passed)) survived the executor test because of read order. Dataset B: 10/10 gates; answerability tp 18 fp 0 fn 0, F1 1.0, false-answerable 0/8. Mutations: 10 of 11 killed, 1 equivalent on this data."
+}

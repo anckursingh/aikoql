@@ -97,12 +97,15 @@ pub struct Context<'a> {
 }
 
 /// One group of an answer: its key (each group dimension, then `time`), the value and the
-/// rows the metric counted in it.
+/// rows the metric took a value from in it. Groups come in value order of their keys, nulls last.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GroupResult {
     pub key: Vec<(String, Value)>,
     pub value: MetricValue,
     pub rows: usize,
+    /// Rows that passed the metric's filters, a null argument included: a group with none has
+    /// no facts and is not listed, though its `rows` may be 0 when every value was null.
+    pub facts: usize,
     /// What is worth saying about the value (a zero divisor made it null), each once.
     pub warnings: Vec<EvalWarning>,
 }
@@ -289,6 +292,41 @@ pub fn query(
 ) -> Result<Answer, ExecError> {
     let p = answerable(k, subject, tenant, def, q, ctx)?;
     run(k, subject, tenant, def, &p, ctx)
+}
+
+/// Group keys in value order, dimension by dimension: text by its characters, numbers by
+/// value (an int and a float compared as numbers), nulls last. Values of different kinds that
+/// are not both numbers keep a fixed kind order; an equal pair falls back to the stored bytes.
+fn key_order(a: &[(String, Value)], b: &[(String, Value)]) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    fn rank(v: &Value) -> u8 {
+        match v {
+            Value::Bool(_) => 0,
+            Value::Int(_) | Value::Float(_) => 1,
+            Value::Text(_) => 2,
+            Value::Bytes(_) => 3,
+            Value::List(_) => 4,
+            Value::Map(_) => 5,
+            Value::Null => 6,
+        }
+    }
+    fn value(x: &Value, y: &Value) -> Ordering {
+        let typed = match (x, y) {
+            (Value::Bool(p), Value::Bool(q)) => p.cmp(q),
+            (Value::Int(p), Value::Int(q)) => p.cmp(q),
+            (Value::Float(p), Value::Float(q)) => p.total_cmp(q),
+            (Value::Int(p), Value::Float(q)) => (*p as f64).total_cmp(q),
+            (Value::Float(p), Value::Int(q)) => p.total_cmp(&(*q as f64)),
+            (Value::Text(p), Value::Text(q)) => p.cmp(q),
+            _ => rank(x).cmp(&rank(y)),
+        };
+        typed.then_with(|| encode_value(x).cmp(&encode_value(y)))
+    }
+    a.iter()
+        .zip(b)
+        .map(|((_, x), (_, y))| value(x, y))
+        .find(|o| o.is_ne())
+        .unwrap_or(Ordering::Equal)
 }
 
 /// Every metric of `plan`, parts included.
@@ -540,10 +578,11 @@ pub fn run(
     };
     let ungrouped =
         plan.group_by.is_empty() && plan.time.as_ref().and_then(|w| w.grain.as_ref()).is_none();
-    let groups = answer
+    let mut groups: Vec<GroupResult> = answer
         .into_values()
-        .filter(|g| ungrouped || g.rows > 0)
+        .filter(|g| ungrouped || g.facts > 0)
         .collect();
+    groups.sort_by(|a, b| key_order(&a.key, &b.key));
     let mut metrics: Vec<(String, String)> = nodes
         .iter()
         .map(|n| (n.metric.clone(), n.digest.clone()))
@@ -594,7 +633,8 @@ struct Exec<'a> {
 
 impl Exec<'_> {
     /// Every group of `plan` with facts (and the one group of an ungrouped question), by
-    /// ordered key. A group's `rows` is the most rows any aggregate counted in it.
+    /// encoded key. A group's `rows` is the most rows any aggregate took a value from in it and
+    /// its `facts` the most any aggregate counted.
     fn node(&mut self, plan: &MetricPlan) -> Result<BTreeMap<Key, GroupResult>, ExecError> {
         let prepared = &self.prepared[plan.metric.as_str()];
         let ungrouped =
@@ -610,7 +650,7 @@ impl Exec<'_> {
         let mut keys: BTreeMap<Key, Vec<(String, Value)>> = BTreeMap::new();
         for (_, a) in &answers {
             for (order, g) in a {
-                if g.rows > 0 || ungrouped {
+                if g.facts > 0 || ungrouped {
                     keys.entry(order.clone()).or_insert_with(|| g.key.clone());
                 }
             }
@@ -619,13 +659,14 @@ impl Exec<'_> {
         for (order, key) in keys {
             self.r.timer.check(self.limits.deadline_ms)?;
             let mut values = HashMap::new();
-            let mut rows = 0;
+            let (mut rows, mut facts) = (0, 0);
             let mut warnings = Vec::new();
             for (id, a) in &answers {
                 // a part with no facts in this group takes its own on_empty
                 let v = match a.get(&order) {
-                    Some(g) if g.rows > 0 => {
+                    Some(g) if g.facts > 0 => {
                         rows = rows.max(g.rows);
+                        facts = facts.max(g.facts);
                         warnings.extend(g.warnings.iter().cloned());
                         g.value.clone()
                     }
@@ -633,7 +674,7 @@ impl Exec<'_> {
                 };
                 values.insert(id.to_string(), v);
             }
-            let value = if rows == 0 {
+            let value = if facts == 0 {
                 prepared.on_empty()
             } else {
                 let (v, w) = prepared.combine(&values).map_err(ExecError::Eval)?;
@@ -646,6 +687,7 @@ impl Exec<'_> {
                     key,
                     value,
                     rows,
+                    facts,
                     warnings: once_each(warnings),
                 },
             );
@@ -744,7 +786,8 @@ impl Exec<'_> {
                 GroupResult {
                     key,
                     value: e.value,
-                    rows: e.counted,
+                    rows: e.contributed,
+                    facts: e.counted,
                     warnings: once_each(e.warnings),
                 },
             );
@@ -931,7 +974,8 @@ impl Exec<'_> {
                 GroupResult {
                     key,
                     value: e.value,
-                    rows: e.counted,
+                    rows: e.contributed,
+                    facts: e.counted,
                     warnings: once_each(e.warnings),
                 },
             );

@@ -153,7 +153,7 @@ impl std::fmt::Display for EvalError {
                     .unwrap_or_default();
                 write!(
                     f,
-                    "rate table {table} cannot convert {from} to {to}{kind} on {date}: {problem}"
+                    "rate table {table} cannot convert {from} to {to}{kind} {date}: {problem}"
                 )
             }
             EvalError::CurrencyCode {
@@ -221,6 +221,9 @@ pub struct Evaluated {
     /// The most rows any one aggregate counted (after its own filter, nulls included): a group
     /// no aggregate counts a row in has no facts.
     pub counted: usize,
+    /// The most rows any one aggregate took a value from: a row whose argument is null is
+    /// counted above but gave nothing, so SUM's rows leave it out while COUNT's keep its peers.
+    pub contributed: usize,
 }
 
 /// Compute metric `id` of `def` over one group's `rows`.
@@ -301,6 +304,7 @@ impl Prepared<'_> {
             shapes: HashMap::new(),
             warnings: Vec::new(),
             counted: 0,
+            contributed: 0,
             lookups: 0,
             used: Default::default(),
         }
@@ -381,6 +385,7 @@ impl Session<'_> {
         let m = self.metric;
         let ev = &mut self.ev;
         ev.counted = 0;
+        ev.contributed = 0;
         // shortcut: warnings raised by keeps() on rows it dropped are cleared here; a row that
         // passes is evaluated again below, so only dropped rows lose theirs. Keep them if a
         // filter-only warning ever matters
@@ -414,6 +419,7 @@ impl Session<'_> {
             ty: self.ty.clone(),
             warnings: std::mem::take(&mut ev.warnings),
             counted: ev.counted,
+            contributed: ev.contributed,
         })
     }
 
@@ -538,6 +544,8 @@ struct Ev<'e> {
     warnings: Vec<EvalWarning>,
     /// The most rows one aggregate has counted so far.
     counted: usize,
+    /// The most rows one aggregate has taken a value from so far.
+    contributed: usize,
     /// Rate-table searches (cache misses).
     lookups: usize,
 }
@@ -745,6 +753,7 @@ impl Ev<'_> {
                 v => v,
             };
             n += 1;
+            self.contributed = self.contributed.max(n);
             match func {
                 AggFunc::Count => {}
                 AggFunc::CountDistinct => distinct.add(v, self.env.distinct_budget_bytes)?,
@@ -1646,6 +1655,7 @@ mod rate_cache_tests {
             shapes: HashMap::new(),
             warnings: Vec::new(),
             counted: 0,
+            contributed: 0,
             lookups: 0,
             used: Default::default(),
         };

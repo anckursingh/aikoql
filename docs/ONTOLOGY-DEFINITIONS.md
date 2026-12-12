@@ -254,6 +254,12 @@ Every outcome is an answer, never an error. Only malformed arguments are `INVALI
 | `unsupported` | `code: unsupported` and a `message` |
 | `failed` | a stable `code` (see [error codes](error-codes.md#metric-query-codes)) and a `message` |
 
+Groups come in the value order of their keys, dimension by dimension: text by its characters,
+numbers by value, an empty (null) key last. A group's `rows` is the rows the metric took a value
+from: SUM skips a row whose amount is null, so its rows leave that row out, while COUNT of a
+column every row has counts it. A group whose rows passed the metric's filters is listed even
+when every value in it was null.
+
 ```json
 {"outcome": "answered", "answerable": true,
  "groups": [{"key": {"region": "EU"}, "value": "100.25", "rows": 1}],
