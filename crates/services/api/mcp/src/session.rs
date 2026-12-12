@@ -747,6 +747,27 @@ mod tests {
         assert_eq!(f["subject"], "mallory");
     }
 
+    /// An empty run_id is refused on every transport, as an empty tenant is; none, or a
+    /// non-empty one, is set.
+    #[test]
+    fn an_empty_run_id_is_refused_on_every_transport() {
+        for mode in [TrustMode::Stdio, TrustMode::Tcp] {
+            let mut s = McpSession {
+                trust_mode: mode,
+                ..Default::default()
+            };
+            assert!(
+                tool_session_init(&json!({"run_id": ""}), &mut s).is_err(),
+                "{mode:?}"
+            );
+            assert!(
+                tool_session_init(&json!({"run_id": "r1"}), &mut s).is_ok(),
+                "{mode:?}"
+            );
+            assert_eq!(s.run_id.as_deref(), Some("r1"));
+        }
+    }
+
     /// A network call naming another tenant than its token's is refused, in its arguments and in
     /// any batch operation; naming its own tenant, or none, goes through; stdio is unchanged.
     #[test]

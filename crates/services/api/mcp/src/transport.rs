@@ -997,6 +997,132 @@ mod tcp_auth_tests {
         );
     }
 
+    fn audit_lines(db: &str, outcome: &str) -> Vec<String> {
+        std::fs::read_to_string(crate::audit::audit_log_path(db))
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| l.contains(&format!("\"outcome\":\"{outcome}\"")))
+            .map(String::from)
+            .collect()
+    }
+
+    /// A TCP session/init naming a tenant, roles or an agent, or an empty run_id, is refused
+    /// INVALID_ARGUMENT and audited exactly once: denied:tenant, denied:identity, denied:run_id.
+    #[test]
+    fn session_init_refusals_are_audited_exactly_once() {
+        let (addr, db) = spawn_server_at(&["userA:tenantA:editor"], 1000);
+        let mut c = TcpClient::connect(addr);
+        c.init("userA");
+        for (params, outcome) in [
+            (json!({"tenant": "tenantB"}), "denied:tenant"),
+            (json!({"tenant": "tenantA", "run_id": "r"}), "denied:tenant"),
+            (json!({"roles": ["admin"]}), "denied:identity"),
+            (json!({"agent_id": "root"}), "denied:identity"),
+            (json!({"run_id": ""}), "denied:run_id"),
+        ] {
+            let before = audit_lines(&db, outcome).len();
+            let r = c.req("session/init", params.clone());
+            assert_eq!(
+                r["error"]["data"]["code"], "INVALID_ARGUMENT",
+                "{params}: {r}"
+            );
+            assert_eq!(
+                audit_lines(&db, outcome).len() - before,
+                1,
+                "{params}: {outcome}"
+            );
+        }
+        let ok = c.req("session/init", json!({"run_id": "r1"}));
+        assert_eq!(ok["result"]["session"]["run_id"], "r1", "{ok}");
+    }
+
+    /// The subscription methods take their scope from the session; one that names another tenant
+    /// is refused ACCESS_DENIED and audited once, as koql/subscribe is.
+    #[test]
+    fn subscription_methods_refuse_a_foreign_tenant_audited_once() {
+        let (addr, db) = spawn_server_at(&["userA:tenantA:editor"], 1000);
+        let mut c = TcpClient::connect(addr);
+        c.init("userA");
+        for method in [
+            "resources/subscribe",
+            "resources/unsubscribe",
+            "notifications/subscribe",
+            "notifications/unsubscribe",
+            "notifications/ack",
+            "koql/unsubscribe",
+        ] {
+            let before = audit_lines(&db, "denied:tenant").len();
+            let r = c.req(
+                method,
+                json!({"uri": "aikoql://ko/01a2", "subscription_id": "s", "tenant": "tenantB"}),
+            );
+            assert_eq!(r["error"]["data"]["code"], "ACCESS_DENIED", "{method}: {r}");
+            assert_eq!(
+                audit_lines(&db, "denied:tenant").len() - before,
+                1,
+                "{method}"
+            );
+        }
+    }
+
+    /// An audit line never carries the caller's raw text unbounded: a tool name that is not plain
+    /// or longer than 64 chars is <invalid>, a tenant that is not plain or longer than 64 chars is
+    /// <not plain> in the audit and in the refusal message; a plain one is recorded.
+    #[test]
+    fn audit_lines_and_refusals_never_echo_unbounded_caller_text() {
+        let (addr, db) = spawn_server_at(&["userA:tenantA:editor"], 1000);
+        let mut c = TcpClient::connect(addr);
+        c.init("userA");
+        let huge = "x".repeat(200_000);
+        let r = c.call(&huge, json!({"tenant": "tenantB"}));
+        assert_eq!(
+            r["error"]["data"]["code"], "ACCESS_DENIED",
+            "huge tool name"
+        );
+        let r = c.call("health", json!({"tenant": "evil\ntenant\u{202e}"}));
+        let msg = r["error"]["message"].as_str().unwrap_or("").to_string();
+        assert!(
+            msg.contains("<not plain>") && !msg.contains("evil"),
+            "{msg}"
+        );
+        let long = "t".repeat(65);
+        let r = c.call("health", json!({"tenant": long}));
+        assert!(
+            !r.to_string().contains(&long),
+            "a 65-char tenant was echoed: {r}"
+        );
+        let r = c.call("health", json!({"tenant": "tenantB"}));
+        assert!(
+            r["error"]["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains("tenantB"),
+            "{r}"
+        );
+        let lines = audit_lines(&db, "denied:tenant");
+        assert_eq!(lines.len(), 4, "{lines:?}");
+        assert!(
+            lines.iter().all(|l| l.len() < 1024),
+            "an audit line grew with caller text"
+        );
+        assert!(
+            lines[0].contains("\"tool\":\"<invalid>\""),
+            "{}",
+            &lines[0][..200.min(lines[0].len())]
+        );
+        assert!(
+            lines[1].contains("<not plain>") && !lines[1].contains("evil"),
+            "{}",
+            lines[1]
+        );
+        assert!(
+            lines[2].contains("<not plain>") && !lines[2].contains(&long),
+            "{}",
+            lines[2]
+        );
+        assert!(lines[3].contains("tenantB"), "{}", lines[3]);
+    }
+
     #[test]
     fn tcp_admin_token_allows_privileged_tools() {
         let addr = spawn_server(&["boss::admin", "user1:acme:viewer"]);

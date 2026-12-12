@@ -1591,6 +1591,40 @@ mod tests {
         .len()
     }
 
+    /// A REST call naming a tenant the signed-in user may not use is refused 403 and audited
+    /// exactly once (`denied:tenant`), on a POST body and on a GET query string.
+    #[test]
+    fn a_rest_tenant_refusal_is_audited_exactly_once() {
+        let (k, db) = m3_kernel("rest-tenant-audit");
+        let log = format!("{}.audit.log", db.to_string_lossy());
+        let denials = || {
+            std::fs::read_to_string(&log)
+                .unwrap_or_default()
+                .lines()
+                .filter(|l| l.contains("\"denied:tenant\""))
+                .count()
+        };
+        for (method, path, body) in [
+            (
+                "POST",
+                "/api/v1/aikoql",
+                json!({"query": "MATCH n RETURN *", "tenant": "acme"}),
+            ),
+            ("GET", "/api/v1/ontology?tenant=acme", json!({})),
+        ] {
+            let before = denials();
+            let (status, out) = m3_call_as(&k, &db, &["viewer"], method, path, body);
+            assert!(status.starts_with("403"), "{method} {path}: {status} {out}");
+            assert_eq!(
+                denials() - before,
+                1,
+                "{method} {path}: audited {} times",
+                denials() - before
+            );
+        }
+        m3_cleanup(k, db);
+    }
+
     fn m3_cleanup(k: crate::Kernel, db: std::path::PathBuf) {
         drop(k);
         let _ = std::fs::remove_dir_all(&db);
