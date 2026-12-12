@@ -1,0 +1,43 @@
+
+running 34 tests
+................ 16/34
+provenance_lists_each_rate_row_used_even_one_only_a_filter_used --- FAILED
+......... 26/34
+provenance_names_every_metric_the_ontology_the_snapshot_and_the_zone_database --- FAILED
+...... 33/34
+the_same_question_over_the_same_data_has_the_same_provenance_and_a_changed_rate_row_changes_it --- FAILED
+
+failures:
+
+---- provenance_lists_each_rate_row_used_even_one_only_a_filter_used stdout ----
+
+thread 'provenance_lists_each_rate_row_used_even_one_only_a_filter_used' (41873174) panicked at crates/kernel/tests/metric_exec.rs:1159:5:
+assertion `left == right` failed
+  left: []
+ right: [("FxRate", KOID(00000000271000000001000000c0ffee), 1), ("FxRate", KOID(00000000271000000002000000c0ffee), 1), ("FxRate", KOID(00000000271000000003000000c0ffee), 1), ("FxRate", KOID(00000000271000000004000000c0ffee), 1)]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- provenance_names_every_metric_the_ontology_the_snapshot_and_the_zone_database stdout ----
+
+thread 'provenance_names_every_metric_the_ontology_the_snapshot_and_the_zone_database' (41873175) panicked at crates/kernel/tests/metric_exec.rs:1130:5:
+assertion `left == right` failed
+  left: []
+ right: [("aov", "c9bcf09b2acbb29b3373bebeda39a8eb5aafe4d5f4795f12a32c1b8e299f52a2"), ("order_count", "450c29d25172cb911b6abd84daebf1a1f22aaaaede7a0030798eeeb34fb67565"), ("revenue", "cef8c9675ef5dcea67d85bb7e64271c59b46ac7c4722e51e52011ffc35b2c7ce")]
+
+---- the_same_question_over_the_same_data_has_the_same_provenance_and_a_changed_rate_row_changes_it stdout ----
+
+thread 'the_same_question_over_the_same_data_has_the_same_provenance_and_a_changed_rate_row_changes_it' (41873186) panicked at crates/kernel/tests/metric_exec.rs:1198:5:
+assertion `left != right` failed
+  left: Provenance { ontology: None, metrics: [], snapshot: 0, tz_database: None, rate_rows: [] }
+ right: Provenance { ontology: None, metrics: [], snapshot: 0, tz_database: None, rate_rows: [] }
+
+
+failures:
+    provenance_lists_each_rate_row_used_even_one_only_a_filter_used
+    provenance_names_every_metric_the_ontology_the_snapshot_and_the_zone_database
+    the_same_question_over_the_same_data_has_the_same_provenance_and_a_changed_rate_row_changes_it
+
+test result: FAILED. 31 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test metric_exec`
+EXIT=101

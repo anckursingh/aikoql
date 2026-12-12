@@ -8,7 +8,7 @@ mod ontology_shop;
 use aikoql_kernel::knowledge::metric::{AggFunc, Literal};
 use aikoql_kernel::knowledge::metric_plan::{plan, Category, FilterOp, QuestionFilter, TimeWindow};
 use aikoql_kernel::knowledge::metric_plan::{MetricPlan, Question};
-use aikoql_kernel::metric_exec::{run, Answer, Context, ExecError, Limits};
+use aikoql_kernel::metric_exec::{run, Answer, Context, ExecError, Limits, Provenance};
 use aikoql_kernel::*;
 use ontology_shop::{agg, class, dimension, mapping, metric, prop, shop_b};
 use std::sync::Arc;
@@ -1030,7 +1030,9 @@ fn fx_def() -> OntologyDef {
     d
 }
 
-fn fx_data(k: &Kernel) {
+/// The rate rows, in order: EUR Jan, EUR Feb, INR Jan, INR Feb.
+fn fx_data(k: &Kernel) -> Vec<KOID> {
+    let mut rates = Vec::new();
     for (from, r, since, until) in [
         ("EUR", "1.084500", "2026-01-01", Some("2026-02-01")),
         ("EUR", "1.079250", "2026-02-01", None),
@@ -1044,7 +1046,7 @@ fn fx_data(k: &Kernel) {
             ("effective_from", text(since)),
         ];
         props.push(("effective_to", until.map_or(Value::Null, text)));
-        put(k, "shop:fx", None, &props, &[]);
+        rates.push(put(k, "shop:fx", None, &props, &[]));
     }
     for (price, code, at) in [
         ("100.00", "EUR", "2026-01-05T10:00:00Z"),
@@ -1065,6 +1067,7 @@ fn fx_data(k: &Kernel) {
             &[],
         );
     }
+    rates
 }
 
 #[test]
@@ -1084,4 +1087,120 @@ fn rates_used_by_a_filter_and_a_sum_are_looked_up_once_per_currency_and_day() {
     assert_eq!(a.usage.rate_lookups, 5);
     // the four rate rows were read and counted
     assert_eq!(a.usage.rows_read, 5 + 4);
+}
+
+// ---- provenance: what an answer was computed from ----
+
+struct Zones;
+
+impl aikoql_kernel::knowledge::metric_eval::TimeZones for Zones {
+    fn offset_at(&self, zone: &str, _utc_secs: i64) -> Option<i32> {
+        (zone == "UTC").then_some(0)
+    }
+    fn version(&self) -> &str {
+        "2026a-test"
+    }
+}
+
+fn version_of(k: &Kernel, koid: KOID) -> u64 {
+    k.get(&Subject::with_roles("root", &["admin"]), &koid)
+        .unwrap()
+        .version
+}
+
+#[test]
+fn provenance_names_every_metric_the_ontology_the_snapshot_and_the_zone_database() {
+    let k = mk();
+    shop_data(&k, None);
+    let d = shop_b();
+    let ontology = Some((KOID::from_bytes([7; aikoql_kernel::KOID_LEN]), 7));
+    let zones = Zones;
+    let ctx = Context {
+        ontology,
+        zones: Some(&zones),
+        ..Default::default()
+    };
+    let a = run(&k, &alice(), None, &d, &planned(&ask("aov", &[])), &ctx).unwrap();
+    let digest = |id: &str| {
+        aikoql_kernel::knowledge::governance::policy_digest(
+            &d.metrics.iter().find(|m| m.id == id).unwrap().to_value(),
+        )
+    };
+    let p = &a.provenance;
+    assert_eq!(
+        p.metrics,
+        vec![
+            ("aov".to_string(), digest("aov")),
+            ("order_count".to_string(), digest("order_count")),
+            ("revenue".to_string(), digest("revenue")),
+        ]
+    );
+    assert_eq!(p.ontology, ontology);
+    assert_eq!(p.tz_database.as_deref(), Some("2026a-test"));
+    assert!(p.snapshot > 0);
+    assert!(p.rate_rows.is_empty(), "no conversion, no rate rows");
+    // without zones there is no zone database to name
+    let a = exec(&k, &ask("revenue", &[])).unwrap();
+    assert_eq!(a.provenance.tz_database, None);
+}
+
+#[test]
+fn provenance_lists_each_rate_row_used_even_one_only_a_filter_used() {
+    let k = mk();
+    let rates = fx_data(&k);
+    let d = fx_def();
+    let a = run_on(&k, &d, &ask("usd_sales", &["code"]), &Context::default()).unwrap();
+    // the Feb INR sale (23.96 USD) is filtered out, yet its rate decided that: it is listed
+    let mut want: Vec<(String, KOID, u64)> = rates
+        .iter()
+        .map(|r| ("FxRate".to_string(), *r, version_of(&k, *r)))
+        .collect();
+    want.sort();
+    assert_eq!(a.provenance.rate_rows, want);
+}
+
+#[test]
+fn the_same_question_over_the_same_data_has_the_same_provenance_and_a_changed_rate_row_changes_it()
+{
+    let k = mk();
+    let rates = fx_data(&k);
+    let d = fx_def();
+    let q = ask("usd_sales", &["code"]);
+    let one = run_on(&k, &d, &q, &Context::default()).unwrap().provenance;
+    let two = run_on(&k, &d, &q, &Context::default()).unwrap().provenance;
+    let without_snapshot = |p: &Provenance| Provenance {
+        snapshot: 0,
+        ..p.clone()
+    };
+    assert_eq!(without_snapshot(&one), without_snapshot(&two));
+    // the EUR January rate is corrected: a new version of that row
+    let mut req = RememberRequest::update(
+        alice(),
+        rates[0],
+        Metadata {
+            type_name: "shop:fx".into(),
+            tenant: None,
+            schema_version: 1,
+            tags: vec![],
+        },
+    );
+    for (key, v) in [
+        ("from_currency", text("EUR")),
+        ("to_currency", text("USD")),
+        ("rate", text("1.084600")),
+        ("effective_from", text("2026-01-01")),
+        ("effective_to", text("2026-02-01")),
+    ] {
+        req.properties.insert(key.into(), v);
+    }
+    k.remember(req).unwrap();
+    let three = run_on(&k, &d, &q, &Context::default()).unwrap().provenance;
+    assert_ne!(without_snapshot(&three), without_snapshot(&one));
+    let eur_jan = |p: &Provenance| {
+        p.rate_rows
+            .iter()
+            .find(|(_, koid, _)| *koid == rates[0])
+            .map(|(_, _, v)| *v)
+    };
+    assert!(eur_jan(&three) > eur_jan(&one));
 }

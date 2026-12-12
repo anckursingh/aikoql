@@ -89,6 +89,8 @@ pub struct Context<'a> {
     pub zones: Option<&'a dyn TimeZones>,
     pub limits: Limits,
     pub clock: Option<&'a dyn Clock>,
+    /// The stored ontology object (koid, version) `def` was read from, for the provenance.
+    pub ontology: Option<(KOID, u64)>,
 }
 
 /// One group of an answer: its key (each group dimension, then `time`), the value and the
@@ -102,10 +104,24 @@ pub struct GroupResult {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Answer {
-    /// The snapshot every row was read at.
-    pub snapshot: u64,
     pub groups: Vec<GroupResult>,
     pub usage: Usage,
+    pub provenance: Provenance,
+}
+
+/// What an answer was computed from, so it can be reproduced and audited.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Provenance {
+    /// The ontology object the definitions came from, as the caller named it in [`Context`].
+    pub ontology: Option<(KOID, u64)>,
+    /// Every metric the answer computed, with the digest of its definition, by id.
+    pub metrics: Vec<(String, String)>,
+    /// The snapshot every row was read at.
+    pub snapshot: u64,
+    /// The time-zone database version, when zones were given.
+    pub tz_database: Option<String>,
+    /// Each rate row a conversion used (in a filter or a value): table, row and its version.
+    pub rate_rows: Vec<(String, KOID, u64)>,
 }
 
 #[derive(Debug)]
@@ -343,9 +359,12 @@ pub fn run(
         .filter(|g| ungrouped || g.rows > 0)
         .collect();
     Ok(Answer {
-        snapshot,
         groups,
         usage,
+        provenance: Provenance {
+            snapshot,
+            ..Default::default()
+        },
     })
 }
 
