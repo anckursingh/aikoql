@@ -1,0 +1,26 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.09s
+     Running tests/version_leak.rs (target/debug/deps/version_leak-24f417c028dde7c2)
+
+running 3 tests
+test a_writer_who_may_not_read_never_learns_the_version_but_a_reader_does ... ok
+test a_create_at_a_computed_import_id_never_tells_a_foreign_tenant_its_version ... ok
+test a_duplicate_id_in_a_batch_never_tells_a_non_reader_the_version ... FAILED
+
+failures:
+
+---- a_duplicate_id_in_a_batch_never_tells_a_non_reader_the_version stdout ----
+
+thread 'a_duplicate_id_in_a_batch_never_tells_a_non_reader_the_version' (47346579) panicked at crates/kernel/tests/version_leak.rs:174:9:
+assertion `left == right` failed: eve: the answer depends on the stored version
+  left: "VERSION_CONFLICT: <koid> expected version 2 is not the current version"
+ right: "VERSION_CONFLICT: <koid> expected version 4 is not the current version"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    a_duplicate_id_in_a_batch_never_tells_a_non_reader_the_version
+
+test result: FAILED. 2 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test version_leak`
+EXIT=101

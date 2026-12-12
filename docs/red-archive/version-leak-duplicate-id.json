@@ -1,0 +1,9 @@
+{
+  "id": "version-leak-duplicate-id",
+  "pre_fix_commit": "386da58e",
+  "command": "bash -c cargo test -j 2 -p aikoql-kernel --test version_leak 2>&1",
+  "captured_at": "2026-12-12T16:36:51Z",
+  "captured_head": "386da58ef3d1496cdba8ee7579f1f1c1f6d2c329",
+  "exit_code": 101,
+  "note": "GREEN (advisor stage 4 on 3c505712): check_version authorizes a caller who may not read the object whenever a head exists, before the equality short-circuit, so a right and a wrong version take the same path; a duplicate id in one batch answers a non-reader with StaleVersion carrying only the number it sent (0 if none), never cur_v+1; readers keep VersionConflict. Mutants V5 caught; V6 (authorize only on a mismatch) survives as observably equivalent under the current code (the later security block gives the same error) and is kept as defence in depth."
+}

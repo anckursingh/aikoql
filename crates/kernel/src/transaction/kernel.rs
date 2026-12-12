@@ -2764,7 +2764,8 @@ impl Kernel {
     }
 
     /// The version check of a write that is not yet authorized: a caller who may not read the
-    /// object is authorized first, so neither answer depends on the stored version.
+    /// object is authorized first, whatever version it names, so a right guess and a wrong one
+    /// take the same path and no answer depends on the stored version.
     fn check_version(
         &self,
         subject: &Subject,
@@ -2772,15 +2773,15 @@ impl Kernel {
         koid: KOID,
         expected: u64,
     ) -> KResult<()> {
-        let found = head.map_or(0, |h| h.version);
-        if expected == found {
-            return Ok(());
-        }
         if let Some(h) = head.filter(|h| !self.may_read(subject, Some(h))) {
             self.auth
                 .read()
                 .unwrap()
                 .authorize(subject, h, Action::Write)?;
+        }
+        let found = head.map_or(0, |h| h.version);
+        if expected == found {
+            return Ok(());
         }
         Err(self.stale(subject, head, koid, expected, found))
     }
@@ -4232,8 +4233,21 @@ impl Kernel {
         let mut seen = HashSet::new();
         for r in &resolved {
             if !seen.insert(r.koid) {
-                let (next, subject) = (r.cur_v + 1, &r.op.context.subject);
-                return Err(self.stale(subject, r.head.as_ref(), r.koid, next, next));
+                let subject = &r.op.context.subject;
+                if !self.may_read(subject, r.head.as_ref()) {
+                    // only the number the caller sent: the stored version is not theirs to learn
+                    let sent = r.op.request.expected_version.unwrap_or(0);
+                    return Err(KError::StaleVersion {
+                        koid: r.koid,
+                        expected: sent,
+                    });
+                }
+                let next = r.cur_v + 1;
+                return Err(KError::VersionConflict {
+                    koid: r.koid,
+                    expected: next,
+                    found: next,
+                });
             }
         }
 
