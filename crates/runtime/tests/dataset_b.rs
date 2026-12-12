@@ -951,3 +951,48 @@ fn a_category_name_is_one_of_the_planners() {
         }
     }
 }
+
+/// The same definitions listed in another order (every section, a class's properties, a
+/// mapping's links) give the same plans, plan digests and answers.
+#[test]
+fn plans_and_answers_do_not_depend_on_the_order_definitions_are_listed() {
+    let def = ontology();
+    let mut pm = stored(&load("ontology.json")).unwrap();
+    for section in [
+        "classes",
+        "property_defs",
+        "relationships",
+        "mappings",
+        "dimensions",
+        "metrics",
+    ] {
+        if let Some(Value::List(items)) = pm.get_mut(section) {
+            items.reverse();
+            for item in items.iter_mut() {
+                if let Value::Map(m) = item {
+                    // a metric's own lists are its definition (its digest covers them): only
+                    // the sections, a class's properties and a mapping's links are reordered
+                    for inner in ["properties", "links"] {
+                        if let Some(Value::List(l)) = m.get_mut(inner) {
+                            l.reverse();
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let shuffled = OntologyDef::decode(&pm).unwrap();
+    let s = store(&def, false);
+    let q = load("questions.json");
+    for item in q["answerable"].as_array().unwrap() {
+        let question = question(&item["question"]);
+        let digest = |d: &OntologyDef| {
+            answerable(&s.k, &admin(), None, d, &question, &ctx())
+                .unwrap()
+                .digest
+        };
+        assert_eq!(digest(&def), digest(&shuffled), "{}", item["id"]);
+        let run = |d: &OntologyDef| scored(&s, &ask(&s, d, &question).unwrap());
+        assert_eq!(run(&def), run(&shuffled), "{}", item["id"]);
+    }
+}

@@ -479,3 +479,49 @@ fn a_huge_question_gets_a_small_reply_and_no_echo() {
         }
     });
 }
+
+/// Merged with #75: through the dispatcher, a network caller naming another tenant than its
+/// token's is refused before the question runs; naming none asks in its own tenant, which has no
+/// ontology here, so the unscoped store's revenue is never answered to it.
+#[test]
+fn a_network_caller_asks_only_in_its_own_tenant() {
+    use std::sync::{Arc, Mutex};
+    with_revenue(|k| {
+        let db = Arc::new(db());
+        let txns: crate::tools::txn::TxnRegistry = Default::default();
+        let limiter = Mutex::new(crate::rate_limiter::RateLimiter::new(false, 0));
+        let mut session = crate::session::McpSession {
+            trust_mode: crate::session::TrustMode::Tcp,
+            agent_id: "tcp-agent".into(),
+            tenant: Some("acme".into()),
+            roles: vec!["viewer".into()],
+            ..Default::default()
+        };
+        for tool in ["metric_query", "metric_answerable"] {
+            let mut ask = |args: J| -> String {
+                let out = Arc::new(Mutex::new(Vec::<u8>::new()));
+                let msg = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                 "params": {"name": tool, "arguments": args}});
+                crate::dispatcher::handle_message(
+                    k,
+                    &mut Default::default(),
+                    &out,
+                    &limiter,
+                    &db,
+                    &mut session,
+                    msg,
+                    None,
+                    30,
+                    &txns,
+                );
+                let bytes = out.lock().unwrap().clone();
+                String::from_utf8(bytes).unwrap()
+            };
+            let refused = ask(json!({"metric": "revenue", "tenant": "other"}));
+            assert!(refused.contains("ACCESS_DENIED"), "{tool}: {refused}");
+            let own = ask(json!({"metric": "revenue"}));
+            assert!(own.contains("concept_absent"), "{tool}: {own}");
+            assert!(!own.contains("100.25"), "{tool}: {own}");
+        }
+    });
+}

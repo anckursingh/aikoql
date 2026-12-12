@@ -259,7 +259,8 @@ Groups come in the value order of their keys, dimension by dimension: text by it
 numbers by value, an empty (null) key last. A group's `rows` is the rows the metric took a value
 from: SUM skips a row whose amount is null, so its rows leave that row out, while COUNT of a
 column every row has counts it. A group whose rows passed the metric's filters is listed even
-when every value in it was null.
+when every value in it was null; its SUM is then null, as in SQL (`on_empty` decides only a
+group with no rows at all).
 
 ```json
 {"outcome": "answered", "answerable": true,

@@ -505,6 +505,8 @@ proptest! {
         };
         let sent: Vec<&str> = std::iter::once(name.as_str())
             .chain(dims.iter().map(String::as_str))
+            .chain(bound.as_deref())
+            .chain(grain.as_deref())
             .filter(|s| s.contains('<') || s.chars().count() > 64)
             .collect();
         for result in [
@@ -515,10 +517,19 @@ proptest! {
             prop_assert!(CODES.contains(&e.code()), "{} {e:?}", e.code());
             if let ExecError::Refused(f) = &e {
                 prop_assert!(!f.is_empty());
-                for finding in f {
-                    for s in &sent {
-                        prop_assert!(!finding.message.contains(s), "echoes {s:?}");
-                    }
+            }
+            // what a surface may show: an invalid or unsupported message, an evaluation error's
+            // text, every finding
+            let mut shown: Vec<String> = e.findings().iter().map(|f| f.message.clone()).collect();
+            match &e {
+                ExecError::Invalid(m) => shown.push(m.clone()),
+                ExecError::Unsupported(m) => shown.push(m.to_string()),
+                ExecError::Eval(inner) => shown.push(inner.to_string()),
+                _ => {}
+            }
+            for text in &shown {
+                for s in &sent {
+                    prop_assert!(!text.contains(s), "echoes {s:?} in {text}");
                 }
             }
         }

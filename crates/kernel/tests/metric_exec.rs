@@ -2177,4 +2177,8 @@ fn a_groups_rows_are_the_rows_that_gave_a_value_and_a_group_of_nulls_is_still_li
     assert_eq!(rows("order_count"), [(eu_key, 2), (in_key, 1)]);
     let all = exec(&k, &ask("revenue", &[])).unwrap();
     assert_eq!(all.groups[0].rows, 1);
+    // a group whose only values are null sums to null, as in SQL: on_empty decides only a
+    // group with no facts
+    let a = exec(&k, &ask("revenue", &["region"])).unwrap();
+    assert_eq!(table(&a), pairs(&[("EU", "100.00"), ("IN", "null")]));
 }
