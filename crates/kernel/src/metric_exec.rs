@@ -53,8 +53,16 @@ impl Default for Limits {
 impl Limits {
     /// These limits as lowered by `asked`: a question may lower a limit, never raise it.
     pub fn lower(&self, asked: &Limits) -> Limits {
-        let _ = asked;
-        self.clone()
+        Limits {
+            max_rows_read: self.max_rows_read.min(asked.max_rows_read),
+            max_rows_per_group: self.max_rows_per_group.min(asked.max_rows_per_group),
+            max_groups: self.max_groups.min(asked.max_groups),
+            max_bytes: self.max_bytes.min(asked.max_bytes),
+            deadline_ms: match (self.deadline_ms, asked.deadline_ms) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            },
+        }
     }
 }
 
@@ -232,95 +240,106 @@ pub fn run(
         tenant,
         base,
         snapshot,
+        limits,
+        timer: Timer::start(ctx.clock),
         read: 0,
-        limit: limits.max_rows_read,
+        bytes: 0,
         targets: HashMap::new(),
+        followed: base.joins.iter().map(|j| j.relationship.as_str()).collect(),
     };
 
     let mut rate_tables: BTreeMap<String, Vec<PropertyMap>> = BTreeMap::new();
     for class in base.rates.keys() {
-        let rows = r.class_rows(class)?;
-        rate_tables.insert(class.clone(), rows.into_iter().map(|(_, p)| p).collect());
-    }
-
-    let mut groups: BTreeMap<Vec<(bool, Vec<u8>)>, (Vec<(String, Value)>, Vec<MetricRow>)> =
-        BTreeMap::new();
-    for (ko, props) in r.class_rows(&base.grain)? {
-        let mut row = MetricRow::new();
-        let mut objects: HashMap<&str, KnowledgeObject> = HashMap::new();
-        row.insert(base.grain.clone(), props);
-        objects.insert(base.grain.as_str(), ko);
-        for j in &base.joins {
-            let Some(from) = objects.get(j.from.as_str()) else {
-                continue; // the class it joins from is absent: so is this one
-            };
-            let mut to: Vec<KOID> = from
-                .relationships
-                .iter()
-                .filter(|e| e.direction == Direction::Outbound && e.rel_type == j.relationship)
-                .map(|e| e.target)
-                .collect();
-            to.sort();
-            to.dedup();
-            match to.as_slice() {
-                [] => {}
-                [t] => {
-                    if let Some((ko, props)) = r.target(&j.to, *t)? {
-                        row.insert(j.to.clone(), props);
-                        objects.insert(j.to.as_str(), ko);
-                    }
-                }
-                _ => {
-                    return Err(ExecError::ManyEdges {
-                        class: j.from.clone(),
-                        relationship: j.relationship.clone(),
-                    })
+        let mut rows = Vec::new();
+        for c in base.containers.get(class).into_iter().flatten() {
+            let koids = k.type_koids(c).map_err(ExecError::Kernel)?;
+            for chunk in koids.chunks(CHUNK) {
+                for held in r.read_chunk(c, chunk)? {
+                    r.hold(props_size(&held.props))?;
+                    rows.push(held.props);
                 }
             }
         }
-        let mut key = Vec::new();
-        for g in &plan.group_by {
-            let v = row
-                .get(&g.class)
-                .and_then(|p| p.get(&g.property))
-                .cloned()
-                .unwrap_or(Value::Null);
-            key.push((g.dimension.clone(), v));
-        }
-        if let (Some(grain), Some((class, prop, zone))) = (grain, time) {
-            let stored = row
-                .get(class)
-                .and_then(|p| p.get(prop))
-                .unwrap_or(&Value::Null);
-            let v = match bucket(stored, grain, zone, zones).map_err(ExecError::Eval)? {
-                MetricValue::Null => Value::Null,
-                b => Value::Text(b.to_string()),
-            };
-            key.push(("time".to_string(), v));
-        }
-        // nulls sort last
-        let order = key
-            .iter()
-            .map(|(_, v)| (matches!(v, Value::Null), encode_value(v)))
-            .collect();
-        groups
-            .entry(order)
-            .or_insert_with(|| (key, Vec::new()))
-            .1
-            .push(row);
+        rate_tables.insert(class.clone(), rows);
     }
-
     let env = EvalEnv {
         zones,
         rate_tables: Some(&rate_tables),
         ..Default::default()
     };
+
+    type Key = Vec<(bool, Vec<u8>)>;
+    let mut groups: BTreeMap<Key, (Vec<(String, Value)>, Vec<MetricRow>)> = BTreeMap::new();
+    let mut max_group_rows = 0usize;
+    for c in base.containers.get(&base.grain).into_iter().flatten() {
+        let koids = k.type_koids(c).map_err(ExecError::Kernel)?;
+        for chunk in koids.chunks(CHUNK) {
+            for held in r.read_chunk(c, chunk)? {
+                let row = r.join(held)?;
+                // a row the question's filters or window drop is never grouped or held
+                if !prepared.keeps(&row, &env).map_err(ExecError::Eval)? {
+                    continue;
+                }
+                let mut key = Vec::new();
+                for g in &plan.group_by {
+                    let v = row
+                        .get(&g.class)
+                        .and_then(|p| p.get(&g.property))
+                        .cloned()
+                        .unwrap_or(Value::Null);
+                    key.push((g.dimension.clone(), v));
+                }
+                if let (Some(grain), Some((class, prop, zone))) = (grain, time) {
+                    let stored = row
+                        .get(class)
+                        .and_then(|p| p.get(prop))
+                        .unwrap_or(&Value::Null);
+                    let v = match bucket(stored, grain, zone, zones).map_err(ExecError::Eval)? {
+                        MetricValue::Null => Value::Null,
+                        b => Value::Text(b.to_string()),
+                    };
+                    key.push(("time".to_string(), v));
+                }
+                // nulls sort last
+                let order: Key = key
+                    .iter()
+                    .map(|(_, v)| (matches!(v, Value::Null), encode_value(v)))
+                    .collect();
+                if !groups.contains_key(&order) {
+                    if groups.len() >= limits.max_groups {
+                        return Err(ExecError::Groups {
+                            limit: limits.max_groups,
+                        });
+                    }
+                    r.hold(order.iter().map(|(_, b)| b.len() + 1).sum())?;
+                    groups.insert(order.clone(), (key, Vec::new()));
+                }
+                let rows = &mut groups.get_mut(&order).expect("inserted above").1;
+                if rows.len() >= limits.max_rows_per_group {
+                    return Err(ExecError::GroupRows {
+                        limit: limits.max_rows_per_group,
+                    });
+                }
+                r.hold(row.iter().map(|(c, p)| c.len() + props_size(p)).sum())?;
+                rows.push(row);
+                max_group_rows = max_group_rows.max(rows.len());
+            }
+        }
+    }
+
     let ungrouped = plan.group_by.is_empty() && grain.is_none();
     if ungrouped && groups.is_empty() {
         groups.insert(Vec::new(), (Vec::new(), Vec::new()));
     }
+    let usage = Usage {
+        rows_read: r.read,
+        bytes: r.bytes,
+        groups: groups.len(),
+        max_group_rows,
+    };
     let mut out = Vec::new();
     for (_, (key, rows)) in groups {
+        r.timer.check(limits.deadline_ms)?;
         let e = prepared.evaluate(&rows, &env).map_err(ExecError::Eval)?;
         // a group no aggregate counts a row in has no facts
         if ungrouped || e.counted > 0 {
@@ -334,11 +353,16 @@ pub fn run(
     Ok(Answer {
         snapshot,
         groups: out,
-        usage: Usage {
-            rows_read: r.read,
-            ..Default::default()
-        },
+        usage,
     })
+}
+
+/// Objects read from the store at a time: what is held past a limit is one chunk at most.
+const CHUNK: usize = 256;
+
+/// The bytes a row's values take, as stored.
+fn props_size(p: &PropertyMap) -> usize {
+    p.iter().map(|(k, v)| k.len() + encode_value(v).len()).sum()
 }
 
 fn property(class: &str, property: &str) -> MetricExpr {
@@ -375,65 +399,145 @@ fn cmp(op: FilterOp) -> CmpOp {
     }
 }
 
-/// Reads at one snapshot, counting every object against the rows-read limit.
+/// A row as read: its plan columns by canonical name and the edges of the joins followed.
+#[derive(Clone)]
+struct Held {
+    props: PropertyMap,
+    edges: Vec<(String, KOID)>,
+}
+
+/// Times the deadline from the start of the query.
+enum Timer<'a> {
+    Clock(&'a dyn Clock, u64),
+    Monotonic(std::time::Instant),
+}
+
+impl<'a> Timer<'a> {
+    fn start(clock: Option<&'a dyn Clock>) -> Self {
+        match clock {
+            Some(c) => Timer::Clock(c, c.millis()),
+            None => Timer::Monotonic(std::time::Instant::now()),
+        }
+    }
+
+    fn check(&self, deadline_ms: Option<u64>) -> Result<(), ExecError> {
+        let Some(limit_ms) = deadline_ms else {
+            return Ok(());
+        };
+        let elapsed = match self {
+            Timer::Clock(c, start) => c.millis().saturating_sub(*start),
+            Timer::Monotonic(t) => u64::try_from(t.elapsed().as_millis()).unwrap_or(u64::MAX),
+        };
+        if elapsed > limit_ms {
+            return Err(ExecError::Deadline { limit_ms });
+        }
+        Ok(())
+    }
+}
+
+/// Reads at one snapshot, charging rows read, bytes held and time against the limits.
 struct Reader<'a> {
     k: &'a Kernel,
     subject: &'a Subject,
     tenant: Option<&'a str>,
     base: &'a BasePlan,
     snapshot: u64,
+    limits: &'a Limits,
+    timer: Timer<'a>,
     read: usize,
-    limit: usize,
+    bytes: usize,
     /// Join targets already read, by class and object: each is read once per query.
-    targets: HashMap<(String, KOID), Option<(KnowledgeObject, PropertyMap)>>,
+    targets: HashMap<(String, KOID), Option<Held>>,
+    /// Relationships some join follows: the only edges a row keeps.
+    followed: std::collections::HashSet<&'a str>,
 }
 
 impl Reader<'_> {
-    fn charge(&mut self, n: usize) -> Result<(), ExecError> {
-        self.read = self.read.saturating_add(n);
-        if self.read > self.limit {
-            return Err(ExecError::RowsRead { limit: self.limit });
+    fn charge(&mut self) -> Result<(), ExecError> {
+        self.read = self.read.saturating_add(1);
+        if self.read > self.limits.max_rows_read {
+            return Err(ExecError::RowsRead {
+                limit: self.limits.max_rows_read,
+            });
         }
         Ok(())
     }
 
-    /// Every readable row of `class` in the caller's tenant, as canonical columns.
-    fn class_rows(
-        &mut self,
-        class: &str,
-    ) -> Result<Vec<(KnowledgeObject, PropertyMap)>, ExecError> {
+    /// Charge `n` more bytes held, before they are kept.
+    fn hold(&mut self, n: usize) -> Result<(), ExecError> {
+        self.bytes = self.bytes.saturating_add(n);
+        if self.bytes > self.limits.max_bytes {
+            return Err(ExecError::Bytes {
+                limit: self.limits.max_bytes,
+            });
+        }
+        Ok(())
+    }
+
+    /// The readable rows of container `c` among `chunk`, in the caller's tenant. Only rows the
+    /// caller is shown count, so a refusal says nothing of anyone else's.
+    fn read_chunk(&mut self, c: &str, chunk: &[KOID]) -> Result<Vec<Held>, ExecError> {
+        self.timer.check(self.limits.deadline_ms)?;
+        let objects = self
+            .k
+            .scan_by_type_range_at(self.subject, c, chunk, self.snapshot)
+            .map_err(ExecError::Kernel)?;
         let mut out = Vec::new();
-        for c in self.base.containers.get(class).into_iter().flatten() {
-            let koids = self.k.type_koids(c).map_err(ExecError::Kernel)?;
-            // only rows the caller is shown count, so a refusal says nothing of anyone else's;
-            // reading in chunks keeps what is held past the limit to one chunk
-            for chunk in koids.chunks(256) {
-                let objects = self
-                    .k
-                    .scan_by_type_range_at(self.subject, c, chunk, self.snapshot)
-                    .map_err(ExecError::Kernel)?;
-                for ko in objects {
-                    if let Some(row) = self.columns(c, ko) {
-                        self.charge(1)?;
-                        out.push(row);
-                    }
-                }
+        for ko in objects {
+            if let Some(held) = self.columns(c, ko) {
+                self.charge()?;
+                out.push(held);
             }
         }
         Ok(out)
     }
 
+    /// A grain row with every join the plan follows: none for an absent edge, the one target
+    /// for one edge, an error for several.
+    fn join(&mut self, grain: Held) -> Result<MetricRow, ExecError> {
+        let base = self.base;
+        let mut row = MetricRow::new();
+        let mut edges: HashMap<&str, Vec<(String, KOID)>> = HashMap::new();
+        edges.insert(base.grain.as_str(), grain.edges);
+        row.insert(base.grain.clone(), grain.props);
+        for j in &base.joins {
+            let Some(from) = edges.get(j.from.as_str()) else {
+                continue; // the class it joins from is absent: so is this one
+            };
+            let mut to: Vec<KOID> = from
+                .iter()
+                .filter(|(rel, _)| *rel == j.relationship)
+                .map(|(_, t)| *t)
+                .collect();
+            to.sort();
+            to.dedup();
+            match to.as_slice() {
+                [] => {}
+                [t] => {
+                    if let Some(held) = self.target(&j.to, *t)? {
+                        row.insert(j.to.clone(), held.props);
+                        edges.insert(j.to.as_str(), held.edges);
+                    }
+                }
+                _ => {
+                    return Err(ExecError::ManyEdges {
+                        class: j.from.clone(),
+                        relationship: j.relationship.clone(),
+                    })
+                }
+            }
+        }
+        Ok(row)
+    }
+
     /// The one object of `class` an edge names, if the caller may read it.
-    fn target(
-        &mut self,
-        class: &str,
-        koid: KOID,
-    ) -> Result<Option<(KnowledgeObject, PropertyMap)>, ExecError> {
+    fn target(&mut self, class: &str, koid: KOID) -> Result<Option<Held>, ExecError> {
         let key = (class.to_string(), koid);
         if let Some(hit) = self.targets.get(&key) {
             return Ok(hit.clone());
         }
-        self.charge(1)?;
+        self.timer.check(self.limits.deadline_ms)?;
+        self.charge()?;
         let mut found = None;
         for c in self.base.containers.get(class).into_iter().flatten() {
             let mut objects = self
@@ -445,13 +549,15 @@ impl Reader<'_> {
                 break;
             }
         }
+        let size = found.as_ref().map_or(0, held_size);
+        self.hold(class.len() + 16 + size)?;
         self.targets.insert(key, found.clone());
         Ok(found)
     }
 
-    /// The plan's columns of a row of container `c`, by canonical name; none for another
-    /// tenant's row.
-    fn columns(&self, c: &str, ko: KnowledgeObject) -> Option<(KnowledgeObject, PropertyMap)> {
+    /// The plan's columns of a row of container `c`, by canonical name, and its followed edges;
+    /// none for another tenant's row.
+    fn columns(&self, c: &str, ko: KnowledgeObject) -> Option<Held> {
         if ko.metadata.tenant.as_deref() != self.tenant {
             return None;
         }
@@ -461,6 +567,18 @@ impl Reader<'_> {
                 props.insert(canonical.clone(), v.clone());
             }
         }
-        Some((ko, props))
+        let edges = ko
+            .relationships
+            .into_iter()
+            .filter(|e| {
+                e.direction == Direction::Outbound && self.followed.contains(e.rel_type.as_str())
+            })
+            .map(|e| (e.rel_type, e.target))
+            .collect();
+        Some(Held { props, edges })
     }
+}
+
+fn held_size(h: &Held) -> usize {
+    props_size(&h.props) + h.edges.iter().map(|(r, _)| r.len() + 16).sum::<usize>()
 }

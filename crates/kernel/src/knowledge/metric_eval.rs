@@ -233,10 +233,9 @@ pub fn prepare<'d>(def: &'d OntologyDef, id: &str) -> Result<Prepared<'d>, EvalE
 }
 
 impl Prepared<'_> {
-    /// The metric's value for one group's `rows`.
-    pub fn evaluate(&self, rows: &[MetricRow], env: &EvalEnv) -> Result<Evaluated, EvalError> {
+    fn ev<'e>(&'e self, env: &'e EvalEnv<'e>) -> Ev<'e> {
         let m = self.metric;
-        let mut ev = Ev {
+        Ev {
             types: &self.types,
             env,
             zone: m.time.as_ref().map(|t| t.timezone.as_str()),
@@ -250,7 +249,25 @@ impl Prepared<'_> {
             shapes: HashMap::new(),
             warnings: Vec::new(),
             counted: 0,
-        };
+        }
+    }
+
+    /// Whether `row` passes every filter of the metric: a row that does not is never counted,
+    /// so a caller may drop it before grouping.
+    pub fn keeps(&self, row: &MetricRow, env: &EvalEnv) -> Result<bool, EvalError> {
+        let mut ev = self.ev(env);
+        for f in &self.metric.filters {
+            if ev.eval(f, Scope::Row(row))? != MetricValue::Bool(true) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// The metric's value for one group's `rows`.
+    pub fn evaluate(&self, rows: &[MetricRow], env: &EvalEnv) -> Result<Evaluated, EvalError> {
+        let m = self.metric;
+        let mut ev = self.ev(env);
         let mut kept: Vec<&MetricRow> = Vec::with_capacity(rows.len());
         for r in rows {
             let mut keep = true;
