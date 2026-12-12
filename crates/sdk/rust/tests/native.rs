@@ -862,3 +862,22 @@ fn a_prepare_naming_a_foreign_tenant_is_refused() {
     c.send(2, PING, json!({}));
     assert_eq!(c.recv_expect(PING, 2).json()["pong"], true);
 }
+
+/// A native QUERY naming a tenant its token does not carry is refused (ACCESS_DENIED) before it
+/// runs, and the connection stays usable.
+#[test]
+fn a_query_naming_a_foreign_tenant_is_refused() {
+    let Some(bin) = mcp_bin() else { return };
+    let srv = spawn_native(&bin, "conformance");
+    let mut c = RawConn::connect(&srv.addr);
+    c.hello_auth();
+    c.send(
+        1,
+        QUERY,
+        json!({"query": "MATCH st_row RETURN *", "tenant": "acme"}),
+    );
+    let e = c.recv_expect(ERROR, 1).json();
+    assert_eq!(e["code"], "ACCESS_DENIED", "{e}");
+    c.send(2, PING, json!({}));
+    assert_eq!(c.recv_expect(PING, 2).json()["pong"], true);
+}

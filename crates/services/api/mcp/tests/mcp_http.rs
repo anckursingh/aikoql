@@ -1329,3 +1329,55 @@ fn an_undeclared_tool_argument_is_invalid_argument_over_http() {
     assert_eq!(j["error"]["code"], -32602, "{}", r.body);
     assert_eq!(j["error"]["data"]["code"], "INVALID_ARGUMENT", "{}", r.body);
 }
+
+/// Over HTTP /mcp a call naming a tenant its token does not carry is refused (ACCESS_DENIED,
+/// -32001) before the call runs, on tools/call (also inside a batch) and on resources/read; the
+/// refusal never echoes more than the caller's own argument.
+#[test]
+fn a_tenant_the_token_does_not_carry_is_refused_over_http() {
+    let srv = serve("tenant", &[]);
+    let sid = initialize(srv.port);
+    let call = |id: u64, method: &str, params: J| {
+        let r = request(
+            srv.port,
+            "POST",
+            &[BEARER, ("Mcp-Session-Id", &sid)],
+            &rpc(id, method, params),
+        );
+        assert_eq!(r.status, 200, "{method}: {}", r.body);
+        r.json()
+    };
+    let denied = |r: &J, what: &str| {
+        assert_eq!(r["error"]["code"], -32001, "{what}: {r}");
+        assert_eq!(r["error"]["data"]["code"], "ACCESS_DENIED", "{what}: {r}");
+    };
+    let r = call(
+        2,
+        "tools/call",
+        json!({"name": "get", "arguments": {"koid": "01a2", "tenant": "acme", "zz": 1}}),
+    );
+    denied(&r, "get");
+    let r = call(
+        3,
+        "tools/call",
+        json!({"name": "batch", "arguments": {"operations": [
+            {"op": "remember", "type_name": "n", "properties": {}, "tenant": "acme"}
+        ]}}),
+    );
+    denied(&r, "batch");
+    let r = call(
+        4,
+        "resources/read",
+        json!({"uri": "aikoql://ko/01a2", "tenant": "acme"}),
+    );
+    denied(&r, "resources/read");
+    // the session itself still works after the refusals
+    let ok = tool(
+        srv.port,
+        &sid,
+        5,
+        "remember",
+        json!({"subject": "admin", "type_name": "note", "properties": {"n": 7}}),
+    );
+    assert!(ok["koid"].is_string(), "{ok}");
+}
