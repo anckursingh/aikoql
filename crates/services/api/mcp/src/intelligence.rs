@@ -786,6 +786,43 @@ mod tests {
     }
 
     #[test]
+    fn ac031_generated_output_rejects_identity_policy_credentials_and_evidence() {
+        let valid = serde_json::json!({
+            "query": "MATCH Customer LIMIT 10 RETURN *",
+            "intent": {
+                "summary": "List customers",
+                "operation": "read",
+                "entities": ["Customer"],
+                "properties": [],
+                "relationships": []
+            },
+            "clarification": null
+        });
+        for field in [
+            "principal",
+            "subject",
+            "tenant",
+            "roles",
+            "purpose",
+            "policy",
+            "approval",
+            "source_credentials",
+            "evidence_ids",
+        ] {
+            let mut payload = valid.clone();
+            payload[field] = serde_json::json!("forged");
+            assert!(
+                super::parse_generated_output(&payload.to_string()).is_err(),
+                "model output must not set {field}"
+            );
+        }
+
+        let mut nested = valid;
+        nested["intent"]["tenant"] = serde_json::json!("globex");
+        assert!(super::parse_generated_output(&nested.to_string()).is_err());
+    }
+
+    #[test]
     fn ac030_ambiguous_generation_returns_a_contract_refusal_without_state_binding() {
         let kernel = crate::chat::stub::kernel();
         let caller = Subject::scoped("alice".into(), vec![], Some("intel-ambiguous".into()));
