@@ -654,6 +654,25 @@ fn a_hidden_column_refuses_the_question_naming_the_class_not_the_column() {
 }
 
 #[test]
+fn a_hidden_link_column_refuses_a_question_that_joins_on_it() {
+    // revenue by region joins Order to Customer on customer_id at both ends
+    let p = plan(&shop_b(), &ask("revenue", &["region"])).unwrap();
+    assert_eq!(
+        base(&p).link_columns["shop:order"],
+        BTreeSet::from(["customer_id".to_string()])
+    );
+    for container in ["shop:order", "shop:customer"] {
+        let f = hidden(&p, |c, col| c == container && col == "customer_id");
+        assert_eq!(f.len(), 1, "{container}: {f:?}");
+        assert_eq!(f[0].category, Category::SourceInaccessible);
+        assert!(!f[0].message.contains("customer_id"), "{}", f[0].message);
+    }
+    // an ungrouped question joins nothing, so the hidden key changes nothing
+    let p = plan(&shop_b(), &ask("revenue", &[])).unwrap();
+    assert!(hidden(&p, |_, col| col == "customer_id").is_empty());
+}
+
+#[test]
 fn a_derived_metric_is_refused_when_any_part_reads_a_hidden_column() {
     let mut d = shop_b();
     d.metrics
@@ -831,6 +850,14 @@ proptest! {
                 }
                 // every column the plan reads refuses when hidden; a column it never reads does not
                 prop_assert!(hidden(&p, |_, col| col == "never_read").is_empty());
+                // a join's key column refuses when hidden, at either end
+                for (container, cols) in &b.link_columns {
+                    for col in cols {
+                        let f = hidden(&p, |c, x| c == container && x == col);
+                        prop_assert_eq!(f.len(), 1, "link {}.{} hidden, yet {:?}", container, col, f);
+                    }
+                }
+                prop_assert_eq!(b.joins.is_empty(), b.link_columns.is_empty());
                 for (container, cols) in &b.columns {
                     for col in cols.values() {
                         let f = hidden(&p, |c, x| c == container && x == col);

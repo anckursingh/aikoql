@@ -134,6 +134,8 @@ pub struct BasePlan {
     pub rates: BTreeMap<String, BTreeSet<String>>,
     /// For each container read (rate tables too): canonical property → stored column.
     pub columns: BTreeMap<String, BTreeMap<String, String>>,
+    /// Stored columns a join matches on, by container: joining on a column names it.
+    pub link_columns: BTreeMap<String, BTreeSet<String>>,
 }
 
 /// Follow `relationship` from a row of `from` to the one row of `to` it names.
@@ -602,6 +604,7 @@ fn base(
         reads,
         rates,
         columns,
+        link_columns: BTreeMap::new(),
     })
 }
 
