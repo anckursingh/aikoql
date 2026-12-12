@@ -55,6 +55,7 @@ Base: `origin/main` at `87412f4d` (2026-12-12), working branch
 | AC-023/024 | `intelligence/context.rs`, `generation_prompt` | `ac023_context_advertises_only_the_conservative_read_surface`; `ac024_context_budget_truncation_is_deterministic_and_explicit` |
 | AC-025 (preview generation drift) | `ensure_context_current` | `ac025_preview_refuses_when_visible_policy_changes_during_generation`; `ac025_context_snapshot_refuses_a_newer_ontology_version` |
 | AC-030 (generated output schema/state exclusivity) | `intelligence.rs` | `ac030_generated_output_contract_requires_one_validated_state`; `ac030_ambiguous_generation_returns_a_contract_refusal_without_state_binding` |
+| AC-033 | `preflight_query`, `validate_row_limit` | `ac033_confidence_cannot_bypass_policy_or_row_budget` |
 | AC-035 (provider manifest) | `intelligence/manifest.rs`, response schema | `ac035_manifest_is_versioned_complete_and_contains_no_provider_secrets` |
 | AC-083 (generation concurrency bound) | `GenerationGate` | `ac083_generation_gate_caps_parallel_calls_and_releases_on_drop`; existing REST and MCP per-principal rate limiters remain active |
 | AC-032/034/037 | `intelligence.rs`, existing `chat/client.rs` | `ac048_preview_uses_model_and_preflight_without_exposing_rows`; existing `chat::client` timeout/body-bound tests |
@@ -68,8 +69,8 @@ Base: `origin/main` at `87412f4d` (2026-12-12), working branch
 | Preview-only safety | REST and MCP entry points | `intelligence_rest_refuses_execute_until_governance_gates_are_complete`; `intelligence_query` schema advertises preview only |
 
 Verification across this slice: the initial package test run passed 868 tests
-with one ignored; later AC-044 (5), AC-045 (1), AC-046 (2), AC-047 (1),
-AC-048 (1), and AC-035 (1) focused tests passed. Package clippy (`cargo clippy -p aikoql
+with one ignored; later AC-033 (1), AC-044 (5), AC-045 (1), AC-046 (2),
+AC-047 (1), AC-048 (1), and AC-035 (1) focused tests passed. Package clippy (`cargo clippy -p aikoql
 --all-targets -- -D warnings`), formatting, and `git diff --check` passed after
 the corresponding changes. The full package test suite has not been rerun
 since those follow-up tests were added. Architecture

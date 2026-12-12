@@ -829,6 +829,68 @@ mod tests {
         assert_eq!(response["clarification"]["required"], true);
     }
 
+    #[test]
+    fn ac033_confidence_cannot_bypass_policy_or_row_budget() {
+        let kernel = crate::chat::stub::kernel();
+        crate::chat::stub::seed(
+            &kernel,
+            Some("ac033-confidence"),
+            "crm_customer",
+            &[("city", "PRIVATE_CITY")],
+        );
+        let caller = Subject::scoped("alice".into(), vec![], Some("ac033-confidence".into()));
+        let admin = Subject::scoped(
+            "admin".into(),
+            vec!["admin".into()],
+            Some("ac033-confidence".into()),
+        );
+        kernel
+            .deploy_property_policy(
+                "hide_city_from_ac033",
+                "deny",
+                "alice",
+                "read",
+                "crm_customer",
+                "properties",
+                &crate::Value::List(vec![crate::Value::Text("city".into())]),
+                &admin,
+            )
+            .unwrap();
+        let ontology = test_customer_ontology();
+        let request = crate::intelligence::contracts::parse_request(
+            r#"{"schema_version":"2.0.0","question":"Find customers","mode":"preview"}"#,
+        )
+        .unwrap();
+        let hidden_field_errors: Vec<String> = [0.0, 1.0]
+            .into_iter()
+            .map(|confidence| {
+                let model = FixedModel {
+                    prompt: Mutex::new(String::new()),
+                    reply: read_output_with_confidence(
+                        "MATCH Customer WHERE city == \"PRIVATE_CITY\" LIMIT 10 RETURN *",
+                        confidence,
+                    ),
+                };
+                preview_request(&kernel, &caller, &request, &ontology, &model, || {
+                    Ok(std::sync::Arc::new(ontology.clone()))
+                })
+                .unwrap_err()
+            })
+            .collect();
+        assert_eq!(hidden_field_errors[0], hidden_field_errors[1]);
+        assert!(!hidden_field_errors[1].contains("PRIVATE_CITY"));
+
+        let over_budget = FixedModel {
+            prompt: Mutex::new(String::new()),
+            reply: read_output_with_confidence("MATCH Customer LIMIT 1001 RETURN *", 1.0),
+        };
+        let error = preview_request(&kernel, &caller, &request, &ontology, &over_budget, || {
+            Ok(std::sync::Arc::new(ontology.clone()))
+        })
+        .unwrap_err();
+        assert!(error.contains("row budget"), "{error}");
+    }
+
     struct FixedModel {
         prompt: Mutex<String>,
         reply: String,
@@ -854,6 +916,12 @@ mod tests {
             "clarification": null
         })
         .to_string()
+    }
+
+    fn read_output_with_confidence(query: &str, confidence: f64) -> String {
+        let mut output: serde_json::Value = serde_json::from_str(&read_output(query)).unwrap();
+        output["diagnostic_confidence"] = serde_json::json!(confidence);
+        output.to_string()
     }
 
     struct PolicyChangingModel {
