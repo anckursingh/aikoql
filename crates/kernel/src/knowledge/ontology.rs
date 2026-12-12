@@ -1455,7 +1455,22 @@ impl OntologyRegistry {
 /// Idempotent: running multiple times (e.g. after adding more connectors)
 /// produces a cumulative ontology including all types from all sources.
 pub fn discover_ontology(kos: &[KnowledgeObject]) -> OntologyDef {
+    discover_ontology_with(kos, &|_, _| false).0
+}
+
+/// [`discover_ontology`], reporting the system, ingestion and provenance properties it leaves
+/// out (`knowledge::system_columns`, AIKOQL-005). `admit(type, property)` re-admits a reserved
+/// property the operator named.
+pub fn discover_ontology_with(
+    kos: &[KnowledgeObject],
+    admit: &dyn Fn(&str, &str) -> bool,
+) -> (
+    OntologyDef,
+    Vec<crate::knowledge::system_columns::ExcludedColumn>,
+) {
     use std::collections::{BTreeMap, BTreeSet};
+    let _ = admit;
+    let excluded = Vec::new();
 
     let mut type_props: BTreeMap<String, (String, BTreeMap<String, String>)> = BTreeMap::new(); // type → (source, prop → value_type)
     let mut rel_pairs: BTreeSet<(String, String)> = BTreeSet::new(); // (source_type, rel_type)
@@ -1611,15 +1626,18 @@ pub fn discover_ontology(kos: &[KnowledgeObject]) -> OntologyDef {
             });
     }
 
-    OntologyDef {
-        namespace: "discovered".into(),
-        version: "1.0".into(),
-        classes,
-        relationships,
-        property_defs,
-        mappings,
-        ..Default::default()
-    }
+    (
+        OntologyDef {
+            namespace: "discovered".into(),
+            version: "1.0".into(),
+            classes,
+            relationships,
+            property_defs,
+            mappings,
+            ..Default::default()
+        },
+        excluded,
+    )
 }
 
 /// Rename physical properties to canonical ontology names per MappingEntry.

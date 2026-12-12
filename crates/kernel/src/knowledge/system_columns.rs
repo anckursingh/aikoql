@@ -1,0 +1,340 @@
+//! System, ingestion and provenance columns: plumbing, never business data (AIKOQL-005).
+//!
+//! The one rule every ontology discovery path applies (source drafts and suggestions, record
+//! discovery runs, a profile run's link checks, and discovery from stored objects), so a loader's
+//! row numbers and record hashes, and the importer's own carriers, are never proposed as class
+//! properties, identity keys or links:
+//!
+//! - **Reserved prefix.** A physical name whose first character is ASCII `_` (U+005F) is reserved
+//!   for system and ingestion columns. Exactly that character, on the physical name, before any
+//!   canonicalisation (`_source_row_number` is reserved, `source_row_number` is not). A look-alike
+//!   (fullwidth `＿`, a zero-width character first) is a business name. MongoDB's `_id` is the
+//!   source's own identity and stays.
+//! - **Importer-added.** On an object the aikoql importer wrote from a graph (tags `imported` and
+//!   `source:neo4j`), the keys the importer adds itself: `labels` and `rel:<TYPE>`. The same names
+//!   on any other object are the owner's.
+//!
+//! Nothing here guesses from words: a column called `source`, `hash` or `created_at` is business.
+//! A reserved column the owner does want proposed is re-admitted by exact name by the operator
+//! (`[sources.admit_reserved]`). What was left out is reported by name and reason, never a value.
+
+/// The first character that marks a system or ingestion column.
+pub const RESERVED_PREFIX: char = '_';
+
+/// Why a column is not a business candidate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Exclusion {
+    /// The physical name starts with [`RESERVED_PREFIX`].
+    ReservedPrefix,
+    /// The aikoql importer wrote it onto the object (graph labels, relationship properties).
+    ImporterAdded,
+}
+
+impl Exclusion {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Exclusion::ReservedPrefix => "reserved_prefix",
+            Exclusion::ImporterAdded => "importer_added",
+        }
+    }
+}
+
+/// One column left out of discovery: where it is and why. Names only.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ExcludedColumn {
+    pub source: String,
+    pub container: String,
+    pub field: String,
+    pub reason: Exclusion,
+}
+
+/// Is the physical column `name` of a `source_kind` source ("postgres", "mongodb", ...) reserved?
+pub fn reserved(_name: &str, _source_kind: &str) -> Option<Exclusion> {
+    None
+}
+
+/// Did the importer add the key `name` to an object carrying `tags`?
+pub fn importer_added(_tags: &[String], _name: &str) -> Option<Exclusion> {
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::knowledge::ontology::{discover_ontology, discover_ontology_with};
+    use crate::{KnowledgeObject, Metadata, SecurityDescriptor, Value, KOID};
+
+    fn ko(ty: &str, tags: &[&str], props: &[&str]) -> KnowledgeObject {
+        let mut k = KnowledgeObject::new(
+            KOID::ZERO,
+            Metadata {
+                type_name: ty.into(),
+                tenant: None,
+                schema_version: 1,
+                tags: tags.iter().map(|t| t.to_string()).collect(),
+            },
+            SecurityDescriptor {
+                owner: "s".into(),
+                acl: vec![],
+                classification: None,
+            },
+        );
+        for p in props {
+            k.properties.insert(p.to_string(), Value::Text("v".into()));
+        }
+        k
+    }
+
+    #[test]
+    fn a005_reserved_prefix_is_exactly_ascii_underscore_on_the_physical_name() {
+        for name in [
+            "_source_row_number",
+            "_source_record_hash",
+            "_",
+            "__",
+            "_ID",
+            "_Id",
+            "_x y",
+        ] {
+            assert_eq!(
+                reserved(name, "postgres"),
+                Some(Exclusion::ReservedPrefix),
+                "{name:?}"
+            );
+        }
+        // words never decide: these are business columns
+        for name in [
+            "source",
+            "source_row_number",
+            "row_number",
+            "hash",
+            "created_at",
+            "labels",
+            "rel:x",
+            "id",
+            "x_",
+            "a_b",
+            "",
+            "\u{FF3F}x",  // fullwidth low line
+            "\u{200B}_x", // zero-width space, then '_'
+            "\u{2017}x",  // double low line
+            "\u{FE4D}x",  // dashed low line
+            " _x",        // a leading space
+        ] {
+            assert_eq!(reserved(name, "postgres"), None, "{name:?}");
+        }
+    }
+
+    #[test]
+    fn a005_mongodb_id_is_the_source_identity_and_only_exactly_that() {
+        assert_eq!(reserved("_id", "mongodb"), None);
+        for name in ["_ID", "_Id", "__id", "_id_", "_idx"] {
+            assert_eq!(
+                reserved(name, "mongodb"),
+                Some(Exclusion::ReservedPrefix),
+                "{name:?}"
+            );
+        }
+        // `_id` of any other kind is a loader's column like any other
+        for kind in [
+            "postgres",
+            "sqlite",
+            "clickhouse",
+            "neo4j",
+            "native",
+            "MongoDB",
+            "",
+        ] {
+            assert_eq!(
+                reserved("_id", kind),
+                Some(Exclusion::ReservedPrefix),
+                "{kind:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a005_importer_added_only_on_objects_the_graph_importer_wrote() {
+        let imported = ["imported".to_string(), "source:neo4j".to_string()];
+        assert_eq!(
+            importer_added(&imported, "labels"),
+            Some(Exclusion::ImporterAdded)
+        );
+        assert_eq!(
+            importer_added(&imported, "rel:KNOWS"),
+            Some(Exclusion::ImporterAdded)
+        );
+        assert_eq!(importer_added(&imported, "name"), None);
+        assert_eq!(importer_added(&imported, "relations"), None);
+        // the owner's own `labels` / `rel:x`: not imported, or not from a graph
+        for tags in [
+            vec![],
+            vec!["source:neo4j".to_string()],
+            vec!["imported".to_string()],
+            vec!["imported".to_string(), "source:postgres".to_string()],
+        ] {
+            assert_eq!(importer_added(&tags, "labels"), None, "{tags:?}");
+            assert_eq!(importer_added(&tags, "rel:KNOWS"), None, "{tags:?}");
+        }
+    }
+
+    #[test]
+    fn a005_discovery_from_stored_objects_leaves_out_and_reports_plumbing() {
+        let kos = vec![
+            ko(
+                "raw:district",
+                &["imported", "source:postgres"],
+                &[
+                    "district_code",
+                    "name",
+                    "_source_row_number",
+                    "_source_record_hash",
+                ],
+            ),
+            ko(
+                "Person",
+                &["imported", "source:neo4j"],
+                &["name", "labels", "rel:KNOWS"],
+            ),
+            ko(
+                "events",
+                &["imported", "source:mongodb"],
+                &["_id", "_ts", "kind"],
+            ),
+            // a native object's own `labels` and `source` are business
+            ko("Note", &[], &["labels", "source", "_draft"]),
+        ];
+        let (def, excluded) = discover_ontology_with(&kos, &|_, _| false);
+        let pd = &def.property_defs;
+        for kept in ["district_code", "name", "_id", "kind", "labels", "source"] {
+            assert!(pd.contains_key(kept), "{kept} must stay a candidate");
+        }
+        for gone in [
+            "_source_row_number",
+            "_source_record_hash",
+            "rel:KNOWS",
+            "_ts",
+            "_draft",
+        ] {
+            assert!(!pd.contains_key(gone), "{gone} must not be a candidate");
+        }
+        let got: Vec<(&str, &str, &str)> = excluded
+            .iter()
+            .map(|e| (e.container.as_str(), e.field.as_str(), e.reason.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("Note", "_draft", "reserved_prefix"),
+                ("Person", "labels", "importer_added"),
+                ("Person", "rel:KNOWS", "importer_added"),
+                ("events", "_ts", "reserved_prefix"),
+                ("raw:district", "_source_record_hash", "reserved_prefix"),
+                ("raw:district", "_source_row_number", "reserved_prefix"),
+            ]
+        );
+        assert_eq!(excluded[0].source, "native");
+        assert_eq!(excluded[5].source, "postgres");
+        // the plain entry point is the same rule with nothing re-admitted
+        assert_eq!(discover_ontology(&kos).property_defs, def.property_defs);
+    }
+
+    #[test]
+    fn a005_discovery_readmits_exactly_what_the_operator_names() {
+        let kos = vec![ko(
+            "crm:customers",
+            &["imported", "source:sqlite"],
+            &["_score", "_source_row_number", "name"],
+        )];
+        let admit = |ty: &str, p: &str| ty == "crm:customers" && p == "_score";
+        let (def, excluded) = discover_ontology_with(&kos, &admit);
+        assert!(def.property_defs.contains_key("_score"));
+        assert!(!def.property_defs.contains_key("_source_row_number"));
+        assert_eq!(excluded.len(), 1);
+        assert_eq!(excluded[0].field, "_source_row_number");
+    }
+
+    /// Seeded: hostile names (control characters, look-alikes, case variants, colliding
+    /// canonical forms, very long names) never panic; a property is a candidate exactly when the
+    /// rule keeps it, and every left-out one is reported once.
+    #[test]
+    fn a005_fuzz_discovery_matches_the_rule_and_reports_every_exclusion() {
+        let alphabet: [&str; 14] = [
+            "_", "a", "B", "\u{FF3F}", "\u{200B}", "\0", "\n", "rel:", "labels", "id", "é", ".",
+            " ", "_id",
+        ];
+        let kinds = ["postgres", "mongodb", "neo4j", "sqlite"];
+        let mut s: u64 = 0x5EED_A005;
+        let mut next = |n: u64| {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            s % n
+        };
+        for _ in 0..400 {
+            let mut kos = Vec::new();
+            for t in 0..(1 + next(3)) {
+                let kind = kinds[next(4) as usize];
+                let imported = next(2) == 0;
+                let tag = format!("source:{kind}");
+                let tags: Vec<&str> = if imported {
+                    vec!["imported", &tag]
+                } else {
+                    vec![&tag]
+                };
+                let props: Vec<String> = (0..next(6))
+                    .map(|_| {
+                        let mut n: String = (0..(1 + next(4)))
+                            .map(|_| alphabet[next(alphabet.len() as u64) as usize])
+                            .collect();
+                        if next(20) == 0 {
+                            n = n.repeat(200);
+                        }
+                        n
+                    })
+                    .collect();
+                let refs: Vec<&str> = props.iter().map(String::as_str).collect();
+                kos.push(ko(&format!("t{t}"), &tags, &refs));
+            }
+            let (def, excluded) = discover_ontology_with(&kos, &|_, _| false);
+            let mut want_out = std::collections::BTreeSet::new();
+            for k in &kos {
+                let kind = k
+                    .metadata
+                    .tags
+                    .iter()
+                    .find_map(|t| t.strip_prefix("source:"));
+                for p in k.properties.keys() {
+                    let out = importer_added(&k.metadata.tags, p)
+                        .or_else(|| reserved(p, kind.unwrap_or("native")));
+                    if let Some(r) = out {
+                        want_out.insert((k.metadata.type_name.clone(), p.clone(), r));
+                    }
+                }
+            }
+            let got_out: std::collections::BTreeSet<(String, String, Exclusion)> = excluded
+                .iter()
+                .map(|e| (e.container.clone(), e.field.clone(), e.reason))
+                .collect();
+            assert_eq!(
+                got_out.len(),
+                excluded.len(),
+                "each exclusion reported once"
+            );
+            assert_eq!(got_out, want_out);
+            for (ty, p, _) in &want_out {
+                // a name left out of one type may be another type's business column
+                let elsewhere = kos.iter().any(|k| {
+                    &k.metadata.type_name != ty
+                        && k.properties.contains_key(p)
+                        && !want_out
+                            .iter()
+                            .any(|(t2, p2, _)| t2 == &k.metadata.type_name && p2 == p)
+                });
+                if !elsewhere {
+                    assert!(!def.property_defs.contains_key(p), "{p:?} leaked");
+                }
+            }
+        }
+    }
+}
