@@ -316,6 +316,81 @@ fn a_query_reads_its_rows_at_the_snapshot_it_is_given() {
     }
 }
 
+/// A paid order the snapshot tests change after pinning.
+fn paid_order(k: &Kernel) -> KOID {
+    put(
+        k,
+        "shop:order",
+        None,
+        &[
+            ("amount", text("7.00")),
+            ("status", text("paid")),
+            ("placed_at", text("2026-01-12T12:00:00Z")),
+        ],
+        &[],
+    )
+}
+
+fn at(s: u64) -> Context<'static> {
+    Context {
+        snapshot: Some(s),
+        ..Default::default()
+    }
+}
+
+/// A soft delete after the snapshot keeps the order in the answer at the snapshot: the type
+/// index keeps its entry and the read at the snapshot finds the version before the delete.
+#[test]
+fn a_delete_after_the_snapshot_is_not_seen_by_an_answer_at_it() {
+    let k = mk();
+    shop_data(&k, None);
+    let x = paid_order(&k);
+    let s = k.snapshot_now();
+    let q = ask("revenue", &[]);
+    let before = query(&k, &alice(), None, &shop_b(), &q, &at(s)).unwrap();
+    k.forget(alice(), &x, ForgetMode::Tombstone, None, None)
+        .unwrap();
+    let after = query(&k, &alice(), None, &shop_b(), &q, &at(s)).unwrap();
+    assert_eq!(table(&after), table(&before), "the delete was seen");
+    let now = query(&k, &alice(), None, &shop_b(), &q, &Context::default()).unwrap();
+    assert_ne!(table(&now), table(&before), "the delete is seen now");
+}
+
+/// An object whose type changed after the snapshot is still counted under its old type at the
+/// snapshot, also after the derived indexes are rebuilt from the heads.
+#[test]
+fn a_type_change_after_the_snapshot_is_not_seen_even_after_an_index_rebuild() {
+    let k = mk();
+    shop_data(&k, None);
+    let x = paid_order(&k);
+    let s = k.snapshot_now();
+    let q = ask("revenue", &[]);
+    let before = query(&k, &alice(), None, &shop_b(), &q, &at(s)).unwrap();
+    let mut req = RememberRequest::update(
+        alice(),
+        x,
+        Metadata {
+            type_name: "shop:refund".into(),
+            tenant: None,
+            schema_version: 1,
+            tags: vec![],
+        },
+    );
+    req.properties.insert("amount".into(), text("7.00"));
+    k.remember(req).unwrap();
+    let after = query(&k, &alice(), None, &shop_b(), &q, &at(s)).unwrap();
+    assert_eq!(table(&after), table(&before), "the type change was seen");
+    k.rebuild_derived_indexes().unwrap();
+    let rebuilt = query(&k, &alice(), None, &shop_b(), &q, &at(s)).unwrap();
+    assert_eq!(
+        table(&rebuilt),
+        table(&before),
+        "the rebuild dropped an object the snapshot holds"
+    );
+    let now = query(&k, &alice(), None, &shop_b(), &q, &Context::default()).unwrap();
+    assert_ne!(table(&now), table(&before), "the type change is seen now");
+}
+
 #[test]
 fn revenue_by_region_keeps_a_row_with_no_edge_under_a_null_region() {
     let k = mk();
