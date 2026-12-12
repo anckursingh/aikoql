@@ -1,0 +1,8 @@
+{
+  "id": "aikoql-001-reserved-writer",
+  "pre_fix_commit": "87412f4d",
+  "command": "bash -c cargo test -p aikoql-kernel --test source_registration_writes",
+  "captured_at": "2026-12-12T07:25:01Z",
+  "captured_head": "87412f4d4ba193f8ebbc3e6afacb40776720ff2f",
+  "exit_code": 101
+}
