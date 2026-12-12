@@ -269,6 +269,7 @@ impl Prepared<'_> {
             warnings: Vec::new(),
             counted: 0,
             lookups: 0,
+            used: Default::default(),
         }
     }
 
@@ -380,6 +381,11 @@ impl Session<'_> {
     pub fn rate_lookups(&self) -> usize {
         self.ev.lookups
     }
+
+    /// Every rate row this session used, by (table, index in the table), filters included.
+    pub fn rates_used(&self) -> &std::collections::BTreeSet<(String, usize)> {
+        &self.ev.used
+    }
 }
 
 /// The ISO 4217 code a row holds in `class.property`, for an amount in a per-row currency.
@@ -484,7 +490,10 @@ struct Ev<'e> {
     /// `(class, property)` of the metric's time, for a dated rate.
     time: Option<(&'e str, &'e str)>,
     /// Rates already looked up, by (table, from, to, rate type, local day of a dated rate).
-    rates: HashMap<RateKey, Decimal>,
+    /// The rate and the index of the row it came from, so a cached rate still names its row.
+    rates: HashMap<RateKey, (Decimal, usize)>,
+    /// Rate rows used so far, by (table, index in the table).
+    used: std::collections::BTreeSet<(String, usize)>,
     shapes: HashMap<String, Shape>,
     warnings: Vec<EvalWarning>,
     /// The most rows one aggregate has counted so far.
@@ -913,7 +922,8 @@ impl Ev<'_> {
         // shortcut: a table with instant bounds is searched per row, never cached (a key per
         // instant would grow with the rows); cache by the covering interval if that is ever slow
         let cached = !shape.instant;
-        if let Some(r) = self.rates.get(&key).filter(|_| cached) {
+        if let Some((r, i)) = self.rates.get(&key).filter(|_| cached) {
+            self.used.insert((table.to_string(), *i));
             return Ok(*r);
         }
         self.lookups += 1;
@@ -981,8 +991,13 @@ impl Ev<'_> {
         }
         .filter(|r| !r.is_zero() && !r.is_negative())
         .ok_or_else(|| fail("a rate that is not a positive number"))?;
+        let index = rows
+            .iter()
+            .position(|p| std::ptr::eq(p, row))
+            .expect("the row came from this table");
+        self.used.insert((table.to_string(), index));
         if cached {
-            self.rates.insert(key, r);
+            self.rates.insert(key, (r, index));
         }
         Ok(r)
     }
@@ -1528,6 +1543,7 @@ mod rate_cache_tests {
             warnings: Vec::new(),
             counted: 0,
             lookups: 0,
+            used: Default::default(),
         };
         for i in 0..1000i64 {
             let secs = 1_768_478_400 + i * 259; // 2026-01-15T12:00Z on, about three days

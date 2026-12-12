@@ -4,5 +4,6 @@
   "command": "bash -c CARGO_INCREMENTAL=0 cargo test -q -p aikoql-kernel --test metric_exec",
   "captured_at": "2026-12-12T07:22:24Z",
   "captured_head": "785ad97b4fd40c0b12a7503071af25864a5d637a",
-  "exit_code": 101
+  "exit_code": 101,
+  "note": "GREEN: Answer.provenance carries the ontology object (koid, version) as the caller names it in Context (recorded, not verified by the kernel), every metric of the plan with its definition digest (sorted), the snapshot, the zone database version when zones are given, and each rate row used as (table, koid, version). metric_eval records (table, row index) on every rate use; the cache stores (rate, index) so a hit records its row too; a session's set spans filters and every group. Held rows carry (koid, version). Answer.snapshot moved into the provenance. Mutation-checked: clearing the used set per group lists 1 rate row instead of 4. The RED commit's clippy nit (needless borrow) is fixed here."
 }

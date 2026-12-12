@@ -308,6 +308,8 @@ pub fn run(
 
     // rate tables every part reads, read once
     let mut rate_tables: BTreeMap<String, Vec<PropertyMap>> = BTreeMap::new();
+    // each rate row's object and version, in table order, for the provenance
+    let mut rate_ids: BTreeMap<String, Vec<(KOID, u64)>> = BTreeMap::new();
     for n in &nodes {
         let PlanBody::Base(base) = &n.body else {
             continue;
@@ -317,16 +319,19 @@ pub fn run(
                 continue;
             }
             let mut rows = Vec::new();
+            let mut ids = Vec::new();
             for c in base.containers.get(class).into_iter().flatten() {
                 let koids = k.type_koids(c).map_err(ExecError::Kernel)?;
                 for chunk in koids.chunks(CHUNK) {
                     for held in r.read_chunk(base, c, chunk)? {
                         r.hold(props_size(&held.props))?;
+                        ids.push(held.id);
                         rows.push(held.props);
                     }
                 }
             }
             rate_tables.insert(class.clone(), rows);
+            rate_ids.insert(class.clone(), ids);
         }
     }
     let env = EvalEnv {
@@ -343,6 +348,7 @@ pub fn run(
         groups: 0,
         max_group_rows: 0,
         rate_lookups: 0,
+        rates_used: Default::default(),
     };
     let answer = x.node(plan)?;
     let usage = Usage {
@@ -358,12 +364,30 @@ pub fn run(
         .into_values()
         .filter(|g| ungrouped || g.rows > 0)
         .collect();
+    let mut metrics: Vec<(String, String)> = nodes
+        .iter()
+        .map(|n| (n.metric.clone(), n.digest.clone()))
+        .collect();
+    metrics.sort();
+    metrics.dedup();
+    let mut rate_rows: Vec<(String, KOID, u64)> = x
+        .rates_used
+        .iter()
+        .filter_map(|(table, i)| {
+            let (koid, version) = rate_ids.get(table)?.get(*i)?;
+            Some((table.clone(), *koid, *version))
+        })
+        .collect();
+    rate_rows.sort();
     Ok(Answer {
         groups,
         usage,
         provenance: Provenance {
+            ontology: ctx.ontology,
+            metrics,
             snapshot,
-            ..Default::default()
+            tz_database: zones.map(|z| z.version().to_string()),
+            rate_rows,
         },
     })
 }
@@ -381,6 +405,8 @@ struct Exec<'a> {
     groups: usize,
     max_group_rows: usize,
     rate_lookups: usize,
+    /// Rate rows any part used, by (table, index in the table).
+    rates_used: std::collections::BTreeSet<(String, usize)>,
 }
 
 impl Exec<'_> {
@@ -522,6 +548,7 @@ impl Exec<'_> {
             );
         }
         self.rate_lookups += session.rate_lookups();
+        self.rates_used.extend(session.rates_used().iter().cloned());
         // the part's rows are no longer held once it is evaluated
         self.r.release(self.r.bytes - before);
         Ok(out)
@@ -573,6 +600,8 @@ fn cmp(op: FilterOp) -> CmpOp {
 /// A row as read: its plan columns by canonical name and the edges of the joins followed.
 #[derive(Clone)]
 struct Held {
+    /// The object the row came from and its version.
+    id: (KOID, u64),
     props: PropertyMap,
     edges: Vec<(String, KOID)>,
 }
@@ -761,7 +790,11 @@ impl Reader<'_> {
             })
             .map(|e| (e.rel_type, e.target))
             .collect();
-        Some(Held { props, edges })
+        Some(Held {
+            id: (ko.koid, ko.version),
+            props,
+            edges,
+        })
     }
 }
 

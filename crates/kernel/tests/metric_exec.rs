@@ -1103,7 +1103,7 @@ impl aikoql_kernel::knowledge::metric_eval::TimeZones for Zones {
 }
 
 fn version_of(k: &Kernel, koid: KOID) -> u64 {
-    k.get(&Subject::with_roles("root", &["admin"]), &koid)
+    k.get(Subject::with_roles("root", &["admin"]), &koid)
         .unwrap()
         .version
 }
