@@ -700,8 +700,8 @@ fn agents_of_one_tenant_do_not_read_or_remove_each_others_private_memories() {
     assert!(plain(&t).contains(SECRET), "alice lost her memory: {t}");
 }
 
-/// `batch` runs remember/relate/forget/supersede on the operations as the caller wrote them: a tenant named inside an operation must not move it into another
-/// tenant, and another tenant's objects must stay out of reach.
+/// `batch` runs remember/relate/forget/supersede on the operations as the caller wrote them: a tenant named inside an operation is refused (it cannot move the
+/// operation into another tenant), and another tenant's objects must stay out of reach.
 #[test]
 fn batch_cannot_carry_another_tenants_identity() {
     let srv = serve("batch");
@@ -732,8 +732,14 @@ fn batch_cannot_carry_another_tenants_identity() {
             "batch {op} was accepted: {text}"
         );
     }
-    // an object created with another tenant's name inside the operation belongs to the caller's own tenant: globex sees it, acme cannot
-    let (_, text) = b.call("batch", json!({"operations": [{"op": "remember", "type_name": "Note", "properties": {"text": "GLOBEX claim"}, "tenant": "acme"}]}));
+    // naming another tenant inside an operation is refused outright, never answered in the caller's own
+    let (failed, text) = b.call("batch", json!({"operations": [{"op": "remember", "type_name": "Note", "properties": {"text": "GLOBEX claim"}, "tenant": "acme"}]}));
+    assert!(
+        failed && text.contains("ACCESS_DENIED"),
+        "a batch naming acme was not refused: {text}"
+    );
+    // an object the operation creates belongs to the caller's own tenant: globex sees it, acme cannot
+    let (_, text) = b.call("batch", json!({"operations": [{"op": "remember", "type_name": "Note", "properties": {"text": "GLOBEX claim"}}]}));
     let planted = text
         .split('"')
         .find(|p| p.len() == 32 && p.starts_with("01"))

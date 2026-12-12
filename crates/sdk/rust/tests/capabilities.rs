@@ -104,4 +104,26 @@ async fn list_tools_over_the_native_protocol_is_a_typed_error() {
         Err(aikoql_sdk::Error::Mcp(e)) => assert_eq!(e.code, "UNKNOWN_TOOL", "{e}"),
         other => panic!("native unknown tool: want UNKNOWN_TOOL, got {other:?}"),
     }
+    // a native call naming another tenant than its token's (acme) is refused, not answered in acme
+    match c
+        .call_tool(
+            "get",
+            Some(serde_json::json!({"koid": "01a2", "tenant": "other"})),
+        )
+        .await
+    {
+        Err(aikoql_sdk::Error::Mcp(e)) => assert_eq!(e.code, "ACCESS_DENIED", "{e}"),
+        other => panic!("native tenant override: want ACCESS_DENIED, got {other:?}"),
+    }
+    match c
+        .call_tool(
+            "get",
+            Some(serde_json::json!({"koid": "01a2", "tenant": "acme"})),
+        )
+        .await
+    {
+        Err(aikoql_sdk::Error::Mcp(e)) => assert_ne!(e.code, "ACCESS_DENIED", "own tenant: {e}"),
+        Ok(_) => {}
+        Err(e) => panic!("own tenant: {e:?}"),
+    }
 }

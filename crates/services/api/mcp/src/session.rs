@@ -371,12 +371,14 @@ pub(crate) fn inject_session_forced(args: &J, session: &McpSession) -> J {
     a
 }
 
-/// Dispatch on trust mode: stdio fills-if-absent, TCP forces.
-pub(crate) fn inject_for_session(args: &J, session: &McpSession) -> J {
-    match session.trust_mode {
+/// Dispatch on trust mode: stdio fills-if-absent, TCP forces. A network call that names a tenant
+/// other than its token's (in its arguments or any batch operation) is refused, never silently
+/// answered in the token's tenant: the Err is the refusal message (ACCESS_DENIED, as REST's 403).
+pub(crate) fn inject_for_session(args: &J, session: &McpSession) -> Result<J, String> {
+    Ok(match session.trust_mode {
         TrustMode::Stdio => inject_session(args, session),
         TrustMode::Tcp => inject_session_forced(args, session),
-    }
+    })
 }
 
 /// Is the caller the platform's own view: an admin, or the local operator (no roles, and not a
@@ -702,8 +704,56 @@ mod tests {
         assert!(f.get("tenant").is_none());
         // Stdio keeps fill-if-absent behavior.
         s.trust_mode = TrustMode::Stdio;
-        let f = inject_for_session(&args, &s);
+        let f = inject_for_session(&args, &s).unwrap();
         assert_eq!(f["subject"], "mallory");
+    }
+
+    /// A network call naming another tenant than its token's is refused, in its arguments and in
+    /// any batch operation; naming its own tenant, or none, goes through; stdio is unchanged.
+    #[test]
+    fn a_network_call_naming_another_tenant_is_refused() {
+        let mut s = McpSession {
+            trust_mode: TrustMode::Tcp,
+            tool_groups: Default::default(),
+            agent_id: "tcp-agent".into(),
+            tenant: Some("acme".into()),
+            roles: vec!["editor".into()],
+            ..Default::default()
+        };
+        assert!(inject_for_session(&json!({"tenant": "other"}), &s).is_err());
+        assert!(inject_for_session(&json!({"tenant": 7}), &s).is_err());
+        assert!(inject_for_session(
+            &json!({"operations": [{"op": "get", "koid": "k"}, {"op": "get", "tenant": "other"}]}),
+            &s
+        )
+        .is_err());
+        assert_eq!(
+            inject_for_session(&json!({"tenant": "acme"}), &s).unwrap()["tenant"],
+            "acme"
+        );
+        assert_eq!(
+            inject_for_session(&json!({}), &s).unwrap()["tenant"],
+            "acme"
+        );
+        assert_eq!(
+            inject_for_session(&json!({"tenant": null}), &s).unwrap()["tenant"],
+            "acme"
+        );
+        let refused = inject_for_session(&json!({"tenant": "other"}), &s).unwrap_err();
+        assert!(
+            !refused.contains("acme"),
+            "the refusal names no tenant but the caller's own: {refused}"
+        );
+        // a token without a tenant: naming one is refused too (it would be stripped, unscoped)
+        s.tenant = None;
+        assert!(inject_for_session(&json!({"tenant": "acme"}), &s).is_err());
+        assert!(inject_for_session(&json!({}), &s).is_ok());
+        // stdio: the caller's own process, its tenant argument is its choice
+        s.trust_mode = TrustMode::Stdio;
+        assert_eq!(
+            inject_for_session(&json!({"tenant": "other"}), &s).unwrap()["tenant"],
+            "other"
+        );
     }
 
     #[test]
@@ -722,7 +772,7 @@ mod tests {
             json!({"confine_paths": "no"}),
         ] {
             assert_eq!(
-                inject_for_session(&sent, &s)["confine_paths"],
+                inject_for_session(&sent, &s).unwrap()["confine_paths"],
                 json!(true),
                 "{sent}"
             );
@@ -730,6 +780,7 @@ mod tests {
         // the local stdio process is its own trust boundary: nothing is added
         s.trust_mode = TrustMode::Stdio;
         assert!(inject_for_session(&json!({}), &s)
+            .unwrap()
             .get("confine_paths")
             .is_none());
     }

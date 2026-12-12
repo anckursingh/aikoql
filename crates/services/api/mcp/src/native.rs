@@ -166,6 +166,16 @@ fn pump_native_chunks(
     );
 }
 
+/// A native call that named another tenant than its token's: ACCESS_DENIED, as REST's 403.
+fn refuse_tenant(writer: &Writer, request_id: u64, message: &str) {
+    respond(
+        writer,
+        request_id,
+        nat::ERROR,
+        &json!({"code": "ACCESS_DENIED", "message": message}),
+    );
+}
+
 /// The application code a native ERROR frame carries for a dispatch refusal, as the MCP path
 /// names it (AIKOQL-011, SDK-11): UNKNOWN_TOOL for a tool the server does not have, else the code
 /// the JSON-RPC number stands for; a number with no name stays the number.
@@ -406,7 +416,13 @@ pub(crate) fn handle_native_client(
                         continue;
                     }
                 }
-                let args = inject_for_session(&args, &session);
+                let args = match inject_for_session(&args, &session) {
+                    Ok(a) => a,
+                    Err(message) => {
+                        refuse_tenant(&writer, header.request_id, &message);
+                        continue;
+                    }
+                };
                 let response = match crate::tool_registry::call_tool(
                     kernel,
                     &tool,
@@ -453,10 +469,16 @@ pub(crate) fn handle_native_client(
                 respond(&writer, header.request_id, nat::PREPARE, &response);
             }
             nat::QUERY => {
-                let args = inject_for_session(
+                let args = match inject_for_session(
                     &serde_json::from_slice::<J>(&payload).unwrap_or(J::Null),
                     &session,
-                );
+                ) {
+                    Ok(a) => a,
+                    Err(message) => {
+                        refuse_tenant(&writer, header.request_id, &message);
+                        continue;
+                    }
+                };
                 let query = args
                     .get("query")
                     .and_then(|q| q.as_str())
@@ -574,10 +596,16 @@ pub(crate) fn handle_native_client(
                     nat::COMMIT => "txn_commit",
                     _ => "txn_rollback",
                 };
-                let args = inject_for_session(
+                let args = match inject_for_session(
                     &serde_json::from_slice::<J>(&payload).unwrap_or(J::Null),
                     &session,
-                );
+                ) {
+                    Ok(a) => a,
+                    Err(message) => {
+                        refuse_tenant(&writer, header.request_id, &message);
+                        continue;
+                    }
+                };
                 match crate::tool_registry::call_tool(
                     kernel,
                     tool,

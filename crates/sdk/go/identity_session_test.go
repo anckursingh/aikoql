@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -58,9 +59,21 @@ func TestRealServerTCPIdentityIsTheTokensAndTenantsDoNotLeak(t *testing.T) {
 	if !errors.As(err, &me) || me.Code != CodeInvalidArgument || me.RPCCode != RPCInvalidParams {
 		t.Fatalf("B session/init tenant override: want INVALID_ARGUMENT/-32602, got %v", err)
 	}
-	// nor for one call: the tenant B names is replaced by its own, so A's object stays unseen
-	if _, err := b.CallTool(ctx, "get", map[string]any{"koid": ko.KOID, "tenant": "tenantA"}); !errors.As(err, &me) || me.Code != CodeNotFound {
-		t.Fatalf("B get naming tenant A: want NOT_FOUND, got %v", err)
+	// nor for one call: naming tenant A is refused, never silently answered in tenant B
+	if _, err := b.CallTool(ctx, "get", map[string]any{"koid": ko.KOID, "tenant": "tenantA"}); !errors.As(err, &me) || me.Code != CodeAccessDenied {
+		t.Fatalf("B get naming tenant A: want ACCESS_DENIED, got %v", err)
+	} else if strings.Contains(me.Message, "tenantB") {
+		t.Fatalf("the refusal must not name the session's tenant: %s", me.Message)
+	}
+	// the same inside a batch operation
+	if _, err := b.CallTool(ctx, "batch", map[string]any{"operations": []any{
+		map[string]any{"op": "get", "koid": ko.KOID, "tenant": "tenantA"},
+	}}); !errors.As(err, &me) || me.Code != CodeAccessDenied {
+		t.Fatalf("B batch naming tenant A: want ACCESS_DENIED, got %v", err)
+	}
+	// naming its own tenant is fine, and A's object is still not B's
+	if _, err := b.CallTool(ctx, "get", map[string]any{"koid": ko.KOID, "tenant": "tenantB"}); !errors.As(err, &me) || me.Code != CodeNotFound {
+		t.Fatalf("B get naming tenant B: want NOT_FOUND, got %v", err)
 	}
 	if id := b.Identity(); id == nil || id.Tenant != "tenantB" {
 		t.Fatalf("B identity after the refused override: %+v", id)
