@@ -228,12 +228,9 @@ func corpusEvaluate(surface string, input json.RawMessage) (string, error) {
 		case err != nil:
 			return `{"verdict":"malformed"}`, nil
 		}
-		var v any
-		if err := json.Unmarshal(data, &v); err != nil {
-			return `{"verdict":"malformed"}`, nil
-		}
-		out, err := json.Marshal(map[string]any{"verdict": "ok", "data": v})
-		return string(out), err
+		// the data exactly as decodeToolEnvelope returned it: re-parsing it here would turn what
+		// production accepted into "malformed" and hide it
+		return `{"verdict":"ok","data":` + string(data) + `}`, nil
 	case "correlation":
 		var pair struct {
 			Want int64 `json:"want"`
