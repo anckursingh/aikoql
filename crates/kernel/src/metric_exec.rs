@@ -176,9 +176,23 @@ pub enum ExecError {
 }
 
 impl ExecError {
-    /// A stable, lower-case code for the outcome (RED stub).
+    /// A stable, lower-case code for the outcome, as surfaces return it.
     pub fn code(&self) -> &'static str {
-        "internal"
+        match self {
+            ExecError::Refused(_) => "unanswerable",
+            ExecError::RowsRead { .. }
+            | ExecError::GroupRows { .. }
+            | ExecError::Groups { .. }
+            | ExecError::Bytes { .. }
+            | ExecError::Deadline { .. } => "evidence_insufficient",
+            ExecError::SemiAdditiveTie { .. } => "semi_additive_tie",
+            ExecError::SemiAdditiveEntity { .. } => "semi_additive_entity_missing",
+            ExecError::ManyEdges { .. } => "fan_out",
+            ExecError::Unsupported(_) => "unsupported",
+            ExecError::Invalid(_) => "invalid_question",
+            ExecError::Eval(e) => e.code(),
+            ExecError::Kernel(_) => "internal",
+        }
     }
 
     /// The answerability findings this error stands for: a refusal's own, and

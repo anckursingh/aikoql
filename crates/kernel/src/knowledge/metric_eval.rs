@@ -91,6 +91,39 @@ pub enum EvalError {
     },
 }
 
+// problems the stable codes are read from
+const NO_CODE: &str = "an amount has no currency code";
+const NO_RATE_TABLE: &str = "no rate table";
+const NO_RATE: &str = "no rate for this pair";
+const NO_RATE_ON: &str = "no rate in effect on that date";
+const MANY_RATES: &str = "more than one rate for this pair";
+const MANY_RATES_ON: &str = "more than one rate in effect on that date";
+
+impl EvalError {
+    /// A stable, lower-case code for the failure, as surfaces return it.
+    pub fn code(&self) -> &'static str {
+        match self {
+            EvalError::NotChecked(_) => "invalid_question",
+            EvalError::MetricReference(_) => "internal",
+            EvalError::Decode { .. } => "stored_value_invalid",
+            EvalError::Overflow => "overflow",
+            EvalError::DistinctBudget => "evidence_insufficient",
+            EvalError::UnknownZone(_) => "unknown_time_zone",
+            EvalError::CurrencyCode { problem, .. } if *problem == NO_CODE => {
+                "currency_code_missing"
+            }
+            EvalError::CurrencyCode { .. } => "currency_code_invalid",
+            EvalError::RateOn { problem, .. } | EvalError::Rates { problem, .. } => {
+                match *problem {
+                    NO_RATE_TABLE | NO_RATE | NO_RATE_ON => "rate_missing",
+                    MANY_RATES | MANY_RATES_ON => "rate_ambiguous",
+                    _ => "rate_unusable",
+                }
+            }
+        }
+    }
+}
+
 impl std::fmt::Display for EvalError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -408,7 +441,7 @@ fn row_code(at: Scope, class: String, property: String) -> Result<String, EvalEr
         ));
     };
     match r.get(&class).and_then(|p| p.get(&property)) {
-        None | Some(Value::Null) => Err(fail("an amount has no currency code")),
+        None | Some(Value::Null) => Err(fail(NO_CODE)),
         Some(Value::Text(c)) if c.len() == 3 && c.bytes().all(|b| b.is_ascii_uppercase()) => {
             Ok(c.clone())
         }
@@ -905,7 +938,7 @@ impl Ev<'_> {
             .env
             .rate_tables
             .and_then(|t| t.get(table))
-            .ok_or_else(|| fail("no rate table"))?;
+            .ok_or_else(|| fail(NO_RATE_TABLE))?;
         let shape = match self.shapes.get(table) {
             Some(s) => *s,
             None => {
@@ -946,9 +979,9 @@ impl Ev<'_> {
         let row = match when {
             None => {
                 let mut found = rows.iter().filter(pair);
-                let row = found.next().ok_or_else(|| fail("no rate for this pair"))?;
+                let row = found.next().ok_or_else(|| fail(NO_RATE))?;
                 if found.next().is_some() {
-                    return Err(fail("more than one rate for this pair"));
+                    return Err(fail(MANY_RATES));
                 }
                 row
             }
@@ -988,8 +1021,8 @@ impl Ev<'_> {
                 }
                 match found.as_slice() {
                     [one] => *one,
-                    [] => return Err(on("no rate in effect on that date")),
-                    _ => return Err(on("more than one rate in effect on that date")),
+                    [] => return Err(on(NO_RATE_ON)),
+                    _ => return Err(on(MANY_RATES_ON)),
                 }
             }
         };
