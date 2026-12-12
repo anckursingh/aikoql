@@ -1116,6 +1116,37 @@ mod tcp_auth_tests {
         );
     }
 
+    /// A request (it has an id) to a `notifications/` method the server does not handle is an
+    /// unknown method: refused -32601 without echo and audited once, never left unanswered. A
+    /// notification (no id) still gets no reply and no audit line.
+    #[test]
+    fn an_unknown_notifications_request_is_answered_and_audited_once() {
+        let (addr, db) = spawn_server_at(&["userA:tenantA:editor"], 1000);
+        let mut c = TcpClient::connect(addr);
+        c.init("userA");
+        for method in ["notifications/initialized", "notifications/no_such_thing"] {
+            let line = json!({"jsonrpc":"2.0","method":method,"params":{}}).to_string() + "\n";
+            c.stream.write_all(line.as_bytes()).unwrap();
+        }
+        // the first frame read answers the first request sent after the notifications
+        let r = c.req("notifications/no_such_thing", json!({}));
+        assert_eq!(r["error"]["code"], -32601, "{r}");
+        assert!(!r.to_string().contains("no_such_thing"), "{r}");
+        let r = c.req("ping", json!({}));
+        assert!(r.get("error").is_none(), "the session goes on: {r}");
+        let lines = audit_lines(&db, "denied:unknown-method");
+        assert_eq!(
+            lines.len(),
+            1,
+            "the request audited once, the notifications not: {lines:?}"
+        );
+        assert!(
+            lines[0].contains("\"tool\":\"notifications/no_such_thing\""),
+            "{}",
+            lines[0]
+        );
+    }
+
     /// An audit line never carries the caller's raw text unbounded: a tool name that is not plain
     /// or longer than 64 chars is <invalid>, a tenant that is not plain or longer than 64 chars is
     /// <not plain> in the audit; a plain one is recorded there. The refusal itself is a generic

@@ -29,6 +29,26 @@ def test_a_malformed_error_member_is_still_the_answer(err, code, rpc):
             c.close()
 
 
+def test_an_error_code_past_any_integer_limit_is_still_the_answer():
+    """A 5000-digit error.code is past Python's int-conversion limit (4300 digits): the frame is still
+    the answer to its request, read by the one error-code rule (data.code here), never dropped as noise
+    that leaves the call waiting for its deadline (corpus corp-k29, corp-k30)."""
+    digits = "9" * 5000
+
+    def respond(req):
+        return ['{"jsonrpc":"2.0","id":%d,"error":{"code":%s,"message":"m","data":{"code":"INVALID_ARGUMENT"}}}'
+                % (req["id"], digits)]
+
+    with ScriptedServer(respond=respond) as srv:
+        c = McpClient("127.0.0.1", srv.port).connect(timeout=2.0)
+        try:
+            with pytest.raises(McpError) as e:
+                c.call_tool("health")
+            assert (e.value.code, e.value.rpc_code) == ("INVALID_ARGUMENT", 0)
+        finally:
+            c.close()
+
+
 def test_a_null_error_member_is_no_error():
     def respond(req):
         return [{"id": req["id"], "result": tool_result({"ok": True, "data": {"up": True}}),
