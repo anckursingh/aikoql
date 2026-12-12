@@ -444,11 +444,13 @@ impl Exec<'_> {
             self.r.timer.check(self.limits.deadline_ms)?;
             let mut values = HashMap::new();
             let mut rows = 0;
+            let mut warnings = Vec::new();
             for (id, a) in &answers {
                 // a part with no facts in this group takes its own on_empty
                 let v = match a.get(&order) {
                     Some(g) if g.rows > 0 => {
                         rows = rows.max(g.rows);
+                        warnings.extend(g.warnings.iter().cloned());
                         g.value.clone()
                     }
                     _ => self.prepared[id].on_empty(),
@@ -458,7 +460,9 @@ impl Exec<'_> {
             let value = if rows == 0 {
                 prepared.on_empty()
             } else {
-                prepared.combine(&values).map_err(ExecError::Eval)?.0
+                let (v, w) = prepared.combine(&values).map_err(ExecError::Eval)?;
+                warnings.extend(w);
+                v
             };
             out.insert(
                 order,
@@ -466,7 +470,7 @@ impl Exec<'_> {
                     key,
                     value,
                     rows,
-                    warnings: Vec::new(),
+                    warnings: once_each(warnings),
                 },
             );
         }
@@ -487,7 +491,9 @@ impl Exec<'_> {
         let grain = plan.time.as_ref().and_then(|w| w.grain.as_deref());
         let time = prepared.time();
         let mut groups: BTreeMap<Key, (Vec<(String, Value)>, Vec<MetricRow>)> = BTreeMap::new();
-        let before = self.r.bytes;
+        // rows are released once the part is evaluated; its group keys, its answer and the
+        // join targets it cached stay held for the rest of the query
+        let mut row_bytes = 0usize;
         for c in base.containers.get(&base.grain).into_iter().flatten() {
             let koids = self.r.k.type_koids(c).map_err(ExecError::Kernel)?;
             for chunk in koids.chunks(CHUNK) {
@@ -537,8 +543,9 @@ impl Exec<'_> {
                             limit: limits.max_rows_per_group,
                         });
                     }
-                    self.r
-                        .hold(row.iter().map(|(c, p)| c.len() + props_size(p)).sum())?;
+                    let size: usize = row.iter().map(|(c, p)| c.len() + props_size(p)).sum();
+                    self.r.hold(size)?;
+                    row_bytes += size;
                     rows.push(row);
                     self.max_group_rows = self.max_group_rows.max(rows.len());
                 }
@@ -559,16 +566,30 @@ impl Exec<'_> {
                     key,
                     value: e.value,
                     rows: e.counted,
-                    warnings: Vec::new(),
+                    warnings: once_each(e.warnings),
                 },
             );
         }
         self.rate_lookups += session.rate_lookups();
         self.rates_used.extend(session.rates_used().iter().cloned());
         // the part's rows are no longer held once it is evaluated
-        self.r.release(self.r.bytes - before);
+        self.r.release(row_bytes);
+        // each group's value is held with its key until the answer is returned
+        let values: usize = out.values().map(|g| g.value.to_string().len()).sum();
+        self.r.hold(values)?;
         Ok(out)
     }
+}
+
+/// `warnings` with each kind once, in first-seen order.
+fn once_each(warnings: Vec<EvalWarning>) -> Vec<EvalWarning> {
+    let mut out: Vec<EvalWarning> = Vec::new();
+    for w in warnings {
+        if !out.contains(&w) {
+            out.push(w);
+        }
+    }
+    out
 }
 
 /// Objects read from the store at a time: what is held past a limit is one chunk at most.

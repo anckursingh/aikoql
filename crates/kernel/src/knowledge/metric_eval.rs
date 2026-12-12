@@ -348,6 +348,9 @@ impl Session<'_> {
         let m = self.metric;
         let ev = &mut self.ev;
         ev.counted = 0;
+        // shortcut: warnings raised by keeps() on rows it dropped are cleared here; a row that
+        // passes is evaluated again below, so only dropped rows lose theirs. Keep them if a
+        // filter-only warning ever matters
         ev.warnings.clear();
         let mut kept: Vec<&MetricRow> = Vec::with_capacity(rows.len());
         for r in rows {
