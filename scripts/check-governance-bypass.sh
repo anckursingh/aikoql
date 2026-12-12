@@ -37,7 +37,7 @@ allowed() { # $1 = pattern name, $2 = file (repo-relative); prints any|test or n
     sink:crates/services/api/mcp/src/sources/reserved.rs) echo test ;;
   esac
 }
-check_calls() { # $1 = pattern name, $2 = regex for a call, $3 = regex for the definition line
+check_calls() { # $1 = pattern name, $2 = regex for a mention, $3 = regex for the definition line
   local hits
   hits="$(cd "$root" && grep -rnE --include='*.rs' "$2" crates benchmarks 2>/dev/null | grep -vE "$3" || true)"
   [ -n "$hits" ] || return 0
@@ -60,8 +60,10 @@ check_calls() { # $1 = pattern name, $2 = regex for a call, $3 = regex for the d
     fi
   done <<< "$hits"
 }
-check_calls mint 'for_importer[[:space:]]*\(' 'fn for_importer'
-check_calls sink '::importer[[:space:]]*\(' 'fn importer'
+# any mention, not only a call: a path taken as a value (`let mint = ImportGrant::for_importer;`)
+# or renamed by a `use ... as` mints just the same
+check_calls mint 'for_importer([^A-Za-z0-9_]|$)' 'fn for_importer'
+check_calls sink '::importer([^A-Za-z0-9_]|$)' 'fn importer'
 
 [ "$fail" = 0 ] && echo "governance bypass is test-only — OK"
 exit "$fail"
