@@ -478,6 +478,74 @@ mod tests {
         });
     }
 
+    /// Stored-object discovery leaves loader columns out only on objects tagged `imported`: the
+    /// production import paths must set it. The server import (`sources/import`) and the CLI import
+    /// (`aikoql import sqlite`) both store `imported` and `source:<kind>` (and the server its
+    /// `src:<source>`), and discovery over what they stored proposes no loader column.
+    #[test]
+    fn production_imports_tag_rows_imported_with_their_kind() {
+        let tags_of = |ko: &aikoql_kernel::KnowledgeObject| ko.metadata.tags.clone();
+        let admin = aikoql_kernel::Subject::with_roles("admin", &["admin"]);
+        // the server import
+        let (k, db) = (kernel(), fabric_db("a005-tags-server"));
+        with(sqlite_source("fab", None), &db, || {
+            tool_sources_discover(&k, &json!({"source": "fab"}), "x").unwrap();
+            tool_sources_import(
+                &k,
+                &json!({"source": "fab", "containers": ["raw_lgd_district"]}),
+                "x",
+            )
+            .unwrap();
+        });
+        let rows = k.scan_by_type(&admin, "fab:raw_lgd_district").unwrap();
+        assert_eq!(rows.len(), 2);
+        for ko in &rows {
+            let t = tags_of(ko);
+            for want in ["imported", "source:sqlite", "src:fab"] {
+                assert!(t.iter().any(|x| x == want), "server import: {t:?}");
+            }
+        }
+        // the CLI import, into a store it opens itself
+        let src = fabric_db("a005-tags-cli");
+        let target = tmp_db("a005-tags-cli-target").with_file_name("store");
+        let target = target.to_str().unwrap();
+        crate::imports::run_sqlite_import(src.to_str().unwrap(), target, None, None);
+        let (k, _) = crate::engine::open_kernel_auto(target).unwrap();
+        let rows = k.scan_by_type(&admin, "raw_lgd_district").unwrap();
+        assert_eq!(rows.len(), 2);
+        for ko in &rows {
+            let t = tags_of(ko);
+            for want in ["imported", "source:sqlite"] {
+                assert!(t.iter().any(|x| x == want), "CLI import: {t:?}");
+            }
+        }
+        let r = crate::tools::tool_discover_ontology(
+            &k,
+            &json!({"subject": "admin", "roles": ["admin"], "preview": true}),
+        )
+        .unwrap();
+        let fields: Vec<&str> = r["excluded"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["field"].as_str().unwrap())
+            .collect();
+        assert!(fields.contains(&"_source_row_number"), "{r}");
+        // a CLI import has no configured source: the kind is the source
+        assert!(
+            r["excluded"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|e| e["source"] == "sqlite"),
+            "{r}"
+        );
+        drop(k);
+        for p in [std::path::Path::new(target), src.as_path(), db.as_path()] {
+            let _ = std::fs::remove_dir_all(p.parent().unwrap());
+        }
+    }
+
     /// AIKOQL-005: the remember handler itself refuses a provenance tag, so no path that reaches
     /// it (a client that skipped the protocol check included) can make a native object look
     /// imported and hide its own `_draft`, `labels` or `rel:*` from discovery.
