@@ -456,6 +456,7 @@ pub fn run(
         ));
     }
     let nodes = nodes(plan);
+    timer.check(limits.deadline_ms)?;
 
     let tenant = admit(k, subject, tenant, plan)?;
     supported(def, plan)?;
@@ -540,6 +541,7 @@ pub fn run(
     };
     let mut prepared = HashMap::new();
     for n in &nodes {
+        timer.check(limits.deadline_ms)?;
         let p = match &n.body {
             PlanBody::Base(_) => prepare(&def2, &n.metric),
             PlanBody::Derived(_) => prepare_derived(def, &n.metric),

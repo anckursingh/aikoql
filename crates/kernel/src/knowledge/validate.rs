@@ -48,6 +48,12 @@ pub(crate) fn diagnostics(def: &OntologyDef) -> Vec<Diagnostic> {
     for i in checked.cyclic {
         f.add("ONT-GRAPH-001", "metrics", i);
     }
+    let shapes = crate::knowledge::metric_check::derived_shape(&def.metrics);
+    for (i, shape) in shapes.into_iter().enumerate() {
+        if crate::knowledge::metric_check::too_big(shape) {
+            f.add("ONT-GRAPH-003", "metrics", i);
+        }
+    }
     hierarchies(def, &mut f);
     semantics(def, &idx, &mut f);
     f.0.into_iter()

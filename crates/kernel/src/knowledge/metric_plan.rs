@@ -208,6 +208,16 @@ pub fn plan(def: &OntologyDef, q: &Question) -> Result<MetricPlan, PlanError> {
             return Err(PlanError::Unanswerable(findings.into_iter().collect()));
         }
     };
+    // a metric nested or expanded past the bounds, or on a cycle, is refused before any part is
+    // planned: the plan's recursion is as deep as the nesting and as wide as the expansion
+    let at = def.metrics.iter().position(|m| std::ptr::eq(m, metric));
+    let shape = at.and_then(|i| crate::knowledge::metric_check::derived_shape(&def.metrics)[i]);
+    if shape.is_none() || crate::knowledge::metric_check::too_big(shape) {
+        return Err(PlanError::Unanswerable(vec![finding(
+            Category::MetricUndefined,
+            format!("metric '{}' fails its ontology checks", metric.id),
+        )]));
+    }
     let failing = failing_metrics(def);
     let mut findings = BTreeSet::new();
     let p = plan_metric(def, metric, q, &failing, &mut findings);

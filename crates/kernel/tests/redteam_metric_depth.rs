@@ -107,18 +107,14 @@ fn rt_a_short_derived_chain_answers() {
 #[test]
 fn rt_a_deep_derived_chain_is_bounded_and_never_overflows_the_stack() {
     let n = 1_000;
-    // the chain is a valid ontology: publication would accept it
-    let errors: Vec<String> = chain(n)
+    // At 06367e7f the chain validated, so publication would have accepted it. Fixed: validation
+    // refuses a metric nested past the bound (ONT-GRAPH-003), and the planner refuses a stored one
+    // before recursing (below).
+    let refused = chain(n)
         .diagnostics()
         .iter()
-        .filter(|d| {
-            d.section() == "metrics"
-                && d.severity() == aikoql_kernel::knowledge::diagnostics::Severity::Error
-        })
-        .map(|d| format!("{d:?}"))
-        .take(3)
-        .collect();
-    assert!(errors.is_empty(), "the chain does not validate: {errors:?}");
+        .any(|d| d.section() == "metrics" && d.to_string().contains("ONT-GRAPH-003"));
+    assert!(refused, "validation accepts a chain {n} metrics deep");
     let h = std::thread::Builder::new()
         .stack_size(2 << 20)
         .spawn(move || ask_chain(n))
@@ -129,4 +125,5 @@ fn rt_a_deep_derived_chain_is_bounded_and_never_overflows_the_stack() {
         query_ms < 5_000,
         "a 1 s deadline let the query run {query_ms} ms"
     );
+    assert_eq!(r, Err("unanswerable".to_string()), "a typed refusal");
 }

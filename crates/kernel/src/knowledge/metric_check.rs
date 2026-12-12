@@ -39,11 +39,46 @@ pub(crate) struct Checked {
 /// The metrics' indices in dependency order (a metric after every metric it refers to), and the
 /// indices left over because they sit on or behind a cycle.
 pub(crate) fn dependency_order(metrics: &[MetricDef]) -> (Vec<usize>, BTreeSet<usize>) {
+    order_of(&dependencies(metrics))
+}
+
+/// The most metrics one derived metric may nest, itself included.
+pub const MAX_DERIVED_DEPTH: usize = 64;
+/// The most plan nodes one metric may expand to (a part used twice counts twice).
+pub const MAX_PLAN_NODES: usize = 256;
+
+/// Per metric: how deep its references nest (1 for a metric over properties) and how many plan
+/// nodes it expands to, each saturating; `None` on or behind a cycle. One pass in dependency
+/// order, never recursion, so neither a long chain nor a wide sharing of parts costs more than
+/// the references themselves.
+pub(crate) fn derived_shape(metrics: &[MetricDef]) -> Vec<Option<(usize, usize)>> {
+    let deps = dependencies(metrics);
+    let (order, _) = order_of(&deps);
+    let mut shape: Vec<Option<(usize, usize)>> = vec![None; metrics.len()];
+    for i in order {
+        let (mut depth, mut nodes) = (0usize, 1usize);
+        for &d in &deps[i] {
+            let (dd, dn) = shape[d].unwrap_or((0, 0));
+            depth = depth.max(dd);
+            nodes = nodes.saturating_add(dn);
+        }
+        shape[i] = Some((depth.saturating_add(1), nodes));
+    }
+    shape
+}
+
+/// Whether a metric of this shape nests or expands past what a plan may hold.
+pub(crate) fn too_big(shape: Option<(usize, usize)>) -> bool {
+    shape.is_some_and(|(depth, nodes)| depth > MAX_DERIVED_DEPTH || nodes > MAX_PLAN_NODES)
+}
+
+/// Each metric's references to other metrics, as indices.
+fn dependencies(metrics: &[MetricDef]) -> Vec<BTreeSet<usize>> {
     let mut by_id: BTreeMap<&str, usize> = BTreeMap::new();
     for (i, m) in metrics.iter().enumerate() {
         by_id.entry(m.id.as_str()).or_insert(i);
     }
-    let deps: Vec<BTreeSet<usize>> = metrics
+    metrics
         .iter()
         .map(|m| {
             std::iter::once(&m.expression)
@@ -55,16 +90,20 @@ pub(crate) fn dependency_order(metrics: &[MetricDef]) -> (Vec<usize>, BTreeSet<u
                 })
                 .collect()
         })
-        .collect();
-    let mut users: Vec<Vec<usize>> = vec![Vec::new(); metrics.len()];
+        .collect()
+}
+
+fn order_of(deps: &[BTreeSet<usize>]) -> (Vec<usize>, BTreeSet<usize>) {
+    let n = deps.len();
+    let mut users: Vec<Vec<usize>> = vec![Vec::new(); n];
     let mut waiting: Vec<usize> = deps.iter().map(BTreeSet::len).collect();
     for (i, ds) in deps.iter().enumerate() {
         for &d in ds {
             users[d].push(i);
         }
     }
-    let mut ready: VecDeque<usize> = (0..metrics.len()).filter(|&i| waiting[i] == 0).collect();
-    let mut order = Vec::with_capacity(metrics.len());
+    let mut ready: VecDeque<usize> = (0..n).filter(|&i| waiting[i] == 0).collect();
+    let mut order = Vec::with_capacity(n);
     while let Some(i) = ready.pop_front() {
         order.push(i);
         for &u in &users[i] {
@@ -74,7 +113,7 @@ pub(crate) fn dependency_order(metrics: &[MetricDef]) -> (Vec<usize>, BTreeSet<u
             }
         }
     }
-    let left = (0..metrics.len()).filter(|&i| waiting[i] > 0).collect();
+    let left = (0..n).filter(|&i| waiting[i] > 0).collect();
     (order, left)
 }
 

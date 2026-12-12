@@ -376,6 +376,7 @@ work.
 | `ONT-TYPE-011` | error | a metric that is not a number returns zero when nothing contributes |
 | `ONT-TYPE-012` | error | an amount whose currency varies by row is summed, averaged, ranged, compared or combined with another currency before a conversion |
 | `ONT-GRAPH-001` | error | a metric refers to itself through other metrics, or to a metric that does |
+| `ONT-GRAPH-003` | error | a derived metric nests more than 64 metrics deep, or expands to more than 256 parts counting each use |
 | `ONT-GRAPH-002` | error | a dimension hierarchy repeats a level, names a parent level it does not have, or loops |
 | `ONT-MAP-001` | error | a mapping names a container its source's recorded schema does not have |
 | `ONT-MAP-002` | error | a mapping names a column its container does not have in the recorded schema |

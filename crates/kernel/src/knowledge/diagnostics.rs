@@ -323,6 +323,13 @@ pub const DIAGNOSTIC_CODES: &[DiagnosticCode] = &[
         remediation: "break the cycle so every metric rests on properties",
     },
     DiagnosticCode {
+        code: "ONT-GRAPH-003",
+        area: "GRAPH",
+        severity: Severity::Error,
+        summary: "a derived metric nests more than 64 metrics deep, or expands to more than 256 parts counting each use",
+        remediation: "flatten the metric: refer to fewer metrics, or to each shared part fewer times",
+    },
+    DiagnosticCode {
         code: "ONT-GRAPH-002",
         area: "GRAPH",
         severity: Severity::Error,

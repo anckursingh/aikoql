@@ -1442,12 +1442,13 @@ impl Clock for WriteOnRead {
 fn every_part_reads_one_snapshot_and_a_write_during_the_query_is_not_seen() {
     let k = Arc::new(mk());
     shop_data(&k, None);
-    // reading 0 starts the timer, reading 1 is the first part's first read: the write lands
-    // after the snapshot is pinned and before the second part lists its rows
+    // reading 0 starts the timer, 1 follows the re-plan, 2-4 come before each of the three plan
+    // nodes is prepared, and 5 is the first part's first read: the write lands after the
+    // snapshot is pinned and before the second part lists its rows
     let clock = WriteOnRead {
         k: k.clone(),
         calls: Default::default(),
-        at: 1,
+        at: 5,
     };
     let ctx = Context {
         clock: Some(&clock),

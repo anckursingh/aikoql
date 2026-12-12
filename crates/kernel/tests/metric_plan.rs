@@ -936,3 +936,84 @@ fn a_question_with_more_dimensions_or_filters_than_the_cap_is_invalid_before_any
         }
     }
 }
+
+/// `base` counts orders; each further metric adds the metric before it and `back` metrics before
+/// that (itself, for `back` 0): `back` 0 is a chain, 1 a Fibonacci-shaped graph.
+fn derived_graph(n: usize, back: usize) -> OntologyDef {
+    let mut d = shop_b();
+    let mut m = metric(
+        "g0",
+        agg(AggFunc::Count, prop("Order", "status")),
+        Aggregation::Additive,
+    );
+    m.status = DefinitionStatus::Published;
+    m.time = timed("Order", "placed_at");
+    d.metrics.push(m.clone());
+    m.id = "g1".into();
+    d.metrics.push(m);
+    for i in 2..=n {
+        let mut m = metric(
+            &format!("g{i}"),
+            MetricExpr::Arith {
+                op: aikoql_kernel::knowledge::metric::ArithOp::Add,
+                left: Box::new(MetricExpr::Metric(format!("g{}", i - 1))),
+                right: Box::new(MetricExpr::Metric(format!("g{}", i - 1 - back))),
+            },
+            Aggregation::Derived,
+        );
+        m.status = DefinitionStatus::Published;
+        m.on_empty = Some(aikoql_kernel::OnEmpty::Zero);
+        d.metrics.push(m);
+    }
+    d
+}
+
+fn graph_003(d: &OntologyDef, id: &str) -> bool {
+    let i = d.metrics.iter().position(|m| m.id == id).unwrap();
+    d.diagnostics()
+        .iter()
+        .any(|x| x.element() == Some(i) && x.to_string().contains("ONT-GRAPH-003"))
+}
+
+/// Red team F3/F4: a derived metric nests at most 64 metrics and expands to at most 256 plan
+/// nodes. Validation refuses past either (ONT-GRAPH-003) and the planner refuses a stored one
+/// before planning any part, so its recursion is bounded; at the bound it plans, on a 2 MiB
+/// thread (the HTTP server's connection threads).
+#[test]
+fn a_derived_metric_is_bounded_in_depth_and_in_plan_nodes() {
+    let nodes = |p: &MetricPlan| {
+        let (mut n, mut todo) = (0, vec![p]);
+        while let Some(p) = todo.pop() {
+            n += 1;
+            if let PlanBody::Derived(parts) = &p.body {
+                todo.extend(parts);
+            }
+        }
+        n
+    };
+    // a chain: g1 counts orders (depth 1) and each g{i} adds g{i-1} to itself, so g{i} is i deep
+    let chain = derived_graph(70, 0);
+    let deepest_ok = "g64";
+    assert!(!graph_003(&chain, deepest_ok));
+    assert!(graph_003(&chain, "g65"));
+    let h = std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(move || {
+            let ok = plan(&chain, &ask(deepest_ok, &[])).map(|p| nodes(&p));
+            let over = plan(&chain, &ask("g65", &[]));
+            (ok, over)
+        })
+        .unwrap();
+    let (ok, over) = h.join().unwrap();
+    assert_eq!(ok.unwrap(), 64);
+    assert!(
+        matches!(&over, Err(PlanError::Unanswerable(f)) if f.iter().all(|f| f.category == Category::MetricUndefined)),
+        "{over:?}"
+    );
+    // Fibonacci-shaped: g10 expands to 177 nodes, g11 to 287
+    let fib = derived_graph(12, 1);
+    assert!(!graph_003(&fib, "g10"));
+    assert!(graph_003(&fib, "g11"));
+    assert_eq!(nodes(&plan(&fib, &ask("g10", &[])).unwrap()), 177);
+    assert!(plan(&fib, &ask("g11", &[])).is_err());
+}
