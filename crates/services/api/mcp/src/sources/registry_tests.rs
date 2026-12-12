@@ -1745,6 +1745,19 @@ fn a_tenant_without_its_own_ontology_is_held_by_the_global_active_one() {
             &json!({"subject": "admin", "roles": ["admin"], "definition": global}),
         )
         .unwrap_or_else(|e| panic!("save global: {e}"));
+        // what the removal reads: acme has no ontology, and the global active one maps crm
+        assert!(
+            crate::http::active_ontology_for(&rig.k, Some("acme")).is_none(),
+            "acme has an ontology of its own"
+        );
+        let (active, _) =
+            crate::http::active_ontology_for(&rig.k, None).expect("a global ontology");
+        let def = aikoql_kernel::OntologyDef::from_ko(&active).unwrap();
+        assert!(
+            def.mappings.iter().any(|m| m.source == "crm"),
+            "{:?}",
+            def.mappings
+        );
         let e = rig
             .admin("source_remove", Some("acme"), json!({"name": "crm"}))
             .unwrap_err();
