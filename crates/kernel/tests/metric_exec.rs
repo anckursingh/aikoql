@@ -269,6 +269,53 @@ fn a_plan_edited_after_planning_is_refused_before_any_read() {
     assert!(exec(&k, &q).is_ok());
 }
 
+/// One ontology version and one row snapshot: given a snapshot, every row is read at it and the
+/// provenance names it with the ontology the caller read; a later write is not seen, and a
+/// snapshot the kernel has not reached yet is refused.
+#[test]
+fn a_query_reads_its_rows_at_the_snapshot_it_is_given() {
+    let k = mk();
+    shop_data(&k, None);
+    let s = k.snapshot_now();
+    put(
+        &k,
+        "shop:order",
+        None,
+        &[
+            ("amount", text("1000.00")),
+            ("status", text("paid")),
+            ("placed_at", text("2026-01-11T12:00:00Z")),
+        ],
+        &[],
+    );
+    let def = shop_b();
+    let q = ask("revenue", &[]);
+    let at = Context {
+        snapshot: Some(s),
+        ontology: Some((KOID::from_bytes([7; 16]), 1)),
+        ..Default::default()
+    };
+    let a = query(&k, &alice(), None, &def, &q, &at).unwrap();
+    assert_eq!(
+        table(&a),
+        pairs(&[("", "200.00")]),
+        "the later order is not seen"
+    );
+    assert_eq!(a.provenance.snapshot, s);
+    assert_eq!(a.provenance.ontology, Some((KOID::from_bytes([7; 16]), 1)));
+    let now = query(&k, &alice(), None, &def, &q, &Context::default()).unwrap();
+    assert_eq!(table(&now), pairs(&[("", "1200.00")]));
+    assert!(now.provenance.snapshot > s);
+    let ahead = Context {
+        snapshot: Some(k.snapshot_now() + (1 << 40)),
+        ..Default::default()
+    };
+    match query(&k, &alice(), None, &def, &q, &ahead) {
+        Err(ExecError::Invalid(_)) => {}
+        other => panic!("{other:?}"),
+    }
+}
+
 #[test]
 fn revenue_by_region_keeps_a_row_with_no_edge_under_a_null_region() {
     let k = mk();
