@@ -10,6 +10,7 @@
 //! already a `derived_from` source. Consolidation NEVER deletes — sources
 //! stay readable and only `forget` deletes (AG-13c).
 
+use aikoql_kernel::knowledge::governance::is_governed_type;
 use aikoql_kernel::knowledge::kom::*;
 use aikoql_kernel::transaction::kernel::{Kernel, KnowledgeContext, Subject};
 use aikoql_kernel::{MergeRequest, MergeStrategy};
@@ -42,6 +43,10 @@ pub fn consolidate(k: &Kernel, subject: &Subject, threshold: f64) -> KResult<Vec
     for type_name in k.list_types()? {
         // discovery's records: alike is not the same, and only discovery writes them
         if aikoql_kernel::knowledge::proposal::is_record_type(&type_name) {
+            continue;
+        }
+        // nor governed records: only publication writes them, and the kernel refuses the merge
+        if is_governed_type(&type_name) {
             continue;
         }
         let kos = k.scan_by_type(subject, &type_name)?;
@@ -85,6 +90,14 @@ pub fn decay(
 ) -> KResult<usize> {
     let counts: HashMap<KOID, u64> = k.take_access_counts().into_iter().collect();
     for (koid, n) in &counts {
+        // a recall can surface a governed record; the kernel refuses to version one outside
+        // publication, so it carries no salience and must not end the pass for the rest
+        let governed = k
+            .get(KnowledgeContext::new(subject.clone()), koid)
+            .is_ok_and(|ko| is_governed_type(&ko.metadata.type_name));
+        if governed {
+            continue;
+        }
         k.refresh_salience(
             KnowledgeContext::new(subject.clone()),
             koid,

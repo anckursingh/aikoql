@@ -326,3 +326,58 @@ fn seeded_fuzz_governed_versions_never_move() {
         }
     }
 }
+
+/// The other writers that commit a version on the system's behalf (an operator's epistemic
+/// transition, a schema migration that restamps every object of a type) refuse governed records
+/// too, and leave them as they were. A migration that names a governed type fails whole.
+#[test]
+fn no_maintenance_writer_versions_a_governed_record() {
+    let k = kernel();
+    let ids = governed(&k, None);
+    let admin = who("root", &["admin"], None);
+    let before: Vec<KnowledgeObject> = ids
+        .iter()
+        .map(|id| k.get(admin.clone(), id).unwrap())
+        .collect();
+    for id in &ids {
+        refused(
+            "admin_transition_epistemic",
+            k.admin_transition_epistemic(
+                admin.clone(),
+                id,
+                EpistemicStatus::Superseded,
+                Origin::System,
+                None,
+                None,
+                Some("operator".into()),
+            ),
+        );
+    }
+    let mut migrations = 0;
+    for b in &before {
+        let ty = b.metadata.type_name.clone();
+        // a schema registered for the type, then a migration that restamps its objects
+        if k.register_schema(Schema::new(&ty, 1)).is_err() {
+            continue; // no caller may register a schema for this type: nothing to migrate
+        }
+        let migration = SchemaMigration {
+            schema: Schema::new(&ty, 2),
+            transforms: vec![PropertyTransform::SetDefault {
+                property: "migrated".into(),
+                value: Value::Bool(true),
+            }],
+        };
+        refused(
+            &format!("schema migration of {ty}"),
+            k.apply_schema_migration(&admin, &migration),
+        );
+        migrations += 1;
+    }
+    assert!(
+        migrations > 0,
+        "no governed type could be migrated: vacuous"
+    );
+    for b in before {
+        assert_eq!(k.get(admin.clone(), &b.koid).unwrap(), b, "left as it was");
+    }
+}

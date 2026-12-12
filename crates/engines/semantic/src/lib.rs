@@ -8,6 +8,7 @@
 //! classification, NER. All work is async, off the commit path, and writes
 //! back versioned claims — never silent mutation (Determinism Law).
 
+use aikoql_kernel::knowledge::governance::is_governed_type;
 use aikoql_kernel::knowledge::kom::*;
 use aikoql_kernel::knowledge::notify::EventFilter;
 use aikoql_kernel::transaction::kernel::{Kernel, Subject};
@@ -105,10 +106,11 @@ impl SemanticEngine {
     /// Enrich a single KO: call the provider, build a `SemanticBlock`, and
     /// write it back via `kernel.remember()`.
     fn enrich_one(&self, kernel: &Kernel, ko: &KnowledgeObject) -> KResult<()> {
-        // An ontology definition is schema, not content to embed — and an
-        // enrichment write would re-version it behind its editors' backs,
-        // losing their compare-and-swap on the version they loaded.
-        if ko.metadata.type_name == aikoql_kernel::knowledge::ontology::ONTOLOGY_TYPE {
+        // A governed record (an ontology, the impact report, decision and active-version record
+        // its publication stores, a certification, a governance policy) is not content to embed,
+        // and the kernel refuses to version it outside publication: an enrichment write would
+        // move the version its editors' compare-and-swap names.
+        if is_governed_type(&ko.metadata.type_name) {
             return Ok(());
         }
         // AG-23b2: the bound model is the enrichment target — skip only when
@@ -187,6 +189,9 @@ impl SchedulerJob for SemanticEngine {
         // rest. Such an entry is picked up by the next start's catch-up.
         let mut left_for_next_start = 0usize;
         for type_name in kernel.list_types()? {
+            if is_governed_type(&type_name) {
+                continue;
+            }
             for ko in kernel.scan_by_type(&subject, &type_name)? {
                 if !self.enrich_retrying(kernel, &ko) {
                     left_for_next_start += 1;

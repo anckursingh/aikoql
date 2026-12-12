@@ -1,0 +1,9 @@
+{
+  "id": "governed-embed-binary-save",
+  "pre_fix_commit": "2078e0b9182a321eb4d25ea3ac9df6376e57bd6d",
+  "command": "cargo test -p aikoql --test governed_embeddings",
+  "captured_at": "2026-12-12T09:52:32Z",
+  "captured_head": "2078e0b9182a321eb4d25ea3ac9df6376e57bd6d",
+  "exit_code": 101,
+  "note": "The production symptom through the real binary with the local all-MiniLM-L6-v2 model: once the sentinel written after the publication had its vector, a save naming GET version 1 got 409 VERSION_CONFLICT expected 1 found 2. Self-skips without a local model (as embedding_model_switch.rs). Green after the fix."
+}

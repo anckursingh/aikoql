@@ -1,0 +1,9 @@
+{
+  "id": "governed-embed-rest-save",
+  "pre_fix_commit": "2078e0b9182a321eb4d25ea3ac9df6376e57bd6d",
+  "command": "cargo test -p aikoql --bin aikoql an_ontology_saves_after_the_embedder_has_caught_up",
+  "captured_at": "2026-12-12T09:52:05Z",
+  "captured_head": "2078e0b9182a321eb4d25ea3ac9df6376e57bd6d",
+  "exit_code": 101,
+  "note": "The production symptom in process: after the mock embedder caught up with a publication, POST /api/v1/ontology with GET version 1 returned 409 VERSION_CONFLICT on the active-version record (expected 1 found 2) — the embedder had versioned it, and publish_ontology derives the record expected version from a fixed gap to the ontology. Green after the kernel refusal and the engine skip."
+}

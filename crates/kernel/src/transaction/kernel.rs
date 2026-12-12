@@ -2503,7 +2503,7 @@ impl Kernel {
     /// authority × links. Recency is 0.5^(age/TTL); an access bumps the
     /// version, which resets the age — recently used memories stay alive.
     /// Returns the new value, or None when nothing changed (no write, no
-    /// version churn).
+    /// version churn). A governed record is refused with `ONT-GOV-009`.
     pub fn refresh_salience(
         &self,
         ctx: impl Into<KnowledgeContext>,
@@ -2518,6 +2518,8 @@ impl Kernel {
             .read()
             .unwrap()
             .authorize(&ctx.subject, &head, Action::Write)?;
+        // a governed record's version is its editors' compare-and-swap: only publication moves it
+        crate::knowledge::governance::check_governed_head(&head)?;
         // HLC packs epoch_ms << 16 | counter — the raw clock compares in
         // plain millis, so the age must decode the packed timestamp.
         let age_ms = self.clock_now().saturating_sub(head.commit_ts >> 16);
@@ -2558,7 +2560,8 @@ impl Kernel {
     /// wholesale there (remember() semantics), which silently destroyed the
     /// relationship graph when the semantic engine's catch-up rewrote the KB.
     /// Re-attaching the identical block is a no-op so catch-up restarts do
-    /// not churn versions.
+    /// not churn versions. A governed record (`is_governed_type`) is refused
+    /// with `ONT-GOV-009`.
     pub fn attach_semantic(
         &self,
         ctx: impl Into<KnowledgeContext>,
@@ -2573,6 +2576,10 @@ impl Kernel {
             .read()
             .unwrap()
             .authorize(&ctx.subject, &head, Action::Write)?;
+        // Enrichment never versions a governed record: its version is the compare-and-swap its
+        // editors name, and only publication moves it. Checked after authorization, so a caller
+        // out of the record's tenant gets the same NotFound as for an id nothing was stored under.
+        crate::knowledge::governance::check_governed_head(&head)?;
         let cur_v = head.version;
         let expected = expected_version.unwrap_or(cur_v);
         if expected != cur_v {

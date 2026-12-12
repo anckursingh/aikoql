@@ -1,0 +1,31 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.24s
+     Running tests/memory_consolidation.rs (target/debug/deps/memory_consolidation-0737ff68b9261a26)
+
+running 2 tests
+test consolidation_leaves_governed_records_alone ... FAILED
+test decay_leaves_governed_records_alone ... FAILED
+
+failures:
+
+---- consolidation_leaves_governed_records_alone stdout ----
+
+thread 'consolidation_leaves_governed_records_alone' (43613182) panicked at crates/engines/scheduler/tests/memory_consolidation.rs:440:57:
+consolidation runs to the end: InvalidObject("ONT-GOV-009 (error) ontology 01a269aab6820000000000000000a113 record: ontology versions, impact reports, decisions and certifications are written only by publication; save or publish the ontology, which records its decision and impact report with it")
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- decay_leaves_governed_records_alone stdout ----
+
+thread 'decay_leaves_governed_records_alone' (43613183) panicked at crates/engines/scheduler/tests/memory_consolidation.rs:387:9:
+assertion `left == right` failed: left as it was
+  left: KnowledgeObject { koid: KOID(01a269aab6340000000000000000a113), version: 2, commit_ts: 117772722190286848, metadata: Metadata { type_name: "Ontology", tenant: None, schema_version: 1, tags: [] }, properties: {"classes": List([Map({"name": Text("Thing")})]), "mappings": List([]), "namespace": Text("ag13"), "property_defs": List([]), "relationships": List([]), "semantic_version": Text("1.0.0"), "version": Text("1")}, semantic: None, relationships: [], event_refs: [EventRef { seq: 2, kind: Created, commit_ts: 117772722187468800 }, EventRef { seq: 7, kind: Updated, commit_ts: 117772722190286848 }], security: SecurityDescriptor { owner: "consolidation", acl: [], classification: None }, lifecycle: Lifecycle { state: Draft, origin: Human }, extensions: {"authority": Text("human_approved"), "epistemic_status": Text("asserted"), "salience": Float(5.997020207299044), "scope": Text("user")} }
+ right: KnowledgeObject { koid: KOID(01a269aab6340000000000000000a113), version: 1, commit_ts: 117772722187468800, metadata: Metadata { type_name: "Ontology", tenant: None, schema_version: 1, tags: [] }, properties: {"classes": List([Map({"name": Text("Thing")})]), "mappings": List([]), "namespace": Text("ag13"), "property_defs": List([]), "relationships": List([]), "semantic_version": Text("1.0.0"), "version": Text("1")}, semantic: None, relationships: [], event_refs: [EventRef { seq: 2, kind: Created, commit_ts: 117772722187468800 }], security: SecurityDescriptor { owner: "consolidation", acl: [], classification: None }, lifecycle: Lifecycle { state: Draft, origin: Human }, extensions: {"authority": Text("human_approved"), "epistemic_status": Text("asserted"), "salience": Float(1.0), "scope": Text("user")} }
+
+
+failures:
+    consolidation_leaves_governed_records_alone
+    decay_leaves_governed_records_alone
+
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.29s
+
+error: test failed, to rerun pass `-p aikoql-scheduler --test memory_consolidation`
+EXIT=101
