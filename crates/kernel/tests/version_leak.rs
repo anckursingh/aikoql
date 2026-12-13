@@ -222,3 +222,47 @@ fn a_split_replay_never_answers_a_call_the_caller_never_made() {
     let again = split(&alice, "k").unwrap();
     assert_eq!(again.new_entity, first.new_entity);
 }
+
+/// One caller, one key, two different subjects of the same type: the second split must not
+/// receive the first's side B, and the original replay answers the version it stored, not the
+/// live head.
+#[test]
+fn a_split_replay_binds_the_subject_and_answers_the_stored_version() {
+    let k = kernel();
+    let alice = Subject::new("alice");
+    let mk = |o: KOID| {
+        let mut r = RememberRequest::create(alice.clone(), meta(None, &[]));
+        r.koid = Some(o);
+        r.expected_version = Some(0);
+        r.properties.insert("n".into(), Value::Int(1));
+        r.properties.insert("m".into(), Value::Int(2));
+        k.remember(r).unwrap()
+    };
+    let o1 = mk(at(40)).koid;
+    let o2 = mk(at(41)).koid;
+    let split = |o: KOID, key: &str| {
+        let mut sp = SplitRequest::new(KnowledgeContext::new(alice.clone()), o);
+        sp.b_properties.insert("n".into(), Value::Int(1));
+        sp.reason = "split n off".into();
+        sp.idempotency_key = Some(key.into());
+        k.split(sp)
+    };
+    let first = split(o1, "k").unwrap();
+    // the same caller and key, a different subject: never the first split's answer
+    match split(o2, "k") {
+        Err(KError::IdempotencyConflict(_)) => {}
+        Err(e) => panic!("the other subject's split answers differently: {e}"),
+        Ok(_) => panic!("the other subject's split is answered"),
+    }
+    // version the first subject once more, so the live head differs from the split-time version
+    let mut u = RememberRequest::update(alice.clone(), o1, meta(None, &[]));
+    u.expected_version = Some(first.original.1);
+    u.properties.insert("m".into(), Value::Int(3));
+    k.remember(u).unwrap();
+    let again = split(o1, "k").unwrap();
+    assert_eq!(again.new_entity, first.new_entity);
+    assert_eq!(
+        again.original.1, first.original.1,
+        "the replay answers the stored version, not the live head"
+    );
+}
