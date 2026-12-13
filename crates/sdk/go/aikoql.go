@@ -300,7 +300,9 @@ type rpcRequest struct {
 // rpcResponse covers both responses (id, result/error) and pushes (no id,
 // method notifications/notify, params).
 type rpcResponse struct {
-	JSONRPC string          `json:"jsonrpc"`
+	// RawMessage: a jsonrpc member f64 cannot read still answers its id, never noise to time out
+	// (corpus corp-b10).
+	JSONRPC json.RawMessage `json:"jsonrpc"`
 	ID      int64           `json:"id,omitempty"`
 	Method  string          `json:"method,omitempty"`
 	Result  json.RawMessage `json:"result,omitempty"`
@@ -840,7 +842,31 @@ func decodeToolEnvelope(name string, raw json.RawMessage) (json.RawMessage, erro
 	if !json.Valid([]byte(text)) {
 		return nil, fmt.Errorf("aikoql: %s payload is not JSON", name)
 	}
+	if err := f64Numbers(text); err != nil {
+		return nil, fmt.Errorf("aikoql: %s payload %w", name, err)
+	}
 	return json.RawMessage(text), nil
+}
+
+// f64Numbers refuses a payload holding a number outside f64's range: every SDK refuses it, so
+// none hands a caller a value the others could not read (corpus corp-b03/b04).
+func f64Numbers(text string) error {
+	dec := json.NewDecoder(strings.NewReader(text))
+	dec.UseNumber()
+	for {
+		tok, err := dec.Token()
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if n, ok := tok.(json.Number); ok {
+			if _, err := strconv.ParseFloat(string(n), 64); errors.Is(err, strconv.ErrRange) {
+				return fmt.Errorf("holds a number outside f64's range")
+			}
+		}
+	}
 }
 
 // toolFailure is a failed tool's text as an *McpError: the {ok:false, error:{...}} envelope's

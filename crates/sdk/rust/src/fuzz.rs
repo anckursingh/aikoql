@@ -10,6 +10,7 @@
 use crate::error::McpError;
 use aikoql_native as nat;
 use serde::Deserialize;
+use serde_json::value::RawValue;
 use serde_json::Value;
 
 /// One MCP JSON-RPC response frame (the wire shape the client reads).
@@ -103,43 +104,58 @@ pub fn map_rpc_error(code: &Value, message: &str) -> McpError {
 }
 
 /// One response line as the client reads it. serde_json refuses a whole frame over one number
-/// past f64 (an error.code of 400 digits); an error frame is still read then, its code skipped as
-/// the no-number it is (INTERNAL, or data.code), so the answer is never dropped as noise.
+/// past f64 (an error.code of 400 digits, or a result holding one); the frame is still the answer
+/// to its id then, never noise left to time out: an error frame is read with its code skipped as
+/// the no-number it is (INTERNAL, or data.code), and a result frame becomes an immediate INTERNAL
+/// error, since its value cannot be read exactly (corpus corp-b01/b02).
 pub fn parse_response(data: &str) -> Option<RpcResponse> {
     if let Ok(r) = serde_json::from_str(data) {
         return Some(r);
     }
     #[derive(Deserialize)]
     struct LenientError {
-        // IgnoredAny scans a number without converting it
-        #[serde(default)]
-        #[allow(dead_code)]
-        code: serde::de::IgnoredAny,
-        #[serde(default)]
-        message: Value,
-        #[serde(default)]
-        data: Option<Value>,
+        // RawValue holds the member's text without converting its numbers: a code f64 reads is
+        // still the answer (corpus corp-b07), one it cannot read is no number (INTERNAL).
+        code: Option<Box<RawValue>>,
+        message: Option<Box<RawValue>>,
+        data: Option<Box<RawValue>>,
     }
     #[derive(Deserialize)]
     struct Lenient {
         #[serde(default)]
         id: Option<u64>,
-        error: LenientError,
+        #[serde(default)]
+        error: Option<LenientError>,
+        // IgnoredAny scans the result without converting its numbers
+        #[serde(default)]
+        result: Option<serde::de::IgnoredAny>,
     }
     let l: Lenient = serde_json::from_str(data).ok()?;
+    let error = match (l.error, l.result) {
+        (Some(e), _) => RpcError {
+            code: e
+                .code
+                .and_then(|c| serde_json::from_str(c.get()).ok())
+                .unwrap_or(Value::Null),
+            message: e
+                .message
+                .and_then(|m| serde_json::from_str::<String>(m.get()).ok())
+                .unwrap_or_default(),
+            data: e.data.and_then(|d| serde_json::from_str(d.get()).ok()),
+        },
+        (None, Some(_)) => RpcError {
+            code: Value::Null,
+            message: "the reply holds a number outside f64's range".into(),
+            data: None,
+        },
+        (None, None) => return None,
+    };
     Some(RpcResponse {
         id: l.id,
         method: None,
         result: None,
         params: None,
-        error: Some(RpcError {
-            code: Value::Null,
-            message: match l.error.message {
-                Value::String(m) => m,
-                _ => String::new(),
-            },
-            data: l.error.data,
-        }),
+        error: Some(error),
     })
 }
 

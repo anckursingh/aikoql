@@ -5,6 +5,8 @@ Talks to a aikoql server over TCP. No native dependencies.
 
 import itertools
 import json
+import math
+import re
 import socket
 import ssl
 import time
@@ -45,8 +47,34 @@ def _wire_int(literal: str):
 
 
 def parse_frame(text: str):
-    """One wire line as the request loop parses it (raises ValueError on text that is not JSON)."""
-    return json.loads(text, parse_int=_wire_int)
+    """One wire line as the request loop parses it (raises ValueError on text that is not JSON).
+    The plain parse first; only a line it refuses (an integer past the int-conversion limit) is
+    parsed again with the lenient integer hook, so the common frame pays nothing extra."""
+    try:
+        return json.loads(text)
+    except ValueError:
+        return json.loads(text, parse_int=_wire_int)
+
+
+def _f64_number(literal: str):
+    """A payload number, refused when f64 cannot hold it (it would read as inf): no SDK hands a
+    caller a value it did not send."""
+    if math.isinf(float(literal)):
+        raise ValueError(f"the payload holds a number outside f64's range ({literal[:20]}...)")
+    return float(literal) if any(c in literal for c in ".eE") else int(literal)
+
+
+def _f64_constant(literal: str):
+    """Infinity and NaN are not JSON; the strict SDKs refuse them."""
+    raise ValueError(f"the payload holds the non-JSON literal {literal}")
+
+
+def parse_payload(text: str):
+    """A tool's JSON payload (raises ValueError on text that is not JSON, or that holds a number
+    outside f64's range)."""
+    return json.loads(
+        text, parse_int=_f64_number, parse_float=_f64_number, parse_constant=_f64_constant
+    )
 
 
 def _parse_version(v: str) -> Tuple[int, ...]:
@@ -252,7 +280,7 @@ def decode_tool_envelope(result: dict, name: str = "t"):
         raise _tool_failure(name, text)
     if failed is not None and failed is not False:  # identity: 0 == False, but 0 is not a boolean
         raise ValueError(f"tool {name} answered isError {failed!r}, not a boolean")
-    return json.loads(text)
+    return parse_payload(text)
 
 
 def _tool_failure(name: str, text: str) -> McpError:

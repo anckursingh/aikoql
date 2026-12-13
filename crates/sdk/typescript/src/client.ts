@@ -628,10 +628,21 @@ export function decodeToolEnvelope(name: string, result: unknown): unknown {
     throw McpError.json(`tool ${name} answered isError ${JSON.stringify(result.isError)}, not a boolean`);
   }
   try {
-    return JSON.parse(text) as unknown;
+    return parsePayload(text);
   } catch (e) {
     throw McpError.json(String(e));
   }
+}
+
+/** A tool's JSON payload. A number outside f64's range (JSON.parse reads it as Infinity) is
+ * refused: no SDK hands a caller a value it did not send. */
+function parsePayload(text: string): unknown {
+  return JSON.parse(text, (_key, value: unknown) => {
+    if (typeof value === "number" && !Number.isFinite(value)) {
+      throw new SyntaxError("the payload holds a number outside f64's range");
+    }
+    return value;
+  }) as unknown;
 }
 
 /** A failed tool's text as McpError: the {ok: false, error: {...}} envelope's fields, each read on

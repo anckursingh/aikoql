@@ -468,11 +468,25 @@ public final class Connection implements AutoCloseable {
             throw AikoqlException.json("tool " + toolName + " answered isError "
                     + Json.stringify(flag) + ", not a boolean");
         }
+        Json.Value payload;
         try {
-            return Json.parse(text);
+            payload = Json.parse(text);
         } catch (AikoqlException e) {
             throw AikoqlException.json(e.getMessage());
         }
+        if (!finite(payload)) {
+            throw AikoqlException.json("tool " + toolName
+                    + " payload holds a number outside f64's range");
+        }
+        return payload;
+    }
+
+    /** Every number in the value is one f64 holds (the parser reads one it cannot as infinite). */
+    private static boolean finite(Json.Value v) {
+        if (v instanceof Json.Num n) return !Double.isInfinite(n.v());
+        if (v instanceof Json.Arr a) return a.items.stream().allMatch(Connection::finite);
+        if (v instanceof Json.Obj o) return o.fields.values().stream().allMatch(Connection::finite);
+        return true;
     }
 
     /** A failed tool's text as the mapped error: the {ok:false, error:{...}} envelope's fields, each
