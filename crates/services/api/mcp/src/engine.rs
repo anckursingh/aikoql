@@ -1538,8 +1538,7 @@ mod tests {
     #[test]
     fn kr023_a_windows_temp_path_loads_through_the_config_loader() {
         let dir = "C:\\Users\\runner\\AppData\\Local\\Temp\\aikoql_mcp_backend_kr023";
-        std::fs::write(format!("{dir}.key"), b"not-a-real-key").unwrap();
-        TEMP_PATHS.with(|t| t.borrow_mut().paths.push(format!("{dir}.key").into()));
+        // no key file: the config loader reads the path, it does not open it
         let enc = loaded_enc(dir, true);
         assert!(enc.enabled);
         assert!(
