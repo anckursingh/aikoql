@@ -305,7 +305,7 @@ fn route_inner(
         if let Some(t) = tenant {
             match tenant_access(token, sessions) {
                 Some(TenantAccess::Any) => {}
-                Some(TenantAccess::Only(ts)) if ts.contains(t) => {}
+                Some(TenantAccess::Only(ts)) if ts.iter().any(|allowed| allowed == t) => {}
                 _ => return Err("ACCESS_DENIED: tenant membership changed".into()),
             }
         }

@@ -437,7 +437,7 @@ async function main() {
     const askOntology = await fetch(BASE + '/api/v1/ontology', { method: 'POST', headers: H,
       body: JSON.stringify({ tenant: 't1', definition: { namespace: 'ask-test', version: '1',
         classes: [{name: 'Company', properties: ['name']}, {name: 'Person', properties: ['name']}],
-        property_defs: [{name: 'name', value_type: 'Text'}], relationships: [], mappings: [] } }) });
+        property_defs: [{name: 'name', type: 'Text'}], relationships: [], mappings: [] } }) });
     ok('Ask fixture publishes a tenant ontology', askOntology.ok, askOntology.status);
     const askSubmit = async q => {
       await page.fill('#ask-question', q, { timeout: 1500 }).catch(() => {});
