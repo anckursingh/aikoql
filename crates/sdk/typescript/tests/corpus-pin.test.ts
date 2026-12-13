@@ -29,6 +29,8 @@ const CASE_IDS = [
   "corp-p01", "corp-p02", "corp-p03", "corp-p04", "corp-p05",
   "corp-f01", "corp-f02", "corp-f03",
   "corp-t13", "corp-p06", "corp-p07", "corp-p08", "corp-p09", "corp-p10", "corp-p11",
+  "corp-b06", "corp-b07", "corp-b08", "corp-b09",
+  "corp-b10",
 ];
 const SURFACES = ["version", "rpc_error", "response_id", "nonfinite", "notify", "correlation", "tool_envelope", "rpc_codes", "identity", "tools_page", "preflight"];
 
