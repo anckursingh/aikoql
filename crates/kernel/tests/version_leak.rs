@@ -4,9 +4,9 @@
 //! gets `found`, which clients retry with.
 
 use aikoql_kernel::{
-    AclEntry, Action, Effect, ImportGrant, KError, KResult, Kernel, ManualClock, MemoryEngine,
-    Metadata, RememberRequest, SecurityDescriptor, SplitRequest, Subject, TransactionOp, Value,
-    KOID, KnowledgeContext,
+    AclEntry, Action, Effect, ImportGrant, KError, KResult, Kernel, KnowledgeContext, ManualClock,
+    MemoryEngine, Metadata, RememberRequest, SecurityDescriptor, SplitRequest, Subject,
+    TransactionOp, Value, KOID,
 };
 use std::sync::Arc;
 
@@ -212,7 +212,10 @@ fn a_split_replay_never_answers_a_call_the_caller_never_made() {
     let first = split(&alice, "k").unwrap();
     // bob may write the subject but not read it: the replay is a call he never made
     let bob = Subject::new("bob");
-    assert!(k.get(bob.clone(), &o).is_err(), "bob cannot read the subject");
+    assert!(
+        k.get(bob.clone(), &o).is_err(),
+        "bob cannot read the subject"
+    );
     match split(&bob, "k") {
         Err(KError::IdempotencyConflict(_)) => {}
         Err(e) => panic!("a call the caller never made answers differently: {e}"),
