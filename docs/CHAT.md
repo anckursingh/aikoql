@@ -24,8 +24,10 @@ Studio displays the connection form.
    page, chunk or fragment — is shown as at most 480 characters centred on the
    question's content words (filler such as "does" and "have" is ignored), with its spacing collapsed, and a passage already shown
    for the same document is skipped, even if the upload gave the passage a
-   name, so several passages fit. When retrieval leaves just one document
-   passage, Ask uses spare context for other excerpts of that passage. Secrets are
+   name, so several passages fit. If retrieval finds one embedded document chunk, Ask
+   can read a neighboring chunk with the same access checks. When only a few
+   passages from one document are available, Ask uses spare context for other
+   excerpts. Secrets are
    redacted (`[REDACTED:<KIND>]`) *before* the facts leave the server.
 4. **Grounding check, by the server.** The prompt asks for a verbatim quote
    with enough surrounding words to support a short answer. Every claim must

@@ -184,6 +184,85 @@ fn ensure_entity(
     entities.len() - 1
 }
 
+fn graph_scope(tenant: Option<&str>, sha: &str) -> String {
+    match tenant {
+        Some(t) => format!("{t}\u{1f}{sha}"),
+        None => sha.to_string(),
+    }
+}
+
+fn graph_object_id(k: &Kernel, scope: &str, kind: &str, key: &str) -> KOID {
+    live_koid(k, |generation| {
+        graph_generation_id(scope, kind, key, generation)
+    })
+}
+
+fn graph_generation_id(scope: &str, kind: &str, key: &str, generation: u32) -> KOID {
+    let mut parts = vec![kind.to_string(), key.to_string()];
+    if generation > 0 {
+        parts.push(format!("generation {generation}"));
+    }
+    identity_koid("aikoql:doc-graph", scope, &parts)
+}
+
+fn read_chunk_at(
+    k: &Kernel,
+    subject: &Subject,
+    doc: &KnowledgeObject,
+    scope: &str,
+    ordinal: u64,
+) -> Option<KnowledgeObject> {
+    // A resaved chunk can have retired generations. Keep the discovery
+    // work small and stop on any authorization or lookup failure.
+    for generation in 0..4 {
+        let id = graph_generation_id(scope, "chunk", &ordinal.to_string(), generation);
+        let chunk = k.get(KnowledgeContext::from(subject), &id).ok()?;
+        if chunk.lifecycle.state == LifecycleState::Deleted {
+            continue;
+        }
+        let same_document = matches!(
+            chunk.properties.get("document"), Some(Value::Text(id)) if id == &doc.koid.to_hex()
+        );
+        let same_ordinal = matches!(
+            chunk.properties.get("ordinal"), Some(Value::Int(i)) if u64::try_from(*i).ok() == Some(ordinal)
+        );
+        return (chunk.metadata.type_name == T_CHUNK
+            && chunk.metadata.tenant == doc.metadata.tenant
+            && same_document
+            && same_ordinal)
+            .then_some(chunk);
+    }
+    None
+}
+
+/// Fetch a readable neighbor of a regular embedded chunk. OCR page
+/// supplements have a different identity scheme.
+pub(crate) fn adjacent_chunk(
+    k: &Kernel,
+    subject: &Subject,
+    document: &str,
+    seed: &str,
+    ordinal: u64,
+    tenant: Option<&str>,
+) -> Option<KnowledgeObject> {
+    let doc_id = KOID::from_hex(document).ok()?;
+    let doc = k.get(KnowledgeContext::from(subject), &doc_id).ok()?;
+    if doc.lifecycle.state == LifecycleState::Deleted
+        || doc.metadata.type_name != "aikoql:document"
+        || doc.metadata.tenant.as_deref() != tenant
+    {
+        return None;
+    }
+    let scope = graph_scope(tenant, &sha_of(&doc).ok()?);
+    if read_chunk_at(k, subject, &doc, &scope, ordinal)?.koid != KOID::from_hex(seed).ok()? {
+        return None;
+    }
+    [ordinal.checked_add(1), ordinal.checked_sub(1)]
+        .into_iter()
+        .flatten()
+        .find_map(|index| read_chunk_at(k, subject, &doc, &scope, index))
+}
+
 fn plan_objects(
     k: &Kernel,
     doc: &DocumentModel,
@@ -192,19 +271,8 @@ fn plan_objects(
     sha: &str,
     tenant: Option<&str>,
 ) -> Plan {
-    let scope = match tenant {
-        Some(t) => format!("{t}\u{1f}{sha}"),
-        None => sha.to_string(),
-    };
-    let id = |kind: &str, key: &str| {
-        live_koid(k, |g| {
-            let mut parts = vec![kind.to_string(), key.to_string()];
-            if g > 0 {
-                parts.push(format!("generation {g}"));
-            }
-            identity_koid("aikoql:doc-graph", &scope, &parts)
-        })
-    };
+    let scope = graph_scope(tenant, sha);
+    let id = |kind: &str, key: &str| graph_object_id(k, &scope, kind, key);
     let doc_hex = doc_koid.to_hex();
     let mut objects: Vec<Obj> = Vec::new();
     let base = |props: &mut BTreeMap<String, Value>, ordinal: usize| {
@@ -1304,6 +1372,23 @@ mod tests {
         cr: &CompilationResult,
     ) -> J {
         commit_knowledge(k, ko, doc, cr, 0, &writer_for(ko), &|_, _| {}).unwrap()
+    }
+
+    #[test]
+    fn adjacent_chunks_require_access_to_the_document_and_its_tenant() {
+        let (k, doc) = (kernel(), document());
+        let ko = ingest(&k, Some("acme"), "adjacent-chunk");
+        save(&k, &ko, &doc, &compiled(&doc));
+        let target = ko.koid.to_hex();
+        let writer = writer_for(&ko);
+        let scope = graph_scope(Some("acme"), &sha_of(&ko).unwrap());
+        let seed = graph_object_id(&k, &scope, "chunk", "0").to_hex();
+        let found = adjacent_chunk(&k, &writer, &target, &seed, 0, Some("acme")).unwrap();
+        assert_eq!(found.properties.get("ordinal"), Some(&Value::Int(1)));
+        assert!(adjacent_chunk(&k, &writer, &target, &seed, 0, Some("other")).is_none());
+        let outsider = crate::Subject::with_roles("t", &["admin"]).in_tenant("other");
+        assert!(adjacent_chunk(&k, &outsider, &target, &seed, 0, Some("acme")).is_none());
+        assert!(adjacent_chunk(&k, &writer, &target, &target, 0, Some("acme")).is_none());
     }
 
     #[test]
