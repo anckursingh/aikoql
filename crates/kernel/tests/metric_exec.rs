@@ -865,24 +865,49 @@ fn a_caller_scoped_to_one_tenant_may_not_name_another() {
     assert_eq!(table(&a), pairs(&[("", "0.00")]));
 }
 
+/// Every string an error shows a surface: its Debug form, its code and its findings.
+fn shown(e: &ExecError) -> String {
+    format!("{e:?} {} {:?}", e.code(), e.findings())
+}
+
 #[test]
 fn naming_a_tenant_never_widens_an_unscoped_caller() {
-    let k = mk();
+    // an unscoped caller without the admin role may act in no tenant: naming one is refused before
+    // any work, the same whether the tenant exists or not, so neither the answer, the cap nor the
+    // deadline says how much it holds (stage 3 HIGH-1)
+    let (k, reads) = counted();
     shop_data(&k, Some("acme"));
     let p = planned(&ask("revenue", &[]));
-    // an unscoped caller without the admin role reads untenanted rows only: naming acme is no
-    // door into it
-    let a = run(
-        &k,
-        &alice(),
-        Some("acme"),
-        &shop_b(),
-        &p,
-        &Context::default(),
-    )
-    .unwrap();
+    let clock = ManualClock::new(0);
+    let ctx = Context {
+        limits: Limits {
+            max_index_entries: 1,
+            deadline_ms: Some(1),
+            ..Default::default()
+        },
+        clock: Some(&clock),
+        ..Default::default()
+    };
+    let (whole, entries, _) = reads.now();
+    let acme = run(&k, &alice(), Some("acme"), &shop_b(), &p, &ctx).unwrap_err();
+    let ghost = run(&k, &alice(), Some("no-such-tenant"), &shop_b(), &p, &ctx).unwrap_err();
+    let (whole2, entries2, _) = reads.now();
+    assert_eq!((whole2, entries2), (whole, entries), "an index was read");
+    assert!(matches!(acme, ExecError::Invalid(_)), "{acme:?}");
+    assert_eq!(shown(&acme), shown(&ghost));
+    assert!(!shown(&acme).contains("acme"));
+    // the index budget a lookup uses refuses the same way, reading nothing
+    let s = k.snapshot_now();
+    for named in ["acme", "no-such-tenant"] {
+        let mut b = IndexBudget::start(&Limits::default(), None);
+        let e = b
+            .scan_at(&k, &alice(), "shop:order", Some(named), s)
+            .unwrap_err();
+        assert!(matches!(e, ExecError::Invalid(_)), "{e:?}");
+    }
+    assert_eq!(reads.now().1, entries, "the budget read an index");
+    let a = run(&k, &alice(), None, &shop_b(), &p, &Context::default()).unwrap();
     assert_eq!(table(&a), pairs(&[("", "0.00")]));
-    assert_eq!(a.groups[0].rows, 0);
     // an unscoped admin reads every tenant; naming one narrows to it
     put(
         &k,
