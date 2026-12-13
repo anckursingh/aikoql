@@ -2762,6 +2762,10 @@ impl Kernel {
         let ctx = ctx.into();
         let mut pipe = self.pipe.lock().unwrap();
         let head = self.head_object(koid)?.ok_or(KError::NotFound(*koid))?;
+        // a tombstone is never versioned again: decay refreshes no salience for it
+        if head.lifecycle.state == LifecycleState::Deleted {
+            return Ok(None);
+        }
         self.auth
             .read()
             .unwrap()

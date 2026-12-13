@@ -272,14 +272,17 @@ impl FieldCrypto {
                 }
                 let aad = field_name.as_bytes();
                 // Already migrated: the current generation opens it.
-                let Err(current) = self.crypto.decrypt(&key_cur, b, aad) else {
+                if self.crypto.decrypt(&key_cur, b, aad).is_ok() {
                     continue;
-                };
-                // Otherwise a retired generation must open it — anything else is corruption.
-                let plain = keys_prev
+                }
+                // Otherwise a retired generation must open it; a value no generation opens only
+                // looks like ciphertext and blocks nothing — it stays exactly as written.
+                let Some(plain) = keys_prev
                     .iter()
                     .find_map(|k| self.crypto.decrypt(k, b, aad).ok())
-                    .ok_or(current)?;
+                else {
+                    continue;
+                };
                 let cipher = self.crypto.encrypt(&key_cur, &plain, aad)?;
                 props.insert(field_name.clone(), Value::Bytes(cipher));
                 count += 1;
