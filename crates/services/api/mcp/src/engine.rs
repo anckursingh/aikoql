@@ -1530,6 +1530,19 @@ mod tests {
         );
     }
 
+    /// A Windows temp path in the config: the fixtures write the path into TOML, and a raw
+    /// backslash there reads as an escape start (kr008 on the Windows runner). The write escapes
+    /// them, so the config loads on any platform.
+    #[test]
+    fn kr023_a_windows_temp_path_loads_through_the_config_loader() {
+        let dir = "C:\\Users\\runner\\AppData\\Local\\Temp\\aikoql_mcp_backend_kr023";
+        std::fs::write(format!("{dir}.key"), b"not-a-real-key").unwrap();
+        TEMP_PATHS.with(|t| t.borrow_mut().paths.push(format!("{dir}.key").into()));
+        let enc = loaded_enc(dir, true);
+        assert_eq!(enc.enabled, true);
+        assert!(!enc.legacy_decrypt.is_empty(), "the decrypt-only policy loads");
+    }
+
     #[test]
     fn kr016_an_unfinished_roll_resumes_and_a_finished_one_rotates_again() {
         let dir = scratch("kr016");
