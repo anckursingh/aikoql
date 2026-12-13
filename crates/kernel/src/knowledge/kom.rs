@@ -278,6 +278,16 @@ impl Value {
                     ))
                 }
             }
+            Value::Text(t) if prop.value_type == "Date" => {
+                if crate::knowledge::metric_eval::parse_date(t).is_some() {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "property '{}' expects a YYYY-MM-DD date",
+                        prop.name
+                    ))
+                }
+            }
             Value::Text(_) => {
                 if prop.value_type == "Text"
                     || prop.value_type == "DateTime"
@@ -3747,6 +3757,30 @@ mod tests {
         assert!(Value::Text("{\"a\":1}".into())
             .type_check(&prop("data", "Json"))
             .is_ok());
+    }
+
+    /// PR 11: a date-only property holds `YYYY-MM-DD` text, as a DateTime one holds RFC 3339.
+    #[test]
+    fn type_check_text_accepted_as_date() {
+        assert!(Value::Text("2026-01-31".into())
+            .type_check(&prop("effective_from", "Date"))
+            .is_ok());
+        assert!(Value::Int(20260131)
+            .type_check(&prop("effective_from", "Date"))
+            .is_err());
+        // no impossible day, no short field, no padding; the refusal never echoes the text
+        for bad in [
+            "2026-02-30",
+            "2026-2-3",
+            " 2026-01-31",
+            "2026-01-31 ",
+            "<b>2026</b>",
+        ] {
+            let e = Value::Text(bad.into())
+                .type_check(&prop("effective_from", "Date"))
+                .expect_err(bad);
+            assert!(!e.contains(bad.trim()), "{e}");
+        }
     }
 
     #[test]

@@ -313,8 +313,13 @@ impl Schemas {
                         codes.insert("ONT-MAP-003");
                     }
                     Ok(true) => {
+                        // a 1:1 or N:1 row links to the one target its key names
                         let one_to_one = def.relationships.values().any(|r| {
-                            r.name == l.name && r.cardinality == Some(Cardinality::OneToOne)
+                            r.name == l.name
+                                && matches!(
+                                    r.cardinality,
+                                    Some(Cardinality::OneToOne | Cardinality::ManyToOne)
+                                )
                         });
                         if one_to_one && !unique(&found, &l.target_column) {
                             codes.insert("ONT-REL-005");
@@ -413,7 +418,7 @@ pub(crate) fn fit(data_type: &str, pd: &aikoql_kernel::knowledge::ontology::Prop
         (Bytes, Want::Text) => Fit::Unknown,
         (_, Want::Text) => Fit::Fits,
         // dates kept as text (SQLite has no date type): the values decide, not the column
-        (Text, Want::Timestamp) => Fit::Unknown,
+        (Text, Want::Timestamp | Want::Date) => Fit::Unknown,
         (Text, _) => Fit::Breaks,
         (Int, w) => fits(match w {
             Want::Int | Want::Float => true,
@@ -435,6 +440,9 @@ pub(crate) fn fit(data_type: &str, pd: &aikoql_kernel::knowledge::ontology::Prop
         (Decimal(_), Want::Float) => Fit::Fits,
         (Decimal(_), _) => Fit::Breaks,
         (Bool, w) => fits(w == Want::Bool),
+        (Date, Want::Date) => Fit::Fits,
+        // a timestamp column keeps a time of day a date property would drop
+        (Timestamp, Want::Date) => Fit::Breaks,
         (Date | Timestamp, w) => fits(w == Want::Timestamp),
         (Json, w) => fits(w == Want::Json),
         (Bytes, _) => Fit::Breaks,
@@ -451,6 +459,8 @@ enum Want {
     Text,
     Bool,
     Timestamp,
+    /// A calendar date with no time of day.
+    Date,
     Json,
 }
 
@@ -463,6 +473,7 @@ impl Want {
             ("Text", _) => Want::Text,
             ("Bool", _) => Want::Bool,
             ("DateTime", _) => Want::Timestamp,
+            ("Date", _) => Want::Date,
             ("Json", _) => Want::Json,
             _ => return None,
         })
@@ -803,6 +814,17 @@ mod tests {
     /// The compatibility matrix: each provider's spelling of a column type against each property
     /// type. Exact or widening is a fit; narrowing, inexact or another kind breaks; a type the
     /// column does not state (or several) is unknown.
+    /// PR 11: a date-only property takes a date column; a timestamp column would drop its time
+    /// of day, and text dates are judged by their values.
+    #[test]
+    fn a_date_property_takes_a_date_column() {
+        let d = prop("Date", None);
+        assert_eq!(fit("date", &d), Fit::Fits);
+        assert_eq!(fit("timestamp", &d), Fit::Breaks);
+        assert_eq!(fit("text", &d), Fit::Unknown);
+        assert_eq!(fit("integer", &d), Fit::Breaks);
+    }
+
     #[test]
     fn a_column_type_fits_breaks_or_is_unknown_for_each_property_type() {
         use Fit::*;
@@ -1391,6 +1413,24 @@ mod tests {
         assert_eq!(run(crm_source(), None, &def), vec![at("ONT-MAP-003", 1)]);
     }
 
+    /// PR 11: an `N:1` link is a reference: each row's edge goes to the one target whose key
+    /// matches, so its target column must be unique too.
+    #[test]
+    fn a_many_to_one_link_needs_a_unique_target_column() {
+        let mut def = shop();
+        def.insert_relationship(RelDef {
+            name: "placed_by".into(),
+            domain: Some("Order".into()),
+            range: Some("Customer".into()),
+            cardinality: Some(Cardinality::ManyToOne),
+            ..Default::default()
+        });
+        def.mappings[1].links = vec![link("customers", "email")];
+        assert_eq!(run(crm_source(), None, &def), vec![at("ONT-REL-005", 1)]);
+        def.mappings[1].links = vec![link("customers", "id")];
+        assert_eq!(run(crm_source(), None, &def), vec![]);
+    }
+
     #[test]
     fn a_one_to_one_link_needs_a_unique_target_column() {
         let one_to_one = |def: &mut OntologyDef| {
@@ -1540,8 +1580,8 @@ mod tests {
         });
     }
 
-    /// A metric is defined and checked, not computed: a query that names one where a class goes
-    /// is refused with a code that says so, never answered with no rows.
+    /// A metric is not a class: a MATCH that names one where a class goes is refused with a code
+    /// that points at metric_query, never answered with no rows.
     #[test]
     fn a_query_naming_a_metric_is_refused_not_answered_empty() {
         let _serial = crate::http::ontology_serial();
@@ -1578,13 +1618,13 @@ mod tests {
         };
         let e = ask("MATCH revenue RETURN *").expect_err("a metric is not a class");
         assert!(e.contains("AIKOQL1053") && e.contains("revenue"), "{e}");
-        assert!(e.contains("not computed"), "{e}");
+        assert!(e.contains("metric_query"), "{e}");
         // by its name, an alias, or a term that means it
         for name in ["Revenue", "Sales", "Turnover"] {
             let e = ask(&format!("MATCH {name} RETURN *")).expect_err(name);
             assert!(e.contains("AIKOQL1053") && e.contains(name), "{e}");
         }
-        // a type nothing names, holding nothing, is unknown (AIKOQL-004), never "not computed"
+        // a type nothing names, holding nothing, is unknown (AIKOQL-004), never AIKOQL1053
         let e = ask("MATCH some_table RETURN *").unwrap_err();
         assert!(e.starts_with(crate::error_codes::UNKNOWN_CONCEPT), "{e}");
     }

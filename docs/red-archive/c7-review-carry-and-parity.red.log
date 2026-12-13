@@ -1,0 +1,33 @@
+
+running 58 tests
+............................ 28/58
+carry_forward_reaches_a_window_after_the_last_row --- FAILED
+.... 33/58
+hour_buckets_and_instant_windows_are_refused_where_they_cannot_run --- FAILED
+........................
+failures:
+
+---- carry_forward_reaches_a_window_after_the_last_row stdout ----
+
+thread 'carry_forward_reaches_a_window_after_the_last_row' (42760160) panicked at crates/kernel/tests/metric_exec.rs:1945:5:
+assertion `left == right` failed
+  left: []
+ right: [("2026-03-01", "500.00")]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- hour_buckets_and_instant_windows_are_refused_where_they_cannot_run stdout ----
+
+thread 'hour_buckets_and_instant_windows_are_refused_where_they_cannot_run' (42760167) panicked at crates/kernel/tests/metric_exec.rs:2000:22:
+Question { metric: "closing", group_by: [], filters: [], time: Some(TimeWindow { from: None, to: None, grain: Some("hour") }) }: Ok(MetricPlan { metric: "closing", digest: "751c08f962f3e88832d81104c0bb80a2da4b9f06900775a21f1e3ecc97209dbb", group_by: [], filters: [], time: Some(TimeWindow { from: None, to: None, grain: Some("hour") }), body: Base(BasePlan { grain: "Balance", joins: [], containers: {"Balance": ["shop:balance"]}, reads: {"Balance": {"account_id", "as_of", "balance"}}, rates: {}, columns: {"shop:balance": {"account_id": "account_id", "as_of": "as_of", "balance": "balance"}}, link_columns: {} }) })
+
+
+failures:
+    carry_forward_reaches_a_window_after_the_last_row
+    hour_buckets_and_instant_windows_are_refused_where_they_cannot_run
+
+test result: FAILED. 56 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test metric_exec`
+error: 1 target failed:
+    `-p aikoql-kernel --test metric_exec`
+EXIT=101

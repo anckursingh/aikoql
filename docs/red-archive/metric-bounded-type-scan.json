@@ -1,0 +1,9 @@
+{
+  "id": "metric-bounded-type-scan",
+  "pre_fix_commit": "62fd8b772495062db2496114e42cd81d10ed36fb",
+  "command": "bash -c s=0; cargo test -p aikoql-kernel --test metric_exec -- index_cap index_page in_pages rate_tables_and_semi low_deadline || s=1; cargo test -p aikoql-storage-v2 --test scan_page || s=1; cargo test -p aikoql-kernel --lib scan_page || s=1; exit $s",
+  "captured_at": "2026-12-12T12:55:01Z",
+  "captured_head": "62fd8b772495062db2496114e42cd81d10ed36fb",
+  "exit_code": 1,
+  "note": "GREEN on feat/metric-bounded-scan: StorageEngine::scan_page overridden in MemoryEngine, EncryptedStore and AikoqlStorageEngineV2 (Db::scan_page stops the merge at the limit; memtables copy at most limit heads); the metric executor walks each type index page by page, checks the deadline per page, holds the page, and refuses past the server-only max_index_entries cap (scan_limit). the_deadline_is_checked_before_each_index_page and a_low_deadline_stops_the_index_walk_part_way passed at RED because the old code read no pages at all; the mutation log shows they catch a missing per-page check."
+}

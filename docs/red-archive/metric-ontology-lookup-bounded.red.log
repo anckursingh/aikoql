@@ -1,0 +1,31 @@
+
+running 2 tests
+metric_query::tests::a_failed_ontology_lookup_is_a_failure_never_concept_absent --- FAILED
+metric_query::tests::the_ontology_lookup_pages_the_governed_indexes_under_the_index_cap --- FAILED
+
+failures:
+
+---- metric_query::tests::a_failed_ontology_lookup_is_a_failure_never_concept_absent stdout ----
+
+thread 'metric_query::tests::a_failed_ontology_lookup_is_a_failure_never_concept_absent' (46556509) panicked at crates/services/api/mcp/src/metric_query/tests.rs:639:13:
+assertion `left == right` failed: index 1: {"outcome":"refused","answerable":false,"code":"unanswerable","categories":["concept_absent"],"findings":[{"category":"concept_absent","message":"this scope has no published ontology"}]}
+  left: String("refused")
+ right: "failed"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- metric_query::tests::the_ontology_lookup_pages_the_governed_indexes_under_the_index_cap stdout ----
+
+thread 'metric_query::tests::the_ontology_lookup_pages_the_governed_indexes_under_the_index_cap' (46556510) panicked at crates/services/api/mcp/src/metric_query/tests.rs:702:9:
+assertion `left == right` failed: a governed index was read whole
+  left: 2
+ right: 0
+
+
+failures:
+    metric_query::tests::a_failed_ontology_lookup_is_a_failure_never_concept_absent
+    metric_query::tests::the_ontology_lookup_pages_the_governed_indexes_under_the_index_cap
+
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 877 filtered out; finished in 0.05s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

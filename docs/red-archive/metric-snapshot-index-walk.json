@@ -1,0 +1,9 @@
+{
+  "id": "metric-snapshot-index-walk",
+  "pre_fix_commit": "efa299f60db129cd1060049ad937576e4ad81144",
+  "command": "bash -c CARGO_INCREMENTAL=0 cargo test -j 2 -q -p aikoql-kernel --test metric_exec -- after_the_snapshot",
+  "captured_at": "2026-12-12T14:46:06Z",
+  "captured_head": "efa299f60db129cd1060049ad937576e4ad81144",
+  "exit_code": 101,
+  "note": "GREEN: the metric walk reads the type index live and the rows at the snapshot; the only post-snapshot change that removed an index entry of a row the snapshot still holds was the KSE-10 rebuild_derived_indexes, which derived type rows from the head's type only and so dropped the entry of an object re-typed after the snapshot. The rebuild now derives a type row for every type any kept version had (the writers already leave those; readers re-check the type of the version they read). A soft delete keeps the entry (pinned, passed at RED); a legal erasure removes the record and its versions, so no snapshot can serve it (pinned as the documented exception). The engine has no snapshot iterator (StorageEngine::scan_page takes no snapshot; the kernel snapshot is an HLC commit_ts in version keys), so the fix is at the rebuild, not a versioned index. Bounds unchanged: page size, per-page deadline, max_index_entries and the page reservation. The test gained per-type index assertions at GREEN. Mutations: 2 of 2 valid killed (evidence/pr11/mutation-snapshot-walk.log)."
+}
