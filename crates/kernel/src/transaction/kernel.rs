@@ -5723,6 +5723,11 @@ impl Kernel {
         self.repo.tenant_type_contains(tenant, type_name, koid)
     }
 
+    /// Whether `subject` holds the admin role, directly or inherited (a role, never a name).
+    pub(crate) fn holds_admin(&self, subject: &Subject) -> bool {
+        self.auth.read().unwrap().holds_admin(subject)
+    }
+
     /// The type-index koids `subject` could read, walked in its scope (the auth rule's): a
     /// tenant-scoped subject walks its tenant's entries, an unscoped one the untenanted entries,
     /// an unscoped admin the global index. Readers still re-check every object.
