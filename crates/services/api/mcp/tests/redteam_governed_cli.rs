@@ -38,7 +38,11 @@ fn toml(root: &Path, policies: &str, legacy: &str) -> PathBuf {
         format!(
             "[encryption]\nenabled = true\nkey_path = \"{}\"\npassphrase = \"pw\"\n\n\
              [encryption.policies]\n{policies}\n{legacy}",
-            root.join("db.key").display()
+            // a Windows temp path holds backslashes; raw, TOML reads them as escape starts
+            root.join("db.key")
+                .display()
+                .to_string()
+                .replace('\\', "\\\\")
         ),
     )
     .unwrap();
@@ -281,7 +285,7 @@ fn cli02_case_variants_and_duplicate_keys() {
         format!(
             "encryption.enabled = true\nencryption.key_path = \"{}\"\nencryption.passphrase = \
              \"pw\"\nencryption.policies.Ontology = [\"version\"]\n",
-            r.join("db.key").display()
+            r.join("db.key").display().to_string().replace('\\', "\\\\")
         ),
     )
     .unwrap();
