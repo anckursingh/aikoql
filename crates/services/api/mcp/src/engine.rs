@@ -1437,6 +1437,40 @@ mod tests {
         }
     }
 
+    /// A Bytes value on an ordinary type that only looks like ciphertext (0x01, opened by no
+    /// generation) blocks nothing: the roll runs, keeps the lookalike as it is, and re-encrypts
+    /// the live secrets.
+    #[test]
+    fn kr021_the_roll_skips_a_lookalike_value_on_an_ordinary_type() {
+        use aikoql_kernel::{KnowledgeContext, Metadata, RememberRequest, Subject, Value};
+        let dir = scratch("kr021");
+        let (k, legacy) = pre_governance(&dir, "Secret", "pin");
+        // a plain Bytes value that starts 0x01, stored through the pre-governance handle
+        let mut req = RememberRequest::create(
+            KnowledgeContext::new(Subject::with_roles("alice", &["admin"])),
+            Metadata {
+                type_name: "Secret".into(),
+                tenant: None,
+                schema_version: 1,
+                tags: vec![],
+            },
+        );
+        req.properties
+            .insert("pin".into(), Value::Bytes(vec![0x01, 0xDE, 0xAD, 0xBE, 0xEF]));
+        let lookalike = legacy.remember(req).unwrap().koid;
+        put_secret(&k, None, "live");
+        drop(legacy);
+        drop(k);
+        let (k, _) = super::open_kernel(&dir, &secret_enc(&dir), false, None).unwrap();
+        assert_eq!(
+            k.roll_field_deks().unwrap(),
+            1,
+            "the live secret only; the lookalike aborts nothing"
+        );
+        let (look, _) = head_of(&k, &lookalike);
+        assert_eq!(look, 1, "the lookalike was never versioned");
+    }
+
     #[test]
     fn kr016_an_unfinished_roll_resumes_and_a_finished_one_rotates_again() {
         let dir = scratch("kr016");

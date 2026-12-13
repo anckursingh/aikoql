@@ -242,6 +242,38 @@ fn ag13_access_refresh_bumps_salience() {
 }
 
 #[test]
+fn ag13_decay_never_versions_a_tombstone() {
+    let (k, clock) = open_clocked("decay-tombstone");
+    let koid = memory(&k, "session", Origin::Agent("ag13".into()));
+    k.record_access(std::slice::from_ref(&koid));
+    clock.tick(SESSION_TTL_MS);
+    k.forget(
+        KnowledgeContext::new(subject()),
+        &koid,
+        ForgetMode::Tombstone,
+        None,
+        None,
+    )
+    .unwrap();
+    let version = k
+        .scan_heads()
+        .unwrap()
+        .into_iter()
+        .find(|(id, ..)| *id == koid)
+        .expect("the tombstone keeps its head")
+        .1;
+    // the count still names the record: decay refreshes nothing on its tombstone
+    decay(&k, &subject(), SESSION_TTL_MS, DEMOTE_BELOW).expect("decay runs to the end");
+    let head = k
+        .scan_heads()
+        .unwrap()
+        .into_iter()
+        .find(|(id, ..)| *id == koid)
+        .expect("the tombstone keeps its head");
+    assert_eq!(head.1, version, "the tombstone was versioned by decay");
+}
+
+#[test]
 fn ag13d_decay_demotes_expired_low_salience_session_memories() {
     let (k, clock) = open_clocked("decay");
     let low = memory(&k, "session", Origin::Agent("ag13".into())); // authority 0.2
