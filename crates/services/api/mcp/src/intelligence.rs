@@ -544,18 +544,26 @@ mod tests {
             r#"{"schema_version":"2.0.0","question":"Find records","mode":"preview"}"#,
         )
         .unwrap();
-        let error = super::preflight_query(
-            &kernel,
-            &caller,
-            &OntologyRegistry::empty(),
-            &request,
-            "MATCH Customer SOURCE \"PRIVATE_SOURCE_CANARY\" LIMIT 10 RETURN *",
-        )
-        .unwrap_err();
-        assert!(
-            !error.contains("PRIVATE_SOURCE_CANARY"),
-            "caller-visible error leaked a source identifier: {error}"
-        );
+        let ontology = test_customer_ontology();
+        let mut refusal = None;
+        for source in ["crm_source", "unknown_source", "PRIVATE_SOURCE_CANARY"] {
+            let source_literal = serde_json::to_string(source).unwrap();
+            let query = format!("MATCH Customer SOURCE {source_literal} LIMIT 10 RETURN *");
+            let error =
+                super::preflight_query(&kernel, &caller, &ontology, &request, &query).unwrap_err();
+            assert!(
+                !error.contains(source),
+                "caller-visible error leaked source identifier {source}: {error}"
+            );
+            if let Some(expected) = &refusal {
+                assert_eq!(
+                    &error, expected,
+                    "source refusal must not reveal visibility"
+                );
+            } else {
+                refusal = Some(error);
+            }
+        }
     }
 
     #[test]
