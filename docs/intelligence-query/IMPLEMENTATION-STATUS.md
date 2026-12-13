@@ -18,9 +18,9 @@ Base: `origin/main` at `87412f4d` (2026-12-12), working branch
   retained or the request fails closed.
 - The model adapter receives constrained JSON context and user text marked as
   untrusted. Fixed generation constraints follow the JSON-encoded question so
-  injection-shaped text cannot replace the final safety contract. Its output
-  is parsed against the pack's strict generated-query
-  contract (intent, nullable query and clarification, bounded confidence and
+  the prompt retains its fixed constraints after user data. Its output
+  is parsed against the pack's strict generated-query contract (intent,
+  nullable query and clarification, bounded confidence and
   optional filter/temporal/aggregation metadata). Read, ambiguous and
   unsupported states are mutually exclusive. Ambiguous and unsupported output
   returns a structured refusal until clarification state or broader intent
@@ -58,7 +58,7 @@ Base: `origin/main` at `87412f4d` (2026-12-12), working branch
 | AC-025 (preview generation drift) | `ensure_context_current` | `ac025_preview_refuses_when_visible_policy_changes_during_generation`; `ac025_context_snapshot_refuses_a_newer_ontology_version` |
 | AC-030 (generated output schema/state exclusivity) | `intelligence.rs` | `ac030_generated_output_contract_requires_one_validated_state`; `ac030_ambiguous_generation_returns_a_contract_refusal_without_state_binding` |
 | AC-031 | strict `GeneratedQuery` and `GeneratedIntent` deserialization | `ac031_generated_output_rejects_identity_policy_credentials_and_evidence` |
-| AC-081 (partial: prompt boundary) | `generation_prompt` | `ac081_prompt_keeps_injection_shaped_question_inside_data_boundary` |
+| AC-081 (partial: prompt boundary) | `generation_prompt` | `ac081_prompt_keeps_injection_shaped_question_inside_data_boundary` (four injection patterns; validates JSON encoding and fixed-rule ordering, not model behavior) |
 | AC-033 | `preflight_query`, `validate_row_limit` | `ac033_confidence_cannot_bypass_policy_or_row_budget` |
 | AC-035 (provider manifest) | `intelligence/manifest.rs`, response schema | `ac035_manifest_is_versioned_complete_and_contains_no_provider_secrets` |
 | AC-083 (generation concurrency bound) | `GenerationGate` | `ac083_generation_gate_caps_parallel_calls_and_releases_on_drop`; existing REST and MCP per-principal rate limiters remain active |
@@ -72,12 +72,12 @@ Base: `origin/main` at `87412f4d` (2026-12-12), working branch
 | AC-013 (REST), AC-012 (MCP) | REST `scoped()` and MCP session injection / tool validation | `intelligence_rest_requires_auth_and_rejects_forged_identity`; `intelligence_query_contract_rejects_client_supplied_identity` |
 | Preview-only safety | REST and MCP entry points | `intelligence_rest_refuses_execute_until_governance_gates_are_complete`; `intelligence_query` schema advertises preview only |
 
-Verification across this slice: the initial package test run passed 868 tests
-with one ignored; later AC-031 (1), AC-033 (1), AC-044 (5), AC-045 (1), AC-046 (2),
-AC-047 (1), AC-048 (1), and AC-035 (1) focused tests passed. Package clippy (`cargo clippy -p aikoql
---all-targets -- -D warnings`), formatting, and `git diff --check` passed after
-the corresponding changes. The full package test suite has not been rerun
-since those follow-up tests were added. Architecture
+Verification across this slice: the latest full package test run passed 878
+tests with one ignored (`cargo test -p aikoql --bin aikoql`). Later AC-031 (1),
+AC-033 (1), AC-044 (5), AC-045 (1), AC-046 (2), AC-047 (1), AC-048 (1),
+AC-035 (1), and AC-081 (1) focused tests passed. Package clippy (`cargo clippy
+-p aikoql --all-targets -- -D warnings`), formatting, and `git diff --check`
+passed after the corresponding changes. Architecture
 hygiene, skip-drift, test-environment hygiene, shuffle wiring, and
 disposition-head gates passed through Git Bash. The red-archive gate did not
 complete: its 1,000+ per-manifest Python launches exceeded this Windows
@@ -90,12 +90,13 @@ The package-wide baseline and its existing local embedding-model failure are rec
 ## Open work before the coder pack is complete
 
 This is an internal preview slice, not beta-ready execution. Remaining pack
-requirements include: the remaining AC-044 provenance/source reference matrix; AC-047 execution deadlines and cost/resource budgets (traversal depth remains gated while traversal is unsupported); execution-boundary drift checks; clarification tokens
+requirements include: the remaining AC-044 provenance/source reference matrix; AC-037 provider cancellation; AC-047 execution deadlines and cost/resource budgets (provider generation already has a configured timeout and bounded response; execution limits remain gated while execution is unavailable, and traversal depth remains gated while traversal is unsupported); execution-boundary drift checks; clarification tokens
 bound to caller/tenant/ontology/expiry; feature-by-feature grammar
-capability verification; provider request cancellation;
+capability verification;
 governed execution with repeated
 authorization; evidence envelopes and claim/citation validation; complete
-execution/denial audit schema and telemetry; prompt-injection corpus; SDK
+execution/denial audit schema and telemetry; model-behavior prompt-injection
+evaluation corpus; SDK
 clients; benchmark holdout and scorecard; deployment profile, rollback, and
 operator runbook. AC-044, AC-047, AC-050..100 remain incomplete except where
 explicitly mapped above. Do not enable execute mode until P0 gates pass.
