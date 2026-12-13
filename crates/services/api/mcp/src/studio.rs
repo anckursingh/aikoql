@@ -1290,6 +1290,8 @@ mod tests {
             "sealChatCredential(secret)",
             "ML-KEM-768",
             "encodeBase64(new Uint8Array(encapsulated.ciphertext))",
+            "if (bytes instanceof ArrayBuffer) bytes = new Uint8Array(bytes)",
+            "else if (ArrayBuffer.isView(bytes)) bytes = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)",
             "Provider keys are encrypted in the browser",
             "data-click=\"connectChatModel\"",
             "data-click=\"disconnectChatModel\"",

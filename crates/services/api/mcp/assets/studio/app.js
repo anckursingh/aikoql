@@ -2892,6 +2892,11 @@ async function sealChatCredential(secret) {
   };
 }
 function encodeBase64(bytes) {
+  if (bytes instanceof ArrayBuffer) bytes = new Uint8Array(bytes);
+  else if (ArrayBuffer.isView(bytes)) bytes = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  else if (bytes == null || typeof bytes[Symbol.iterator] !== 'function') {
+    throw new Error('Browser returned an unsupported byte buffer while encrypting the provider key.');
+  }
   let binary = '';
   for (const byte of bytes) binary += String.fromCharCode(byte);
   return btoa(binary);
