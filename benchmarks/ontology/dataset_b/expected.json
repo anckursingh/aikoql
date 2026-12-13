@@ -1,0 +1,600 @@
+{
+ "name": "dataset_b",
+ "version": 1,
+ "answers": {
+  "Q01": [
+   {
+    "group": {},
+    "value": "5334.817731",
+    "exact": "5334.81773040",
+    "rows": 14,
+    "tolerance": "0",
+    "rates": [
+     "F1",
+     "F2",
+     "F3",
+     "F4",
+     "F5"
+    ]
+   }
+  ],
+  "Q02": [
+   {
+    "group": {
+     "region": "EU"
+    },
+    "value": "1966.457250",
+    "exact": "1966.45725000",
+    "rows": 4,
+    "tolerance": "0",
+    "rates": [
+     "F1",
+     "F2",
+     "F3"
+    ]
+   },
+   {
+    "group": {
+     "region": "IN"
+    },
+    "value": "2229.360481",
+    "exact": "2229.36048040",
+    "rows": 6,
+    "tolerance": "0",
+    "rates": [
+     "F4",
+     "F5"
+    ]
+   },
+   {
+    "group": {
+     "region": "US"
+    },
+    "value": "1139.00",
+    "exact": "1139.00",
+    "rows": 4,
+    "tolerance": "0",
+    "rates": []
+   }
+  ],
+  "Q03": [
+   {
+    "group": {
+     "time": "2026-01-01"
+    },
+    "value": "829.932731",
+    "exact": "829.93273040",
+    "rows": 8,
+    "tolerance": "0",
+    "rates": [
+     "F1",
+     "F4"
+    ]
+   },
+   {
+    "group": {
+     "time": "2026-02-01"
+    },
+    "value": "1707.885000",
+    "exact": "1707.88500000",
+    "rows": 3,
+    "tolerance": "0",
+    "rates": [
+     "F2"
+    ]
+   },
+   {
+    "group": {
+     "time": "2026-03-01"
+    },
+    "value": "2797.000000",
+    "exact": "2797.00000000",
+    "rows": 3,
+    "tolerance": "0",
+    "rates": [
+     "F3",
+     "F5"
+    ]
+   }
+  ],
+  "Q04": [
+   {
+    "group": {
+     "region": "EU",
+     "time": "2026-01-01"
+    },
+    "value": "347.582250",
+    "exact": "347.58225000",
+    "rows": 2,
+    "tolerance": "0",
+    "rates": [
+     "F1"
+    ]
+   },
+   {
+    "group": {
+     "region": "EU",
+     "time": "2026-02-01"
+    },
+    "value": "1618.875000",
+    "exact": "1618.87500000",
+    "rows": 1,
+    "tolerance": "0",
+    "rates": [
+     "F2"
+    ]
+   },
+   {
+    "group": {
+     "region": "EU",
+     "time": "2026-03-01"
+    },
+    "value": "0.000000",
+    "exact": "0E-8",
+    "rows": 1,
+    "tolerance": "0",
+    "rates": [
+     "F3"
+    ]
+   },
+   {
+    "group": {
+     "region": "IN",
+     "time": "2026-01-01"
+    },
+    "value": "432.360481",
+    "exact": "432.36048040",
+    "rows": 5,
+    "tolerance": "0",
+    "rates": [
+     "F4"
+    ]
+   },
+   {
+    "group": {
+     "region": "IN",
+     "time": "2026-03-01"
+    },
+    "value": "1797.000000",
+    "exact": "1797.00000000",
+    "rows": 1,
+    "tolerance": "0",
+    "rates": [
+     "F5"
+    ]
+   },
+   {
+    "group": {
+     "region": "US",
+     "time": "2026-01-01"
+    },
+    "value": "49.99",
+    "exact": "49.99",
+    "rows": 1,
+    "tolerance": "0",
+    "rates": []
+   },
+   {
+    "group": {
+     "region": "US",
+     "time": "2026-02-01"
+    },
+    "value": "89.01",
+    "exact": "89.01",
+    "rows": 2,
+    "tolerance": "0",
+    "rates": []
+   },
+   {
+    "group": {
+     "region": "US",
+     "time": "2026-03-01"
+    },
+    "value": "1000.00",
+    "exact": "1000.00",
+    "rows": 1,
+    "tolerance": "0",
+    "rates": []
+   }
+  ],
+  "Q05": [
+   {
+    "group": {
+     "region": "EU"
+    },
+    "value": "4",
+    "tolerance": "0"
+   },
+   {
+    "group": {
+     "region": "IN"
+    },
+    "value": "7",
+    "tolerance": "0"
+   },
+   {
+    "group": {
+     "region": "US"
+    },
+    "value": "4",
+    "tolerance": "0"
+   }
+  ],
+  "Q06": [
+   {
+    "group": {
+     "time": "2026-01-01"
+    },
+    "value": "3",
+    "tolerance": "0"
+   },
+   {
+    "group": {
+     "time": "2026-02-01"
+    },
+    "value": "3",
+    "tolerance": "0"
+   },
+   {
+    "group": {
+     "time": "2026-03-01"
+    },
+    "value": "3",
+    "tolerance": "0"
+   }
+  ],
+  "Q07": [
+   {
+    "group": {
+     "region": "EU"
+    },
+    "value": "491.614313",
+    "tolerance": "0",
+    "from": {
+     "revenue_usd": "1966.457250",
+     "order_count": "4"
+    }
+   },
+   {
+    "group": {
+     "region": "IN"
+    },
+    "value": "318.480069",
+    "tolerance": "0",
+    "from": {
+     "revenue_usd": "2229.360481",
+     "order_count": "7"
+    }
+   },
+   {
+    "group": {
+     "region": "US"
+    },
+    "value": "284.750000",
+    "tolerance": "0",
+    "from": {
+     "revenue_usd": "1139.00",
+     "order_count": "4"
+    }
+   }
+  ],
+  "Q08": [
+   {
+    "group": {
+     "sku": "SKU-A"
+    },
+    "value": "715.142250",
+    "exact": "715.14225000",
+    "rows": 5,
+    "tolerance": "0",
+    "rates": [
+     "F1",
+     "F3",
+     "F4"
+    ]
+   },
+   {
+    "group": {
+     "sku": "SKU-B"
+    },
+    "value": "203.800481",
+    "exact": "203.80048040",
+    "rows": 7,
+    "tolerance": "0",
+    "rates": [
+     "F1",
+     "F4"
+    ]
+   },
+   {
+    "group": {
+     "sku": "SKU-C"
+    },
+    "value": "4559.635000",
+    "exact": "4559.63500000",
+    "rows": 4,
+    "tolerance": "0",
+    "rates": [
+     "F2",
+     "F5"
+    ]
+   }
+  ],
+  "Q09": [
+   {
+    "group": {
+     "region": "EU"
+    },
+    "value": "1966.457250",
+    "exact": "1966.45725000",
+    "rows": 5,
+    "tolerance": "0",
+    "rates": [
+     "F1",
+     "F2",
+     "F3"
+    ]
+   },
+   {
+    "group": {
+     "region": "IN"
+    },
+    "value": "2373.120481",
+    "exact": "2373.12048040",
+    "rows": 7,
+    "tolerance": "0",
+    "rates": [
+     "F4",
+     "F5"
+    ]
+   },
+   {
+    "group": {
+     "region": "US"
+    },
+    "value": "1139.00",
+    "exact": "1139.00",
+    "rows": 4,
+    "tolerance": "0",
+    "rates": []
+   }
+  ],
+  "Q10": [
+   {
+    "group": {
+     "time": "2026-02-01"
+    },
+    "value": "383.675000",
+    "exact": "383.67500000",
+    "rows": 2,
+    "tolerance": "0",
+    "rates": [
+     "F2",
+     "F5"
+    ]
+   },
+   {
+    "group": {
+     "time": "2026-03-01"
+    },
+    "value": "89.00",
+    "exact": "89.00",
+    "rows": 1,
+    "tolerance": "0",
+    "rates": []
+   }
+  ],
+  "Q11": [
+   {
+    "group": {
+     "time": "2026-01-01"
+    },
+    "value": "11850.00",
+    "exact": "11850.00",
+    "rows": 3,
+    "tolerance": "0",
+    "rates": []
+   },
+   {
+    "group": {
+     "time": "2026-02-01"
+    },
+    "value": "1750.00",
+    "exact": "1750.00",
+    "rows": 3,
+    "tolerance": "0",
+    "rates": []
+   },
+   {
+    "group": {
+     "time": "2026-03-01"
+    },
+    "value": "775.00",
+    "exact": "775.00",
+    "rows": 2,
+    "tolerance": "0",
+    "rates": []
+   }
+  ],
+  "Q12": [
+   {
+    "group": {
+     "region": "EU",
+     "time": "2026-01-01"
+    },
+    "value": "650.00",
+    "exact": "650.00",
+    "rows": 1,
+    "tolerance": "0",
+    "rates": []
+   },
+   {
+    "group": {
+     "region": "EU",
+     "time": "2026-02-01"
+    },
+    "value": "600.00",
+    "exact": "600.00",
+    "rows": 1,
+    "tolerance": "0",
+    "rates": []
+   },
+   {
+    "group": {
+     "region": "EU",
+     "time": "2026-03-01"
+    },
+    "value": "700.00",
+    "exact": "700.00",
+    "rows": 1,
+    "tolerance": "0",
+    "rates": []
+   },
+   {
+    "group": {
+     "region": "IN",
+     "time": "2026-01-01"
+    },
+    "value": "1200.00",
+    "exact": "1200.00",
+    "rows": 1,
+    "tolerance": "0",
+    "rates": []
+   },
+   {
+    "group": {
+     "region": "IN",
+     "time": "2026-02-01"
+    },
+    "value": "1100.00",
+    "exact": "1100.00",
+    "rows": 1,
+    "tolerance": "0",
+    "rates": []
+   },
+   {
+    "group": {
+     "region": "US",
+     "time": "2026-01-01"
+    },
+    "value": "10000.00",
+    "exact": "10000.00",
+    "rows": 1,
+    "tolerance": "0",
+    "rates": []
+   },
+   {
+    "group": {
+     "region": "US",
+     "time": "2026-02-01"
+    },
+    "value": "50.00",
+    "exact": "50.00",
+    "rows": 1,
+    "tolerance": "0",
+    "rates": []
+   },
+   {
+    "group": {
+     "region": "US",
+     "time": "2026-03-01"
+    },
+    "value": "75.00",
+    "exact": "75.00",
+    "rows": 1,
+    "tolerance": "0",
+    "rates": []
+   }
+  ],
+  "Q13": [
+   {
+    "group": {},
+    "value": "1707.885000",
+    "exact": "1707.88500000",
+    "rows": 3,
+    "tolerance": "0",
+    "rates": [
+     "F2"
+    ]
+   }
+  ],
+  "Q14": [
+   {
+    "group": {},
+    "value": "2229.360481",
+    "exact": "2229.36048040",
+    "rows": 6,
+    "tolerance": "0",
+    "rates": [
+     "F4",
+     "F5"
+    ]
+   }
+  ],
+  "Q15": [
+   {
+    "group": {},
+    "value": "0",
+    "exact": "0",
+    "rows": 0,
+    "tolerance": "0",
+    "rates": []
+   }
+  ],
+  "Q16": [
+   {
+    "group": {},
+    "value": "6",
+    "tolerance": "0"
+   }
+  ],
+  "Q17": [
+   {
+    "group": {
+     "time": "2026-01-01"
+    },
+    "value": "11850.00",
+    "exact": "11850.00",
+    "rows": 3,
+    "tolerance": "0",
+    "rates": []
+   },
+   {
+    "group": {
+     "time": "2026-02-01"
+    },
+    "value": "11750.00",
+    "exact": "11750.00",
+    "rows": 4,
+    "tolerance": "0",
+    "rates": []
+   },
+   {
+    "group": {
+     "time": "2026-03-01"
+    },
+    "value": "11875.00",
+    "exact": "11875.00",
+    "rows": 4,
+    "tolerance": "0",
+    "rates": []
+   }
+  ],
+  "Q18": [
+   {
+    "group": {
+     "segment": "enterprise"
+    },
+    "value": "5",
+    "tolerance": "0"
+   },
+   {
+    "group": {
+     "segment": "retail"
+    },
+    "value": "10",
+    "tolerance": "0"
+   }
+  ]
+ }
+}

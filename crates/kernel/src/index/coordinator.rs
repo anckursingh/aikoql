@@ -112,7 +112,7 @@ impl IndexCoordinator {
             Ok(
                 match q.filter.as_ref().and_then(|f| f.type_name.as_deref()) {
                     Some(tn) => kernel
-                        .heads_of_type(tn)?
+                        .heads_of_type(&q.context.subject, tn)?
                         .into_iter()
                         .map(|(koid, state)| (koid, 0, 0, state))
                         .collect(),
@@ -268,7 +268,8 @@ impl IndexCoordinator {
                 Some(f) if f.required.is_empty() => f
                     .type_name
                     .as_ref()
-                    .and_then(|tn| kernel.type_koids(tn).ok())
+                    // the caller's scope only: the exact-path choice never counts another tenant
+                    .and_then(|tn| kernel.koids_for(&q.context.subject, tn).ok())
                     .filter(|ks| !ks.is_empty() && ks.len() <= EXACT_FILTER_CAP),
                 _ => None,
             };

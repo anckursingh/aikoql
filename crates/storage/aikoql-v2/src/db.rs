@@ -2142,6 +2142,46 @@ impl Db {
     /// heads below it are skipped, so a tail read costs O(tail), not
     /// O(prefix) — the kernel's journal replay depends on it (sf001).
     pub fn scan_from(&self, prefix: &[u8], start: &[u8]) -> Result<Vec<ScanRow>, FormatError> {
+        Ok(self.merge_from(prefix, start, usize::MAX)?.0)
+    }
+
+    /// PR 11 review — one page of `prefix`: at most `limit` rows whose keys
+    /// sort strictly after `after` (from the prefix start when none), the
+    /// same rows `scan` gives in the same order. The segment cursors stop at
+    /// the page's last row and each memtable copies at most `limit` heads,
+    /// so a page's work is bounded by its rows plus the tombstones it skips,
+    /// never by the prefix: a metric query walks a shared type index this way.
+    pub fn scan_page(
+        &self,
+        prefix: &[u8],
+        after: Option<&[u8]>,
+        limit: usize,
+    ) -> Result<Vec<ScanRow>, FormatError> {
+        let successor = |k: &[u8]| [k, &[0u8][..]].concat();
+        let mut start = after.map_or_else(|| prefix.to_vec(), successor);
+        let mut out = Vec::new();
+        while out.len() < limit {
+            let (rows, horizon) = self.merge_from(prefix, &start, limit - out.len())?;
+            out.extend(rows);
+            // rows stopped at a memtable's last copied head: go on past it
+            match horizon {
+                Some(h) if out.len() < limit => start = successor(&h),
+                _ => break,
+            }
+        }
+        Ok(out)
+    }
+
+    /// The merged rows of `prefix` from `start`, at most `limit`. Each
+    /// memtable copies at most `limit` heads; when one had more, rows stop at
+    /// the smallest last copied key (every layer is whole up to it) and that
+    /// key is returned so the caller can go on past it.
+    fn merge_from(
+        &self,
+        prefix: &[u8],
+        start: &[u8],
+        limit: usize,
+    ) -> Result<(Vec<ScanRow>, Option<Vec<u8>>), FormatError> {
         let start = start.max(prefix);
         let end = prefix_end(prefix);
         // SE2-M12 — a k-way merge over the layer streams, oldest first
@@ -2151,24 +2191,25 @@ impl Db {
         // under the guard; the segment cursors ride the arc snapshot and
         // decode one entry at a time (SegmentScan) — no whole-block Vec,
         // no BTreeMap of every prefix key, no state lock across segment I/O.
+        let mut horizon: Option<Vec<u8>> = None;
         let (segs, mem_runs, act_run) = {
             let state = self.state.read().unwrap();
             let segs = Arc::clone(&state.segments);
-            let mut mem_runs: Vec<Vec<MergeEntry>> = Vec::new();
-            for mem in state.immutables.iter() {
-                mem_runs.push(
-                    mem.prefix_heads(prefix)
-                        .filter(|(k, _)| *k >= start)
-                        .map(|(k, e)| (k.to_vec(), e.value.clone()))
-                        .collect(),
-                );
-            }
-            let act_run: Vec<MergeEntry> = state
-                .active
-                .prefix_heads(prefix)
-                .filter(|(k, _)| *k >= start)
-                .map(|(k, e)| (k.to_vec(), e.value.clone()))
-                .collect();
+            let mut copy = |mem: &crate::memtable::Memtable| -> Vec<MergeEntry> {
+                let mut heads = mem
+                    .prefix_heads_from(prefix, start)
+                    .map(|(k, e)| (k.to_vec(), e.value.clone()));
+                let run: Vec<MergeEntry> = heads.by_ref().take(limit).collect();
+                if heads.next().is_some() {
+                    let last = &run.last().expect("limit > 0").0;
+                    if horizon.as_ref().is_none_or(|h| last < h) {
+                        horizon = Some(last.clone());
+                    }
+                }
+                run
+            };
+            let mem_runs: Vec<Vec<MergeEntry>> = state.immutables.iter().map(|m| copy(m)).collect();
+            let act_run = copy(&state.active);
             (segs, mem_runs, act_run)
         };
         let mut streams: Vec<ScanStream<'_>> = Vec::new();
@@ -2196,7 +2237,13 @@ impl Db {
         // so the max index is the newest layer. `>=` keeps max_by_key's
         // last-max-wins parity for the same-stream duplicate-key edge case.
         let mut run: Vec<usize> = Vec::with_capacity(streams.len());
-        while let Some((Reverse(k), i, v)) = heap.pop() {
+        while out.len() < limit {
+            let Some((Reverse(k), i, v)) = heap.pop() else {
+                break;
+            };
+            if horizon.as_ref().is_some_and(|h| k > *h) {
+                break; // a memtable was cut before this key
+            }
             run.clear();
             run.push(i);
             let mut best_i = i;
@@ -2221,7 +2268,7 @@ impl Db {
                 out.push((k, v));
             }
         }
-        Ok(out)
+        Ok((out, horizon))
     }
 
     /// Flush's first half, public so the visibility contract is testable:

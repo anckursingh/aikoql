@@ -34,7 +34,7 @@ use serde_json::{json, Map, Value as J};
 
 /// The warning for source columns kept apart because a canonical name took theirs.
 const SHADOWED: &str = "AIKOQL1051";
-/// A query named a metric or dimension: they are defined and checked, not computed yet.
+/// A query named a metric or dimension: MATCH reads classes; metric_query computes metrics.
 pub(crate) const NOT_COMPUTED: &str = "AIKOQL1053";
 /// The warning for `mode: semantic` asked of a query no ontology class covers (AIKOQL-003).
 const SEMANTIC_NOT_APPLIED: &str = "AIKOQL1054";
@@ -144,13 +144,13 @@ pub(crate) fn compile(
     ) {
         Ok(c) => Ok(c),
         // a stored type nothing registers (AIKOQL1030) is still queryable by its name; a name
-        // a class or term carries never reaches here, and a metric or dimension (defined and
-        // checked, not computed) is refused
+        // a class or term carries never reaches here, and a metric or dimension (metric_query
+        // answers those) is refused
         Err(e) if e.starts_with("AIKOQL1030") => {
             if let Some((what, name)) = not_computed(ont, &e) {
                 return Err(format!(
-                    "{NOT_COMPUTED}: '{name}' is a {what} of the ontology: it is defined and \
-                     checked, not computed yet; MATCH reads classes and stored types"
+                    "{NOT_COMPUTED}: '{name}' is a {what} of the ontology: MATCH reads classes \
+                     and stored types; ask metric_query for a metric"
                 ));
             }
             let plan = aikoql_compiler::parser::compile_scoped(

@@ -7,8 +7,8 @@ use aikoql_kernel::knowledge::ontology::PropertyDef;
 use aikoql_kernel::kom::{PropertyMap, Value};
 use aikoql_kernel::{
     Aggregation, ClassDef, ConstraintCheck, ConstraintDef, ConstraintSeverity, DefinitionStatus,
-    DimensionDef, DimensionLevel, MetricDef, MetricExpr, OnEmpty, OntologyDef, RuleDef,
-    SemanticRef, TermAlias, TermDef, TimeSemantics,
+    DimensionDef, DimensionLevel, MetricDef, MetricExpr, OnEmpty, OntologyDef, PeriodValue,
+    RuleDef, SemanticRef, TermAlias, TermDef, TimeSemantics,
 };
 use proptest::prelude::*;
 use std::collections::BTreeMap;
@@ -274,8 +274,21 @@ fn term() -> impl Strategy<Value = TermDef> {
 fn aggregation() -> impl Strategy<Value = Aggregation> {
     prop_oneof![
         Just(Aggregation::Additive),
-        proptest::collection::vec(ident(), 1..3)
-            .prop_map(|non_additive_over| Aggregation::SemiAdditive { non_additive_over }),
+        (
+            proptest::collection::vec(ident(), 1..3),
+            prop_oneof![
+                Just(PeriodValue::LastInPeriod),
+                Just(PeriodValue::CarryForward)
+            ],
+            sref(),
+        )
+            .prop_map(|(non_additive_over, period_value, entity)| {
+                Aggregation::SemiAdditive {
+                    non_additive_over,
+                    period_value,
+                    entity,
+                }
+            }),
         Just(Aggregation::NonAdditive),
         Just(Aggregation::Derived),
     ]
@@ -644,6 +657,78 @@ fn malformed() -> Vec<(&'static str, Value)> {
                 ("severity", t(CANARY)),
                 ("status", t("draft")),
             ])]),
+        ),
+        // a semi-additive metric names the row standing for each entity, and the entity
+        (
+            "metrics",
+            metric_with(
+                "aggregation",
+                m(vec![
+                    ("class", t("semi_additive")),
+                    ("non_additive_over", Value::List(vec![t("time")])),
+                    (
+                        "entity",
+                        m(vec![
+                            ("kind", t("property")),
+                            ("class", t("Order")),
+                            ("property", t("amount")),
+                        ]),
+                    ),
+                ]),
+            ),
+        ),
+        (
+            "metrics",
+            metric_with(
+                "aggregation",
+                m(vec![
+                    ("class", t("semi_additive")),
+                    ("non_additive_over", Value::List(vec![t("time")])),
+                    ("period_value", t(CANARY)),
+                    (
+                        "entity",
+                        m(vec![
+                            ("kind", t("property")),
+                            ("class", t("Order")),
+                            ("property", t("amount")),
+                        ]),
+                    ),
+                ]),
+            ),
+        ),
+        (
+            "metrics",
+            metric_with(
+                "aggregation",
+                m(vec![
+                    ("class", t("semi_additive")),
+                    ("non_additive_over", Value::List(vec![t("time")])),
+                    ("period_value", t("carry_forward")),
+                ]),
+            ),
+        ),
+        (
+            "metrics",
+            metric_with(
+                "aggregation",
+                m(vec![
+                    ("class", t("semi_additive")),
+                    ("non_additive_over", Value::List(vec![t("time")])),
+                    ("period_value", t("last_in_period")),
+                    ("entity", t(CANARY)),
+                ]),
+            ),
+        ),
+        // the period value belongs to a semi-additive metric only
+        (
+            "metrics",
+            metric_with(
+                "aggregation",
+                m(vec![
+                    ("class", t("additive")),
+                    ("period_value", t("last_in_period")),
+                ]),
+            ),
         ),
     ]
 }

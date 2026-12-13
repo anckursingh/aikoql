@@ -1,0 +1,24 @@
+   Compiling aikoql v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/ingest-columns/crates/services/api/mcp)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 13.94s
+     Running unittests src/main.rs (target/debug/deps/aikoql-dbcfa0722a2eb9f2)
+
+running 1 test
+test imports::tests::a005_a_refused_import_write_at_a_free_id_fails_the_put ... FAILED
+
+failures:
+
+---- imports::tests::a005_a_refused_import_write_at_a_free_id_fails_the_put stdout ----
+  Warning: row b6000000000000000000000000000001 not imported: an import writes only objects it imported: this id holds another object
+
+thread 'imports::tests::a005_a_refused_import_write_at_a_free_id_fails_the_put' (47007896) panicked at crates/services/api/mcp/src/imports.rs:811:9:
+assertion failed: sink.put(ko, "t", "t").is_err()
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    imports::tests::a005_a_refused_import_write_at_a_free_id_fails_the_put
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 870 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

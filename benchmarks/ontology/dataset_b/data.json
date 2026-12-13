@@ -1,0 +1,512 @@
+{
+ "name": "dataset_b",
+ "version": 1,
+ "classes": {
+  "Customer": [
+   {
+    "customer_id": "C1",
+    "region": "EU",
+    "segment": "retail"
+   },
+   {
+    "customer_id": "C2",
+    "region": "EU",
+    "segment": "enterprise"
+   },
+   {
+    "customer_id": "C3",
+    "region": "IN",
+    "segment": "retail"
+   },
+   {
+    "customer_id": "C4",
+    "region": "IN",
+    "segment": "enterprise"
+   },
+   {
+    "customer_id": "C5",
+    "region": "US",
+    "segment": "retail"
+   },
+   {
+    "customer_id": "C6",
+    "region": "US",
+    "segment": "enterprise"
+   }
+  ],
+  "Order": [
+   {
+    "order_id": "O1",
+    "customer_id": "C1",
+    "placed_at": "2026-01-05T10:00:00+01:00",
+    "currency": "EUR",
+    "amount": "120.50",
+    "status": "paid"
+   },
+   {
+    "order_id": "O2",
+    "customer_id": "C1",
+    "placed_at": "2026-01-31T23:30:00-05:00",
+    "currency": "EUR",
+    "amount": "200.00",
+    "status": "paid"
+   },
+   {
+    "order_id": "O3",
+    "customer_id": "C2",
+    "placed_at": "2026-02-10T09:15:00+01:00",
+    "currency": "EUR",
+    "amount": "1500.00",
+    "status": "paid"
+   },
+   {
+    "order_id": "O4",
+    "customer_id": "C2",
+    "placed_at": "2026-02-28T18:00:00+01:00",
+    "currency": "EUR",
+    "amount": "75.25",
+    "status": "cancelled"
+   },
+   {
+    "order_id": "O5",
+    "customer_id": "C3",
+    "placed_at": "2026-01-15T14:00:00+05:30",
+    "currency": "INR",
+    "amount": "25000.00",
+    "status": "paid"
+   },
+   {
+    "order_id": "O6",
+    "customer_id": "C3",
+    "placed_at": "2026-02-01T00:10:00+05:30",
+    "currency": "INR",
+    "amount": "9999.99",
+    "status": "paid"
+   },
+   {
+    "order_id": "O7",
+    "customer_id": "C4",
+    "placed_at": "2026-03-03T11:00:00+05:30",
+    "currency": "INR",
+    "amount": "150000.00",
+    "status": "paid"
+   },
+   {
+    "order_id": "O8",
+    "customer_id": "C5",
+    "placed_at": "2026-01-20T08:00:00-05:00",
+    "currency": "USD",
+    "amount": "49.99",
+    "status": "paid"
+   },
+   {
+    "order_id": "O9",
+    "customer_id": "C5",
+    "placed_at": "2026-02-14T20:00:00-05:00",
+    "currency": "USD",
+    "amount": "89.00",
+    "status": "paid"
+   },
+   {
+    "order_id": "O10",
+    "customer_id": "C6",
+    "placed_at": "2026-03-01T00:30:00-05:00",
+    "currency": "USD",
+    "amount": "1000.00",
+    "status": "paid"
+   },
+   {
+    "order_id": "O11",
+    "customer_id": "C6",
+    "placed_at": "2026-02-28T23:59:59-05:00",
+    "currency": "USD",
+    "amount": "0.01",
+    "status": "paid"
+   },
+   {
+    "order_id": "O12",
+    "customer_id": "C1",
+    "placed_at": "2026-03-15T12:00:00+01:00",
+    "currency": "EUR",
+    "amount": "0.00",
+    "status": "paid"
+   },
+   {
+    "order_id": "O13",
+    "customer_id": "C4",
+    "placed_at": "2026-03-20T10:00:00+05:30",
+    "currency": "INR",
+    "amount": null,
+    "status": "paid"
+   },
+   {
+    "order_id": "O14",
+    "customer_id": "C3",
+    "placed_at": "2026-01-20T12:00:00+05:30",
+    "currency": "INR",
+    "amount": "1000.05",
+    "status": "paid"
+   },
+   {
+    "order_id": "O15",
+    "customer_id": "C3",
+    "placed_at": "2026-01-21T12:00:00+05:30",
+    "currency": "INR",
+    "amount": "-1000.05",
+    "status": "paid"
+   },
+   {
+    "order_id": "O16",
+    "customer_id": "C3",
+    "placed_at": "2026-01-22T12:00:00+05:30",
+    "currency": "INR",
+    "amount": "1000.05",
+    "status": "paid"
+   }
+  ],
+  "OrderLine": [
+   {
+    "line_id": "L1",
+    "order_id": "O1",
+    "sku": "SKU-A",
+    "qty": 1,
+    "unit_price": "100.50",
+    "currency": "EUR"
+   },
+   {
+    "line_id": "L2",
+    "order_id": "O1",
+    "sku": "SKU-B",
+    "qty": 2,
+    "unit_price": "10.00",
+    "currency": "EUR"
+   },
+   {
+    "line_id": "L3",
+    "order_id": "O2",
+    "sku": "SKU-A",
+    "qty": 2,
+    "unit_price": "100.00",
+    "currency": "EUR"
+   },
+   {
+    "line_id": "L4",
+    "order_id": "O3",
+    "sku": "SKU-C",
+    "qty": 3,
+    "unit_price": "500.00",
+    "currency": "EUR"
+   },
+   {
+    "line_id": "L5",
+    "order_id": "O4",
+    "sku": "SKU-B",
+    "qty": 1,
+    "unit_price": "75.25",
+    "currency": "EUR"
+   },
+   {
+    "line_id": "L6",
+    "order_id": "O5",
+    "sku": "SKU-A",
+    "qty": 5,
+    "unit_price": "5000.00",
+    "currency": "INR"
+   },
+   {
+    "line_id": "L7",
+    "order_id": "O6",
+    "sku": "SKU-B",
+    "qty": 1,
+    "unit_price": "9999.99",
+    "currency": "INR"
+   },
+   {
+    "line_id": "L8",
+    "order_id": "O7",
+    "sku": "SKU-C",
+    "qty": 10,
+    "unit_price": "15000.00",
+    "currency": "INR"
+   },
+   {
+    "line_id": "L9",
+    "order_id": "O8",
+    "sku": "SKU-B",
+    "qty": 1,
+    "unit_price": "49.99",
+    "currency": "USD"
+   },
+   {
+    "line_id": "L10",
+    "order_id": "O9",
+    "sku": "SKU-A",
+    "qty": 1,
+    "unit_price": "89.00",
+    "currency": "USD"
+   },
+   {
+    "line_id": "L11",
+    "order_id": "O10",
+    "sku": "SKU-C",
+    "qty": 2,
+    "unit_price": "500.00",
+    "currency": "USD"
+   },
+   {
+    "line_id": "L12",
+    "order_id": "O11",
+    "sku": "SKU-B",
+    "qty": 1,
+    "unit_price": "0.01",
+    "currency": "USD"
+   },
+   {
+    "line_id": "L13",
+    "order_id": "O12",
+    "sku": "SKU-A",
+    "qty": 1,
+    "unit_price": "0.00",
+    "currency": "EUR"
+   },
+   {
+    "line_id": "L14",
+    "order_id": "O13",
+    "sku": "SKU-C",
+    "qty": 1,
+    "unit_price": "12000.00",
+    "currency": "INR"
+   },
+   {
+    "line_id": "L15",
+    "order_id": "O14",
+    "sku": "SKU-B",
+    "qty": 1,
+    "unit_price": "1000.05",
+    "currency": "INR"
+   },
+   {
+    "line_id": "L16",
+    "order_id": "O15",
+    "sku": "SKU-B",
+    "qty": 1,
+    "unit_price": "-1000.05",
+    "currency": "INR"
+   },
+   {
+    "line_id": "L17",
+    "order_id": "O16",
+    "sku": "SKU-B",
+    "qty": 1,
+    "unit_price": "1000.05",
+    "currency": "INR"
+   }
+  ],
+  "Refund": [
+   {
+    "refund_id": "R1",
+    "order_id": "O3",
+    "refunded_at": "2026-02-20T10:00:00+01:00",
+    "amount": "300.00",
+    "currency": "EUR"
+   },
+   {
+    "refund_id": "R2",
+    "order_id": "O5",
+    "refunded_at": "2026-02-02T09:00:00+05:30",
+    "amount": "5000.00",
+    "currency": "INR"
+   },
+   {
+    "refund_id": "R3",
+    "order_id": "O9",
+    "refunded_at": "2026-03-01T12:00:00-05:00",
+    "amount": "89.00",
+    "currency": "USD"
+   }
+  ],
+  "FxRate": [
+   {
+    "rate_id": "F1",
+    "from_currency": "EUR",
+    "to_currency": "USD",
+    "rate": "1.084500",
+    "rate_type": "closing",
+    "effective_from": "2026-01-01",
+    "effective_to": "2026-02-01"
+   },
+   {
+    "rate_id": "F2",
+    "from_currency": "EUR",
+    "to_currency": "USD",
+    "rate": "1.079250",
+    "rate_type": "closing",
+    "effective_from": "2026-02-01",
+    "effective_to": "2026-03-01"
+   },
+   {
+    "rate_id": "F3",
+    "from_currency": "EUR",
+    "to_currency": "USD",
+    "rate": "1.090000",
+    "rate_type": "closing",
+    "effective_from": "2026-03-01",
+    "effective_to": null
+   },
+   {
+    "rate_id": "F4",
+    "from_currency": "INR",
+    "to_currency": "USD",
+    "rate": "0.012010",
+    "rate_type": "closing",
+    "effective_from": "2026-01-01",
+    "effective_to": "2026-02-01"
+   },
+   {
+    "rate_id": "F5",
+    "from_currency": "INR",
+    "to_currency": "USD",
+    "rate": "0.011980",
+    "rate_type": "closing",
+    "effective_from": "2026-02-01",
+    "effective_to": null
+   },
+   {
+    "rate_id": "F6",
+    "from_currency": "EUR",
+    "to_currency": "USD",
+    "rate": "1.080000",
+    "rate_type": "average",
+    "effective_from": "2026-01-01",
+    "effective_to": null
+   },
+   {
+    "rate_id": "F7",
+    "from_currency": "INR",
+    "to_currency": "USD",
+    "rate": "0.012000",
+    "rate_type": "average",
+    "effective_from": "2026-01-01",
+    "effective_to": null
+   }
+  ],
+  "AccountBalance": [
+   {
+    "entry_id": "B1",
+    "account_id": "A1",
+    "customer_id": "C1",
+    "as_of": "2026-01-10",
+    "balance": "500.00"
+   },
+   {
+    "entry_id": "B2",
+    "account_id": "A1",
+    "customer_id": "C1",
+    "as_of": "2026-01-25",
+    "balance": "650.00"
+   },
+   {
+    "entry_id": "B3",
+    "account_id": "A1",
+    "customer_id": "C1",
+    "as_of": "2026-02-15",
+    "balance": "600.00"
+   },
+   {
+    "entry_id": "B4",
+    "account_id": "A1",
+    "customer_id": "C1",
+    "as_of": "2026-03-05",
+    "balance": "700.00"
+   },
+   {
+    "entry_id": "B5",
+    "account_id": "A2",
+    "customer_id": "C3",
+    "as_of": "2026-01-31",
+    "balance": "1200.00"
+   },
+   {
+    "entry_id": "B6",
+    "account_id": "A2",
+    "customer_id": "C3",
+    "as_of": "2026-02-28",
+    "balance": "1100.00"
+   },
+   {
+    "entry_id": "B7",
+    "account_id": "A3",
+    "customer_id": "C5",
+    "as_of": "2026-02-01",
+    "balance": "50.00"
+   },
+   {
+    "entry_id": "B8",
+    "account_id": "A3",
+    "customer_id": "C5",
+    "as_of": "2026-03-31",
+    "balance": "75.00"
+   },
+   {
+    "entry_id": "B9",
+    "account_id": "A4",
+    "customer_id": "C6",
+    "as_of": "2026-01-15",
+    "balance": "10000.00"
+   }
+  ],
+  "BalanceTie": [
+   {
+    "entry_id": "T1",
+    "account_id": "A9",
+    "customer_id": "C1",
+    "as_of": "2026-01-20",
+    "balance": "10.00"
+   },
+   {
+    "entry_id": "T2",
+    "account_id": "A9",
+    "customer_id": "C1",
+    "as_of": "2026-01-20",
+    "balance": "20.00"
+   }
+  ],
+  "LegacyOrderA": [
+   {
+    "order_id": "LA1",
+    "placed_at": "2026-01-10T12:00:00-05:00",
+    "currency": "EUR",
+    "amount": "10.00"
+   },
+   {
+    "order_id": "LA2",
+    "placed_at": "2026-01-11T12:00:00-05:00",
+    "currency": null,
+    "amount": "20.00"
+   }
+  ],
+  "LegacyOrderB": [
+   {
+    "order_id": "LB1",
+    "placed_at": "2026-01-10T12:00:00-05:00",
+    "currency": "USD",
+    "amount": "10.00"
+   },
+   {
+    "order_id": "LB2",
+    "placed_at": "2026-01-11T12:00:00-05:00",
+    "currency": "<script>eu",
+    "amount": "20.00"
+   }
+  ],
+  "EarlyOrder": [
+   {
+    "order_id": "E1",
+    "placed_at": "2025-12-31T12:00:00-05:00",
+    "currency": "EUR",
+    "amount": "10.00"
+   }
+  ],
+  "CreditNote": []
+ }
+}

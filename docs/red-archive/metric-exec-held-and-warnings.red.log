@@ -1,0 +1,31 @@
+
+running 36 tests
+........ 8/36
+a_derived_metric_holds_its_parts_answers_and_join_targets_until_they_are_combined --- FAILED
+......... 18/36
+a_zero_divisor_gives_null_never_an_error --- FAILED
+.................
+failures:
+
+---- a_derived_metric_holds_its_parts_answers_and_join_targets_until_they_are_combined stdout ----
+
+thread 'a_derived_metric_holds_its_parts_answers_and_join_targets_until_they_are_combined' (41962697) panicked at crates/kernel/tests/metric_exec.rs:1264:5:
+assertion failed: bytes("aov") > bytes("revenue").max(bytes("order_count"))
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- a_zero_divisor_gives_null_never_an_error stdout ----
+
+thread 'a_zero_divisor_gives_null_never_an_error' (41962706) panicked at crates/kernel/tests/metric_exec.rs:819:5:
+assertion `left == right` failed
+  left: [[], [], []]
+ right: [[], [DivisionByZero], [DivisionByZero]]
+
+
+failures:
+    a_derived_metric_holds_its_parts_answers_and_join_targets_until_they_are_combined
+    a_zero_divisor_gives_null_never_an_error
+
+test result: FAILED. 34 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test metric_exec`
+EXIT=101

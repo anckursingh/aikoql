@@ -1,0 +1,21 @@
+
+running 31 tests
+..................... 21/31
+parts_timed_differently_cannot_answer_a_question_about_time --- FAILED
+.........
+failures:
+
+---- parts_timed_differently_cannot_answer_a_question_about_time stdout ----
+
+thread 'parts_timed_differently_cannot_answer_a_question_about_time' (41979099) panicked at crates/kernel/tests/metric_plan.rs:39:18:
+not refused: Ok(MetricPlan { metric: "aov", digest: "c9bcf09b2acbb29b3373bebeda39a8eb5aafe4d5f4795f12a32c1b8e299f52a2", group_by: [], filters: [], time: Some(TimeWindow { from: None, to: None, grain: Some("month") }), body: Derived([MetricPlan { metric: "order_count", digest: "fc668e21f1a7f156ba750c749a39657b86d9ad532d7c531fc59b24b8bae508ed", group_by: [], filters: [], time: Some(TimeWindow { from: None, to: None, grain: Some("month") }), body: Base(BasePlan { grain: "Order", joins: [], containers: {"Order": ["shop:order"]}, reads: {"Order": {"placed_at", "status"}}, rates: {}, columns: {"shop:order": {"placed_at": "placed_at", "status": "status"}}, link_columns: {} }) }, MetricPlan { metric: "revenue", digest: "cef8c9675ef5dcea67d85bb7e64271c59b46ac7c4722e51e52011ffc35b2c7ce", group_by: [], filters: [], time: Some(TimeWindow { from: None, to: None, grain: Some("month") }), body: Base(BasePlan { grain: "Order", joins: [], containers: {"Order": ["shop:order"]}, reads: {"Order": {"amount", "placed_at"}}, rates: {}, columns: {"shop:order": {"amount": "amount", "placed_at": "placed_at"}}, link_columns: {} }) }]) })
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    parts_timed_differently_cannot_answer_a_question_about_time
+
+test result: FAILED. 30 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test metric_plan`
+EXIT=101

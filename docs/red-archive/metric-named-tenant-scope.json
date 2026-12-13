@@ -1,0 +1,8 @@
+{
+  "id": "metric-named-tenant-scope",
+  "pre_fix_commit": "16fcd7f0cc9a87527ea5a1ba1ab89808bb85fce4",
+  "command": "bash -c CARGO_INCREMENTAL=0 cargo test -j 2 -q -p aikoql-kernel --test metric_exec naming_a_tenant_never_widens_an_unscoped_caller",
+  "captured_at": "2026-12-12T16:53:50Z",
+  "captured_head": "16fcd7f0cc9a87527ea5a1ba1ab89808bb85fce4",
+  "exit_code": 101
+}

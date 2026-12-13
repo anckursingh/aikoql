@@ -1,0 +1,9 @@
+{
+  "id": "reserved-columns-grant-gate-test-scope",
+  "pre_fix_commit": "b52bc8d8",
+  "command": "bash -c f=crates/kernel/src/transaction/kernel.rs; cp $f $f.probe-bak; perl -0pi -e 's/\\n#\\[cfg\\(test\\)\\]\\nmod tests \\{/\\n\\/\\/ let g = ImportGrant::for_importer();\\n#[cfg(test)]\\nmod tests {/' $f; bash scripts/check-governance-bypass.sh; r=$?; mv $f.probe-bak $f; touch $f; [ $r -ne 0 ]",
+  "captured_at": "2026-12-12T12:53:56Z",
+  "captured_head": "b52bc8d865971bc11af7db01dd89a62997a1b648",
+  "exit_code": 1,
+  "note": "GREEN: the governance gate's test-only scope started at a file's FIRST #[cfg(test)] line; kernel.rs has one on a helper at line 118, so a production ImportGrant::for_importer() call anywhere below it passed (RED: a mint just above kernel.rs's test module, gate said OK). The scope now starts at the file's top-level #[cfg(test)] directly above a `mod` line. Gate mutants rerun with the fix (doc_graph mint, resolve sink, kernel mint at line 1 and at line 200 below the helper's cfg(test), reserved.rs sink above its test module, the probe above kernel.rs's test module): all fail the gate; the clean tree passes."
+}

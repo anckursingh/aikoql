@@ -278,6 +278,16 @@ impl Value {
                     ))
                 }
             }
+            Value::Text(t) if prop.value_type == "Date" => {
+                if crate::knowledge::metric_eval::parse_date(t).is_some() {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "property '{}' expects a YYYY-MM-DD date",
+                        prop.name
+                    ))
+                }
+            }
             Value::Text(_) => {
                 if prop.value_type == "Text"
                     || prop.value_type == "DateTime"
@@ -3268,6 +3278,12 @@ pub enum KError {
         expected: u64,
         found: u64,
     },
+    /// A stale `expected_version` from a caller who may not read the object: the same answer
+    /// whatever the current version is, so it never learns it (`VersionConflict` carries it).
+    StaleVersion {
+        koid: KOID,
+        expected: u64,
+    },
     /// AG-41: a task claim lost — the KO is held by another agent until
     /// `until` (wall-clock millis).
     ClaimConflict {
@@ -3327,6 +3343,11 @@ impl fmt::Display for KError {
                 f,
                 "VERSION_CONFLICT: {} expected version {} found {}",
                 koid, expected, found
+            ),
+            KError::StaleVersion { koid, expected } => write!(
+                f,
+                "VERSION_CONFLICT: {} expected version {} is not the current version",
+                koid, expected
             ),
             KError::ClaimConflict {
                 koid,
@@ -3747,6 +3768,30 @@ mod tests {
         assert!(Value::Text("{\"a\":1}".into())
             .type_check(&prop("data", "Json"))
             .is_ok());
+    }
+
+    /// PR 11: a date-only property holds `YYYY-MM-DD` text, as a DateTime one holds RFC 3339.
+    #[test]
+    fn type_check_text_accepted_as_date() {
+        assert!(Value::Text("2026-01-31".into())
+            .type_check(&prop("effective_from", "Date"))
+            .is_ok());
+        assert!(Value::Int(20260131)
+            .type_check(&prop("effective_from", "Date"))
+            .is_err());
+        // no impossible day, no short field, no padding; the refusal never echoes the text
+        for bad in [
+            "2026-02-30",
+            "2026-2-3",
+            " 2026-01-31",
+            "2026-01-31 ",
+            "<b>2026</b>",
+        ] {
+            let e = Value::Text(bad.into())
+                .type_check(&prop("effective_from", "Date"))
+                .expect_err(bad);
+            assert!(!e.contains(bad.trim()), "{e}");
+        }
     }
 
     #[test]

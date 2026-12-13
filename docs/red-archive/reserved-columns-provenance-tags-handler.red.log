@@ -1,0 +1,31 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.17s
+     Running unittests src/main.rs (target/debug/deps/aikoql-dbcfa0722a2eb9f2)
+
+running 2 tests
+test sources::reserved::tests::remember_refuses_provenance_tags_and_writes_nothing ... FAILED
+test api_rest::tests::a005_rest_remember_refuses_provenance_tags ... FAILED
+
+failures:
+
+---- sources::reserved::tests::remember_refuses_provenance_tags_and_writes_nothing stdout ----
+
+thread 'sources::reserved::tests::remember_refuses_provenance_tags_and_writes_nothing' (42961774) panicked at crates/services/api/mcp/src/sources/reserved.rs:493:14:
+called `Result::unwrap_err()` on an `Ok` value: Object {"koid": String("0000000027100000000100000000beef"), "version": Number(1), "commit_ts": Number(10000), "journal_seq": Number(2)}
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- api_rest::tests::a005_rest_remember_refuses_provenance_tags stdout ----
+
+thread 'api_rest::tests::a005_rest_remember_refuses_provenance_tags' (42961773) panicked at crates/services/api/mcp/src/api_rest.rs:1786:9:
+assertion `left == right` failed: {"data":{"koid":"01a26980588200000000000000000000","version":1,"commit_ts":1797066348674,"journal_seq":2}}
+  left: "200 OK"
+ right: "400 Bad Request"
+
+
+failures:
+    api_rest::tests::a005_rest_remember_refuses_provenance_tags
+    sources::reserved::tests::remember_refuses_provenance_tags_and_writes_nothing
+
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 859 filtered out; finished in 0.07s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

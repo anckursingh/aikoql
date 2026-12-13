@@ -299,7 +299,11 @@ mod ontology_draft;
 pub use ontology_draft::{
     declared_identity, definition_from_sources, definition_from_sources_all,
     definition_from_sources_keyed, definition_from_sources_with, physical_type, AssertSpec,
-    ClassMerge, ClassStatus, DefinitionDraft, DraftClass, LinkSpec, SourceInput,
+    ClassMerge, ClassStatus, DefinitionDraft, DraftClass, LinkSpec, SourceInput, NO_ADMIT,
+};
+mod system_columns;
+pub use system_columns::{
+    business_schema, excluded_columns, ExcludedColumn, Exclusion, RESERVED_PREFIX,
 };
 mod link_candidates;
 pub use link_candidates::{

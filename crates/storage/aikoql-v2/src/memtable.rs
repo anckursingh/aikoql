@@ -235,9 +235,19 @@ impl Memtable {
         &'a self,
         prefix: &'a [u8],
     ) -> impl Iterator<Item = (&'a [u8], &'a ByteRow)> {
+        self.prefix_heads_from(prefix, prefix)
+    }
+
+    /// `prefix_heads` from `start` (at or after the prefix): the range seeks
+    /// to `start`, so the heads before it are never walked.
+    pub fn prefix_heads_from<'a>(
+        &'a self,
+        prefix: &'a [u8],
+        start: &'a [u8],
+    ) -> impl Iterator<Item = (&'a [u8], &'a ByteRow)> {
         let mut it = self
             .map
-            .range::<[u8], _>((Bound::Included(prefix), Bound::Unbounded))
+            .range::<[u8], _>((Bound::Included(start.max(prefix)), Bound::Unbounded))
             .map(|(k, chain)| (k.as_slice(), chain))
             .peekable();
         std::iter::from_fn(move || loop {

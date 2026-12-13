@@ -1,0 +1,460 @@
+   Compiling libc v0.2.189
+   Compiling proc-macro2 v1.0.107
+   Compiling quote v1.0.47
+   Compiling unicode-ident v1.0.24
+   Compiling cfg-if v1.0.4
+   Compiling version_check v0.9.5
+   Compiling serde_core v1.0.229
+   Compiling typenum v1.20.1
+   Compiling serde v1.0.229
+   Compiling zerocopy v0.8.56
+   Compiling shlex v2.0.1
+   Compiling find-msvc-tools v0.1.9
+   Compiling subtle v2.6.1
+   Compiling generic-array v0.14.7
+   Compiling memchr v2.8.3
+   Compiling regex-syntax v0.8.11
+   Compiling autocfg v1.5.1
+   Compiling zeroize v1.9.0
+   Compiling opaque-debug v0.3.1
+   Compiling pin-project-lite v0.2.17
+   Compiling zmij v1.0.23
+   Compiling getrandom v0.3.4
+   Compiling aho-corasick v1.1.5
+   Compiling num-traits v0.2.19
+   Compiling pkg-config v0.3.33
+   Compiling crossbeam-utils v0.8.22
+   Compiling getrandom v0.2.17
+   Compiling jobserver v0.1.35
+   Compiling inout v0.1.4
+   Compiling rand_core v0.6.4
+   Compiling block-buffer v0.10.4
+   Compiling syn v2.0.119
+   Compiling syn v3.0.3
+   Compiling crypto-common v0.1.7
+   Compiling cc v1.4.0
+   Compiling cpufeatures v0.2.17
+   Compiling cipher v0.4.4
+   Compiling universal-hash v0.5.1
+   Compiling digest v0.10.7
+   Compiling either v1.17.0
+   Compiling regex-automata v0.4.18
+   Compiling serde_json v1.0.157
+   Compiling polyval v0.6.2
+   Compiling aead v0.5.2
+   Compiling crossbeam-epoch v0.9.20
+   Compiling itoa v1.0.18
+   Compiling crunchy v0.2.4
+   Compiling rustix v1.1.4
+   Compiling base64ct v1.8.3
+   Compiling getrandom v0.4.3
+   Compiling zstd-sys v2.1.2+zstd.1.5.7
+   Compiling ring v0.17.14
+   Compiling password-hash v0.5.0
+   Compiling rand_core v0.9.5
+   Compiling ghash v0.5.1
+   Compiling deranged v0.5.8
+   Compiling blake2 v0.10.6
+   Compiling chacha20 v0.9.1
+   Compiling ctr v0.9.2
+   Compiling aes v0.8.4
+   Compiling poly1305 v0.8.0
+   Compiling regex v1.13.1
+   Compiling errno v0.3.14
+   Compiling time-core v0.1.9
+   Compiling ident_case v1.0.1
+   Compiling crossbeam-deque v0.8.7
+   Compiling bitflags v2.13.1
+   Compiling powerfmt v0.2.0
+   Compiling stable_deref_trait v1.2.1
+   Compiling untrusted v0.9.0
+   Compiling byteorder v1.5.0
+   Compiling rustversion v1.0.23
+   Compiling num-conv v0.2.2
+   Compiling strsim v0.11.1
+   Compiling serde_derive v1.0.229
+   Compiling tokio-macros v2.7.2
+   Compiling once_cell v1.21.4
+   Compiling zstd-safe v8.2.0
+   Compiling darling_core v0.23.0
+   Compiling time v0.3.55
+   Compiling async-trait v0.1.91
+   Compiling tokio v1.53.1
+   Compiling zerocopy-derive v0.8.56
+   Compiling ownedbytes v0.9.0
+   Compiling aes-gcm v0.10.3
+   Compiling chacha20poly1305 v0.10.1
+   Compiling argon2 v0.5.3
+   Compiling hmac v0.12.1
+   Compiling sha2 v0.10.9
+   Compiling rayon-core v1.13.0
+   Compiling typeid v1.0.3
+   Compiling prettyplease v0.2.37
+   Compiling bitpacking v0.9.3
+   Compiling darling_macro v0.23.0
+   Compiling futures-macro v0.3.33
+   Compiling erased-serde v0.4.10
+   Compiling slab v0.4.12
+   Compiling futures-core v0.3.33
+   Compiling fastrand v2.5.0
+   Compiling futures-task v0.3.33
+   Compiling utf8-ranges v1.0.5
+   Compiling tantivy-common v0.27.0
+   Compiling fnv v1.0.7
+   Compiling tempfile v3.27.0
+   Compiling tantivy-fst v0.5.0
+   Compiling futures-util v0.3.33
+   Compiling darling v0.23.0
+   Compiling tantivy-bitpacker v0.27.0
+   Compiling itertools v0.14.0
+   Compiling murmurhash32 v0.4.0
+   Compiling foldhash v0.2.0
+   Compiling minimal-lexical v0.2.1
+   Compiling thiserror v2.0.21
+   Compiling crc32fast v1.5.3
+   Compiling typetag v0.2.23
+   Compiling bon-macros v3.9.3
+   Compiling nom v7.1.3
+   Compiling hashbrown v0.17.1
+   Compiling rayon v1.12.0
+   Compiling tantivy-stacker v0.27.0
+   Compiling typetag-impl v0.2.23
+   Compiling thiserror-impl v2.0.21
+   Compiling ordered-float v5.3.0
+   Compiling memmap2 v0.9.11
+   Compiling fastdivide v0.4.2
+   Compiling ppv-lite86 v0.2.21
+   Compiling downcast-rs v2.0.2
+   Compiling inventory v0.3.24
+   Compiling log v0.4.34
+   Compiling half v2.7.1
+   Compiling lru v0.18.5
+   Compiling tantivy-query-grammar v0.27.0
+   Compiling rand_chacha v0.3.1
+   Compiling rand_chacha v0.9.0
+   Compiling measure_time v0.9.0
+   Compiling rand v0.9.5
+   Compiling rand v0.8.7
+   Compiling arc-swap v1.9.2
+   Compiling sketches-ddsketch v0.4.1
+   Compiling tantivy-tokenizer-api v0.7.0
+   Compiling serde-tuple-vec-map v1.0.1
+   Compiling fs4 v0.13.1
+   Compiling uuid v1.24.0
+   Compiling aikoql-kernel v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/metric-planning/crates/kernel)
+   Compiling crossbeam-channel v0.5.16
+   Compiling rustc-hash v2.1.3
+   Compiling census v0.4.2
+   Compiling clap_lex v1.1.0
+   Compiling smallvec v1.15.2
+   Compiling lz4_flex v0.14.0
+   Compiling htmlescape v0.3.1
+   Compiling plotters-backend v0.3.7
+   Compiling frostem v1.20260821.8
+   Compiling unwrap-infallible v1.0.0
+   Compiling anstyle v1.0.14
+   Compiling ciborium-io v0.2.2
+   Compiling oneshot v0.1.13
+   Compiling levenshtein_automata v0.2.1
+   Compiling datasketches v0.5.0
+   Compiling base64 v0.23.1
+   Compiling clap_builder v4.6.6
+   Compiling plotters-svg v0.3.7
+   Compiling ciborium-ll v0.2.2
+   Compiling fast-hnsw v1.0.1
+   Compiling itertools v0.10.5
+   Compiling wait-timeout v0.2.1
+   Compiling jiff-tzdb v1.0.0
+   Compiling bit-vec v0.8.0
+   Compiling jiff-core v1.1.1
+   Compiling quick-error v1.2.3
+   Compiling same-file v1.0.6
+   Compiling cast v0.3.0
+   Compiling walkdir v2.5.0
+   Compiling bit-set v0.8.0
+   Compiling bon v3.9.3
+   Compiling rusty-fork v0.3.1
+   Compiling ciborium v0.2.2
+   Compiling plotters v0.3.7
+   Compiling tinytemplate v1.2.1
+   Compiling rand_xorshift v0.4.0
+   Compiling criterion-plot v0.5.0
+   Compiling clap v4.6.6
+   Compiling num-integer v0.1.47
+   Compiling jiff v1.1.1
+   Compiling is-terminal v0.4.17
+   Compiling anes v0.1.6
+   Compiling unarray v0.1.4
+   Compiling oorandom v11.1.5
+   Compiling num-bigint v0.4.8
+   Compiling proptest v1.11.0
+   Compiling criterion v0.5.1
+   Compiling zstd v0.14.3
+   Compiling tantivy-sstable v0.27.0
+   Compiling aikoql-storage-v2 v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/metric-planning/crates/storage/aikoql-v2)
+   Compiling aikoql-compiler v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/metric-planning/crates/compiler)
+   Compiling aikoql-graph v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/metric-planning/crates/engines/graph)
+   Compiling tantivy-columnar v0.27.0
+   Compiling aikoql-runtime v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/metric-planning/crates/runtime)
+   Compiling tantivy v0.27.0
+   Compiling aikoql-vector v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/metric-planning/crates/engines/vector)
+   Compiling aikoql-scheduler v0.5.2 (/Users/pukku/coding/aikoql/.claude/worktrees/metric-planning/crates/engines/scheduler)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 21.63s
+     Running tests/metric_currency_per_row.rs (target/debug/deps/metric_currency_per_row-b851a7bf6524f583)
+
+running 14 tests
+test a_valid_code_without_a_rate_names_the_pair ... FAILED
+test a_tie_rounds_half_away_from_zero_per_row ... FAILED
+test a_missing_or_malformed_code_is_an_error_naming_the_property_never_the_value ... FAILED
+test currency_property_is_for_a_numeric_amount ... FAILED
+test currency_property_must_name_a_text_property_its_class_lists ... FAILED
+test a_converted_per_row_amount_has_the_target_currency ... FAILED
+test a_per_row_amount_is_never_aggregated_or_compared_before_conversion ... FAILED
+test amounts_of_one_per_row_source_combine_and_scale_before_conversion ... FAILED
+test a_fixed_currency_is_unchanged ... ok
+test a_property_with_both_a_fixed_and_a_per_row_currency_does_not_decode ... FAILED
+test each_row_converts_at_its_own_currency ... FAILED
+test per_row_amounts_may_be_counted ... ok
+test currency_property_round_trips_through_the_codec ... FAILED
+test mixed_currency_sums_match_the_reference ... FAILED
+
+failures:
+
+---- a_valid_code_without_a_rate_names_the_pair stdout ----
+
+thread 'a_valid_code_without_a_rate_names_the_pair' (41377314) panicked at crates/kernel/tests/metric_currency_per_row.rs:289:18:
+not a rate error: NotChecked("m")
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- a_tie_rounds_half_away_from_zero_per_row stdout ----
+
+thread 'a_tie_rounds_half_away_from_zero_per_row' (41377313) panicked at crates/kernel/tests/metric_currency_per_row.rs:254:36:
+called `Result::unwrap()` on an `Err` value: NotChecked("m")
+
+---- a_missing_or_malformed_code_is_an_error_naming_the_property_never_the_value stdout ----
+
+thread 'a_missing_or_malformed_code_is_an_error_naming_the_property_never_the_value' (41377310) panicked at crates/kernel/tests/metric_currency_per_row.rs:274:9:
+metric m is missing or did not check
+
+---- currency_property_is_for_a_numeric_amount stdout ----
+
+thread 'currency_property_is_for_a_numeric_amount' (41377316) panicked at crates/kernel/tests/metric_currency_per_row.rs:157:5:
+[]
+
+---- currency_property_must_name_a_text_property_its_class_lists stdout ----
+
+thread 'currency_property_must_name_a_text_property_its_class_lists' (41377317) panicked at crates/kernel/tests/metric_currency_per_row.rs:143:9:
+missing: []
+
+---- a_converted_per_row_amount_has_the_target_currency stdout ----
+
+thread 'a_converted_per_row_amount_has_the_target_currency' (41377308) panicked at crates/kernel/tests/metric_currency_per_row.rs:74:5:
+["ONT-TYPE-007"]
+
+---- a_per_row_amount_is_never_aggregated_or_compared_before_conversion stdout ----
+
+thread 'a_per_row_amount_is_never_aggregated_or_compared_before_conversion' (41377311) panicked at crates/kernel/tests/metric_currency_per_row.rs:188:9:
+Sum: []
+
+---- amounts_of_one_per_row_source_combine_and_scale_before_conversion stdout ----
+
+thread 'amounts_of_one_per_row_source_combine_and_scale_before_conversion' (41377315) panicked at crates/kernel/tests/metric_currency_per_row.rs:74:5:
+["ONT-TYPE-007"]
+
+---- a_property_with_both_a_fixed_and_a_per_row_currency_does_not_decode stdout ----
+
+thread 'a_property_with_both_a_fixed_and_a_per_row_currency_does_not_decode' (41377312) panicked at crates/kernel/tests/metric_currency_per_row.rs:133:55:
+called `Result::unwrap_err()` on an `Ok` value: OntologyDef { namespace: "shop", version: "1", schema_version: None, origin: None, origin_inferred: None, classes: {"Customer": ClassDef { name: "Customer", parent: None, description: None, properties: ["region"], extra: Extra({}) }, "FxRate": ClassDef { name: "FxRate", parent: None, description: None, properties: ["from_currency", "to_currency", "rate"], extra: Extra({}) }, "Order": ClassDef { name: "Order", parent: None, description: None, properties: ["amount", "quantity", "status", "placed_at"], extra: Extra({}) }, "Sale": ClassDef { name: "Sale", parent: None, description: None, properties: ["price", "discount", "code"], extra: Extra({}) }}, relationships: {("placed_by", Some("Order")): RelDef { name: "placed_by", domain: Some("Order"), range: Some("Customer"), cardinality: None, max_count: None, extra: Extra({}) }}, property_defs: {"amount": PropertyDef { name: "amount", value_type: "Float", required: false, nullable: true, unit: None, currency: Some("EUR"), currency_property: None, decimal: Some((12, 2)), extra: Extra({}) }, "code": PropertyDef { name: "code", value_type: "Text", required: false, nullable: true, unit: None, currency: None, currency_property: None, decimal: None, extra: Extra({}) }, "discount": PropertyDef { name: "discount", value_type: "Float", required: false, nullable: true, unit: None, currency: None, currency_property: None, decimal: Some((18, 2)), extra: Extra({}) }, "from_currency": PropertyDef { name: "from_currency", value_type: "Text", required: false, nullable: true, unit: None, currency: None, currency_property: None, decimal: None, extra: Extra({}) }, "placed_at": PropertyDef { name: "placed_at", value_type: "DateTime", required: false, nullable: true, unit: None, currency: None, currency_property: None, decimal: None, extra: Extra({}) }, "price": PropertyDef { name: "price", value_type: "Float", required: false, nullable: true, unit: None, currency: Some("EUR"), currency_property: None, decimal: Some((18, 2)), extra: Extra({}) }, "quantity": PropertyDef { name: "quantity", value_type: "Int", required: false, nullable: true, unit: None, currency: None, currency_property: None, decimal: None, extra: Extra({}) }, "rate": PropertyDef { name: "rate", value_type: "Float", required: false, nullable: true, unit: None, currency: None, currency_property: None, decimal: None, extra: Extra({}) }, "region": PropertyDef { name: "region", value_type: "Text", required: false, nullable: true, unit: None, currency: None, currency_property: None, decimal: None, extra: Extra({}) }, "status": PropertyDef { name: "status", value_type: "Text", required: false, nullable: true, unit: None, currency: None, currency_property: None, decimal: None, extra: Extra({}) }, "to_currency": PropertyDef { name: "to_currency", value_type: "Text", required: false, nullable: true, unit: None, currency: None, currency_property: None, decimal: None, extra: Extra({}) }}, mappings: [], terms: [TermDef { id: "turnover", label: "Turnover", aliases: [TermAlias { text: "Umsatz", locale: Some("de"), preferred: false, source: None }], description: None, refers_to: Metric("revenue"), locale: Some("en"), domain: None, evidence_refs: [], status: Draft }], metrics: [MetricDef { id: "revenue", name: "revenue", aliases: [], description: None, expression: Agg { func: Sum, arg: Property { class: "Order", property: "amount" }, filter: None }, grain: [Class("Order")], dimensions: ["region"], filters: [], unit: None, aggregation: Some(Additive), time: None, on_empty: Some(Zero), evidence_refs: [], certification: None, status: Draft }, MetricDef { id: "order_count", name: "order_count", aliases: [], description: None, expression: Agg { func: Count, arg: Property { class: "Order", property: "status" }, filter: None }, grain: [Class("Order")], dimensions: ["region"], filters: [], unit: None, aggregation: Some(Additive), time: None, on_empty: Some(Zero), evidence_refs: [], certification: None, status: Draft }, MetricDef { id: "aov", name: "aov", aliases: [], description: None, expression: Arith { op: Div, left: Metric("revenue"), right: Metric("order_count") }, grain: [Class("Order")], dimensions: ["region"], filters: [], unit: None, aggregation: Some(Derived), time: None, on_empty: Some(Null), evidence_refs: [], certification: None, status: Draft }], dimensions: [DimensionDef { id: "region", name: "Region", aliases: [], description: None, property: Property { class: "Customer", property: "region" }, levels: [], unit: None, evidence_refs: [], status: Draft }], rules: [RuleDef { id: "order_lifecycle", name: "Order lifecycle", statement: "An order is open until it is paid.", applies_to: Class("Order"), constraints: ["status_values"], status: Draft }], constraints: [ConstraintDef { id: "status_values", check: AllowedValues { property: Property { class: "Order", property: "status" }, values: ["open", "paid"] }, severity: Error, status: Draft }], extra: Extra({}) }
+
+---- each_row_converts_at_its_own_currency stdout ----
+
+thread 'each_row_converts_at_its_own_currency' (41377319) panicked at crates/kernel/tests/metric_currency_per_row.rs:243:36:
+called `Result::unwrap()` on an `Err` value: NotChecked("m")
+
+---- currency_property_round_trips_through_the_codec stdout ----
+
+thread 'currency_property_round_trips_through_the_codec' (41377318) panicked at crates/kernel/tests/metric_currency_per_row.rs:122:5:
+assertion `left == right` failed
+  left: None
+ right: Some("code")
+
+---- mixed_currency_sums_match_the_reference stdout ----
+proptest: FileFailurePersistence::SourceParallel set, but failed to find lib.rs or main.rs
+
+thread 'mixed_currency_sums_match_the_reference' (41377320) panicked at crates/kernel/tests/metric_currency_per_row.rs:356:46:
+called `Result::unwrap()` on an `Err` value: NotChecked("m")
+
+thread 'mixed_currency_sums_match_the_reference' (41377320) panicked at crates/kernel/tests/metric_currency_per_row.rs:356:46:
+called `Result::unwrap()` on an `Err` value: NotChecked("m")
+
+thread 'mixed_currency_sums_match_the_reference' (41377320) panicked at crates/kernel/tests/metric_currency_per_row.rs:356:46:
+called `Result::unwrap()` on an `Err` value: NotChecked("m")
+
+thread 'mixed_currency_sums_match_the_reference' (41377320) panicked at crates/kernel/tests/metric_currency_per_row.rs:356:46:
+called `Result::unwrap()` on an `Err` value: NotChecked("m")
+
+thread 'mixed_currency_sums_match_the_reference' (41377320) panicked at crates/kernel/tests/metric_currency_per_row.rs:356:46:
+called `Result::unwrap()` on an `Err` value: NotChecked("m")
+
+thread 'mixed_currency_sums_match_the_reference' (41377320) panicked at crates/kernel/tests/metric_currency_per_row.rs:356:46:
+called `Result::unwrap()` on an `Err` value: NotChecked("m")
+
+thread 'mixed_currency_sums_match_the_reference' (41377320) panicked at crates/kernel/tests/metric_currency_per_row.rs:356:46:
+called `Result::unwrap()` on an `Err` value: NotChecked("m")
+
+thread 'mixed_currency_sums_match_the_reference' (41377320) panicked at crates/kernel/tests/metric_currency_per_row.rs:356:46:
+called `Result::unwrap()` on an `Err` value: NotChecked("m")
+
+thread 'mixed_currency_sums_match_the_reference' (41377320) panicked at crates/kernel/tests/metric_currency_per_row.rs:356:46:
+called `Result::unwrap()` on an `Err` value: NotChecked("m")
+
+thread 'mixed_currency_sums_match_the_reference' (41377320) panicked at crates/kernel/tests/metric_currency_per_row.rs:356:46:
+called `Result::unwrap()` on an `Err` value: NotChecked("m")
+
+thread 'mixed_currency_sums_match_the_reference' (41377320) panicked at crates/kernel/tests/metric_currency_per_row.rs:356:46:
+called `Result::unwrap()` on an `Err` value: NotChecked("m")
+
+thread 'mixed_currency_sums_match_the_reference' (41377320) panicked at crates/kernel/tests/metric_currency_per_row.rs:356:46:
+called `Result::unwrap()` on an `Err` value: NotChecked("m")
+
+thread 'mixed_currency_sums_match_the_reference' (41377320) panicked at crates/kernel/tests/metric_currency_per_row.rs:356:46:
+called `Result::unwrap()` on an `Err` value: NotChecked("m")
+
+thread 'mixed_currency_sums_match_the_reference' (41377320) panicked at crates/kernel/tests/metric_currency_per_row.rs:356:46:
+called `Result::unwrap()` on an `Err` value: NotChecked("m")
+
+thread 'mixed_currency_sums_match_the_reference' (41377320) panicked at crates/kernel/tests/metric_currency_per_row.rs:356:46:
+called `Result::unwrap()` on an `Err` value: NotChecked("m")
+
+thread 'mixed_currency_sums_match_the_reference' (41377320) panicked at crates/kernel/tests/metric_currency_per_row.rs:356:46:
+called `Result::unwrap()` on an `Err` value: NotChecked("m")
+
+thread 'mixed_currency_sums_match_the_reference' (41377320) panicked at crates/kernel/tests/metric_currency_per_row.rs:356:46:
+called `Result::unwrap()` on an `Err` value: NotChecked("m")
+
+thread 'mixed_currency_sums_match_the_reference' (41377320) panicked at crates/kernel/tests/metric_currency_per_row.rs:356:46:
+called `Result::unwrap()` on an `Err` value: NotChecked("m")
+
+thread 'mixed_currency_sums_match_the_reference' (41377320) panicked at crates/kernel/tests/metric_currency_per_row.rs:356:46:
+called `Result::unwrap()` on an `Err` value: NotChecked("m")
+
+thread 'mixed_currency_sums_match_the_reference' (41377320) panicked at crates/kernel/tests/metric_currency_per_row.rs:356:46:
+called `Result::unwrap()` on an `Err` value: NotChecked("m")
+
+thread 'mixed_currency_sums_match_the_reference' (41377320) panicked at crates/kernel/tests/metric_currency_per_row.rs:356:46:
+called `Result::unwrap()` on an `Err` value: NotChecked("m")
+
+thread 'mixed_currency_sums_match_the_reference' (41377320) panicked at crates/kernel/tests/metric_currency_per_row.rs:356:46:
+called `Result::unwrap()` on an `Err` value: NotChecked("m")
+
+thread 'mixed_currency_sums_match_the_reference' (41377320) panicked at crates/kernel/tests/metric_currency_per_row.rs:356:46:
+called `Result::unwrap()` on an `Err` value: NotChecked("m")
+
+thread 'mixed_currency_sums_match_the_reference' (41377320) panicked at crates/kernel/tests/metric_currency_per_row.rs:356:46:
+called `Result::unwrap()` on an `Err` value: NotChecked("m")
+
+thread 'mixed_currency_sums_match_the_reference' (41377320) panicked at crates/kernel/tests/metric_currency_per_row.rs:356:46:
+called `Result::unwrap()` on an `Err` value: NotChecked("m")
+
+thread 'mixed_currency_sums_match_the_reference' (41377320) panicked at crates/kernel/tests/metric_currency_per_row.rs:356:46:
+called `Result::unwrap()` on an `Err` value: NotChecked("m")
+
+thread 'mixed_currency_sums_match_the_reference' (41377320) panicked at crates/kernel/tests/metric_currency_per_row.rs:356:46:
+called `Result::unwrap()` on an `Err` value: NotChecked("m")
+
+thread 'mixed_currency_sums_match_the_reference' (41377320) panicked at crates/kernel/tests/metric_currency_per_row.rs:356:46:
+called `Result::unwrap()` on an `Err` value: NotChecked("m")
+
+thread 'mixed_currency_sums_match_the_reference' (41377320) panicked at crates/kernel/tests/metric_currency_per_row.rs:356:46:
+called `Result::unwrap()` on an `Err` value: NotChecked("m")
+
+thread 'mixed_currency_sums_match_the_reference' (41377320) panicked at crates/kernel/tests/metric_currency_per_row.rs:356:46:
+called `Result::unwrap()` on an `Err` value: NotChecked("m")
+
+thread 'mixed_currency_sums_match_the_reference' (41377320) panicked at crates/kernel/tests/metric_currency_per_row.rs:356:46:
+called `Result::unwrap()` on an `Err` value: NotChecked("m")
+
+thread 'mixed_currency_sums_match_the_reference' (41377320) panicked at crates/kernel/tests/metric_currency_per_row.rs:356:46:
+called `Result::unwrap()` on an `Err` value: NotChecked("m")
+
+thread 'mixed_currency_sums_match_the_reference' (41377320) panicked at crates/kernel/tests/metric_currency_per_row.rs:356:46:
+called `Result::unwrap()` on an `Err` value: NotChecked("m")
+
+thread 'mixed_currency_sums_match_the_reference' (41377320) panicked at crates/kernel/tests/metric_currency_per_row.rs:356:46:
+called `Result::unwrap()` on an `Err` value: NotChecked("m")
+
+thread 'mixed_currency_sums_match_the_reference' (41377320) panicked at crates/kernel/tests/metric_currency_per_row.rs:356:46:
+called `Result::unwrap()` on an `Err` value: NotChecked("m")
+
+thread 'mixed_currency_sums_match_the_reference' (41377320) panicked at crates/kernel/tests/metric_currency_per_row.rs:356:46:
+called `Result::unwrap()` on an `Err` value: NotChecked("m")
+
+thread 'mixed_currency_sums_match_the_reference' (41377320) panicked at crates/kernel/tests/metric_currency_per_row.rs:356:46:
+called `Result::unwrap()` on an `Err` value: NotChecked("m")
+
+thread 'mixed_currency_sums_match_the_reference' (41377320) panicked at crates/kernel/tests/metric_currency_per_row.rs:356:46:
+called `Result::unwrap()` on an `Err` value: NotChecked("m")
+
+thread 'mixed_currency_sums_match_the_reference' (41377320) panicked at crates/kernel/tests/metric_currency_per_row.rs:356:46:
+called `Result::unwrap()` on an `Err` value: NotChecked("m")
+
+thread 'mixed_currency_sums_match_the_reference' (41377320) panicked at crates/kernel/tests/metric_currency_per_row.rs:356:46:
+called `Result::unwrap()` on an `Err` value: NotChecked("m")
+
+thread 'mixed_currency_sums_match_the_reference' (41377320) panicked at crates/kernel/tests/metric_currency_per_row.rs:356:46:
+called `Result::unwrap()` on an `Err` value: NotChecked("m")
+
+thread 'mixed_currency_sums_match_the_reference' (41377320) panicked at crates/kernel/tests/metric_currency_per_row.rs:356:46:
+called `Result::unwrap()` on an `Err` value: NotChecked("m")
+
+thread 'mixed_currency_sums_match_the_reference' (41377320) panicked at crates/kernel/tests/metric_currency_per_row.rs:356:46:
+called `Result::unwrap()` on an `Err` value: NotChecked("m")
+
+thread 'mixed_currency_sums_match_the_reference' (41377320) panicked at crates/kernel/tests/metric_currency_per_row.rs:356:46:
+called `Result::unwrap()` on an `Err` value: NotChecked("m")
+
+thread 'mixed_currency_sums_match_the_reference' (41377320) panicked at crates/kernel/tests/metric_currency_per_row.rs:356:46:
+called `Result::unwrap()` on an `Err` value: NotChecked("m")
+
+thread 'mixed_currency_sums_match_the_reference' (41377320) panicked at crates/kernel/tests/metric_currency_per_row.rs:356:46:
+called `Result::unwrap()` on an `Err` value: NotChecked("m")
+
+thread 'mixed_currency_sums_match_the_reference' (41377320) panicked at crates/kernel/tests/metric_currency_per_row.rs:356:46:
+called `Result::unwrap()` on an `Err` value: NotChecked("m")
+proptest: FileFailurePersistence::SourceParallel set, but failed to find lib.rs or main.rs
+proptest: Saving this and future failures in /Users/pukku/coding/aikoql/.claude/worktrees/metric-planning/crates/kernel/tests/metric_currency_per_row.proptest-regressions
+proptest: If this test was run on a CI system, you may wish to add the following line to your copy of the file. (You may need to create it.)
+cc 815de603ab581810813fe6fc7cc550d9fe98f631e6f8a1e28188bd109e26c6af
+
+thread 'mixed_currency_sums_match_the_reference' (41377320) panicked at crates/kernel/tests/metric_currency_per_row.rs:341:1:
+Test failed: called `Result::unwrap()` on an `Err` value: NotChecked("m").
+minimal failing input: rows = [
+    (
+        0,
+        0,
+    ),
+]
+	successes: 0
+	local rejects: 0
+	global rejects: 0
+
+
+
+failures:
+    a_converted_per_row_amount_has_the_target_currency
+    a_missing_or_malformed_code_is_an_error_naming_the_property_never_the_value
+    a_per_row_amount_is_never_aggregated_or_compared_before_conversion
+    a_property_with_both_a_fixed_and_a_per_row_currency_does_not_decode
+    a_tie_rounds_half_away_from_zero_per_row
+    a_valid_code_without_a_rate_names_the_pair
+    amounts_of_one_per_row_source_combine_and_scale_before_conversion
+    currency_property_is_for_a_numeric_amount
+    currency_property_must_name_a_text_property_its_class_lists
+    currency_property_round_trips_through_the_codec
+    each_row_converts_at_its_own_currency
+    mixed_currency_sums_match_the_reference
+
+test result: FAILED. 2 passed; 12 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test metric_currency_per_row`
+EXIT=101

@@ -1,0 +1,22 @@
+
+running 1 test
+metric_query::tests::another_tenant_s_publications_never_move_the_ontology_lookup --- FAILED
+
+failures:
+
+---- metric_query::tests::another_tenant_s_publications_never_move_the_ontology_lookup stdout ----
+
+thread 'metric_query::tests::another_tenant_s_publications_never_move_the_ontology_lookup' (47106439) panicked at crates/services/api/mcp/src/metric_query/tests.rs:727:5:
+assertion `left == right` failed: another tenant's publications moved the cap
+  left: 6
+ right: 86
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    metric_query::tests::another_tenant_s_publications_never_move_the_ontology_lookup
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 878 filtered out; finished in 0.11s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

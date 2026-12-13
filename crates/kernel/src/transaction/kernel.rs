@@ -49,7 +49,7 @@ use crate::statistics::Statistics;
 pub use crate::storage::repository::DerivedIndexRebuild;
 use crate::storage::repository::KnowledgeRepository;
 use crate::storage::store::{ConstraintCapabilities, StorageEngine, WriteBatch};
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, RwLock};
 
@@ -156,6 +156,24 @@ fn idem_scope(tenant: Option<&str>, key: &str) -> String {
         Some(t) => format!("{}\u{0}{}", t, key),
         None => key.to_string(),
     }
+}
+
+/// What a remember retry must repeat to be answered from its idempotency row: the caller, the
+/// path (importer or not), the tenant, type, tags as sent and the target. Properties are left
+/// out: callers rebuild them on a retry.
+fn idem_fingerprint(req: &RememberRequest, importer: bool) -> [u8; 32] {
+    let mut e = Enc::new();
+    e.str(&req.context.subject.name);
+    e.opt_str(req.context.subject.tenant.as_deref());
+    e.opt_str(req.metadata.tenant.as_deref());
+    e.str(&req.metadata.type_name);
+    e.u32(req.metadata.tags.len() as u32);
+    for t in &req.metadata.tags {
+        e.str(t);
+    }
+    e.raw(req.koid.unwrap_or(KOID::ZERO).as_bytes());
+    e.u8(u8::from(req.koid.is_some()) | (u8::from(importer) << 1));
+    sha256(&e.buf)
 }
 
 // ---------------------------------------------------------------------------
@@ -467,6 +485,21 @@ enum Writer {
 pub struct TransactionOp {
     pub context: KnowledgeContext,
     pub request: RememberRequest,
+}
+
+/// The capability to write provenance tags, passed to [`Kernel::remember_imported`]. Holding one
+/// is the trust signal: no request field (origin, tags, subject) is.
+#[derive(Debug)]
+pub struct ImportGrant {
+    _private: (),
+}
+
+impl ImportGrant {
+    /// For the connector importers only. `scripts/check-governance-bypass.sh` fails any call
+    /// outside the allow-listed importer modules.
+    pub fn for_importer() -> Self {
+        ImportGrant { _private: () }
+    }
 }
 
 impl TransactionOp {
@@ -880,7 +913,12 @@ impl Kernel {
                     continue;
                 }
                 if let Some(ko) = repo.get_object_version(&koid, ts)? {
-                    repo.write_type_index(&mut batch, &ko.metadata.type_name, &koid);
+                    repo.write_type_index(
+                        &mut batch,
+                        ko.metadata.tenant.as_deref(),
+                        &ko.metadata.type_name,
+                        &koid,
+                    );
                     indexed += 1;
                 }
             }
@@ -888,6 +926,14 @@ impl Kernel {
             repo.write_batch(&batch)?;
             if indexed > 0 {
                 eprintln!("type index: backfilled {indexed} objects");
+            }
+        }
+        // the tenant-scoped type index, once, for stores from before it; a standby cannot write,
+        // so its tenant-index reads refuse until the primary's backfill replicates
+        if !standby {
+            let indexed = repo.backfill_tenant_type_index()?;
+            if indexed > 0 {
+                eprintln!("tenant type index: backfilled {indexed} objects");
             }
         }
         // AG-32: per-tenant usage comes from the store. AG-32b: a clean
@@ -2056,11 +2102,15 @@ impl Kernel {
         self.objects.scan_heads()
     }
 
-    /// `(koid, head_state)` for every object indexed under `type_name` (R9).
-    /// Type-scoped similarity search iterates this instead of all heads.
-    pub(crate) fn heads_of_type(&self, type_name: &str) -> KResult<Vec<(KOID, LifecycleState)>> {
+    /// `(koid, head_state)` for every object indexed under `type_name` in `subject`'s scope
+    /// (R9, `koids_for`). Type-scoped similarity search iterates this instead of all heads.
+    pub(crate) fn heads_of_type(
+        &self,
+        subject: &Subject,
+        type_name: &str,
+    ) -> KResult<Vec<(KOID, LifecycleState)>> {
         let mut out = Vec::new();
-        for koid in self.repo.scan_type(type_name)? {
+        for koid in self.koids_for(subject, type_name)? {
             let Some((_version, _ts, state)) = self.repo.get_head(&koid)? else {
                 continue; // head erased under a stale index entry
             };
@@ -2266,7 +2316,7 @@ impl Kernel {
             return Ok(out);
         };
         let mut out = Vec::new();
-        for koid in self.repo.scan_type(tn)? {
+        for koid in self.koids_for(subject, tn)? {
             let Some(mut ko) = self.head_object(&koid)? else {
                 continue;
             };
@@ -2331,7 +2381,7 @@ impl Kernel {
         origin: Origin,
         actor: &str,
         note: Option<String>,
-        idem: Option<&str>,
+        idem: Option<(&str, [u8; 32])>,
         prev_rels: Option<&[RelationshipRef]>,
         // AG-32b — a count-changing commit passes the tenant and its
         // post-change count; the row rides this batch (atomic with the
@@ -2432,8 +2482,12 @@ impl Kernel {
         );
         // R9: maintain the type-scoped secondary index. Stale entries from a
         // later type change are harmless — scan_by_type re-checks the payload.
-        self.repo
-            .write_type_index(&mut batch, &ko.metadata.type_name, &ko.koid);
+        self.repo.write_type_index(
+            &mut batch,
+            ko.metadata.tenant.as_deref(),
+            &ko.metadata.type_name,
+            &ko.koid,
+        );
         self.repo.put_event(&mut batch, seq, &ke);
         self.repo.put_journal(&mut batch, seq, audit, commit_ts);
         // AG-32b: the usage head watermark rides every commit so a clean
@@ -2444,7 +2498,7 @@ impl Kernel {
         if let Some((tenant, count)) = usage {
             batch.put(usage_row_key(tenant), count.to_le_bytes().to_vec());
         }
-        if let Some(k) = idem {
+        if let Some((k, request)) = idem {
             self.repo.put_idem(
                 &mut batch,
                 k,
@@ -2452,6 +2506,8 @@ impl Kernel {
                 ko.version,
                 commit_ts,
                 crate::storage::repository::IDEM_KIND_REMEMBER,
+                Some(&request),
+                None,
             );
         }
         self.repo.write_batch(&batch)?;
@@ -2666,6 +2722,26 @@ impl Kernel {
         self.remember_trusted(req)
     }
 
+    /// The importer's write: the one path that may set provenance tags (`imported`,
+    /// `source:<kind>`, `src:<name>`); every other write path refuses to add them
+    /// (`system_columns::provenance_checked`, applied where `remember_locked` and
+    /// `transact_inner` build the stored version, after the write check).
+    ///
+    /// Trust: the in-process embedder that opens a `Kernel` owns its storage files and could
+    /// write them directly, so it is trusted to mint an [`ImportGrant`]. Network callers reach
+    /// the kernel only through the server's REST and MCP handlers, which never hold one;
+    /// `scripts/check-governance-bypass.sh` allow-lists the modules that mint it.
+    pub fn remember_imported(
+        &self,
+        req: RememberRequest,
+        grant: &ImportGrant,
+    ) -> KResult<Remembered> {
+        Self::refuse_managed_extensions(&req)?;
+        self.refuse_hidden_request(&req)?;
+        let mut pipe = self.pipe.lock().unwrap();
+        self.remember_locked_as(&mut pipe, &req, Some(grant))
+    }
+
     /// A caller may not write a property a rule hides from them. Decided on the
     /// names alone, before any data is consulted, so the refusal says nothing
     /// about what the store holds (a uniqueness or constraint error would).
@@ -2837,11 +2913,7 @@ impl Kernel {
         let cur_v = head.version;
         let expected = expected_version.unwrap_or(cur_v);
         if expected != cur_v {
-            return Err(KError::VersionConflict {
-                koid,
-                expected,
-                found: cur_v,
-            });
+            return Err(self.stale(&ctx.subject, Some(&head), koid, expected, cur_v));
         }
         if head.semantic.as_ref() == Some(&semantic) {
             return Ok(Remembered {
@@ -2936,14 +3008,84 @@ impl Kernel {
         pipe: &mut Pipeline,
         req: &RememberRequest,
     ) -> KResult<Remembered> {
+        self.remember_locked_as(pipe, req, None)
+    }
+
+    /// `remember_locked`, with the importer's grant when the write comes through
+    /// `remember_imported`: the one place a single write may set provenance tags.
+    /// Whether `subject` may read `head` (a create has none to read). Only the yes/no is used:
+    /// the refusal's own error names the object.
+    fn may_read(&self, subject: &Subject, head: Option<&KnowledgeObject>) -> bool {
+        head.is_none_or(|h| {
+            self.auth
+                .read()
+                .unwrap()
+                .authorize(subject, h, Action::Read)
+                .is_ok()
+        })
+    }
+
+    /// The answer to a stale `expected_version`: `found` only for a caller who may read the
+    /// object (it retries with it); any other caller learns nothing about the version.
+    fn stale(
+        &self,
+        subject: &Subject,
+        head: Option<&KnowledgeObject>,
+        koid: KOID,
+        expected: u64,
+        found: u64,
+    ) -> KError {
+        if self.may_read(subject, head) {
+            KError::VersionConflict {
+                koid,
+                expected,
+                found,
+            }
+        } else {
+            KError::StaleVersion { koid, expected }
+        }
+    }
+
+    /// The version check of a write that is not yet authorized: a caller who may not read the
+    /// object is authorized first, whatever version it names, so a right guess and a wrong one
+    /// take the same path and no answer depends on the stored version.
+    fn check_version(
+        &self,
+        subject: &Subject,
+        head: Option<&KnowledgeObject>,
+        koid: KOID,
+        expected: u64,
+    ) -> KResult<()> {
+        if let Some(h) = head.filter(|h| !self.may_read(subject, Some(h))) {
+            self.auth
+                .read()
+                .unwrap()
+                .authorize(subject, h, Action::Write)?;
+        }
+        let found = head.map_or(0, |h| h.version);
+        if expected == found {
+            return Ok(());
+        }
+        Err(self.stale(subject, head, koid, expected, found))
+    }
+
+    fn remember_locked_as(
+        &self,
+        pipe: &mut Pipeline,
+        req: &RememberRequest,
+        grant: Option<&ImportGrant>,
+    ) -> KResult<Remembered> {
         // T-52 (POC P3-009): the replay key is namespaced by the write's
         // tenant — a foreign tenant must not receive this commit's koid.
         let scoped_idem: Option<String> = req
             .idempotency_key
             .as_deref()
             .map(|k| idem_scope(req.metadata.tenant.as_deref(), k));
+        let fingerprint = idem_fingerprint(req, grant.is_some());
         if let Some(scoped) = &scoped_idem {
-            if let Some((koid, version, commit_ts, kind)) = self.repo.get_idem_tagged(scoped)? {
+            if let Some((koid, version, commit_ts, kind, request, _tail)) =
+                self.repo.get_idem_request(scoped)?
+            {
                 // T-70 (POC-4): a key held by a different op kind is a
                 // caller bug — replaying the foreign cell would return a
                 // koid this remember never minted (and in a batch, poison
@@ -2956,11 +3098,27 @@ impl Kernel {
                         crate::storage::repository::idem_kind_name(kind)
                     )));
                 }
+                // a retry is answered only for the same request (rows without a fingerprint
+                // predate it), from a caller who may still write the object; any other answer
+                // is one conflict that names no object
+                let head = self.head_object(&koid)?;
+                let may_write = head.as_ref().is_some_and(|h| {
+                    self.auth
+                        .read()
+                        .unwrap()
+                        .authorize(&req.context.subject, h, Action::Write)
+                        .is_ok()
+                });
+                if !may_write || request.is_some_and(|r| r != fingerprint) {
+                    return Err(KError::IdempotencyConflict(format!(
+                        "remember reuses idempotency key '{}' for a different request",
+                        req.idempotency_key.as_deref().unwrap_or_default()
+                    )));
+                }
                 // P3-008: replay returns the ORIGINAL mint seq — each commit
                 // pushed exactly one event ref, ordered by version, so the
                 // stored row recovers it without a storage-format change.
-                let journal_seq = self
-                    .head_object(&koid)?
+                let journal_seq = head
                     .and_then(|h| h.event_refs.get(version as usize - 1).map(|r| r.seq))
                     .unwrap_or(pipe.seq);
                 return Ok(Remembered {
@@ -2980,15 +3138,20 @@ impl Kernel {
             // explicit target without an insert guard => update on missing object
             return Err(KError::NotFound(koid));
         }
+        // the importer is trusted: it learns that an id holds an object it may not write over
+        // before any version check (import ids are computed, so another writer may hold one)
+        if let (Some(_), Some(h)) = (grant, &head) {
+            if !self.may_read(&req.context.subject, Some(h))
+                || !h.metadata.tags.iter().any(|t| t == "imported")
+            {
+                return Err(KError::InvalidObject(
+                    crate::knowledge::system_columns::IMPORT_TARGET_REFUSED.into(),
+                ));
+            }
+        }
         let cur_v = head.as_ref().map(|h| h.version).unwrap_or(0);
         let expected = req.expected_version.unwrap_or(cur_v);
-        if expected != cur_v {
-            return Err(KError::VersionConflict {
-                koid,
-                expected,
-                found: cur_v,
-            });
-        }
+        self.check_version(&req.context.subject, head.as_ref(), koid, expected)?;
         let creating = head.is_none();
         // What a rule hides from the writer, they never saw: an update that
         // leaves it out keeps it (and the derived block built from it), so a
@@ -3064,6 +3227,13 @@ impl Kernel {
                 .authorize(&req.context.subject, h, Action::Write)?;
             req.security.clone().unwrap_or_else(|| h.security.clone())
         };
+        // after the write check: a refusal tells a caller who may not write nothing
+        let tags = crate::knowledge::system_columns::provenance_checked(
+            &req.metadata.tags,
+            head.as_ref(),
+            grant.is_some(),
+            self.may_read(&req.context.subject, head.as_ref()),
+        )?;
         if req.referential_policy == ReferentialPolicy::Strict {
             for rel in &req.relationships {
                 if self.head_object(&rel.target)?.is_none() {
@@ -3084,7 +3254,10 @@ impl Kernel {
             koid,
             version: cur_v + 1,
             commit_ts: 0,
-            metadata: req.metadata.clone(),
+            metadata: Metadata {
+                tags,
+                ..req.metadata.clone()
+            },
             properties,
             semantic,
             relationships: if creating {
@@ -3238,6 +3411,7 @@ impl Kernel {
                     }
                     let is_one_to_one = rel_def.cardinality == Some(Cardinality::OneToOne);
                     let is_one_to_many = rel_def.cardinality == Some(Cardinality::OneToMany);
+                    let is_many_to_one = rel_def.cardinality == Some(Cardinality::ManyToOne);
 
                     // 1:1 and 1:N: each target can only be referenced once for
                     // this relationship type (inbound exclusivity).
@@ -3259,11 +3433,13 @@ impl Kernel {
                     // Outbound-side checks: run once per unique rel_type.
                     if checked_outbound.insert(rel.rel_type.clone()) {
                         let req_count = *req_rel_counts.get(&rel.rel_type).unwrap_or(&0);
-                        // 1:1: source can only emit one relationship of this type.
-                        if is_one_to_one && req_count > 1 {
+                        // 1:1 and N:1: source can only emit one relationship of this type.
+                        if (is_one_to_one || is_many_to_one) && req_count > 1 {
                             return Err(KError::InvalidObject(format!(
-                                "1:1 cardinality violated: {} '{}' relationships in request (max 1)",
-                                req_count, rel.rel_type
+                                "{} cardinality violated: {} '{}' relationships in request (max 1)",
+                                if is_one_to_one { "1:1" } else { "N:1" },
+                                req_count,
+                                rel.rel_type
                             )));
                         }
                         // User-defined max_count on outbound relationships.
@@ -3343,7 +3519,7 @@ impl Kernel {
             req.origin.clone(),
             &req.context.subject.name,
             req.note.clone(),
-            scoped_idem.as_deref(),
+            scoped_idem.as_deref().map(|k| (k, fingerprint)),
             head.as_ref().map(|h| h.relationships.as_slice()),
             usage_row.as_ref().map(|(t, n)| (t.as_str(), *n)),
         )?;
@@ -4329,13 +4505,7 @@ impl Kernel {
             }
             let cur_v = head.as_ref().map(|h| h.version).unwrap_or(0);
             let expected = op.request.expected_version.unwrap_or(cur_v);
-            if expected != cur_v {
-                return Err(KError::VersionConflict {
-                    koid,
-                    expected,
-                    found: cur_v,
-                });
-            }
+            self.check_version(&op.context.subject, head.as_ref(), koid, expected)?;
             resolved.push(Resolved {
                 koid,
                 head,
@@ -4349,10 +4519,20 @@ impl Kernel {
         let mut seen = HashSet::new();
         for r in &resolved {
             if !seen.insert(r.koid) {
+                let subject = &r.op.context.subject;
+                if !self.may_read(subject, r.head.as_ref()) {
+                    // only the number the caller sent: the stored version is not theirs to learn
+                    let sent = r.op.request.expected_version.unwrap_or(0);
+                    return Err(KError::StaleVersion {
+                        koid: r.koid,
+                        expected: sent,
+                    });
+                }
+                let next = r.cur_v + 1;
                 return Err(KError::VersionConflict {
                     koid: r.koid,
-                    expected: r.cur_v + 1,
-                    found: r.cur_v + 1,
+                    expected: next,
+                    found: next,
                 });
             }
         }
@@ -4452,6 +4632,14 @@ impl Kernel {
                     .authorize(&r.op.context.subject, h, Action::Write)?;
                 req.security.clone().unwrap_or_else(|| h.security.clone())
             };
+            // after the write check, and before anything is written: a refused op commits
+            // nothing, and no transaction may set provenance (only `remember_imported` can)
+            let tags = crate::knowledge::system_columns::provenance_checked(
+                &req.metadata.tags,
+                r.head.as_ref(),
+                false,
+                self.may_read(&r.op.context.subject, r.head.as_ref()),
+            )?;
             if req.referential_policy == ReferentialPolicy::Strict {
                 for rel in &req.relationships {
                     if !new_koids.contains(&rel.target) && self.head_object(&rel.target)?.is_none()
@@ -4471,7 +4659,10 @@ impl Kernel {
                 koid: r.koid,
                 version: r.cur_v + 1,
                 commit_ts: 0,
-                metadata: req.metadata.clone(),
+                metadata: Metadata {
+                    tags,
+                    ..req.metadata.clone()
+                },
                 properties: req.properties.clone(),
                 semantic: req.semantic.clone(),
                 relationships: req.relationships.clone(),
@@ -4662,6 +4853,7 @@ impl Kernel {
                         }
                         let is_one_to_one = rel_def.cardinality == Some(Cardinality::OneToOne);
                         let is_one_to_many = rel_def.cardinality == Some(Cardinality::OneToMany);
+                        let is_many_to_one = rel_def.cardinality == Some(Cardinality::ManyToOne);
 
                         // 1:1 and 1:N: inbound exclusivity across storage + batch.
                         if is_one_to_one || is_one_to_many {
@@ -4684,10 +4876,12 @@ impl Kernel {
                         // Outbound-side checks: run once per unique rel_type per op.
                         if checked_outbound.insert(rel.rel_type.clone()) {
                             let req_count = *req_rel_counts.get(&rel.rel_type).unwrap_or(&0);
-                            if is_one_to_one && req_count > 1 {
+                            if (is_one_to_one || is_many_to_one) && req_count > 1 {
                                 return Err(KError::InvalidObject(format!(
-                                    "1:1 cardinality violated: {} '{}' relationships in request (max 1)",
-                                    req_count, rel.rel_type
+                                    "{} cardinality violated: {} '{}' relationships in request (max 1)",
+                                    if is_one_to_one { "1:1" } else { "N:1" },
+                                    req_count,
+                                    rel.rel_type
                                 )));
                             }
                             if let Some(max) = rel_def.max_count {
@@ -4839,8 +5033,12 @@ impl Kernel {
                 self.relationships
                     .delete_index(&mut batch, &src, &rel.rel_type, &dst);
             }
-            self.repo
-                .write_type_index(&mut batch, &ko.metadata.type_name, &koid);
+            self.repo.write_type_index(
+                &mut batch,
+                ko.metadata.tenant.as_deref(),
+                &ko.metadata.type_name,
+                &koid,
+            );
             self.repo.put_event(&mut batch, seq, &ke);
             events.push(ke);
             prev_audit = audit;
@@ -4939,11 +5137,7 @@ impl Kernel {
         let cur_v = head.version;
         let expected = expected_version.unwrap_or(cur_v);
         if expected != cur_v {
-            return Err(KError::VersionConflict {
-                koid: *koid,
-                expected,
-                found: cur_v,
-            });
+            return Err(self.stale(&ctx.subject, Some(&head), *koid, expected, cur_v));
         }
         let mut ko = head.clone();
         ko.version = cur_v + 1;
@@ -5055,11 +5249,7 @@ impl Kernel {
         let cur_v = head.version;
         let expected = expected_version.unwrap_or(cur_v);
         if expected != cur_v {
-            return Err(KError::VersionConflict {
-                koid: *koid,
-                expected,
-                found: cur_v,
-            });
+            return Err(self.stale(&ctx.subject, Some(&head), *koid, expected, cur_v));
         }
         // T-47: under an atomic-pair pin the close instant is the pair's
         // instant, not the wall clock — successor and supersession share it.
@@ -5239,11 +5429,7 @@ impl Kernel {
         let cur_v = head.version;
         let expected = expected_version.unwrap_or(cur_v);
         if expected != cur_v {
-            return Err(KError::VersionConflict {
-                koid: *koid,
-                expected,
-                found: cur_v,
-            });
+            return Err(self.stale(&ctx.subject, Some(&head), *koid, expected, cur_v));
         }
         match mode {
             ForgetMode::Tombstone => {
@@ -5289,11 +5475,15 @@ impl Kernel {
                 let head_payload = codec::encode_ko(&head);
                 let head_hash = sha256(&head_payload);
                 let signature = self.signing_key.map(|key| hmac_sha256(&key, &head_payload));
+                let mut types: BTreeSet<(Option<String>, String)> = BTreeSet::new();
                 let versions: Vec<u64> = self
                     .repo
                     .scan_object_versions(koid)?
                     .into_iter()
-                    .map(|(ts, _)| ts)
+                    .map(|(ts, v)| {
+                        types.insert((v.metadata.tenant, v.metadata.type_name));
+                        ts
+                    })
                     .collect();
                 let commit_ts = self.hlc.now(self.clock.as_ref());
                 let seq = pipe.seq + 1;
@@ -5358,9 +5548,16 @@ impl Kernel {
                     self.repo.delete_note(&mut batch, r.seq);
                 }
                 self.repo.delete_head(&mut batch, koid);
-                // R9: the head is gone — drop the type-index entry with it.
-                self.repo
-                    .delete_type_index(&mut batch, &head.metadata.type_name, koid);
+                // R9: the head is gone — drop the type-index entries of every (tenant, type) it
+                // ever had (a re-type leaves the old entry behind, and AK-7 leaves no row naming it)
+                types.insert((
+                    head.metadata.tenant.clone(),
+                    head.metadata.type_name.clone(),
+                ));
+                for (tenant, ty) in &types {
+                    self.repo
+                        .delete_type_index(&mut batch, tenant.as_deref(), ty, koid);
+                }
                 for ts in versions {
                     self.repo.delete_object_version(&mut batch, koid, ts);
                 }
@@ -5795,7 +5992,7 @@ impl Kernel {
     ) -> KResult<Vec<KnowledgeObject>> {
         let mut out = Vec::new();
         let mut masker = self.masker(subject);
-        for koid in self.repo.scan_type(type_name)? {
+        for koid in self.koids_for(subject, type_name)? {
             let Some(ko) = self.readable_object(subject, &mut masker, type_name, &koid)? else {
                 continue;
             };
@@ -5827,7 +6024,7 @@ impl Kernel {
             return Ok(true);
         }
         let mut masker = self.masker(subject);
-        for koid in self.repo.scan_type(type_name)? {
+        for koid in self.koids_for(subject, type_name)? {
             let Some(ko) = self.head_object(&koid)? else {
                 continue;
             };
@@ -5855,7 +6052,7 @@ impl Kernel {
     ) -> KResult<Vec<KnowledgeObject>> {
         let mut out = Vec::new();
         let mut masker = self.masker(subject);
-        for koid in self.repo.scan_type(type_name)? {
+        for koid in self.koids_for(subject, type_name)? {
             let Some(ko) = self.head_object(&koid)? else {
                 continue;
             };
@@ -5892,6 +6089,61 @@ impl Kernel {
     /// size, not the result cardinality.
     pub fn type_koids(&self, type_name: &str) -> KResult<Vec<KOID>> {
         self.repo.scan_type(type_name)
+    }
+
+    /// One page of the type index of `type_name`, unfiltered: at most
+    /// `limit` entries after `after` (the previous page's `last`). A reader
+    /// that must not pay for the whole index (every tenant's objects) walks
+    /// it page by page and stops on an empty page.
+    pub fn type_koids_page(
+        &self,
+        type_name: &str,
+        after: Option<&[u8]>,
+        limit: usize,
+    ) -> KResult<crate::storage::repository::TypePage> {
+        self.repo.scan_type_page(type_name, after, limit)
+    }
+
+    /// One page of `tenant`'s type index of `type_name` (`None`: untenanted objects only): what
+    /// a reader examines depends on that tenant's entries alone. Refuses while the index is not
+    /// built (a standby or an in-place restore from before it), never answering empty.
+    pub fn tenant_type_koids_page(
+        &self,
+        tenant: Option<&str>,
+        type_name: &str,
+        after: Option<&[u8]>,
+        limit: usize,
+    ) -> KResult<crate::storage::repository::TypePage> {
+        self.repo
+            .scan_tenant_type_page(tenant, type_name, after, limit)
+    }
+
+    /// Whether `tenant`'s type index holds `koid` under `type_name`: one point read, the same for
+    /// another tenant's object and for one that never existed.
+    pub fn tenant_type_contains(
+        &self,
+        tenant: Option<&str>,
+        type_name: &str,
+        koid: &KOID,
+    ) -> KResult<bool> {
+        self.repo.tenant_type_contains(tenant, type_name, koid)
+    }
+
+    /// Whether `subject` holds the admin role, directly or inherited (a role, never a name).
+    pub(crate) fn holds_admin(&self, subject: &Subject) -> bool {
+        self.auth.read().unwrap().holds_admin(subject)
+    }
+
+    /// The type-index koids `subject` could read, walked in its scope (the auth rule's): a
+    /// tenant-scoped subject walks its tenant's entries, an unscoped one the untenanted entries,
+    /// an unscoped admin the global index. Readers still re-check every object.
+    pub fn koids_for(&self, subject: &Subject, type_name: &str) -> KResult<Vec<KOID>> {
+        match subject.tenant.as_deref() {
+            None if self.auth.read().unwrap().holds_admin(subject) => {
+                self.repo.scan_type(type_name)
+            }
+            tenant => self.repo.scan_tenant_type(tenant, type_name),
+        }
     }
 
     /// Resolve a koid slice into readable KOs with the SAME per-object

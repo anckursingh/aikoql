@@ -1,0 +1,9 @@
+{
+  "id": "metric-forged-ontology-provenance",
+  "pre_fix_commit": "2344b62a28004a448d289a50ad1a9891ac47ce55",
+  "command": "bash -c CARGO_INCREMENTAL=0 cargo test -j 2 -q -p aikoql-kernel --test metric_exec -- an_answer_names_only",
+  "captured_at": "2026-12-12T14:58:40Z",
+  "captured_head": "2344b62a28004a448d289a50ad1a9891ac47ce55",
+  "exit_code": 101,
+  "note": "GREEN: Context.ontology was copied into the answer's provenance unchecked, so a caller of the public kernel API could label an answer with any ontology (the RED: a made-up KOID answered). run now checks it before any row read (stored_as): the newest version of that KOID by the snapshot must be an Ontology of the caller's scope; the named version (the newest, or found in its history at or before the snapshot) must decode to a definition equal to the def given. Otherwise Invalid. Tests: an_answer_names_only_the_stored_ontology_version_its_definition_came_from (made-up koid, another version, another tenant's ontology, a snapshot before publication, a different definition, the wrong definition for either of two versions, the later version at an earlier snapshot; an earlier version named after a later publication still answers); the snapshot and provenance tests now use a real publication. The MCP/REST path already names the version it read the def from (services metric 37 green). Mutations: 4 of 4 non-equivalent killed; the second tenant check is redundant by construction (evidence/pr11/mutation-forged-provenance.log)."
+}

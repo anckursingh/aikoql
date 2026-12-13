@@ -575,7 +575,8 @@ pub fn term_proposals(ctx: &ProposalContext) -> KResult<Vec<Proposed>> {
         warnings: &[],
     };
     let mut terms: BTreeMap<String, (BTreeSet<String>, bool, BTreeSet<Place>)> = BTreeMap::new();
-    for s in ctx.sources {
+    let view = crate::system_columns::Business::of(ctx.sources);
+    for s in &view.inputs(ctx.sources) {
         for c in &s.meta.containers {
             let names = std::iter::once((c.name.as_str(), None)).chain(
                 c.fields

@@ -1,0 +1,9 @@
+{
+  "id": "redteam-idem-replay-before-auth",
+  "pre_fix_commit": "2a8edb18",
+  "command": "bash -c cargo test -j 2 -p aikoql-kernel --test redteam_provenance rt1 2>&1",
+  "captured_at": "2026-12-12T15:29:42Z",
+  "captured_head": "2a8edb18dec2383b0d7d2f7ccb957e90f0c2a797",
+  "exit_code": 101,
+  "note": "GREEN (red team F5/F6): a remember replay is answered only for the same request (an idem row now stores a fingerprint: subject, subject tenant, metadata tenant, type, tags as sent, target koid, importer path; properties left out because callers rebuild them on retry) from a caller who may still Write the object; anything else is IdempotencyConflict naming no object. Split's replay (pre-auth too) now requires Write on the entity. Pre-existing on main: the same pre-auth replay is in main's remember_locked. Rows written before the fingerprint replay after the Write check. Pinned by rt14/rt15 and a_replay_answers_only_the_same_request_from_a_caller_who_may_still_write. Mutants B1-B4 caught."
+}

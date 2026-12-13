@@ -1,0 +1,22 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.20s
+     Running unittests src/main.rs (target/debug/deps/aikoql-dbcfa0722a2eb9f2)
+
+running 1 test
+test sources::reserved::tests::bb16_a_stored_link_check_never_brings_back_a_loader_column ... FAILED
+
+failures:
+
+---- sources::reserved::tests::bb16_a_stored_link_check_never_brings_back_a_loader_column stdout ----
+
+thread 'sources::reserved::tests::bb16_a_stored_link_check_never_brings_back_a_loader_column' (42845445) panicked at crates/services/api/mcp/src/sources/reserved.rs:283:9:
+{"published":{"identities":{},"links":[],"assertions":[]},"links":[{"name":"raw_lgd_district","from":"fab.raw_udyam_unit._source_row_number","to":"fab.raw_lgd_district._source_row_number","confidence":0.8999999761581421,"evidence":["values"],"predicate":"raw_lgd_district","join":{"from":["fab.raw_udyam_unit._source_row_number"],"to":["fab.raw_lgd_district._source_row_number"],"cardinality":"many_to_one"},"signals":[],"score":0.9,"policy_version":"suggest_links/2","verification":{"status":"verified","reason":null,"method":"probe","checked":2,"found":2,"observed_at":1}},{"name":"raw_lgd_district_district_code","from":"fab.raw_udyam_unit.district_code","to":"fab.raw_lgd_district.district_code","confidence":0.8999999761581421,"evidence":["values"],"predicate":"raw_lgd_district","join":{"from":["fab.raw_udyam_unit.district_code"],"to":["fab.raw_lgd_district.district_code"],"cardinality":"many_to_one"},"signals":[],"score":0.9,"policy_version":"suggest_links/2","verification":{"status":"verified","reason":null,"method":"probe","checked":2,"found":2,"observed_at":1}}],"rejected_links":[{"name":"raw_lgd_district","from":"fab.raw_lgd_district._source_row_number","to":"fab.raw_udyam_unit._source_row_number","policy_version":"suggest_links/2","evidence":["values"],"predicate":"raw_lgd_district","join":{"from":["fab.raw_lgd_district._source_row_number"],"to":["fab.raw_udyam_unit._source_row_number"],"cardinality":"many_to_one"},"signals":[],"verification":{"status":"rejected","reason":null,"method":"probe","checked":2,"found":2,"observed_at":1}}],"composite_links":[],"junctions":["fab.raw_udyam_unit"],"identities":[{"container":"fab.raw_lgd_district","columns":[],"confidence":0.0,"evidence":["no column looks like a key; declare one if rows must update in place"],"declared":false,"published":false},{"container":"fab.raw_udyam_unit","columns":["unit_id"],"confidence":0.800000011920929,"evidence":["unit_id is named for this container"],"declared":false,"published":false}],"classes":[{"name":"RawLgdDistrict","sources":["fab.raw_lgd_district"],"status":"new"},{"name":"RawUdyamUnit","sources":["fab.raw_udyam_unit"],"status":"new"}],"adds":["RawLgdDistrict","RawUdyamUnit"],"refreshed":[],"untouched":[],"mappings":[{"physical_type":"fab:raw_lgd_district","class":"RawLgdDistrict","property_map":{"district_code":"district_code","district_name":"district_name"},"source":"fab"},{"physical_type":"fab:raw_udyam_unit","class":"RawUdyamUnit","property_map":{"unit_id":"unit_id","district_code":"district_code"},"source":"fab"}],"warnings":[],"fingerprints":{"fab":"21a896c6d2961fb34dd02d4e7e6ac408e8a03b3c2d76398fd905a17590e9cbba"},"active_version":null,"base":"none","suggestions":[],"preview":true,"excluded_cut":0,"readmitted_cut":0}
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    sources::reserved::tests::bb16_a_stored_link_check_never_brings_back_a_loader_column
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 857 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

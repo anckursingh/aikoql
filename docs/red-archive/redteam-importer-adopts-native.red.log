@@ -1,0 +1,22 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.10s
+     Running tests/redteam_provenance.rs (target/debug/deps/redteam_provenance-d1f3a273f1620b21)
+
+running 1 test
+test rt12_importer_cannot_adopt_an_existing_native_object ... FAILED
+
+failures:
+
+---- rt12_importer_cannot_adopt_an_existing_native_object stdout ----
+
+thread 'rt12_importer_cannot_adopt_an_existing_native_object' (46845568) panicked at crates/kernel/tests/redteam_provenance.rs:473:5:
+a native object changed source to an import: stored tags now ["imported", "source:sqlite", "src:crm"]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    rt12_importer_cannot_adopt_an_existing_native_object
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 18 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test redteam_provenance`
+EXIT=101
