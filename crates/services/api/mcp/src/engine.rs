@@ -746,8 +746,10 @@ mod tests {
     /// loader: the ordinary policy, plus (or not) the decrypt-only setting for legacy ontologies.
     fn loaded_enc(dir: &str, legacy_decrypt: bool) -> super::RuntimeEncryption {
         let mut toml = format!(
-            "[encryption]\nenabled = true\nkey_path = \"{dir}.key\"\npassphrase = \"pw\"\n\n\
-             [encryption.policies]\nSecret = [\"pin\"]\n"
+            "[encryption]\nenabled = true\nkey_path = \"{}.key\"\npassphrase = \"pw\"\n\n\
+             [encryption.policies]\nSecret = [\"pin\"]\n",
+            // a Windows temp path holds backslashes; raw, TOML reads them as escape starts
+            dir.replace('\\', "\\\\")
         );
         if legacy_decrypt {
             toml.push_str("\n[encryption.legacy_decrypt]\nOntology = [\"version\"]\n");
