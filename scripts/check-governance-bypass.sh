@@ -81,5 +81,23 @@ check_calls include '(^|[^A-Za-z0-9_])include[[:space:]]*!' '^$'
 check_calls path '#[[:space:]]*\[[[:space:]]*path[[:space:]]*=' '^$'
 check_calls transmute '(^|[^A-Za-z0-9_])transmute' '^$'
 
+# a mention split across lines escapes the per-line grep: the joined text of every
+# non-test source file is checked too. shortcut: `test`-scoped files are skipped (the joined
+# text has no line for the test-module scope), so a split form inside one test module goes
+# unseen; raise when a `test`-scoped file becomes a realistic smuggler.
+check_joined() { # $1 = pattern name, $2 = regex on the joined text
+  local f rel scope
+  while IFS= read -r -d '' f; do
+    rel="${f#"$root"/}"
+    scope="$(allowed "$1" "$rel")"
+    [ "$scope" = any ] || [ "$scope" = test ] || ! tr -d '\r\n' < "$f" | grep -qE "$2" || {
+      echo "FAIL: $1 split across lines: $rel"
+      fail=1
+    }
+  done < <(find "$root/crates" "$root/benchmarks" -name '*.rs' -print0 2>/dev/null)
+}
+check_joined include '(^|[^A-Za-z0-9_])include[[:space:]]*!'
+check_joined path '#[[:space:]]*\[[[:space:]]*path[[:space:]]*='
+
 [ "$fail" = 0 ] && echo "governance bypass is test-only — OK"
 exit "$fail"

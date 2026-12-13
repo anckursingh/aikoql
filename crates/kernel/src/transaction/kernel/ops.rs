@@ -1366,9 +1366,9 @@ impl Kernel {
         let ctx = req.context.clone();
         // Exact-once replay: the idempotency key is stored by side B's create.
         if let Some(key) = &req.idempotency_key {
-            if let Some((b_koid, b_version, _, kind)) = self
+            if let Some((b_koid, b_version, _, kind, request)) = self
                 .repo
-                .get_idem_tagged(&idem_scope(ctx.tenant.as_deref(), key))?
+                .get_idem_request(&idem_scope(ctx.tenant.as_deref(), key))?
             {
                 // T-70 (POC-4): same cross-kind guard — split's row is
                 // stored by side B's remember, so any other kind is foreign.
@@ -1389,13 +1389,41 @@ impl Kernel {
                         .authorize(&ctx.subject, h, Action::Write)
                         .is_ok()
                 });
-                let Some(a_version) = head.filter(|_| may_write).map(|h| h.version) else {
+                let Some(head) = head.filter(|_| may_write) else {
                     return Err(KError::IdempotencyConflict(format!(
                         "split reuses idempotency key '{key}' for a different request"
                     )));
                 };
+                // the same request the create stored: its b_request rebuilt here (the fingerprint
+                // covers the caller, tenant, type, tags and target — a call the caller never made
+                // is one conflict, never the stored outcome)
+                let b_req = RememberRequest {
+                    context: ctx.clone(),
+                    koid: None,
+                    expected_version: Some(0),
+                    idempotency_key: req.idempotency_key.clone(),
+                    metadata: Metadata {
+                        type_name: head.metadata.type_name.clone(),
+                        tenant: ctx.tenant.clone(),
+                        schema_version: 1,
+                        tags: vec![],
+                    },
+                    properties: req.b_properties.clone(),
+                    semantic: None,
+                    relationships: Vec::new(),
+                    security: None,
+                    extensions: ExtensionMap::new(),
+                    origin: Origin::Reason,
+                    note: Some(req.reason.clone()),
+                    referential_policy: ReferentialPolicy::default(),
+                };
+                if request.is_some_and(|r| r != idem_fingerprint(&b_req, false)) {
+                    return Err(KError::IdempotencyConflict(format!(
+                        "split reuses idempotency key '{key}' for a different request"
+                    )));
+                }
                 return Ok(SplitResult {
-                    original: (req.subject, a_version),
+                    original: (req.subject, head.version),
                     new_entity: (b_koid, b_version),
                 });
             }
