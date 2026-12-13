@@ -2,13 +2,13 @@
 thread 'corpus_pin' panicked at crates/sdk/rust/tests/fuzz_corpus_pin.rs:204:9:
 assertion `left == right` failed: case corp-b06 (response_id): rust column drift — got "skip", want "match"
 test result: FAILED. 4 passed; 1 failed
-=== exit 1
+EXIT=1
 === leg: go-corpus
 case corp-b07 (rpc_codes): go column drift — got {"code":"-32601","rpc_code":-32601}, want {code: -32601, rpc_code: 0}
 case corp-b08: bad evaluation: json: cannot unmarshal number 999...e30 into Go struct field .data.n of type float64
 case corp-b10 (response_id): go column drift — got "skip", want "match"
 FAIL
-=== exit 1
+EXIT=1
 === leg: reviewer-probes (2026-12-13, no build)
 python parse_payload({"n": <300 nines>e30}) -> {'n': inf}; json.loads accepts {"n": Infinity}
 typescript gate false, JSON.parse -> Infinity, parsePayload returns it
