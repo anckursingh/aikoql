@@ -4,6 +4,7 @@
 use crate::tools::doc_graph::{T_CHUNK, T_FRAGMENT, T_PAGE};
 use crate::{json, Kernel};
 use std::collections::BTreeSet;
+use std::ops::Range;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Fact {
@@ -64,6 +65,11 @@ fn window(text: &str, terms: &BTreeSet<String>) -> String {
         return text;
     }
     let words: Vec<&str> = text.split(' ').collect();
+    let selected = window_range(&words, terms, 0);
+    format_window(&words, selected)
+}
+
+fn window_range(words: &[&str], terms: &BTreeSet<String>, fallback: usize) -> Range<usize> {
     let width = |w: &str| w.chars().count() + 1;
     let hit = |w: &str| terms.contains(&term(w));
     let mut best: Option<(usize, usize, usize)> = None; // (distinct hits, start, end)
@@ -90,7 +96,7 @@ fn window(text: &str, terms: &BTreeSet<String>) -> String {
     let matched: Vec<usize> = (run_start..run_end).filter(|&i| hit(words[i])).collect();
     let centre = match (matched.first(), matched.last()) {
         (Some(&a), Some(&b)) => (a + b) / 2,
-        _ => run_start,
+        _ => fallback,
     };
     let (mut start, mut end, mut len) = (centre, centre + 1, width(words[centre]));
     loop {
@@ -108,14 +114,62 @@ fn window(text: &str, terms: &BTreeSet<String>) -> String {
             break;
         }
     }
-    let mut out = words[start..end].join(" ");
-    if start > 0 {
+    start..end
+}
+
+fn format_window(words: &[&str], selected: Range<usize>) -> String {
+    let mut out = words[selected.clone()].join(" ");
+    if selected.start > 0 {
         out = format!("\u{2026}{out}");
     }
-    if end < words.len() {
+    if selected.end < words.len() {
         out.push('\u{2026}');
     }
     out
+}
+
+/// Use spare context to cover a lone document hit beyond its first excerpt.
+/// Select disjoint ranges, favouring the largest unseen portion each time
+/// and using its middle if none of the question's terms match.
+fn extend_single_passage(
+    facts: &mut Vec<Fact>,
+    (koid, ty, text): (&str, &str, &str),
+    terms: &BTreeSet<String>,
+    mut budget: usize,
+) {
+    let text = collapse(&aikoql_ingestion::redact_text(text));
+    if text.chars().count() <= MAX_TEXT_CHARS {
+        return;
+    }
+    let words: Vec<_> = text.split(' ').collect();
+    let first = window_range(&words, terms, 0);
+    let mut unseen = vec![0..first.start, first.end..words.len()];
+    while budget > 0 && facts.len() < MAX_FACTS {
+        let Some((index, range)) = unseen.iter().enumerate().max_by_key(|(_, r)| r.len()) else {
+            break;
+        };
+        if range.is_empty() {
+            break;
+        }
+        let range = unseen.swap_remove(index);
+        let next = window_range(&words[range.clone()], terms, range.len() / 2);
+        let next = range.start + next.start..range.start + next.end;
+        let statement = format!("{ty}: {}", format_window(&words, next.clone()));
+        push_fact(facts, &mut budget, koid, &statement);
+        unseen.extend([range.start..next.start, next.end..range.end]);
+    }
+}
+
+fn push_fact(out: &mut Vec<Fact>, budget: &mut usize, koid: &str, statement: &str) {
+    let statement: String = aikoql_ingestion::redact_text(statement)
+        .chars()
+        .take(*budget)
+        .collect();
+    *budget -= statement.chars().count();
+    out.push(Fact {
+        koid: koid.to_string(),
+        statement,
+    });
 }
 
 /// Ingestion bookkeeping that tells a model nothing about the subject.
@@ -133,6 +187,8 @@ pub(crate) fn facts_from_rows(rows: &serde_json::Value, question: &str) -> Vec<F
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
     let mut budget = MAX_CONTEXT_CHARS;
+    let mut single_document = None;
+    let mut document_count = 0;
     for row in rows.as_array().into_iter().flatten() {
         if out.len() == MAX_FACTS || budget == 0 {
             break;
@@ -146,17 +202,32 @@ pub(crate) fn facts_from_rows(rows: &serde_json::Value, question: &str) -> Vec<F
         if passage.is_some_and(|p| !seen.insert(p)) {
             continue;
         }
-        let statement: String = aikoql_ingestion::redact_text(&statement)
-            .chars()
-            .take(budget)
-            .collect();
-        budget -= statement.chars().count();
-        out.push(Fact {
-            koid: koid.to_string(),
-            statement,
-        });
+        if let Some((ty, text)) = document_text(row) {
+            document_count += 1;
+            if document_count == 1 {
+                single_document = Some((koid, ty, text));
+            }
+        }
+        push_fact(&mut out, &mut budget, koid, &statement);
+    }
+    if document_count == 1 {
+        if let Some(document) = single_document {
+            extend_single_passage(&mut out, document, &terms, budget);
+        }
     }
     out
+}
+
+fn document_text(row: &serde_json::Value) -> Option<(&str, &str)> {
+    let ty = row.get("type_name")?.as_str()?;
+    if !matches!(ty, T_PAGE | T_CHUNK | T_FRAGMENT) {
+        return None;
+    }
+    let text = row.get("properties")?.get("text")?.as_str()?;
+    if text.trim().is_empty() {
+        return None;
+    }
+    Some((ty, text))
 }
 
 /// The statement, and for a passage of a document its duplicate key: the
@@ -189,7 +260,12 @@ fn render(row: &serde_json::Value, terms: &BTreeSet<String>) -> Option<(String, 
                 .get("document")
                 .and_then(|d| d.as_str())
                 .map(|d| format!("{d}\u{0}{}", collapse(t)));
-            return Some((format!("{ty}: {}", window(t, terms)), key));
+            let excerpt = if is_document_passage {
+                window(&aikoql_ingestion::redact_text(t), terms)
+            } else {
+                window(t, terms)
+            };
+            return Some((format!("{ty}: {excerpt}"), key));
         }
     }
     let mut body: Vec<String> = props
@@ -458,6 +534,43 @@ mod tests {
         let facts = facts_from_rows(&rows, "Where does Mira Lane live?");
         assert_eq!(facts.len(), 1);
         assert!(facts[0].statement.contains("Based in Delft, Netherlands."));
+    }
+
+    #[test]
+    fn a_lone_resume_chunk_can_supply_evidence_beyond_the_name_match() {
+        let text = format!(
+            concat!(
+                "Alex Example lives in Delft. {} Professional Experience: ",
+                "Engineering Manager at Northwind Bank. {} ",
+                "Earlier role: Software Engineer at Contoso Systems. Contact: alex@example.com"
+            ),
+            "Platform strategy and delivery. ".repeat(23),
+            "Led software delivery and service operations. ".repeat(12)
+        );
+        let rows = json!([row(
+            "resume-chunk",
+            T_CHUNK,
+            json!({"name": "Chunk 1", "document": "resume", "text": text})
+        )]);
+        let facts = facts_from_rows(&rows, "Where does Alex Example worked before?");
+        assert!(facts.iter().any(|f| f.statement.contains("Northwind Bank")));
+        assert!(facts
+            .iter()
+            .any(|f| f.statement.contains("Contoso Systems")));
+        assert!(facts.iter().all(|f| f.koid == "resume-chunk"));
+        assert!(facts
+            .iter()
+            .any(|f| f.statement.contains("[REDACTED:EMAIL]")));
+        assert!(facts
+            .iter()
+            .all(|f| !f.statement.contains("alex@example.com")));
+        assert!(
+            facts
+                .iter()
+                .map(|f| f.statement.chars().count())
+                .sum::<usize>()
+                <= MAX_CONTEXT_CHARS
+        );
     }
 
     #[test]
