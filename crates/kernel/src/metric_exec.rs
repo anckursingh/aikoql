@@ -432,6 +432,13 @@ fn admit<'t>(
         (Some(s), Some(t)) if s != t => {
             return Err(ExecError::Invalid("the tenant is not the caller's".into()))
         }
+        // an unscoped caller without the admin role may act in no tenant: the refusal names
+        // none, so an answer cannot say whether the tenant exists (stage 3 HIGH-1)
+        (None, Some(_)) if !subject.is_admin() => {
+            return Err(ExecError::Invalid(
+                "a tenant is named for a caller scoped to none".into(),
+            ))
+        }
         (s, t) => t.or(s),
     };
     let mut masks = HashMap::new();
@@ -1222,6 +1229,12 @@ impl<'a> IndexBudget<'a> {
         tenant: Option<&str>,
         snap: u64,
     ) -> Result<Vec<KnowledgeObject>, ExecError> {
+        // the entries examined would say whether the tenant exists and how much it holds
+        if subject.tenant.is_none() && tenant.is_some() && !subject.is_admin() {
+            return Err(ExecError::Invalid(
+                "a tenant is named for a caller scoped to none".into(),
+            ));
+        }
         let mut out = Vec::new();
         let mut after: Option<Vec<u8>> = None;
         loop {
