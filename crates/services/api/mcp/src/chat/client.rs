@@ -317,6 +317,24 @@ mod tests {
     }
 
     #[test]
+    fn provider_error_does_not_echo_upstream_body_or_credential() {
+        let credential = std::env::var("PATH").unwrap();
+        let (url, _) = spawn_stub_server(vec![StubResponse::raw(500, &credential)]);
+        let mut config = cfg(&url);
+        config.api_key_env = Some("PATH".into());
+
+        let error = HttpModel::new(config).generate("p").unwrap_err();
+        assert!(
+            error == "model returned HTTP 500",
+            "provider error was not normalized"
+        );
+        assert!(
+            !error.contains(&credential),
+            "provider error leaked credential"
+        );
+    }
+
+    #[test]
     fn provider_error_is_not_retried() {
         let (url, seen) = spawn_stub_server(vec![
             StubResponse::raw(500, "boom"),
