@@ -230,6 +230,12 @@ adds them to the metrics scrape (`aikoql_source_discoveries_total{mode}`, `aikoq
   `[encryption.legacy_decrypt]`, is listed as `legacy_kept`, and blocks nothing.
   Scans and history (`GET /api/v1/ontology` among them) serve records as stored and never decrypt them. Until
   the migration has run, read a legacy ontology by id.
+  The migration is the process's own service (`Subject::internal`): a tenant admin's deployed Deny on
+  `aikoql-migrate` cannot block it, and cannot block the roll through it. It republishes the legacy head's
+  properties and security only: the head's extensions (valid_from, trust) and outbound edges are not
+  carried into the migrated version. A 0x01-tagged field value no key opens survives the migration as
+  stored; reads of it fail closed until the value is repaired. No key generation is ever retired, so each
+  roll keeps every generation it ever minted.
 
 Querying: `MATCH Customer` reads every container mapped to the class, one plan each, and answers in the
 class's names. Each source's `property_map` (physical column → canonical name) renames `WHERE`, `ORDER BY`,

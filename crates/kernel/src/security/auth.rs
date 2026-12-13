@@ -590,6 +590,11 @@ impl AuthManager {
         type_name: &str,
         action: Action,
     ) -> KResult<()> {
+        // the process's own services are held to no deployed policy, as the masker holds
+        // them to no property rule: a tenant deny cannot reach the operator's migration
+        if subject.is_internal() {
+            return Ok(());
+        }
         // roles and policies themselves are exempt: a `* * *` deny must not
         // lock the admin out of forgetting it
         if type_name == POLICY_TYPE || type_name == ROLE_TYPE {

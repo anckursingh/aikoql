@@ -1552,7 +1552,9 @@ impl Kernel {
             plain.push(ko);
         }
         for ko in &plain {
-            let mut subject = Subject::with_roles("aikoql-migrate", &["admin"]);
+            // the process's own service: a tenant deny on aikoql-migrate cannot block the
+            // operator's migration (check_denies holds internal subjects to no deployed policy)
+            let mut subject = Subject::with_roles("aikoql-migrate", &["admin"]).internal();
             if let Some(t) = &ko.metadata.tenant {
                 subject = subject.in_tenant(t);
             }
@@ -6454,7 +6456,10 @@ impl Kernel {
 
     // ---- Policy-as-KO (MRFC-0030 Phase 7b) --------------------------------
 
-    /// Deploy a Policy KO. When evaluated, determines whether an action is allowed.
+    /// Deploy a Policy KO. When evaluated, determines whether an action is allowed. Deployed
+    /// policies bind every online caller — including admins — but never the process's own
+    /// services (`Subject::internal`, e.g. `aikoql key migrate-governed`), which are held to
+    /// no deployed policy, as the masker holds them to no property rule.
     pub fn deploy_policy(
         &self,
         name: &str,
