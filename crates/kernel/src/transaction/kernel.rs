@@ -158,6 +158,24 @@ fn idem_scope(tenant: Option<&str>, key: &str) -> String {
     }
 }
 
+/// What a remember retry must repeat to be answered from its idempotency row: the caller, the
+/// path (importer or not), the tenant, type, tags as sent and the target. Properties are left
+/// out: callers rebuild them on a retry.
+fn idem_fingerprint(req: &RememberRequest, importer: bool) -> [u8; 32] {
+    let mut e = Enc::new();
+    e.str(&req.context.subject.name);
+    e.opt_str(req.context.subject.tenant.as_deref());
+    e.opt_str(req.metadata.tenant.as_deref());
+    e.str(&req.metadata.type_name);
+    e.u32(req.metadata.tags.len() as u32);
+    for t in &req.metadata.tags {
+        e.str(t);
+    }
+    e.raw(req.koid.unwrap_or(KOID::ZERO).as_bytes());
+    e.u8(u8::from(req.koid.is_some()) | (u8::from(importer) << 1));
+    sha256(&e.buf)
+}
+
 // ---------------------------------------------------------------------------
 // Audit-chain preimage: covers every field an attacker might flip.
 // ---------------------------------------------------------------------------
@@ -467,6 +485,21 @@ enum Writer {
 pub struct TransactionOp {
     pub context: KnowledgeContext,
     pub request: RememberRequest,
+}
+
+/// The capability to write provenance tags, passed to [`Kernel::remember_imported`]. Holding one
+/// is the trust signal: no request field (origin, tags, subject) is.
+#[derive(Debug)]
+pub struct ImportGrant {
+    _private: (),
+}
+
+impl ImportGrant {
+    /// For the connector importers only. `scripts/check-governance-bypass.sh` fails any call
+    /// outside the allow-listed importer modules.
+    pub fn for_importer() -> Self {
+        ImportGrant { _private: () }
+    }
 }
 
 impl TransactionOp {
@@ -2098,7 +2131,7 @@ impl Kernel {
         origin: Origin,
         actor: &str,
         note: Option<String>,
-        idem: Option<&str>,
+        idem: Option<(&str, [u8; 32])>,
         prev_rels: Option<&[RelationshipRef]>,
         // AG-32b — a count-changing commit passes the tenant and its
         // post-change count; the row rides this batch (atomic with the
@@ -2215,7 +2248,7 @@ impl Kernel {
         if let Some((tenant, count)) = usage {
             batch.put(usage_row_key(tenant), count.to_le_bytes().to_vec());
         }
-        if let Some(k) = idem {
+        if let Some((k, request)) = idem {
             self.repo.put_idem(
                 &mut batch,
                 k,
@@ -2223,6 +2256,8 @@ impl Kernel {
                 ko.version,
                 commit_ts,
                 crate::storage::repository::IDEM_KIND_REMEMBER,
+                Some(&request),
+                None,
             );
         }
         self.repo.write_batch(&batch)?;
@@ -2437,6 +2472,26 @@ impl Kernel {
         self.remember_trusted(req)
     }
 
+    /// The importer's write: the one path that may set provenance tags (`imported`,
+    /// `source:<kind>`, `src:<name>`); every other write path refuses to add them
+    /// (`system_columns::provenance_checked`, applied where `remember_locked` and
+    /// `transact_inner` build the stored version, after the write check).
+    ///
+    /// Trust: the in-process embedder that opens a `Kernel` owns its storage files and could
+    /// write them directly, so it is trusted to mint an [`ImportGrant`]. Network callers reach
+    /// the kernel only through the server's REST and MCP handlers, which never hold one;
+    /// `scripts/check-governance-bypass.sh` allow-lists the modules that mint it.
+    pub fn remember_imported(
+        &self,
+        req: RememberRequest,
+        grant: &ImportGrant,
+    ) -> KResult<Remembered> {
+        Self::refuse_managed_extensions(&req)?;
+        self.refuse_hidden_request(&req)?;
+        let mut pipe = self.pipe.lock().unwrap();
+        self.remember_locked_as(&mut pipe, &req, Some(grant))
+    }
+
     /// A caller may not write a property a rule hides from them. Decided on the
     /// names alone, before any data is consulted, so the refusal says nothing
     /// about what the store holds (a uniqueness or constraint error would).
@@ -2597,11 +2652,7 @@ impl Kernel {
         let cur_v = head.version;
         let expected = expected_version.unwrap_or(cur_v);
         if expected != cur_v {
-            return Err(KError::VersionConflict {
-                koid,
-                expected,
-                found: cur_v,
-            });
+            return Err(self.stale(&ctx.subject, Some(&head), koid, expected, cur_v));
         }
         if head.semantic.as_ref() == Some(&semantic) {
             return Ok(Remembered {
@@ -2696,14 +2747,84 @@ impl Kernel {
         pipe: &mut Pipeline,
         req: &RememberRequest,
     ) -> KResult<Remembered> {
+        self.remember_locked_as(pipe, req, None)
+    }
+
+    /// `remember_locked`, with the importer's grant when the write comes through
+    /// `remember_imported`: the one place a single write may set provenance tags.
+    /// Whether `subject` may read `head` (a create has none to read). Only the yes/no is used:
+    /// the refusal's own error names the object.
+    fn may_read(&self, subject: &Subject, head: Option<&KnowledgeObject>) -> bool {
+        head.is_none_or(|h| {
+            self.auth
+                .read()
+                .unwrap()
+                .authorize(subject, h, Action::Read)
+                .is_ok()
+        })
+    }
+
+    /// The answer to a stale `expected_version`: `found` only for a caller who may read the
+    /// object (it retries with it); any other caller learns nothing about the version.
+    fn stale(
+        &self,
+        subject: &Subject,
+        head: Option<&KnowledgeObject>,
+        koid: KOID,
+        expected: u64,
+        found: u64,
+    ) -> KError {
+        if self.may_read(subject, head) {
+            KError::VersionConflict {
+                koid,
+                expected,
+                found,
+            }
+        } else {
+            KError::StaleVersion { koid, expected }
+        }
+    }
+
+    /// The version check of a write that is not yet authorized: a caller who may not read the
+    /// object is authorized first, whatever version it names, so a right guess and a wrong one
+    /// take the same path and no answer depends on the stored version.
+    fn check_version(
+        &self,
+        subject: &Subject,
+        head: Option<&KnowledgeObject>,
+        koid: KOID,
+        expected: u64,
+    ) -> KResult<()> {
+        if let Some(h) = head.filter(|h| !self.may_read(subject, Some(h))) {
+            self.auth
+                .read()
+                .unwrap()
+                .authorize(subject, h, Action::Write)?;
+        }
+        let found = head.map_or(0, |h| h.version);
+        if expected == found {
+            return Ok(());
+        }
+        Err(self.stale(subject, head, koid, expected, found))
+    }
+
+    fn remember_locked_as(
+        &self,
+        pipe: &mut Pipeline,
+        req: &RememberRequest,
+        grant: Option<&ImportGrant>,
+    ) -> KResult<Remembered> {
         // T-52 (POC P3-009): the replay key is namespaced by the write's
         // tenant — a foreign tenant must not receive this commit's koid.
         let scoped_idem: Option<String> = req
             .idempotency_key
             .as_deref()
             .map(|k| idem_scope(req.metadata.tenant.as_deref(), k));
+        let fingerprint = idem_fingerprint(req, grant.is_some());
         if let Some(scoped) = &scoped_idem {
-            if let Some((koid, version, commit_ts, kind)) = self.repo.get_idem_tagged(scoped)? {
+            if let Some((koid, version, commit_ts, kind, request, _tail)) =
+                self.repo.get_idem_request(scoped)?
+            {
                 // T-70 (POC-4): a key held by a different op kind is a
                 // caller bug — replaying the foreign cell would return a
                 // koid this remember never minted (and in a batch, poison
@@ -2716,11 +2837,27 @@ impl Kernel {
                         crate::storage::repository::idem_kind_name(kind)
                     )));
                 }
+                // a retry is answered only for the same request (rows without a fingerprint
+                // predate it), from a caller who may still write the object; any other answer
+                // is one conflict that names no object
+                let head = self.head_object(&koid)?;
+                let may_write = head.as_ref().is_some_and(|h| {
+                    self.auth
+                        .read()
+                        .unwrap()
+                        .authorize(&req.context.subject, h, Action::Write)
+                        .is_ok()
+                });
+                if !may_write || request.is_some_and(|r| r != fingerprint) {
+                    return Err(KError::IdempotencyConflict(format!(
+                        "remember reuses idempotency key '{}' for a different request",
+                        req.idempotency_key.as_deref().unwrap_or_default()
+                    )));
+                }
                 // P3-008: replay returns the ORIGINAL mint seq — each commit
                 // pushed exactly one event ref, ordered by version, so the
                 // stored row recovers it without a storage-format change.
-                let journal_seq = self
-                    .head_object(&koid)?
+                let journal_seq = head
                     .and_then(|h| h.event_refs.get(version as usize - 1).map(|r| r.seq))
                     .unwrap_or(pipe.seq);
                 return Ok(Remembered {
@@ -2740,15 +2877,20 @@ impl Kernel {
             // explicit target without an insert guard => update on missing object
             return Err(KError::NotFound(koid));
         }
+        // the importer is trusted: it learns that an id holds an object it may not write over
+        // before any version check (import ids are computed, so another writer may hold one)
+        if let (Some(_), Some(h)) = (grant, &head) {
+            if !self.may_read(&req.context.subject, Some(h))
+                || !h.metadata.tags.iter().any(|t| t == "imported")
+            {
+                return Err(KError::InvalidObject(
+                    crate::knowledge::system_columns::IMPORT_TARGET_REFUSED.into(),
+                ));
+            }
+        }
         let cur_v = head.as_ref().map(|h| h.version).unwrap_or(0);
         let expected = req.expected_version.unwrap_or(cur_v);
-        if expected != cur_v {
-            return Err(KError::VersionConflict {
-                koid,
-                expected,
-                found: cur_v,
-            });
-        }
+        self.check_version(&req.context.subject, head.as_ref(), koid, expected)?;
         let creating = head.is_none();
         // What a rule hides from the writer, they never saw: an update that
         // leaves it out keeps it (and the derived block built from it), so a
@@ -2824,6 +2966,13 @@ impl Kernel {
                 .authorize(&req.context.subject, h, Action::Write)?;
             req.security.clone().unwrap_or_else(|| h.security.clone())
         };
+        // after the write check: a refusal tells a caller who may not write nothing
+        let tags = crate::knowledge::system_columns::provenance_checked(
+            &req.metadata.tags,
+            head.as_ref(),
+            grant.is_some(),
+            self.may_read(&req.context.subject, head.as_ref()),
+        )?;
         if req.referential_policy == ReferentialPolicy::Strict {
             for rel in &req.relationships {
                 if self.head_object(&rel.target)?.is_none() {
@@ -2844,7 +2993,10 @@ impl Kernel {
             koid,
             version: cur_v + 1,
             commit_ts: 0,
-            metadata: req.metadata.clone(),
+            metadata: Metadata {
+                tags,
+                ..req.metadata.clone()
+            },
             properties,
             semantic,
             relationships: if creating {
@@ -3106,7 +3258,7 @@ impl Kernel {
             req.origin.clone(),
             &req.context.subject.name,
             req.note.clone(),
-            scoped_idem.as_deref(),
+            scoped_idem.as_deref().map(|k| (k, fingerprint)),
             head.as_ref().map(|h| h.relationships.as_slice()),
             usage_row.as_ref().map(|(t, n)| (t.as_str(), *n)),
         )?;
@@ -4092,13 +4244,7 @@ impl Kernel {
             }
             let cur_v = head.as_ref().map(|h| h.version).unwrap_or(0);
             let expected = op.request.expected_version.unwrap_or(cur_v);
-            if expected != cur_v {
-                return Err(KError::VersionConflict {
-                    koid,
-                    expected,
-                    found: cur_v,
-                });
-            }
+            self.check_version(&op.context.subject, head.as_ref(), koid, expected)?;
             resolved.push(Resolved {
                 koid,
                 head,
@@ -4112,10 +4258,20 @@ impl Kernel {
         let mut seen = HashSet::new();
         for r in &resolved {
             if !seen.insert(r.koid) {
+                let subject = &r.op.context.subject;
+                if !self.may_read(subject, r.head.as_ref()) {
+                    // only the number the caller sent: the stored version is not theirs to learn
+                    let sent = r.op.request.expected_version.unwrap_or(0);
+                    return Err(KError::StaleVersion {
+                        koid: r.koid,
+                        expected: sent,
+                    });
+                }
+                let next = r.cur_v + 1;
                 return Err(KError::VersionConflict {
                     koid: r.koid,
-                    expected: r.cur_v + 1,
-                    found: r.cur_v + 1,
+                    expected: next,
+                    found: next,
                 });
             }
         }
@@ -4215,6 +4371,14 @@ impl Kernel {
                     .authorize(&r.op.context.subject, h, Action::Write)?;
                 req.security.clone().unwrap_or_else(|| h.security.clone())
             };
+            // after the write check, and before anything is written: a refused op commits
+            // nothing, and no transaction may set provenance (only `remember_imported` can)
+            let tags = crate::knowledge::system_columns::provenance_checked(
+                &req.metadata.tags,
+                r.head.as_ref(),
+                false,
+                self.may_read(&r.op.context.subject, r.head.as_ref()),
+            )?;
             if req.referential_policy == ReferentialPolicy::Strict {
                 for rel in &req.relationships {
                     if !new_koids.contains(&rel.target) && self.head_object(&rel.target)?.is_none()
@@ -4234,7 +4398,10 @@ impl Kernel {
                 koid: r.koid,
                 version: r.cur_v + 1,
                 commit_ts: 0,
-                metadata: req.metadata.clone(),
+                metadata: Metadata {
+                    tags,
+                    ..req.metadata.clone()
+                },
                 properties: req.properties.clone(),
                 semantic: req.semantic.clone(),
                 relationships: req.relationships.clone(),
@@ -4709,11 +4876,7 @@ impl Kernel {
         let cur_v = head.version;
         let expected = expected_version.unwrap_or(cur_v);
         if expected != cur_v {
-            return Err(KError::VersionConflict {
-                koid: *koid,
-                expected,
-                found: cur_v,
-            });
+            return Err(self.stale(&ctx.subject, Some(&head), *koid, expected, cur_v));
         }
         let mut ko = head.clone();
         ko.version = cur_v + 1;
@@ -4825,11 +4988,7 @@ impl Kernel {
         let cur_v = head.version;
         let expected = expected_version.unwrap_or(cur_v);
         if expected != cur_v {
-            return Err(KError::VersionConflict {
-                koid: *koid,
-                expected,
-                found: cur_v,
-            });
+            return Err(self.stale(&ctx.subject, Some(&head), *koid, expected, cur_v));
         }
         // T-47: under an atomic-pair pin the close instant is the pair's
         // instant, not the wall clock — successor and supersession share it.
@@ -5004,11 +5163,7 @@ impl Kernel {
         let cur_v = head.version;
         let expected = expected_version.unwrap_or(cur_v);
         if expected != cur_v {
-            return Err(KError::VersionConflict {
-                koid: *koid,
-                expected,
-                found: cur_v,
-            });
+            return Err(self.stale(&ctx.subject, Some(&head), *koid, expected, cur_v));
         }
         match mode {
             ForgetMode::Tombstone => {

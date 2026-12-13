@@ -1,0 +1,9 @@
+{
+  "id": "version-leak-before-auth",
+  "pre_fix_commit": "f6183a81",
+  "command": "bash -c cargo test -j 2 -p aikoql-kernel --test version_leak 2>&1",
+  "captured_at": "2026-12-12T16:19:56Z",
+  "captured_head": "f6183a81e383fd27bf155b9445eb156a969cc8bb",
+  "exit_code": 101,
+  "note": "GREEN (coordinator decision on the advisor's pre-existing finding): a stale expected_version no longer tells a caller who may not read the object its version. Kernel::check_version authorizes such a caller (Write) before answering, and Kernel::stale gives it KError::StaleVersion (no version; Display still starts VERSION_CONFLICT, so REST/MCP codes are unchanged) while a reader keeps VersionConflict{found}. Applied at every stale-version site: remember_locked_as, transact phase 1 (and a duplicate id in one batch), attach_semantic, evolve, transition_epistemic_locked, forget_locked, split. The importer's target check (IMPORT_TARGET_REFUSED) moved before the version check, so ImportSink::put holds a hidden squatter on that classified refusal (the VersionConflict arm is gone). No SDK reads `found` (they relay code + message). Mutants V1-V4 caught (mutants-version-leak.log)."
+}

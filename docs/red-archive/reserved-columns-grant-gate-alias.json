@@ -1,0 +1,9 @@
+{
+  "id": "reserved-columns-grant-gate-alias",
+  "pre_fix_commit": "d41eaaf4",
+  "command": "bash -c f=crates/services/api/mcp/src/tools/doc_graph.rs; cp $f $f.probe-bak; printf '%s\\n' 'fn _probe() { let mint = aikoql_kernel::ImportGrant::for_importer; let _g = mint(); }' 'fn _probe2() { let sink = crate::imports::ImportSink::importer; let _ = sink; }' >> $f; bash scripts/check-governance-bypass.sh; r=$?; mv $f.probe-bak $f; touch $f; [ $r -ne 0 ]",
+  "captured_at": "2026-12-12T12:56:15Z",
+  "captured_head": "d41eaaf434a3d32db2fbed9de6ef6538fbc3f163",
+  "exit_code": 1,
+  "note": "GREEN (Codex narrow pass on 5af0a326..d41eaaf4, should-fix): the gate matched only the literal calls `for_importer(` and `::importer(`, so taking either as a value (`let mint = ImportGrant::for_importer; mint()`, `let sink = ImportSink::importer;`) or renaming it with `use ... as` minted outside the allow-list unseen (RED: both probes appended to doc_graph.rs, gate said OK). The gate now matches any mention of the name, not only a call. Probes (value alias, sink value, use-as) all fail the gate; the test-module probe still fails it; the clean tree passes. A crate outside this repository can still call the pub for_importer: the trust contract on remember_imported (the in-process embedder owns the storage files) covers it."
+}

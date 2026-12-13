@@ -104,6 +104,46 @@ pub(crate) fn tool_traverse(k: &Kernel, args: &J) -> Result<J, String> {
     }))
 }
 
+/// AIKOQL-005: the tags a native write sends. Provenance tags (`imported`, `source:*`, `src:*`)
+/// are immutable through native writes: a create may not carry one, and an update may not add
+/// one the stored version lacks. The kernel enforces the same rule on every write path
+/// (`system_columns::provenance_checked`) and keeps the stored ones whatever an update sends;
+/// this check runs first only to give the caller a plain answer. The stored version is read as the caller; for an object it
+/// cannot read the requested provenance tags are dropped, so the update answers exactly as it
+/// would without them and a tag never tells the caller anything about that object.
+pub(crate) fn native_tags(
+    k: &Kernel,
+    subject: &crate::Subject,
+    koid: Option<KOID>,
+    requested: Option<Vec<String>>,
+) -> Result<Vec<String>, String> {
+    use aikoql_kernel::knowledge::system_columns::is_provenance_tag;
+    let tags = requested.unwrap_or_default();
+    if !tags.iter().any(|t| is_provenance_tag(t)) {
+        return Ok(tags);
+    }
+    let refused = || {
+        format!(
+            "{}: remember: {}",
+            crate::tool_registry::INVALID_ARGUMENT,
+            crate::tool_registry::PROVENANCE_REFUSAL
+        )
+    };
+    let Some(id) = koid else {
+        return Err(refused());
+    };
+    let Ok(stored) = k.get(subject.clone(), &id) else {
+        return Ok(tags.into_iter().filter(|t| !is_provenance_tag(t)).collect());
+    };
+    if tags
+        .iter()
+        .any(|t| is_provenance_tag(t) && !stored.metadata.tags.contains(t))
+    {
+        return Err(refused());
+    }
+    Ok(tags)
+}
+
 pub(crate) fn tool_remember(k: &Kernel, args: &J) -> Result<J, String> {
     let _span = info_span!(
         "remember",
@@ -129,22 +169,23 @@ pub(crate) fn tool_remember(k: &Kernel, args: &J) -> Result<J, String> {
             .get("schema_version")
             .and_then(|v| v.as_u64())
             .unwrap_or(1) as u32,
-        tags: args
-            .get("tags")
-            .and_then(|t| t.as_array())
-            .map(|a| {
-                a.iter()
-                    .filter_map(|x| x.as_str().map(String::from))
-                    .collect()
-            })
-            // justified: absent tags param → empty tag list
-            .unwrap_or_default(),
+        tags: Vec::new(),
     };
-    let mut req = match args.get("koid").and_then(|x| x.as_str()) {
-        Some(hex) => {
-            let id = KOID::from_hex(hex).map_err(|e| e.to_string())?;
-            RememberRequest::update(subject, id, metadata)
-        }
+    let koid = match args.get("koid").and_then(|x| x.as_str()) {
+        Some(hex) => Some(KOID::from_hex(hex).map_err(|e| e.to_string())?),
+        None => None,
+    };
+    let requested = args.get("tags").and_then(|t| t.as_array()).map(|a| {
+        a.iter()
+            .filter_map(|x| x.as_str().map(String::from))
+            .collect()
+    });
+    let metadata = Metadata {
+        tags: native_tags(k, &subject, koid, requested)?,
+        ..metadata
+    };
+    let mut req = match koid {
+        Some(id) => RememberRequest::update(subject, id, metadata),
         None => RememberRequest::create(subject, metadata),
     };
     req.properties = parse_properties(args)?;

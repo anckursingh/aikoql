@@ -1,0 +1,9 @@
+{
+  "id": "reserved-columns-grant-gate-module-end",
+  "pre_fix_commit": "9999d9dc",
+  "command": "bash -c a=crates/services/api/mcp/src/sources/reserved.rs; b=crates/services/api/mcp/src/tools/doc_graph.rs; cp $a $a.probe-bak; cp $b $b.probe-bak; printf '%s\\n' 'fn _after_tests() { let _ = crate::imports::ImportSink::importer; }' >> $a; printf '%s\\n' 'fn _p() { let _g = aikoql_kernel::ImportGrant::for_importer(); } // not a pub fn for_importer' >> $b; bash scripts/check-governance-bypass.sh; r=$?; mv $a.probe-bak $a; mv $b.probe-bak $b; touch $a $b; [ $r -ne 0 ]",
+  "captured_at": "2026-12-12T14:04:51Z",
+  "captured_head": "9999d9dc6660ccd6918210e6a2cf18315082a1f1",
+  "exit_code": 1,
+  "note": "GREEN (Codex pass on d41eaaf4..9999d9dc: one must-fix, one should-fix): (1) a test-scoped file counted every line after its test module's start as test code, so a mention placed after the module's closing brace passed; the gate now requires each hit to lie inside a top-level `#[cfg(test)] mod ... {` ... `}` range. (2) the definition exemption dropped any line containing `fn for_importer` / `fn importer`, so a mint on a line that also said so passed; the only exempt hit is now kernel.rs's exact `pub fn for_importer() -> Self {` line, and the sink needs no exemption (its definition is not a `::importer` mention). RED: both probes, gate said OK. Probes rerun with the fix (sink after reserved.rs's tests, mint after system_columns.rs's tests, mint on a line naming fn for_importer, doc_graph mint, resolve sink, kernel mint below a helper's cfg(test), use-as alias, mint just above kernel.rs's tests): all fail the gate; the clean tree passes."
+}

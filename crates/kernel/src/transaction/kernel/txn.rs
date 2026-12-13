@@ -158,7 +158,10 @@ impl Transaction {
                 Ok((results, deduped))
             }
             Err(e) => {
-                if matches!(e, KError::VersionConflict { .. }) {
+                if matches!(
+                    e,
+                    KError::VersionConflict { .. } | KError::StaleVersion { .. }
+                ) {
                     self.kernel
                         .txn_metrics
                         .conflicts

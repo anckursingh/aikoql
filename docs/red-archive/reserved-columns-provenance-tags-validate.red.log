@@ -1,0 +1,25 @@
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.28s
+     Running unittests src/main.rs (target/debug/deps/aikoql-dbcfa0722a2eb9f2)
+
+running 1 test
+test tool_registry::aikoql_tool_help_tests::a005_provenance_tags_are_refused_on_remember_and_inside_a_batch ... FAILED
+
+failures:
+
+---- tool_registry::aikoql_tool_help_tests::a005_provenance_tags_are_refused_on_remember_and_inside_a_batch stdout ----
+
+thread 'tool_registry::aikoql_tool_help_tests::a005_provenance_tags_are_refused_on_remember_and_inside_a_batch' (42961734) panicked at crates/services/api/mcp/src/tool_registry.rs:767:14:
+called `Result::unwrap_err()` on an `Ok` value: ()
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    tool_registry::aikoql_tool_help_tests::a005_provenance_tags_are_refused_on_remember_and_inside_a_batch
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 860 filtered out; finished in 0.04s
+
+error: test failed, to rerun pass `-p aikoql --bin aikoql`
+EXIT=101

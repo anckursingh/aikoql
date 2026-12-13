@@ -6,6 +6,7 @@ pub(crate) mod import;
 pub(crate) mod introspect;
 pub(crate) mod ontology;
 pub(crate) mod proposals;
+pub(crate) mod reserved;
 pub(crate) mod resolve;
 pub(crate) mod service;
 pub(crate) mod store;
@@ -91,6 +92,10 @@ pub(crate) struct SourceConfig {
     /// Columns whose raw values (min, max, quantiles, top values) a profile may keep.
     #[serde(default)]
     pub reveal: BTreeMap<String, Vec<String>>,
+    /// System / ingestion columns (a leading `_`, AIKOQL-005) discovery may still propose, by
+    /// container, exact names: `[sources.admit_reserved] customers = ["_score"]`.
+    #[serde(default)]
+    pub admit_reserved: BTreeMap<String, Vec<String>>,
 }
 
 impl SourceConfig {
@@ -104,13 +109,8 @@ impl SourceConfig {
         let bad = |msg: &str| Err(format!("source '{shown}': {msg}"));
         let plain =
             |t: &str| !t.is_empty() && t.chars().count() <= 128 && !t.chars().any(char::is_control);
-        if self.name.is_empty()
-            || self.name.len() > 64
-            || !self
-                .name
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-        {
+        // the kernel's rule: the name becomes the `src:<name>` provenance tag it checks
+        if !aikoql_kernel::knowledge::system_columns::valid_source_name(&self.name) {
             return bad("name must be 1-64 characters of [A-Za-z0-9_-]");
         }
         let env_ok = self.url_env.len() <= 128
@@ -151,7 +151,11 @@ impl SourceConfig {
         if !(1..=64 << 20).contains(&self.profile_max_bytes) {
             return bad("profile_max_bytes must be 1-67108864");
         }
-        for (what, map) in [("exclude", &self.exclude), ("reveal", &self.reveal)] {
+        for (what, map) in [
+            ("exclude", &self.exclude),
+            ("reveal", &self.reveal),
+            ("admit_reserved", &self.admit_reserved),
+        ] {
             if map
                 .iter()
                 .any(|(t, cols)| !plain(t) || cols.iter().any(|c| !plain(c)))
@@ -368,6 +372,7 @@ mod draft_tests {
                 name: "shop",
                 kind: "postgres",
                 meta: &m,
+                admit: &aikoql_ingestion::NO_ADMIT,
             }],
             &[],
         );
@@ -404,6 +409,7 @@ mod config_tests {
             profile_max_bytes: d_profile_bytes(),
             exclude: BTreeMap::new(),
             reveal: BTreeMap::new(),
+            admit_reserved: Default::default(),
         }
     }
 

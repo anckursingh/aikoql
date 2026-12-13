@@ -58,6 +58,7 @@ fn main() {
             name,
             kind: &meta.connector_type,
             meta,
+            admit: &aikoql_ingestion::NO_ADMIT,
         })
         .collect();
     for m in suggest_merges(&sources) {

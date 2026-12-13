@@ -1,0 +1,51 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.17s
+     Running unittests src/lib.rs (target/debug/deps/aikoql_kernel-9cb05ad79ae6d376)
+
+running 8 tests
+test knowledge::system_columns::tests::a005_reserved_prefix_is_exactly_ascii_underscore_on_the_physical_name ... ok
+test knowledge::system_columns::tests::a005_mongodb_id_is_the_source_identity_and_only_exactly_that ... ok
+test knowledge::system_columns::tests::a005_importer_added_only_on_objects_the_graph_importer_wrote ... ok
+test knowledge::system_columns::tests::a005_discovery_readmits_exactly_what_the_operator_names ... ok
+test knowledge::system_columns::tests::a005_discovery_from_stored_objects_leaves_out_and_reports_plumbing ... FAILED
+test knowledge::system_columns::tests::a005_excluded_source_names_the_configured_source_else_the_kind ... FAILED
+test knowledge::system_columns::tests::a005_fuzz_discovery_matches_the_rule_and_reports_every_exclusion ... FAILED
+test knowledge::system_columns::tests::a005_native_objects_keep_their_own_underscore_properties ... FAILED
+
+failures:
+
+---- knowledge::system_columns::tests::a005_discovery_from_stored_objects_leaves_out_and_reports_plumbing stdout ----
+
+thread 'knowledge::system_columns::tests::a005_discovery_from_stored_objects_leaves_out_and_reports_plumbing' (42553092) panicked at crates/kernel/src/knowledge/system_columns.rs:222:13:
+_draft must stay a candidate
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- knowledge::system_columns::tests::a005_excluded_source_names_the_configured_source_else_the_kind stdout ----
+
+thread 'knowledge::system_columns::tests::a005_excluded_source_names_the_configured_source_else_the_kind' (42553094) panicked at crates/kernel/src/knowledge/system_columns.rs:320:9:
+assertion `left == right` failed
+  left: {("Person", "neo4j"), ("crm:customers", "sqlite"), ("raw", "postgres")}
+ right: {("Person", "graph"), ("crm:customers", "crm"), ("raw", "postgres")}
+
+---- knowledge::system_columns::tests::a005_fuzz_discovery_matches_the_rule_and_reports_every_exclusion stdout ----
+
+thread 'knowledge::system_columns::tests::a005_fuzz_discovery_matches_the_rule_and_reports_every_exclusion' (42553095) panicked at crates/kernel/src/knowledge/system_columns.rs:400:13:
+assertion `left == right` failed
+  left: {("t1", "_\n", ReservedPrefix)}
+ right: {}
+
+---- knowledge::system_columns::tests::a005_native_objects_keep_their_own_underscore_properties stdout ----
+
+thread 'knowledge::system_columns::tests::a005_native_objects_keep_their_own_underscore_properties' (42553098) panicked at crates/kernel/src/knowledge/system_columns.rs:287:13:
+_foo is the owner's
+
+
+failures:
+    knowledge::system_columns::tests::a005_discovery_from_stored_objects_leaves_out_and_reports_plumbing
+    knowledge::system_columns::tests::a005_excluded_source_names_the_configured_source_else_the_kind
+    knowledge::system_columns::tests::a005_fuzz_discovery_matches_the_rule_and_reports_every_exclusion
+    knowledge::system_columns::tests::a005_native_objects_keep_their_own_underscore_properties
+
+test result: FAILED. 4 passed; 4 failed; 0 ignored; 0 measured; 281 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql-kernel --lib`
+EXIT=101

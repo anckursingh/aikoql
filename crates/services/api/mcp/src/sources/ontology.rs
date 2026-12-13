@@ -287,9 +287,13 @@ fn parse_merge(p: &J) -> Result<ClassMerge, String> {
 
 pub(crate) fn tool_sources_ontology(k: &Kernel, args: &J, db_path: &str) -> Result<J, String> {
     let result = run(k, args);
+    let counts = result
+        .as_ref()
+        .map(super::reserved::audit_counts)
+        .unwrap_or_default();
     let detail = |what: &str| {
         format!(
-            "{what} sources={}",
+            "{what} {counts} sources={}",
             args.get("sources")
                 .map(|s| s.to_string())
                 .unwrap_or_default()
@@ -469,6 +473,7 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
             name: &s.name,
             kind: s.kind.as_str(),
             meta: m,
+            admit: &s.admit_reserved,
         })
         .collect();
     let draft = definition_from_sources_all(&inputs, &merges, &identities, &links, &asserts);
@@ -576,7 +581,7 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
             })
         })
         .collect();
-    let summary = json!({
+    let mut summary = json!({
         "published": published,
         "links": link_suggestions,
         "rejected_links": rejected_links,
@@ -588,6 +593,7 @@ fn run(k: &Kernel, args: &J) -> Result<J, String> {
         "fingerprints": fingerprints, "active_version": active_version, "base": base,
         "suggestions": suggestions,
     });
+    super::reserved::add_report(&mut summary, &inputs);
     if preview {
         let mut out = summary;
         out["preview"] = json!(true);

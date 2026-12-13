@@ -49,6 +49,7 @@ pub mod knowledge {
     pub mod proposal;
     pub mod scope;
     pub mod scoring;
+    pub mod system_columns;
     pub mod validate;
 }
 
@@ -180,11 +181,11 @@ pub use transaction::kernel::{
     AssertionRequest, ClaimRequest, ClaimResult, Clock, ComplianceReport,
     ConflictResolutionOutcome, ConflictResolutionRequest, ContradictionRequest,
     ContradictionResult, ConversationMessage, DeriveRequest, EventFilter, Evolved,
-    ExperienceRequest, Explanation, ForgetMode, Forgotten, Fusion, HandoffRequest, IngestRequest,
-    InvalidationRequest, InvalidationResult, Kernel, KnowledgeContext, Lineage, ManualClock,
-    MergeRequest, MergeStrategy, ObservationRequest, OfflineProof, Proof, PropertyFilter,
-    ReleaseRequest, RememberRequest, Remembered, ScoredKO, SimilarityQuery, SplitRequest,
-    SplitResult, Subject, SubscriptionRecord, SummarizeConversationRequest, SupersedeRequest,
-    SupersedeResult, SystemClock, Transaction, TransactionOp, TxnMetrics, TxnMetricsSnapshot,
-    VerificationRequest, VerificationResult, VersionRecord, MASKED_SCAN_CAP,
+    ExperienceRequest, Explanation, ForgetMode, Forgotten, Fusion, HandoffRequest, ImportGrant,
+    IngestRequest, InvalidationRequest, InvalidationResult, Kernel, KnowledgeContext, Lineage,
+    ManualClock, MergeRequest, MergeStrategy, ObservationRequest, OfflineProof, Proof,
+    PropertyFilter, ReleaseRequest, RememberRequest, Remembered, ScoredKO, SimilarityQuery,
+    SplitRequest, SplitResult, Subject, SubscriptionRecord, SummarizeConversationRequest,
+    SupersedeRequest, SupersedeResult, SystemClock, Transaction, TransactionOp, TxnMetrics,
+    TxnMetricsSnapshot, VerificationRequest, VerificationResult, VersionRecord, MASKED_SCAN_CAP,
 };

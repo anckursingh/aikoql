@@ -79,6 +79,9 @@ fn cut(s: &str, n: usize) -> String {
 /// The columns without a deterministic type, in source, container and field order. A column whose
 /// values were never read (excluded, or not permitted) is sent by name only.
 pub fn model_columns(sources: &[SourceInput]) -> Vec<GapColumn> {
+    let view = crate::system_columns::Business::of(sources);
+    let business = view.inputs(sources);
+    let sources = &business[..];
     let mut out = Vec::new();
     for s in sources {
         for c in &s.meta.containers {

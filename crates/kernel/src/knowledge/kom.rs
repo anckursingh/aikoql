@@ -3278,6 +3278,12 @@ pub enum KError {
         expected: u64,
         found: u64,
     },
+    /// A stale `expected_version` from a caller who may not read the object: the same answer
+    /// whatever the current version is, so it never learns it (`VersionConflict` carries it).
+    StaleVersion {
+        koid: KOID,
+        expected: u64,
+    },
     /// AG-41: a task claim lost — the KO is held by another agent until
     /// `until` (wall-clock millis).
     ClaimConflict {
@@ -3337,6 +3343,11 @@ impl fmt::Display for KError {
                 f,
                 "VERSION_CONFLICT: {} expected version {} found {}",
                 koid, expected, found
+            ),
+            KError::StaleVersion { koid, expected } => write!(
+                f,
+                "VERSION_CONFLICT: {} expected version {} is not the current version",
+                koid, expected
             ),
             KError::ClaimConflict {
                 koid,
