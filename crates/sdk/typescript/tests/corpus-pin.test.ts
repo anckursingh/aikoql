@@ -29,6 +29,7 @@ const CASE_IDS = [
   "corp-p01", "corp-p02", "corp-p03", "corp-p04", "corp-p05",
   "corp-f01", "corp-f02", "corp-f03",
   "corp-t13", "corp-p06", "corp-p07", "corp-p08", "corp-p09", "corp-p10", "corp-p11",
+  "corp-b01", "corp-b02", "corp-b03", "corp-b04", "corp-b05",
   "corp-b06", "corp-b07", "corp-b08", "corp-b09",
   "corp-b10",
 ];

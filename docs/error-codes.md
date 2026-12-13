@@ -40,7 +40,7 @@ The wire rule, the same in all five SDKs (pinned by the shared corpus surfaces
 is a JSON integer — no fraction, no exponent, not a string — within
 ±(2^53-1), the range every SDK reads exactly (JavaScript's `JSON.parse` would
 round a larger one); `-32602.0`, `1e3`, `"-32602"`, `true`, `null` and
-`9007199254740993`, `-9223372036854775808` and an integer of any length past that (400 or 5000 digits) are no number, and such a frame is still the answer to its request, never noise. The same holds for a success reply holding a number f64 cannot hold (`1e400`, 309 or more digits): the frame is the answer to its id (Rust fails the call at once, `INTERNAL`, since it cannot read the value exactly), and a tool payload holding one is malformed in every SDK, never a rounded or infinite value (corpus `corp-b01`–`corp-b05`). `data.code` is an application code only when `data` is an object and
+`9007199254740993`, `-9223372036854775808` and an integer of any length past that (400 or 5000 digits) are no number, and such a frame is still the answer to its request, never noise. The same holds for a success reply holding a number f64 cannot hold (`1e400`, or a long digit run with an exponent): the frame is the answer to its id (Rust fails the call at once, `INTERNAL`, since it cannot read the value exactly), and a tool payload holding one is malformed in every SDK, never a rounded or infinite value (corpus `corp-b01`–`corp-b10`). `data.code` is an application code only when `data` is an object and
 its `code` is a non-empty string; any other `data` is ignored. The error's code
 is the application code, else the protocol number in decimal, else `INTERNAL`,
 and is a string in every SDK; the protocol number is kept separately (0 when
