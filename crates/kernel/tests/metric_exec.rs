@@ -924,6 +924,48 @@ fn naming_a_tenant_never_widens_an_unscoped_caller() {
     assert_eq!(table(&a), pairs(&[("", "200.00")]));
 }
 
+/// A role record: the admin role is held directly or inherited (a role, never a name).
+fn role(k: &Kernel, name: &str, parents: &[&str]) {
+    let mut req = RememberRequest::create(
+        Subject::with_roles("root", &["admin"]),
+        Metadata {
+            type_name: "aikoql:role".into(),
+            tenant: None,
+            schema_version: 1,
+            tags: vec![],
+        },
+    );
+    req.properties.insert("name".into(), text(name));
+    req.properties.insert(
+        "parents".into(),
+        Value::List(parents.iter().map(|p| text(p)).collect()),
+    );
+    k.remember(req).unwrap();
+}
+
+#[test]
+fn the_index_budget_never_walks_a_foreign_tenant_and_inherited_admin_still_names_one() {
+    let k = mk();
+    shop_data(&k, Some("acme"));
+    role(&k, "ops", &["admin"]);
+    let p = planned(&ask("revenue", &[]));
+    let s = k.snapshot_now();
+    // a caller scoped to one tenant may not walk another's index, existing or not
+    let mut bob = alice();
+    bob.tenant = Some("globex".into());
+    for named in ["acme", "no-such-tenant"] {
+        let mut b = IndexBudget::start(&Limits::default(), None);
+        let e = b
+            .scan_at(&k, &bob, "shop:order", Some(named), s)
+            .unwrap_err();
+        assert!(matches!(e, ExecError::Invalid(_)), "{e:?}");
+    }
+    // an unscoped caller whose admin is inherited names a tenant as a direct admin does
+    let ops = Subject::with_roles("ops-ann", &["ops"]);
+    let a = run(&k, &ops, Some("acme"), &shop_b(), &p, &Context::default()).unwrap();
+    assert_eq!(table(&a), pairs(&[("", "200.00")]));
+}
+
 #[test]
 fn the_rows_read_limit_counts_only_the_caller_s_rows() {
     let k = mk();
