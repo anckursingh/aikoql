@@ -111,8 +111,10 @@ pub fn route_v1(
             } else if msg.starts_with("ACCESS_DENIED") {
                 // signed in, but the object's rules do not let this caller do it
                 403
-            } else if msg.starts_with("intelligence execute mode is unavailable") {
-                403
+            } else if msg == "intelligence ontology is unavailable" {
+                503
+            } else if msg == "intelligence execution concurrency limit reached" {
+                429
             } else if msg.starts_with("CONTEXT_CHANGED:")
                 || msg.starts_with("intelligence ontology changed during generation")
             {
@@ -298,6 +300,17 @@ fn route_inner(
             })
             .ok_or("login required")
     };
+    let intelligence_subject = || {
+        let subject = scoped().map_err(str::to_owned)?;
+        if let Some(t) = tenant {
+            match tenant_access(token, sessions) {
+                Some(TenantAccess::Any) => {}
+                Some(TenantAccess::Only(ts)) if ts.contains(t) => {}
+                _ => return Err("ACCESS_DENIED: tenant membership changed".into()),
+            }
+        }
+        Ok(subject)
+    };
 
     // routes match on the path alone; the graph route reads the query string itself
     match (method, path.split('?').next().unwrap_or(path)) {
@@ -365,13 +378,24 @@ fn route_inner(
         }
         ("POST", "/api/v1/intelligence/query") => {
             need_auth()?;
-            let caller = scoped()?;
-            let result = crate::intelligence::preview(k, &caller, body);
-            let outcome = if result.is_ok() { "preview" } else { "error" };
+            let caller = intelligence_subject()?;
+            let request = intelligence_request_body(body)?;
+            let result = crate::intelligence::query_for_session(
+                k,
+                &caller,
+                &request.to_string(),
+                intelligence_subject,
+            );
+            let outcome = match result.as_ref().ok().and_then(|r| r["status"].as_str()) {
+                Some("preview_ready") => "preview",
+                Some("completed") => "execute",
+                Some("refused") => "refused",
+                _ => "error",
+            };
             let context_id = result
                 .as_ref()
                 .ok()
-                .and_then(|payload| payload["context_snapshot_id"].as_str())
+                .and_then(|payload| payload["validation"]["context_snapshot_id"].as_str())
                 .unwrap_or("unavailable");
             let tenant_ref = caller
                 .tenant
@@ -391,6 +415,23 @@ fn route_inner(
                 outcome,
                 &format!("tenant_ref={tenant_ref} context_snapshot_id={context_id}"),
             );
+            result
+        }
+        ("POST", "/api/v1/intelligence/ask") => {
+            need_auth()?;
+            let caller = intelligence_subject()?;
+            let input = intelligence_request_body(body)?;
+            let result = crate::intelligence::studio_ask(k, &caller, &input, intelligence_subject);
+            let outcome = match result
+                .as_ref()
+                .ok()
+                .and_then(|r| r["execution"]["kind"].as_str())
+            {
+                Some("database_rows") => "execute",
+                Some("document_evidence") => "evidence",
+                _ => "refused",
+            };
+            crate::audit::audit_log(db_path, &caller.name, "intelligence_ask", outcome, "");
             result
         }
         ("GET", "/api/v1/chat/status") => {
@@ -814,6 +855,41 @@ fn route_inner(
 
         _ => Err("Not Found".into()),
     }
+}
+
+/// The tenant is REST routing metadata, already checked by the tenant gate.
+/// Preserve the strict payload contract by rejecting duplicate top-level keys
+/// before removing it; every other key reaches the intelligence parser.
+fn intelligence_request_body(body: &str) -> Result<J, String> {
+    use serde::de::{Error, MapAccess, Visitor};
+    struct Body;
+    impl<'de> Visitor<'de> for Body {
+        type Value = J;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("an intelligence request object")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut input: A) -> Result<J, A::Error> {
+            let mut fields = serde_json::Map::new();
+            while let Some((key, value)) = input.next_entry::<String, J>()? {
+                if fields.insert(key, value).is_some() {
+                    return Err(A::Error::custom("duplicate request field"));
+                }
+            }
+            fields.remove("tenant");
+            Ok(J::Object(fields))
+        }
+    }
+
+    let mut parser = serde_json::Deserializer::from_str(body);
+    let invalid = |_| {
+        "invalid intelligence request: expected a single object without duplicate fields"
+            .to_string()
+    };
+    let value = serde::Deserializer::deserialize_map(&mut parser, Body).map_err(invalid)?;
+    parser.end().map_err(invalid)?;
+    Ok(value)
 }
 
 // ---------------------------------------------------------------------------
@@ -1444,7 +1520,8 @@ fn openapi_spec() -> Result<J, String> {
             "/get/{koid}": {"get": {"summary": "Fetch KO by KOID"}},
             "/find-similar": {"post": {"summary": "Hybrid search"}},
             "/aikoql": {"post": {"summary": "Execute aikoql"}},
-            "/intelligence/query": {"post": {"summary": "Generate and preflight a read-only KOQL query (preview only)"}},
+            "/intelligence/query": {"post": {"summary": "Preview or run a bounded read-only KOQL query"}},
+            "/intelligence/ask": {"post": {"summary": "Return database rows or caller-visible document evidence"}},
             "/relate": {"post": {"summary": "Create relationship"}},
             "/traverse": {"post": {"summary": "Walk graph"}},
             "/reason": {"post": {"summary": "Class B: reason"}},
@@ -3900,7 +3977,19 @@ mod tests {
     }
 
     #[test]
-    fn intelligence_rest_refuses_execute_until_governance_gates_are_complete() {
+    fn intelligence_rest_separates_checked_tenant_from_strict_payload() {
+        let payload = super::intelligence_request_body(
+            r#"{"tenant":"allowed","question":"List records","principal":"forged"}"#,
+        )
+        .unwrap();
+        assert!(payload.get("tenant").is_none());
+        assert_eq!(payload["principal"], "forged");
+        assert!(super::intelligence_request_body(r#"{"tenant":"a","tenant":"b"}"#).is_err());
+        assert!(super::intelligence_request_body(r#"{"question":"a","question":"b"}"#).is_err());
+    }
+
+    #[test]
+    fn intelligence_execute_requires_an_active_ontology() {
         let (k, db) = m3_kernel("intelligence-execute-closed");
         let (status, body) = m10_call(
             &k,
@@ -3914,11 +4003,11 @@ mod tests {
             }),
             Some(&["viewer"]),
         );
-        assert!(status.starts_with("403"), "{status} {body}");
+        assert!(status.starts_with("503"), "{status} {body}");
         assert!(body["error"]
             .as_str()
             .unwrap()
-            .contains("execution evidence gates"));
+            .contains("ontology is unavailable"));
         m3_cleanup(k, db);
     }
 }

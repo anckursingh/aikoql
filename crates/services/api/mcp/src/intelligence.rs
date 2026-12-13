@@ -2,6 +2,8 @@ use aikoql_compiler::parser::ast::{MatchStatement, Projection, Statement};
 
 mod context;
 mod contracts;
+mod document_evidence;
+mod execution;
 mod manifest;
 
 use crate::chat::client::Generate;
@@ -189,15 +191,16 @@ fn validate_generated_output(generated: &GeneratedQuery) -> Result<(), String> {
     Ok(())
 }
 
-/// AC-030/032/043/048: produce and preflight one query; this path never executes data reads.
-pub(crate) fn preview(
+/// Generate one query for the caller. Preview stops before reading result rows.
+pub(crate) fn query_for_session(
     kernel: &Kernel,
     caller: &Subject,
     body: &str,
+    reauthorize: impl Fn() -> Result<Subject, String>,
 ) -> Result<serde_json::Value, String> {
     let request = contracts::parse_request(body)
         .map_err(|error| format!("invalid intelligence request: {error}"))?;
-    validate_preview_request(&request)?;
+    validate_request_options(&request)?;
     let ontology = crate::http::registry_for(caller.tenant.as_deref())
         .ok_or_else(|| "intelligence ontology is unavailable".to_string())?;
     let runtime = crate::chat::client::runtime_config().ok_or(crate::chat::NOT_CONFIGURED)?;
@@ -207,11 +210,72 @@ pub(crate) fn preview(
     );
     let tenant = caller.tenant.clone();
     let mut response = preview_request(kernel, caller, &request, &ontology, &model, || {
+        ensure_same_caller(caller, &reauthorize()?)?;
         crate::http::registry_for(tenant.as_deref())
             .ok_or_else(|| "intelligence ontology changed during generation".to_string())
     })?;
     manifest::attach_manifest(&mut response, &runtime.config)?;
     Ok(response)
+}
+
+fn ensure_same_caller(expected: &Subject, current: &Subject) -> Result<(), String> {
+    if expected != current {
+        return Err("CONTEXT_CHANGED: session authorization changed; retry".into());
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StudioAskRequest {
+    question: String,
+    #[serde(default)]
+    evidence_only: bool,
+}
+
+pub(crate) fn studio_ask(
+    kernel: &Kernel,
+    caller: &Subject,
+    body: &serde_json::Value,
+    reauthorize: impl Fn() -> Result<Subject, String>,
+) -> Result<serde_json::Value, String> {
+    let request: StudioAskRequest = serde_json::from_value(body.clone()).map_err(|_| {
+        "invalid intelligence request: expected a question and optional evidence_only flag"
+    })?;
+    if !(1..=2000).contains(&request.question.trim().chars().count()) {
+        return Err("question must be 1-2000 characters".into());
+    }
+    let evidence = || {
+        ensure_same_caller(caller, &reauthorize()?)?;
+        let head = execution::journal_head(kernel)?;
+        let result = document_evidence::answer(kernel, caller, &request.question)?;
+        ensure_same_caller(caller, &reauthorize()?)?;
+        if execution::journal_head(kernel)? != head {
+            return Err("CONTEXT_CHANGED: data or policy changed during retrieval; retry".into());
+        }
+        Ok(result)
+    };
+    if request.evidence_only
+        || crate::http::registry_for(caller.tenant.as_deref())
+            .is_none_or(|registry| registry.identity().is_none())
+        || crate::chat::client::runtime_config().is_none()
+    {
+        return evidence();
+    }
+    let request_body = serde_json::json!({
+        "schema_version": contracts::SCHEMA_VERSION,
+        "mode": "execute",
+        "response_format": "structured",
+        "question": request.question,
+        "include_explain": false,
+        "max_rows": 100,
+    });
+    let result = query_for_session(kernel, caller, &request_body.to_string(), &reauthorize)?;
+    if result["error"]["code"] == "UNSUPPORTED_INTENT" {
+        evidence()
+    } else {
+        Ok(result)
+    }
 }
 
 fn preview_request(
@@ -236,6 +300,32 @@ fn preview_request(
             preflight_query(kernel, caller, &current_ontology, request, query)?;
             let explain = build_explain(kernel, caller, &current_ontology, request, query)
                 .map_err(|_| "generated query could not be safely explained".to_string())?;
+            if request.mode == contracts::QueryMode::Execute {
+                let at_execution = load_current_ontology()?;
+                ensure_context_current(kernel, caller, &context, &at_execution)?;
+                let executed =
+                    execution::read(kernel, caller, &at_execution, request, query, &context)?;
+                let latest = load_current_ontology()?;
+                ensure_context_current(kernel, caller, &context, &latest)?;
+                if executed.read_head != execution::journal_head(kernel)? {
+                    return Err(
+                        "CONTEXT_CHANGED: data or policy changed during execution; retry".into(),
+                    );
+                }
+                let mut response = response_json(
+                    request,
+                    generated,
+                    request_id,
+                    &context,
+                    "completed",
+                    serde_json::json!({"valid": true, "read_only": true, "explain": explain}),
+                    None,
+                )?;
+                response["execution"] = executed.summary;
+                response["evidence"] = serde_json::json!(executed.evidence);
+                response["warnings"] = serde_json::json!(executed.warnings);
+                return Ok(response);
+            }
             response_json(
                 request,
                 generated,
@@ -300,7 +390,13 @@ fn response_json(
     error: Option<serde_json::Value>,
 ) -> Result<serde_json::Value, String> {
     let preview_ready = status == "preview_ready";
-    generated.intent.summary = "Validated read-only query preview".into();
+    let valid_read = preview_ready || status == "completed";
+    generated.intent.summary = if preview_ready {
+        "Validated read-only query preview"
+    } else {
+        "Executed read-only query"
+    }
+    .into();
     let generated_query = if request.include_query && generated.query.is_some() {
         Some(generated.clone())
     } else {
@@ -313,7 +409,7 @@ fn response_json(
     let response = PreviewResponse {
         request_id,
         status,
-        intent: preview_ready.then_some(generated.intent),
+        intent: valid_read.then_some(generated.intent),
         generated_query,
         clarification: preview_ready.then_some(generated.clarification).flatten(),
         validation,
@@ -337,12 +433,7 @@ fn ensure_context_current(
     Ok(())
 }
 
-fn validate_preview_request(request: &contracts::IntelligenceRequest) -> Result<(), String> {
-    if request.mode != contracts::QueryMode::Preview {
-        return Err(
-            "intelligence execute mode is unavailable until execution evidence gates pass".into(),
-        );
-    }
+fn validate_request_options(request: &contracts::IntelligenceRequest) -> Result<(), String> {
     if request.clarification_token.is_some()
         || request.clarification_answers.is_some()
         || request.conversation_ref.is_some()
@@ -440,9 +531,8 @@ fn preflight_query(
     validate_advertised_features(&parsed)?;
     context::validate_visible_references(kernel, caller, ontology, &parsed)
         .map_err(|_| UNAVAILABLE_CONCEPT.to_string())?;
-    let compiled =
-        crate::semantic_query::compile(query, caller, caller.tenant.as_deref(), ontology)
-            .map_err(|_| UNAVAILABLE_CONCEPT.to_string())?;
+    let compiled = crate::semantic_query::compile_at(query, caller, ontology)
+        .map_err(|_| UNAVAILABLE_CONCEPT.to_string())?;
     crate::semantic_query::check_known(kernel, &compiled, caller)
         .map_err(|_| UNAVAILABLE_CONCEPT.to_string())?;
     Ok(())
@@ -503,6 +593,9 @@ pub(crate) fn tool_query(
     args: &serde_json::Value,
 ) -> Result<serde_json::Value, String> {
     let caller = crate::session::subject_of(args);
+    if args["mode"] == "execute" {
+        return Err("MCP intelligence queries currently support preview only".into());
+    }
     let mut request = args.clone();
     if let Some(object) = request.as_object_mut() {
         for key in [
@@ -518,7 +611,7 @@ pub(crate) fn tool_query(
     }
     let body = serde_json::to_string(&request)
         .map_err(|error| format!("serialize intelligence request: {error}"))?;
-    preview(kernel, &caller, &body)
+    query_for_session(kernel, &caller, &body, || Ok(caller.clone()))
 }
 
 struct GenerationPrompt {
@@ -1102,6 +1195,62 @@ mod tests {
         let mut output: serde_json::Value = serde_json::from_str(&read_output(query)).unwrap();
         output["diagnostic_confidence"] = serde_json::json!(confidence);
         output.to_string()
+    }
+
+    #[test]
+    fn execute_returns_database_rows_and_evidence_without_model_synthesis() {
+        let kernel = crate::chat::stub::kernel();
+        let row_id = crate::chat::stub::seed(
+            &kernel,
+            Some("intel-execute"),
+            "crm_customer",
+            &[("city", "Amsterdam"), ("unmapped", "OUTSIDE_SCHEMA")],
+        );
+        crate::chat::stub::seed(
+            &kernel,
+            Some("other-execute"),
+            "crm_customer",
+            &[("city", "OTHER_TENANT")],
+        );
+        let caller = Subject::scoped("alice".into(), vec![], Some("intel-execute".into()));
+        let ontology = test_customer_ontology();
+        let request = crate::intelligence::contracts::parse_request(
+            r#"{"schema_version":"2.0.0","question":"List customers","mode":"execute","response_format":"structured"}"#,
+        )
+        .unwrap();
+        let model = FixedModel {
+            prompt: Mutex::new(String::new()),
+            reply: read_output("MATCH Customer LIMIT 10 RETURN *"),
+        };
+        let result = preview_request(&kernel, &caller, &request, &ontology, &model, || {
+            Ok(std::sync::Arc::new(ontology.clone()))
+        })
+        .unwrap();
+        assert_eq!(result["status"], "completed");
+        assert_eq!(result["execution"]["row_count"], 1);
+        assert_eq!(
+            result["execution"]["rows"][0]["properties"]["city"],
+            "Amsterdam"
+        );
+        assert_eq!(result["evidence"][0]["koid"], row_id.as_str());
+        assert!(!result.to_string().contains("OTHER_TENANT"));
+        assert!(!result.to_string().contains("OUTSIDE_SCHEMA"));
+        assert!(!model.prompt.lock().unwrap().contains("Amsterdam"));
+        let loads = std::cell::Cell::new(0);
+        let raced = preview_request(&kernel, &caller, &request, &ontology, &model, || {
+            loads.set(loads.get() + 1);
+            if loads.get() == 3 {
+                crate::chat::stub::seed(
+                    &kernel,
+                    Some("intel-execute"),
+                    "crm_customer",
+                    &[("city", "New row")],
+                );
+            }
+            Ok(std::sync::Arc::new(ontology.clone()))
+        })
+        .unwrap_err();
+        assert!(raced.starts_with("CONTEXT_CHANGED:"), "{raced}");
     }
 
     struct PolicyChangingModel {

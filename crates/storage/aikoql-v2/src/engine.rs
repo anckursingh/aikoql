@@ -188,6 +188,10 @@ impl StorageEngine for AikoqlStorageEngineV2 {
         self.db.scan_from(prefix, start).map_err(se)
     }
 
+    fn scan_limit(&self, prefix: &[u8], limit: usize) -> KResult<Vec<(Vec<u8>, Vec<u8>)>> {
+        self.db.scan_from_limit(prefix, prefix, limit).map_err(se)
+    }
+
     fn write_batch(&self, batch: &WriteBatch) -> KResult<()> {
         if batch.is_empty() {
             return Ok(()); // KSE-005: no state change

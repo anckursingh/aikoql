@@ -5643,6 +5643,12 @@ impl Kernel {
         self.repo.scan_type(type_name)
     }
 
+    /// Return at most `limit` index candidates. Resolve authorized records
+    /// separately through the snapshot range reader.
+    pub fn type_koids_limit(&self, type_name: &str, limit: usize) -> KResult<Vec<KOID>> {
+        self.repo.scan_type_limit(type_name, limit)
+    }
+
     /// Resolve a koid slice into readable KOs with the SAME per-object
     /// filtering as `scan_by_type_filtered` (payload type re-check, Deleted
     /// skip, ACL) — the one place the read filters live (P5-M4, ND-04).

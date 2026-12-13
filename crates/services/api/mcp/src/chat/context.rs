@@ -303,6 +303,16 @@ pub(crate) fn retrieve_fallback(
     tenant: Option<&str>,
     question: &str,
 ) -> Vec<Fact> {
+    try_retrieve_fallback(k, subject, roles, tenant, question).unwrap_or_default()
+}
+
+pub(crate) fn try_retrieve_fallback(
+    k: &Kernel,
+    subject: &str,
+    roles: &[String],
+    tenant: Option<&str>,
+    question: &str,
+) -> Result<Vec<Fact>, String> {
     let ctx =
         crate::session::subject_of(&json!({"subject": subject, "roles": roles, "tenant": tenant}));
     // hybrid, as `recall` and `memory_search`: the question's embedding
@@ -317,9 +327,7 @@ pub(crate) fn retrieve_fallback(
         k: MAX_FACTS * 4,
         fusion: crate::helpers::parse_fusion(&json!({})),
     });
-    let Ok(hits) = hits else {
-        return Vec::new();
-    };
+    let hits = hits.map_err(|_| "AikoQL could not retrieve document evidence".to_string())?;
     let mut rows: Vec<serde_json::Value> = hits
         .iter()
         .filter(|h| h.score > 0.0)
@@ -329,7 +337,7 @@ pub(crate) fn retrieve_fallback(
         .map(context_row)
         .collect();
     prepare_document_rows(k, &ctx, &mut rows);
-    facts_from_rows(&json!(rows), question)
+    Ok(facts_from_rows(&json!(rows), question))
 }
 
 fn prepare_document_rows(k: &Kernel, subject: &crate::Subject, rows: &mut Vec<serde_json::Value>) {

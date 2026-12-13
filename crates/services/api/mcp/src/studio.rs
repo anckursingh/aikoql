@@ -675,8 +675,8 @@ td a:hover { text-decoration: underline; }
       <div class="panel" id="panel-ask">
         <div class="card" style="margin-bottom:12px;">
           <h3>Ask</h3>
-          <p style="font-size:11px;color:var(--muted);">Ask a question about your knowledge. The answer is written by the configured model from facts the server retrieves for the selected tenant, and is refused when those facts do not support it.</p>
-          <div id="ask-disabled" style="display:none;font-size:12px;color:var(--orange);" role="status">No chat model is connected.</div>
+          <p style="font-size:11px;color:var(--muted);">Ask for AikoQL query results or find supporting document excerpts.</p>
+          <div id="ask-disabled" style="display:none;font-size:12px;color:var(--orange);" role="status">No model is connected. Document evidence is available.</div>
           <div id="ask-model" style="font-size:11px;color:var(--muted);"></div>
         </div>
         <div class="card" id="chat-connect-panel" style="display:none;margin-bottom:12px;">
@@ -708,6 +708,7 @@ td a:hover { text-decoration: underline; }
         </div>
         <div class="card" id="ask-form" style="margin-bottom:12px;">
           <label style="font-size:11px;color:var(--muted);">Tenant <select id="ask-tenant"><option value="">All tenants</option></select></label>
+          <label style="font-size:11px;color:var(--muted);"><input type="checkbox" id="ask-evidence-only" /> Find document evidence only</label>
           <textarea id="ask-question" rows="3" maxlength="2000" placeholder="Ask a question… (Ctrl/Cmd+Enter to send)" style="width:100%;margin-top:8px;padding:8px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:5px;font-size:12px;box-sizing:border-box;"></textarea>
           <div style="margin-top:8px;"><button class="btn btn-pri btn-sm" id="ask-submit" data-click="askQuestion">Ask</button></div>
         </div>

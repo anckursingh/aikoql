@@ -46,10 +46,27 @@ Base: `origin/main` at `87412f4d` (2026-12-12), working branch
 - Successful previews include an AC-035 versioned provider manifest describing
   schemas, the configured model/protocol, supported grammar, data handling, and
   resource limits. Endpoint URLs and credential names are excluded.
-- Execute mode, clarification/conversation state, and natural-language answer
-  synthesis fail closed until execution evidence, state binding, and citation
-  validation are implemented. Generated KOQL must include a positive row limit;
-  the server defaults to 1,000 rows and accepts a lower request cap.
+- REST supports bounded execution of a single-source read with a positive
+  LIMIT. Studio renders database rows and host-built evidence without answer
+  synthesis. The request is reauthorized after generation and the execution
+  result is fenced against changes to the journal head and authorization.
+  MCP remains preview-only. Clarification state and model answer synthesis
+  remain gated.
+
+### Existing RAG comparison and its application to Ask
+
+The Wave 3.1 comparison rerun for this slice recovered 252/296 evidence units
+with AikoQL, 191 with Graph-RAG, and 181 with RAG. The checked-in report
+recorded 253 for AikoQL. Provenance was 18/20 vs 3/20
+vs 3/20, and multi-hop was 24/26 vs 15/26 vs 14/26. See
+[methodology](../benchmarks/methodology.md) and [results](../benchmarks/wins.md).
+Simple lookup tied at 28/28; semantic probes were weak across all three
+treatments at 4/22, 3/22, and 0/22 respectively. On that rerun the
+mechanical evidence stage took about 16, 10, and 4 ms at p50.
+The benchmark compares evidence selection on a fixed corpus. It does not
+measure Studio answer completeness, PDF extraction coverage, or the new
+query execution boundary. The product uses the same compiler for an evidence
+view; structured questions instead return authorized database rows directly.
 
 ## Traceability and evidence
 
@@ -75,7 +92,7 @@ Base: `origin/main` at `87412f4d` (2026-12-12), working branch
 | AC-047 (partial: server row cap) | `contracts::MAX_ROWS`, `validate_row_limit`, `generation_prompt` | `ac047_server_row_budget_is_enforced_with_or_without_request_limit`; request schema bounds explicit `max_rows` to 1,000 |
 | AC-043/048/049/052 | `preview_request`, `preflight_query`, `build_explain` | `ac048_preview_uses_model_and_preflight_without_exposing_rows`; existing `http::explain_endpoint` is compile/plan only |
 | AC-013 (REST), AC-012 (MCP) | REST `scoped()` and MCP session injection / tool validation | `intelligence_rest_requires_auth_and_rejects_forged_identity`; `intelligence_query_contract_rejects_client_supplied_identity` |
-| Preview-only safety | REST and MCP entry points | `intelligence_rest_refuses_execute_until_governance_gates_are_complete`; `intelligence_query` schema advertises preview only |
+| Preview isolation and bounded execution | REST and MCP entry points | `ac048_preview_uses_model_and_preflight_without_exposing_rows`; `execute_returns_database_rows_and_evidence_without_model_synthesis`; MCP advertises preview only |
 
 Verification across this slice: the latest full package test run passed 882
 tests with one ignored (`cargo test -p aikoql --bin aikoql`). Focused tests
@@ -96,12 +113,11 @@ The package-wide baseline and its existing local embedding-model failure are rec
 
 ## Open work before the coder pack is complete
 
-This is an internal preview slice, not beta-ready execution. Remaining pack
-requirements include: the remaining AC-044 provenance/source reference matrix once those query features are advertised (SOURCE currently fails closed before visibility resolution); AC-037 provider cancellation; AC-047 execution deadlines and cost/resource budgets (provider generation already has a configured timeout and bounded response; execution limits remain gated while execution is unavailable, and traversal depth remains gated while traversal is unsupported); execution-boundary drift checks; clarification tokens
+This is a constrained execution slice, not full beta coverage. Remaining pack
+requirements include: the remaining AC-044 provenance/source reference matrix once those query features are advertised (SOURCE currently fails closed before visibility resolution); AC-037 provider cancellation; execution estimates for larger and multi-source plans, fully interruptible reads, and aggregate evidence; clarification tokens
 bound to caller/tenant/ontology/expiry; feature-by-feature grammar
 capability verification;
-governed execution with repeated
-authorization; evidence envelopes and claim/citation validation; complete
+model synthesis and claim/citation validation; complete
 execution/denial audit schema and telemetry; model-behavior prompt-injection
 evaluation corpus; SDK
 clients; benchmark holdout and scorecard; deployment profile, rollback, and

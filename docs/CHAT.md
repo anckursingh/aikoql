@@ -1,4 +1,15 @@
-# Ask — grounded chat over your knowledge
+# Ask — query results and document evidence
+
+Studio Ask uses `POST /api/v1/intelligence/ask`. With an active ontology and
+a configured model, the model proposes a query from the question and
+caller-visible schema. AikoQL validates and executes the read, then Studio
+renders the returned records and source links. The model does not receive the
+result rows. If the model reports an unsupported intent, or there is no active
+ontology or model, Ask shows caller-visible excerpts ranked by
+`compile_context`. Select **Find document evidence only** to use that path
+directly. Excerpts are evidence, not an exhaustive list or a model answer.
+
+The section below describes the separate, legacy chat API.
 
 `POST /api/v1/chat` and the Studio **Ask** panel answer a question from the
 knowledge in your database, using any OpenAI-compatible model endpoint, and

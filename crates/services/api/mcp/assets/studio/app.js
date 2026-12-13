@@ -2798,7 +2798,7 @@ async function importSource(name) {
     out.innerHTML = '<div class="card" style="border-color:var(--red);">'+esc(e.message)+'</div>';
   }
 }
-// Panel: Ask (grounded answers; POST /api/v1/chat)
+// Panel: Ask (AikoQL records and document evidence)
 // ═══════════════════════════════════════════
 async function loadAskPanel() {
   const off = document.getElementById('ask-disabled'), form = document.getElementById('ask-form'), model = document.getElementById('ask-model');
@@ -2808,7 +2808,7 @@ async function loadAskPanel() {
     currentRoles = Array.isArray(me.roles) ? me.roles : [];
     const st = (await api('/api/v1/chat/status')).data;
     off.style.display = st.enabled ? 'none' : '';
-    form.style.display = st.enabled ? '' : 'none';
+    form.style.display = '';
     model.textContent = st.enabled ? 'Provider: ' + st.provider + ' · Model: ' + st.model + (st.reachable === false ? ' — endpoint not reachable' : '') : '';
     connectPanel.style.display = currentRoles.includes('admin') ? '' : 'none';
     if (currentRoles.includes('admin')) {
@@ -2917,16 +2917,25 @@ async function disconnectChatModel() {
   }
 }
 function renderAskResult(r) {
-  const ok = r.grounded && !r.refused;
-  return '<div class="card" id="ask-answer">'
-    + '<span class="badge '+esc(ok ? 'badge-green' : 'badge-orange')+'">'+esc(ok ? 'grounded' : 'refused')+'</span>'
-    + '<div style="margin-top:8px;white-space:pre-wrap;">'+esc(r.answer)+'</div>'
-    + '<details style="margin-top:10px;font-size:11px;"><summary style="cursor:pointer;color:var(--muted);">How I answered</summary>'
-    + '<div style="margin-top:6px;">Query: <code>'+esc(r.query || 'none (the model gave no usable query)')+'</code></div>'
-    + '<div>Facts from: '+esc(r.context_source)+' · model '+esc(r.model)+' · '+esc(r.ms)+' ms · '+esc((r.retrieved || []).length)+' fact(s)</div>'
-    + '<table style="margin-top:6px;font-size:11px;border-collapse:collapse;">'
-    + (r.retrieved || []).map((koid, i) => '<tr><td class="mono" style="padding:2px 8px 2px 0;"><a href="#" data-koid="'+esc(koid)+'" data-click="openInInspector" style="color:var(--accent);">'+esc(koid.substring(0, 16))+'...</a></td><td>'+esc((r.statements || [])[i])+'</td></tr>').join('')
-    + '</table></details></div>';
+  if (r.status !== 'completed') {
+    return '<div class="card" id="ask-answer">'+esc(r.error?.message || 'No result was produced.')+'</div>';
+  }
+  const isQuery = r.execution.kind === 'database_rows';
+  const entries = isQuery ? r.execution.rows : r.evidence;
+  const cell = value => value == null ? '' : typeof value === 'object' ? JSON.stringify(value) : String(value);
+  const table = entries.length ? '<table class="data-table"><thead><tr><th>Result</th><th>Source</th></tr></thead><tbody>'
+    + entries.map(row => '<tr>'
+      + '<td>'+Object.entries(row.properties).map(([name, value]) =>
+        '<div>'+esc(isQuery ? name + ': ' : '')+esc(cell(value))+'</div>').join('')+'</td>'
+      + '<td class="mono"><a href="#" data-koid="'+esc(row.koid)+'" data-click="openInInspector">'+esc(row.koid.substring(0, 16))+'…</a></td></tr>').join('')
+    + '</tbody></table>' : '<p>'+esc(isQuery ? 'Query returned no records.' : 'No relevant evidence was found.')+'</p>';
+  const query = r.generated_query?.query;
+  return '<div class="card" id="ask-answer"><h4>'+esc(isQuery ? 'AikoQL query results' : 'Document evidence')+'</h4>'
+    + (r.execution.limit_reached ? '<p>Row limit reached. Narrow the question to see a smaller result.</p>' : '')
+    + (r.execution.partial ? '<p>Access policy limited the visible result.</p>' : '')
+    + (r.execution.trimmed ? '<p>Evidence excerpts were limited to the context budget.</p>' : '')
+    + (r.warnings || []).map(w => '<p>'+esc(w.message)+'</p>').join('')
+    + table + (query ? '<details><summary>Query</summary><code>'+esc(query)+'</code></details>' : '') + '</div>';
 }
 async function askQuestion() {
   const box = document.getElementById('ask-question'), btn = document.getElementById('ask-submit'), out = document.getElementById('ask-result');
@@ -2937,7 +2946,8 @@ async function askQuestion() {
   btn.disabled = true;
   out.innerHTML = '<div class="loading">Thinking...</div>';
   try {
-    const r = (await apiPost('/api/v1/chat', tenant ? {question, tenant} : {question})).data;
+    const evidence_only = document.getElementById('ask-evidence-only').checked;
+    const r = (await apiPost('/api/v1/intelligence/ask', tenant ? {question, tenant, evidence_only} : {question, evidence_only})).data;
     out.innerHTML = renderAskResult(r);
   } catch (e) {
     const msg = e.message === 'Failed to fetch' ? 'Could not reach the server.' : e.message;

@@ -2142,6 +2142,18 @@ impl Db {
     /// heads below it are skipped, so a tail read costs O(tail), not
     /// O(prefix) — the kernel's journal replay depends on it (sf001).
     pub fn scan_from(&self, prefix: &[u8], start: &[u8]) -> Result<Vec<ScanRow>, FormatError> {
+        self.scan_from_limit(prefix, start, usize::MAX)
+    }
+
+    pub fn scan_from_limit(
+        &self,
+        prefix: &[u8],
+        start: &[u8],
+        limit: usize,
+    ) -> Result<Vec<ScanRow>, FormatError> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
         let start = start.max(prefix);
         let end = prefix_end(prefix);
         // SE2-M12 — a k-way merge over the layer streams, oldest first
@@ -2212,13 +2224,16 @@ impl Db {
                     win_v = v;
                 }
             }
+            if let Some(v) = win_v {
+                out.push((k, v));
+                if out.len() == limit {
+                    break;
+                }
+            }
             for &i in &run {
                 if let Some((nk, nv)) = streams[i].next()? {
                     heap.push((Reverse(nk), i, nv));
                 }
-            }
-            if let Some(v) = win_v {
-                out.push((k, v));
             }
         }
         Ok(out)
