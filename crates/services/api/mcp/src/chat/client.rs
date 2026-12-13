@@ -303,6 +303,23 @@ mod tests {
     }
 
     #[test]
+    fn provider_error_is_not_retried() {
+        let (url, seen) = spawn_stub_server(vec![
+            StubResponse::raw(500, "boom"),
+            StubResponse::ok("must not be requested"),
+        ]);
+        assert_eq!(
+            HttpModel::new(cfg(&url)).generate("p").unwrap_err(),
+            "model returned HTTP 500"
+        );
+        assert_eq!(
+            seen.lock().unwrap().len(),
+            1,
+            "provider call is not retried"
+        );
+    }
+
+    #[test]
     fn non_json_body_is_reported() {
         let (url, _) = spawn_stub_server(vec![StubResponse::raw(200, "<html>")]);
         assert_eq!(

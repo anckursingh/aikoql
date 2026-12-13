@@ -62,7 +62,8 @@ Base: `origin/main` at `87412f4d` (2026-12-12), working branch
 | AC-033 | `preflight_query`, `validate_row_limit` | `ac033_confidence_cannot_bypass_policy_or_row_budget` |
 | AC-035 (provider manifest) | `intelligence/manifest.rs`, response schema | `ac035_manifest_is_versioned_complete_and_contains_no_provider_secrets` |
 | AC-083 (generation concurrency bound) | `GenerationGate` | `ac083_generation_gate_caps_parallel_calls_and_releases_on_drop`; existing REST and MCP per-principal rate limiters remain active |
-| AC-032/034/037 | `intelligence.rs`, existing `chat/client.rs` | `ac048_preview_uses_model_and_preflight_without_exposing_rows`; existing `chat::client` timeout/body-bound tests |
+| AC-032/034 | `intelligence.rs`, existing `chat/client.rs` | `ac048_preview_uses_model_and_preflight_without_exposing_rows`; existing `chat::client` tests |
+| AC-037 (partial: timeout, response bounds, safe errors and no retry after HTTP 500; caller cancellation open) | `chat/client.rs` | `slow_server_times_out`; `oversized_body_is_rejected`; `http_500_is_reported`; `provider_error_is_not_retried` |
 | AC-040/041/042 | `validate_read_query` | `ac040_accepts_one_complete_match_statement`; `ac041_rejects_every_non_read_statement_before_dispatch`; `ac042_rejects_trailing_tokens_and_second_statements` |
 | AC-044 (partial: mapped source/property aliases and relationship target visibility) | `context::validate_visible_references`, `context::build_context`, `validate_advertised_features` | `ac044_mapped_physical_source_and_property_resolve_to_visible_class`; `ac044_relationship_target_must_be_caller_visible`; `ac044_unsupported_source_refusal_does_not_echo_identifier` (mapped and unknown identifiers get the same generic refusal before source visibility resolution); safe unknown/hidden class/property identifier refusal tests |
 | AC-045 | `preflight_query`, `semantic_query::compile`, `semantic_query::check_known` | `ac045_preflight_uses_authenticated_tenant_and_roles` |
@@ -75,7 +76,7 @@ Base: `origin/main` at `87412f4d` (2026-12-12), working branch
 Verification across this slice: the latest full package test run passed 878
 tests with one ignored (`cargo test -p aikoql --bin aikoql`). Later AC-031 (1),
 AC-033 (1), AC-044 (5), AC-045 (1), AC-046 (2), AC-047 (1), AC-048 (1),
-AC-035 (1), and AC-081 (1) focused tests passed. Package clippy (`cargo clippy
+AC-035 (1), AC-037 (1), and AC-081 (1) focused tests passed. Package clippy (`cargo clippy
 -p aikoql --all-targets -- -D warnings`), formatting, and `git diff --check`
 passed after the corresponding changes. Architecture
 hygiene, skip-drift, test-environment hygiene, shuffle wiring, and
