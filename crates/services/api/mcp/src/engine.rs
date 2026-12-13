@@ -1534,12 +1534,20 @@ mod tests {
 
     /// A Windows temp path in the config: the fixtures write the path into TOML, and a raw
     /// backslash there reads as an escape start (kr008 on the Windows runner). The write escapes
-    /// them, so the config loads on any platform.
+    /// them, so the config loads on any platform. On Windows the path is a real temp dir (the
+    /// fixture writes the TOML there); elsewhere a Windows-shaped path stands in, so the escape
+    /// is pinned on every platform.
     #[test]
     fn kr023_a_windows_temp_path_loads_through_the_config_loader() {
-        let dir = "C:\\Users\\runner\\AppData\\Local\\Temp\\aikoql_mcp_backend_kr023";
+        #[cfg(windows)]
+        let dir = std::env::temp_dir()
+            .join("aikoql_mcp_backend_kr023")
+            .display()
+            .to_string();
+        #[cfg(not(windows))]
+        let dir = "C:\\Users\\runner\\AppData\\Local\\Temp\\aikoql_mcp_backend_kr023".to_string();
         // no key file: the config loader reads the path, it does not open it
-        let enc = loaded_enc(dir, true);
+        let enc = loaded_enc(&dir, true);
         assert!(enc.enabled);
         assert!(
             !enc.legacy_decrypt.is_empty(),
