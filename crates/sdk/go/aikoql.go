@@ -354,7 +354,11 @@ func (e *rpcError) mcpError() *McpError {
 func protocolNumber(raw json.RawMessage) (int, bool) {
 	const maxSafe = 1<<53 - 1
 	n, err := strconv.ParseInt(string(raw), 10, 64)
-	return int(n), err == nil && n >= -maxSafe && n <= maxSafe
+	// range-gated before the narrowing, so the conversion cannot truncate on a 32-bit int
+	if err != nil || n < -maxSafe || n > maxSafe {
+		return 0, false
+	}
+	return int(n), true
 }
 
 // maxFrame is the §19 cap: an unterminated line past it is refused before
