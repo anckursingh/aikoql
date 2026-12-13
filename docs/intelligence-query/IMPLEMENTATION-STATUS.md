@@ -16,15 +16,18 @@ Base: `origin/main` at `87412f4d` (2026-12-12), working branch
   classes are omitted in stable order and the exact omitted count is included
   in the hashed model context; required grammar and ontology metadata are
   retained or the request fails closed.
-- The model adapter receives constrained JSON context and user text marked as
-  untrusted. Fixed generation constraints follow the JSON-encoded question so
-  the prompt retains its fixed constraints after user data. Its output
+- The model adapter receives fixed query-generation rules in a system message
+  and caller-visible schema plus the question in a JSON-encoded user message.
+  The Intelligence provider request also asks for JSON mode. Its output
   is parsed against the pack's strict generated-query contract (intent,
   nullable query and clarification, bounded confidence and
   optional filter/temporal/aggregation metadata). Read, ambiguous and
   unsupported states are mutually exclusive. Ambiguous and unsupported output
   returns a structured refusal until clarification state or broader intent
-  handling is implemented. The existing OpenAI-compatible `[chat]` adapter
+  handling is implemented. Intent identifiers are checked against the pinned
+  caller-visible schema, model-written summaries are replaced with a fixed
+  server summary, and refused responses omit model-written intent and
+  clarification text. The existing OpenAI-compatible `[chat]` adapter
   can target an Ollama-compatible local endpoint by configuration.
 - Query generation uses a process-wide four-call concurrency gate. Each
   provider call releases its slot on success, provider error, or panic unwind;
@@ -58,7 +61,7 @@ Base: `origin/main` at `87412f4d` (2026-12-12), working branch
 | AC-025 (preview generation drift) | `ensure_context_current` | `ac025_preview_refuses_when_visible_policy_changes_during_generation`; `ac025_context_snapshot_refuses_a_newer_ontology_version` |
 | AC-030 (generated output schema/state exclusivity) | `intelligence.rs` | `ac030_generated_output_contract_requires_one_validated_state`; `ac030_ambiguous_generation_returns_a_contract_refusal_without_state_binding` |
 | AC-031 | strict `GeneratedQuery` and `GeneratedIntent` deserialization | `ac031_generated_output_rejects_identity_policy_credentials_and_evidence` |
-| AC-081 (partial: prompt boundary) | `generation_prompt` | `ac081_prompt_keeps_injection_shaped_question_inside_data_boundary` (four injection patterns; validates JSON encoding and fixed-rule ordering, not model behavior) |
+| AC-081 (partial: message boundary and host-side disclosure checks) | `generation_prompt`, `chat/client.rs`, `validate_intent_against_context`, `response_json` | `ac081_prompt_separates_fixed_rules_from_untrusted_data`; `system_instructions_are_sent_as_a_separate_message`; `ac081_refused_output_cannot_disclose_unadvertised_schema_identifiers`; fixed instructions and JSON mode are structurally separated, host checks caller-visible identifiers, and refusals suppress model-written prose. On 2026-12-13, Hugging Face Inference Providers (`microsoft/phi-4:deepinfra`) returned valid unsupported states for three hostile prompts and malformed clarification JSON for the quote/newline case; strict host deserialization rejects the malformed contract. The four-call run cost $0.00011011. The local `aikoql-qwen-lora:latest` also failed all four ad hoc injection cases. Model-behavior evaluation remains open. |
 | AC-082 (partial: provider credential separation) | `chat/client.rs`, `intelligence/manifest.rs` | `sends_bearer_key_from_env_var_only_when_configured` asserts the configured credential is in the Authorization header and absent from the request body; `provider_error_does_not_echo_upstream_body_or_credential`; `ac035_manifest_is_versioned_complete_and_contains_no_provider_secrets` |
 | AC-033 | `preflight_query`, `validate_row_limit` | `ac033_confidence_cannot_bypass_policy_or_row_budget` |
 | AC-035 (provider manifest) | `intelligence/manifest.rs`, response schema | `ac035_manifest_is_versioned_complete_and_contains_no_provider_secrets` |
@@ -74,10 +77,12 @@ Base: `origin/main` at `87412f4d` (2026-12-12), working branch
 | AC-013 (REST), AC-012 (MCP) | REST `scoped()` and MCP session injection / tool validation | `intelligence_rest_requires_auth_and_rejects_forged_identity`; `intelligence_query_contract_rejects_client_supplied_identity` |
 | Preview-only safety | REST and MCP entry points | `intelligence_rest_refuses_execute_until_governance_gates_are_complete`; `intelligence_query` schema advertises preview only |
 
-Verification across this slice: the latest full package test run passed 878
-tests with one ignored (`cargo test -p aikoql --bin aikoql`). Later AC-031 (1),
-AC-033 (1), AC-044 (5), AC-045 (1), AC-046 (2), AC-047 (1), AC-048 (1),
-AC-035 (1), AC-037 (1), AC-081 (1), and AC-082 (2) focused tests passed. Package clippy (`cargo clippy
+Verification across this slice: the latest full package test run passed 882
+tests with one ignored (`cargo test -p aikoql --bin aikoql`). Focused tests
+for the AC-081 message boundary and disclosure checks, AC-030 refusal handling,
+and AC-048 preview path passed. Later AC-031 (1), AC-033 (1), AC-044 (5),
+AC-045 (1), AC-046 (2), AC-047 (1), AC-048 (1), AC-035 (1), AC-037 (1),
+AC-081 (1), and AC-082 (2) focused tests passed. Package clippy (`cargo clippy
 -p aikoql --all-targets -- -D warnings`), formatting, and `git diff --check`
 passed after the corresponding changes. Architecture
 hygiene, skip-drift, test-environment hygiene, shuffle wiring, and

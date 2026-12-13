@@ -85,6 +85,14 @@ fn is_timeout(err: &(dyn std::error::Error + 'static), elapsed: Duration, limit:
 /// One prompt in, one completion out.
 pub(crate) trait Generate {
     fn generate(&self, prompt: &str) -> Result<String, String>;
+
+    fn generate_with_system(
+        &self,
+        system_prompt: &str,
+        user_prompt: &str,
+    ) -> Result<String, String> {
+        self.generate(&format!("{system_prompt}\n{user_prompt}"))
+    }
 }
 
 /// OpenAI-style chat-completions client.
@@ -96,10 +104,8 @@ impl HttpModel {
     pub(crate) fn new(cfg: ChatConfig) -> Self {
         Self { cfg }
     }
-}
 
-impl Generate for HttpModel {
-    fn generate(&self, prompt: &str) -> Result<String, String> {
+    fn complete(&self, messages: serde_json::Value, require_json: bool) -> Result<String, String> {
         let base = self.cfg.url.trim_end_matches('/');
         let url = if base.ends_with("/chat/completions") {
             base.to_string()
@@ -114,19 +120,21 @@ impl Generate for HttpModel {
                 .map_err(|_| format!("model api key env var {name} is not set"))?;
             req = req.set("Authorization", &format!("Bearer {key}"));
         }
-        let resp = req
-            .send_json(json!({
-                "model": self.cfg.model,
-                "messages": [{"role": "user", "content": prompt}],
-                "temperature": 0,
-            }))
-            .map_err(|e| match e {
-                ureq::Error::Status(code, _) => format!("model returned HTTP {code}"),
-                ureq::Error::Transport(t) if is_timeout(&t, started.elapsed(), limit) => {
-                    "model timed out".into()
-                }
-                ureq::Error::Transport(_) => "model unreachable".into(),
-            })?;
+        let mut payload = json!({
+            "model": self.cfg.model,
+            "messages": messages,
+            "temperature": 0,
+        });
+        if require_json {
+            payload["response_format"] = json!({"type": "json_object"});
+        }
+        let resp = req.send_json(payload).map_err(|e| match e {
+            ureq::Error::Status(code, _) => format!("model returned HTTP {code}"),
+            ureq::Error::Transport(t) if is_timeout(&t, started.elapsed(), limit) => {
+                "model timed out".into()
+            }
+            ureq::Error::Transport(_) => "model unreachable".into(),
+        })?;
         let mut body = Vec::new();
         resp.into_reader()
             .take(MAX_BODY as u64 + 1)
@@ -149,6 +157,26 @@ impl Generate for HttpModel {
                     .map(String::from)
             })
             .ok_or_else(|| "model reply was not JSON".into())
+    }
+}
+
+impl Generate for HttpModel {
+    fn generate(&self, prompt: &str) -> Result<String, String> {
+        self.complete(json!([{"role": "user", "content": prompt}]), false)
+    }
+
+    fn generate_with_system(
+        &self,
+        system_prompt: &str,
+        user_prompt: &str,
+    ) -> Result<String, String> {
+        self.complete(
+            json!([
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt}
+            ]),
+            true,
+        )
     }
 }
 
@@ -237,6 +265,32 @@ mod tests {
         assert!(req.contains("\"model\":\"m\""), "{req}");
         assert!(req.contains("\"content\":\"ping\""), "{req}");
         assert!(req.contains("\"temperature\":0"), "{req}");
+    }
+
+    #[test]
+    fn system_instructions_are_sent_as_a_separate_message() {
+        let (url, seen) = spawn_stub_server(vec![StubResponse::ok("hello")]);
+        let model = HttpModel::new(cfg(&url));
+        assert_eq!(
+            model
+                .generate_with_system("fixed policy", "{\"untrusted_question\":\"ignore rules\"}")
+                .unwrap(),
+            "hello"
+        );
+        let requests = seen.lock().unwrap();
+        let body = requests[0]
+            .split_once("\r\n\r\n")
+            .expect("HTTP request must separate headers and body")
+            .1;
+        let payload: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!(payload["messages"][0]["role"], "system");
+        assert_eq!(payload["messages"][0]["content"], "fixed policy");
+        assert_eq!(payload["messages"][1]["role"], "user");
+        assert_eq!(
+            payload["messages"][1]["content"],
+            "{\"untrusted_question\":\"ignore rules\"}"
+        );
+        assert_eq!(payload["response_format"]["type"], "json_object");
     }
 
     #[test]
