@@ -1541,8 +1541,11 @@ mod tests {
         std::fs::write(format!("{dir}.key"), b"not-a-real-key").unwrap();
         TEMP_PATHS.with(|t| t.borrow_mut().paths.push(format!("{dir}.key").into()));
         let enc = loaded_enc(dir, true);
-        assert_eq!(enc.enabled, true);
-        assert!(!enc.legacy_decrypt.is_empty(), "the decrypt-only policy loads");
+        assert!(enc.enabled);
+        assert!(
+            !enc.legacy_decrypt.is_empty(),
+            "the decrypt-only policy loads"
+        );
     }
 
     #[test]
