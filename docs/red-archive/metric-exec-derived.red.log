@@ -1,0 +1,67 @@
+
+running 30 tests
+.. 2/30
+a_column_hidden_in_any_part_refuses_the_derived_metric --- FAILED
+. 4/30
+a_derived_metric_combines_its_parts_per_group --- FAILED
+a_plan_whose_part_changed_since_planning_is_refused --- FAILED
+. 7/30
+a_part_missing_from_a_group_takes_its_own_on_empty --- FAILED
+a_zero_divisor_gives_null_never_an_error --- FAILED
+.... 13/30
+every_part_reads_one_snapshot_and_a_write_during_the_query_is_not_seen --- FAILED
+every_part_draws_on_one_rows_budget --- FAILED
+...............
+failures:
+
+---- a_column_hidden_in_any_part_refuses_the_derived_metric stdout ----
+
+thread 'a_column_hidden_in_any_part_refuses_the_derived_metric' (41845002) panicked at crates/kernel/tests/metric_exec.rs:843:5:
+assertion failed: matches!(exec(&k, &ask("aov", &[])), Err(ExecError::Refused(_)))
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- a_derived_metric_combines_its_parts_per_group stdout ----
+
+thread 'a_derived_metric_combines_its_parts_per_group' (41845003) panicked at crates/kernel/tests/metric_exec.rs:390:40:
+called `Result::unwrap()` on an `Err` value: Unsupported("a derived metric")
+
+---- a_plan_whose_part_changed_since_planning_is_refused stdout ----
+
+thread 'a_plan_whose_part_changed_since_planning_is_refused' (41845005) panicked at crates/kernel/tests/metric_exec.rs:860:5:
+assertion failed: matches!(run(&k, &alice(), None, &d, &p, &Context::default()),
+    Err(ExecError::Invalid(_)))
+
+---- a_part_missing_from_a_group_takes_its_own_on_empty stdout ----
+
+thread 'a_part_missing_from_a_group_takes_its_own_on_empty' (41845004) panicked at crates/kernel/tests/metric_exec.rs:793:6:
+called `Result::unwrap()` on an `Err` value: Unsupported("a derived metric")
+
+---- a_zero_divisor_gives_null_never_an_error stdout ----
+
+thread 'a_zero_divisor_gives_null_never_an_error' (41845011) panicked at crates/kernel/tests/metric_exec.rs:811:6:
+called `Result::unwrap()` on an `Err` value: Unsupported("a derived metric")
+
+---- every_part_reads_one_snapshot_and_a_write_during_the_query_is_not_seen stdout ----
+
+thread 'every_part_reads_one_snapshot_and_a_write_during_the_query_is_not_seen' (41845016) panicked at crates/kernel/tests/metric_exec.rs:948:6:
+called `Result::unwrap()` on an `Err` value: Unsupported("a derived metric")
+
+---- every_part_draws_on_one_rows_budget stdout ----
+
+thread 'every_part_draws_on_one_rows_budget' (41845015) panicked at crates/kernel/tests/metric_exec.rs:894:5:
+assertion failed: at(8).is_ok()
+
+
+failures:
+    a_column_hidden_in_any_part_refuses_the_derived_metric
+    a_derived_metric_combines_its_parts_per_group
+    a_part_missing_from_a_group_takes_its_own_on_empty
+    a_plan_whose_part_changed_since_planning_is_refused
+    a_zero_divisor_gives_null_never_an_error
+    every_part_draws_on_one_rows_budget
+    every_part_reads_one_snapshot_and_a_write_during_the_query_is_not_seen
+
+test result: FAILED. 23 passed; 7 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test metric_exec`
+EXIT=101

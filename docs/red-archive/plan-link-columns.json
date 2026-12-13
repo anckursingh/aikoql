@@ -1,0 +1,9 @@
+{
+  "id": "plan-link-columns",
+  "pre_fix_commit": "39e8d2d5",
+  "command": "bash -c CARGO_INCREMENTAL=0 cargo test -q -p aikoql-kernel --test metric_plan",
+  "captured_at": "2026-12-12T03:00:11Z",
+  "captured_head": "39e8d2d5fdb7f3482be0c881d01ff2858256d832",
+  "exit_code": 101,
+  "note": "GREEN (advisor review of C3): BasePlan.link_columns lists, per container, the stored columns each join matches on (LinkDef.column on every source container of the join, target_column on the container it points at); hidden() checks them with the read columns, so joining on a hidden property refuses (the PR 6 rule: a query may not join on it). The fuzz found that a class a route only passes through was missing from containers, so its link columns went unchecked; every joined class is now in containers (pinned in the fuzz). Kept as separate fields so link keys never become row properties."
+}

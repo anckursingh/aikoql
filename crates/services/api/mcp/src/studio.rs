@@ -536,6 +536,18 @@ td a:hover { text-decoration: underline; }
           <button class="btn btn-sm" data-click="checkOntology">Check</button>
           <div id="ontology-check" role="status" aria-live="polite"></div>
         </div>
+        <div class="card" id="ontology-ask">
+          <h3>Ask a metric</h3>
+          <p style="font-size:11px;color:var(--muted);margin-bottom:8px;">Answers one question over the published ontology, reading rows as you. A question it cannot answer says why, with every reason that applies; <b>Answerable?</b> decides that without reading a row.</p>
+          <label style="font-size:11px;color:var(--muted);">Metric <select id="metric-ask-metric" data-change="askMetricChanged" aria-label="Metric to ask"></select></label>
+          <label style="font-size:11px;color:var(--muted);">Group by <select id="metric-ask-group" multiple size="3" aria-label="Dimensions to group by"></select></label>
+          <label style="font-size:11px;color:var(--muted);">From <input id="metric-ask-from" type="date" aria-label="From date (inclusive)"></label>
+          <label style="font-size:11px;color:var(--muted);">To <input id="metric-ask-to" type="date" aria-label="To date (exclusive)"></label>
+          <label style="font-size:11px;color:var(--muted);">Grain <select id="metric-ask-grain" aria-label="Time grain"><option value="">none</option><option>day</option><option>week</option><option>month</option><option>quarter</option><option>year</option><option>hour</option></select></label>
+          <button class="btn btn-pri btn-sm" data-click="askMetric">Ask</button>
+          <button class="btn btn-sm" data-click="askAnswerable">Answerable?</button>
+          <div id="metric-ask-result" role="status" aria-live="polite"></div>
+        </div>
         <div class="card" id="ontology-governance">
           <h3>History</h3>
           <p style="font-size:11px;color:var(--muted);margin-bottom:8px;">Every save is a new revision, published with an impact report (what changed, how much, and which views, reports and agents it breaks) and the decision that made it. <b>Roll back</b> publishes an earlier revision's content as the next revision; no earlier revision changes.</p>
@@ -1374,6 +1386,73 @@ mod tests {
         assert!(body.contains("/api/v1/ontology"), "{body}");
         assert!(body.contains("expected_version"), "{body}");
         assert!(!body.contains("/api/v1/remember"), "{body}");
+    }
+
+    #[test]
+    fn every_element_id_on_the_page_is_unique() {
+        // getElementById returns the first match: a repeated id sends one panel's output into
+        // another's (the metric ask once wrote over the chat Ask panel's result)
+        let page = page_for_tests();
+        let mut seen = std::collections::BTreeSet::new();
+        let mut repeated = Vec::new();
+        for part in page.split(" id=\"").skip(1) {
+            let id = &part[..part.find('"').unwrap_or(0)];
+            if !seen.insert(id.to_string()) {
+                repeated.push(id.to_string());
+            }
+        }
+        assert!(repeated.is_empty(), "ids used more than once: {repeated:?}");
+    }
+
+    #[test]
+    fn ontology_panel_asks_a_metric_through_the_metric_routes() {
+        // one question over the published ontology: the published metrics, the dimensions the
+        // chosen one declares, a window and grain; Ask and Answerable? call the two routes
+        let page = page_for_tests();
+        for id in [
+            "id=\"metric-ask-metric\"",
+            "id=\"metric-ask-group\"",
+            "id=\"metric-ask-grain\"",
+            "id=\"metric-ask-result\"",
+        ] {
+            assert!(page.contains(id), "missing {id}");
+        }
+        for action in [
+            "askMetric: el => askMetric(false)",
+            "askAnswerable: el => askMetric(true)",
+            "askMetricChanged: el => askMetricChanged()",
+        ] {
+            assert!(page.contains(action), "no handler {action}");
+        }
+        let a = page.find("async function askMetric(").expect("askMetric");
+        let body = &page[a..a + 2000];
+        assert!(body.contains("/api/v1/metrics/query"), "{body}");
+        assert!(body.contains("/api/v1/metrics/answerable"), "{body}");
+        let a = page
+            .find("function fillAskMetrics(")
+            .expect("fillAskMetrics");
+        let body = &page[a..a + 600];
+        assert!(
+            body.contains("status === 'published'"),
+            "only published metrics: {body}"
+        );
+        // every outcome is shown: the answer with its provenance, or why not
+        let a = page.find("function renderAnswer(").expect("renderAnswer");
+        let body = &page[a..a + 3000];
+        for word in [
+            "answerable",
+            "refused",
+            "findings",
+            "provenance",
+            "snapshot",
+        ] {
+            assert!(body.contains(word), "{word}: {body}");
+        }
+        // the panel loader fills it
+        let a = page
+            .find("async function loadOntologyPanel(")
+            .expect("loader");
+        assert!(page[a..a + 9000].contains("fillAskMetrics(props)"));
     }
 
     #[test]

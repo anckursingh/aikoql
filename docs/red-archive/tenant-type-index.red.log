@@ -1,0 +1,77 @@
+
+running 9 tests
+. 1/9
+a_standby_without_the_tenant_index_refuses_rather_than_answer_empty --- FAILED
+a_join_target_in_another_tenant_or_missing_reads_no_object --- FAILED
+another_tenant_s_index_entries_are_never_examined --- FAILED
+a_store_without_the_tenant_index_is_backfilled_on_open --- FAILED
+an_index_budget_pages_under_the_deadline_and_cap_and_hands_on_the_rest --- FAILED
+a_backfill_killed_partway_finishes_on_the_next_open --- FAILED
+a_backup_from_before_the_backfill_refuses_until_reopened --- FAILED
+the_index_cap_counts_only_the_caller_s_entries --- FAILED
+
+failures:
+
+---- a_standby_without_the_tenant_index_refuses_rather_than_answer_empty stdout ----
+
+thread 'a_standby_without_the_tenant_index_refuses_rather_than_answer_empty' (47088074) panicked at crates/kernel/tests/metric_exec.rs:3432:62:
+called `Result::unwrap_err()` on an `Ok` value: Answer { groups: [GroupResult { key: [], value: Decimal(Decimal { m: 20000, s: 2 }), rows: 4, facts: 4, warnings: [] }], usage: Usage { rows_read: 4, bytes: 4381, groups: 1, max_group_rows: 4, rate_lookups: 0 }, provenance: Provenance { ontology: None, metrics: [("revenue", "cef8c9675ef5dcea67d85bb7e64271c59b46ac7c4722e51e52011ffc35b2c7ce")], snapshot: 655360031, tz_database: None, rate_rows: [] } }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- a_join_target_in_another_tenant_or_missing_reads_no_object stdout ----
+
+thread 'a_join_target_in_another_tenant_or_missing_reads_no_object' (47088073) panicked at crates/kernel/tests/metric_exec.rs:3402:5:
+assertion `left == right` failed: another tenant's target was read
+  left: 1
+ right: 0
+
+---- another_tenant_s_index_entries_are_never_examined stdout ----
+
+thread 'another_tenant_s_index_entries_are_never_examined' (47088078) panicked at crates/kernel/tests/metric_exec.rs:3031:9:
+assertion `left == right` failed: another tenant's entries were examined
+  left: 54
+ right: 4
+
+---- a_store_without_the_tenant_index_is_backfilled_on_open stdout ----
+
+thread 'a_store_without_the_tenant_index_is_backfilled_on_open' (47088075) panicked at crates/kernel/tests/metric_exec.rs:3414:5:
+no tenant index was written
+
+---- an_index_budget_pages_under_the_deadline_and_cap_and_hands_on_the_rest stdout ----
+
+thread 'an_index_budget_pages_under_the_deadline_and_cap_and_hands_on_the_rest' (47088077) panicked at crates/kernel/tests/metric_exec.rs:3158:5:
+assertion `left == right` failed: acme's four entries are spent, none of globex's
+  left: 5
+ right: 305
+
+---- a_backfill_killed_partway_finishes_on_the_next_open stdout ----
+
+thread 'a_backfill_killed_partway_finishes_on_the_next_open' (47088071) panicked at crates/kernel/tests/metric_exec.rs:3496:5:
+assertion failed: open_on(Spy::over(engine.clone(), 1)).is_err()
+
+---- a_backup_from_before_the_backfill_refuses_until_reopened stdout ----
+
+thread 'a_backup_from_before_the_backfill_refuses_until_reopened' (47088072) panicked at crates/kernel/tests/metric_exec.rs:3455:5:
+assertion failed: matches!(acme_revenue(&k, &["region"], &Context::default()),
+    Err(ExecError::Kernel(_)))
+
+---- the_index_cap_counts_only_the_caller_s_entries stdout ----
+
+thread 'the_index_cap_counts_only_the_caller_s_entries' (47088079) panicked at crates/kernel/tests/metric_exec.rs:3069:9:
+crowd 3000
+
+
+failures:
+    a_backfill_killed_partway_finishes_on_the_next_open
+    a_backup_from_before_the_backfill_refuses_until_reopened
+    a_join_target_in_another_tenant_or_missing_reads_no_object
+    a_standby_without_the_tenant_index_refuses_rather_than_answer_empty
+    a_store_without_the_tenant_index_is_backfilled_on_open
+    an_index_budget_pages_under_the_deadline_and_cap_and_hands_on_the_rest
+    another_tenant_s_index_entries_are_never_examined
+    the_index_cap_counts_only_the_caller_s_entries
+
+test result: FAILED. 1 passed; 8 failed; 0 ignored; 0 measured; 77 filtered out; finished in 0.18s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test metric_exec`
+EXIT=101

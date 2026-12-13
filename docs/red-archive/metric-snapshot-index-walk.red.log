@@ -1,0 +1,23 @@
+
+running 2 tests
+. 1/2
+a_type_change_after_the_snapshot_is_not_seen_even_after_an_index_rebuild --- FAILED
+
+failures:
+
+---- a_type_change_after_the_snapshot_is_not_seen_even_after_an_index_rebuild stdout ----
+
+thread 'a_type_change_after_the_snapshot_is_not_seen_even_after_an_index_rebuild' (46391098) panicked at crates/kernel/tests/metric_exec.rs:385:5:
+assertion `left == right` failed: the rebuild dropped an object the snapshot holds
+  left: [("", "200.00")]
+ right: [("", "207.00")]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    a_type_change_after_the_snapshot_is_not_seen_even_after_an_index_rebuild
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 74 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test metric_exec`
+EXIT=101

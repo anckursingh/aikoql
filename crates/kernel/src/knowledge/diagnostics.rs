@@ -211,6 +211,13 @@ pub const DIAGNOSTIC_CODES: &[DiagnosticCode] = &[
         remediation: "give each meaning its own text, scope the terms to different domains or locales, or prefer one alias per locale",
     },
     DiagnosticCode {
+        code: "ONT-STRUCT-011",
+        area: "STRUCT",
+        severity: Severity::Error,
+        summary: "a property's currency_property is not a Text property its class lists, the property is not a number, or it also has a fixed currency",
+        remediation: "point currency_property at a Text property of the same class holding each row's ISO 4217 code, on a numeric amount without a fixed currency",
+    },
+    DiagnosticCode {
         code: "ONT-METRIC-001",
         area: "METRIC",
         severity: Severity::Error,
@@ -295,6 +302,13 @@ pub const DIAGNOSTIC_CODES: &[DiagnosticCode] = &[
         remediation: "set on_empty to null for a text, boolean, date or timestamp metric",
     },
     DiagnosticCode {
+        code: "ONT-TYPE-012",
+        area: "TYPE",
+        severity: Severity::Error,
+        summary: "an amount whose currency varies by row is summed, averaged, ranged, compared or combined with another currency before a conversion",
+        remediation: "convert_currency each row first, then aggregate",
+    },
+    DiagnosticCode {
         code: "ONT-METRIC-002",
         area: "METRIC",
         severity: Severity::Warning,
@@ -307,6 +321,13 @@ pub const DIAGNOSTIC_CODES: &[DiagnosticCode] = &[
         severity: Severity::Error,
         summary: "a metric refers to itself through other metrics, or to a metric that does",
         remediation: "break the cycle so every metric rests on properties",
+    },
+    DiagnosticCode {
+        code: "ONT-GRAPH-003",
+        area: "GRAPH",
+        severity: Severity::Error,
+        summary: "a derived metric nests more than 64 metrics deep, or expands to more than 256 parts counting each use",
+        remediation: "flatten the metric: refer to fewer metrics, or to each shared part fewer times",
     },
     DiagnosticCode {
         code: "ONT-GRAPH-002",
@@ -349,6 +370,13 @@ pub const DIAGNOSTIC_CODES: &[DiagnosticCode] = &[
         severity: Severity::Error,
         summary: "a derived metric combines metrics of different grains",
         remediation: "combine metrics about the same thing, or restate one at the other's grain",
+    },
+    DiagnosticCode {
+        code: "ONT-METRIC-008",
+        area: "METRIC",
+        severity: Severity::Error,
+        summary: "a semi-additive metric over time has no time, or its entity is not a property of the one class in its grain",
+        remediation: "declare the metric's time, one class in its grain, and an entity property of that class",
     },
     DiagnosticCode {
         code: "ONT-MAP-001",
@@ -403,7 +431,7 @@ pub const DIAGNOSTIC_CODES: &[DiagnosticCode] = &[
         code: "ONT-REL-005",
         area: "REL",
         severity: Severity::Warning,
-        summary: "a one-to-one link's target column is not unique, so one row may link to several",
+        summary: "a one-to-one or many-to-one link's target column is not unique, so one row may link to several",
         remediation: "link by a unique column of the target, or declare the relationship one-to-many",
     },
     DiagnosticCode {

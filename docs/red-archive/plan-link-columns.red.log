@@ -1,0 +1,46 @@
+
+running 30 tests
+...... 6/30
+a_hidden_link_column_refuses_a_question_that_joins_on_it --- FAILED
+..................... 28/30
+plans_agree_with_a_brute_force_route_oracle --- FAILED
+.
+failures:
+
+---- a_hidden_link_column_refuses_a_question_that_joins_on_it stdout ----
+
+thread 'a_hidden_link_column_refuses_a_question_that_joins_on_it' (41659255) panicked at crates/kernel/tests/metric_plan.rs:661:30:
+no entry found for key
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- plans_agree_with_a_brute_force_route_oracle stdout ----
+proptest: FileFailurePersistence::SourceParallel set, but failed to find lib.rs or main.rs
+
+thread 'plans_agree_with_a_brute_force_route_oracle' (41659268) panicked at crates/kernel/tests/metric_plan.rs:799:1:
+Test failed: assertion failed: `(left == right)` 
+  left: `false`,
+ right: `true` at crates/kernel/tests/metric_plan.rs:860.
+minimal failing input: n = 3, raw = [
+    (
+        0,
+        1,
+        true,
+        false,
+    ),
+], picks = [
+    4,
+]
+	successes: 0
+	local rejects: 0
+	global rejects: 0
+
+
+
+failures:
+    a_hidden_link_column_refuses_a_question_that_joins_on_it
+    plans_agree_with_a_brute_force_route_oracle
+
+test result: FAILED. 28 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test metric_plan`
+EXIT=101

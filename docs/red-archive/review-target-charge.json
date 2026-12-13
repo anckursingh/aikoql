@@ -1,0 +1,9 @@
+{
+  "id": "review-target-charge",
+  "pre_fix_commit": "fad8849dff5f4d78c2ccde2fec9f9a9b0b2c0514",
+  "command": "bash -c cargo test -p aikoql-kernel --test metric_exec -- an_edge_into",
+  "captured_at": "2026-12-12T10:33:33Z",
+  "captured_head": "fad8849dff5f4d78c2ccde2fec9f9a9b0b2c0514",
+  "exit_code": 101,
+  "note": "GREEN: Reader::target charges the rows-read budget only when the edge target is found visible to the caller; an edge into another tenant's object, or to nothing, costs no budget"
+}

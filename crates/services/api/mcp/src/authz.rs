@@ -45,6 +45,8 @@ const READ_TOOLS: &[&str] = &[
     "list_reports",
     "list_views",
     "memory_search",
+    "metric_answerable",
+    "metric_query",
     "metrics",
     "ontology_history",
     "program_cache_stats",

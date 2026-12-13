@@ -1,0 +1,9 @@
+{
+  "id": "metric-exec-tenant-scope",
+  "pre_fix_commit": "9984d883",
+  "command": "bash -c CARGO_INCREMENTAL=0 cargo test -q -p aikoql-kernel --test metric_exec",
+  "captured_at": "2026-12-12T03:13:54Z",
+  "captured_head": "9984d8830fc5d8f0fea6504a34246bf8060978d4",
+  "exit_code": 101,
+  "note": "GREEN: run() no longer rewrites the caller's tenant; rows are read as the caller and the named tenant only narrows them (an unscoped non-admin gets nothing, an unscoped admin is narrowed to the tenant). The rows-read limit charges only rows the caller is shown, reading in chunks of 256. Date vs instant window bounds use parse_date, as the planner does. The instant-window test passed at RED and pins that path."
+}

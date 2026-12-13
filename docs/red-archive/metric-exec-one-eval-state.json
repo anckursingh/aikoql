@@ -1,0 +1,9 @@
+{
+  "id": "metric-exec-one-eval-state",
+  "pre_fix_commit": "b1855661",
+  "command": "bash -c CARGO_INCREMENTAL=0 cargo test -q -p aikoql-kernel --test metric_exec",
+  "captured_at": "2026-12-12T07:17:30Z",
+  "captured_head": "b18556611ea54591378d6efed72443d1061de3e4",
+  "exit_code": 101,
+  "note": "GREEN: metric_eval::Session holds one evaluator for a query part: its rate cache serves every row's filter and every group's sum; counted and warnings reset per group. Prepared::keeps/evaluate are thin wrappers. The executor runs each base part through one session and reports Usage.rate_lookups (rate-table searches). Mutation-checked: a fresh evaluator per row in the filter gives rate_lookups 3, not 5, and the test fails."
+}

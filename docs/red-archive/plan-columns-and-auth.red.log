@@ -1,0 +1,49 @@
+
+running 29 tests
+.... 4/29
+a_derived_metric_is_refused_when_any_part_reads_a_hidden_column --- FAILED
+. 6/29
+a_hidden_column_refuses_the_question_naming_the_class_not_the_column --- FAILED
+................ 23/29
+rate_tables_are_part_of_the_plan --- FAILED
+.. 26/29
+the_plan_names_each_stored_column_as_the_mapping_renames_it --- FAILED
+..
+failures:
+
+---- a_derived_metric_is_refused_when_any_part_reads_a_hidden_column stdout ----
+
+thread 'a_derived_metric_is_refused_when_any_part_reads_a_hidden_column' (41647841) panicked at crates/kernel/tests/metric_plan.rs:665:5:
+assertion `left == right` failed
+  left: 0
+ right: 1
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- a_hidden_column_refuses_the_question_naming_the_class_not_the_column stdout ----
+
+thread 'a_hidden_column_refuses_the_question_naming_the_class_not_the_column' (41647846) panicked at crates/kernel/tests/metric_plan.rs:640:9:
+assertion `left == right` failed: shop:customer.region: []
+  left: 0
+ right: 1
+
+---- rate_tables_are_part_of_the_plan stdout ----
+
+thread 'rate_tables_are_part_of_the_plan' (41647861) panicked at crates/kernel/tests/metric_plan.rs:617:16:
+no entry found for key
+
+---- the_plan_names_each_stored_column_as_the_mapping_renames_it stdout ----
+
+thread 'the_plan_names_each_stored_column_as_the_mapping_renames_it' (41647866) panicked at crates/kernel/tests/metric_plan.rs:606:20:
+no entry found for key
+
+
+failures:
+    a_derived_metric_is_refused_when_any_part_reads_a_hidden_column
+    a_hidden_column_refuses_the_question_naming_the_class_not_the_column
+    rate_tables_are_part_of_the_plan
+    the_plan_names_each_stored_column_as_the_mapping_renames_it
+
+test result: FAILED. 25 passed; 4 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test metric_plan`
+EXIT=101

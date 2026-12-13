@@ -51,6 +51,13 @@ const P_REL_IN: &[u8] = b"reli/";
 const P_TYPE: &[u8] = b"type/";
 const K_JOURNAL: &[u8] = b"meta/journal";
 const K_TYPE_INDEX: &[u8] = b"meta/type_index";
+/// The tenant-scoped type index: `ttype/` + tenant tag + type name + koid. A reader walks only
+/// its own tenant's entries, so what it examines never depends on another tenant's data.
+const P_TTYPE: &[u8] = b"ttype/";
+/// Written last by the tenant-index backfill; a read without it refuses (never answers empty).
+const K_TENANT_TYPE_INDEX: &[u8] = b"meta/tenant_type_index";
+/// Heads read and written per backfill batch: one page at a time, never the whole store.
+const BACKFILL_PAGE: usize = 256;
 /// AK-7: the journal seq of the newest legal erase. Replicated with the erase, so a standby knows to purge too.
 const K_ERASE_SEQ: &[u8] = b"meta/erase_seq";
 
@@ -162,6 +169,65 @@ fn type_key(type_name: &str, koid: &KOID) -> Vec<u8> {
     v.extend_from_slice(koid.as_bytes());
     v
 }
+/// A tenant's fixed-width tag: byte 0 for untenanted, else 1 and 16 bytes of the SHA-256 of the
+/// name. Tenant names are already plaintext keys (`__tenants/usage/<name>`), so a keyed hash would
+/// hide nothing; readers re-check the tenant, so a collision costs a read, never a leak.
+fn tenant_tag(tenant: Option<&str>) -> [u8; 17] {
+    use sha2::{Digest, Sha256};
+    let mut tag = [0u8; 17];
+    if let Some(t) = tenant {
+        tag[0] = 1;
+        let d = Sha256::new()
+            .chain_update(b"aikoql:ttype\0")
+            .chain_update(t.as_bytes())
+            .finalize();
+        tag[1..].copy_from_slice(&d[..16]);
+    }
+    tag
+}
+/// `ttype/` + tag + u32 length + type name: exact, so no other type's entries fall under it.
+fn ttype_prefix(tenant: Option<&str>, type_name: &str) -> Vec<u8> {
+    let mut v = Vec::with_capacity(P_TTYPE.len() + 17 + 4 + type_name.len() + KOID_LEN);
+    v.extend_from_slice(P_TTYPE);
+    v.extend_from_slice(&tenant_tag(tenant));
+    v.extend_from_slice(&(type_name.len() as u32).to_be_bytes());
+    v.extend_from_slice(type_name.as_bytes());
+    v
+}
+fn ttype_key(tenant: Option<&str>, type_name: &str, koid: &KOID) -> Vec<u8> {
+    let mut v = ttype_prefix(tenant, type_name);
+    v.extend_from_slice(koid.as_bytes());
+    v
+}
+fn page_koids(prefix: &[u8], rows: Vec<(Vec<u8>, Vec<u8>)>) -> TypePage {
+    let mut page = TypePage {
+        koids: Vec::with_capacity(rows.len()),
+        examined: rows.len(),
+        last: rows.last().map(|(k, _)| k.clone()),
+    };
+    for (k, _v) in rows {
+        // an entry of a type whose name extends this one ("T/x") is examined, not returned
+        if k.len() != prefix.len() + KOID_LEN {
+            continue;
+        }
+        let mut kb = [0u8; KOID_LEN];
+        kb.copy_from_slice(&k[prefix.len()..]);
+        page.koids.push(KOID(kb));
+    }
+    page
+}
+
+/// One page of a type index (`Repository::scan_type_page`).
+#[derive(Debug, Default)]
+pub struct TypePage {
+    /// The page's objects of the type, in index order.
+    pub koids: Vec<KOID>,
+    /// Index entries the page read, entries of other types under the prefix included.
+    pub examined: usize,
+    /// The cursor for the next page; none when the page is empty and the index ends.
+    pub last: Option<Vec<u8>>,
+}
+
 fn type_prefix(type_name: &str) -> Vec<u8> {
     let mut v = Vec::with_capacity(5 + type_name.len() + 1);
     v.extend_from_slice(P_TYPE);
@@ -447,8 +513,15 @@ impl KnowledgeRepository {
     // Type index (R9: scoped scans)
     // -----------------------------------------------------------------------
 
-    /// Put one `type/<type_name>/<koid>` entry. Idempotent at the KV level.
-    pub fn write_type_index(&self, batch: &mut WriteBatch, type_name: &str, koid: &KOID) {
+    /// Put the `type/<type_name>/<koid>` entry and its tenant's `ttype/` entry. Idempotent at
+    /// the KV level.
+    pub fn write_type_index(
+        &self,
+        batch: &mut WriteBatch,
+        tenant: Option<&str>,
+        type_name: &str,
+        koid: &KOID,
+    ) {
         // P5-M7: catalog rows are the database's own metadata, not user data
         // — never derived-index them (mirrors Kernel::list_types and the
         // scheduler maintainer's apply_batch guard).
@@ -456,12 +529,20 @@ impl KnowledgeRepository {
             return;
         }
         batch.put(type_key(type_name, koid), vec![]);
+        batch.put(ttype_key(tenant, type_name, koid), vec![]);
     }
 
-    /// Remove one type-index entry (used on Erase; Tombstone keeps the head
-    /// so the entry stays and is filtered by the Deleted-state check).
-    pub fn delete_type_index(&self, batch: &mut WriteBatch, type_name: &str, koid: &KOID) {
+    /// Remove both type-index entries of one (tenant, type) pair (used on Erase; Tombstone
+    /// keeps the head so the entries stay and are filtered by the Deleted-state check).
+    pub fn delete_type_index(
+        &self,
+        batch: &mut WriteBatch,
+        tenant: Option<&str>,
+        type_name: &str,
+        koid: &KOID,
+    ) {
         batch.del(type_key(type_name, koid));
+        batch.del(ttype_key(tenant, type_name, koid));
     }
 
     /// KOIDs indexed under `type_name`, in koid order.
@@ -479,6 +560,111 @@ impl KnowledgeRepository {
         Ok(out)
     }
 
+    /// One page of the type index of `type_name`: at most `limit` index
+    /// entries after the cursor `after` (a page's `last`), never more.
+    pub fn scan_type_page(
+        &self,
+        type_name: &str,
+        after: Option<&[u8]>,
+        limit: usize,
+    ) -> KResult<TypePage> {
+        let prefix = type_prefix(type_name);
+        let rows = self.engine().scan_page(&prefix, after, limit)?;
+        Ok(page_koids(&prefix, rows))
+    }
+
+    /// Refuse a tenant-index read while the index is not built: a store from before it existed
+    /// on a standby, or a backup restored in place from before the backfill.
+    fn tenant_index_built(&self) -> KResult<()> {
+        if self.engine().get(K_TENANT_TYPE_INDEX)?.is_none() {
+            return Err(KError::Store(
+                "the tenant type index is not built yet; reopen the store on a primary".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// `scan_type_page` over `tenant`'s entries only (`None`: untenanted objects only).
+    pub fn scan_tenant_type_page(
+        &self,
+        tenant: Option<&str>,
+        type_name: &str,
+        after: Option<&[u8]>,
+        limit: usize,
+    ) -> KResult<TypePage> {
+        self.tenant_index_built()?;
+        let prefix = ttype_prefix(tenant, type_name);
+        let rows = self.engine().scan_page(&prefix, after, limit)?;
+        Ok(page_koids(&prefix, rows))
+    }
+
+    /// `scan_type` over `tenant`'s entries only.
+    pub fn scan_tenant_type(&self, tenant: Option<&str>, type_name: &str) -> KResult<Vec<KOID>> {
+        self.tenant_index_built()?;
+        let prefix = ttype_prefix(tenant, type_name);
+        Ok(page_koids(&prefix, self.engine().scan(&prefix)?).koids)
+    }
+
+    /// Whether `tenant`'s index holds `koid` under `type_name`: one point read.
+    pub fn tenant_type_contains(
+        &self,
+        tenant: Option<&str>,
+        type_name: &str,
+        koid: &KOID,
+    ) -> KResult<bool> {
+        self.tenant_index_built()?;
+        Ok(self
+            .engine()
+            .get(&ttype_key(tenant, type_name, koid))?
+            .is_some())
+    }
+
+    /// Build the tenant index once on a store from before it existed: every (tenant, type) of
+    /// every kept version, as the writers leave them. Heads are read a page at a time and each
+    /// page is its own batch of idempotent puts; the marker goes last, so a backfill cut short
+    /// is redone whole on the next open and a read never trusts a partial index.
+    pub fn backfill_tenant_type_index(&self) -> KResult<usize> {
+        if self.engine().get(K_TENANT_TYPE_INDEX)?.is_some() {
+            return Ok(0);
+        }
+        let mut indexed = 0usize;
+        let mut after: Option<Vec<u8>> = None;
+        loop {
+            let heads = self
+                .engine()
+                .scan_page(P_HEAD, after.as_deref(), BACKFILL_PAGE)?;
+            let Some((last, _)) = heads.last() else {
+                break;
+            };
+            after = Some(last.clone());
+            let mut batch = WriteBatch::new();
+            for (hk, _hb) in &heads {
+                if hk.len() < P_HEAD.len() + KOID_LEN {
+                    continue;
+                }
+                let mut kb = [0u8; KOID_LEN];
+                kb.copy_from_slice(&hk[P_HEAD.len()..P_HEAD.len() + KOID_LEN]);
+                let koid = KOID(kb);
+                for (_ts, v) in self.scan_object_versions(&koid)? {
+                    if !crate::catalog::is_catalog_type(&v.metadata.type_name) {
+                        batch.put(
+                            ttype_key(v.metadata.tenant.as_deref(), &v.metadata.type_name, &koid),
+                            vec![],
+                        );
+                    }
+                }
+                indexed += 1;
+            }
+            if !batch.is_empty() {
+                self.write_batch(&batch)?;
+            }
+        }
+        let mut batch = WriteBatch::new();
+        batch.put(K_TENANT_TYPE_INDEX.to_vec(), vec![]);
+        self.write_batch(&batch)?;
+        Ok(indexed)
+    }
+
     /// Whether the one-time type-index backfill has run on this database.
     pub fn type_index_marker(&self) -> KResult<bool> {
         Ok(self.engine().get(K_TYPE_INDEX)?.is_some())
@@ -490,7 +676,9 @@ impl KnowledgeRepository {
 
     /// KSE-10: rebuild all derived indexes (relo/reli/type) from canonical
     /// state. The ko/ heads are the authority; every derived row is
-    /// recomputed as their exact image and the symmetric difference is
+    /// recomputed as their exact image (a type row for every type any kept
+    /// version of a head had, so an index walk at an earlier snapshot keeps
+    /// its members) and the symmetric difference is
     /// applied in ONE batch (disjoint put/del key sets, so the engine's
     /// puts-before-dels order cannot cross a del with a put).
     /// ponytail: derived-index-sized memory for the two key sets — rebuild is a
@@ -512,6 +700,12 @@ impl KnowledgeRepository {
         }
         for (key, _v) in self.engine().scan(P_TYPE)? {
             if key.len() < P_TYPE.len() + 1 + KOID_LEN {
+                removed_invalid += 1;
+            }
+            old.insert(key);
+        }
+        for (key, _v) in self.engine().scan(P_TTYPE)? {
+            if key.len() < P_TTYPE.len() + 17 + 4 + KOID_LEN {
                 removed_invalid += 1;
             }
             old.insert(key);
@@ -548,8 +742,22 @@ impl KnowledgeRepository {
             if crate::catalog::is_catalog_type(&ko.metadata.type_name) {
                 continue;
             }
-            new.insert(type_key(&ko.metadata.type_name, &koid));
-            type_rows += 1;
+            // every type a kept version had, as the writers leave them: a reader at a snapshot
+            // walks the index live and finds an object re-typed since under its old type (readers
+            // re-check the type of the version they read, so an older type's entry is harmless)
+            for (_ts, v) in self.scan_object_versions(&koid)? {
+                if crate::catalog::is_catalog_type(&v.metadata.type_name) {
+                    continue;
+                }
+                if new.insert(type_key(&v.metadata.type_name, &koid)) {
+                    type_rows += 1;
+                }
+                new.insert(ttype_key(
+                    v.metadata.tenant.as_deref(),
+                    &v.metadata.type_name,
+                    &koid,
+                ));
+            }
         }
 
         let removed = old.difference(&new).count();
@@ -560,9 +768,9 @@ impl KnowledgeRepository {
         for key in new.difference(&old) {
             batch.put(key.clone(), vec![]);
         }
-        if !batch.is_empty() {
-            self.write_batch(&batch)?;
-        }
+        // the rebuilt tenant index is exact: mark it built in the same batch
+        batch.put(K_TENANT_TYPE_INDEX.to_vec(), vec![]);
+        self.write_batch(&batch)?;
         Ok(DerivedIndexRebuild {
             heads_scanned,
             relo_rows,

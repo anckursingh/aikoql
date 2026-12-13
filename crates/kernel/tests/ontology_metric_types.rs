@@ -122,6 +122,7 @@ fn the_shop_metrics_have_types() {
             },
             unit: None,
             currency: Some("EUR".into()),
+            currency_property: None,
             nullable: true,
         }
     );

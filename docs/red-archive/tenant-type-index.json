@@ -1,0 +1,9 @@
+{
+  "id": "tenant-type-index",
+  "pre_fix_commit": "2b772810a42b258483b402f1459eca578a6458d0",
+  "command": "bash -c CARGO_INCREMENTAL=0 cargo test -j 2 -q -p aikoql-kernel --test metric_exec -- another_tenant the_index_cap_counts join_target_in_another store_without standby_without backup_from_before backfill_killed index_budget_pages",
+  "captured_at": "2026-12-12T16:05:56Z",
+  "captured_head": "2b772810a42b258483b402f1459eca578a6458d0",
+  "exit_code": 101,
+  "note": "Captured with the tests of the fix commit and crates/kernel/src/{storage/repository.rs,transaction/kernel.rs,metric_exec.rs,security/auth.rs} and crates/runtime/src/streaming.rs reverted to the captured head (cp-restored afterwards). RED: no ttype/ index exists, so another tenant's entries are examined and counted against max_index_entries (inverted tests another_tenant_s_index_entries_are_never_examined, the_index_cap_counts_only_the_caller_s_entries, an_index_budget_pages_under_the_deadline_and_cap_and_hands_on_the_rest); a foreign or missing join target is read (a_join_target_in_another_tenant_or_missing_reads_no_object); no backfill, no fail-closed marker (a_store_without_the_tenant_index_is_backfilled_on_open, a_standby_without_the_tenant_index_refuses_rather_than_answer_empty, a_backup_from_before_the_backfill_refuses_until_reopened, a_backfill_killed_partway_finishes_on_the_next_open). GREEN: the tenant-scoped type index ttype/<tag><len><type><koid>, written with every type/ entry, deleted per (tenant, type) on erase, derived by the rebuild, backfilled a page at a time on open with the marker meta/tenant_type_index last; reads refuse without the marker. Mutation log: evidence/pr11/mutation-tenant-index.log (9/9 killed)."
+}

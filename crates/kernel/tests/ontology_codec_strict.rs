@@ -225,6 +225,7 @@ fn an_unknown_cardinality_is_refused_not_dropped() {
     for (s, want) in [
         ("1:1", Cardinality::OneToOne),
         ("1:N", Cardinality::OneToMany),
+        ("N:1", Cardinality::ManyToOne),
         ("N:M", Cardinality::ManyToMany),
     ] {
         assert_eq!(

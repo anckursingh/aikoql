@@ -1,0 +1,21 @@
+
+running 35 tests
+... 3/35
+a_row_outside_the_window_is_never_converted_or_counted_in_the_provenance --- FAILED
+...............................
+failures:
+
+---- a_row_outside_the_window_is_never_converted_or_counted_in_the_provenance stdout ----
+
+thread 'a_row_outside_the_window_is_never_converted_or_counted_in_the_provenance' (41957822) panicked at crates/kernel/tests/metric_exec.rs:1231:53:
+called `Result::unwrap()` on an `Err` value: Eval(RateOn { table: "FxRate", from: "EUR", to: "USD", rate_type: None, date: "2025-12-15", problem: "no rate in effect on that date" })
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    a_row_outside_the_window_is_never_converted_or_counted_in_the_provenance
+
+test result: FAILED. 34 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p aikoql-kernel --test metric_exec`
+EXIT=101
