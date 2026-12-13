@@ -206,7 +206,7 @@ function switchPanel(name, fromRoute) {
   document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
   const panel = document.getElementById('panel-' + name);
   if (panel) panel.classList.add('active');
-  const titles = { query:'Query Editor', graph:'Knowledge Graph', explorer:'Knowledge Explorer', schema:'Schema Explorer', ontology:'Ontology', inspector:'KO Inspector', admin:'Administration', timeline:'Timeline', provenance:'Provenance', debugger:'Program Debugger', benchmarks:'Benchmark Center', profiler:'Query Profiler', providers:'Provider Manager', documents:'Document Explorer', ask:'Ask', sources:'Data Sources' };
+  const titles = { query:'Query Editor', graph:'Knowledge Graph', explorer:'Knowledge Explorer', schema:'Schema Explorer', ontology:'Ontology', inspector:'KO Inspector', admin:'Administration', timeline:'Timeline', provenance:'Provenance', debugger:'Program Debugger', benchmarks:'Benchmark Center', profiler:'Query Profiler', providers:'Provider Manager', documents:'Document Explorer', ask:'Chat', sources:'Data Sources', fabric:'Fabric Catalog', 'fabric-query':'Governed Query' };
   document.getElementById('panel-title').textContent = titles[name] || name;
   document.title = (titles[name] || name) + ' · Aikoql Studio';
   document.getElementById('panel-breadcrumb').textContent = '';
@@ -221,6 +221,8 @@ function switchPanel(name, fromRoute) {
   if (name === 'documents') loadDocuments();
   if (name === 'sources') loadSourcesPanel();
   if (name === 'ask') loadAskPanel();
+  if (name === 'fabric') loadFabricCatalog();
+  if (name === 'fabric-query') loadFabricQueryPanel();
 }
 document.querySelectorAll('#sidebar nav button').forEach(b => {
   b.addEventListener('click', () => switchPanel(b.dataset.panel));
@@ -2939,6 +2941,10 @@ const ACTIONS = Object.assign(Object.create(null), {
   applySourceOntology: el => applySourceOntology(),
   importSource: el => importSource(el.dataset.name),
   askQuestion: el => askQuestion(),
+  fabricLoadCatalog: el => loadFabricCatalog(),
+  fabricOpen: el => openFabricDataset(el.dataset.source),
+  fabricPreview: el => previewFabricDataset(el.dataset.source),
+  fabricRunQuery: el => runFabricQuery(),
   signInSso: el => location.href = '/api/login/sso',
 });
 function dispatchAction(attr, ev) {
