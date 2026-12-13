@@ -1,7 +1,10 @@
 //! Retrieved facts: rendering, secret scrubbing, bounded context, and the
 //! tenant-scoped retrieval fallback.
 
-use crate::tools::doc_graph::{adjacent_chunk, T_CHUNK, T_FRAGMENT, T_PAGE};
+use crate::tools::doc_graph::{
+    adjacent_chunk, first_chunk_for_document, DOC_TYPES, T_CHUNK, T_ENTITY, T_FACT, T_FRAGMENT,
+    T_PAGE,
+};
 use crate::{json, Kernel};
 use aikoql_kernel::KnowledgeObject;
 use std::collections::BTreeSet;
@@ -325,12 +328,55 @@ pub(crate) fn retrieve_fallback(
         .filter(|ko| tenant.is_none_or(|t| ko.metadata.tenant.as_deref() == Some(t)))
         .map(context_row)
         .collect();
-    if let Some(chunk) = find_adjacent_chunk(k, &ctx, &rows) {
-        // Reserve context for a continuation even when the hit has metadata
-        // rows behind it. The original evidence remains first.
-        rows.insert(1, context_row(&chunk));
-    }
+    prepare_document_rows(k, &ctx, &mut rows);
     facts_from_rows(&json!(rows), question)
+}
+
+fn prepare_document_rows(k: &Kernel, subject: &crate::Subject, rows: &mut Vec<serde_json::Value>) {
+    let Some(first) = rows.first() else { return };
+    if !first["type_name"]
+        .as_str()
+        .is_some_and(|ty| DOC_TYPES.contains(&ty))
+    {
+        return;
+    }
+    let Some(document) = first["properties"]["document"].as_str().map(str::to_owned) else {
+        return;
+    };
+    let tenant = first["tenant"].as_str().map(str::to_owned);
+    let same_document = |row: &serde_json::Value| {
+        row["properties"]["document"] == document.as_str()
+            && row["tenant"].as_str() == tenant.as_deref()
+    };
+    let is_passage = |row: &serde_json::Value| same_document(row) && document_text(row).is_some();
+    if !rows.iter().any(&is_passage) {
+        let Some(chunk) = first_chunk_for_document(k, subject, &document, tenant.as_deref()) else {
+            return;
+        };
+        rows.insert(0, context_row(&chunk));
+    } else {
+        rows.sort_by_key(|row| !is_passage(row));
+    }
+    let mut chunks = rows
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| same_document(row) && row["type_name"] == T_CHUNK);
+    if let Some((index, row)) = chunks.next() {
+        if chunks.next().is_none() {
+            if let Some(chunk) = find_adjacent_chunk(k, subject, row) {
+                rows.insert(index + 1, context_row(&chunk));
+            }
+        }
+    }
+    let mut metadata = 0;
+    rows.retain(|row| {
+        if !same_document(row) || !matches!(row["type_name"].as_str(), Some(T_ENTITY | T_FACT)) {
+            true
+        } else {
+            metadata += 1;
+            metadata <= 2
+        }
+    });
 }
 
 fn context_row(ko: &KnowledgeObject) -> serde_json::Value {
@@ -347,13 +393,8 @@ fn context_row(ko: &KnowledgeObject) -> serde_json::Value {
 fn find_adjacent_chunk(
     k: &Kernel,
     subject: &crate::Subject,
-    rows: &[serde_json::Value],
+    first: &serde_json::Value,
 ) -> Option<KnowledgeObject> {
-    let mut chunks = rows.iter().filter(|row| row["type_name"] == T_CHUNK);
-    let first = chunks.next()?;
-    if chunks.next().is_some() {
-        return None;
-    }
     let props = &first["properties"];
     adjacent_chunk(
         k,

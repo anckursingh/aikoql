@@ -24,7 +24,9 @@ Studio displays the connection form.
    page, chunk or fragment — is shown as at most 480 characters centred on the
    question's content words (filler such as "does" and "have" is ignored), with its spacing collapsed, and a passage already shown
    for the same document is skipped, even if the upload gave the passage a
-   name, so several passages fit. If retrieval finds one embedded document chunk, Ask
+   name, so several passages fit. If the best match is from a document, Ask
+   gives its text priority over extracted metadata and can read the first
+   chunk if search returned metadata alone. If retrieval finds one embedded document chunk, Ask
    can read a neighboring chunk with the same access checks. When only a few
    passages from one document are available, Ask uses spare context for other
    excerpts. Secrets are

@@ -235,6 +235,31 @@ fn read_chunk_at(
     None
 }
 
+fn readable_document(
+    k: &Kernel,
+    subject: &Subject,
+    document: &str,
+    tenant: Option<&str>,
+) -> Option<KnowledgeObject> {
+    let id = KOID::from_hex(document).ok()?;
+    let doc = k.get(KnowledgeContext::from(subject), &id).ok()?;
+    (doc.lifecycle.state != LifecycleState::Deleted
+        && doc.metadata.type_name == "aikoql:document"
+        && doc.metadata.tenant.as_deref() == tenant)
+        .then_some(doc)
+}
+
+pub(crate) fn first_chunk_for_document(
+    k: &Kernel,
+    subject: &Subject,
+    document: &str,
+    tenant: Option<&str>,
+) -> Option<KnowledgeObject> {
+    let doc = readable_document(k, subject, document, tenant)?;
+    let scope = graph_scope(tenant, &sha_of(&doc).ok()?);
+    read_chunk_at(k, subject, &doc, &scope, 0)
+}
+
 /// Fetch a readable neighbor of a regular embedded chunk. OCR page
 /// supplements have a different identity scheme.
 pub(crate) fn adjacent_chunk(
@@ -245,14 +270,7 @@ pub(crate) fn adjacent_chunk(
     ordinal: u64,
     tenant: Option<&str>,
 ) -> Option<KnowledgeObject> {
-    let doc_id = KOID::from_hex(document).ok()?;
-    let doc = k.get(KnowledgeContext::from(subject), &doc_id).ok()?;
-    if doc.lifecycle.state == LifecycleState::Deleted
-        || doc.metadata.type_name != "aikoql:document"
-        || doc.metadata.tenant.as_deref() != tenant
-    {
-        return None;
-    }
+    let doc = readable_document(k, subject, document, tenant)?;
     let scope = graph_scope(tenant, &sha_of(&doc).ok()?);
     if read_chunk_at(k, subject, &doc, &scope, ordinal)?.koid != KOID::from_hex(seed).ok()? {
         return None;
@@ -1383,11 +1401,19 @@ mod tests {
         let writer = writer_for(&ko);
         let scope = graph_scope(Some("acme"), &sha_of(&ko).unwrap());
         let seed = graph_object_id(&k, &scope, "chunk", "0").to_hex();
+        assert_eq!(
+            first_chunk_for_document(&k, &writer, &target, Some("acme"))
+                .unwrap()
+                .koid
+                .to_hex(),
+            seed
+        );
         let found = adjacent_chunk(&k, &writer, &target, &seed, 0, Some("acme")).unwrap();
         assert_eq!(found.properties.get("ordinal"), Some(&Value::Int(1)));
         assert!(adjacent_chunk(&k, &writer, &target, &seed, 0, Some("other")).is_none());
         let outsider = crate::Subject::with_roles("t", &["admin"]).in_tenant("other");
         assert!(adjacent_chunk(&k, &outsider, &target, &seed, 0, Some("acme")).is_none());
+        assert!(first_chunk_for_document(&k, &outsider, &target, Some("acme")).is_none());
         assert!(adjacent_chunk(&k, &writer, &target, &target, 0, Some("acme")).is_none());
     }
 
