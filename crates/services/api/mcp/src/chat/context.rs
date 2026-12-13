@@ -33,6 +33,13 @@ fn collapse(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+fn exceeds_excerpt_window(text: &str) -> bool {
+    text.split_whitespace()
+        .flat_map(|word| word.chars().chain(std::iter::once(' ')))
+        .nth(MAX_TEXT_CHARS + 1)
+        .is_some()
+}
+
 /// A word as a search term: lowercase, edge punctuation trimmed.
 fn term(w: &str) -> String {
     w.trim_matches(|c: char| !c.is_alphanumeric())
@@ -132,9 +139,8 @@ fn format_window(words: &[&str], selected: Range<usize>) -> String {
     out
 }
 
-/// Use spare context to cover a lone document hit beyond its first excerpt.
-/// Select disjoint ranges, favouring the largest unseen portion each time
-/// and using its middle if none of the question's terms match.
+/// Use spare context to cover the top passage when all passage hits are from
+/// one document. Start near the matching window, then sample unseen ranges.
 fn extend_single_passage(
     facts: &mut Vec<Fact>,
     (koid, ty, text): (&str, &str, &str),
@@ -148,6 +154,7 @@ fn extend_single_passage(
     let words: Vec<_> = text.split(' ').collect();
     let first = window_range(&words, terms, 0);
     let mut unseen = vec![0..first.start, first.end..words.len()];
+    let mut next_to_match = true;
     while budget > 0 && facts.len() < MAX_FACTS {
         let Some((index, range)) = unseen.iter().enumerate().max_by_key(|(_, r)| r.len()) else {
             break;
@@ -156,7 +163,15 @@ fn extend_single_passage(
             break;
         }
         let range = unseen.swap_remove(index);
-        let next = window_range(&words[range.clone()], terms, range.len() / 2);
+        let fallback = if !next_to_match {
+            range.len() / 2
+        } else if range.start >= first.end {
+            0
+        } else {
+            range.len() - 1
+        };
+        next_to_match = false;
+        let next = window_range(&words[range.clone()], terms, fallback);
         let next = range.start + next.start..range.start + next.end;
         let statement = format!("{ty}: {}", format_window(&words, next.clone()));
         push_fact(facts, &mut budget, koid, &statement);
@@ -209,22 +224,25 @@ pub(crate) fn facts_from_rows(rows: &serde_json::Value, question: &str) -> Vec<F
         if let Some((ty, text)) = document_text(row) {
             document_count += 1;
             let document = row["properties"]["document"].as_str();
+            let tenant = row["tenant"].as_str();
             extra_passage = match (document_count, extra_passage) {
-                (1, _) => Some((document, (koid, ty, text))),
-                (2, Some((Some(previous), prior))) if document == Some(previous) => {
-                    let longer = if text.len() > prior.2.len() {
-                        (koid, ty, text)
-                    } else {
+                (1, _) => Some((document, tenant, (koid, ty, text))),
+                (_, Some((Some(previous), previous_tenant, prior)))
+                    if document == Some(previous) && tenant == previous_tenant =>
+                {
+                    let passage = if exceeds_excerpt_window(prior.2) {
                         prior
+                    } else {
+                        (koid, ty, text)
                     };
-                    Some((document, longer))
+                    Some((document, tenant, passage))
                 }
                 _ => None,
             };
         }
         push_fact(&mut out, &mut budget, koid, &statement);
     }
-    if let Some((_, passage)) = extra_passage {
+    if let Some((_, _, passage)) = extra_passage {
         extend_single_passage(&mut out, passage, &terms, budget);
     }
     out

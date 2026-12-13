@@ -81,8 +81,11 @@ These are evidence retrieval scores without a model call. The benchmark
 exercises the ingestion compiler. The separate Studio regression covers
 presentation of stored excerpts: a ranked passage contained both an
 opening match and a later relevant excerpt with no question keywords.
-Studio preserves both within its existing retrieval limits, with the
-stored passage as the source for each excerpt.
+A longer neighboring chunk could displace that passage when choosing
+which text to cover. Studio keeps coverage on the first expandable
+ranked passage when the hits belong to the same document and tenant.
+It preserves both excerpts within the existing retrieval limits, with
+the stored passage as the source for each excerpt.
 
 ## Traceability and evidence
 

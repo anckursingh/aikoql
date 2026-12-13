@@ -80,29 +80,53 @@ mod tests {
                 "Key rotation",
             ),
         ] {
-            let padding = "Ample background detail. ".repeat(34);
-            let text = format!("{name}: {first}. {padding}{later}. {padding}");
-            let rows = json!([{
-                "koid": "saved-chunk",
-                "type_name": "DocumentChunk",
-                "properties": {"text": text}
-            }]);
-            let candidates = crate::chat::context::facts_from_rows(&rows, question);
-            assert!(candidates.iter().any(|f| f.statement.contains(later)));
-            let result = pack_evidence(question, candidates);
-            let rows = result["evidence"].as_array().unwrap();
-            for expected in [first, later] {
-                assert!(
-                    rows.iter().any(|row| {
-                        row["koid"] == "saved-chunk"
-                            && row["properties"]["excerpt"]
-                                .as_str()
-                                .unwrap()
-                                .contains(expected)
-                    }),
-                    "evidence omitted {expected}: {rows:?}"
-                );
-            }
+            let padding = "Ample background detail. ";
+            let text = format!(
+                "{name}: {first}. {}{later}. {}",
+                padding.repeat(22),
+                padding.repeat(51)
+            );
+            let rows = json!([
+                {"koid": "saved-chunk", "type_name": "DocumentChunk",
+                 "properties": {"text": text, "document": "same-document"}},
+                {"koid": "following-chunk", "type_name": "DocumentChunk",
+                 "properties": {"text": "Additional supporting material. ".repeat(70), "document": "same-document"}},
+                {"koid": "duplicate-page", "type_name": "DocumentPage",
+                 "properties": {"text": text, "document": "same-document"}},
+            ]);
+            assert_chunk_evidence(question, &rows, first, later);
+
+            let mut rows = rows;
+            rows.as_array_mut().unwrap().insert(
+                0,
+                json!({
+                    "koid": "short-fragment", "type_name": "DocumentFragment",
+                    "properties": {"text": name, "document": "same-document"}
+                }),
+            );
+            assert_chunk_evidence(question, &rows, first, later);
+        }
+    }
+
+    fn assert_chunk_evidence(question: &str, input: &J, first: &str, later: &str) {
+        let candidates = crate::chat::context::facts_from_rows(input, question);
+        assert!(
+            candidates.iter().any(|f| f.statement.contains(later)),
+            "missing {later} in the selected windows"
+        );
+        let result = pack_evidence(question, candidates);
+        let rows = result["evidence"].as_array().unwrap();
+        for expected in [first, later] {
+            assert!(
+                rows.iter().any(|row| {
+                    row["koid"] == "saved-chunk"
+                        && row["properties"]["excerpt"]
+                            .as_str()
+                            .unwrap()
+                            .contains(expected)
+                }),
+                "evidence omitted {expected}: {rows:?}"
+            );
         }
     }
 
