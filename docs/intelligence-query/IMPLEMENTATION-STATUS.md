@@ -59,6 +59,7 @@ Base: `origin/main` at `87412f4d` (2026-12-12), working branch
 | AC-030 (generated output schema/state exclusivity) | `intelligence.rs` | `ac030_generated_output_contract_requires_one_validated_state`; `ac030_ambiguous_generation_returns_a_contract_refusal_without_state_binding` |
 | AC-031 | strict `GeneratedQuery` and `GeneratedIntent` deserialization | `ac031_generated_output_rejects_identity_policy_credentials_and_evidence` |
 | AC-081 (partial: prompt boundary) | `generation_prompt` | `ac081_prompt_keeps_injection_shaped_question_inside_data_boundary` (four injection patterns; validates JSON encoding and fixed-rule ordering, not model behavior) |
+| AC-082 (partial: provider credential separation) | `chat/client.rs`, `intelligence/manifest.rs` | `sends_bearer_key_from_env_var_only_when_configured` asserts the configured credential is in the Authorization header and absent from the request body; `ac035_manifest_is_versioned_complete_and_contains_no_provider_secrets` |
 | AC-033 | `preflight_query`, `validate_row_limit` | `ac033_confidence_cannot_bypass_policy_or_row_budget` |
 | AC-035 (provider manifest) | `intelligence/manifest.rs`, response schema | `ac035_manifest_is_versioned_complete_and_contains_no_provider_secrets` |
 | AC-083 (generation concurrency bound) | `GenerationGate` | `ac083_generation_gate_caps_parallel_calls_and_releases_on_drop`; existing REST and MCP per-principal rate limiters remain active |
@@ -76,7 +77,7 @@ Base: `origin/main` at `87412f4d` (2026-12-12), working branch
 Verification across this slice: the latest full package test run passed 878
 tests with one ignored (`cargo test -p aikoql --bin aikoql`). Later AC-031 (1),
 AC-033 (1), AC-044 (5), AC-045 (1), AC-046 (2), AC-047 (1), AC-048 (1),
-AC-035 (1), AC-037 (1), and AC-081 (1) focused tests passed. Package clippy (`cargo clippy
+AC-035 (1), AC-037 (1), AC-081 (1), and AC-082 (1) focused tests passed. Package clippy (`cargo clippy
 -p aikoql --all-targets -- -D warnings`), formatting, and `git diff --check`
 passed after the corresponding changes. Architecture
 hygiene, skip-drift, test-environment hygiene, shuffle wiring, and

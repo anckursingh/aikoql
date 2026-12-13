@@ -254,7 +254,21 @@ mod tests {
             seen[0]
         );
         let want = format!("Bearer {}", std::env::var("PATH").unwrap());
-        assert!(seen[1].contains(&want), "{}", seen[1]);
+        let (request_headers, request_body) = seen[1]
+            .split_once("\r\n\r\n")
+            .expect("HTTP request must separate headers and body");
+        assert!(
+            request_headers.lines().any(|line| {
+                line.split_once(':').is_some_and(|(name, value)| {
+                    name.trim().eq_ignore_ascii_case("authorization") && value.trim() == want
+                })
+            }),
+            "Authorization header missing configured credential"
+        );
+        assert!(
+            !request_body.contains(&std::env::var("PATH").unwrap()),
+            "provider credential appeared in the prompt body"
+        );
     }
 
     #[test]
