@@ -1,6 +1,7 @@
 //! Retrieved facts: rendering, secret scrubbing, bounded context, and the
 //! tenant-scoped retrieval fallback.
 
+use crate::tools::doc_graph::{T_CHUNK, T_FRAGMENT, T_PAGE};
 use crate::{json, Kernel};
 use std::collections::BTreeSet;
 
@@ -181,7 +182,8 @@ fn render(row: &serde_json::Value, terms: &BTreeSet<String>) -> Option<(String, 
     let label = ["name", "title", "label"]
         .iter()
         .find_map(|k| props.get(*k).and_then(|v| v.as_str()));
-    if label.is_none() {
+    let is_document_passage = matches!(ty, T_PAGE | T_CHUNK | T_FRAGMENT);
+    if is_document_passage || label.is_none() {
         if let Some(t) = props.get("text").and_then(|v| v.as_str()) {
             let key = props
                 .get("document")
@@ -429,6 +431,33 @@ mod tests {
         );
         let koids: Vec<_> = f.iter().map(|x| x.koid.as_str()).collect();
         assert_eq!(koids, ["p1", "p2", "n1"], "one per document");
+    }
+
+    #[test]
+    fn named_upload_passages_use_document_windows_and_deduplicate() {
+        let passage = format!(
+            "Mira Lane Senior Engineering Manager {} Based in Delft, Netherlands.",
+            "Platform and operational delivery experience. ".repeat(5)
+        );
+        let rows = json!([
+            row(
+                "c1",
+                "DocumentChunk",
+                json!({
+                    "name": "Chunk 1", "document": "d1", "text": passage
+                })
+            ),
+            row(
+                "f1",
+                "DocumentFragment",
+                json!({
+                    "name": "Text fragment", "document": "d1", "text": passage
+                })
+            ),
+        ]);
+        let facts = facts_from_rows(&rows, "Where does Mira Lane live?");
+        assert_eq!(facts.len(), 1);
+        assert!(facts[0].statement.contains("Based in Delft, Netherlands."));
     }
 
     #[test]

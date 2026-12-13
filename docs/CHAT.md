@@ -23,9 +23,12 @@ Studio displays the connection form.
    such as `confidence` and `evidence_*` is left out). A passage — a document
    page, chunk or fragment — is shown as at most 480 characters centred on the
    question's content words (filler such as "does" and "have" is ignored), with its spacing collapsed, and a passage already shown
-   for the same document is skipped, so several passages fit. Secrets are
+   for the same document is skipped, even if the upload gave the passage a
+   name, so several passages fit. Secrets are
    redacted (`[REDACTED:<KIND>]`) *before* the facts leave the server.
-4. **Grounding check, by the server.** Every claim must quote a retrieved fact:
+4. **Grounding check, by the server.** The prompt asks for a verbatim quote
+   with enough surrounding words to support a short answer. Every claim must
+   quote a retrieved fact:
    either the whole fact, or a run of at least four of its whole words in their
    order (case, spacing and edge punctuation aside; no paraphrase, no stitching
    two runs together, no word cut in half). The words are compared with the

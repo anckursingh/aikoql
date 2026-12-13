@@ -49,7 +49,8 @@ fn answer_from_model(
     facts: &[Fact],
 ) -> Result<AnswerReply, String> {
     let statements: Vec<String> = facts.iter().map(|f| f.statement.clone()).collect();
-    let reply = model.generate(&protocol::build_answer_prompt(question, &statements))?;
+    let prompt = protocol::build_answer_prompt(question, &statements, true);
+    let reply = model.generate(&prompt)?;
     let answer = protocol::parse_answer_reply(&reply)
         .map_err(|e| format!("model answer was malformed: {e}"))?;
     let claims = grounding::verify(&answer, facts).map_err(|_| NOT_SUPPORTED.to_string())?;
