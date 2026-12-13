@@ -65,9 +65,78 @@ the architect review.
 - **Rust guidance**: `.claude/skills/rust-coding/SKILL.md` (invoked as
   `/rust-coding` in Claude Code) — error classification, optimization
   discipline, scalability patterns, the verified trap ledger.
-- **Pushing**: commits are made locally; an agent asks the user before every push, each time.
+- **Pushing**: an agent may push its own branch once review-policy stages 0–6 and the local
+  gates (`scripts/prepush.sh`) pass on that exact tip; the CI-only jobs are checked at stage 7. Never force-push, never rewrite history, never merge a
+  PR; merging is the owner's call.
 - **Residue**: commit-message files and smoke sidecars are deleted after
   the commit lands; `scripts/clean-residue.sh` exists for target/ sweeps.
+
+## Review policy (every SDLC task)
+
+Goal: no blocker is found after a change is handed over for review. This applies to every change,
+whatever its kind: design, code, tests, docs, config, CI, dependency bumps, releases and incident
+fixes. Passing tests show that code does what its author intended. They do not show that the
+intent is complete. The stages below ask the questions that tests miss.
+
+A branch may be pushed once stages 0–6 and the local gates (`scripts/prepush.sh`) pass on its tip.
+It goes to review only when stage 7 (CI) is also green **on that exact commit**.
+Each stage records its evidence (logs, test names, review output), named with the reviewed commit.
+
+| Stage | When | What | Exit rule |
+|---|---|---|---|
+| 0. Plan review | before writing anything | Answer the boundary checklist below for the planned design; a second reviewer checks the answers | No item left unanswered. A boundary that can't be met is raised with the owner now, not after the build |
+| 1. Build | during | TDD RED-first (above); tests enter through the production entry points | As above |
+| 2. Red team by test | feature complete | A fresh reviewer with no build context gets only the public surfaces and the documented claims. Their job is to write tests that break the claims, not to read the diff | Every broken claim fixed RED-first; every attack test stays in the suite |
+| 3. Whole-feature review | after stage 2 | An independent reviewer reviews the whole feature (`main...HEAD` plus the code it calls), not only the diff, using past review comments as examples where they exist (for example `gh pr view 76 --comments`, and the same for 77 and 78), and answers each checklist item with a concrete case or "checked: how" | No blocker or high finding left |
+| 4. Second review | after stage 3 | A second independent reviewer reviews the feature and the stage 2–3 results | Same |
+| 5. Re-review after fixes | any fix made in stages 2–4 | Stages 3 and 4 run again on the new tip; checking only that the fix works is not enough | One complete round with zero blocker or high findings |
+| 6. Merge interaction | after merging another branch in | Check each merged branch's documented claims against the merged code | As stage 5 |
+| 7. CI | after push | Full CI green; read every failed job of the last run before the next push | Green, or each red job shown red on `main` too (link the `main` run; fixing it is a separate change). Re-run a job at most once, and only for a named infrastructure failure, never to wait for a pass |
+
+Small changes (a typo, a comment) may skip stages 2–4 only when they change no behaviour, no
+claim and no boundary. When in doubt, run the stages.
+
+### Boundary checklist
+
+Answer each item for the change, with the test that pins the answer:
+
+1. **Forgery.** Can a caller build or call any public type, function, field, endpoint or config
+   value with values nothing validated? Is a caller-built object trusted later?
+2. **Enforcement layer.** Is each rule enforced at the lowest layer that every path goes through,
+   or only in one front end that another path skips?
+3. **Production entry point.** Does every test enter through the real entry point (config loader,
+   public API, network handler, CLI), never through hand-built internal state production can't reach?
+4. **Upgrade and restart.** Start from data and config written by the previous release, load them
+   with the supported new configuration, read them through the normal path, then restart and repeat
+   any rotation or migration.
+5. **Bounded before budget.** Is any work, allocation or I/O proportional to data the caller does
+   not own, or done before a limit is checked?
+6. **Cross-tenant signals.** Can errors, counts, sizes, budgets, ordering or timing reveal another
+   tenant's data or existence?
+7. **Consistency.** Is every read in one answer taken at the snapshot or version the docs promise,
+   including index walks and metadata reads?
+8. **Error classification.** Can a failed lookup or a permission error silently become a different
+   action (skip, fallback, retry, default)?
+9. **Feature interaction.** When branches merge, do the claims each branch makes still hold in the
+   merged code?
+10. **No shortcuts on boundaries.** A known limit on a security, tenant, resource or network boundary
+    is a blocker. Fix it, or get the owner's explicit yes before handing over.
+
+Docs, config and release changes use the same list. For example: does the doc claim more than the
+code does (1, 7)? Does the new default hold on upgrade (4)? Does the release artifact reach the
+production entry point the tests used (3)?
+
+### Learning loop
+
+Every blocker a reviewer still finds after hand-over counts as a miss of this policy. In the same
+fix round:
+1. add the missed class to the checklist;
+2. add a generic test or gate that catches the class in every feature, not only this one;
+3. log the miss in `docs/REVIEW-MISSES.md` with its date, change, class and the item or gate added.
+   Record the process miss only, not design detail.
+
+The measure is blockers found after hand-over per change; the target is zero. A blocker is never
+closed by narrowing a doc or by writing a known limit into the code without the owner's yes.
 
 ## Layout
 
