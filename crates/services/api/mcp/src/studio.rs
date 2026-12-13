@@ -676,8 +676,35 @@ td a:hover { text-decoration: underline; }
         <div class="card" style="margin-bottom:12px;">
           <h3>Ask</h3>
           <p style="font-size:11px;color:var(--muted);">Ask a question about your knowledge. The answer is written by the configured model from facts the server retrieves for the selected tenant, and is refused when those facts do not support it.</p>
-          <div id="ask-disabled" style="display:none;font-size:12px;color:var(--orange);">No model configured — see docs/CHAT.md</div>
+          <div id="ask-disabled" style="display:none;font-size:12px;color:var(--orange);" role="status">No chat model is connected.</div>
           <div id="ask-model" style="font-size:11px;color:var(--muted);"></div>
+        </div>
+        <div class="card" id="chat-connect-panel" style="display:none;margin-bottom:12px;">
+          <h4>Model connection</h4>
+          <p style="font-size:11px;color:var(--muted);">Choose a model reachable from this AikoQL server. The connection probe makes one short model request. Credentials are kept in memory and are never shown again or saved to disk.</p>
+          <label style="display:block;font-size:11px;color:var(--muted);margin:8px 0;">Provider
+            <select id="chat-provider" data-change="chatProviderChanged" style="display:block;width:100%;margin-top:4px;padding:8px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:5px;">
+              <option value="local">Local Ollama</option>
+              <option value="huggingface">Hugging Face Inference</option>
+              <option value="openai_compatible">Frontier or OpenAI-compatible API</option>
+            </select>
+          </label>
+          <label id="chat-endpoint-wrap" style="display:block;font-size:11px;color:var(--muted);margin:8px 0;">Endpoint base URL (before /v1)
+            <input id="chat-endpoint" type="url" value="http://127.0.0.1:11434" autocomplete="url" style="display:block;width:100%;margin-top:4px;padding:8px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:5px;box-sizing:border-box;" />
+          </label>
+          <label style="display:block;font-size:11px;color:var(--muted);margin:8px 0;">Model ID
+            <input id="chat-model-input" type="text" maxlength="200" placeholder="llama3.1 or provider/model" autocomplete="off" style="display:block;width:100%;margin-top:4px;padding:8px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:5px;box-sizing:border-box;" />
+          </label>
+          <label style="display:block;font-size:11px;color:var(--muted);margin:8px 0;">API key or token <span style="color:var(--muted);">(optional for local Ollama)</span>
+            <input id="chat-api-key" type="password" maxlength="4096" autocomplete="new-password" placeholder="Enter key; it will not be saved in the browser" style="display:block;width:100%;margin-top:4px;padding:8px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:5px;box-sizing:border-box;" />
+          </label>
+          <div id="chat-connection-help" style="font-size:11px;color:var(--muted);margin:8px 0;">Local Ollama must be running on this server device.</div>
+          <div style="font-size:11px;color:var(--muted);margin:8px 0;">Provider keys are encrypted in the browser with ML-KEM-768 before they reach AikoQL. AikoQL and the selected provider can process the key and chat prompts; avoid sending personal or confidential information to providers you do not trust.</div>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <button class="btn btn-pri btn-sm" data-click="connectChatModel">Test &amp; connect</button>
+            <button class="btn btn-sec btn-sm" data-click="disconnectChatModel">Disconnect</button>
+          </div>
+          <div id="chat-connection-result" role="status" style="font-size:12px;margin-top:8px;"></div>
         </div>
         <div class="card" id="ask-form" style="margin-bottom:12px;">
           <label style="font-size:11px;color:var(--muted);">Tenant <select id="ask-tenant"><option value="">All tenants</option></select></label>
@@ -1247,6 +1274,33 @@ mod tests {
             page.contains("accept=\""),
             "the file picker offers the supported types"
         );
+    }
+
+    #[test]
+    fn ask_panel_offers_admin_model_connections_without_reading_back_credentials() {
+        let page = page_for_tests();
+        for marker in [
+            "id=\"chat-connect-panel\"",
+            "id=\"chat-provider\"",
+            "value=\"local\">Local Ollama",
+            "value=\"huggingface\">Hugging Face Inference",
+            "value=\"openai_compatible\">Frontier or OpenAI-compatible API",
+            "id=\"chat-model-input\"",
+            "id=\"chat-api-key\" type=\"password\"",
+            "sealChatCredential(secret)",
+            "ML-KEM-768",
+            "encodeBase64(new Uint8Array(encapsulated.ciphertext))",
+            "Provider keys are encrypted in the browser",
+            "data-click=\"connectChatModel\"",
+            "data-click=\"disconnectChatModel\"",
+            "apiPost('/api/v1/chat/connect'",
+            "connectPanel.style.display = currentRoles.includes('admin')",
+        ] {
+            assert!(page.contains(marker), "Studio chat is missing {marker}");
+        }
+        assert!(page.contains("apiKey.value = ''"));
+        assert!(!page.contains("api_key: apiKey.value"));
+        assert!(!page.contains("localStorage.setItem('aikoql.studio.chat"));
     }
 
     #[test]

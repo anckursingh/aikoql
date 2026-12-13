@@ -90,6 +90,10 @@ pub fn route_v1(
             // batches are still running / were cut short by a restart
             let code = if msg == crate::chat::NOT_CONFIGURED {
                 503
+            } else if msg.starts_with("invalid chat configuration:") {
+                400
+            } else if msg.starts_with("chat provider connection failed:") {
+                502
             } else if msg.starts_with("question must be")
                 || msg.starts_with("invalid intelligence request:")
                 || msg.starts_with("generated query is")
@@ -342,6 +346,22 @@ fn route_inner(
         ("POST", "/api/v1/chat") => {
             need_auth()?;
             crate::chat::tool_chat(k, &args(), db_path)
+        }
+        ("GET", "/api/v1/chat/config") => {
+            need_auth()?;
+            Ok(crate::chat::chat_config())
+        }
+        ("GET", "/api/v1/chat/key-envelope") => {
+            need_auth()?;
+            crate::chat::envelope::issue_key()
+        }
+        ("POST", "/api/v1/chat/connect") => {
+            need_auth()?;
+            crate::chat::connect_model(body)
+        }
+        ("POST", "/api/v1/chat/disconnect") => {
+            need_auth()?;
+            Ok(crate::chat::disconnect_model())
         }
         ("POST", "/api/v1/intelligence/query") => {
             need_auth()?;
@@ -1237,6 +1257,10 @@ fn is_admin_route(path: &str) -> bool {
             | "/api/v1/sources/resolve"
             | "/api/v1/sources/import"
             | "/api/v1/sources/proposals"
+            | "/api/v1/chat/config"
+            | "/api/v1/chat/key-envelope"
+            | "/api/v1/chat/connect"
+            | "/api/v1/chat/disconnect"
     )
 }
 
@@ -3469,6 +3493,18 @@ mod tests {
         }
     }
 
+    #[test]
+    fn every_chat_connectivity_route_is_an_admin_route() {
+        for path in [
+            "/api/v1/chat/config",
+            "/api/v1/chat/key-envelope",
+            "/api/v1/chat/connect",
+            "/api/v1/chat/disconnect",
+        ] {
+            assert!(is_admin_route(path), "{path}");
+        }
+    }
+
     /// Through the router, not only the route list: a viewer is refused every sources route,
     /// the GET listing included, before the route reads anything.
     #[test]
@@ -3730,8 +3766,58 @@ mod tests {
         assert!(st.starts_with("200"), "{st} {out}");
         assert_eq!(
             out["data"],
-            serde_json::json!({"enabled": false, "model": null, "reachable": null})
+            serde_json::json!({
+                "enabled": false,
+                "provider": null,
+                "model": null,
+                "reachable": null
+            })
         );
+        m3_cleanup(k, db);
+    }
+
+    #[test]
+    fn m10_chat_connection_settings_are_admin_only_and_reject_nonlocal_http_targets() {
+        let (k, db) = m3_kernel("m10-chat-config");
+        let request = serde_json::json!({
+            "provider": "local",
+            "model": "llama3.1",
+            "endpoint": "http://10.0.0.8:11434",
+            "credential": null
+        });
+        let (viewer_status, _) = m10_call(
+            &k,
+            &db,
+            "POST",
+            "/api/v1/chat/connect",
+            request.clone(),
+            Some(&["viewer"]),
+        );
+        assert!(viewer_status.starts_with("403"), "{viewer_status}");
+
+        let (admin_status, output) = m10_call(
+            &k,
+            &db,
+            "POST",
+            "/api/v1/chat/connect",
+            request,
+            Some(&["admin"]),
+        );
+        assert!(admin_status.starts_with("400"), "{admin_status} {output}");
+        assert!(output["error"]
+            .as_str()
+            .unwrap()
+            .contains("must use HTTP loopback"));
+
+        let (viewer_config_status, _) = m10_call(
+            &k,
+            &db,
+            "GET",
+            "/api/v1/chat/config",
+            serde_json::json!({}),
+            Some(&["viewer"]),
+        );
+        assert!(viewer_config_status.starts_with("403"));
         m3_cleanup(k, db);
     }
 

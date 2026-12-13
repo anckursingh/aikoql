@@ -3,7 +3,7 @@
 // ═══════════════════════════════════════════
 // State
 // ═══════════════════════════════════════════
-let authToken = null, currentUser = null;
+let authToken = null, currentUser = null, currentRoles = [];
 let activePanel = 'query';
 let explorerData = null;       // cached schema for explorer tree
 let graphNetwork = null;
@@ -2802,14 +2802,113 @@ async function importSource(name) {
 // ═══════════════════════════════════════════
 async function loadAskPanel() {
   const off = document.getElementById('ask-disabled'), form = document.getElementById('ask-form'), model = document.getElementById('ask-model');
+  const connectPanel = document.getElementById('chat-connect-panel');
   try {
+    const me = await api('/api/session');
+    currentRoles = Array.isArray(me.roles) ? me.roles : [];
     const st = (await api('/api/v1/chat/status')).data;
     off.style.display = st.enabled ? 'none' : '';
     form.style.display = st.enabled ? '' : 'none';
-    model.textContent = st.enabled ? 'Model: ' + st.model + (st.reachable === false ? ' — endpoint not reachable' : '') : '';
+    model.textContent = st.enabled ? 'Provider: ' + st.provider + ' · Model: ' + st.model + (st.reachable === false ? ' — endpoint not reachable' : '') : '';
+    connectPanel.style.display = currentRoles.includes('admin') ? '' : 'none';
+    if (currentRoles.includes('admin')) {
+      const config = (await api('/api/v1/chat/config')).data;
+      if (config.configured) {
+        document.getElementById('chat-provider').value = config.provider;
+        document.getElementById('chat-model-input').value = config.model;
+      }
+      chatProviderChanged(document.getElementById('chat-provider'));
+    }
   } catch (e) {
     off.textContent = 'Could not read the chat status: ' + e.message;
     off.style.display = ''; form.style.display = 'none'; model.textContent = '';
+    connectPanel.style.display = 'none';
+  }
+}
+function chatProviderChanged(el) {
+  const provider = el.value;
+  const endpointWrap = document.getElementById('chat-endpoint-wrap');
+  const endpoint = document.getElementById('chat-endpoint');
+  const key = document.getElementById('chat-api-key');
+  const help = document.getElementById('chat-connection-help');
+  endpointWrap.style.display = provider === 'huggingface' ? 'none' : '';
+  if (provider === 'local') {
+    endpoint.value = 'http://127.0.0.1:11434';
+    key.required = false;
+    help.textContent = 'Local Ollama must be running on the AikoQL server device. The endpoint is restricted to loopback.';
+  } else if (provider === 'huggingface') {
+    key.required = true;
+    help.textContent = 'Uses the Hugging Face Inference Providers router. Enter a Hub model ID, optionally with a provider suffix such as :deepinfra.';
+  } else {
+    if (!endpoint.value || endpoint.value.startsWith('http://127.0.0.1')) endpoint.value = 'https://api.openai.com';
+    key.required = true;
+    help.textContent = 'Accepts OpenAI-compatible Chat Completions APIs, including OpenAI, OpenRouter and compatible frontier providers. Use HTTPS.';
+  }
+}
+async function connectChatModel() {
+  const button = document.querySelector('[data-click="connectChatModel"]');
+  const result = document.getElementById('chat-connection-result');
+  const provider = document.getElementById('chat-provider').value;
+  const apiKey = document.getElementById('chat-api-key');
+  button.disabled = true;
+  result.textContent = 'Testing provider connection…';
+  try {
+    const secret = apiKey.value;
+    apiKey.value = '';
+    const credential = secret ? await sealChatCredential(secret) : null;
+    const body = {
+      provider,
+      model: document.getElementById('chat-model-input').value.trim(),
+      endpoint: provider === 'huggingface' ? null : document.getElementById('chat-endpoint').value.trim(),
+      credential
+    };
+    const connected = (await apiPost('/api/v1/chat/connect', body)).data;
+    result.textContent = 'Connected to ' + connected.provider + ' · ' + connected.model;
+    await loadAskPanel();
+  } catch (e) {
+    result.textContent = 'Could not connect: ' + e.message;
+  } finally {
+    button.disabled = false;
+  }
+}
+async function sealChatCredential(secret) {
+  if (!window.isSecureContext || !globalThis.SubtleCrypto?.supports ||
+      !SubtleCrypto.supports('encapsulateKey', 'ML-KEM-768', 'AES-GCM')) {
+    throw new Error('This browser cannot protect provider keys with ML-KEM-768. Use a supported, secure browser; the key was not sent.');
+  }
+  const envelope = (await api('/api/v1/chat/key-envelope')).data;
+  if (envelope.algorithm !== 'ML-KEM-768 + AES-256-GCM') throw new Error('Server offered an unsupported credential encryption method.');
+  const publicBytes = decodeBase64(envelope.public_key);
+  const publicKey = await crypto.subtle.importKey('raw-public', publicBytes, {name: 'ML-KEM-768'}, false, ['encapsulateKey']);
+  const encapsulated = await crypto.subtle.encapsulateKey('ML-KEM-768', publicKey, 'AES-GCM', false, ['encrypt']);
+  const nonce = crypto.getRandomValues(new Uint8Array(12));
+  const additionalData = new TextEncoder().encode('aikoql-studio-chat-key:v1:' + envelope.key_id);
+  const ciphertext = await crypto.subtle.encrypt({name: 'AES-GCM', iv: nonce, additionalData, tagLength: 128}, encapsulated.sharedKey, new TextEncoder().encode(secret));
+  return {
+    key_id: envelope.key_id,
+    kem_ciphertext: encodeBase64(new Uint8Array(encapsulated.ciphertext)),
+    nonce: encodeBase64(nonce),
+    ciphertext: encodeBase64(new Uint8Array(ciphertext))
+  };
+}
+function encodeBase64(bytes) {
+  let binary = '';
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary);
+}
+function decodeBase64(value) {
+  const binary = atob(value);
+  return Uint8Array.from(binary, character => character.charCodeAt(0));
+}
+async function disconnectChatModel() {
+  const result = document.getElementById('chat-connection-result');
+  try {
+    await apiPost('/api/v1/chat/disconnect', {});
+    document.getElementById('chat-api-key').value = '';
+    result.textContent = 'Chat model disconnected for this server session.';
+    await loadAskPanel();
+  } catch (e) {
+    result.textContent = 'Could not disconnect: ' + e.message;
   }
 }
 function renderAskResult(r) {
@@ -2939,6 +3038,9 @@ const ACTIONS = Object.assign(Object.create(null), {
   applySourceOntology: el => applySourceOntology(),
   importSource: el => importSource(el.dataset.name),
   askQuestion: el => askQuestion(),
+  chatProviderChanged: el => chatProviderChanged(el),
+  connectChatModel: el => connectChatModel(),
+  disconnectChatModel: el => disconnectChatModel(),
   signInSso: el => location.href = '/api/login/sso',
 });
 function dispatchAction(attr, ev) {

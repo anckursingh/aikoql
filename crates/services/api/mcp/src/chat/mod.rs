@@ -1,5 +1,6 @@
 pub(crate) mod client;
 pub(crate) mod context;
+pub(crate) mod envelope;
 pub(crate) mod grounding;
 pub(crate) mod protocol;
 #[cfg(test)]
@@ -76,11 +77,11 @@ fn audit_safe(s: &str) -> String {
 /// configured model and writes one id-only audit line.
 pub(crate) fn tool_chat(k: &Kernel, args: &crate::J, db_path: &str) -> Result<crate::J, String> {
     question_of(args)?;
-    let cfg = client::CHAT_CONFIG.get().ok_or(NOT_CONFIGURED)?;
+    let runtime = client::runtime_config().ok_or(NOT_CONFIGURED)?;
     tool_chat_with(
         k,
-        &client::HttpModel::new(cfg.clone()),
-        &cfg.model,
+        &client::HttpModel::new_with_key(runtime.config.clone(), runtime.api_key),
+        &runtime.config.model,
         args,
         db_path,
     )
@@ -88,14 +89,33 @@ pub(crate) fn tool_chat(k: &Kernel, args: &crate::J, db_path: &str) -> Result<cr
 
 /// `{enabled, model, reachable}` for the Studio Ask panel.
 pub(crate) fn chat_status() -> crate::J {
-    match client::CHAT_CONFIG.get() {
-        None => json!({"enabled": false, "model": null, "reachable": null}),
-        Some(c) => json!({
+    match client::runtime_config() {
+        None => json!({
+            "enabled": false,
+            "provider": null,
+            "model": null,
+            "reachable": null
+        }),
+        Some(runtime) => json!({
             "enabled": true,
-            "model": c.model,
-            "reachable": client::reachable(&c.url, std::time::Duration::from_secs(2)),
+            "provider": runtime.provider.as_str(),
+            "model": runtime.config.model,
+            "reachable": client::reachable(&runtime.config.url, std::time::Duration::from_secs(2)),
         }),
     }
+}
+
+pub(crate) fn chat_config() -> crate::J {
+    client::config_status()
+}
+
+pub(crate) fn connect_model(body: &str) -> Result<crate::J, String> {
+    client::connect(body)
+}
+
+pub(crate) fn disconnect_model() -> crate::J {
+    client::disconnect();
+    json!({"connected": false})
 }
 
 pub(crate) fn tool_chat_with(

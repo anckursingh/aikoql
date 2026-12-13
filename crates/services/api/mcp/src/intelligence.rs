@@ -200,16 +200,17 @@ pub(crate) fn preview(
     validate_preview_request(&request)?;
     let ontology = crate::http::registry_for(caller.tenant.as_deref())
         .ok_or_else(|| "intelligence ontology is unavailable".to_string())?;
-    let config = crate::chat::client::CHAT_CONFIG
-        .get()
-        .ok_or(crate::chat::NOT_CONFIGURED)?;
-    let model = crate::chat::client::HttpModel::new(config.clone());
+    let runtime = crate::chat::client::runtime_config().ok_or(crate::chat::NOT_CONFIGURED)?;
+    let model = crate::chat::client::HttpModel::new_with_key(
+        runtime.config.clone(),
+        runtime.api_key.clone(),
+    );
     let tenant = caller.tenant.clone();
     let mut response = preview_request(kernel, caller, &request, &ontology, &model, || {
         crate::http::registry_for(tenant.as_deref())
             .ok_or_else(|| "intelligence ontology changed during generation".to_string())
     })?;
-    manifest::attach_manifest(&mut response, config)?;
+    manifest::attach_manifest(&mut response, &runtime.config)?;
     Ok(response)
 }
 

@@ -434,8 +434,9 @@ fn configured_type_model() -> Option<std::sync::Arc<dyn aikoql_ingestion::TypeMo
     #[cfg(not(test))]
     {
         use crate::chat::{client::HttpModel, types::ChatTypeModel};
-        crate::chat::client::CHAT_CONFIG.get().map(|c| {
-            std::sync::Arc::new(ChatTypeModel::new(HttpModel::new(c.clone()), &c.model))
+        crate::chat::client::runtime_config().map(|runtime| {
+            let model = HttpModel::new_with_key(runtime.config.clone(), runtime.api_key.clone());
+            std::sync::Arc::new(ChatTypeModel::new(model, &runtime.config.model))
                 as std::sync::Arc<dyn aikoql_ingestion::TypeModel>
         })
     }
