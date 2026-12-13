@@ -1455,8 +1455,10 @@ mod tests {
                 tags: vec![],
             },
         );
-        req.properties
-            .insert("pin".into(), Value::Bytes(vec![0x01, 0xDE, 0xAD, 0xBE, 0xEF]));
+        req.properties.insert(
+            "pin".into(),
+            Value::Bytes(vec![0x01, 0xDE, 0xAD, 0xBE, 0xEF]),
+        );
         let lookalike = legacy.remember(req).unwrap().koid;
         put_secret(&k, None, "live");
         drop(legacy);
