@@ -5,7 +5,8 @@
 
 use aikoql_kernel::{
     AclEntry, Action, Effect, ImportGrant, KError, KResult, Kernel, ManualClock, MemoryEngine,
-    Metadata, RememberRequest, SecurityDescriptor, Subject, TransactionOp, Value, KOID,
+    Metadata, RememberRequest, SecurityDescriptor, SplitRequest, Subject, TransactionOp, Value,
+    KOID, KnowledgeContext,
 };
 use std::sync::Arc;
 
@@ -177,4 +178,47 @@ fn a_duplicate_id_in_a_batch_never_tells_a_non_reader_the_version() {
             who.name
         );
     }
+}
+
+/// A split replay answers only the original request: a caller who may write the subject but never
+/// made the call gets one conflict, no koid and no version; the original caller replays fine.
+#[test]
+fn a_split_replay_never_answers_a_call_the_caller_never_made() {
+    let k = kernel();
+    let alice = Subject::new("alice");
+    let o = at(30);
+    let mut r = RememberRequest::create(alice.clone(), meta(None, &[]));
+    r.koid = Some(o);
+    r.expected_version = Some(0);
+    r.properties.insert("n".into(), Value::Int(1));
+    r.properties.insert("m".into(), Value::Int(2));
+    r.security = Some(SecurityDescriptor {
+        owner: "alice".into(),
+        acl: vec![AclEntry {
+            principal: "bob".into(),
+            action: Action::Write,
+            effect: Effect::Allow,
+        }],
+        classification: None,
+    });
+    k.remember(r).unwrap();
+    let split = |who: &Subject, key: &str| {
+        let mut sp = SplitRequest::new(KnowledgeContext::new(who.clone()), o);
+        sp.b_properties.insert("n".into(), Value::Int(1));
+        sp.reason = "split n off".into();
+        sp.idempotency_key = Some(key.into());
+        k.split(sp)
+    };
+    let first = split(&alice, "k").unwrap();
+    // bob may write the subject but not read it: the replay is a call he never made
+    let bob = Subject::new("bob");
+    assert!(k.get(bob.clone(), &o).is_err(), "bob cannot read the subject");
+    match split(&bob, "k") {
+        Err(KError::IdempotencyConflict(_)) => {}
+        Err(e) => panic!("a call the caller never made answers differently: {e}"),
+        Ok(_) => panic!("a call the caller never made is answered"),
+    }
+    // the original caller replays the same request and gets the original outcome
+    let again = split(&alice, "k").unwrap();
+    assert_eq!(again.new_entity, first.new_entity);
 }

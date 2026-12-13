@@ -95,3 +95,19 @@ fn rt_gate_transmuted_grant_is_caught() {
         "the gate passed a production ImportGrant made by transmute: {text}"
     );
 }
+
+/// The `include!` split across lines escapes the per-line grep: the joined-text pass catches it.
+#[test]
+fn rt_gate_include_split_across_lines_is_caught() {
+    let (ok, text) = gate_over(
+        "include-split",
+        &[(
+            "crates/services/api/mcp/src/evil.rs",
+            "pub fn g() -> String {\n    include\n        !(\"mint.in\");\n    String::new()\n}\n",
+        )],
+    );
+    assert!(
+        !ok,
+        "the gate passed an include! split across lines: {text}"
+    );
+}
