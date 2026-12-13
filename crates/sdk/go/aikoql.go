@@ -353,12 +353,13 @@ func (e *rpcError) mcpError() *McpError {
 // Anything else is no number, and with no data.code the error is INTERNAL (FuzzErrorMapping).
 func protocolNumber(raw json.RawMessage) (int, bool) {
 	const maxSafe = 1<<53 - 1
-	n, err := strconv.ParseInt(string(raw), 10, 64)
-	// range-gated before the narrowing, so the conversion cannot truncate on a 32-bit int
+	// Atoi parses into the platform's int: no narrowing conversion, and a value the int cannot
+	// hold is no number on this platform (the range gate bounds the rest).
+	n, err := strconv.Atoi(string(raw))
 	if err != nil || n < -maxSafe || n > maxSafe {
 		return 0, false
 	}
-	return int(n), true
+	return n, true
 }
 
 // maxFrame is the §19 cap: an unterminated line past it is refused before
