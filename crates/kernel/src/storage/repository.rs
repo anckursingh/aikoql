@@ -235,6 +235,7 @@ fn encode_idem(
     commit_ts: u64,
     kind: u8,
     request: Option<&[u8; 32]>,
+    tail: Option<u64>,
 ) -> Vec<u8> {
     let mut e = Enc::new();
     e.raw(koid.as_bytes());
@@ -249,6 +250,10 @@ fn encode_idem(
     // only for the same request
     if let Some(h) = request {
         e.hash256(h);
+    }
+    // an op-specific tail (split: the subject's version at split time), appended the same way
+    if let Some(t) = tail {
+        e.u64(t);
     }
     e.buf
 }
@@ -968,10 +973,11 @@ impl KnowledgeRepository {
         commit_ts: u64,
         kind: u8,
         request: Option<&[u8; 32]>,
+        tail: Option<u64>,
     ) {
         batch.put(
             idem_key(key),
-            encode_idem(koid, version, commit_ts, kind, request),
+            encode_idem(koid, version, commit_ts, kind, request, tail),
         );
     }
 
@@ -1007,7 +1013,7 @@ impl KnowledgeRepository {
     pub fn get_idem_tagged(&self, key: &str) -> KResult<Option<(KOID, u64, u64, Option<u8>)>> {
         Ok(self
             .get_idem_request(key)?
-            .map(|(k, v, ts, kind, _)| (k, v, ts, kind)))
+            .map(|(k, v, ts, kind, _, _)| (k, v, ts, kind)))
     }
 
     /// The idem row with its op-kind tag and the fingerprint of the request that wrote it (None
@@ -1016,7 +1022,7 @@ impl KnowledgeRepository {
     pub fn get_idem_request(
         &self,
         key: &str,
-    ) -> KResult<Option<(KOID, u64, u64, Option<u8>, Option<[u8; 32]>)>> {
+    ) -> KResult<Option<(KOID, u64, u64, Option<u8>, Option<[u8; 32]>, Option<u64>)>> {
         match self.engine().get(&idem_key(key))? {
             Some(b) => {
                 let mut d = Dec::new(&b);
@@ -1033,7 +1039,12 @@ impl KnowledgeRepository {
                 } else {
                     None
                 };
-                Ok(Some((k, v, ts, kind, request)))
+                let tail = if d.remaining() >= 8 {
+                    Some(d.u64()?)
+                } else {
+                    None
+                };
+                Ok(Some((k, v, ts, kind, request, tail)))
             }
             None => Ok(None),
         }

@@ -1121,6 +1121,7 @@ impl Kernel {
                 self.clock_now(),
                 crate::storage::repository::IDEM_KIND_SUPERSEDE,
                 None,
+                None,
             );
             self.repo.write_batch(&batch)?;
         }
@@ -1366,7 +1367,7 @@ impl Kernel {
         let ctx = req.context.clone();
         // Exact-once replay: the idempotency key is stored by side B's create.
         if let Some(key) = &req.idempotency_key {
-            if let Some((b_koid, b_version, _, kind, request)) = self
+            if let Some((b_koid, b_version, _, kind, request, a_version)) = self
                 .repo
                 .get_idem_request(&idem_scope(ctx.tenant.as_deref(), key))?
             {
@@ -1422,8 +1423,20 @@ impl Kernel {
                         "split reuses idempotency key '{key}' for a different request"
                     )));
                 }
+                // the stored side B is a derivation of the named subject: a key replayed against
+                // another subject is a different request (a plain remember row has no such edge)
+                let bound = self
+                    .inbound_edges(&b_koid, Some(DERIVED_FROM))?
+                    .into_iter()
+                    .any(|(_, s)| s == req.subject);
+                if !bound {
+                    return Err(KError::IdempotencyConflict(format!(
+                        "split reuses idempotency key '{key}' for a different request"
+                    )));
+                }
                 return Ok(SplitResult {
-                    original: (req.subject, head.version),
+                    // rows without the tail predate it and replay with the live head
+                    original: (req.subject, a_version.unwrap_or(head.version)),
                     new_entity: (b_koid, b_version),
                 });
             }
@@ -1580,6 +1593,24 @@ impl Kernel {
             referential_policy: ReferentialPolicy::default(),
         };
         let a = self.remember_locked(&mut pipe, &a_req)?;
+
+        // the replay answers the stored outcome: append the subject's version at split time (a
+        // lenient tail — a crash before this write leaves a row the replay answers with the live
+        // head, as the rows before the tail did)
+        if let Some(key) = &req.idempotency_key {
+            let mut batch = WriteBatch::new();
+            self.repo.put_idem(
+                &mut batch,
+                &idem_scope(ctx.tenant.as_deref(), key),
+                &b.koid,
+                b.version,
+                b.commit_ts,
+                crate::storage::repository::IDEM_KIND_REMEMBER,
+                Some(&idem_fingerprint(&b_req, false)),
+                Some(a.version),
+            );
+            self.repo.write_batch(&batch)?;
+        }
 
         Ok(SplitResult {
             original: (req.subject, a.version),

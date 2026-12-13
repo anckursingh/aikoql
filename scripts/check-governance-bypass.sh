@@ -81,18 +81,29 @@ check_calls include '(^|[^A-Za-z0-9_])include[[:space:]]*!' '^$'
 check_calls path '#[[:space:]]*\[[[:space:]]*path[[:space:]]*=' '^$'
 check_calls transmute '(^|[^A-Za-z0-9_])transmute' '^$'
 
-# a mention split across lines escapes the per-line grep: the joined text of every
-# non-test source file is checked too. shortcut: `test`-scoped files are skipped (the joined
-# text has no line for the test-module scope), so a split form inside one test module goes
-# unseen; raise when a `test`-scoped file becomes a realistic smuggler.
+# a mention split across lines escapes the per-line grep: the joined text of every source file
+# is checked too. For a file whose only allowance is its test module, the test modules are
+# stripped first (a top-level `#[cfg(test)] mod` to its matching top-level `}`), so its
+# production lines are still held to the gate.
 check_joined() { # $1 = pattern name, $2 = regex on the joined text
   local f rel scope
   while IFS= read -r -d '' f; do
     rel="${f#"$root"/}"
     scope="$(allowed "$1" "$rel")"
-    [ "$scope" = any ] || [ "$scope" = test ] || ! tr -d '\r\n' < "$f" | grep -qE "$2" || {
-      echo "FAIL: $1 split across lines: $rel"
-      fail=1
+    [ "$scope" = any ] || {
+      text="$(tr -d '\r\n' < "$f")"
+      if [ "$scope" = test ]; then
+        text="$(awk '
+          /^#\[cfg\(test\)\]$/ { attr = 1; next }
+          attr && /^(pub(\(crate\))? )?mod [A-Za-z_]+ *\{/ { in_test = 1; attr = 0; next }
+          attr { attr = 0 }
+          in_test && /^\}/ { in_test = 0; next }
+          !in_test { printf "%s", $0 }' "$f" | tr -d '\r\n')"
+      fi
+      ! printf '%s' "$text" | grep -qE "$2" || {
+        echo "FAIL: $1 split across lines: $rel"
+        fail=1
+      }
     }
   done < <(find "$root/crates" "$root/benchmarks" -name '*.rs' -print0 2>/dev/null)
 }

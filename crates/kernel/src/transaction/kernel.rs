@@ -2236,6 +2236,7 @@ impl Kernel {
                 commit_ts,
                 crate::storage::repository::IDEM_KIND_REMEMBER,
                 Some(&request),
+                None,
             );
         }
         self.repo.write_batch(&batch)?;
@@ -2800,7 +2801,7 @@ impl Kernel {
             .map(|k| idem_scope(req.metadata.tenant.as_deref(), k));
         let fingerprint = idem_fingerprint(req, grant.is_some());
         if let Some(scoped) = &scoped_idem {
-            if let Some((koid, version, commit_ts, kind, request)) =
+            if let Some((koid, version, commit_ts, kind, request, _tail)) =
                 self.repo.get_idem_request(scoped)?
             {
                 // T-70 (POC-4): a key held by a different op kind is a
