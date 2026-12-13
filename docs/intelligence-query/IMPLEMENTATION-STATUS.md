@@ -64,9 +64,25 @@ Simple lookup tied at 28/28; semantic probes were weak across all three
 treatments at 4/22, 3/22, and 0/22 respectively. On that rerun the
 mechanical evidence stage took about 16, 10, and 4 ms at p50.
 The benchmark compares evidence selection on a fixed corpus. It does not
-measure Studio answer completeness, PDF extraction coverage, or the new
-query execution boundary. The product uses the same compiler for an evidence
-view; structured questions instead return authorized database rows directly.
+measure Studio answer completeness, PDF extraction coverage, or the query
+execution boundary. Structured questions return authorized database rows directly.
+
+The broad-question rerun uses the original 12 synthesis (W3) and 10
+longitudinal (W12) questions, judge, and evidence budget. It runs with
+`cargo test -p aikoql-ingestion --test wave31_comparison w31_comp_broad_questions -- --nocapture`.
+
+| Workload | AikoQL | Graph-RAG | RAG |
+| --- | ---: | ---: | ---: |
+| Synthesis | 18/24 | 7/24 | 7/24 |
+| Longitudinal | 16/20 | 10/20 | 10/20 |
+| Total evidence units | 34/44 | 17/44 | 17/44 |
+
+These are evidence retrieval scores without a model call. The benchmark
+exercises the ingestion compiler. The separate Studio regression covers
+presentation of stored excerpts: a ranked passage contained both an
+opening match and a later relevant excerpt with no question keywords.
+Studio preserves both within its existing retrieval limits, with the
+stored passage as the source for each excerpt.
 
 ## Traceability and evidence
 
