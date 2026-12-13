@@ -151,6 +151,10 @@ body { font-family: var(--font); background: var(--bg); color: var(--text); heig
 #sidebar:hover nav button .lbl, #sidebar:has(:focus-visible) nav button .lbl { opacity: 1; }
 #sidebar .nav-group { display: none; font-size: 11px; font-weight: 600; letter-spacing: 0.6px; text-transform: uppercase; color: var(--muted); padding: 10px 12px 2px; white-space: nowrap; }
 #sidebar:hover .nav-group, #sidebar:has(:focus-visible) .nav-group { display: block; }
+/* Applications: an application name, then its panels, indented under it. */
+#sidebar .nav-subgroup { display: none; font-size: 10px; font-weight: 600; letter-spacing: 0.5px; text-transform: uppercase; color: var(--muted); padding: 7px 12px 2px 26px; white-space: nowrap; }
+#sidebar:hover .nav-subgroup, #sidebar:has(:focus-visible) .nav-subgroup { display: block; }
+#sidebar nav button.nav-child { padding-left: 24px; }
 #sidebar .user-area { padding: 10px 0; border-top: 1px solid var(--border); width: 100%; text-align: center; flex-shrink: 0; }
 #sidebar .user-badge { font-size: 11px; color: var(--muted); cursor: pointer; white-space: nowrap; }
 #sidebar:hover .user-badge, #sidebar:has(:focus-visible) .user-badge { font-size: 12px; }
@@ -331,8 +335,8 @@ td a:hover { text-decoration: underline; }
 @media (min-width: 1100px) {
   #sidebar { width: 200px; min-width: 200px; align-items: stretch; }
   #sidebar .logo { padding-left: 14px; }
-  #sidebar .logo-text, #sidebar .nav-group { display: inline-block; margin-left: 10px; }
-  #sidebar .nav-group { display: block; margin-left: 0; }
+  #sidebar .logo-text, #sidebar .nav-group, #sidebar .nav-subgroup { display: inline-block; margin-left: 10px; }
+  #sidebar .nav-group, #sidebar .nav-subgroup { display: block; margin-left: 0; }
   #sidebar nav button .lbl { opacity: 1; }
   #sidebar .user-badge { font-size: 12px; }
 }
@@ -347,7 +351,7 @@ td a:hover { text-decoration: underline; }
   #app.nav-open #sidebar { transform: none; visibility: visible; transition: transform 0.18s; }
   #sidebar .logo { padding-left: 14px; }
   #sidebar .logo-text { display: inline-block; margin-left: 10px; }
-  #sidebar .nav-group { display: block; margin-left: 0; }
+  #sidebar .nav-group, #sidebar .nav-subgroup { display: block; margin-left: 0; }
   #sidebar nav button .lbl { opacity: 1; }
   #sidebar .user-badge { font-size: 12px; }
   #nav-backdrop { position: fixed; inset: 0; background: var(--scrim); z-index: 225; }
@@ -402,6 +406,18 @@ td a:hover { text-decoration: underline; }
   <div id="sidebar">
     <div class="logo"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color:var(--accent);vertical-align:middle"><circle cx="6" cy="7" r="2.5"/><circle cx="18" cy="7" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M8.5 7h7M7.3 9.2l3.4 6.6M16.7 9.2l-3.4 6.6"/></svg><span class="logo-text">aikoql</span></div>
     <nav aria-label="Main" role="navigation">
+      <div class="nav-group" role="presentation">Applications</div>
+      <div class="nav-subgroup" role="presentation">Chat</div>
+      <button class="nav-child" data-panel="ask" title="Chat — grounded answers from your knowledge">
+        <span class="ico"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"/></svg></span><span class="lbl">Chat</span>
+      </button>
+      <div class="nav-subgroup" role="presentation">Fabric</div>
+      <button class="nav-child" data-panel="fabric" title="Fabric Catalog — governed data products">
+        <span class="ico"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h9"/><circle cx="18" cy="18" r="2"/></svg></span><span class="lbl">Fabric Catalog</span>
+      </button>
+      <button class="nav-child" data-panel="fabric-query" title="Governed Query — structured request through the fabric">
+        <span class="ico"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h5M8 16h3"/></svg></span><span class="lbl">Governed Query</span>
+      </button>
       <div class="nav-group" role="presentation">Work</div>
       <button class="active" data-panel="query" title="Query Editor">
         <span class="ico"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M13 15h4"/></svg></span><span class="lbl">Query Editor</span>
@@ -426,9 +442,6 @@ td a:hover { text-decoration: underline; }
       </button>
       <button data-panel="documents" title="Document Explorer">
         <span class="ico"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4M9 12h6M9 16h6"/></svg></span><span class="lbl">Documents</span>
-      </button>
-      <button data-panel="ask" title="Ask — grounded answers from your knowledge">
-        <span class="ico"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"/></svg></span><span class="lbl">Ask</span>
       </button>
       <div class="nav-group" role="presentation">Govern</div>
       <button data-panel="timeline" title="Timeline — MVCC time travel">
@@ -751,6 +764,47 @@ td a:hover { text-decoration: underline; }
         </div>
       </div>
 
+      <!-- ── Fabric Catalog (ADR-0008: the fabric mount at /fabric) ── -->
+      <div class="panel" id="panel-fabric">
+        <div class="card" style="margin-bottom:12px;">
+          <h3>Fabric Catalog</h3>
+          <p style="font-size:11px;color:var(--muted);">Governed data products from the fabric service mounted at <code>/fabric</code>. Visibility here is not permission: every query is authorised by the fabric. The signed-in Studio user is the fabric principal for every request in this panel, so the same login works for both products. Requires <code>AIKOQL_FABRIC_URL</code> and <code>AIKOQL_FABRIC_TOKEN</code> (the bridge token) on the server.</p>
+          <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap;align-items:center;">
+            <button class="btn btn-pri btn-sm" data-click="fabricLoadCatalog">Refresh catalog</button>
+            <span id="fabric-msg" style="font-size:11px;color:var(--muted);" role="status"></span>
+          </div>
+        </div>
+        <div id="fabric-catalog"><div class="loading">Loading the fabric catalog...</div></div>
+        <div id="fabric-detail" style="margin-top:12px;"></div>
+      </div>
+
+      <!-- ── Governed Query (structured request; no free text reaches the fabric) ── -->
+      <div class="panel" id="panel-fabric-query">
+        <div class="card" style="margin-bottom:12px;">
+          <h3>Governed Query</h3>
+          <p style="font-size:11px;color:var(--muted);">A structured request to the fabric: policy decides first, then the plan's dataset scope is proven, then it executes. The decision shows every control the authorizer did not check, and the compiled plan is returned so you can see exactly what ran. This is not the free-text Query Editor above, and it is not AIKOQL's own permission model.</p>
+        </div>
+        <div class="card" style="margin-bottom:12px;">
+          <label style="font-size:11px;color:var(--muted);">Entity (published class)
+            <input id="fabric-entity" type="text" placeholder="District" autocomplete="off" style="width:100%;margin-top:4px;padding:8px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:5px;font-size:12px;font-family:var(--font-mono);" />
+          </label>
+          <label style="font-size:11px;color:var(--muted);display:block;margin-top:8px;">Datasets (every dataset the plan may read)
+            <select id="fabric-datasets" multiple size="6" style="width:100%;margin-top:4px;padding:6px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:5px;font-size:12px;font-family:var(--font-mono);"></select>
+          </label>
+          <label style="font-size:11px;color:var(--muted);display:block;margin-top:8px;">Limit
+            <input id="fabric-limit" type="number" min="1" value="100" style="width:120px;margin-top:4px;padding:8px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:5px;font-size:12px;" />
+          </label>
+          <div style="margin-top:10px;"><button class="btn btn-pri btn-sm" data-click="fabricRunQuery">Run governed query</button>
+            <span id="fabric-query-msg" style="margin-left:8px;font-size:11px;color:var(--muted);" role="status"></span></div>
+        </div>
+        <div class="card" style="margin-bottom:12px;">
+          <div id="fabric-trace" style="font-size:11px;color:var(--muted);">No request yet.</div>
+          <p style="font-size:11px;color:var(--muted);margin-top:8px;">Only reaching <b>Provenance</b> means the query executed. A policy denial stops at the policy step; an unproven dataset scope stops before execution.</p>
+        </div>
+        <div id="fabric-result"></div>
+        <pre id="fabric-plan" class="pre-box" style="margin-top:12px;">The compiled plan appears here after an allowed query.</pre>
+      </div>
+
       <!-- ── Administration ── -->
       <div class="panel" id="panel-admin">
         <div class="admin-grid" id="admin-grid"><div class="loading">Loading dashboard...</div></div>
@@ -847,6 +901,7 @@ td a:hover { text-decoration: underline; }
 </div>
 
 <script src="/studio/assets/app.js"></script>
+<script src="/studio/assets/fabric.js"></script>
 </body>
 </html>"##;
 
@@ -855,6 +910,9 @@ td a:hover { text-decoration: underline; }
 pub(crate) const APP_JS: &str = include_str!("../assets/studio/app.js");
 pub(crate) const EDITOR_JS: &str = include_str!("../assets/studio/editor.js");
 pub(crate) const VIS_JS: &str = include_str!("../assets/studio/vis-network.js");
+/// The fabric panel's script (ADR-0008 in the fabric repository): served to the same origin by
+/// http.rs, CSP-safe (no inline handlers; every server value through textContent).
+pub(crate) const FABRIC_JS: &str = include_str!("../assets/studio/fabric.js");
 
 /// Headers for the Studio page itself (`GET /` and `/studio`). Everything the
 /// page loads is same-origin (vendored scripts, `/api/*`), so scripts and
@@ -953,7 +1011,16 @@ const SSO_LOGIN_HTML: &str =
 #[cfg(test)]
 pub(crate) fn page_for_tests() -> &'static str {
     static PAGE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    PAGE.get_or_init(|| [STUDIO_HTML, APP_JS, SSO_LOGIN_HTML, AUDIT_EXPORT_HTML].join("\n"))
+    PAGE.get_or_init(|| {
+        [
+            STUDIO_HTML,
+            APP_JS,
+            FABRIC_JS,
+            SSO_LOGIN_HTML,
+            AUDIT_EXPORT_HTML,
+        ]
+        .join("\n")
+    })
 }
 
 #[cfg(test)]
@@ -1545,7 +1612,8 @@ mod tests {
             [
                 "/studio/assets/vis-network.js",
                 "/studio/assets/editor.js",
-                "/studio/assets/app.js"
+                "/studio/assets/app.js",
+                "/studio/assets/fabric.js"
             ]
         );
         assert!(
@@ -1876,6 +1944,48 @@ mod tests {
     }
 
     #[test]
+    fn applications_group_nests_chat_and_fabric() {
+        let page = page_for_tests();
+        let start = page.find("<nav").expect("nav");
+        let nav = &page[start..start + page[start..].find("</nav>").expect("nav close")];
+        let apps = nav.find(">Applications<").expect("Applications group");
+        let work = nav.find(">Work<").expect("Work group");
+        assert!(apps < work, "Applications must be the first product group");
+
+        let chat = nav.find(">Chat<").expect("Chat application");
+        let ask = nav.find("data-panel=\"ask\"").expect("Chat panel");
+        assert!(
+            chat < ask && ask < work,
+            "Chat must sit under Applications and above Work"
+        );
+
+        let fabric = nav.find(">Fabric<").expect("Fabric application");
+        let catalog = nav.find("data-panel=\"fabric\"").expect("Fabric Catalog");
+        let query = nav
+            .find("data-panel=\"fabric-query\"")
+            .expect("Governed Query");
+        assert!(
+            chat < fabric && fabric < catalog && catalog < query && query < work,
+            "the Fabric panels must sit under the Fabric application"
+        );
+
+        // The old placement must be gone: Work no longer lists Chat.
+        let govern = nav.find(">Govern<").expect("Govern group");
+        let work_segment = &nav[work..govern];
+        assert!(
+            !work_segment.contains("data-panel=\"ask\""),
+            "Chat is still listed under Work"
+        );
+
+        // The hierarchy is visible, not only semantic: application names and indented children.
+        assert!(
+            page.contains("#sidebar .nav-subgroup"),
+            "no application name style"
+        );
+        assert!(page.contains("button.nav-child"), "no nested-panel style");
+    }
+
+    #[test]
     fn the_page_is_keyboard_and_motion_friendly() {
         let page = page_for_tests();
         assert!(page.contains(":focus-visible"), "a visible focus ring");
@@ -1903,6 +2013,52 @@ mod tests {
         assert!(
             page.contains("^#\\/") || page.contains("startsWith('#/')"),
             "the router must only claim #/panel hashes"
+        );
+    }
+
+    #[test]
+    fn the_fabric_panel_is_mounted_same_origin_and_csp_safe() {
+        let page = page_for_tests();
+        for needle in [
+            "data-panel=\"fabric\"",
+            "data-panel=\"fabric-query\"",
+            "id=\"panel-fabric\"",
+            "id=\"panel-fabric-query\"",
+            "/studio/assets/fabric.js",
+        ] {
+            assert!(
+                page.contains(needle),
+                "fabric panel piece missing: {needle}"
+            );
+        }
+        // The panel must use the same-origin mount, never a cross-origin URL: the Studio CSP
+        // (connect-src 'self') is not relaxed for it.
+        assert!(
+            !FABRIC_JS.contains("http://") && !FABRIC_JS.contains("https://"),
+            "the fabric panel references an external origin"
+        );
+        // Every server value goes through textContent; markup string building would need esc()
+        // and a lint the panel does not have.
+        assert!(
+            !FABRIC_JS.contains("innerHTML") && !FABRIC_JS.contains("document.write"),
+            "the fabric panel builds markup from strings"
+        );
+        assert!(
+            FABRIC_JS.contains("textContent"),
+            "the fabric panel does not use textContent"
+        );
+        // The decision must stay visible at the one place a reader looks for it.
+        assert!(
+            FABRIC_JS.contains("Controls NOT checked") && FABRIC_JS.contains("provenance_gap"),
+            "the panel does not surface unenforced controls and the provenance gap"
+        );
+        assert!(
+            FABRIC_JS.contains("source_preview"),
+            "the preview is not labelled as raw rows"
+        );
+        assert!(
+            FABRIC_JS.contains("SOURCE_DB_UNAVAILABLE"),
+            "the panel does not explain a stopped source database"
         );
     }
 
