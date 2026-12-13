@@ -1471,6 +1471,63 @@ mod tests {
         assert_eq!(look, 1, "the lookalike was never versioned");
     }
 
+    /// A tenant admin's Deny on aikoql-migrate cannot block the operator's migration: the
+    /// migration is the process's own service (internal), held to no deployed policy, like the
+    /// roll. A tenant deny cannot protect data from an operator who holds the DEKs anyway.
+    #[test]
+    fn kr022_a_tenant_deny_never_blocks_the_operator_s_migration() {
+        use aikoql_kernel::knowledge::ontology::ONTOLOGY_TYPE;
+        use aikoql_kernel::{KnowledgeContext, Metadata, RememberRequest, Subject};
+        let _guard = ENV_LOCK.lock().unwrap();
+        let _serial = crate::http::ontology_serial();
+        let dir = scratch("kr022");
+        let koid = {
+            let (k, legacy) = pre_governance(&dir, ONTOLOGY_TYPE, "version");
+            let mut req = RememberRequest::create(
+                KnowledgeContext::new(Subject::with_roles("root", &["admin"])),
+                Metadata {
+                    type_name: ONTOLOGY_TYPE.into(),
+                    tenant: Some("acme".into()),
+                    schema_version: 1,
+                    tags: vec![],
+                },
+            );
+            req.properties = ontology_props("acme-shop");
+            let koid = legacy.remember(req).unwrap().koid;
+            // a tenant admin denies the migration principal in this tenant
+            let admin = Subject::with_roles("acme-admin", &["admin"]).in_tenant("acme");
+            k.deploy_policy(
+                "BlockMigrate",
+                "Deny",
+                "aikoql-migrate",
+                "Write",
+                ONTOLOGY_TYPE,
+                None,
+                &admin,
+            )
+            .unwrap();
+            koid
+        };
+        let enc = loaded_enc(&dir, true);
+        assert_eq!(
+            super::migrate_governed(&dir, &enc).unwrap(),
+            1,
+            "the operator's migration is held to no deployed policy"
+        );
+        let (k, _) = super::open_kernel(&dir, &enc, false, None).unwrap();
+        let (version, ts) = head_of(&k, &koid);
+        assert_eq!(version, 2, "one publication");
+        assert_eq!(
+            k.raw_object_at(&koid, ts)
+                .unwrap()
+                .unwrap()
+                .properties
+                .get("version"),
+            Some(&aikoql_kernel::Value::Text("7".into())),
+            "plaintext at rest"
+        );
+    }
+
     #[test]
     fn kr016_an_unfinished_roll_resumes_and_a_finished_one_rotates_again() {
         let dir = scratch("kr016");
