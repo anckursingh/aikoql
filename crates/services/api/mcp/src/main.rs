@@ -26,6 +26,7 @@ mod dispatcher;
 mod drill;
 mod engine;
 mod error_codes;
+mod fabric;
 mod graph_ui;
 mod ha;
 mod helpers;
