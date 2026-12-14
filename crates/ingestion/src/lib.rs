@@ -316,6 +316,7 @@ pub use link_verify::{
 mod ontology_suggest;
 mod profile;
 pub use profile::profile_values;
+pub mod identity_overlap;
 pub mod proposal_adapters;
 pub use ontology_suggest::{
     link_from_json, link_json, published_view, suggest_identities, suggest_links, suggest_merges,
