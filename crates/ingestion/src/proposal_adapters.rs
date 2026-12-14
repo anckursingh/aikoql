@@ -805,24 +805,32 @@ pub fn identity_overlap_proposals(
             && l.iter().all(|v| v.len() <= CODE_LIST_VALUE_BYTES)
             && l.iter().map(|v| v.len()).sum::<usize>() <= CODE_LIST_BYTES
     };
-    // candidate columns, capped per source before any comparison, every bound re-validated
+    // candidate columns, capped per source before any comparison, every bound re-validated and
+    // out-of-bounds columns warned once, before any pair consumes a slot
     let mut cols: Vec<Col> = Vec::new();
     for (src, meta) in profiled {
         let mut here: Vec<Col> = Vec::new();
         for c in &meta.containers {
             for f in &c.fields {
-                if f.profile
-                    .as_ref()
-                    .and_then(|p| p.code_list.as_ref())
-                    .is_some()
-                {
-                    here.push(Col {
-                        src,
-                        container: &c.name,
-                        field: &f.name,
-                        profile: f.profile.as_ref().unwrap(),
-                    });
+                let Some(p) = f.profile.as_ref() else {
+                    continue;
+                };
+                if p.code_list.is_none() {
+                    continue;
                 }
+                if !within_bounds(p) {
+                    warnings.push(format!(
+                        "identity_overlap: {}.{}.{} code list is past the profile's bounds; not compared",
+                        src, c.name, f.name
+                    ));
+                    continue;
+                }
+                here.push(Col {
+                    src,
+                    container: &c.name,
+                    field: &f.name,
+                    profile: p,
+                });
             }
         }
         here.sort_by(|a, b| (a.container, a.field).cmp(&(b.container, b.field)));
@@ -839,14 +847,17 @@ pub fn identity_overlap_proposals(
     // pairs across different sources only, prefiltered, enumerated lazily and deterministically
     // capped: the loops emit pairs in sorted order, and the cap stops the enumeration itself
     let mut pairs: Vec<(&Col, &Col)> = Vec::new();
+    let mut examined = 0usize;
     'outer: for i in 0..cols.len() {
         for j in i + 1..cols.len() {
-            if pairs.len() == PAIRS_MAX {
+            // the iteration itself is bounded, whatever the prefilters reject
+            if examined == PAIRS_MAX {
                 warnings.push(format!(
-                    "identity_overlap: more than {PAIRS_MAX} column pairs; the last pairs are not compared"
+                    "identity_overlap: more than {PAIRS_MAX} column pairs examined; the last pairs are not compared"
                 ));
                 break 'outer;
             }
+            examined += 1;
             let (a, b) = (&cols[i], &cols[j]);
             if a.src == b.src {
                 continue;
@@ -878,17 +889,6 @@ pub fn identity_overlap_proposals(
         let Some(cb) = b.profile.code_list.as_ref() else {
             continue;
         };
-        for (c, what) in [(a, "a"), (b, "b")] {
-            if !within_bounds(c.profile) {
-                warnings.push(format!(
-                    "identity_overlap: {}.{}.{} code list is past the profile's bounds; not compared",
-                    c.src, c.container, c.field
-                ));
-            }
-        }
-        if !within_bounds(a.profile) || !within_bounds(b.profile) {
-            continue;
-        }
         let o = identity_overlap::overlap(
             &ColumnSummary {
                 code_list: ca,

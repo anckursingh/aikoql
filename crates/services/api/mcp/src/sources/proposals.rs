@@ -624,14 +624,22 @@ fn record_sources(k: &Kernel, args: &crate::J) -> Result<crate::J, String> {
     let asked = match model {
         None => None,
         Some((m, budget)) => {
+            // paired by NAME, never by position: a source whose profiles failed to load is
+            // absent from `profiled`, and a zip would hand its schema to its neighbor
             let profiled_inputs: Vec<SourceInput> = snapshots
                 .iter()
-                .zip(&profiled)
-                .map(|((s, _), (_, m))| SourceInput {
-                    name: &s.name,
-                    kind: s.kind.as_str(),
-                    meta: m,
-                    admit: &s.admit_reserved,
+                .map(|(s, meta)| {
+                    let m = profiled
+                        .iter()
+                        .find(|(n, _)| *n == s.name)
+                        .map(|(_, p)| p)
+                        .unwrap_or(meta);
+                    SourceInput {
+                        name: &s.name,
+                        kind: s.kind.as_str(),
+                        meta: m,
+                        admit: &s.admit_reserved,
+                    }
                 })
                 .collect();
             let gaps = aikoql_ingestion::model_columns(&profiled_inputs);
@@ -778,6 +786,13 @@ fn record_sources(k: &Kernel, args: &crate::J) -> Result<crate::J, String> {
     let ctx = KnowledgeContext::new(crate::session::subject_of(args));
     let r = record_run(k, &ctx, &input)?;
     let mut warnings: Vec<String> = super::merges_cut_warning(merges_cut).into_iter().collect();
+    // bounded: whatever a hostile schema triggers, the reply and the run record stay small
+    const WARNINGS_MAX: usize = 64;
+    if identity_warnings.len() > WARNINGS_MAX {
+        let cut = identity_warnings.len() - WARNINGS_MAX;
+        identity_warnings.truncate(WARNINGS_MAX);
+        identity_warnings.push(format!("... and {cut} more"));
+    }
     warnings.extend(identity_warnings);
     let mut reply = serde_json::json!({
         "run": r.run.to_hex(), "proposals": r.proposals, "evidence": r.evidence,

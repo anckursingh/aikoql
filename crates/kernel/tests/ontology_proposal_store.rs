@@ -461,3 +461,27 @@ fn an_update_keeping_an_evidences_edge_goes_through() {
         (Value::Int(2), kept)
     );
 }
+
+/// PR 12: a run's warnings are recorded but never part of its id — the same run re-recorded with
+/// different warnings is the same run, and a run stored by an older binary (no warnings key)
+/// decodes to an empty list.
+#[test]
+fn run_warnings_ride_the_record_but_never_its_id() {
+    let mut base = a_run();
+    let id = base.id(None);
+    let mut with_warnings = base.clone();
+    with_warnings.warnings = vec!["identity_overlap: the last pairs are not compared".into()];
+    assert_eq!(
+        with_warnings.id(None),
+        id,
+        "warnings never change the run id"
+    );
+    let round = RunDef::from_property_map(&with_warnings.to_property_map()).unwrap();
+    assert_eq!(round.warnings, with_warnings.warnings);
+    // an older binary's record: no warnings key decodes to an empty list
+    let mut old = with_warnings.to_property_map();
+    old.remove("warnings");
+    let back = RunDef::from_property_map(&old).unwrap();
+    assert!(back.warnings.is_empty());
+    let _ = base.warnings.clear();
+}

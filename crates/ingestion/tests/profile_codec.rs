@@ -193,7 +193,12 @@ fn every_statistic_survives_a_round_trip() {
             }),
             outliers: r.maybe(|r| r.next() % 50),
             unknown: (0..r.next() % 3)
-                .map(|_| (r.text(), reasons[(r.next() % 5) as usize]))
+                .map(|_| {
+                    (
+                        r.text(),
+                        reasons[(r.next() % reasons.len() as u64) as usize],
+                    )
+                })
                 .collect(),
             // a known name, or any text (a newer server's name), each read back as written
             semantic_types: r.maybe(|r| {
@@ -240,6 +245,7 @@ fn reasons_are_stable_lower_snake_case_words() {
         Unknown::Excluded,
         Unknown::NotPermitted,
         Unknown::Privacy,
+        Unknown::TooLarge,
     ]
     .iter()
     .map(|u| serde_json::to_string(u).unwrap())
@@ -251,7 +257,8 @@ fn reasons_are_stable_lower_snake_case_words() {
             "\"budget\"",
             "\"excluded\"",
             "\"not_permitted\"",
-            "\"privacy\""
+            "\"privacy\"",
+            "\"too_large\""
         ]
     );
 }
