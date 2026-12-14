@@ -2814,3 +2814,110 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod identity_real_world_tests {
+    use super::*;
+
+    /// PR 12 C6: the lgd/udyam shape end to end — two sqlite sources whose district-code columns
+    /// share a code list, profiled with the columns revealed, yield one identity_overlap proposal
+    /// naming both endpoints, through the real proposals tool.
+    #[test]
+    fn lgd_and_udyam_district_codes_propose_one_identity() {
+        use crate::sources::testkit::{conn, make, sqlite_source, tmp_db};
+        let lgd = tmp_db("lgd-identity");
+        make(
+            &lgd,
+            "CREATE TABLE lgd_district (district_code TEXT PRIMARY KEY, name TEXT);
+             INSERT INTO lgd_district VALUES
+               ('101','A'),('102','B'),('103','C'),('104','D'),('105','E'),('106','F'),('107','G'),('108','H');",
+        );
+        let udyam = tmp_db("udyam-identity");
+        make(
+            &udyam,
+            "CREATE TABLE udyam_units (unit_id INTEGER PRIMARY KEY, district_code TEXT);
+             INSERT INTO udyam_units VALUES
+               (1,'102'),(2,'103'),(3,'104'),(4,'105'),(5,'106'),(6,'107'),(7,'108'),(8,'109');",
+        );
+        let reveal = |name: &str, table: &str| {
+            let mut s = sqlite_source(name, None);
+            s.reveal = std::collections::BTreeMap::from([(table.into(), vec!["district_code".into()])]);
+            s
+        };
+        crate::sources::with_test_sources(
+            vec![reveal("lgd", "lgd_district"), reveal("udyam", "udyam_units")],
+            vec![("lgd".into(), conn(&lgd)), ("udyam".into(), conn(&udyam))],
+            || {
+                let k = crate::sources::testkit::kernel();
+                for s in ["lgd", "udyam"] {
+                    crate::sources::service::tool_sources_discover(
+                        &k,
+                        &serde_json::json!({"source": s, "mode": "profile"}),
+                        "x",
+                    )
+                    .unwrap();
+                }
+                let out = super::tool_sources_proposals(
+                    &k,
+                    &serde_json::json!({"sources": ["lgd", "udyam"], "subject": "admin", "roles": ["admin"]}),
+                    "x",
+                )
+                .unwrap();
+                let written = out["written"].as_u64().unwrap();
+                assert!(written >= 1, "{out}");
+                let proposals = k
+                    .scan_by_type(
+                        &crate::Subject::with_roles("admin", &["admin"]),
+                        aikoql_kernel::knowledge::proposal::PROPOSAL_TYPE,
+                    )
+                    .unwrap();
+                for s in ["lgd", "udyam"] {
+                    let src = crate::sources::configured()
+                        .into_iter()
+                        .find(|c| c.name == s)
+                        .unwrap();
+                    let meta = crate::sources::store::latest_snapshot(&k, &src)
+                        .unwrap()
+                        .unwrap();
+                    let profiled = super::with_profiles(&k, &src, &meta).unwrap();
+                    for c in &profiled.containers {
+                        for f in &c.fields {
+                            eprintln!(
+                                "PROBE2 {s}.{}.{} code_list={:?}",
+                                c.name,
+                                f.name,
+                                f.profile.as_ref().and_then(|p| p.code_list.as_ref()).map(|l| l.len())
+                            );
+                        }
+                    }
+                }
+                let identity: Vec<_> = proposals
+                    .iter()
+                    .filter(|ko| {
+                        ko.properties.get("inference_method")
+                            == Some(&Value::Text("identity_overlap".into()))
+                    })
+                    .collect();
+                assert_eq!(identity.len(), 1, "one identity proposal");
+                let ko = identity[0];
+                assert_eq!(
+                    ko.properties.get("kind"),
+                    Some(&Value::Text("identity".into()))
+                );
+                // the endpoints name both sources, and never a measured stat in the candidate
+                let Value::Map(candidate) = ko.properties.get("candidate_definition").unwrap() else {
+                    panic!("the candidate is the endpoint pair");
+                };
+                for key in ["a", "b"] {
+                    let Value::Map(e) = candidate.get(key).unwrap() else {
+                        panic!("{key} is an endpoint");
+                    };
+                    assert!(e.contains_key("source") && e.contains_key("container") && e.contains_key("field"));
+                }
+                let text = format!("{candidate:?}");
+                assert!(text.contains("lgd") && text.contains("udyam"), "{text}");
+                assert!(!text.contains("jaccard"), "stats never enter the candidate");
+            },
+        )
+    }
+}
