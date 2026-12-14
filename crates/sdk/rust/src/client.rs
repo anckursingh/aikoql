@@ -206,7 +206,10 @@ impl Client {
                 addr: std::sync::Mutex::new(addr.to_string()),
                 tls,
                 identity: std::sync::Mutex::new((None, 0)),
-                query_features: std::sync::Mutex::new(QueryFeatures { checked: false, schema: None }),
+                query_features: std::sync::Mutex::new(QueryFeatures {
+                    checked: false,
+                    schema: None,
+                }),
             }),
         })
     }

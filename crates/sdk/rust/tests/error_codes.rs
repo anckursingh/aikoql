@@ -5,8 +5,9 @@ use aikoql_sdk::codes;
 
 #[test]
 fn sdk012_codes_match_protocol_errors_json() {
-    let doc: serde_json::Value = serde_json::from_str(include_str!("../../../../protocol/errors.json"))
-        .expect("protocol/errors.json parses");
+    let doc: serde_json::Value =
+        serde_json::from_str(include_str!("../../../../protocol/errors.json"))
+            .expect("protocol/errors.json parses");
     let by_name: Vec<(&str, &str)> = vec![
         ("AUTHENTICATION_FAILED", codes::AUTHENTICATION_FAILED),
         ("AUTHORIZATION_FAILED", codes::AUTHORIZATION_FAILED),

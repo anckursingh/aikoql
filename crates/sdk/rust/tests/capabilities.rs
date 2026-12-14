@@ -106,7 +106,10 @@ async fn list_tools_over_the_native_protocol_is_a_typed_error() {
             // the server never repeats the caller's tool name
             assert!(!e.message.contains("no_such_tool_native"), "{e}");
         }
-        other => panic!("native unknown tool: want {}, got {other:?}", aikoql_sdk::codes::UNKNOWN_TOOL),
+        other => panic!(
+            "native unknown tool: want {}, got {other:?}",
+            aikoql_sdk::codes::UNKNOWN_TOOL
+        ),
     }
     // a native call naming another tenant than its token's (acme) is refused, not answered in acme
     match c

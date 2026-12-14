@@ -22,7 +22,8 @@ pub use fuzz::{SessionIdentity, ToolInfo};
 pub use tools::{
     decode_schema_profile, decode_stream_chunk, query_args, FindSimilarParams, KnowledgeObject,
     Metrics, QueryMode, QueryParams, RememberParams, Remembered, SchemaProfile, SchemaTypeInfo,
-    ScoredKO, StreamChunk, StreamRow};
+    ScoredKO, StreamChunk, StreamRow,
+};
 pub use tx::{CommitResult, StagedOp, Tx};
 
 use std::future::Future;

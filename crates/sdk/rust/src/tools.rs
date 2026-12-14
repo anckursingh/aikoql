@@ -193,7 +193,9 @@ impl Client {
         }
         self.ensure_query_features(p.mode, false).await?;
         let (tx, rx) = tokio::sync::mpsc::channel(2);
-        let raw = self.query_stream(&p.query, p.subject.as_deref().unwrap_or("")).await?;
+        let raw = self
+            .query_stream(&p.query, p.subject.as_deref().unwrap_or(""))
+            .await?;
         let task = tokio::spawn(async move {
             let mut expected: Option<usize> = None;
             let mut rows = raw;
@@ -209,9 +211,7 @@ impl Client {
                     Ok(ch) => {
                         if let Some(exp) = expected {
                             if ch.chunk != exp {
-                                let _ = tx
-                                    .send(Err(malformed_stream("chunk out of order")))
-                                    .await;
+                                let _ = tx.send(Err(malformed_stream("chunk out of order"))).await;
                                 return;
                             }
                         }
@@ -246,7 +246,11 @@ impl Client {
     /// tool/property/schema is VERSION_MISMATCH and no query is sent.
     /// Plain queries never probe. Native transport: Mode rides the native
     /// QUERY frame, Explain is refused (no native explain frame).
-    async fn ensure_query_features(&self, mode: Option<QueryMode>, explain: bool) -> Result<(), Error> {
+    async fn ensure_query_features(
+        &self,
+        mode: Option<QueryMode>,
+        explain: bool,
+    ) -> Result<(), Error> {
         if mode.is_none() && !explain {
             return Ok(());
         }
@@ -258,34 +262,42 @@ impl Client {
             }
             return Ok(()); // Mode is a native QUERY field, gated by the native handshake
         }
-        let mut cached = self.query_features().lock().unwrap();
-        if !cached.checked {
-            let schema = match self.list_tools().await {
-                Ok(tools) => tools
-                    .iter()
-                    .find(|t| t.name == "aikoql")
-                    .map(|t| t.input_schema.clone()),
-                Err(e) => {
-                    return Err(version_mismatch(&format!(
-                        "tools/list failed, so the aikoql options cannot be verified: {e}"
-                    )))
-                }
-            };
-            match schema {
-                Some(v) => {
-                    cached.schema = Some(v);
-                    cached.checked = true;
-                }
-                None => {
-                    return Err(version_mismatch(
+        // the guard drops before any await: read the cache, probe outside
+        // the lock, then store (a concurrent probe is a benign duplicate)
+        let cached_schema = self.query_features().lock().unwrap().schema.clone();
+        let schema = match cached_schema {
+            Some(v) => v,
+            None => {
+                let fresh = match self.list_tools().await {
+                    Ok(tools) => tools
+                        .iter()
+                        .find(|t| t.name == "aikoql")
+                        .map(|t| t.input_schema.clone()),
+                    Err(e) => {
+                        return Err(version_mismatch(&format!(
+                            "tools/list failed, so the aikoql options cannot be verified: {e}"
+                        )))
+                    }
+                };
+                match fresh {
+                    Some(v) => {
+                        let mut cached = self.query_features().lock().unwrap();
+                        cached.schema = Some(v.clone());
+                        cached.checked = true;
+                        v
+                    }
+                    None => return Err(version_mismatch(
                         "the server does not list the aikoql tool — the options cannot be verified",
-                    ))
+                    )),
                 }
             }
-        }
-        let schema = cached.schema.as_ref().expect("checked");
+        };
         let props = schema.get("properties");
-        if mode.is_some() && !props.and_then(|p| p.get("mode")).is_some_and(|m| m.is_object()) {
+        if mode.is_some()
+            && !props
+                .and_then(|p| p.get("mode"))
+                .is_some_and(|m| m.is_object())
+        {
             return Err(version_mismatch(
                 "the server's aikoql tool has no mode option — upgrade the server or omit the mode",
             ));
@@ -346,9 +358,7 @@ impl Client {
     /// Returns the typed schema-discovery profile (SDK-04); the raw
     /// payload stays reachable through [`SchemaProfile::raw`].
     pub async fn discover_schema(&self) -> Result<SchemaProfile, Error> {
-        Ok(decode_schema_profile(
-            &self.call_tool("discover_schema", None).await?,
-        )?)
+        decode_schema_profile(&self.call_tool("discover_schema", None).await?)
     }
 
     /// Returns the server's metrics.
@@ -383,7 +393,6 @@ impl Client {
         self.call_tool("explain", args(&pairs)).await
     }
 }
-
 
 /// SDK-10: one decoded row with its position (chunk order, then row
 /// order).
@@ -433,7 +442,8 @@ pub fn decode_stream_chunk(payload: &Value) -> Result<StreamChunk, Error> {
     let chunk = doc
         .get("chunk")
         .and_then(Value::as_u64)
-        .ok_or_else(|| malformed_stream("chunk is not a non-negative integer"))? as usize;
+        .ok_or_else(|| malformed_stream("chunk is not a non-negative integer"))?
+        as usize;
     let results = doc
         .get("results")
         .and_then(Value::as_array)
@@ -520,12 +530,9 @@ pub fn decode_schema_profile(payload: &Value) -> Result<SchemaProfile, Error> {
             let entry = entry
                 .as_object()
                 .ok_or_else(|| malformed_schema("a type_info entry is not an object"))?;
-            let count = entry
-                .get("count")
-                .and_then(Value::as_u64)
-                .ok_or_else(|| {
-                    malformed_schema("a type_info count is not a non-negative integer")
-                })?;
+            let count = entry.get("count").and_then(Value::as_u64).ok_or_else(|| {
+                malformed_schema("a type_info count is not a non-negative integer")
+            })?;
             type_info.insert(name.clone(), SchemaTypeInfo { count });
         }
     }
@@ -542,7 +549,6 @@ pub fn decode_schema_profile(payload: &Value) -> Result<SchemaProfile, Error> {
         raw: payload.clone(),
     })
 }
-
 
 /// SDK-05: the query projection — semantic (canonical names) or raw
 /// (physical names).
@@ -599,7 +605,10 @@ pub fn query_args(p: &QueryParams) -> Result<Value, Error> {
     if p.params.as_ref().is_some_and(|v| !v.is_object()) {
         return Err(bad_query_args("params must be an object"));
     }
-    if p.subject.as_ref().is_some_and(|s| !s.is_empty() && !s.chars().all(char::is_alphanumeric)) {
+    if p.subject
+        .as_ref()
+        .is_some_and(|s| !s.is_empty() && !s.chars().all(char::is_alphanumeric))
+    {
         // any string is a valid subject — no rejection here
     }
     let mut m = serde_json::Map::new();

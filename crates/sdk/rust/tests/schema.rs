@@ -2,8 +2,8 @@
 //! the server shape {types, type_info:{type:{count}}, total_types} — with
 //! the exact payload kept in raw. Malformed payloads fail closed.
 
-use aikoql_sdk::{decode_schema_profile, SchemaProfile, SchemaTypeInfo};
-use serde_json::{json, Value};
+use aikoql_sdk::{decode_schema_profile, SchemaTypeInfo};
+use serde_json::json;
 
 #[test]
 fn decodes_server_shape_and_keeps_raw() {
@@ -18,7 +18,8 @@ fn decodes_server_shape_and_keeps_raw() {
     assert!(empty.types.is_empty());
     assert!(empty.type_info.is_empty());
     assert_eq!(empty.total_types, 0);
-    let defaulted = decode_schema_profile(&json!({"types":["a","b"],"future":1})).expect("optional");
+    let defaulted =
+        decode_schema_profile(&json!({"types":["a","b"],"future":1})).expect("optional");
     assert_eq!(defaulted.total_types, 2);
 }
 
@@ -54,8 +55,14 @@ fn real_server_discover_schema_is_typed() {
     let dir = std::env::temp_dir().join(format!("aikoql-rs-schema-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("temp dir");
     let mut child = std::process::Command::new(bin)
-        .args(["serve", dir.join("db").to_str().unwrap(), "--listen",
-               &format!("127.0.0.1:{port}"), "--tcp-token", "s3cret::admin"])
+        .args([
+            "serve",
+            dir.join("db").to_str().unwrap(),
+            "--listen",
+            &format!("127.0.0.1:{port}"),
+            "--tcp-token",
+            "s3cret::admin",
+        ])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
@@ -92,4 +99,5 @@ fn real_server_discover_schema_is_typed() {
         assert!(!p.raw.as_object().expect("object").is_empty());
     });
     let _ = child.kill();
+    let _ = child.wait();
 }
