@@ -377,6 +377,13 @@ fn another_tenants_terms_and_mappings_are_never_used() {
         rows(&own),
         vec![("acme_people".to_string(), json!({"email": "x@acme.io"}))]
     );
+    // PR 13 C4: the provenance names the caller's own ontology — acme's, and never another's
+    assert_eq!(own["provenance"]["ontology"]["version"], json!(1), "{own}");
+    assert_eq!(
+        own["provenance"]["mappings"][0]["class"],
+        json!("Patron"),
+        "{own}"
+    );
     for q in [
         "MATCH Guest RETURN *",
         "MATCH Patron RETURN *",
@@ -1397,5 +1404,85 @@ fn an_explicit_semantic_mode_with_no_class_says_it_was_not_applied() {
     for quiet in [json!({}), json!({"mode": "raw"})] {
         let out = ask(quiet.clone());
         assert!(out.get("warnings").is_none(), "{quiet}: {out}");
+    }
+}
+
+/// PR 13 C4 (AIKOQL-002): explain and the ordinary response agree — the same mapping fields;
+/// a TRAVERSE and a physical type carry no provenance block; a masked answer's provenance is
+/// identical (names are schema, never values).
+#[test]
+fn explain_and_the_ordinary_response_agree_and_unmapped_surfaces_carry_none() {
+    let _serial = crate::http::ontology_serial();
+    let k = two_source_store("prov-agree");
+    let (_, version) = active_global(&k);
+    crate::tools::tool_save_ontology(
+        &k,
+        &json!({"subject": "admin", "roles": ["admin"], "expected_version": version, "definition": {
+            "namespace": "global", "version": "2",
+            "classes": [{"name": "Customer", "properties": ["key", "email", "name"]}],
+            "property_defs": [
+                {"name": "key", "type": "Text"},
+                {"name": "email", "type": "Text"},
+                {"name": "name", "type": "Text"},
+            ],
+            "mappings": [
+                {"source": "kernel", "physical_type": "crm_customers", "class": "Customer",
+                 "property_map": {"cust_id": "key", "email_address": "email", "full_name": "name"}},
+                {"source": "kernel", "physical_type": "shop_clients", "class": "Customer",
+                 "property_map": {"client_no": "key", "mail": "email", "name": "name"}},
+            ],
+        }}),
+    )
+    .expect("ontology");
+    let reply = rest(&k, "MATCH Customer RETURN *", &admin(), Mode::Semantic);
+    let compiled = crate::semantic_query::compile(
+        "MATCH Customer RETURN *",
+        &admin(),
+        None,
+        &crate::OntologyRegistry::empty(),
+    )
+    .unwrap();
+    let exp = crate::semantic_query::explain(&compiled);
+    // agreement: the ordinary mappings equal the explain's per-plan mappings
+    let ordinary = reply["provenance"]["mappings"].as_array().unwrap();
+    let explained: Vec<&J> = exp["plans"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p["source"].is_string())
+        .collect();
+    assert_eq!(ordinary.len(), explained.len(), "{exp}");
+    for (o, e) in ordinary.iter().zip(explained) {
+        for k in ["source", "physical_type", "class", "names"] {
+            assert_eq!(&o[k], &e[k], "agree on {k}: {o} vs {e}");
+        }
+    }
+    // a TRAVERSE and a physical type carry no provenance block
+    let traverse = rest(&k, "TRAVERSE Customer RETURN *", &admin(), Mode::Semantic);
+    assert!(traverse.get("provenance").is_none(), "{traverse}");
+    let physical = rest(&k, "MATCH crm_customers RETURN *", &admin(), Mode::Semantic);
+    assert!(physical.get("provenance").is_none(), "{physical}");
+    // a masked answer's provenance is identical: the names are schema, never values
+    let full = reply["provenance"].clone();
+    let masked_subject = crate::Subject::with_roles("m", &["masked-reader"]);
+    if let Ok(masked) = crate::semantic_query::compile(
+        "MATCH Customer RETURN *",
+        &masked_subject,
+        None,
+        &crate::OntologyRegistry::empty(),
+    )
+    .and_then(|c| {
+        crate::semantic_query::run(
+            &k,
+            &c,
+            Mode::Semantic,
+            crate::semantic_query::Shape { extensions: false },
+        )
+        .map(|a| a.to_json())
+    }) {
+        assert_eq!(
+            masked["provenance"], full,
+            "masked provenance is unchanged: {masked}"
+        );
     }
 }
