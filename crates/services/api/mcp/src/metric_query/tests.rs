@@ -394,7 +394,10 @@ fn both_tools_are_registered_read_only_tools() {
         let e = crate::tool_registry::validate_args(tool, &json!({"metric": "m", "bogus": 1}))
             .expect_err(tool);
         assert!(e.contains("an argument it does not declare"), "{e}");
-        assert!(!e.contains("bogus"), "the caller's argument is never echoed: {e}");
+        assert!(
+            !e.contains("bogus"),
+            "the caller's argument is never echoed: {e}"
+        );
         crate::tool_registry::validate_args(
             tool,
             &json!({"metric": "m", "group_by": [], "filters": [], "time": {}, "limits": {}}),
