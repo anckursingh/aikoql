@@ -444,7 +444,9 @@ impl Interpreter {
         ty: &str,
         cap: usize,
     ) -> KResult<Vec<KnowledgeObject>> {
-        let koids = kernel.type_koids_limit(ty, cap.saturating_add(1))?;
+        let koids = kernel
+            .type_koids_page_for(subject, ty, None, cap.saturating_add(1))?
+            .koids;
         if koids.len() > cap {
             return Err(KError::InvalidQuery(
                 "bounded read candidate budget exceeded".into(),

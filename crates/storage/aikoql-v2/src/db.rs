@@ -2142,7 +2142,7 @@ impl Db {
     /// heads below it are skipped, so a tail read costs O(tail), not
     /// O(prefix) — the kernel's journal replay depends on it (sf001).
     pub fn scan_from(&self, prefix: &[u8], start: &[u8]) -> Result<Vec<ScanRow>, FormatError> {
-        Ok(self.merge_from(prefix, start, usize::MAX)?.0)
+        Ok(self.merge_from(prefix, start, usize::MAX, usize::MAX)?.0)
     }
 
     pub fn scan_from_limit(
@@ -2154,19 +2154,9 @@ impl Db {
         if limit == 0 {
             return Ok(Vec::new());
         }
-        let mut cursor = start.max(prefix).to_vec();
-        let mut out = Vec::new();
-        while out.len() < limit {
-            let (rows, horizon) = self.merge_from(prefix, &cursor, limit - out.len())?;
-            out.extend(rows);
-            match horizon {
-                Some(last) if out.len() < limit => {
-                    cursor = [last.as_slice(), &[0]].concat();
-                }
-                _ => break,
-            }
-        }
-        Ok(out)
+        // One merge sees one storage snapshot, including when tombstones
+        // consume entries before the result limit is reached.
+        Ok(self.merge_from(prefix, start, limit, usize::MAX)?.0)
     }
 
     /// PR 11 review — one page of `prefix`: at most `limit` rows whose keys
@@ -2185,7 +2175,8 @@ impl Db {
         let mut start = after.map_or_else(|| prefix.to_vec(), successor);
         let mut out = Vec::new();
         while out.len() < limit {
-            let (rows, horizon) = self.merge_from(prefix, &start, limit - out.len())?;
+            let remaining = limit - out.len();
+            let (rows, horizon) = self.merge_from(prefix, &start, remaining, remaining)?;
             out.extend(rows);
             // rows stopped at a memtable's last copied head: go on past it
             match horizon {
@@ -2205,6 +2196,7 @@ impl Db {
         prefix: &[u8],
         start: &[u8],
         limit: usize,
+        mem_limit: usize,
     ) -> Result<(Vec<ScanRow>, Option<Vec<u8>>), FormatError> {
         let start = start.max(prefix);
         let end = prefix_end(prefix);
@@ -2223,7 +2215,7 @@ impl Db {
                 let mut heads = mem
                     .prefix_heads_from(prefix, start)
                     .map(|(k, e)| (k.to_vec(), e.value.clone()));
-                let run: Vec<MergeEntry> = heads.by_ref().take(limit).collect();
+                let run: Vec<MergeEntry> = heads.by_ref().take(mem_limit).collect();
                 if heads.next().is_some() {
                     let last = &run.last().expect("limit > 0").0;
                     if horizon.as_ref().is_none_or(|h| last < h) {

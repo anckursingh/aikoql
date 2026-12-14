@@ -137,6 +137,7 @@ question. Database query results still use the validated execution path.
 | AC-043/048/049/052 | `preview_request`, `preflight_query`, `build_explain` | `ac048_preview_uses_model_and_preflight_without_exposing_rows`; existing `http::explain_endpoint` is compile/plan only |
 | AC-013 (REST), AC-012 (MCP) | REST `scoped()` and MCP session injection / tool validation | `intelligence_rest_requires_auth_and_rejects_forged_identity`; `intelligence_query_contract_rejects_client_supplied_identity` |
 | Preview isolation and bounded execution | REST and MCP entry points | `ac048_preview_uses_model_and_preflight_without_exposing_rows`; `execute_returns_database_rows_and_evidence_without_model_synthesis`; MCP advertises preview only |
+| Bounded read tenant isolation | `Kernel::type_koids_page_for`, runtime bounded scan | `another_tenants_rows_do_not_exhaust_a_bounded_read` fails before the fix and passes afterward. Bounded reads use the caller's tenant index (or the global index for an unscoped admin), then recheck object authorization. `scan_from_limit` uses one merge snapshot per call but copies the memtable prefix; bounded execution uses `scan_page`, whose cursor walk does not guarantee a stable snapshot across concurrent writes. |
 
 Verification across this slice: the latest full package test run passed 882
 tests with one ignored (`cargo test -p aikoql --bin aikoql`). Focused tests
