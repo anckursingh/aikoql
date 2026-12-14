@@ -7,6 +7,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// Most patterns and top values kept per column.
 const TOP: usize = 5;
+/// Most distinct values a code list keeps (PR 12 R1).
+const CODE_LIST_MAX: usize = 200;
+/// Longest value a code list keeps, in bytes.
+const CODE_LIST_VALUE_BYTES: usize = 64;
+/// Most bytes one code list keeps in all.
+const CODE_LIST_BYTES: usize = 64 * 1024;
 /// Longest pattern kept, in characters.
 const PATTERN_CHARS: usize = 32;
 
@@ -84,6 +90,7 @@ pub fn profile_values(values: &[Option<String>], reveal: bool) -> FieldProfile {
             "uniqueness",
             "patterns",
             "outliers",
+            "code_list",
         ] {
             unknown(stat, Unknown::Unsupported, &mut p);
         }
@@ -98,7 +105,7 @@ pub fn profile_values(values: &[Option<String>], reveal: bool) -> FieldProfile {
     let distinct: BTreeSet<&str> = present.iter().copied().collect();
     p.distinct = Some(distinct.len() as u64);
     if present.is_empty() {
-        for stat in ["uniqueness", "patterns", "outliers"] {
+        for stat in ["uniqueness", "patterns", "outliers", "code_list"] {
             unknown(stat, Unknown::Unsupported, &mut p);
         }
         for stat in ["min", "max", "quantiles", "top_k"] {
@@ -107,6 +114,22 @@ pub fn profile_values(values: &[Option<String>], reveal: bool) -> FieldProfile {
         return p;
     }
     p.uniqueness = Some(distinct.len() as f64 / present.len() as f64);
+    // R1 (PR 12): the code list the cross-source identity measurement compares — a revealed
+    // column's distinct values, sorted, when they fit the profile's bounds. Any bound skips the
+    // column with a recorded reason; a value is never truncated (truncation would merge distinct
+    // codes). The null-rate and stop-set gates live in the measurement's scoring (C2), not here.
+    if !reveal {
+        unknown("code_list", Unknown::Privacy, &mut p);
+    } else if distinct.len() > CODE_LIST_MAX {
+        unknown("code_list", Unknown::TooLarge, &mut p);
+    } else {
+        let bytes: usize = distinct.iter().map(|v| v.len()).sum();
+        if distinct.iter().any(|v| v.len() > CODE_LIST_VALUE_BYTES) || bytes > CODE_LIST_BYTES {
+            unknown("code_list", Unknown::TooLarge, &mut p);
+        } else {
+            p.code_list = Some(distinct.iter().map(|v| (*v).to_string()).collect());
+        }
+    }
     let mut shapes: BTreeMap<String, u64> = BTreeMap::new();
     for v in &present {
         *shapes.entry(shape(v)).or_default() += 1;

@@ -152,7 +152,8 @@ fn by_name(kos: Vec<KnowledgeObject>) -> BTreeMap<String, KnowledgeObject> {
 }
 
 /// What a profile measures; bumped when the profile code changes what it stores.
-const PROFILE_POLICY: &str = "profile/2";
+/// profile/3: a revealed low-cardinality column keeps its distinct code list (PR 12 R1).
+const PROFILE_POLICY: &str = "profile/3";
 
 /// What a container's profile was measured against: the container's recorded schema, the profile code
 /// and the source settings that shape what a profile holds. A profile on any other basis is stale.
