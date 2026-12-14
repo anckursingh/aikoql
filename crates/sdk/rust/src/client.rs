@@ -8,7 +8,7 @@
 //! to the Client: the D-15 native protocol replacement touches only this
 //! file (the canonical API does not change when the transport changes).
 
-use crate::error::{Error, McpError};
+use crate::error::{codes, Error, McpError};
 use crate::fuzz::{
     decode_notify, decode_response, decode_tool_envelope, map_native_error, parse_response,
     parse_version, version_less,
@@ -443,7 +443,7 @@ impl Client {
                     return Err(Error::Mcp(m));
                 }
                 return Err(Error::Mcp(McpError {
-                    code: "INTERNAL".into(),
+                    code: codes::INTERNAL.into(),
                     message: format!("tool {method} failed without an error envelope"),
                     retryable: false,
                     suggestion: String::new(),
@@ -596,7 +596,7 @@ impl Client {
     pub async fn call_tool(&self, name: &str, arguments: Option<Value>) -> Result<Value, Error> {
         match self.call_tool_once(name, arguments.clone()).await {
             Err(Error::Mcp(e))
-                if e.code == "NOT_LEADER" && !self.inner.native.load(Ordering::Relaxed) =>
+                if e.code == codes::NOT_LEADER && !self.inner.native.load(Ordering::Relaxed) =>
             {
                 let Some(leader) = e.leader.clone() else {
                     return Err(Error::Mcp(e));
@@ -704,7 +704,7 @@ async fn native_send(
 ) -> Result<(), Error> {
     if payload.len() > nat::MAX_PAYLOAD {
         return Err(Error::Mcp(McpError {
-            code: "FRAME_TOO_LARGE".into(),
+            code: codes::FRAME_TOO_LARGE.into(),
             message: format!(
                 "payload of {} bytes exceeds the {} byte frame cap — use a stream",
                 payload.len(),
@@ -752,7 +752,7 @@ async fn native_recv(io: &mut Io) -> Result<(u16, u64, Vec<u8>), Error> {
         })?;
         let h = nat::parse_header(&header).map_err(|e| match e {
             nat::DecodeError::Oversized { claimed } => Error::Mcp(McpError {
-                code: "FRAME_TOO_LARGE".into(),
+                code: codes::FRAME_TOO_LARGE.into(),
                 message: format!(
                     "server claimed a {claimed} byte payload — exceeds the {} byte frame cap",
                     nat::MAX_PAYLOAD

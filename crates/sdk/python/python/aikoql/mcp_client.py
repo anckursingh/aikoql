@@ -100,6 +100,36 @@ def _stream_notify(frame: dict, stream_id: str):
     return p
 
 
+# SDK-11: the protocol/errors.json taxonomy plus the SDK-local codes,
+# each exported as a constant matching its string exactly. Branch on these,
+# never on message text.
+CODE_AUTHENTICATION_FAILED = "AUTHENTICATION_FAILED"
+CODE_AUTHORIZATION_FAILED = "AUTHORIZATION_FAILED"
+CODE_NOT_FOUND = "NOT_FOUND"
+CODE_INVALID_ARGUMENT = "INVALID_ARGUMENT"
+CODE_INVALID_QUERY = "INVALID_QUERY"
+CODE_CONFLICT = "CONFLICT"
+CODE_VERSION_MISMATCH = "VERSION_MISMATCH"
+CODE_TIMEOUT = "TIMEOUT"
+CODE_CANCELLED = "CANCELLED"
+CODE_RESOURCE_EXHAUSTED = "RESOURCE_EXHAUSTED"
+CODE_UNAVAILABLE = "UNAVAILABLE"
+CODE_INTERNAL = "INTERNAL"
+CODE_PROTOCOL_ERROR = "PROTOCOL_ERROR"
+CODE_DATA_CORRUPTION = "DATA_CORRUPTION"
+CODE_UNKNOWN_ONTOLOGY_CONCEPT = "UNKNOWN_ONTOLOGY_CONCEPT"
+CODE_UNKNOWN_TOOL = "UNKNOWN_TOOL"
+CODE_ACCESS_DENIED = "ACCESS_DENIED"
+CODE_VALIDATION_ERROR = "VALIDATION_ERROR"
+CODE_VERSION_CONFLICT = "VERSION_CONFLICT"
+CODE_RATE_LIMITED = "RATE_LIMITED"
+CODE_RETRYABLE = "RETRYABLE"
+CODE_NOT_LEADER = "NOT_LEADER"
+CODE_COMPILE_ERROR = "COMPILE_ERROR"
+CODE_NOT_A_PROGRAM = "NOT_A_PROGRAM"
+CODE_FRAME_TOO_LARGE = "FRAME_TOO_LARGE"
+
+
 class McpError(Exception):
     """Structured error from the MCP server (MRFC-0040 error codes)."""
 
@@ -126,12 +156,12 @@ class McpError(Exception):
         always a string, as in the other SDKs. An error member that is not an object is
         INTERNAL."""
         if not isinstance(err, dict):
-            return cls(code="INTERNAL", message="")
+            return cls(code=CODE_INTERNAL, message="")
         code = err.get("code")
         number = code if type(code) is int and abs(code) <= 2**53 - 1 else None
         data = err.get("data")
         app = data.get("code") if isinstance(data, dict) else None
-        e = cls(code=app if isinstance(app, str) and app else ("INTERNAL" if number is None else str(number)),
+        e = cls(code=app if isinstance(app, str) and app else (CODE_INTERNAL if number is None else str(number)),
                 message=err.get("message") if isinstance(err.get("message"), str) else "")
         e.rpc_code = 0 if number is None else number
         return e
@@ -139,7 +169,7 @@ class McpError(Exception):
     @classmethod
     def from_response(cls, err: dict) -> "McpError":
         return cls(
-            code=err.get("code", "INTERNAL"),
+            code=err.get("code", CODE_INTERNAL),
             message=err.get("message", "unknown error"),
             retryable=err.get("retryable", False),
             suggestion=err.get("suggestion", ""),
@@ -161,7 +191,7 @@ class Transaction:
     def _guard(self):
         if self._done:
             raise McpError(
-                code="INVALID_ARGUMENT",
+                code=CODE_INVALID_ARGUMENT,
                 message=f"transaction {self.txn_id} is closed",
                 suggestion="Begin a new transaction.",
             )
@@ -209,11 +239,11 @@ def decode_tools_page(result: dict):
     is None on the last page. A page without a tools list raises McpError INTERNAL."""
     tools = result.get("tools") if isinstance(result, dict) else None
     if not isinstance(tools, list):
-        raise McpError("INTERNAL", "tools/list answered without a tools list")
+        raise McpError(CODE_INTERNAL, "tools/list answered without a tools list")
     nxt = result.get("nextCursor")
     if nxt is not None and not isinstance(nxt, str):
         # a cursor that is not a string is malformed: ending the listing there would hide tools
-        raise McpError("INTERNAL", "tools/list answered with a nextCursor that is not a string")
+        raise McpError(CODE_INTERNAL, "tools/list answered with a nextCursor that is not a string")
     page = [
         {"name": t["name"],
          "description": t["description"] if isinstance(t.get("description"), str) else "",
@@ -295,10 +325,10 @@ def _tool_failure(name: str, text: str) -> McpError:
     if isinstance(err, dict):
         def s(k):
             return err[k] if isinstance(err.get(k), str) else ""
-        e = McpError(s("code") or "INTERNAL", s("message"), err.get("retryable") is True,
+        e = McpError(s("code") or CODE_INTERNAL, s("message"), err.get("retryable") is True,
                      s("suggestion"), s("leader") or None)
     else:
-        e = McpError("INTERNAL", f"tool {name} failed without an error envelope")
+        e = McpError(CODE_INTERNAL, f"tool {name} failed without an error envelope")
     e.raw = text
     return e
 
@@ -390,7 +420,7 @@ class McpClient:
                 # later call fails fast instead of reading a dead socket.
                 self._dead = True
                 raise McpError(
-                    code="UNAVAILABLE",
+                    code=CODE_UNAVAILABLE,
                     message="the server closed the connection",
                     suggestion="Connect again.",
                 )
@@ -401,7 +431,7 @@ class McpClient:
                 # The stream is desynced — latch.
                 self._dead = True
                 raise McpError(
-                    code="FRAME_TOO_LARGE",
+                    code=CODE_FRAME_TOO_LARGE,
                     message="response frame exceeds the 1 MiB cap",
                     suggestion="The server sent an over-cap frame; reconnect.",
                 )
@@ -418,7 +448,7 @@ class McpClient:
             # observably (§7 principle 11: a dead connection never
             # deadlocks the caller) and a fresh connect() recovers it.
             raise McpError(
-                code="UNAVAILABLE",
+                code=CODE_UNAVAILABLE,
                 message="the client is closed",
                 suggestion="Connect again.",
             )
@@ -447,7 +477,7 @@ class McpClient:
     @staticmethod
     def _deadline_error(expected_id: int, timeout: float) -> McpError:
         return McpError(
-            code="TIMEOUT",
+            code=CODE_TIMEOUT,
             message=f"no response for request {expected_id} within {timeout}s",
             retryable=True,
             suggestion="Retry with backoff; the request may have "
@@ -486,7 +516,7 @@ class McpClient:
                 continue  # notification / id-less frame
             if not isinstance(rid, int):
                 raise McpError(
-                    code="PROTOCOL_ERROR",
+                    code=CODE_PROTOCOL_ERROR,
                     message=f"response id {rid!r} is not an integer",
                     suggestion="Check SDK/server version pairing.",
                 )
@@ -494,7 +524,7 @@ class McpClient:
                 continue  # stale: duplicate or late response
             if rid > expected_id:
                 raise McpError(
-                    code="PROTOCOL_ERROR",
+                    code=CODE_PROTOCOL_ERROR,
                     message=f"response id {rid} does not match request "
                             f"{expected_id}",
                     suggestion="Check SDK/server version pairing.",
@@ -525,7 +555,7 @@ class McpClient:
         ).get("version", "")
         if _parse_version(server_version) < _parse_version(MIN_SERVER_VERSION):
             raise McpError(
-                code="VERSION_MISMATCH",
+                code=CODE_VERSION_MISMATCH,
                 message=(
                     f"server version {server_version!r} is older than the SDK "
                     f"minimum {MIN_SERVER_VERSION}"
@@ -548,9 +578,9 @@ class McpClient:
             if nxt is None:
                 return tools
             if nxt in seen:
-                raise McpError("INTERNAL", f"tools/list repeated the cursor {nxt!r}")
+                raise McpError(CODE_INTERNAL, f"tools/list repeated the cursor {nxt!r}")
             if pages >= MAX_TOOL_PAGES:
-                raise McpError("INTERNAL", f"tools/list sent more than {MAX_TOOL_PAGES} pages")
+                raise McpError(CODE_INTERNAL, f"tools/list sent more than {MAX_TOOL_PAGES} pages")
             seen.add(nxt)
             cursor = nxt
 
@@ -598,7 +628,7 @@ class McpClient:
         try:
             return self._call_tool_once(name, arguments)
         except McpError as e:
-            if e.code != "NOT_LEADER" or not e.leader:
+            if e.code != CODE_NOT_LEADER or not e.leader:
                 raise
             self._follow(e.leader)
             return self._call_tool_once(name, arguments)
@@ -696,7 +726,7 @@ class McpClient:
 
         if not query.strip():
             raise McpError(
-                code="INVALID_ARGUMENT",
+                code=CODE_INVALID_ARGUMENT,
                 message="prepared statement query is empty",
                 suggestion="Pass a non-empty AikoQL query.",
             )

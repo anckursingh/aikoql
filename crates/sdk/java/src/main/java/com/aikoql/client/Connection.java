@@ -140,7 +140,7 @@ public final class Connection implements AutoCloseable {
                 return result == null ? Json.Null.NULL : result;
             }
         } catch (AikoqlException e) {
-            if ("FRAME_TOO_LARGE".equals(e.getCode())) {
+            if (ErrorCodes.FRAME_TOO_LARGE.equals(e.getCode())) {
                 closed = true; // the stream is desynced — latch
             }
             throw e;
@@ -170,7 +170,7 @@ public final class Connection implements AutoCloseable {
                 code = app.v();
             }
         }
-        return new AikoqlException(code.isEmpty() ? "INTERNAL" : code, message).withRpcCode(rpc);
+        return new AikoqlException(code.isEmpty() ? ErrorCodes.INTERNAL : code, message).withRpcCode(rpc);
     }
 
     /** error.code as the protocol number, in decimal: only a JSON integer literal (no fraction,
@@ -280,11 +280,11 @@ public final class Connection implements AutoCloseable {
                 tools.addAll(page.tools());
                 if (page.next() == null) return List.copyOf(tools);
                 if (!seen.add(page.next())) {
-                    throw new AikoqlException("INTERNAL",
+                    throw new AikoqlException(ErrorCodes.INTERNAL,
                             "tools/list repeated the cursor \"" + page.next() + "\"");
                 }
                 if (pages >= MAX_TOOL_PAGES) {
-                    throw new AikoqlException("INTERNAL",
+                    throw new AikoqlException(ErrorCodes.INTERNAL,
                             "tools/list sent more than " + MAX_TOOL_PAGES + " pages");
                 }
                 cursor = page.next();
@@ -311,7 +311,7 @@ public final class Connection implements AutoCloseable {
      * without a tools array throws INTERNAL. (corpus surface tools_page) */
     static ToolsPage decodeToolsPage(Json.Value result) throws AikoqlException {
         if (!(Json.dotGet(result, "tools") instanceof Json.Arr list)) {
-            throw new AikoqlException("INTERNAL", "tools/list answered without a tools list");
+            throw new AikoqlException(ErrorCodes.INTERNAL, "tools/list answered without a tools list");
         }
         List<ToolInfo> tools = new ArrayList<>();
         for (Json.Value t : list.items) {
@@ -326,7 +326,7 @@ public final class Connection implements AutoCloseable {
         Json.Value cursor = Json.dotGet(result, "nextCursor");
         if (cursor != null && !(cursor instanceof Json.Null) && !(cursor instanceof Json.Str)) {
             // a cursor that is not a string is malformed: ending the listing there would hide tools
-            throw new AikoqlException("INTERNAL",
+            throw new AikoqlException(ErrorCodes.INTERNAL,
                     "tools/list answered with a nextCursor that is not a string");
         }
         String next = cursor instanceof Json.Str c && !c.v().isEmpty() ? c.v() : null;
@@ -509,7 +509,7 @@ public final class Connection implements AutoCloseable {
         }
         String code = text(o, "code", "");
         String leader = text(o, "leader", "");
-        return new AikoqlException(code.isEmpty() ? "INTERNAL" : code, text(o, "message", ""),
+        return new AikoqlException(code.isEmpty() ? ErrorCodes.INTERNAL : code, text(o, "message", ""),
                 o.fields.get("retryable") instanceof Json.Bool rb && rb.v(),
                 text(o, "suggestion", ""), null, leader.isEmpty() ? null : leader).withRaw(text);
     }

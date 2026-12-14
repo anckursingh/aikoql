@@ -20,6 +20,8 @@ ResultSet rows = conn.query("MATCH person RETURN *");
 </dependency>
 ```
 
+**Errors.** `AikoqlException.getCode()` branches on the exported `ErrorCodes` constants (the 15 `protocol/errors.json` taxonomy codes plus envelope/local codes, each matching its string exactly). Only `retryable()` errors may be retried, with backoff; writes need per-tool idempotency keys.
+
 - Tests: `mvn test` (real-server conformance honors `AIKOQL_MCP_BIN`)
 - Fuzz smokes (7 Jazzer targets): `bash jazzer-smoke.sh` (`AIKOQL_JAZZER_SECONDS` for a bigger budget)
 - License: AGPL-3.0-only

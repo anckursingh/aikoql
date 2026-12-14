@@ -223,7 +223,7 @@ acquire:
 		case <-ctx.Done():
 			err = ctx.Err()
 		case <-timer.C:
-			err = &McpError{Code: "RESOURCE_EXHAUSTED",
+			err = &McpError{Code: CodeResourceExhausted,
 				Message:    "connection pool exhausted: all connections busy and the acquire timeout elapsed",
 				Retryable:  true,
 				Suggestion: "Retry with backoff, or raise MaxConns."}

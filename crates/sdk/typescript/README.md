@@ -20,6 +20,8 @@ npm install @aikoql/client
 
 **Pool.** `new Pool(cfg)` validates its config at the constructor and throws `McpError` with `code === "INVALID_ARGUMENT"` for a missing or non-function `factory`, `maxConns < 1` (non-integer included), `minIdle < 0` or above `maxConns`, and any negative, `NaN` or infinite `acquireTimeoutMs`/`idleTimeoutMs`/`maxLifetimeMs`/`healthCheckIntervalMs` — never a `TypeError`, never a silent retry loop. Omitted values keep the documented defaults (health-check `0` pings every borrow).
 
+**Errors.** `McpError.code` branches on the exported `ErrorCodes` constants (the 15 `protocol/errors.json` taxonomy codes plus envelope/local codes, each matching its string exactly). Only `retryable` errors may be retried (with backoff); non-retryable errors are terminal, and writes need per-tool idempotency keys.
+
 - Runs on Node ≥ 24 (native type-stripping) with a browser-compatible core
 - Tests: `AIKOQL_MCP_BIN=$PWD/target/release/aikoql node --test tests/`
 - License: AGPL-3.0-only

@@ -95,6 +95,18 @@ const (
 	CodeCompileError    = "COMPILE_ERROR"
 	CodeVersionMismatch = "VERSION_MISMATCH"
 	CodeUnavailable     = "UNAVAILABLE"
+	// SDK-11: the protocol/errors.json taxonomy plus the SDK-local codes,
+	// each exported as a constant matching its string exactly.
+	CodeAuthenticationFailed = "AUTHENTICATION_FAILED"
+	CodeAuthorizationFailed  = "AUTHORIZATION_FAILED"
+	CodeInvalidQuery         = "INVALID_QUERY"
+	CodeConflict             = "CONFLICT"
+	CodeCancelled            = "CANCELLED"
+	CodeResourceExhausted    = "RESOURCE_EXHAUSTED"
+	CodeProtocolError        = "PROTOCOL_ERROR"
+	CodeDataCorruption       = "DATA_CORRUPTION"
+	CodeNotAProgram          = "NOT_A_PROGRAM"
+	CodeFrameTooLarge        = "FRAME_TOO_LARGE"
 	// A MATCH named a type the caller can see nowhere (AIKOQL-004); an empty answer is not this.
 	CodeUnknownOntologyConcept = "UNKNOWN_ONTOLOGY_CONCEPT"
 )
@@ -377,7 +389,7 @@ func (c *Client) readLine() (string, error) {
 		buf = append(buf, part...)
 		if len(buf) > maxFrame {
 			return "", &McpError{
-				Code:       "FRAME_TOO_LARGE",
+				Code:       CodeFrameTooLarge,
 				Message:    "response frame exceeds the 1 MiB cap",
 				Suggestion: "The server sent an over-cap frame; reconnect.",
 			}
@@ -506,7 +518,7 @@ func (c *Client) requestID(ctx context.Context, method string, params any) (resu
 			continue
 		case corrProtocol:
 			return nil, id, &McpError{
-				Code:       "PROTOCOL_ERROR",
+				Code:       CodeProtocolError,
 				Message:    fmt.Sprintf("response id %d does not match request %d", resp.ID, id),
 				Suggestion: "Check SDK/server version pairing.",
 			}
@@ -776,7 +788,7 @@ func (c *Client) SessionInit(ctx context.Context, p SessionParams) error {
 func (c *Client) CallTool(ctx context.Context, name string, arguments any) (json.RawMessage, error) {
 	raw, err := c.callTool(ctx, name, arguments)
 	var me *McpError
-	if errors.As(err, &me) && me.Code == "NOT_LEADER" && me.Leader != "" && c.addr != "" {
+	if errors.As(err, &me) && me.Code == CodeNotLeader && me.Leader != "" && c.addr != "" {
 		if ferr := c.follow(ctx, me.Leader); ferr != nil {
 			return nil, errors.Join(err, ferr)
 		}

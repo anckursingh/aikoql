@@ -12,7 +12,7 @@
 import { randomBytes } from "node:crypto";
 import type { ConnectionOptions } from "node:tls";
 import { readFileSync } from "node:fs";
-import { McpError } from "./error.ts";
+import { McpError, ErrorCodes} from "./error.ts";
 import { TcpTransport, type Transport } from "./tcp.ts";
 import type {
   FindSimilarParams,
@@ -78,7 +78,7 @@ export function rpcError(error: unknown): McpError {
   const n = protocolNumber(e, e.code);
   // SDK-11: a server that names the application code (data.code) is believed over the number
   const app = isObject(e.data) ? e.data.code : undefined;
-  const code = typeof app === "string" && app !== "" ? app : n === undefined ? "INTERNAL" : String(n);
+  const code = typeof app === "string" && app !== "" ? app : n === undefined ? ErrorCodes.Internal : String(n);
   const err = new McpError(code, typeof e.message === "string" ? e.message : "", false, "");
   if (n !== undefined) err.rpcCode = n;
   return err;
@@ -261,7 +261,7 @@ export class Client {
           line = await this.transport.readLine(signal);
         } catch (e) {
           // FRAME_TOO_LARGE poisons the stream — latch before rethrowing.
-          if (e instanceof McpError && e.code === "FRAME_TOO_LARGE") this.closed = true;
+          if (e instanceof McpError && e.code === ErrorCodes.FrameTooLarge) this.closed = true;
           throw e;
         }
         if (line === null) {
@@ -331,10 +331,10 @@ export class Client {
       tools.push(...page.tools);
       if (page.next === null) return tools;
       if (seen.has(page.next)) {
-        throw new McpError("INTERNAL", `tools/list repeated the cursor ${JSON.stringify(page.next)}`, false, "");
+        throw new McpError(ErrorCodes.Internal, `tools/list repeated the cursor ${JSON.stringify(page.next)}`, false, "");
       }
       if (pages >= MAX_TOOL_PAGES) {
-        throw new McpError("INTERNAL", `tools/list sent more than ${MAX_TOOL_PAGES} pages`, false, "");
+        throw new McpError(ErrorCodes.Internal, `tools/list sent more than ${MAX_TOOL_PAGES} pages`, false, "");
       }
       seen.add(page.next);
       cursor = page.next;
@@ -377,7 +377,7 @@ export class Client {
     try {
       return await this.callToolOnce(name, args, opts);
     } catch (e) {
-      if (!(e instanceof McpError) || e.code !== "NOT_LEADER" || !e.leader || this.addr === undefined) throw e;
+      if (!(e instanceof McpError) || e.code !== ErrorCodes.NotLeader || !e.leader || this.addr === undefined) throw e;
       await this.follow(e.leader, opts.signal);
       return this.callToolOnce(name, args, opts);
     }
@@ -445,7 +445,7 @@ export class Client {
         try {
           line = await this.transport.readLine(opts.signal);
         } catch (e) {
-          if (e instanceof McpError && e.code === "FRAME_TOO_LARGE") this.closed = true;
+          if (e instanceof McpError && e.code === ErrorCodes.FrameTooLarge) this.closed = true;
           throw e;
         }
         if (line === null) {
@@ -658,8 +658,8 @@ function toolFailure(name: string, text: string): McpError {
   }
   const str = (v: unknown): string => (typeof v === "string" ? v : "");
   const err = e
-    ? new McpError(str(e.code) || "INTERNAL", str(e.message), e.retryable === true, str(e.suggestion), str(e.leader) || undefined)
-    : new McpError("INTERNAL", `tool ${name} failed without an error envelope`, false, "");
+    ? new McpError(str(e.code) || ErrorCodes.Internal, str(e.message), e.retryable === true, str(e.suggestion), str(e.leader) || undefined)
+    : new McpError(ErrorCodes.Internal, `tool ${name} failed without an error envelope`, false, "");
   err.raw = text;
   return err;
 }
@@ -711,7 +711,7 @@ export interface ToolInfo {
  * next page's cursor (null on the last). A page without a tools array throws McpError INTERNAL. */
 export function decodeToolsPage(result: unknown): { tools: ToolInfo[]; next: string | null } {
   const list = isObject(result) ? result.tools : undefined;
-  if (!Array.isArray(list)) throw new McpError("INTERNAL", "tools/list answered without a tools list", false, "");
+  if (!Array.isArray(list)) throw new McpError(ErrorCodes.Internal, "tools/list answered without a tools list", false, "");
   const tools: ToolInfo[] = [];
   for (const t of list) {
     if (!isObject(t) || typeof t.name !== "string" || t.name === "") continue;
@@ -724,7 +724,7 @@ export function decodeToolsPage(result: unknown): { tools: ToolInfo[]; next: str
   const next = (result as Record<string, unknown>).nextCursor;
   if (next !== undefined && next !== null && typeof next !== "string") {
     // a cursor that is not a string is malformed: ending the listing there would hide tools
-    throw new McpError("INTERNAL", "tools/list answered with a nextCursor that is not a string", false, "");
+    throw new McpError(ErrorCodes.Internal, "tools/list answered with a nextCursor that is not a string", false, "");
   }
   return { tools, next: next ? next : null };
 }

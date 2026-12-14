@@ -62,9 +62,13 @@ the canonical API, not an SDK-specific extension.
 ## Error model (SDK-012)
 
 The frozen taxonomy lives in `protocol/errors.json`: every error carries
-`code`, `message`, `retryable`, `suggestion`, `request_id`. SDKs map
-protocol errors to their idiomatic exception type **while preserving all
-five fields** — a mapped error must never lose its code.
+`code`, `message`, `retryable`, `suggestion` (and a NOT_LEADER refusal adds
+the leader address; there is no `request_id` on the wire — the earlier doc
+said there was one, corrected in PR 14). SDKs map protocol errors to their
+idiomatic exception type **while preserving the fields** — a mapped error
+must never lose its code. Each SDK exports the 15 taxonomy codes as
+constants (plus its envelope and local codes) and branches on them, never
+on message text.
 
 | code | retryable | meaning |
 |---|---|---|

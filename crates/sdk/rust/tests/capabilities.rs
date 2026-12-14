@@ -102,11 +102,11 @@ async fn list_tools_over_the_native_protocol_is_a_typed_error() {
     // an unknown tool over native is named as over MCP (AIKOQL-011), not by its JSON-RPC number
     match c.call_tool("no_such_tool_native", None).await {
         Err(aikoql_sdk::Error::Mcp(e)) => {
-            assert_eq!(e.code, "UNKNOWN_TOOL", "{e}");
+            assert_eq!(e.code, aikoql_sdk::codes::UNKNOWN_TOOL, "{e}");
             // the server never repeats the caller's tool name
             assert!(!e.message.contains("no_such_tool_native"), "{e}");
         }
-        other => panic!("native unknown tool: want UNKNOWN_TOOL, got {other:?}"),
+        other => panic!("native unknown tool: want {}, got {other:?}", aikoql_sdk::codes::UNKNOWN_TOOL),
     }
     // a native call naming another tenant than its token's (acme) is refused, not answered in acme
     match c
