@@ -148,7 +148,7 @@ pub fn compile_semantic(
     };
     let join_info = match &stmt {
         Statement::Match(m) => m.join.as_ref().map(|j| JoinUsed {
-            kind: j.kind.clone(),
+            kind: j.kind,
             on_left: j.on.left.clone(),
             on_right: j.on.right.clone(),
         }),

@@ -537,9 +537,9 @@ mod provenance_fuzz_tests {
                         version: 1,
                         operators: vec![],
                     },
-                    mapping: (r.next() % 2 == 0).then(|| mapping(&mut r)),
-                    join: (r.next() % 2 == 0).then(|| JoinUsed {
-                        kind: if r.next() % 2 == 0 {
+                    mapping: (r.next().is_multiple_of(2)).then(|| mapping(&mut r)),
+                    join: (r.next().is_multiple_of(2)).then(|| JoinUsed {
+                        kind: if r.next().is_multiple_of(2) {
                             aikoql_compiler::parser::ast::JoinKind::Inner
                         } else {
                             aikoql_compiler::parser::ast::JoinKind::Left
@@ -564,7 +564,7 @@ mod provenance_fuzz_tests {
                 plans,
                 class: None,
                 warnings: vec![],
-                ontology: (r.next() % 3 != 0).then(|| OntologyIdentity {
+                ontology: (!r.next().is_multiple_of(3)).then(|| OntologyIdentity {
                     koid: KOID([7; 16]),
                     version: r.next(),
                     semantic_version: Some("1.0.0".into()),
