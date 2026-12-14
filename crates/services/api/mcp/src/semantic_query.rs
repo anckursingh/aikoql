@@ -107,12 +107,18 @@ pub(crate) struct Shape {
 pub(crate) struct Answer {
     pub rows: Vec<J>,
     pub warnings: Vec<QueryWarning>,
+    /// Row-set provenance of the executed plans (PR 13, AIKOQL-002): present only when a
+    /// mapping was used; `ontology` inside is null for a bare registry.
+    pub provenance: Option<J>,
 }
 
 impl Answer {
-    /// `{"results": rows}`, plus `"warnings"` when there are any.
+    /// `{"results": rows}`, plus `"warnings"` and `"provenance"` when there are any.
     pub(crate) fn to_json(&self) -> J {
         let mut out = json!({ "results": self.rows });
+        if let Some(p) = &self.provenance {
+            out["provenance"] = p.clone();
+        }
         if !self.warnings.is_empty() {
             out["warnings"] = self
                 .warnings
@@ -213,6 +219,7 @@ pub(crate) fn run(
     let mut answer = Answer {
         rows: vec![],
         warnings: c.warnings.clone(),
+        provenance: row_set_provenance(c),
     };
     // (row, its values in canonical names for the merge)
     let mut rows: Vec<(J, PropertyMap)> = vec![];
@@ -382,6 +389,39 @@ fn canonical_group(
         }
     }
     out
+}
+
+/// PR 13 (AIKOQL-002): the row-set provenance of the plans a query executes — the granularity
+/// label, the response shape's version, the ontology that supplied the mappings (null for a
+/// bare registry), and every mapping a plan reads, in plan order. Omitted entirely when no
+/// mapping was used (raw, physical type, TRAVERSE, a class with no mappings): nothing is ever
+/// fabricated.
+fn row_set_provenance(c: &SemanticCompile) -> Option<J> {
+    let mut mappings: Vec<J> = Vec::new();
+    for p in &c.plans {
+        if let Some(m) = &p.mapping {
+            mappings.push(mapping_json(m));
+        }
+        for m in &p.joined {
+            mappings.push(mapping_json(m));
+        }
+    }
+    if mappings.is_empty() {
+        return None;
+    }
+    let ontology = c.ontology.as_ref().map_or(J::Null, |id| {
+        json!({
+            "koid": id.koid.to_hex(),
+            "version": id.version,
+            "semantic_version": id.semantic_version,
+        })
+    });
+    Some(json!({
+        "schema_version": 1,
+        "granularity": "row_set",
+        "ontology": ontology,
+        "mappings": mappings,
+    }))
 }
 
 fn mapping_json(m: &MappingUsed) -> J {
