@@ -21,6 +21,8 @@ pip install aikoql
 
 **Errors.** A failed call raises `McpError`. `code` is always a string: the server's application code (`INVALID_ARGUMENT`, `ACCESS_DENIED`, ...), else the JSON-RPC protocol number in decimal (`"-32601"`), else `INTERNAL`. `rpc_code` is the protocol number as an `int` (0 when there is none). A protocol number counts only when the frame's `error.code` is a JSON integer within ±(2**53-1); the full rule is in `docs/error-codes.md`. Before this release `code` was an `int` for a protocol error with no application code; compare `rpc_code` instead.
 
+**Pool.** `Pool(factory, ...)` validates its config at the constructor and raises `McpError` with `code == "INVALID_ARGUMENT"` for a non-callable `factory`, `max_connections < 1`, `min_idle < 0` or above `max_connections`, and any negative, `NaN` or infinite `acquire_timeout`/`idle_timeout`/`max_lifetime`/`health_check_interval` — never a silent retry loop. Zero keeps each argument's documented meaning (health-check `0` pings every borrow).
+
 **Threads.** One `McpClient` is one connection and is not safe for concurrent calls from several threads: use one client per thread. `identity()` may be read from any thread.
 
 - Install from source: `pip install .` (maturin builds the Rust core; one abi3 wheel covers Python 3.9+)

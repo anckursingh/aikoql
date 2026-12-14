@@ -113,13 +113,56 @@ export class Pool {
   private waiters: Waiter[] = [];
   private closedFlag = false;
 
-  /** Builds a pool with the defaults filled in. */
+  /** Builds a pool with the defaults filled in. SDK-09: an unusable config
+   * (missing/non-function factory, negative or non-finite bounds,
+   * minIdle > maxConns) throws McpError(INVALID_ARGUMENT) — never a
+   * TypeError, never a silent retry loop. Omitted values keep the
+   * documented defaults. */
   constructor(cfg: PoolConfig) {
-    if (!cfg.factory) throw new Error("aikoql: PoolConfig.factory is required");
+    if (!cfg || typeof cfg.factory !== "function") {
+      throw new McpError(
+        "INVALID_ARGUMENT",
+        "aikoql: PoolConfig.factory must be a function",
+      );
+    }
+    const maxConns = cfg.maxConns ?? 10;
+    if (typeof maxConns !== "number" || !Number.isInteger(maxConns) || maxConns < 1) {
+      throw new McpError(
+        "INVALID_ARGUMENT",
+        "aikoql: PoolConfig.maxConns must be an integer >= 1",
+      );
+    }
+    const minIdle = cfg.minIdle ?? 0;
+    if (typeof minIdle !== "number" || !Number.isInteger(minIdle) || minIdle < 0) {
+      throw new McpError(
+        "INVALID_ARGUMENT",
+        "aikoql: PoolConfig.minIdle must be an integer >= 0",
+      );
+    }
+    if (minIdle > maxConns) {
+      throw new McpError(
+        "INVALID_ARGUMENT",
+        "aikoql: PoolConfig.minIdle must be <= maxConns",
+      );
+    }
+    for (const [name, value] of [
+      ["acquireTimeoutMs", cfg.acquireTimeoutMs],
+      ["idleTimeoutMs", cfg.idleTimeoutMs],
+      ["maxLifetimeMs", cfg.maxLifetimeMs],
+      ["healthCheckIntervalMs", cfg.healthCheckIntervalMs],
+    ] as const) {
+      if (value !== undefined &&
+          (typeof value !== "number" || value < 0 || !Number.isFinite(value))) {
+        throw new McpError(
+          "INVALID_ARGUMENT",
+          `aikoql: PoolConfig.${name} must be a finite number >= 0`,
+        );
+      }
+    }
     this.cfg = {
       factory: cfg.factory,
-      maxConns: cfg.maxConns ?? 10,
-      minIdle: cfg.minIdle ?? 0,
+      maxConns,
+      minIdle,
       acquireTimeoutMs: cfg.acquireTimeoutMs ?? 30_000,
       idleTimeoutMs: cfg.idleTimeoutMs ?? 60_000,
       maxLifetimeMs: cfg.maxLifetimeMs ?? 3_600_000,

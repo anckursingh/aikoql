@@ -106,27 +106,57 @@ type Pool struct {
 	closed  bool
 }
 
-// NewPool builds a pool with the defaults filled in.
-func NewPool(cfg PoolConfig) *Pool {
+// NewPool builds a pool with the defaults filled in, or returns a typed
+// error for an unusable config (SDK-09): a nil Factory, a negative bound
+// or duration, or MinIdle above the effective MaxConns. Zero keeps each
+// field's documented default.
+func NewPool(cfg PoolConfig) (*Pool, error) {
 	if cfg.Factory == nil {
-		panic("aikoql: PoolConfig.Factory is required")
+		return nil, &McpError{Code: CodeInvalidArgument,
+			Message: "aikoql: PoolConfig.Factory is required"}
 	}
-	if cfg.MaxConns <= 0 {
+	if cfg.MaxConns < 0 {
+		return nil, &McpError{Code: CodeInvalidArgument,
+			Message: "aikoql: PoolConfig.MaxConns must be >= 0 (0 = default 10)"}
+	}
+	if cfg.MaxConns == 0 {
 		cfg.MaxConns = 10
 	}
-	if cfg.AcquireTimeout <= 0 {
+	if cfg.MinIdle < 0 {
+		return nil, &McpError{Code: CodeInvalidArgument,
+			Message: "aikoql: PoolConfig.MinIdle must be >= 0"}
+	}
+	if cfg.MinIdle > cfg.MaxConns {
+		return nil, &McpError{Code: CodeInvalidArgument,
+			Message: "aikoql: PoolConfig.MinIdle must be <= MaxConns"}
+	}
+	for _, d := range []struct {
+		name string
+		v    time.Duration
+	}{
+		{"AcquireTimeout", cfg.AcquireTimeout},
+		{"IdleTimeout", cfg.IdleTimeout},
+		{"MaxLifetime", cfg.MaxLifetime},
+		{"HealthCheckInterval", cfg.HealthCheckInterval},
+	} {
+		if d.v < 0 {
+			return nil, &McpError{Code: CodeInvalidArgument,
+				Message: fmt.Sprintf("aikoql: PoolConfig.%s must be >= 0 (0 = default)", d.name)}
+		}
+	}
+	if cfg.AcquireTimeout == 0 {
 		cfg.AcquireTimeout = 30 * time.Second
 	}
-	if cfg.IdleTimeout <= 0 {
+	if cfg.IdleTimeout == 0 {
 		cfg.IdleTimeout = 60 * time.Second
 	}
-	if cfg.MaxLifetime <= 0 {
+	if cfg.MaxLifetime == 0 {
 		cfg.MaxLifetime = time.Hour
 	}
-	if cfg.HealthCheckInterval <= 0 {
+	if cfg.HealthCheckInterval == 0 {
 		cfg.HealthCheckInterval = 30 * time.Second
 	}
-	return &Pool{cfg: cfg, notify: make(chan struct{})}
+	return &Pool{cfg: cfg, notify: make(chan struct{})}, nil
 }
 
 // Acquire returns a connection: an idle one (health-checked when due), a

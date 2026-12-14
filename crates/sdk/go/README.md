@@ -20,6 +20,8 @@ defer client.Close()
 
 **Capabilities.** `ListTools` returns the tools the server lists for this session (name, description, input JSON Schema), following `nextCursor` across pages; a cursor that repeats, a listing longer than 256 pages, or a malformed page is an `INTERNAL` error. A `nextCursor` that is absent, `null` or `""` ends the listing (the first page is asked for with no cursor, so `""` cannot name a position); any other string, whitespace included, is opaque and sent back exactly as received. The same rule holds in all five SDKs (corpus surface `tools_page`). A server without `tools/list` answers an `*McpError` with `RPCCode == RPCMethodNotFound`, never an empty list. `Preflight(ctx, "remember", "get")` returns the names the server does not list, in the order asked, and calls none of them. A server running the core tool profile does not list tools outside its groups (they can still be called).
 
+**Pool.** `NewPool(PoolConfig)` returns `(*Pool, error)`: a config with a nil `Factory`, a negative `MaxConns`, `MinIdle` above the effective `MaxConns`, or any negative `AcquireTimeout`/`IdleTimeout`/`MaxLifetime`/`HealthCheckInterval` is refused with `*McpError` `Code == CodeInvalidArgument` — never a panic. Zero values keep the documented defaults (`MaxConns` 10, timeouts 30s/60s/1h/30s; `MinIdle` 0).
+
 - Tests: `AIKOQL_MCP_BIN=$PWD/target/release/aikoql go test -v ./...`
 - Fuzz smokes (8 targets): `go test -fuzz '^Fuzz' -fuzztime 5s .` (one target at a time)
 - License: AGPL-3.0-only

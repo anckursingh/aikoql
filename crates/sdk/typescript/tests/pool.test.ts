@@ -336,3 +336,29 @@ test(
     assert.equal(id?.identity_source, "token");
   },
 );
+
+test("pool constructor validates its config", () => {
+  // SDK-09: unusable configs throw McpError(INVALID_ARGUMENT) at the
+  // constructor — not TypeError, not a plain Error, no silent retry loop.
+  const validFactory = async () => {
+    throw new Error("a validated constructor must not dial");
+  };
+  for (const cfg of [
+    undefined as unknown as ConstructorParameters<typeof Pool>[0],
+    {} as unknown as ConstructorParameters<typeof Pool>[0],
+    { factory: "nope" as unknown as () => Promise<Client> },
+    { factory: validFactory, maxConns: 0 },
+    { factory: validFactory, maxConns: -3 },
+    { factory: validFactory, acquireTimeoutMs: -1 },
+    { factory: validFactory, idleTimeoutMs: Number.NaN },
+    { factory: validFactory, maxLifetimeMs: Number.POSITIVE_INFINITY },
+    { factory: validFactory, maxConns: 2, minIdle: 3 },
+  ]) {
+    assert.throws(
+      () => new Pool(cfg),
+      (err: unknown) =>
+        err instanceof McpError && err.code === "INVALID_ARGUMENT",
+      `config ${JSON.stringify(cfg)} must throw McpError(INVALID_ARGUMENT)`,
+    );
+  }
+});
