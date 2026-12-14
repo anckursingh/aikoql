@@ -111,8 +111,8 @@ pub fn overlap(a: &ColumnSummary, b: &ColumnSummary) -> Overlap {
         && shared.len() >= 3
         && a.distinct >= 3
         && b.distinct >= 3
-        && a.null_ratio <= 0.5
-        && b.null_ratio <= 0.5
+        && (0.0..=0.5).contains(&a.null_ratio)
+        && (0.0..=0.5).contains(&b.null_ratio)
         && !shared.iter().all(|v| stop_like(v))
         && code_like(&shared);
     if ok {

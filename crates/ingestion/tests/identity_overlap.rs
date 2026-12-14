@@ -193,3 +193,25 @@ fn a_null_rate_on_the_b_side_gates_too() {
         "the b side's null rate gates"
     );
 }
+
+#[test]
+fn hostile_ratios_and_extreme_stats_score_zero_never_nan() {
+    let a = list(&["601", "602", "603", "604"]);
+    let b = list(&["601", "602", "603", "605"]);
+    // a negative null ratio is not a code list
+    assert_eq!(
+        overlap(&col(&a, -1.0, 4, Some(1.0)), &col(&b, 0.05, 4, Some(1.0))).score,
+        0.0
+    );
+    // infinite uniqueness zeroes, never NaN
+    let o = overlap(
+        &ColumnSummary {
+            code_list: &a,
+            null_ratio: 0.0,
+            distinct: 4,
+            uniqueness: Some(f64::INFINITY),
+        },
+        &col(&b, 0.0, 4, Some(1.0)),
+    );
+    assert_eq!(o.score, 0.0, "{o:?}");
+}
