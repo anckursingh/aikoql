@@ -34,6 +34,9 @@ pip install aikoql
 **Stream.** `query_rows(QueryParams)` yields `StreamRow(chunk, index, row)` lazily in chunk order; an empty stream yields nothing; malformed frames raise `McpError(PROTOCOL_ERROR)`.
 
 
+**Typed helpers vs `call_tool`.** The curated typed methods (remember/get/query/query_rows/discover_schema/prepare/agent …) cover the canonical Database API; every other tool is called through `call_tool` with `protocol/tools.json` (the versioned registry artifact generated from the live server).
+
+
 - Install from source: `pip install .` (maturin builds the Rust core; one abi3 wheel covers Python 3.9+)
 - Tests (the fuzz estate included): `python -m pytest tests/`
 - License: AGPL-3.0-only

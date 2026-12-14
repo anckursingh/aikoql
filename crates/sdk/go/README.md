@@ -34,6 +34,9 @@ defer client.Close()
 **Stream.** `QueryRows(QueryParams)` returns decoded `[]StreamRow{Chunk, Index, Row}` in chunk order; an empty stream completes with zero rows; malformed frames are `CodeProtocolError`, never skipped.
 
 
+**Typed helpers vs `CallTool`.** The curated typed methods (remember/get/query/QueryRows/traverse/hybrid search/context compile/prepare/DiscoverSchema/Relate/Decide/health/metrics/ListTools/Preflight/Identity …) cover the canonical Database API; every other tool is called through `CallTool` with `protocol/tools.json` (the versioned registry artifact generated from the live server — see `go run ./cmd/tool-registry -check -out ../../../protocol/tools.json`).
+
+
 - Tests: `AIKOQL_MCP_BIN=$PWD/target/release/aikoql go test -v ./...`
 - Fuzz smokes (8 targets): `go test -fuzz '^Fuzz' -fuzztime 5s .` (one target at a time)
 - License: AGPL-3.0-only

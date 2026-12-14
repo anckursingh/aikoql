@@ -31,6 +31,9 @@ ResultSet rows = conn.query("MATCH person RETURN *");
 **Stream.** `queryRows(QueryParams, dl)` implements `Iterator<StreamRow>` / `AutoCloseable`; an empty stream ends immediately (the `ResultSet` empty-stream hang is fixed); malformed frames are `AikoqlException(PROTOCOL_ERROR)`.
 
 
+**Typed helpers vs `callTool`.** The curated typed methods (remember/get/query/queryRows/discoverSchema …) cover the canonical Database API; every other tool is called through `callTool` with `protocol/tools.json` (the versioned registry artifact generated from the live server).
+
+
 - Tests: `mvn test` (real-server conformance honors `AIKOQL_MCP_BIN`)
 - Fuzz smokes (7 Jazzer targets): `bash jazzer-smoke.sh` (`AIKOQL_JAZZER_SECONDS` for a bigger budget)
 - License: AGPL-3.0-only

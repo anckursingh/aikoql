@@ -78,6 +78,19 @@ error. `QueryRows`/`query_rows`/`queryRows` yields `StreamRow
 {chunk, index, row}` lazily per chunk (no whole-stream buffering) and
 refuses `explain` client-side with `INVALID_ARGUMENT`.
 
+## Tool registry (SDK-01)
+
+`protocol/tools.json` is the versioned registry artifact: the live
+server's full-profile `tools/list` (names, descriptions, input schemas,
+sorted by name) with a `sha256` digest over the canonical tools list.
+It is generated, never hand-edited:
+`go run crates/sdk/go/cmd/tool-registry -bin <aikoql> -out protocol/tools.json`
+(the `-check` mode fails when the file is stale). Every SDK pins it: a
+real-server test compares its own `ListTools` with the artifact and fails
+CI when the artifact drifts. SDKs ship curated typed methods for the
+canonical Database API; every other tool is called generically with the
+artifact as the reference — no blind generated wrappers.
+
 ## Error model (SDK-012)
 
 The frozen taxonomy lives in `protocol/errors.json`: every error carries

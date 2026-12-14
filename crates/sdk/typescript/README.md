@@ -31,6 +31,9 @@ npm install @aikoql/client
 **Stream.** `queryRows(p, {signal})` is an async generator of `StreamRow {chunk, index, row}` in chunk order; an empty stream ends immediately; malformed frames throw `McpError(PROTOCOL_ERROR)`; `AbortSignal` cancels.
 
 
+**Typed helpers vs `callTool`.** The curated typed methods (remember/get/query/queryRows/discoverSchema/agent …) cover the canonical Database API; every other tool is called through `callTool` with `protocol/tools.json` (the versioned registry artifact generated from the live server).
+
+
 - Runs on Node ≥ 24 (native type-stripping) with a browser-compatible core
 - Tests: `AIKOQL_MCP_BIN=$PWD/target/release/aikoql node --test tests/`
 - License: AGPL-3.0-only

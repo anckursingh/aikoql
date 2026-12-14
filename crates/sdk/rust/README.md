@@ -25,6 +25,9 @@ let secure = Client::dial_tls("db.internal:9090", &tls).await?.with_token("s3cre
 **Stream.** `query_rows(QueryParams)` streams `Result<StreamRow, Error>` in chunk order (bounded channel); an empty stream completes; malformed frames are `PROTOCOL_ERROR`; native transport included.
 
 
+**Typed helpers vs `call_tool`.** The curated typed methods (remember/get/query/query_rows/discover_schema …) cover the canonical Database API; every other tool is called through `call_tool` with `protocol/tools.json` (the versioned registry artifact generated from the live server).
+
+
 - Embedded: `aikoql_sdk::Kernel::open("kb")` — the same opener the server uses
 - Tests: `AIKOQL_MCP_BIN=$PWD/target/release/aikoql cargo test -p aikoql-sdk`
 - Fuzz (8 libFuzzer targets): `cd fuzz && cargo fuzz run <target>`
