@@ -277,3 +277,50 @@ fn two_sources_ten_thousand_rows_a_restart_and_a_rename() {
     drop(k);
     let _ = std::fs::remove_dir_all(&store);
 }
+
+/// PR 13 C1 (AIKOQL-002): the ordinary query response carries row-set provenance — the schema
+/// version, the granularity label, the ontology that supplied the mappings (koid, version,
+/// semantic_version) and every executed plan's mapping. A raw query carries NO provenance block.
+#[test]
+fn a_semantic_query_carries_row_set_provenance_and_a_raw_one_carries_none() {
+    let _serial = crate::http::ontology_serial();
+    let crm = source_db(
+        "prov-crm",
+        "CREATE TABLE customers (id INTEGER PRIMARY KEY, email_address TEXT, full_name TEXT)",
+        "customers",
+        |i| format!("{i}, 'c{i}@crm.test', 'crm {i:05}'"),
+    );
+    let store = std::env::temp_dir().join(format!("aikoql-prov-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&store);
+    crate::sources::with_test_sources(
+        vec![sqlite_source("crm", None)],
+        vec![("crm".into(), crm.clone())],
+        || {
+            let k = open(&store);
+            tool_sources_discover(&k, &json!({"source": "crm"}), "x").unwrap();
+            crate::sources::import::tool_sources_import(
+                &k,
+                &json!({"source": "crm", "containers": ["customers"]}),
+                "x",
+            )
+            .unwrap();
+            save(&k, definition("Customer", json!([])));
+            let reply = query(&k, "MATCH Customer RETURN *", Mode::Semantic);
+            let prov = &reply["provenance"];
+            assert!(prov.is_object(), "a semantic query carries provenance: {reply}");
+            assert_eq!(prov["granularity"], json!("row_set"));
+            assert_eq!(prov["schema_version"], json!(1));
+            let ont = &prov["ontology"];
+            assert!(ont["koid"].is_string() && ont["version"].is_number(), "{ont}");
+            // every executed plan's mapping, in plan order — the shop plan ran too (zero rows)
+            let mappings = prov["mappings"].as_array().expect("mappings");
+            assert_eq!(mappings.len(), 2, "{prov}");
+            assert_eq!(mappings[0]["source"], json!("crm"), "{prov}");
+            assert_eq!(mappings[0]["class"], json!("Customer"), "{prov}");
+            assert_eq!(mappings[1]["source"], json!("shop"), "{prov}");
+            // a raw query: no provenance key
+            let raw = query(&k, "MATCH crm:customers RETURN *", Mode::Raw);
+            assert!(raw.get("provenance").is_none(), "a raw query carries none: {raw}");
+        },
+    )
+}
