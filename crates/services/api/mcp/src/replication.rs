@@ -1481,7 +1481,9 @@ mod tests {
     }
 
     fn wait_for(cond: impl Fn() -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(20);
+        // a convergence budget, not a behavior pin: a TLS handshake on a loaded Windows
+        // runner has taken past the old 20s once (the known replication flake)
+        let deadline = Instant::now() + Duration::from_secs(60);
         while !cond() {
             assert!(Instant::now() < deadline, "replication did not converge");
             std::thread::sleep(Duration::from_millis(10));

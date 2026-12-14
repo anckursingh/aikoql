@@ -235,8 +235,12 @@ fn two_sqlite_sources_end_to_end_with_merge_import_query_and_drift() {
         serde_json::json!({}),
     );
     assert_eq!(q.status, 200, "{}", q.body);
+    // the rows — the provenance block names the ontology's own koid, so counting "koid"
+    // substrings in the raw body no longer reads rows (PR 13)
+    let body = json(&q);
+    let rows = body["results"].as_array().unwrap();
     assert_eq!(
-        q.body.matches("\"koid\"").count(),
+        rows.len(),
         2,
         "one canonical class, rows from both sources: {}",
         q.body
@@ -497,7 +501,9 @@ fn a_live_postgres_source_works_end_to_end_and_its_password_never_leaks() {
         "/api/aikoql?query=MATCH%20Customer%20RETURN%20*",
         serde_json::json!({}),
     );
-    assert_eq!(q.body.matches("\"koid\"").count(), 1, "{}", q.body);
+    // the row's koid — the provenance names the ontology's own, so the count reads the row
+    let qrows = serde_json::from_str::<serde_json::Value>(&q.body).unwrap();
+    assert_eq!(qrows["results"].as_array().unwrap().len(), 1, "{}", q.body);
 
     for b in &bodies {
         assert!(

@@ -87,3 +87,21 @@ five fields** — a mapped error must never lose its code.
 Retryable codes are the only ones an SDK may retry automatically, and
 only with backoff; a retried operation must be safe against
 at-least-once execution (idempotency keys for writes).
+
+## Ordinary query provenance (PR 13, server 0.6.0+)
+
+A semantic answer to an ordinary query (REST `/api/aikoql`, the `aikoql` tool) carries a
+`provenance` block describing where the rows' mappings came from:
+
+- `granularity: "row_set"` — one record per source row-set the plan scanned, never per-row
+  lineage. `schema_version: 1` versions the block's shape.
+- `ontology`: the koid, version and semantic version of the ontology whose mappings the plan
+  was compiled against (`null` for a bare in-memory registry). A mapping's "version" is its
+  ontology's publication version.
+- `mappings`: each executed plan's mapping (class, source, physical type, canonical→physical
+  names), in plan order. `joins`: the query's own ON keys and kind with the right side's
+  mappings under `joined` (absent when the right side is a physical type).
+- A raw query, a physical-type query, a TRAVERSE, or a class with no mappings carries no
+  `provenance` block; unmapped fields are never assigned fabricated provenance. Streamed,
+  native and live rows carry none. `metric_query` answers carry their own `provenance` shape
+  (metric digests, rate rows) — a different surface, a different block.
