@@ -775,20 +775,21 @@ pub fn type_model_proposals(
 /// DIFFERENT sources whose profiles keep a code list, measured with the coincidence gates and
 /// capped before any comparison. The candidate names only the unordered endpoint pair (the
 /// measurement's stats live in the evidence), so a re-measurement mints the same proposal id and
-/// cannot evade a rejection.
-///
-/// The prefilters skip silently by design (a same-semantic-type or cardinality miss is not a
-/// candidate, as the link prefilters do); the caps cut the lexicographically last pairs, so the
-/// measured set is deterministic.
+/// cannot evade a rejection. Skipped columns and pairs are reported in `warnings` (bounded),
+/// never silently.
 pub fn identity_overlap_proposals(
     ctx: &ProposalContext,
     profiled: &[(&str, &crate::connector_bridge::ConnectorMetadata)],
+    warnings: &mut Vec<String>,
 ) -> KResult<Vec<Proposed>> {
     use crate::connector_bridge::FieldProfile;
     use crate::identity_overlap::{self, ColumnSummary};
 
     const COLUMNS_PER_SOURCE: usize = 64;
     const PAIRS_MAX: usize = 10_000;
+    const CODE_LIST_MAX: usize = 200;
+    const CODE_LIST_VALUE_BYTES: usize = 64;
+    const CODE_LIST_BYTES: usize = 64 * 1024;
 
     struct Col<'a> {
         src: &'a str,
@@ -796,26 +797,56 @@ pub fn identity_overlap_proposals(
         field: &'a str,
         profile: &'a FieldProfile,
     }
-    // candidate columns, capped per source before any comparison
+    let within_bounds = |p: &FieldProfile| {
+        let Some(l) = p.code_list.as_ref() else {
+            return false;
+        };
+        l.len() <= CODE_LIST_MAX
+            && l.iter().all(|v| v.len() <= CODE_LIST_VALUE_BYTES)
+            && l.iter().map(|v| v.len()).sum::<usize>() <= CODE_LIST_BYTES
+    };
+    // candidate columns, capped per source before any comparison, every bound re-validated
     let mut cols: Vec<Col> = Vec::new();
     for (src, meta) in profiled {
         let mut here: Vec<Col> = Vec::new();
         for c in &meta.containers {
             for f in &c.fields {
-                if f.profile.as_ref().and_then(|p| p.code_list.as_ref()).is_some() {
-                    here.push(Col { src, container: &c.name, field: &f.name, profile: f.profile.as_ref().unwrap() });
+                if f.profile
+                    .as_ref()
+                    .and_then(|p| p.code_list.as_ref())
+                    .is_some()
+                {
+                    here.push(Col {
+                        src,
+                        container: &c.name,
+                        field: &f.name,
+                        profile: f.profile.as_ref().unwrap(),
+                    });
                 }
             }
         }
         here.sort_by(|a, b| (a.container, a.field).cmp(&(b.container, b.field)));
+        if here.len() > COLUMNS_PER_SOURCE {
+            warnings.push(format!(
+                "identity_overlap: source {src} has {} code-list columns; the first {COLUMNS_PER_SOURCE} are compared",
+                here.len()
+            ));
+        }
         here.truncate(COLUMNS_PER_SOURCE);
         cols.extend(here);
     }
     cols.sort_by(|a, b| (a.src, a.container, a.field).cmp(&(b.src, b.container, b.field)));
-    // pairs across different sources only, prefiltered, deterministically capped
+    // pairs across different sources only, prefiltered, enumerated lazily and deterministically
+    // capped: the loops emit pairs in sorted order, and the cap stops the enumeration itself
     let mut pairs: Vec<(&Col, &Col)> = Vec::new();
-    for i in 0..cols.len() {
+    'outer: for i in 0..cols.len() {
         for j in i + 1..cols.len() {
+            if pairs.len() == PAIRS_MAX {
+                warnings.push(format!(
+                    "identity_overlap: more than {PAIRS_MAX} column pairs; the last pairs are not compared"
+                ));
+                break 'outer;
+            }
             let (a, b) = (&cols[i], &cols[j]);
             if a.src == b.src {
                 continue;
@@ -825,23 +856,14 @@ pub fn identity_overlap_proposals(
                 _ => None,
             };
             if let Some(r) = card_ok {
-                if !(0.25..=4.0).contains(&r) {
-                    continue; // cardinality prefilter, like the link one
+                if !(0.0625..=16.0).contains(&r) {
+                    // cardinality prefilter: beyond 16x the lists cannot meaningfully overlap
+                    continue;
                 }
-            }
-            let types_ok = match (&a.profile.semantic_types, &b.profile.semantic_types) {
-                (Some(x), Some(y)) if !x.is_empty() && !y.is_empty() => x.iter().any(|tx| {
-                    y.iter().any(|ty| ty.semantic_type == tx.semantic_type)
-                }),
-                _ => true, // absent on either side: compared anyway (the code lists decide)
-            };
-            if !types_ok {
-                continue;
             }
             pairs.push((a, b));
         }
     }
-    pairs.truncate(PAIRS_MAX);
 
     let m = Method {
         name: "identity_overlap",
@@ -850,8 +872,23 @@ pub fn identity_overlap_proposals(
     };
     let mut out = Vec::new();
     for (a, b) in pairs {
-        let ca = a.profile.code_list.as_ref().unwrap();
-        let cb = b.profile.code_list.as_ref().unwrap();
+        let Some(ca) = a.profile.code_list.as_ref() else {
+            continue;
+        };
+        let Some(cb) = b.profile.code_list.as_ref() else {
+            continue;
+        };
+        for (c, what) in [(a, "a"), (b, "b")] {
+            if !within_bounds(c.profile) {
+                warnings.push(format!(
+                    "identity_overlap: {}.{}.{} code list is past the profile's bounds; not compared",
+                    c.src, c.container, c.field
+                ));
+            }
+        }
+        if !within_bounds(a.profile) || !within_bounds(b.profile) {
+            continue;
+        }
         let o = identity_overlap::overlap(
             &ColumnSummary {
                 code_list: ca,
@@ -872,7 +909,10 @@ pub fn identity_overlap_proposals(
         let endpoint = |c: &Col| {
             Value::Map(BTreeMap::from([
                 ("source".to_string(), Value::Text(c.src.to_string())),
-                ("container".to_string(), Value::Text(c.container.to_string())),
+                (
+                    "container".to_string(),
+                    Value::Text(c.container.to_string()),
+                ),
                 ("field".to_string(), Value::Text(c.field.to_string())),
             ]))
         };
@@ -890,10 +930,22 @@ pub fn identity_overlap_proposals(
             let mut s = BTreeMap::new();
             s.insert("shared".to_string(), Value::Int(o.shared as i64));
             s.insert("jaccard".to_string(), ratio(o.jaccard));
-            s.insert("a_distinct".to_string(), Value::Int(a.profile.distinct.unwrap_or(0) as i64));
-            s.insert("b_distinct".to_string(), Value::Int(b.profile.distinct.unwrap_or(0) as i64));
-            s.insert("a_null_ratio".to_string(), ratio(a.profile.null_ratio.unwrap_or(1.0)));
-            s.insert("b_null_ratio".to_string(), ratio(b.profile.null_ratio.unwrap_or(1.0)));
+            s.insert(
+                "a_distinct".to_string(),
+                Value::Int(a.profile.distinct.unwrap_or(0) as i64),
+            );
+            s.insert(
+                "b_distinct".to_string(),
+                Value::Int(b.profile.distinct.unwrap_or(0) as i64),
+            );
+            s.insert(
+                "a_null_ratio".to_string(),
+                ratio(a.profile.null_ratio.unwrap_or(1.0)),
+            );
+            s.insert(
+                "b_null_ratio".to_string(),
+                ratio(b.profile.null_ratio.unwrap_or(1.0)),
+            );
             if let Some(u) = a.profile.uniqueness {
                 s.insert("a_uniqueness".to_string(), ratio(u));
             }
@@ -905,13 +957,23 @@ pub fn identity_overlap_proposals(
         let sig = vec![signal(&m.name, VERSION, o.score)];
         let evidence = ctx.evidence(
             &m,
-            &format!("{}.{}.{} ~ {}.{}.{}", a.src, a.container, a.field, b.src, b.container, b.field),
+            &format!(
+                "{}.{}.{} ~ {}.{}.{}",
+                a.src, a.container, a.field, b.src, b.container, b.field
+            ),
             EvidenceKind::ValueOverlap,
             Some(aref.clone()),
             summary,
             sig,
         );
-        out.push(ctx.propose(&m, ProposalKind::Identity, candidate, vec![aref, bref], Some(o.score), vec![evidence])?);
+        out.push(ctx.propose(
+            &m,
+            ProposalKind::Identity,
+            candidate,
+            vec![aref, bref],
+            Some(o.score),
+            vec![evidence],
+        )?);
     }
     Ok(out)
 }

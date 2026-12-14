@@ -754,6 +754,8 @@ pub struct RunDef {
     pub created_at: u64,
     pub proposal_count: u64,
     pub evidence_count: u64,
+    /// What a run skipped and why (bounded, no source values).
+    pub warnings: Vec<String>,
     pub extra: Extra,
 }
 
@@ -764,6 +766,7 @@ const RUN_KEYS: &[&str] = &[
     "created_at",
     "proposal_count",
     "evidence_count",
+    "warnings",
 ];
 
 /// A run's id: `hash(tenant, sorted (source, snapshot), sorted policies)`.
@@ -823,6 +826,12 @@ impl RunDef {
         ] {
             m.insert(k.into(), Value::Int(i64::try_from(v).unwrap_or(i64::MAX)));
         }
+        if !self.warnings.is_empty() {
+            m.insert(
+                "warnings".into(),
+                Value::List(self.warnings.iter().map(|w| text(w)).collect()),
+            );
+        }
         m
     }
 
@@ -839,6 +848,7 @@ impl RunDef {
             created_at: count("created_at")?,
             proposal_count: count("proposal_count")?,
             evidence_count: count("evidence_count")?,
+            warnings: text_list(m, "warnings", W)?,
             extra: Extra::unknown(m, RUN_KEYS),
         })
     }

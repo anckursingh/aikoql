@@ -465,26 +465,30 @@ fn identity_overlap_proposes_a_shared_code_list_and_nothing_coincidental() {
         }),
     };
     let lgd = ConnectorMetadata {
-        containers: vec![
-            ContainerInfo {
-                name: "lgd_district".into(),
-                fields: vec![
-                    field("district_code", (101..=108).map(|i| i.to_string()).collect()),
-                    // a same-source pair: never compared, whatever it shares
-                    field("alt_code", (101..=108).map(|i| i.to_string()).collect()),
-                    // a cross-source stop-set vocabulary: proposes nothing
-                    field("sex", vec!["m".into(), "f".into(), "y".into()]),
-                ],
-                ..Default::default()
-            },
-        ],
+        containers: vec![ContainerInfo {
+            name: "lgd_district".into(),
+            fields: vec![
+                field(
+                    "district_code",
+                    (101..=108).map(|i| i.to_string()).collect(),
+                ),
+                // a same-source pair: never compared, whatever it shares
+                field("alt_code", (101..=108).map(|i| i.to_string()).collect()),
+                // a cross-source stop-set vocabulary: proposes nothing
+                field("sex", vec!["m".into(), "f".into(), "y".into()]),
+            ],
+            ..Default::default()
+        }],
         ..Default::default()
     };
     let udyam = ConnectorMetadata {
         containers: vec![ContainerInfo {
             name: "udyam_units".into(),
             fields: vec![
-                field("district_code", (102..=109).map(|i| i.to_string()).collect()),
+                field(
+                    "district_code",
+                    (102..=109).map(|i| i.to_string()).collect(),
+                ),
                 field("sex", vec!["m".into(), "f".into(), "x".into()]),
             ],
             ..Default::default()
@@ -492,25 +496,40 @@ fn identity_overlap_proposes_a_shared_code_list_and_nothing_coincidental() {
         ..Default::default()
     };
     let inputs = [
-        SourceInput { name: "lgd", kind: "postgres", meta: &lgd, admit: &aikoql_ingestion::NO_ADMIT },
-        SourceInput { name: "udyam", kind: "postgres", meta: &udyam, admit: &aikoql_ingestion::NO_ADMIT },
+        SourceInput {
+            name: "lgd",
+            kind: "postgres",
+            meta: &lgd,
+            admit: &aikoql_ingestion::NO_ADMIT,
+        },
+        SourceInput {
+            name: "udyam",
+            kind: "postgres",
+            meta: &udyam,
+            admit: &aikoql_ingestion::NO_ADMIT,
+        },
     ];
     let snaps = BTreeMap::from([
         ("lgd".to_string(), "fp-lgd".to_string()),
         ("udyam".to_string(), "fp-udyam".to_string()),
     ]);
     let profiled = [("lgd", &lgd), ("udyam", &udyam)];
-    let got = identity_overlap_proposals(&ctx(&snaps, &inputs), &profiled).unwrap();
+    let got =
+        identity_overlap_proposals(&ctx(&snaps, &inputs), &profiled, &mut Vec::new()).unwrap();
     // the two code-list pairs (alt_code overlaps udyam's list too); the same-source pair and
     // the stop-set vocabulary propose nothing
     assert_eq!(got.len(), 2, "{got:?}");
     let subjects: Vec<&str> = got.iter().map(|p| p.evidence[0].subject.as_str()).collect();
     assert!(
-        subjects.iter().any(|s| s.starts_with("lgd.lgd_district.district_code ~ udyam")),
+        subjects
+            .iter()
+            .any(|s| s.starts_with("lgd.lgd_district.district_code ~ udyam")),
         "{subjects:?}"
     );
     assert!(
-        subjects.iter().any(|s| s.starts_with("lgd.lgd_district.alt_code ~ udyam")),
+        subjects
+            .iter()
+            .any(|s| s.starts_with("lgd.lgd_district.alt_code ~ udyam")),
         "{subjects:?}"
     );
     assert!(
@@ -525,10 +544,17 @@ fn identity_overlap_proposes_a_shared_code_list_and_nothing_coincidental() {
     assert_eq!(p.kind, ProposalKind::Identity);
     assert_eq!(p.method, "identity_overlap");
     assert_eq!(p.method_version, "1");
-    assert!(p.score.unwrap() > 0.4, "the shared code list scores high: {p:?}");
-    let Value::Map(c) = &p.candidate else { panic!("candidate is the endpoint pair") };
+    assert!(
+        p.score.unwrap() > 0.4,
+        "the shared code list scores high: {p:?}"
+    );
+    let Value::Map(c) = &p.candidate else {
+        panic!("candidate is the endpoint pair")
+    };
     for k in ["a", "b"] {
-        let Value::Map(e) = &c[k] else { panic!("{k} is an endpoint map") };
+        let Value::Map(e) = &c[k] else {
+            panic!("{k} is an endpoint map")
+        };
         assert!(e.contains_key("source") && e.contains_key("container") && e.contains_key("field"));
     }
     assert_eq!(p.source_refs.len(), 2);
@@ -548,7 +574,8 @@ fn identity_overlap_proposes_a_shared_code_list_and_nothing_coincidental() {
         }
     }
     // the same fixture proposes the same id: a re-measurement cannot evade a rejection
-    let again = identity_overlap_proposals(&ctx(&snaps, &inputs), &profiled).unwrap();
+    let again =
+        identity_overlap_proposals(&ctx(&snaps, &inputs), &profiled, &mut Vec::new()).unwrap();
     assert_eq!(
         got[0].proposal.id(Some("acme")).unwrap(),
         again[0].proposal.id(Some("acme")).unwrap()

@@ -28,6 +28,8 @@ pub(crate) struct RunInput {
     pub policies: Vec<String>,
     pub created_at: u64,
     pub proposals: Vec<Proposed>,
+    /// What the run skipped and why (bounded, no source values).
+    pub warnings: Vec<String>,
 }
 
 /// What recording a run did.
@@ -121,6 +123,7 @@ pub(crate) fn plan_run(
         sources: input.sources.clone(),
         policies: input.policies.clone(),
         created_at: input.created_at,
+        warnings: input.warnings.clone(),
         ..Default::default()
     };
     let run_id = run.id(tenant);
@@ -364,6 +367,7 @@ pub(crate) fn record_drift(
         policies,
         created_at,
         proposals,
+        warnings: Vec::new(),
     };
     let r = record_run(k, ctx, &input)?;
     reply["run"] = serde_json::json!(r.run.to_hex());
@@ -598,15 +602,25 @@ fn record_sources(k: &Kernel, args: &crate::J) -> Result<crate::J, String> {
     let mut policies: Vec<String> = POLICIES
         .iter()
         .map(|p| p.to_string())
-        .chain([format!("terms/{}", aikoql_ingestion::TERMS_VERSION)])
+        .chain([
+            format!("terms/{}", aikoql_ingestion::TERMS_VERSION),
+            "identity_overlap/1".to_string(),
+        ])
         .collect();
     // a model run that completed is its own run; one that failed or ran late is the deterministic run
     // the stored profiles joined onto a copy of each snapshot: they never move a fingerprint,
     // and the deterministic proposers other than the identity one never see them
-    let profiled: Vec<(String, aikoql_ingestion::ConnectorMetadata)> = snapshots
-        .iter()
-        .map(|(src, meta)| Ok((src.name.clone(), with_profiles(k, src, meta)?)))
-        .collect::<Result<_, String>>()?;
+    let mut identity_warnings: Vec<String> = Vec::new();
+    let mut profiled: Vec<(String, aikoql_ingestion::ConnectorMetadata)> = Vec::new();
+    for (src, meta) in &snapshots {
+        match with_profiles(k, src, meta) {
+            Ok(p) => profiled.push((src.name.clone(), p)),
+            Err(e) => identity_warnings.push(format!(
+                "identity_overlap: source {} profiles unreadable; the source is not compared ({e})",
+                src.name
+            )),
+        }
+    }
     let asked = match model {
         None => None,
         Some((m, budget)) => {
@@ -677,6 +691,7 @@ fn record_sources(k: &Kernel, args: &crate::J) -> Result<crate::J, String> {
                 .iter()
                 .map(|(n, m)| (n.as_str(), m))
                 .collect::<Vec<_>>(),
+            &mut identity_warnings,
         )
         .map_err(err)?,
     );
@@ -708,22 +723,28 @@ fn record_sources(k: &Kernel, args: &crate::J) -> Result<crate::J, String> {
         let c = &p.proposal.candidate;
         p.proposal.impact = match p.proposal.kind {
             ProposalKind::Identity => {
-                let held = &published["identities"][text(c, "container")];
-                let columns: Vec<crate::J> = match c {
-                    Value::Map(m) => match m.get("columns") {
-                        Some(Value::List(l)) => {
-                            l.iter().map(crate::helpers::value_to_json).collect()
-                        }
-                        _ => Vec::new(),
-                    },
-                    _ => Vec::new(),
-                };
-                if held.is_null() {
+                // the naming shapes keep the identity view; the cross-source pair shape (a/b
+                // endpoints) is New until the published crosswalks view lands (PR 12 C5)
+                if matches!(c, Value::Map(m) if m.contains_key("a") && m.contains_key("b")) {
                     CompatibilityImpact::New
-                } else if *held == crate::J::Array(columns) {
-                    CompatibilityImpact::AlreadyPublished
                 } else {
-                    CompatibilityImpact::ConflictsWithPublished
+                    let held = &published["identities"][text(c, "container")];
+                    let columns: Vec<crate::J> = match c {
+                        Value::Map(m) => match m.get("columns") {
+                            Some(Value::List(l)) => {
+                                l.iter().map(crate::helpers::value_to_json).collect()
+                            }
+                            _ => Vec::new(),
+                        },
+                        _ => Vec::new(),
+                    };
+                    if held.is_null() {
+                        CompatibilityImpact::New
+                    } else if *held == crate::J::Array(columns) {
+                        CompatibilityImpact::AlreadyPublished
+                    } else {
+                        CompatibilityImpact::ConflictsWithPublished
+                    }
                 }
             }
             ProposalKind::Relationship if !text(c, "from").is_empty() => {
@@ -752,10 +773,12 @@ fn record_sources(k: &Kernel, args: &crate::J) -> Result<crate::J, String> {
         policies,
         created_at,
         proposals,
+        warnings: identity_warnings.clone(),
     };
     let ctx = KnowledgeContext::new(crate::session::subject_of(args));
     let r = record_run(k, &ctx, &input)?;
     let mut warnings: Vec<String> = super::merges_cut_warning(merges_cut).into_iter().collect();
+    warnings.extend(identity_warnings);
     let mut reply = serde_json::json!({
         "run": r.run.to_hex(), "proposals": r.proposals, "evidence": r.evidence,
         "written": r.written, "already_recorded": r.already_recorded,
@@ -882,6 +905,7 @@ mod tests {
             policies,
             created_at,
             proposals,
+            warnings: Vec::new(),
         }
     }
 
@@ -1430,6 +1454,7 @@ mod tests {
             policies,
             created_at: 1,
             proposals,
+            warnings: Vec::new(),
         };
         let k = kernel();
         let report = record_run(&k, &ctx(None), &run).unwrap();
