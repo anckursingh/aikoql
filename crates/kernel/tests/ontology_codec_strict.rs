@@ -575,7 +575,11 @@ fn a_crosswalk_round_trips_and_the_bounds_refuse() {
     assert_eq!(again.crosswalks, def.crosswalks);
     // a missing class refuses
     let mut bad = m.clone();
-    set(&mut bad, &["crosswalks", "0", "a", "class"], Some(t("NoSuch")));
+    set(
+        &mut bad,
+        &["crosswalks", "0", "a", "class"],
+        Some(t("NoSuch")),
+    );
     assert!(OntologyDef::from_property_map(&bad).is_err());
     // an empty field refuses
     let mut bad = m.clone();

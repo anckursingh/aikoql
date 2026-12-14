@@ -44,10 +44,7 @@ fn everyone() -> Option<SecurityDescriptor> {
     })
 }
 
-fn crosswalk(
-    a: (&str, &str, &str, &str),
-    b: (&str, &str, &str, &str),
-) -> CrosswalkDef {
+fn crosswalk(a: (&str, &str, &str, &str), b: (&str, &str, &str, &str)) -> CrosswalkDef {
     let e = |(class, source, container, field): (&str, &str, &str, &str)| CrosswalkEndpoint {
         class: class.into(),
         source: source.into(),
@@ -92,7 +89,11 @@ fn publication(
         security: everyone(),
         note: None,
         decision: DecisionInput {
-            kind: if adopt.is_some() { "adopt".into() } else { "publish".into() },
+            kind: if adopt.is_some() {
+                "adopt".into()
+            } else {
+                "publish".into()
+            },
             policy: DIRECT_POLICY.into(),
             policy_version: 1,
             rationale: None,
@@ -131,8 +132,14 @@ fn identity_proposal(k: &Kernel, tenant: Option<&str>) -> KOID {
         namespace: "sources".into(),
         kind: ProposalKind::Identity,
         candidate: Value::Map(BTreeMap::from([
-            ("a".to_string(), endpoint("lgd", "lgd_district", "district_code")),
-            ("b".to_string(), endpoint("udyam", "udyam_units", "district_code")),
+            (
+                "a".to_string(),
+                endpoint("lgd", "lgd_district", "district_code"),
+            ),
+            (
+                "b".to_string(),
+                endpoint("udyam", "udyam_units", "district_code"),
+            ),
         ])),
         method: "identity_overlap".into(),
         method_version: "1".into(),
@@ -295,4 +302,121 @@ fn a_mismatched_or_unapproved_adoption_is_refused() {
         )),
         "ONT-GOV-008",
     );
+}
+
+#[test]
+fn a_publication_over_a_note_with_crosswalk_properties_is_refused() {
+    // the reviewer's hole: a crafted non-ontology record whose properties hold a crosswalk list,
+    // retyped by a publication — the gate must treat its previous crosswalks as none
+    let k = kernel();
+    let first = publish(&k, None);
+    let mut note = RememberRequest::create(
+        who("alice", &["editor"], None),
+        Metadata {
+            type_name: "note".into(),
+            tenant: None,
+            schema_version: 1,
+            tags: vec![],
+        },
+    );
+    note.properties = {
+        let mut def = def_with(vec![crosswalk(
+            ("Customer", "lgd", "lgd_district", "district_code"),
+            ("Customer", "udyam", "udyam_units", "district_code"),
+        )]);
+        def.schema_version = None; // a note has no ontology schema version
+        def.to_property_map()
+    };
+    let n = k.remember(note).unwrap().koid;
+    refused(
+        k.publish_ontology(publication(
+            None,
+            Some(n),
+            1,
+            vec![crosswalk(
+                ("Customer", "lgd", "lgd_district", "district_code"),
+                ("Customer", "udyam", "udyam_units", "district_code"),
+            )],
+            None,
+        )),
+        "ONT-GOV-008",
+    );
+    let _ = first;
+}
+
+#[test]
+fn a_rollback_reinstates_a_crosswalk_and_a_removed_one_can_be_re_adopted() {
+    let k = kernel();
+    let first = publish(&k, None);
+    let p = identity_proposal(&k, None);
+    approve(&k, None, p);
+    let cw = crosswalk(
+        ("Customer", "lgd", "lgd_district", "district_code"),
+        ("Customer", "udyam", "udyam_units", "district_code"),
+    );
+    let adopted = k
+        .publish_ontology(publication(
+            None,
+            Some(first.koid),
+            first.version,
+            vec![cw.clone()],
+            Some(p),
+        ))
+        .unwrap();
+    // a removal: publish without the crosswalk
+    let removed = k
+        .publish_ontology(publication(
+            None,
+            Some(adopted.koid),
+            adopted.version,
+            vec![],
+            None,
+        ))
+        .unwrap();
+    // the rollback reinstates the adopted version, crosswalk included, without a new adoption
+    let mut back = publication(
+        None,
+        Some(removed.koid),
+        removed.version,
+        vec![cw.clone()],
+        None,
+    );
+    back.decision.kind = "rollback".into();
+    back.rolled_back_from = Some(adopted.version);
+    let back = k.publish_ontology(back).unwrap();
+    let def = OntologyDef::decode(&head(&k, &back.koid).properties).unwrap();
+    assert_eq!(
+        def.crosswalks.len(),
+        1,
+        "the rollback reinstates the crosswalk"
+    );
+    // and the re-adoption: remove again, re-approve, adopt again
+    let removed2 = k
+        .publish_ontology(publication(
+            None,
+            Some(back.koid),
+            back.version,
+            vec![],
+            None,
+        ))
+        .unwrap();
+    k.review(Review {
+        context: who("bob", &["ontology-reviewer"], None).into(),
+        target: p,
+        kind: ReviewKind::Approve,
+        rationale: Some("re-approving after the removal".into()),
+        evidence: vec![],
+    })
+    .unwrap();
+    let again = k
+        .publish_ontology(publication(
+            None,
+            Some(removed2.koid),
+            removed2.version,
+            vec![cw],
+            Some(p),
+        ))
+        .unwrap();
+    let def = OntologyDef::decode(&head(&k, &again.koid).properties).unwrap();
+    assert_eq!(def.crosswalks.len(), 1, "the re-adoption works");
 }

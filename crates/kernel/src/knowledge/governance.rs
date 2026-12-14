@@ -841,20 +841,25 @@ fn evidence_ids(props: &PropertyMap, koid: &KOID) -> KResult<Vec<String>> {
 /// review decision.
 pub(crate) fn review_state(reads: &dyn SealReads, target: &KOID) -> KResult<ReviewState> {
     let mut newest: Option<(i64, KOID, String, String)> = None;
+    let mut adopted: Option<(i64, KOID)> = None;
     for d in reads.referrers(target, DECIDES)? {
         let Some(ko) = reads.head(&d)? else { continue };
         if ko.metadata.type_name != DECISION_TYPE {
             continue;
         }
-        // an adopted proposal is in the ontology: nothing follows from it
+        // an adoption is a decision too: a review decided after it is the newer state, so a
+        // removal and a re-approval can re-adopt
         if text(&ko.properties, "kind").as_deref() == Some(ADOPT)
             && text(&ko.properties, "proposal").as_deref() == Some(&target.to_hex())
         {
-            return Ok(ReviewState {
-                state: "adopted".into(),
-                requester: None,
-                decision: Some(d),
-            });
+            let at = match ko.properties.get("decided_at") {
+                Some(Value::Int(i)) => *i,
+                _ => continue,
+            };
+            if adopted.as_ref().is_none_or(|(t, k)| (at, d) > (*t, *k)) {
+                adopted = Some((at, d));
+            }
+            continue;
         }
         if text(&ko.properties, "policy").as_deref() != Some(REVIEW_POLICY)
             || text(&ko.properties, "target").as_deref() != Some(&target.to_hex())
@@ -872,6 +877,19 @@ pub(crate) fn review_state(reads: &dyn SealReads, target: &KOID) -> KResult<Revi
             .is_none_or(|(t, k, _, _)| (at, d) > (*t, *k))
         {
             newest = Some((at, d, kind, actor));
+        }
+    }
+    // the adoption wins only when it is the newest decision of all
+    if let Some((at, d)) = adopted {
+        if newest
+            .as_ref()
+            .is_none_or(|(t, k, _, _)| (at, d) > (*t, *k))
+        {
+            return Ok(ReviewState {
+                state: "adopted".into(),
+                requester: None,
+                decision: Some(d),
+            });
         }
     }
     let Some((_, d, kind, actor)) = newest else {
@@ -912,13 +930,22 @@ fn check_adoption(
         (e.source.clone(), e.container.clone(), e.field.clone())
     };
     let pair_key = |a: (String, String, String), b: (String, String, String)| {
-        if a <= b { (a, b) } else { (b, a) }
+        if a <= b {
+            (a, b)
+        } else {
+            (b, a)
+        }
     };
-    let prev_crosswalks = reads
-        .head(&batch[o].koid)?
-        .map(|h| super::ontology::OntologyDef::decode_crosswalks(&h.properties))
-        .transpose()?
-        .unwrap_or_default();
+    // the previous head's crosswalks, read only from an ontology head: a crafted record of any
+    // other type names none, so a retype publication cannot smuggle a crosswalk in as "unchanged"
+    let prev_crosswalks = match reads.head(&batch[o].koid)? {
+        Some(h) if h.metadata.type_name == super::ontology::ONTOLOGY_TYPE => {
+            // a head whose crosswalks cannot be read fails the adoption gate, not the codec:
+            // the publication itself is refused with the governance code
+            super::ontology::OntologyDef::decode_crosswalks(&h.properties).map_err(|_| gov())?
+        }
+        _ => Vec::new(),
+    };
     let added: Vec<&super::ontology::CrosswalkDef> = new
         .crosswalks
         .iter()
@@ -929,9 +956,12 @@ fn check_adoption(
                 .any(|p| pair_key(key(&p.a), key(&p.b)) == k)
         })
         .collect();
-    let adopts = text(batch[d].props, "kind").as_deref() == Some(ADOPT);
+    let kind = text(batch[d].props, "kind").unwrap_or_default();
+    let adopts = kind == ADOPT;
     let proposal = match (adopts, batch[d].props.get("proposal")) {
         (false, None) if added.is_empty() => return Ok(()),
+        (false, None) if kind == "rollback" => return Ok(()), // a rollback reinstates a
+        // version that was published legally: its crosswalks entered through their adoptions
         (false, None) => return Err(gov()), // added crosswalks without an adoption
         (true, Some(Value::Text(t))) => KOID::from_hex(t).map_err(|_| gov())?,
         _ => return Err(gov()),
@@ -987,9 +1017,9 @@ fn check_adoption(
                     t("field").ok_or(())?,
                 ))
             };
-            let pair = ep("a").map_err(|_| gov()).and_then(|a| {
-                ep("b").map(|b| pair_key(a, b)).map_err(|_| gov())
-            })?;
+            let pair = ep("a")
+                .map_err(|_| gov())
+                .and_then(|a| ep("b").map(|b| pair_key(a, b)).map_err(|_| gov()))?;
             if !in_scope || added.len() != 1 {
                 return Err(gov());
             }
@@ -1042,6 +1072,7 @@ fn seal_review(d: &mut Sealing<'_>, now_millis: u64, reads: &dyn SealReads) -> K
             | ("review_required", ReviewKind::Approve | ReviewKind::Reject)
             | ("rejected", ReviewKind::RequestReview)
             | ("approved", ReviewKind::Reject)
+            | ("adopted", ReviewKind::Approve) // a removal clears the adoption; re-adoption re-approves
     );
     if !follows {
         return Err(gov("ONT-GOV-008"));

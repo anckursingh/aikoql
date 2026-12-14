@@ -879,7 +879,10 @@ impl OntologyDef {
     /// fields only the migration's reader can open.
     pub(crate) fn decode_crosswalks(props: &PropertyMap) -> KResult<Vec<CrosswalkDef>> {
         let mut crosswalks = Vec::new();
-        for (i, item) in opt_list(props, "crosswalks", "ontology")?.iter().enumerate() {
+        for (i, item) in opt_list(props, "crosswalks", "ontology")?
+            .iter()
+            .enumerate()
+        {
             let cm = item_map(item, "crosswalks", i)?;
             let cw = format!("ontology crosswalk {i}");
             let endpoint = |key: &str| -> KResult<CrosswalkEndpoint> {
@@ -888,15 +891,18 @@ impl OntologyDef {
                     _ => return Err(diagnostic_at("ONT-CODEC-002", None, "crosswalks")),
                 };
                 Ok(CrosswalkEndpoint {
-                    class: opt_text(em, "class", &cw)?
-                        .ok_or_else(|| KError::InvalidObject(format!("{cw} {key}: missing class")))?,
-                    source: opt_text(em, "source", &cw)?
-                        .ok_or_else(|| KError::InvalidObject(format!("{cw} {key}: missing source")))?,
+                    class: opt_text(em, "class", &cw)?.ok_or_else(|| {
+                        KError::InvalidObject(format!("{cw} {key}: missing class"))
+                    })?,
+                    source: opt_text(em, "source", &cw)?.ok_or_else(|| {
+                        KError::InvalidObject(format!("{cw} {key}: missing source"))
+                    })?,
                     container: opt_text(em, "container", &cw)?.ok_or_else(|| {
                         KError::InvalidObject(format!("{cw} {key}: missing container"))
                     })?,
-                    field: opt_text(em, "field", &cw)?
-                        .ok_or_else(|| KError::InvalidObject(format!("{cw} {key}: missing field")))?,
+                    field: opt_text(em, "field", &cw)?.ok_or_else(|| {
+                        KError::InvalidObject(format!("{cw} {key}: missing field"))
+                    })?,
                     extra: Extra::unknown(em, CROSSWALK_ENDPOINT_KEYS),
                 })
             };

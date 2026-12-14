@@ -836,13 +836,16 @@ pub(crate) fn tool_discover_ontology(k: &Kernel, args: &J) -> Result<J, String> 
             && h.metrics.is_empty()
             && h.dimensions.is_empty()
             && h.rules.is_empty()
-            && h.constraints.is_empty())
+            && h.constraints.is_empty()
+            && h.crosswalks.is_empty())
     }) {
         def.terms = head.terms;
         def.metrics = head.metrics;
         def.dimensions = head.dimensions;
         def.rules = head.rules;
         def.constraints = head.constraints;
+        // adopted crosswalks are operator-approved joins: rediscovery never drops them
+        def.crosswalks = head.crosswalks;
         if def.validate().is_err() {
             sections_dropped = true;
             def.terms.clear();
@@ -850,6 +853,7 @@ pub(crate) fn tool_discover_ontology(k: &Kernel, args: &J) -> Result<J, String> 
             def.dimensions.clear();
             def.rules.clear();
             def.constraints.clear();
+            def.crosswalks.clear();
         }
     }
     let summary = |saved: bool, koid: Option<String>, version: Option<u64>, changed: bool| {

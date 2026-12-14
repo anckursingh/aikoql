@@ -404,7 +404,11 @@ fn elements(m: &PropertyMap, section: &str, id_keys: &[&str]) -> BTreeMap<String
                 }
             };
             let (a, b) = (ep("a"), ep("b"));
-            let id = if a <= b { format!("{a} <> {b}") } else { format!("{b} <> {a}") };
+            let id = if a <= b {
+                format!("{a} <> {b}")
+            } else {
+                format!("{b} <> {a}")
+            };
             out.insert(id, fields.clone());
             continue;
         }

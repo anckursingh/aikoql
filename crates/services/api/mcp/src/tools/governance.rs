@@ -1747,3 +1747,187 @@ mod identity_crosswalk_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod identity_rediscovery_tests {
+    use crate::sources::testkit::kernel;
+    use crate::tools::tool_discover_ontology;
+    use aikoql_kernel::knowledge::governance::{
+        DecisionInput, Publication, Review, ReviewKind, DIRECT_POLICY,
+    };
+    use aikoql_kernel::knowledge::ontology::{
+        CrosswalkDef, CrosswalkEndpoint, ONTOLOGY_TYPE, SCHEMA_VERSION,
+    };
+    use aikoql_kernel::knowledge::proposal::{ProposalDef, ProposalKind, RunDef, PROPOSAL_TYPE};
+    use aikoql_kernel::*;
+    use serde_json::json;
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    fn admin(tenant: Option<&str>) -> serde_json::Value {
+        let mut a = json!({"subject": "admin", "roles": ["admin"]});
+        if let Some(t) = tenant {
+            a["tenant"] = json!(t);
+        }
+        a
+    }
+
+    fn who(name: &str, roles: &[&str]) -> Subject {
+        Subject::with_roles(name, roles)
+    }
+
+    fn everyone() -> Option<SecurityDescriptor> {
+        Some(SecurityDescriptor {
+            owner: "admin".into(),
+            acl: vec![AclEntry {
+                principal: "*".into(),
+                action: Action::Read,
+                effect: Effect::Allow,
+            }],
+            classification: None,
+        })
+    }
+
+    fn identity_proposal(k: &Kernel) -> KOID {
+        let run = RunDef {
+            created_at: 1_000,
+            proposal_count: 1,
+            ..Default::default()
+        };
+        let endpoint = |source: &str, container: &str, field: &str| {
+            Value::Map(BTreeMap::from([
+                ("source".to_string(), Value::Text(source.into())),
+                ("container".to_string(), Value::Text(container.into())),
+                ("field".to_string(), Value::Text(field.into())),
+            ]))
+        };
+        let p = ProposalDef {
+            namespace: "sources".into(),
+            kind: ProposalKind::Identity,
+            candidate: Value::Map(BTreeMap::from([
+                (
+                    "a".to_string(),
+                    endpoint("lgd", "lgd_district", "district_code"),
+                ),
+                (
+                    "b".to_string(),
+                    endpoint("udyam", "udyam_units", "district_code"),
+                ),
+            ])),
+            method: "identity_overlap".into(),
+            method_version: "1".into(),
+            policy_version: "identity_overlap/1".into(),
+            created_at: 1_000,
+            run: run.id(None),
+            ..Default::default()
+        };
+        let id = p.id(None).unwrap();
+        let mut r = RememberRequest::create(
+            who("admin", &["admin"]),
+            Metadata {
+                type_name: PROPOSAL_TYPE.into(),
+                tenant: None,
+                schema_version: 1,
+                tags: vec![],
+            },
+        );
+        r.koid = Some(id);
+        r.properties = p.to_property_map();
+        r.security = everyone();
+        k.transact_records(vec![TransactionOp::new(r.context.clone(), r)])
+            .unwrap();
+        id
+    }
+
+    /// PR 12: rediscovery keeps adopted crosswalks (the reviewer's drop hole).
+    #[test]
+    fn rediscovery_keeps_adopted_crosswalks() {
+        let k = kernel();
+        let mut def = OntologyDef {
+            namespace: "sources".into(),
+            version: "1".into(),
+            ..Default::default()
+        };
+        def.classes.insert(
+            "Customer".into(),
+            aikoql_kernel::knowledge::ontology::ClassDef {
+                name: "Customer".into(),
+                ..Default::default()
+            },
+        );
+        def.crosswalks = vec![CrosswalkDef {
+            a: CrosswalkEndpoint {
+                class: "Customer".into(),
+                source: "lgd".into(),
+                container: "lgd_district".into(),
+                field: "district_code".into(),
+                extra: Default::default(),
+            },
+            b: CrosswalkEndpoint {
+                class: "Customer".into(),
+                source: "udyam".into(),
+                container: "udyam_units".into(),
+                field: "district_code".into(),
+                extra: Default::default(),
+            },
+            extra: Default::default(),
+        }];
+        def.schema_version = Some(SCHEMA_VERSION);
+        let p = identity_proposal(&k);
+        k.review(Review {
+            context: who("bob", &["ontology-reviewer"]).into(),
+            target: p,
+            kind: ReviewKind::Approve,
+            rationale: Some("checked".into()),
+            evidence: vec![],
+        })
+        .unwrap();
+        let first = k
+            .publish_ontology(Publication {
+                context: who("alice", &["admin"]).into(),
+                koid: None,
+                expected_version: 0,
+                metadata: Metadata {
+                    type_name: ONTOLOGY_TYPE.into(),
+                    tenant: None,
+                    schema_version: 1,
+                    tags: vec!["auto-discovered".into()],
+                },
+                properties: def.to_property_map(),
+                security: everyone(),
+                note: None,
+                decision: DecisionInput {
+                    kind: "adopt".into(),
+                    policy: DIRECT_POLICY.into(),
+                    policy_version: 1,
+                    rationale: None,
+                    evidence: vec![],
+                    evidence_versions: Default::default(),
+                    expected_policy_generation: None,
+                    proposal: Some(p),
+                },
+                dependents: vec![],
+                dependents_truncated: false,
+                rolled_back_from: None,
+                idempotency_key: None,
+            })
+            .unwrap();
+        let before = OntologyDef::decode(
+            &k.get(who("admin", &["admin"]), &first.koid)
+                .unwrap()
+                .properties,
+        )
+        .unwrap();
+        assert_eq!(before.crosswalks.len(), 1);
+        // rediscovery over the auto-discovered ontology must not drop the adopted crosswalk
+        let _ = tool_discover_ontology(&k, &admin(None)).unwrap();
+        let after = crate::http::active_ontology_for(&k, None)
+            .map(|(ko, _)| OntologyDef::decode(&ko.properties).unwrap());
+        assert_eq!(
+            after.map(|d| d.crosswalks.len()),
+            Some(1),
+            "rediscovery keeps adopted crosswalks"
+        );
+        let _ = Arc::new(());
+    }
+}
