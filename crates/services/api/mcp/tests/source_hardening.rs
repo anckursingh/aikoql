@@ -476,25 +476,29 @@ fn tenants_see_only_their_own_sources_on_every_route() {
             "tenant {t:?} lists only its own source"
         );
     }
-    // a tenant's objects are invisible to the others
-    for (name, t) in [("acme_src", "acme"), ("globex_src", "globex")] {
-        let _ = (name, t);
-    }
-    let q = |t: &str| {
-        r.call(
+    // a tenant's objects are invisible to the others: the owner sees its row, and
+    // AIKOQL-004 answers another tenant's type with the same error as a nonexistent one —
+    // the response never carries acme's data
+    let q = |t: &str| -> (u16, serde_json::Value) {
+        let resp = r.call(
             "GET",
             &format!("/api/aikoql?query=MATCH%20acme_src%3Aacme_src_t%20RETURN%20*&tenant={t}"),
             json!({}),
-        )
-        .body
-        .matches("\"koid\"")
-        .count()
+        );
+        (resp.status, serde_json::from_str(&resp.body).unwrap())
     };
-    assert_eq!(q("acme"), 1);
+    let (status, body) = q("acme");
+    assert_eq!(status, 200, "{body}");
     assert_eq!(
-        q("globex"),
-        0,
-        "another tenant cannot see acme's imported objects"
+        body["results"].as_array().map(|a| a.len()),
+        Some(1),
+        "{body}"
+    );
+    let (status, body) = q("globex");
+    assert_eq!(status, 404, "{body}");
+    assert_eq!(
+        body["error"].as_str(),
+        Some("UNKNOWN_ONTOLOGY_CONCEPT: 'acme_src:acme_src_t' is not a class, schema or type you can read")
     );
 }
 
