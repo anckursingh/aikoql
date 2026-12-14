@@ -1706,3 +1706,44 @@ mod tests {
         assert_eq!(h["versions"][0]["decision"]["kind"], "rediscover", "{h}");
     }
 }
+
+#[cfg(test)]
+mod identity_crosswalk_tests {
+    use crate::sources::testkit::kernel;
+    use crate::tools::tool_save_ontology;
+    use serde_json::json;
+
+    fn admin(tenant: Option<&str>) -> serde_json::Value {
+        let mut a = json!({"subject": "admin", "roles": ["admin"]});
+        if let Some(t) = tenant {
+            a["tenant"] = json!(t);
+        }
+        a
+    }
+
+    fn crosswalk() -> serde_json::Value {
+        json!({"a": {"class": "Customer", "source": "lgd", "container": "lgd_district", "field": "district_code"},
+               "b": {"class": "Customer", "source": "udyam", "container": "udyam_units", "field": "district_code"}})
+    }
+
+    /// PR 12 C5: a save carrying a crosswalk is stamped to schema_version 2 by the server (the
+    /// decode passes), and the kernel's adoption gate then refuses it — a crosswalk enters only
+    /// through an approved identity adoption, which the save tool cannot carry.
+    #[test]
+    fn a_crosswalk_save_is_stamped_and_the_adoption_gate_refuses_it() {
+        let k = kernel();
+        let a = {
+            let mut a = admin(None);
+            a["definition"] = json!({"namespace": "shop", "version": "1",
+                "classes": [{"name": "Customer"}],
+                "crosswalks": [crosswalk()]});
+            a
+        };
+        let r = tool_save_ontology(&k, &a);
+        let e = r.expect_err("the adoption gate refuses a crosswalk save");
+        assert!(
+            e.contains("ONT-GOV-008"),
+            "the refusal is the governance code, not a version error: {e}"
+        );
+    }
+}

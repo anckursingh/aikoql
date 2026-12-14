@@ -534,3 +534,76 @@ fn a_refused_value_never_appears_in_the_error_text() {
         }
     }
 }
+
+/// PR 12 C5: a crosswalk pairs two endpoints, each naming a class, source, container and field;
+/// it round-trips, and the bounds refuse: a missing class, an empty endpoint part, a duplicate
+/// unordered pair, and a v1 ontology carrying one.
+#[test]
+fn a_crosswalk_round_trips_and_the_bounds_refuse() {
+    use aikoql_kernel::knowledge::ontology::{CrosswalkDef, CrosswalkEndpoint, OntologyDef};
+    let mut m = base();
+    m.insert("schema_version".into(), Value::Int(2));
+    m.insert(
+        "crosswalks".into(),
+        Value::List(vec![map(vec![
+            (
+                "a",
+                map(vec![
+                    ("class", t("Account")),
+                    ("source", t("lgd")),
+                    ("container", t("lgd_district")),
+                    ("field", t("district_code")),
+                ]),
+            ),
+            (
+                "b",
+                map(vec![
+                    ("class", t("Account")),
+                    ("source", t("udyam")),
+                    ("container", t("udyam_units")),
+                    ("field", t("district_code")),
+                ]),
+            ),
+        ])]),
+    );
+    let def = OntologyDef::from_property_map(&m).unwrap();
+    assert_eq!(def.crosswalks.len(), 1);
+    let cw = &def.crosswalks[0];
+    assert_eq!(cw.a.source, "lgd");
+    assert_eq!(cw.b.field, "district_code");
+    let again = OntologyDef::from_property_map(&def.to_property_map()).unwrap();
+    assert_eq!(again.crosswalks, def.crosswalks);
+    // a missing class refuses
+    let mut bad = m.clone();
+    set(&mut bad, &["crosswalks", "0", "a", "class"], Some(t("NoSuch")));
+    assert!(OntologyDef::from_property_map(&bad).is_err());
+    // an empty field refuses
+    let mut bad = m.clone();
+    set(&mut bad, &["crosswalks", "0", "b", "field"], Some(t("")));
+    assert!(OntologyDef::from_property_map(&bad).is_err());
+    // a duplicate unordered pair refuses (the same pair with a/b swapped)
+    let mut dup = def.clone();
+    dup.crosswalks.push(CrosswalkDef {
+        a: CrosswalkEndpoint {
+            class: "Account".into(),
+            source: "udyam".into(),
+            container: "udyam_units".into(),
+            field: "district_code".into(),
+            extra: Default::default(),
+        },
+        b: CrosswalkEndpoint {
+            class: "Account".into(),
+            source: "lgd".into(),
+            container: "lgd_district".into(),
+            field: "district_code".into(),
+            extra: Default::default(),
+        },
+        extra: Default::default(),
+    });
+    assert!(OntologyDef::from_property_map(&dup.to_property_map()).is_err());
+    // a v1 ontology carrying a crosswalk refuses: an old binary must not store a section it
+    // cannot read
+    let mut bad = m;
+    set(&mut bad, &["schema_version"], None);
+    assert!(OntologyDef::from_property_map(&bad).is_err());
+}

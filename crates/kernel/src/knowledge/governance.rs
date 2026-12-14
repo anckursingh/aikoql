@@ -906,9 +906,33 @@ fn check_adoption(
     reads: &dyn SealReads,
 ) -> KResult<()> {
     let gov = || diagnostic_at("ONT-GOV-008", Some(&batch[o].koid), "record");
+    // what the new version adds to crosswalks, order-free (PR 12): a crosswalk enters only
+    // through the adoption of the approved identity proposal whose pair it is
+    let key = |e: &super::ontology::CrosswalkEndpoint| {
+        (e.source.clone(), e.container.clone(), e.field.clone())
+    };
+    let pair_key = |a: (String, String, String), b: (String, String, String)| {
+        if a <= b { (a, b) } else { (b, a) }
+    };
+    let prev_crosswalks = reads
+        .head(&batch[o].koid)?
+        .map(|h| super::ontology::OntologyDef::decode_crosswalks(&h.properties))
+        .transpose()?
+        .unwrap_or_default();
+    let added: Vec<&super::ontology::CrosswalkDef> = new
+        .crosswalks
+        .iter()
+        .filter(|c| {
+            let k = pair_key(key(&c.a), key(&c.b));
+            !prev_crosswalks
+                .iter()
+                .any(|p| pair_key(key(&p.a), key(&p.b)) == k)
+        })
+        .collect();
     let adopts = text(batch[d].props, "kind").as_deref() == Some(ADOPT);
     let proposal = match (adopts, batch[d].props.get("proposal")) {
-        (false, None) => return Ok(()),
+        (false, None) if added.is_empty() => return Ok(()),
+        (false, None) => return Err(gov()), // added crosswalks without an adoption
         (true, Some(Value::Text(t))) => KOID::from_hex(t).map_err(|_| gov())?,
         _ => return Err(gov()),
     };
@@ -917,26 +941,64 @@ fn check_adoption(
         .filter(|h| h.metadata.type_name == super::proposal::PROPOSAL_TYPE)
         .ok_or_else(gov)?;
     let def = super::proposal::ProposalDef::from_property_map(&head.properties)?;
-    let term = match (&def.kind, &def.candidate) {
-        (super::proposal::ProposalKind::Term, Value::Map(m)) => match m.get("term") {
-            Some(Value::Text(t)) => t.clone(),
-            _ => return Err(gov()),
-        },
+    let in_scope = head.metadata.tenant.as_deref() == batch[o].tenant
+        && def.namespace == new.namespace
+        && review_state(reads, &proposal)?.state == "approved";
+    match &def.kind {
+        super::proposal::ProposalKind::Term => {
+            let term = match &def.candidate {
+                Value::Map(m) => match m.get("term") {
+                    Some(Value::Text(t)) => t.clone(),
+                    _ => return Err(gov()),
+                },
+                _ => return Err(gov()),
+            };
+            if !in_scope {
+                return Err(gov());
+            }
+            let id = term_id(&term);
+            let only_the_term = evolution.is_some_and(|e| {
+                matches!(e.changes.as_slice(), [c]
+                    if c.section == "terms" && c.element == id && c.kind == ChangeKind::Added)
+            });
+            if !only_the_term {
+                return Err(gov());
+            }
+        }
+        super::proposal::ProposalKind::Identity => {
+            // the adopted pair: the candidate's endpoints, order-free (the class is the
+            // publisher's; the proposal names the fields)
+            let ep = |k: &str| -> Result<(String, String, String), ()> {
+                let Value::Map(m) = &def.candidate else {
+                    return Err(());
+                };
+                let Value::Map(e) = m.get(k).ok_or(())? else {
+                    return Err(());
+                };
+                let t = |kk: &str| -> Option<String> {
+                    match e.get(kk) {
+                        Some(Value::Text(s)) => Some(s.clone()),
+                        _ => None,
+                    }
+                };
+                Ok((
+                    t("source").ok_or(())?,
+                    t("container").ok_or(())?,
+                    t("field").ok_or(())?,
+                ))
+            };
+            let pair = ep("a").map_err(|_| gov()).and_then(|a| {
+                ep("b").map(|b| pair_key(a, b)).map_err(|_| gov())
+            })?;
+            if !in_scope || added.len() != 1 {
+                return Err(gov());
+            }
+            let c = added[0];
+            if pair_key(key(&c.a), key(&c.b)) != pair {
+                return Err(gov());
+            }
+        }
         _ => return Err(gov()),
-    };
-    if head.metadata.tenant.as_deref() != batch[o].tenant
-        || def.namespace != new.namespace
-        || review_state(reads, &proposal)?.state != "approved"
-    {
-        return Err(gov());
-    }
-    let id = term_id(&term);
-    let only_the_term = evolution.is_some_and(|e| {
-        matches!(e.changes.as_slice(), [c]
-            if c.section == "terms" && c.element == id && c.kind == ChangeKind::Added)
-    });
-    if !only_the_term {
-        return Err(gov());
     }
     Ok(())
 }

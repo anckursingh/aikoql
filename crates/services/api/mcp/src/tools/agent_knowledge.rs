@@ -1105,6 +1105,16 @@ pub(crate) fn save_ontology(k: &Kernel, args: &J, op: SaveOp) -> Result<J, Strin
         .filter(|d| d.is_object())
         .ok_or("missing argument: definition (an ontology object)")?;
     let mut props = crate::helpers::parse_properties(&json!({ "properties": def_json }))?;
+    // a crosswalks section requires the stored version it ships with: the server stamps it, so
+    // the caller's JSON never names a version
+    if let Some(Value::List(cw)) = props.get("crosswalks") {
+        if !cw.is_empty() {
+            props.insert(
+                "schema_version".into(),
+                Value::Int(aikoql_kernel::knowledge::ontology::SCHEMA_VERSION.into()),
+            );
+        }
+    }
     // the server owns the origin: whatever the caller sent is replaced below
     props.remove("origin");
     props.remove("origin_inferred");

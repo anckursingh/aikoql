@@ -23,7 +23,8 @@ pub const ONTOLOGY_TYPE: &str = "Ontology";
 
 /// The highest stored-ontology `schema_version` this server reads and writes. An absent version
 /// means 1. A newer version is read (its known sections), but never written.
-pub const SCHEMA_VERSION: u32 = 1;
+/// Version 2 adds the `crosswalks` section (PR 12).
+pub const SCHEMA_VERSION: u32 = 2;
 
 /// Whether a save may define one relationship name on two domains: a relationship is identified
 /// by its name and its domain. A server may switch it off (`with_shared_relationship_names_writable`).
@@ -295,6 +296,7 @@ pub struct OntologyDef {
     pub dimensions: Vec<DimensionDef>,
     pub rules: Vec<RuleDef>,
     pub constraints: Vec<ConstraintDef>,
+    pub crosswalks: Vec<CrosswalkDef>,
     /// Keys this server does not know, kept as stored so a save never drops them.
     pub extra: Extra,
 }
@@ -363,6 +365,7 @@ const TOP_KEYS: &[&str] = &[
     "dimensions",
     "rules",
     "constraints",
+    "crosswalks",
 ];
 const CLASS_KEYS: &[&str] = &["name", "parent", "description", "properties"];
 const REL_KEYS: &[&str] = &["name", "domain", "range", "cardinality", "max_count"];
@@ -377,6 +380,29 @@ const PROP_KEYS: &[&str] = &[
     "precision",
     "scale",
 ];
+const CROSSWALK_KEYS: &[&str] = &["a", "b"];
+const CROSSWALK_ENDPOINT_KEYS: &[&str] = &["class", "source", "container", "field"];
+
+/// One endpoint of a cross-source identity: the field of one source, named by the class it
+/// resolves to in this ontology.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CrosswalkEndpoint {
+    pub class: String,
+    pub source: String,
+    pub container: String,
+    pub field: String,
+    pub extra: Extra,
+}
+
+/// A cross-source identity pair (PR 12): two endpoints whose code lists name the same entities.
+/// The pair is unordered — `a` and `b` may swap without changing its meaning.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CrosswalkDef {
+    pub a: CrosswalkEndpoint,
+    pub b: CrosswalkEndpoint,
+    pub extra: Extra,
+}
+
 const MAPPING_KEYS: &[&str] = &[
     "source",
     "physical_type",
@@ -810,6 +836,27 @@ impl OntologyDef {
             &self.rules,
             &self.constraints,
         );
+        let endpoint = |e: &CrosswalkEndpoint| {
+            let mut em = e.extra.base();
+            em.insert("class".into(), Value::Text(e.class.clone()));
+            em.insert("source".into(), Value::Text(e.source.clone()));
+            em.insert("container".into(), Value::Text(e.container.clone()));
+            em.insert("field".into(), Value::Text(e.field.clone()));
+            Value::Map(em)
+        };
+        if !self.crosswalks.is_empty() {
+            let crosswalks = self
+                .crosswalks
+                .iter()
+                .map(|c| {
+                    let mut cm = c.extra.base();
+                    cm.insert("a".into(), endpoint(&c.a));
+                    cm.insert("b".into(), endpoint(&c.b));
+                    Value::Map(cm)
+                })
+                .collect();
+            m.insert("crosswalks".into(), Value::List(crosswalks));
+        }
         m
     }
 
@@ -825,6 +872,41 @@ impl OntologyDef {
         let def = Self::decode(props)?;
         def.validate()?;
         Ok(def)
+    }
+
+    /// The crosswalks section alone, read without touching any other key: a publication's
+    /// adoption gate reads the previous head's crosswalks, and the rest of that head may hold
+    /// fields only the migration's reader can open.
+    pub(crate) fn decode_crosswalks(props: &PropertyMap) -> KResult<Vec<CrosswalkDef>> {
+        let mut crosswalks = Vec::new();
+        for (i, item) in opt_list(props, "crosswalks", "ontology")?.iter().enumerate() {
+            let cm = item_map(item, "crosswalks", i)?;
+            let cw = format!("ontology crosswalk {i}");
+            let endpoint = |key: &str| -> KResult<CrosswalkEndpoint> {
+                let em = match cm.get(key) {
+                    Some(Value::Map(e)) => e,
+                    _ => return Err(diagnostic_at("ONT-CODEC-002", None, "crosswalks")),
+                };
+                Ok(CrosswalkEndpoint {
+                    class: opt_text(em, "class", &cw)?
+                        .ok_or_else(|| KError::InvalidObject(format!("{cw} {key}: missing class")))?,
+                    source: opt_text(em, "source", &cw)?
+                        .ok_or_else(|| KError::InvalidObject(format!("{cw} {key}: missing source")))?,
+                    container: opt_text(em, "container", &cw)?.ok_or_else(|| {
+                        KError::InvalidObject(format!("{cw} {key}: missing container"))
+                    })?,
+                    field: opt_text(em, "field", &cw)?
+                        .ok_or_else(|| KError::InvalidObject(format!("{cw} {key}: missing field")))?,
+                    extra: Extra::unknown(em, CROSSWALK_ENDPOINT_KEYS),
+                })
+            };
+            crosswalks.push(CrosswalkDef {
+                a: endpoint("a")?,
+                b: endpoint("b")?,
+                extra: Extra::unknown(cm, CROSSWALK_KEYS),
+            });
+        }
+        Ok(crosswalks)
     }
 
     /// Decode exactly what is stored, without checking that its parts agree (see [`Self::validate`]).
@@ -1031,6 +1113,8 @@ impl OntologyDef {
             });
         }
 
+        let crosswalks = Self::decode_crosswalks(props)?;
+
         let sections = crate::knowledge::definitions::decode_sections(props)?;
         let def = OntologyDef {
             terms: sections.terms,
@@ -1038,6 +1122,7 @@ impl OntologyDef {
             dimensions: sections.dimensions,
             rules: sections.rules,
             constraints: sections.constraints,
+            crosswalks,
             namespace,
             version,
             classes,
@@ -1107,6 +1192,52 @@ impl OntologyDef {
                         "ontology class '{}' has unknown parent '{}'",
                         name, parent
                     )));
+                }
+            }
+        }
+
+        // Crosswalks (PR 12): every endpoint names an existing class with every part non-empty,
+        // no unordered duplicate pair, and the section requires schema_version 2 — an older
+        // binary must never store a section it cannot read.
+        if !self.crosswalks.is_empty() {
+            if self.schema_version.unwrap_or(1) < 2 {
+                return Err(KError::InvalidObject(
+                    "an ontology with crosswalks must be stored at schema_version 2".into(),
+                ));
+            }
+            let mut seen = std::collections::BTreeSet::new();
+            for c in &self.crosswalks {
+                for e in [&c.a, &c.b] {
+                    if e.class.trim().is_empty()
+                        || e.source.trim().is_empty()
+                        || e.container.trim().is_empty()
+                        || e.field.trim().is_empty()
+                    {
+                        return Err(KError::InvalidObject(
+                            "a crosswalk endpoint must name a class, source, container and field"
+                                .into(),
+                        ));
+                    }
+                    if !self.classes.contains_key(&e.class) {
+                        return Err(KError::InvalidObject(format!(
+                            "crosswalk endpoint names unknown class '{}'",
+                            e.class
+                        )));
+                    }
+                }
+                let key = {
+                    let k = |e: &CrosswalkEndpoint| {
+                        (e.source.clone(), e.container.clone(), e.field.clone())
+                    };
+                    let (a, b) = (k(&c.a), k(&c.b));
+                    if a <= b {
+                        (a, b)
+                    } else {
+                        (b, a)
+                    }
+                };
+                if !seen.insert(key) {
+                    return Err(KError::InvalidObject("duplicate crosswalk".into()));
                 }
             }
         }
