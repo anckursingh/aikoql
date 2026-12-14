@@ -25,6 +25,8 @@ and **Fabric** (Catalog, Governed Query), plus the same-origin `/fabric/*` mount
   control characters are refused.
 - No Cookie header is forwarded. The upstream host comes from the environment, never the request.
 - Responses are capped at 8 MiB; 2 s connect timeout and 20 s overall.
+- Redirects from the configured Fabric endpoint are refused before another origin can receive
+  the signed user assertion.
 - The CSP is unchanged (`connect-src 'self'`), and neither UI is framed.
 
 ## Files

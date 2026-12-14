@@ -57,6 +57,7 @@ function showLogin() {
   clearTimeout(draftTimer);
   window.__cmSetValue?.('');
   clearAskWorkspace();
+  clearFabricWorkspace();
 }
 async function doLogin() {
   const u = document.getElementById('login-user').value.trim();
