@@ -38,7 +38,7 @@ use crate::security::auth::{AuthManager, Masker, PropertyMask, POLICY_TYPE, ROLE
 use crate::security::crypto::Crypto;
 use crate::security::envelope::{
     Envelope, WrappedDek, CRYPTO_META_KEY, CRYPTO_META_V1, DEKS_NEXT_KEY, DEKS_PREV_KEY,
-    DEKS_PREV_NEXT_KEY, DEKS_STORAGE_KEY,
+    DEKS_PREV_NEXT_KEY, DEKS_ROLL_PENDING_KEY, DEKS_STORAGE_KEY,
 };
 use crate::security::field_crypto::{ComplianceSummary, EncryptionPolicy, FieldCrypto};
 use crate::security::tenant::{
@@ -815,6 +815,9 @@ pub struct Kernel {
     access_counts: Arc<Mutex<HashMap<KOID, u64>>>,
     /// Per-type encryption policies: type_name → which fields to encrypt.
     encryption_policies: Arc<RwLock<HashMap<String, EncryptionPolicy>>>,
+    /// Decrypt-only policies for governed types, whose records written before governed writes
+    /// may hold ciphertext: applied on reads, never on a write.
+    legacy_decrypt: Arc<RwLock<HashMap<String, EncryptionPolicy>>>,
     /// Optional embedding provider for query-time ANN search (USING EMBEDDING).
     embedding_provider: Option<Arc<dyn EmbeddingProvider>>,
     /// P3-M7 — the Class-B job scheduler (MRFC-0011 §6.10–6.13): persisted
@@ -1047,6 +1050,7 @@ impl Kernel {
             tenants,
             field_crypto: None,
             encryption_policies: Arc::new(RwLock::new(HashMap::new())),
+            legacy_decrypt: Arc::new(RwLock::new(HashMap::new())),
             embedding_provider: None,
             jobs,
             txn_metrics: Arc::new(txn::TxnMetrics::default()),
@@ -1324,17 +1328,43 @@ impl Kernel {
             .map_err(|e| KError::Store(format!("DEK persist: {e}")))
     }
 
-    /// AG-31 — re-encrypt every encrypted field under fresh data keys, one
-    /// committed version per object (the journal hashes the ciphertext, so
-    /// re-encryption is a commit, not a rewrite). Offline: stop the server
-    /// first. Idempotent: a re-run after a crash migrates nothing that was
-    /// already done. Returns the number of objects re-encrypted.
+    /// AG-31 — mint a new generation of data keys and re-encrypt every encrypted field under it,
+    /// one committed version per object (the journal hashes the ciphertext, so re-encryption is a
+    /// commit, not a rewrite). Offline: stop the server first. Every completed roll is a real
+    /// rotation: the next one mints another generation. A roll whose walk did not finish (a
+    /// crash) is resumed by the next run under the same generation, migrating only what is left.
+    /// Every retired generation stays for the history it encrypted. Returns the number of objects
+    /// re-encrypted.
     pub fn roll_field_deks(&self) -> KResult<usize> {
+        self.roll_field_deks_with(|_| Ok(()))
+    }
+
+    /// [`Self::roll_field_deks`] with `after(n)` called after the walk's n-th re-encrypted
+    /// object is committed: an error stops the roll there, as a crash would (tests drive the
+    /// resume through it).
+    pub fn roll_field_deks_with(
+        &self,
+        mut after: impl FnMut(usize) -> KResult<()>,
+    ) -> KResult<usize> {
         let fc = self
             .field_crypto
             .clone()
             .ok_or_else(|| KError::Store("DEK roll needs field encryption enabled".into()))?;
         let e = fc.envelope();
+        // A roll re-encrypts by committing a version, and only publication versions a governed
+        // record: a legacy ontology goes through the migration first, its one upgrade path (no
+        // generation is ever retired, so the roll could not strand it; the order keeps the
+        // upgrade one-way). Only ciphertext a retained key opens counts.
+        let legacy = self.governed_ciphertext()?;
+        if !legacy.is_empty() {
+            return Err(KError::Store(format!(
+                "DEK roll refused: {} governed record(s) still hold field ciphertext from before \
+                 governed writes (first: {}); run `aikoql key migrate-governed` with \
+                 [encryption.legacy_decrypt] configured, then roll",
+                legacy.len(),
+                legacy[0].to_hex()
+            )));
+        }
         // The guard covers the snapshot + swap + persist only: a tenant
         // minted after the batch already encrypts under the new generation
         // (nothing of theirs to walk), and the walk takes `pipe` — holding
@@ -1346,28 +1376,34 @@ impl Kernel {
             if old_wraps.is_empty() {
                 return Ok(0); // no tenant has an encrypted field yet
             }
-            // A DEKS_PREV_KEY row means a roll already committed: this is a
-            // crash re-run (or a later invocation) — walk with the loaded
-            // generations instead of swapping again, or fields still under
-            // the retired generation lose their fallback. shortcut: a roll
-            // can be re-run but not repeated; forcing a fresh roll needs a
-            // manual reset of the DEK rows, which nothing offers yet.
-            if self.store.get(DEKS_PREV_KEY)?.is_none() {
+            // The pending row marks a roll whose walk did not finish: resume it with the loaded
+            // generations. Without it the last roll completed (or none ran), and this run is a
+            // new rotation.
+            if self.store.get(DEKS_ROLL_PENDING_KEY)?.is_none() {
+                // the retired list, newest first: the generation retiring now, then the older ones
+                let mut retired = old_wraps;
+                if let Some(raw) = self.store.get(DEKS_PREV_KEY)? {
+                    retired.extend(
+                        Envelope::decode_wrapped_deks(&raw)
+                            .map_err(|x| KError::Store(format!("DEK load: {x}")))?,
+                    );
+                }
                 let new_wraps = e
                     .roll_deks()
                     .map_err(|x| KError::Store(format!("DEK roll: {x}")))?;
-                // Both generations durable BEFORE the walk: a crash anywhere
-                // leaves readers with current=new, previous=old (fallback
-                // decrypt), and the walk resumes by re-running this command.
+                // Every generation durable BEFORE the walk, with the pending mark: a crash
+                // anywhere leaves readers with current=new and the retired ones as fallbacks, and
+                // the next run resumes this walk instead of minting again.
                 let mut b = WriteBatch::new();
                 b.put(
                     DEKS_PREV_KEY.to_vec(),
-                    Envelope::encode_wrapped_deks(&old_wraps),
+                    Envelope::encode_wrapped_deks(&retired),
                 );
                 b.put(
                     DEKS_STORAGE_KEY.to_vec(),
                     Envelope::encode_wrapped_deks(&new_wraps),
                 );
+                b.put(DEKS_ROLL_PENDING_KEY.to_vec(), Vec::new());
                 self.store
                     .write_batch(&b)
                     .map_err(|x| KError::Store(format!("DEK persist: {x}")))?;
@@ -1376,10 +1412,18 @@ impl Kernel {
 
         let mut migrated = 0usize;
         let policies = self.encryption_policies.read().unwrap().clone();
-        for (koid, _version, ts, _state) in self.scan_heads()? {
+        for (koid, _version, ts, state) in self.scan_heads()? {
+            // a tombstone is never versioned again; its ciphertext stays under a kept generation
+            if state == LifecycleState::Deleted {
+                continue;
+            }
             let Some(mut ko) = self.repo.get_object_version(&koid, ts)? else {
                 continue;
             };
+            // only publication versions a governed record, whatever policy a caller installed
+            if crate::knowledge::governance::is_governed_type(&ko.metadata.type_name) {
+                continue;
+            }
             let Some(policy) = policies.get(&ko.metadata.type_name) else {
                 continue;
             };
@@ -1409,18 +1453,223 @@ impl Kernel {
                 Some(&rels),
                 None,
             )?;
+            drop(pipe);
             migrated += 1;
+            after(migrated)?;
         }
+        // the walk is complete: the next run is a new rotation
+        let mut b = WriteBatch::new();
+        b.del(DEKS_ROLL_PENDING_KEY.to_vec());
+        self.store
+            .write_batch(&b)
+            .map_err(|x| KError::Store(format!("DEK persist: {x}")))?;
         Ok(migrated)
     }
 
     /// Register an encryption policy for a schema type. Fields listed in the
-    /// policy are encrypted on `remember` and decrypted on `get`.
-    pub fn set_encryption_policy(&self, type_name: &str, policy: EncryptionPolicy) {
+    /// policy are encrypted on `remember` and decrypted on `get`. A governed type is refused:
+    /// only publication writes it, and publication never encrypts.
+    pub fn set_encryption_policy(&self, type_name: &str, policy: EncryptionPolicy) -> KResult<()> {
+        if crate::knowledge::governance::is_governed_type(type_name) {
+            return Err(KError::Store(format!(
+                "an encryption policy is refused for the governed type {type_name:?}: only \
+                 publication writes it, and publication never encrypts"
+            )));
+        }
         self.encryption_policies
             .write()
             .unwrap()
             .insert(type_name.to_string(), policy);
+        Ok(())
+    }
+
+    /// A field policy on any type, governed ones included: the shape a release before governed
+    /// writes allowed. Tests use it, with [`Self::with_ungoverned_ontology_writes`], to build the
+    /// data such a release left; the server never calls it.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn set_pre_governance_policy(&self, type_name: &str, policy: EncryptionPolicy) {
+        self.encryption_policies
+            .write()
+            .unwrap()
+            .insert(type_name.to_string(), policy);
+    }
+
+    /// Register a decrypt-only policy for a governed type: its fields decrypt on `get` (records
+    /// stored before governed writes went through `remember`, which encrypted them) and are never
+    /// encrypted, since governed records are written only by publication.
+    pub fn set_legacy_decrypt_policy(
+        &self,
+        type_name: &str,
+        policy: EncryptionPolicy,
+    ) -> KResult<()> {
+        if !crate::knowledge::governance::is_governed_type(type_name) {
+            return Err(KError::Store(format!(
+                "a decrypt-only policy is for governed types; {type_name:?} is not one"
+            )));
+        }
+        self.legacy_decrypt
+            .write()
+            .unwrap()
+            .insert(type_name.to_string(), policy);
+        Ok(())
+    }
+
+    /// Live legacy ontologies: governed heads of the ontology type holding field ciphertext a
+    /// retained key really opens. The migration clears exactly these and the DEK roll waits for
+    /// them. See [`Self::legacy_ciphertext`] for what else is reported.
+    pub fn governed_ciphertext(&self) -> KResult<Vec<KOID>> {
+        Ok(self.legacy_ciphertext()?.ontologies)
+    }
+
+    /// What field ciphertext from before governed writes is left in live governed heads.
+    /// Detection opens each top-level `Bytes` value with an existing key (the record's tenant,
+    /// then the default one a tenant-less caller used; current and every retired generation):
+    /// a value that only starts like ciphertext is plaintext, so no tenant's value can block
+    /// anything. A forgotten record is left out: it gets no publication, and every generation is
+    /// kept, so its ciphertext stays readable.
+    pub fn legacy_ciphertext(&self) -> KResult<LegacyCiphertext> {
+        let mut out = LegacyCiphertext::default();
+        let Some(fc) = self.field_crypto.clone() else {
+            return Ok(out);
+        };
+        for (koid, _version, ts, state) in self.scan_heads()? {
+            if state == LifecycleState::Deleted {
+                continue;
+            }
+            let Some(ko) = self.repo.get_object_version(&koid, ts)? else {
+                continue;
+            };
+            if !crate::knowledge::governance::is_governed_type(&ko.metadata.type_name) {
+                continue;
+            }
+            let (opened, unopened) = legacy_fields(&fc, &ko);
+            if unopened {
+                out.unopened.push(koid);
+            }
+            if opened.is_empty() {
+                continue;
+            }
+            if ko.metadata.type_name == crate::knowledge::ontology::ONTOLOGY_TYPE {
+                out.ontologies.push(koid);
+            } else {
+                out.other.push(koid);
+            }
+        }
+        Ok(out)
+    }
+
+    /// The one writer other than a person's publication that versions a governed record: each
+    /// governed head still holding legacy field ciphertext is decrypted with the decrypt-only
+    /// policies and republished as plaintext through `publish_ontology` (a new version, its
+    /// impact report and decision, the active record moved), never bumped in place. Offline.
+    /// Every record is decoded before anything is written; one that does not decode refuses the
+    /// whole run. Idempotent per version: a re-run after a crash republishes what is left.
+    /// Returns the number republished.
+    pub fn migrate_governed_ciphertext(&self) -> KResult<usize> {
+        use crate::knowledge::governance::Publication;
+        let ids = self.governed_ciphertext()?;
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let fc = self.field_crypto.clone().ok_or_else(|| {
+            KError::Store("the governed migration needs field encryption enabled".into())
+        })?;
+        let refuse = |koid: &KOID, why: &str| {
+            KError::Store(format!(
+                "governed migration refused, nothing written: {} {why}; name its encrypted \
+                 fields under [encryption.legacy_decrypt]",
+                koid.to_hex()
+            ))
+        };
+        let legacy = self.legacy_decrypt.read().unwrap().clone();
+        let mut plain = Vec::with_capacity(ids.len());
+        for koid in &ids {
+            let Some(mut ko) = self.head_object(koid)? else {
+                continue;
+            };
+            if !legacy.contains_key(&ko.metadata.type_name) {
+                return Err(refuse(koid, "has no decrypt-only policy"));
+            }
+            // exactly what detection opened, so a counted record is never stranded
+            let (opened, _) = legacy_fields(&fc, &ko);
+            for (field, value) in opened {
+                ko.properties.insert(field, value);
+            }
+            plain.push(ko);
+        }
+        for ko in &plain {
+            // the process's own service: a tenant deny on aikoql-migrate cannot block the
+            // operator's migration (check_denies holds internal subjects to no deployed policy)
+            let mut subject = Subject::with_roles("aikoql-migrate", &["admin"]).internal();
+            if let Some(t) = &ko.metadata.tenant {
+                subject = subject.in_tenant(t);
+            }
+            let mut ctx = KnowledgeContext::new(subject);
+            ctx.tenant = ko.metadata.tenant.clone();
+            let mut p = Publication::direct(
+                ctx,
+                Some(ko.koid),
+                ko.version,
+                ko.metadata.clone(),
+                ko.properties.clone(),
+            );
+            p.security = Some(ko.security.clone());
+            p.note = Some("legacy field encryption removed".into());
+            p.decision.rationale = Some(
+                "aikoql key migrate-governed: the content is unchanged; field ciphertext written \
+                 before governed writes is replaced by its plaintext"
+                    .into(),
+            );
+            // the migration does not walk the dependents
+            p.dependents_truncated = true;
+            p.idempotency_key = Some(format!(
+                "legacy-decrypt:{}:{}",
+                ko.koid.to_hex(),
+                ko.version
+            ));
+            self.publish_ontology(p)?;
+        }
+        Ok(plain.len())
+    }
+
+    /// Field-level decryption on a read: the type's policy under the reader's tenant, then a
+    /// governed type's decrypt-only policy under the tenant the record was written in.
+    fn decrypt_read(
+        &self,
+        fc: &FieldCrypto,
+        ctx_tenant: Option<&str>,
+        ko: &mut KnowledgeObject,
+    ) -> KResult<()> {
+        let ty = ko.metadata.type_name.clone();
+        if let Some(policy) = self.encryption_policies.read().unwrap().get(&ty) {
+            fc.decrypt_fields(
+                ctx_tenant.unwrap_or("default"),
+                &ty,
+                &mut ko.properties,
+                policy,
+            )
+            .map_err(|e| KError::Store(format!("field decrypt: {}", e)))?;
+        }
+        if let Some(policy) = self.legacy_decrypt.read().unwrap().get(&ty) {
+            let tenants = legacy_tenants(ko);
+            let tenants: Vec<&str> = tenants.iter().map(String::as_str).collect();
+            for field in &policy.fields {
+                let Some(Value::Bytes(b)) = ko.properties.get(field) else {
+                    continue;
+                };
+                if b.first() != Some(&0x01) {
+                    continue; // plaintext
+                }
+                let value = fc.open_field(&tenants, field, b).ok_or_else(|| {
+                    KError::Store(format!(
+                        "field decrypt: {field} of {} opens under no retained key",
+                        ko.koid.to_hex()
+                    ))
+                })?;
+                ko.properties.insert(field.clone(), value);
+            }
+        }
+        Ok(())
     }
 
     /// Remove an encryption policy.
@@ -1517,6 +1766,7 @@ impl Kernel {
             tenants: self.tenants.clone(),
             field_crypto: self.field_crypto.clone(),
             encryption_policies: self.encryption_policies.clone(),
+            legacy_decrypt: self.legacy_decrypt.clone(),
             embedding_provider: self.embedding_provider.clone(),
             jobs: self.jobs.clone(),
             txn_metrics: self.txn_metrics.clone(),
@@ -2579,7 +2829,7 @@ impl Kernel {
     /// authority × links. Recency is 0.5^(age/TTL); an access bumps the
     /// version, which resets the age — recently used memories stay alive.
     /// Returns the new value, or None when nothing changed (no write, no
-    /// version churn).
+    /// version churn). A governed record is refused with `ONT-GOV-009`.
     pub fn refresh_salience(
         &self,
         ctx: impl Into<KnowledgeContext>,
@@ -2590,10 +2840,16 @@ impl Kernel {
         let ctx = ctx.into();
         let mut pipe = self.pipe.lock().unwrap();
         let head = self.head_object(koid)?.ok_or(KError::NotFound(*koid))?;
+        // a tombstone is never versioned again: decay refreshes no salience for it
+        if head.lifecycle.state == LifecycleState::Deleted {
+            return Ok(None);
+        }
         self.auth
             .read()
             .unwrap()
             .authorize(&ctx.subject, &head, Action::Write)?;
+        // a governed record's version is its editors' compare-and-swap: only publication moves it
+        crate::knowledge::governance::check_governed_head(&head)?;
         // HLC packs epoch_ms << 16 | counter — the raw clock compares in
         // plain millis, so the age must decode the packed timestamp.
         let age_ms = self.clock_now().saturating_sub(head.commit_ts >> 16);
@@ -2634,7 +2890,8 @@ impl Kernel {
     /// wholesale there (remember() semantics), which silently destroyed the
     /// relationship graph when the semantic engine's catch-up rewrote the KB.
     /// Re-attaching the identical block is a no-op so catch-up restarts do
-    /// not churn versions.
+    /// not churn versions. A governed record (`is_governed_type`) is refused
+    /// with `ONT-GOV-009`.
     pub fn attach_semantic(
         &self,
         ctx: impl Into<KnowledgeContext>,
@@ -2649,6 +2906,10 @@ impl Kernel {
             .read()
             .unwrap()
             .authorize(&ctx.subject, &head, Action::Write)?;
+        // Enrichment never versions a governed record: its version is the compare-and-swap its
+        // editors name, and only publication moves it. Checked after authorization, so a caller
+        // out of the record's tenant gets the same NotFound as for an id nothing was stored under.
+        crate::knowledge::governance::check_governed_head(&head)?;
         let cur_v = head.version;
         let expected = expected_version.unwrap_or(cur_v);
         if expected != cur_v {
@@ -5158,8 +5419,13 @@ impl Kernel {
             .read()
             .unwrap()
             .authorize(&ctx.subject, &head, Action::Delete)?;
-        // a published version, its impact and its decision are the publication record
-        crate::knowledge::governance::check_governed_head(&head)?;
+        // a published version, its impact and its decision are the publication record (a store
+        // written before governed writes could forget an ontology; only tests stand in for one)
+        if self.govern_ontology_writes
+            || head.metadata.type_name != crate::knowledge::ontology::ONTOLOGY_TYPE
+        {
+            crate::knowledge::governance::check_governed_head(&head)?;
+        }
         let cur_v = head.version;
         let expected = expected_version.unwrap_or(cur_v);
         if expected != cur_v {
@@ -5367,16 +5633,7 @@ impl Kernel {
         };
         // Field-level decryption (MRFC-0020 Phase 3).
         if let Some(ref fc) = self.field_crypto {
-            if let Some(policy) = self
-                .encryption_policies
-                .read()
-                .unwrap()
-                .get(&ko.metadata.type_name)
-            {
-                let tenant = ctx.tenant.as_deref().unwrap_or("default");
-                fc.decrypt_fields(tenant, &ko.metadata.type_name, &mut ko.properties, policy)
-                    .map_err(|e| KError::Store(format!("field decrypt: {}", e)))?;
-            }
+            self.decrypt_read(fc, ctx.tenant.as_deref(), &mut ko)?;
         }
         masker.apply(&mut ko);
         Ok(ko)
@@ -5399,16 +5656,10 @@ impl Kernel {
             }
             auth.masker(&ctx.subject)
         };
-        // Field-level decryption (MRFC-0020 Phase 3), one policy lock for
-        // the batch.
+        // Field-level decryption (MRFC-0020 Phase 3).
         if let Some(ref fc) = self.field_crypto {
-            let policies = self.encryption_policies.read().unwrap();
-            let tenant = ctx.tenant.as_deref().unwrap_or("default");
             for ko in &mut kos {
-                if let Some(policy) = policies.get(&ko.metadata.type_name) {
-                    fc.decrypt_fields(tenant, &ko.metadata.type_name, &mut ko.properties, policy)
-                        .map_err(|e| KError::Store(format!("field decrypt: {}", e)))?;
-                }
+                self.decrypt_read(fc, ctx.tenant.as_deref(), ko)?;
             }
         }
         for ko in &mut kos {
@@ -6457,7 +6708,10 @@ impl Kernel {
 
     // ---- Policy-as-KO (MRFC-0030 Phase 7b) --------------------------------
 
-    /// Deploy a Policy KO. When evaluated, determines whether an action is allowed.
+    /// Deploy a Policy KO. When evaluated, determines whether an action is allowed. Deployed
+    /// policies bind every online caller — including admins — but never the process's own
+    /// services (`Subject::internal`, e.g. `aikoql key migrate-governed`), which are held to
+    /// no deployed policy, as the masker holds them to no property rule.
     pub fn deploy_policy(
         &self,
         name: &str,
@@ -8153,4 +8407,47 @@ mod tests {
             .expect_err("the policy changed under it");
         assert!(err.to_string().contains("ONT-GOV-011"), "{err}");
     }
+}
+
+/// Field ciphertext from before governed writes left in live governed heads (see
+/// [`Kernel::legacy_ciphertext`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LegacyCiphertext {
+    /// Legacy ontologies: the migration republishes them and the DEK roll waits for them.
+    pub ontologies: Vec<KOID>,
+    /// Other governed records with legacy ciphertext: readable by id under
+    /// `[encryption.legacy_decrypt]`, kept under a retained generation; nothing waits for them.
+    pub other: Vec<KOID>,
+    /// Governed records with a value that starts like field ciphertext but that no retained key
+    /// opens: left as they are, reported only.
+    pub unopened: Vec<KOID>,
+}
+
+/// The tenants whose key a write before governed writes could have used for `ko`: its own, then
+/// the default one a tenant-less caller encrypted under.
+fn legacy_tenants(ko: &KnowledgeObject) -> Vec<String> {
+    match &ko.metadata.tenant {
+        Some(t) if t != "default" => vec![t.clone(), "default".into()],
+        _ => vec!["default".into()],
+    }
+}
+
+/// A governed record's legacy fields: each top-level value a retained key opens, with its
+/// plaintext, and whether some other value starts like field ciphertext but opens under none.
+fn legacy_fields(fc: &FieldCrypto, ko: &KnowledgeObject) -> (Vec<(String, Value)>, bool) {
+    let tenants = legacy_tenants(ko);
+    let tenants: Vec<&str> = tenants.iter().map(String::as_str).collect();
+    let mut opened = Vec::new();
+    let mut unopened = false;
+    for (field, v) in &ko.properties {
+        let Value::Bytes(b) = v else { continue };
+        if b.first() != Some(&0x01) {
+            continue;
+        }
+        match fc.open_field(&tenants, field, b) {
+            Some(plain) => opened.push((field.clone(), plain)),
+            None => unopened = true,
+        }
+    }
+    (opened, unopened)
 }

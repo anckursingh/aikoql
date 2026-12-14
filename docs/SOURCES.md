@@ -216,6 +216,51 @@ adds them to the metrics scrape (`aikoql_source_discoveries_total{mode}`, `aikoq
   preview / publish / recording carries `excluded=N readmitted=M`.
 - **Drift never rewrites the ontology.** A schema change after publishing is recorded and reported; the
   ontology stays as approved until someone previews and publishes again.
+- **Background jobs never version a governed record.** Only publication writes the ontology, the impact
+  report, decision and active-version record stored with it, certifications and governance policies. The
+  embedder skips them (they get no vector, so similarity search never finds them; they are read by id and type), and the
+  kernel refuses `attach_semantic` and `refresh_salience` on them with `ONT-GOV-009`, whoever calls, an
+  admin included. A caller outside the record's tenant gets `not found`, as for an id nothing was stored
+  under. So the version `GET /api/v1/ontology` reports is the `expected_version` a save names, however long
+  after an import or publish the save comes. Ordinary imported objects still get a second version about a
+  second after they are written, when the embedder stores their vector. A background job's access count for a
+  record that has since been deleted, or that the job may no longer read or write, is skipped and counted; the
+  rest of the pass goes on. A database whose ontology was saved before this fix may keep returning
+  `409 VERSION_CONFLICT` on every save until it is recreated: its active-version record already carries an
+  enrichment version.
+- **Governed records carry no field encryption.** An `[encryption.policies]` entry naming a governed type is
+  refused when the config loads. An ontology saved with such a policy before governed writes holds ciphertext.
+  To upgrade such a database:
+  1. Remove the governed type from `[encryption.policies]` and name its encrypted fields, decrypt-only, under
+     `[encryption.legacy_decrypt]` (for example `Ontology = ["version"]`). Decrypt-only fields are read on
+     every get and never encrypted on a write; the setting is refused for a type that is not governed.
+  2. Stop the server and run `aikoql key migrate-governed [DB]`. This is the one exception to "only a
+     person's publication versions a governed record": it republishes each ontology that still holds
+     ciphertext, as plaintext, through publication. Each gets one new version, an impact report that marks its
+     dependents unknown, a decision, and a moved active-version record. It decodes every record before it
+     writes anything, and refuses the whole run if one does not decode. A re-run republishes only what is
+     left. An ontology that was forgotten before the upgrade is left as it is: it gets no publication, and
+     its fields stay readable under the key generation the roll keeps.
+  3. Then `aikoql key roll-deks` as usual. Until the migration has run, the roll refuses, names the command,
+     and swaps no key. Earlier versions of a migrated ontology keep their ciphertext under the old keys. The
+     roll keeps every retired key generation, so they stay recoverable. Every later roll is a new rotation:
+     it mints another generation and moves every encrypted field again; a roll that stopped part-way is
+     resumed by the next run under the same generation. No generation is ever retired: history keeps every
+     version, so it may need any of them; the roll's output counts them as `generations_kept`.
+  What counts as legacy ciphertext: a value of a governed record that an existing key really opens (the
+  record's tenant, then the default key a tenant-less caller used). A value that only looks like ciphertext
+  is plaintext and blocks nothing; both commands list such values by id as `unopened`. Only legacy
+  ontologies hold up the roll. Another governed type with legacy ciphertext (a release before governed
+  writes accepted any type name) is never republished: it stays readable by id under
+  `[encryption.legacy_decrypt]`, is listed as `legacy_kept`, and blocks nothing.
+  Scans and history (`GET /api/v1/ontology` among them) serve records as stored and never decrypt them. Until
+  the migration has run, read a legacy ontology by id.
+  The migration is the process's own service (`Subject::internal`): a tenant admin's deployed Deny on
+  `aikoql-migrate` cannot block it, and cannot block the roll through it. It republishes the legacy head's
+  properties and security only: the head's extensions (valid_from, trust) and outbound edges are not
+  carried into the migrated version. A 0x01-tagged field value no key opens survives the migration as
+  stored; reads of it fail closed until the value is repaired. No key generation is ever retired, so each
+  roll keeps every generation it ever minted.
 
 Querying: `MATCH Customer` reads every container mapped to the class, one plan each, and answers in the
 class's names. Each source's `property_map` (physical column → canonical name) renames `WHERE`, `ORDER BY`,

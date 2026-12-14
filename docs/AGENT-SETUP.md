@@ -62,6 +62,10 @@ Paste this to your agent:
      Re-index after you change the model. `ingest-dir` takes these flags and the `AIKOQL_EMBEDDING_*` variables, but does
      not read the `[embedding]` section of `aikoql.toml` that `serve` reads: if the server gets its model from the config
      file, give `ingest-dir` the same model on its command line (a mismatch is caught and reported, never silently used).
+     The server embeds each entry in the background, about a second after it is written, as a new version of that
+     entry. Governed records (ontologies and what their publication records with them, certifications, governance
+     policies) are never embedded or re-versioned that way; see "Background jobs never version a governed record"
+     in `docs/SOURCES.md`.
 4. **Verify.** Restart the agent so it loads the server, then call the MCP tool `health`. Then call
    `compile_context` with `{"koid": "<KOID>", "task": "<a question about this project>", "token_budget": 800,
    "include_package": false}`: you should get markdown naming real functions and files.

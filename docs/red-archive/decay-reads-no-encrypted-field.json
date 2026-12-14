@@ -1,0 +1,9 @@
+{
+  "id": "decay-reads-no-encrypted-field",
+  "pre_fix_commit": "9141e1867d32acee7eca9488beeb7ba80b23bc60",
+  "command": "bash -c cargo test -j 2 -p aikoql-scheduler --test memory_consolidation decay_reads_no_encrypted_field",
+  "captured_at": "2026-12-12T15:00:46Z",
+  "captured_head": "9141e1867d32acee7eca9488beeb7ba80b23bc60",
+  "exit_code": 101,
+  "note": "Round 3's decay read each counted record with Kernel::get, which decrypts fields, only to learn its type; a record whose encrypted field does not decrypt (damaged ciphertext, a key that no longer opens it) ended the whole pass with Store(field decrypt). Fix: decay reads with get_at at snapshot_now (authorized, masked, no decryption). The NotFound/AccessDenied classification and the governed skip are unchanged."
+}
