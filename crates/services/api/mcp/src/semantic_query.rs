@@ -492,3 +492,89 @@ pub(crate) fn explain(c: &SemanticCompile) -> J {
         "warnings": c.warnings.iter().map(|w| json!({"code": w.code, "message": w.message})).collect::<Vec<_>>(),
     })
 }
+
+#[cfg(test)]
+mod provenance_fuzz_tests {
+    use super::*;
+    use aikoql_kernel::ir::IrPlan;
+    use aikoql_kernel::knowledge::ontology::OntologyIdentity;
+    use aikoql_kernel::KOID;
+    use std::collections::BTreeMap;
+
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            self.0 >> 11
+        }
+    }
+
+    fn mapping(r: &mut Rng) -> MappingUsed {
+        MappingUsed {
+            source: format!("s{}", r.next() % 3),
+            physical_type: format!("t{}", r.next() % 5),
+            class: format!("c{}", r.next() % 4),
+            physical_of: BTreeMap::new(),
+        }
+    }
+
+    /// PR 13 C5: any compile output — hostile or not — yields either no block or a well-formed
+    /// one: schema_version 1, the row_set label, mappings only from the plans, and the ontology
+    /// only from the identity. Never a panic, never an invented id.
+    #[test]
+    fn any_compile_output_builds_a_well_formed_block_or_none() {
+        let mut r = Rng(0xC4_13);
+        for _ in 0..20_000 {
+            let plans = (0..r.next() % 5)
+                .map(|_| SemanticPlan {
+                    plan: IrPlan {
+                        description: None,
+                        version: 1,
+                        operators: vec![],
+                    },
+                    mapping: (r.next() % 2 == 0).then(|| mapping(&mut r)),
+                    joined: (r.next() % 2 == 0)
+                        .then(|| vec![mapping(&mut r), mapping(&mut r)])
+                        .unwrap_or_default(),
+                    join: None,
+                })
+                .collect();
+            let c = SemanticCompile {
+                plans,
+                class: None,
+                warnings: vec![],
+                ontology: (r.next() % 3 != 0).then(|| OntologyIdentity {
+                    koid: KOID([7; 16]),
+                    version: r.next(),
+                    semantic_version: Some("1.0.0".into()),
+                }),
+                merge: None,
+                aggregates: vec![],
+            };
+            let p = row_set_provenance(&c, Mode::Semantic);
+            match p {
+                None => {}
+                Some(block) => {
+                    assert_eq!(block["schema_version"], json!(1), "{block}");
+                    assert_eq!(block["granularity"], json!("row_set"), "{block}");
+                    let mappings = block["mappings"].as_array().unwrap();
+                    let planned: usize = c
+                        .plans
+                        .iter()
+                        .map(|p| usize::from(p.mapping.is_some()))
+                        .sum();
+                    assert_eq!(mappings.len(), planned, "{block}");
+                    match &c.ontology {
+                        Some(id) => {
+                            assert_eq!(block["ontology"]["koid"], json!(id.koid.to_hex()));
+                        }
+                        None => assert!(block["ontology"].is_null(), "{block}"),
+                    }
+                }
+            }
+        }
+    }
+}
